@@ -1,0 +1,17 @@
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+pythonpath = [
+  "packages/fastsim-control-producer-kit/src",
+  "packages/fastsim-plugin-model/src",
+  "packages/fastsim-plugin-teleop/src",
+  "packages/fastsim-control-source-conformance/src",
+]
+testpaths = ["packages", "tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["packages", "tests", "acceptance"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

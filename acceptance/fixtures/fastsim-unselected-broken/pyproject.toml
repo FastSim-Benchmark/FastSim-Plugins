@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-unselected-broken"
+version = "0.1.0"
+description = "Selected-only discovery failure sentinel"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+
+[project.entry-points."fastsim.components"]
+"fastsim.unselected_broken" = "fastsim_unselected_broken.catalog:component_index"
+
+[project.entry-points."fastsim.plugins"]
+"fastsim.unselected_broken" = "fastsim_unselected_broken.factory:plugin_factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_unselected_broken"]

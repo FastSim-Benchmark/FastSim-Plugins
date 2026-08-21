@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import hashlib
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from fastsim.assets import ResourceResolver
+from fastsim.config import ComponentRegistry, ConfigCompiler
+from fastsim.plan import thaw
+from fastsim.plugins import PLUGIN_API_VERSION, run_plugin_conformance
+from fastsim_control_source_conformance import InstalledControlSourceSpec, make_control_source_binding
+from fastsim_plugin_model.factory import plugin_factory as model_factory
+from fastsim_plugin_teleop.factory import plugin_factory as teleop_factory
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class RuntimePackage:
+    directory: str
+    module: str
+    manifest: str
+    plugin_id: str
+    distribution: str
+    entry_point: str
+    entry_point_value: str
+    factory: object
+
+    @property
+    def root(self) -> Path:
+        return ROOT / "packages" / self.directory
+
+    @property
+    def manifest_path(self) -> Path:
+        return self.root / "src" / self.module / "catalog" / self.manifest
+
+    @property
+    def index_path(self) -> Path:
+        return self.manifest_path.with_name("index.yaml")
+
+
+RUNTIME_PACKAGES = (
+    RuntimePackage(
+        "fastsim-plugin-model",
+        "fastsim_plugin_model",
+        "model.yaml",
+        "plugin://fastsim/model",
+        "fastsim-plugin-model",
+        "fastsim.model",
+        "fastsim_plugin_model.factory:plugin_factory",
+        model_factory,
+    ),
+    RuntimePackage(
+        "fastsim-plugin-teleop",
+        "fastsim_plugin_teleop",
+        "teleop.yaml",
+        "plugin://fastsim/teleop",
+        "fastsim-plugin-teleop",
+        "fastsim.teleop",
+        "fastsim_plugin_teleop.factory:plugin_factory",
+        teleop_factory,
+    ),
+)
+
+
+def test_repository_root_is_not_an_aggregate_distribution() -> None:
+    expected = {
+        "fastsim-control-producer-kit",
+        "fastsim-control-source-conformance",
+        *(package.directory for package in RUNTIME_PACKAGES),
+    }
+    actual = {path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")}
+    assert actual == expected
+    root_configuration = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "project" not in root_configuration
+    assert "build-system" not in root_configuration
+
+
+def _manifest_sha256(package: RuntimePackage) -> str:
+    return hashlib.sha256(package.manifest_path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
+def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePackage) -> None:
+    metadata = tomllib.loads((package.root / "pyproject.toml").read_text(encoding="utf-8"))
+    project = metadata["project"]
+    assert project["name"] == package.distribution
+    assert project["version"] == "0.1.0"
+    assert project["license"] == "LicenseRef-Pending"
+    entry_points = project["entry-points"]
+    assert entry_points == {
+        "fastsim.components": {
+            package.entry_point: f"{package.module}.catalog:component_index",
+        },
+        "fastsim.plugins": {
+            package.entry_point: package.entry_point_value,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "directory",
+    ("fastsim-control-producer-kit", "fastsim-control-source-conformance"),
+)
+def test_non_runtime_distributions_publish_no_fastsim_entry_points(directory: str) -> None:
+    metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "entry-points" not in metadata["project"]
+    assert "scripts" not in metadata["project"]
+
+
+def test_repository_has_no_cli_distribution_or_entry_point() -> None:
+    assert not (ROOT / "packages" / "fastsim-plugin-cli").exists()
+    for pyproject in (ROOT / "packages").glob("*/pyproject.toml"):
+        metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        assert "scripts" not in metadata["project"]
+        assert "fastsim-plugin-cli" not in pyproject.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
+def test_catalog_digest_and_manifest_runtime_provenance_are_exact(package: RuntimePackage, tmp_path: Path) -> None:
+    index_text = package.index_path.read_text(encoding="utf-8")
+    assert _manifest_sha256(package) in index_text
+    resolver = ResourceResolver(
+        trusted_roots=[package.index_path.parent],
+        cache_dir=tmp_path / "cache",
+        offline=True,
+    )
+    registry = ComponentRegistry()
+    registry.load_index(package.index_path, resolver=resolver, provider=package.distribution)
+    manifest = registry.resolve(package.plugin_id, "pybullet").manifest
+    runtime = thaw(manifest.semantics)["plugin"]["runtime"]
+    assert runtime == {
+        "api_version": PLUGIN_API_VERSION,
+        "distribution": package.distribution,
+        "distribution_version": "0.1.0",
+        "entry_point": package.entry_point,
+        "value": package.entry_point_value,
+    }
+
+
+@pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
+def test_manifest_compiles_config_derived_exact_access(package: RuntimePackage, tmp_path: Path) -> None:
+    resolver = ResourceResolver(
+        trusted_roots=[package.index_path.parent, tmp_path],
+        cache_dir=tmp_path / "cache",
+        offline=True,
+    )
+    registry = ComponentRegistry()
+    registry.load_index(package.index_path, resolver=resolver, provider=package.distribution)
+    registry.register(
+        {
+            "schema": "fastsim-component/1",
+            "id": "robot://test-arm",
+            "version": "1.0.0",
+            "kind": "robot",
+            "semantics": {"groups": {"arm": ["joint1", "joint2"]}, "joints": ["joint1", "joint2"]},
+            "variants": {"*": {}},
+        },
+        stable=True,
+    )
+    compiled = ConfigCompiler(registry, resolver).compile_mapping(
+        {
+            "schema": "fastsim/2",
+            "name": "package-contract",
+            "backend": "pybullet",
+            "scenario": {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}},
+            "control": {"precedence": ["source"]},
+            "plugins": {"source": {"use": package.plugin_id}},
+        }
+    )
+    plugin = thaw(compiled.effective)["plugins"]["source"]
+    assert plugin["bindings"] == {"robot": "robots.arm"}
+    assert plugin["access"]["control"] == {"robot": ["arm"]}
+    assert plugin["access"]["services"] == ["control.targets"]
+    assert plugin["access"]["observe"] == ["robot.joint_position"]
+
+
+@pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
+def test_minimal_runtime_factory_passes_public_direct_conformance(package: RuntimePackage) -> None:
+    spec = InstalledControlSourceSpec(
+        plugin_id=package.plugin_id,
+        plugin_version="0.1.0",
+        distribution=package.distribution,
+        distribution_version="0.1.0",
+        entry_point=package.entry_point,
+        entry_point_value=package.entry_point_value,
+    )
+    binding = make_control_source_binding(spec, manifest_sha256=_manifest_sha256(package))
+    report = run_plugin_conformance(package.factory(), binding=binding)
+    assert report.passed, report.to_json()
+    assert len(report.results) == 17

@@ -1,0 +1,73 @@
+schema: fastsim-component/1
+id: plugin://fastsim/teleop
+version: 0.1.0
+kind: plugin
+capabilities: [plugin.control_producer]
+defaults:
+  device:
+    driver: virtual
+  observation:
+    channel: robot.joint_position
+  output:
+    binding: robot
+    group: arm
+semantics:
+  plugin:
+    role: control_producer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-teleop
+      distribution_version: 0.1.0
+      entry_point: fastsim.teleop
+      value: fastsim_plugin_teleop.factory:plugin_factory
+    bindings:
+      robot:
+        kinds: [robot, articulation]
+        required: true
+        default: control
+    access:
+      allowed:
+        services: [control.targets]
+        control: {}
+        observe: []
+      defaults:
+        services: [control.targets]
+        control: {}
+        observe: []
+      selectors:
+        observe: [observation.channel]
+        control:
+          - binding: output.binding
+            group: output.group
+    session:
+      defaults:
+        freshness: {max_observation_age_sim_s: 0.1}
+        heartbeat: {timeout_s: 1.0}
+        lease: {timeout_s: 2.0}
+config_schema:
+  type: object
+  properties:
+    device:
+      type: object
+      properties:
+        driver: {type: string}
+      required: [driver]
+      additionalProperties: false
+    observation:
+      type: object
+      properties:
+        channel: {type: string}
+      required: [channel]
+      additionalProperties: false
+    output:
+      type: object
+      properties:
+        binding: {type: string}
+        group: {type: string}
+      required: [binding, group]
+      additionalProperties: false
+  required: [device, observation, output]
+  additionalProperties: false
+variants:
+  "*": {}
+

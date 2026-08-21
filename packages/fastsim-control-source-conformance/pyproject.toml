@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-control-source-conformance"
+version = "0.1.0"
+description = "Reusable installed-distribution conformance helpers for FastSim control sources"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = ["fastsim==0.1.0a0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_control_source_conformance"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+

@@ -1,0 +1,71 @@
+schema: fastsim-component/1
+id: plugin://fastsim/model
+version: 0.1.0
+kind: plugin
+capabilities: [plugin.control_producer]
+defaults:
+  inputs:
+    state:
+      channel: robot.joint_position
+  outputs:
+    primary:
+      binding: robot
+      group: arm
+semantics:
+  plugin:
+    role: control_producer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-model
+      distribution_version: 0.1.0
+      entry_point: fastsim.model
+      value: fastsim_plugin_model.factory:plugin_factory
+    bindings:
+      robot:
+        kinds: [robot, articulation]
+        required: true
+        default: control
+    access:
+      allowed:
+        services: [control.targets]
+        control: {}
+        observe: []
+      defaults:
+        services: [control.targets]
+        control: {}
+        observe: []
+      selectors:
+        observe: [inputs.*.channel]
+        control:
+          - binding: outputs.*.binding
+            group: outputs.*.group
+    session:
+      defaults:
+        freshness: {max_observation_age_sim_s: 0.25}
+        heartbeat: {timeout_s: 2.0}
+        lease: {timeout_s: 5.0}
+config_schema:
+  type: object
+  properties:
+    inputs:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          channel: {type: string}
+        required: [channel]
+        additionalProperties: false
+    outputs:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          binding: {type: string}
+          group: {type: string}
+        required: [binding, group]
+        additionalProperties: false
+  required: [inputs, outputs]
+  additionalProperties: false
+variants:
+  "*": {}
+

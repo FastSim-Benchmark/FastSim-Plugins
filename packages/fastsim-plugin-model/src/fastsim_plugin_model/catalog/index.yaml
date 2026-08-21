@@ -1,0 +1,9 @@
+schema: fastsim-registry-index/1
+components:
+  plugin://fastsim/model:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: model.yaml
+        sha256: 826ec755f86b8e5038909543d241ae2890502100ea5069e2cfac6f4faf4c9533
+

@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  plugin://reference/unselected-broken:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: broken.yaml
+        sha256: 584c3b8cb2b45a0eb8a83e4aaa16ad024448e3dd21827f9d5e64ad780d852e67

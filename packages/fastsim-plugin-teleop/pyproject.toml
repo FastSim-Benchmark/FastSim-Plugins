@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-plugin-teleop"
+version = "0.1.0"
+description = "FastSim Teleop control-producer lifecycle package"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = [
+  "fastsim==0.1.0a0",
+  "fastsim-control-producer-kit==0.1.0",
+]
+
+[project.entry-points."fastsim.components"]
+"fastsim.teleop" = "fastsim_plugin_teleop.catalog:component_index"
+
+[project.entry-points."fastsim.plugins"]
+"fastsim.teleop" = "fastsim_plugin_teleop.factory:plugin_factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_plugin_teleop"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+
