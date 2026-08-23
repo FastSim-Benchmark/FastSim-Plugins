@@ -1,7 +1,7 @@
 # System boundary
 
-This document is the top-level contract for adapting Agent to a FastSim
-Scenario Plugin. The project-owned runtime boundary is implemented; the
+This document is the top-level contract for adapting FastSim Mission to the
+FastSim Plugin runtime. The project-owned runtime boundary is implemented; the
 official FastSim SDK binding, target manifest, and target lifecycle wrapper are
 not yet claimed as complete.
 

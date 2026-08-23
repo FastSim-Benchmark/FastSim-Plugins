@@ -1,14 +1,15 @@
 # 文档
 
-这是 Agent 项目唯一的文档目录。
+这是 FastSim Mission 唯一的文档目录。
 
 ## 从这里开始
 
 - [架构概览](architecture/overview.zh-CN.md)
 - [系统边界](interfaces/system-boundary.zh-CN.md)
-- [FastSim Scenario Plugin 契约](interfaces/fastsim-plugin.md#fastsim-plugin-契约)
+- [FastSim Mission Plugin 契约](interfaces/fastsim-plugin.md#fastsim-mission-plugin-契约)
 - [ADR 0006：Scenario Plugin 模式](architecture/adr/0006-scenario-plugin-modes.md#adr-0006--scenario-plugin-模式)
 - [ADR 0007：FastSim 适配器与存储边界](architecture/adr/0007-fastsim-adapter-storage-boundary.md#adr-0007--fastsim-适配器与存储边界)
+- [ADR 0009：FastSim Mission 产品身份](architecture/adr/0009-fastsim-mission-product-identity.md#adr-0009--fastsim-mission-产品身份)
 - [公共 API](interfaces/public-api.zh-CN.md)
 - [接入指南](interfaces/integration-guide.md)
 - [Task 配置 V2 设计草案](design/task-configuration-v2.md)

@@ -1,6 +1,6 @@
 # Architecture overview
 
-The FastSim Scenario Plugin remains the target deployment composition root.
+The FastSim Mission Plugin is the target deployment composition root.
 RuleTask and its nested UniSolver are implementation layers behind that
 boundary; the official SDK binding is still pending:
 

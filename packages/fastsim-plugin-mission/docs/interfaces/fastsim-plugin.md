@@ -1,8 +1,8 @@
-# FastSim Scenario Plugin contract
+# FastSim Mission Plugin contract
 
 - Status: project-owned adapter/storage contract implemented; official FastSim
   SDK binding, target manifest, and target lifecycle pending
-- Plugin ID: `plugin://agent/scenario`
+- Plugin ID: `plugin://fastsim/mission`
 - Plugin version: `0.1.0`
 - Current compatibility entry point: `scenario.plugin:ScenarioPlugin`
 
@@ -292,11 +292,11 @@ conformance tests. Task, Action, Motion, Planner, retry/rollback, exact-revision
 Geometry validation, footprint projection, and nested UniSolver ownership do
 not change.
 
-# FastSim Plugin 契约
+# FastSim Mission Plugin 契约
 
 - 状态：项目自有 adapter/storage 契约已实现；官方 FastSim SDK binding、目标
   manifest 与目标 lifecycle 尚待完成
-- Plugin ID：`plugin://agent/scenario`
+- Plugin ID：`plugin://fastsim/mission`
 - Plugin version：`0.1.0`
 - 当前兼容入口：`scenario.plugin:ScenarioPlugin`
 

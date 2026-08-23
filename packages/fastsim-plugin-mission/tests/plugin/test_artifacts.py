@@ -34,7 +34,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
     )
 
     assert manifest["schema"] == "fastsim-plugin/1"
-    assert manifest["id"] == "plugin://agent/scenario"
+    assert manifest["id"] == "plugin://fastsim/mission"
     assert manifest["version"] == "0.1.0"
     assert manifest["kind"] == "control_producer"
     assert manifest["entrypoint"] == "scenario.plugin:ScenarioPlugin"

@@ -64,7 +64,7 @@ class LegacyPluginPrepareContext(ScenarioPrepareStorage, Protocol):
 
 
 class ScenarioPlugin:
-    """Single-use managed Scenario Plugin."""
+    """Single-use compatibility engine for the FastSim Mission plugin."""
 
     def __init__(self) -> None:
         self._state = ScenarioPluginState.CREATED

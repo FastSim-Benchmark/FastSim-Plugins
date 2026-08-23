@@ -1,6 +1,6 @@
 # 架构概览
 
-FastSim Scenario Plugin 继续作为目标部署 composition root；RuleTask 及其内嵌
+FastSim Mission Plugin 是目标部署 composition root；RuleTask 及其内嵌
 UniSolver 都是该边界之后的实现层，官方 SDK binding 仍待完成：
 
 ```text

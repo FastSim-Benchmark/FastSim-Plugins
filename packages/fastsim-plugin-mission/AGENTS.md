@@ -127,10 +127,10 @@ match result:
   configuration or the engine.
   / 仿真器和求解器集成必须位于 `SimulatorPort` 与 `SolverPort` 之后。部署、IPC、
   凭证和后端细节不得进入 Action 配置或执行引擎。
-- Treat the FastSim Scenario Plugin as the deployment boundary and `ruletask`
+- Treat the FastSim Mission Plugin as the deployment boundary and `ruletask`
   as its complete internal Task implementation. UniSolver is a private
   RuleTask submodule, not a sibling product or a separately supported API.
-  / FastSim Scenario Plugin 是部署边界，`ruletask` 是其完整的内部 Task
+  / FastSim Mission Plugin 是部署边界，`ruletask` 是其完整的内部 Task
   实现。UniSolver 是 RuleTask 的私有子模块，不再是同级产品或独立受支持 API。
 - Keep every solver implementation module under `ruletask.unisolver`:
   `ruletask.unisolver.arm`, `ruletask.unisolver.core`,
@@ -146,11 +146,11 @@ match result:
   `SimulatorPort`、callback、scene handle 或隐式读取 world。
 - Keep Task configuration, Actions, Motions, ports, pose admission, recovery,
   runtime, and the Task-owned solver bridge under the `ruletask` namespace.
-  The repository root is the Agent project; do not add another `agent` Python
+  The package root is the FastSim Mission project; do not add another wrapper Python
   package around `ruletask`.
   / Task 配置、Action、Motion、port、pose admission、recovery、runtime 以及
-  Task 持有 solver 的桥接层都必须位于 `ruletask` 命名空间；仓库根目录就是
-  Agent 项目，不得在 `ruletask` 外再套一层 `agent` Python package。
+  Task 持有 solver 的桥接层都必须位于 `ruletask` 命名空间；package 根目录就是
+  FastSim Mission 项目，不得在 `ruletask` 外再套一层 wrapper Python package。
 - Canonical DTOs must be frozen, slot-based dataclasses. Attempt-local state
   must never mutate an admitted Task.
   / 规范 DTO 必须使用冻结且带 slots 的数据类；单次尝试的局部状态不得修改已准入

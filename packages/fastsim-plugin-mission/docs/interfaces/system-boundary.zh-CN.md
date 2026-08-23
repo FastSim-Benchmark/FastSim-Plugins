@@ -1,6 +1,6 @@
 # 系统边界
 
-本文档是把 Agent 适配为 FastSim Scenario Plugin 的顶层契约。项目自有 runtime
+本文档是把 FastSim Mission 适配到 FastSim Plugin runtime 的顶层契约。项目自有 runtime
 边界已经实现；本文不声称官方 FastSim SDK binding、目标 manifest 或目标 lifecycle
 wrapper 已经完成。
 

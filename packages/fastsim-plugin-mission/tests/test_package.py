@@ -117,7 +117,7 @@ def test_package_imports() -> None:
     assert not hasattr(ruletask, "UniSolverSession")
     assert len(ruletask.__all__) == len(set(ruletask.__all__))
     assert len(scenario.__all__) == len(set(scenario.__all__))
-    assert scenario.PLUGIN_ID == "plugin://agent/scenario"
+    assert scenario.PLUGIN_ID == "plugin://fastsim/mission"
     assert GeometrySnapshotRequest.__module__ == "scenario.geometry"
     assert GeometryPlanningSnapshot.__module__ == "scenario.geometry"
     assert GeometryAttachment.__module__ == "scenario.geometry"

@@ -1,5 +1,5 @@
 schema: fastsim-plugin/1
-id: plugin://agent/scenario
+id: plugin://fastsim/mission
 version: 0.1.0
 kind: control_producer
 

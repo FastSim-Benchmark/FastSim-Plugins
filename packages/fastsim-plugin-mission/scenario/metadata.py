@@ -1,9 +1,9 @@
-"""Stable identity of the FastSim Scenario Plugin release."""
+"""Stable identity of the FastSim Mission compatibility release."""
 
 from __future__ import annotations
 
 
-PLUGIN_ID = "plugin://agent/scenario"
+PLUGIN_ID = "plugin://fastsim/mission"
 PLUGIN_VERSION = "0.1.0"
 
 

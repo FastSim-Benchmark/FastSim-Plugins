@@ -1,4 +1,4 @@
-"""Strict private configuration for the FastSim Scenario Plugin."""
+"""Strict private configuration for the FastSim Mission plugin."""
 
 from __future__ import annotations
 

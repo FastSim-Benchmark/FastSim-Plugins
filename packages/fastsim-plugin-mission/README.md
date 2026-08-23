@@ -1,12 +1,13 @@
-# Scenario Plugin
+# FastSim Mission
 
-Scenario is a Python 3.11+ rule-based Scenario implementation targeting the
-FastSim Plugin contract. `behaviour` executes robot Tasks as explicit, ordered
-Motions; `evaluation` is reserved for benchmark scoring. A configuration may
-contain either or both branches, but evaluation execution is intentionally not
-implemented. The official FastSim SDK binding and target lifecycle wrapper are
-still pending, so the current entry point is an internal compatibility path
-rather than proof of SDK conformance.
+FastSim Mission is a Python 3.11+ plugin that turns immutable FastSim Scenario
+inputs into robot Tasks and, in the future, benchmark evaluation. Its internal
+`behaviour` branch executes explicit, ordered Motions; `evaluation` is reserved
+for benchmark scoring. A configuration may contain either or both branches,
+but evaluation execution is intentionally not implemented. The official
+FastSim SDK binding and target lifecycle wrapper are still pending, so the
+current entry point is an internal compatibility path rather than proof of SDK
+conformance.
 
 FastSim owns Plugin hosting, Observation and
 Geometry authorization, control arbitration, safety, and backend execution. This project

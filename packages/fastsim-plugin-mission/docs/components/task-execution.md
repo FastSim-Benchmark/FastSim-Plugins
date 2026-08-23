@@ -1,6 +1,6 @@
 # RuleTask execution
 
-Agent targets deployment as a FastSim Scenario Plugin. Its
+FastSim Mission is deployed as a FastSim Plugin. Its
 simulator-independent Task implementation lives under `ruletask`, with the
 private solver subsystem nested at `ruletask.unisolver`. The current
 `scenario.ScenarioPlugin` entry point is a compatibility lifecycle; the official

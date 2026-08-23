@@ -65,7 +65,7 @@ Planner。携带 object 的静态 model 由 Geometry Service 首次提供并进�
 安装 wheel：
 
 ```bash
-python -m pip install agent-0.1.0-py3-none-any.whl
+python -m pip install fastsim_plugin_mission-0.1.0-py3-none-any.whl
 ```
 
 以下路径用于内部测试和旧 adapter 迁移，始终先 admission 再执行：

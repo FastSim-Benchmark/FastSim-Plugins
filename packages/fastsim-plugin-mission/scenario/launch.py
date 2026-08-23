@@ -1,4 +1,4 @@
-"""FastSim-owned launch information for one Scenario Plugin instance."""
+"""FastSim-owned launch information for one Mission plugin instance."""
 
 from __future__ import annotations
 

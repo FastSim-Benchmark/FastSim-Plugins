@@ -1,10 +1,11 @@
-# Scenario Plugin
+# FastSim Mission
 
-Scenario 是一个面向 Python 3.11+、以 FastSim Plugin 契约为目标的 rule-based
-Scenario 实现。`behaviour` 把机器人 Task 执行为显式、有序的 Motion；
-`evaluation` 为 benchmark 评分预留。配置可以只含一个分支或同时包含两个分支。
-目前明确不实现 evaluation execution。官方 FastSim SDK binding 与目标 lifecycle
-wrapper 仍待实现，因此当前入口是内部兼容路径，不能作为已经符合 SDK 合同的证明。
+FastSim Mission 是一个面向 Python 3.11+ 的插件：它把不可变的 FastSim Scenario
+输入转换为机器人 Task，并为未来的 benchmark evaluation 保留边界。其内部
+`behaviour` 分支把机器人 Task 执行为显式、有序的 Motion；`evaluation` 为 benchmark
+评分预留。配置可以只含一个分支或同时包含两个分支，目前明确不实现 evaluation
+execution。官方 FastSim SDK binding 与目标 lifecycle wrapper 仍待实现，因此当前
+入口是内部兼容路径，不能作为已经符合 SDK 合同的证明。
 
 FastSim 负责 Plugin 托管、Observation 与 Geometry
 授权、控制仲裁、安全与 backend 执行；本项目负责 Task、Action、Motion、规划、重试、回滚

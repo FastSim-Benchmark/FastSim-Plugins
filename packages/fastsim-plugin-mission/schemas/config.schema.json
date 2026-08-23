@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "plugin://agent/scenario/config.schema.json",
+  "$id": "plugin://fastsim/mission/config.schema.json",
   "type": "object",
   "required": ["scenario"],
   "properties": {

@@ -1,6 +1,6 @@
 # RuleTask execution
 
-Agent 以 FastSim Scenario Plugin 为目标部署。与 Simulator 无关的 Task 实现位于
+FastSim Mission 以 FastSim Plugin 形式部署。与 Simulator 无关的 Task 实现位于
 `ruletask`，私有 solver 子系统内嵌于 `ruletask.unisolver`。当前
 `scenario.ScenarioPlugin` 入口是兼容 lifecycle；官方 SDK binding 与目标 lifecycle
 尚待完成。本文同步 Task API 继续作为内部/test 接入 seam。
