@@ -1,0 +1,43 @@
+"""Versioned imports for the pre-adapter Scenario contract."""
+
+from scenario.compat.v0_1 import (
+    CONTRACT_ORIGIN,
+    ControlChunk,
+    ControlClient,
+    ControlResult,
+    ControlResultStatus,
+    ControlTicket,
+    GeometryClient,
+    ObservationClient,
+    PlannerClient,
+    PluginCompileContext,
+    PluginPrepareContext,
+    PluginRuntimeContext,
+    PoseResolverClient,
+    RecoveryClient,
+    RecoverySnapshot,
+    ScenarioReadContext,
+    WIRE_COMPATIBLE,
+    encode_control_chunk,
+)
+
+__all__ = [
+    "CONTRACT_ORIGIN",
+    "ControlChunk",
+    "ControlClient",
+    "ControlResult",
+    "ControlResultStatus",
+    "ControlTicket",
+    "GeometryClient",
+    "ObservationClient",
+    "PlannerClient",
+    "PluginCompileContext",
+    "PluginPrepareContext",
+    "PluginRuntimeContext",
+    "PoseResolverClient",
+    "RecoveryClient",
+    "RecoverySnapshot",
+    "ScenarioReadContext",
+    "WIRE_COMPATIBLE",
+    "encode_control_chunk",
+]

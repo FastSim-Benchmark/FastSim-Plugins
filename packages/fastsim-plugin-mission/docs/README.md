@@ -1,0 +1,27 @@
+# Documentation
+
+This is the only documentation tree for the Agent project.
+
+## Start here
+
+- [Architecture overview](architecture/overview.md)
+- [System boundary](interfaces/system-boundary.md)
+- [FastSim Scenario Plugin contract](interfaces/fastsim-plugin.md)
+- [ADR 0006: Scenario Plugin modes](architecture/adr/0006-scenario-plugin-modes.md)
+- [ADR 0007: FastSim adapter and storage boundary](architecture/adr/0007-fastsim-adapter-storage-boundary.md)
+- [Public API](interfaces/public-api.md)
+- [Integration guide](interfaces/integration-guide.md)
+- [Task Configuration V2 design draft](design/task-configuration-v2.md)
+
+## Structure
+
+- `architecture/`: system shape and architectural decisions.
+- `interfaces/`: authoritative Plugin, Task, runtime-storage, adapter, and solver contracts.
+- `components/`: component-level explanations for Task execution and UniSolver.
+- `reference/`: schemas, supported Actions, and implementation audits.
+- `design/`: bilingual proposals that are not yet implemented contracts.
+- `development/`: verification and contributor workflows.
+
+Chinese peers use the `.zh-CN.md` suffix where a document has separate language
+versions. Some established reference documents contain both languages in one
+file.

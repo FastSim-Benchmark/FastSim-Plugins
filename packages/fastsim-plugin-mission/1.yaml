@@ -1,0 +1,59 @@
+Task:
+    robot_joint_binding: #这里是直接拿到对应 robot的关节，不需要在意robot1和具体关节名字哪里来的，在运行时会自动解析出来
+        gripper_l:
+            joint: robot1.left_gripper_joint
+            state:
+                close: 2.0
+        nav_joints: # 这个名字可以随便，但是下面三个名字和顺序必须是固定的，不然传递进去会有问题
+            - forward_joint : robot1.mobile_joint_x
+            - side_joint : robot1.mobile_joint_y
+            - yaw_joint: robot1.mobile_joint_yaw
+    solver: #这里是运动的求解器，求解器的具体定于都在文件里，这里面只是绑定了一个名字，后面会直接用
+        -arm1:
+            type: curobo
+            definition: curobo.yml
+        -arm2:
+            type: curobo
+            definition: curobo.yml
+        -navigation:
+            type: navigation
+            robot_frame: mobile_base_link
+    # 下面有三种分支一种是遥操，一种是我们的task，一种是model
+
+    #首先是我们的task
+    actions:
+        - pick:
+            type: pick
+            motions :
+                apporach: #这代表这使用 pose moion，使用求解器arm1，就能直接算出我们需要的轨迹
+                    motion: pose
+                    pose:
+                        frame: cup_a
+                        source: inline 
+                        data:
+                            position: []
+                            rotation: []
+                    solver: arm1
+                close:
+                    motion : joint
+                    joint: gripper_l
+                    values:
+                        - value1:
+                            type: definition
+                            value: close
+            retry:
+                max:
+                policy:
+                    - case1:
+                        reason: A
+                        retry: pick
+        - nav:
+            type: nav
+            motions :
+                nav :
+                    motion: nav
+                    solver: navigation
+                    nav_joints: nav_joints
+                    target:
+                        x_and_y: [1,2]
+                        yaw : 3.14

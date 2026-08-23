@@ -1,0 +1,7 @@
+- name: top_grasp
+  position: [0.0, 0.0, 0.12]
+  quaternion: [1.0, 0.0, 0.0, 0.0]
+- name: side_grasp
+  position: [0.08, 0.0, 0.04]
+  quaternion: [0.70710678, 0.0, 0.70710678, 0.0]
+

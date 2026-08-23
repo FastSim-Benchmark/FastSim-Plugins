@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent"
+version = "0.1.0"
+description = "FastSim Scenario Plugin with an integrated RuleTask runtime"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{name = "FastSim Contributors"}]
+dependencies = ["PyYAML>=6.0"]
+
+[project.optional-dependencies]
+navigation = ["fastsim-navigation>=0.1.2,<0.2"]
+test = ["pytest>=8", "mypy>=1.11"]
+dev = ["pytest>=8", "mypy>=1.11", "build>=1"]
+
+[project.entry-points."ruletask.unisolver.backends"]
+curobo = "ruletask.unisolver.backends.curobo:CuroboBackend"
+fastsim_navigation = "ruletask.unisolver.backends.fastsim_navigation:FastSimNavigationBackend"
+lula = "ruletask.unisolver.backends.lula:LulaBackend"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+    "scenario*",
+    "ruletask*",
+]
+exclude = ["build*", "dist*", "docs*", "examples*", "tests*"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+
+[tool.setuptools.data-files]
+"." = ["fastsim-plugin.yaml"]
+"presets" = ["presets/default.yaml"]
+"schemas" = ["schemas/config.schema.json"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = [
+    "scenario",
+    "ruletask",
+]
+ignore_missing_imports = true
+show_error_codes = true

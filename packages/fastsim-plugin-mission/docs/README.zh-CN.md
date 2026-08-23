@@ -1,0 +1,26 @@
+# 文档
+
+这是 Agent 项目唯一的文档目录。
+
+## 从这里开始
+
+- [架构概览](architecture/overview.zh-CN.md)
+- [系统边界](interfaces/system-boundary.zh-CN.md)
+- [FastSim Scenario Plugin 契约](interfaces/fastsim-plugin.md#fastsim-plugin-契约)
+- [ADR 0006：Scenario Plugin 模式](architecture/adr/0006-scenario-plugin-modes.md#adr-0006--scenario-plugin-模式)
+- [ADR 0007：FastSim 适配器与存储边界](architecture/adr/0007-fastsim-adapter-storage-boundary.md#adr-0007--fastsim-适配器与存储边界)
+- [公共 API](interfaces/public-api.zh-CN.md)
+- [接入指南](interfaces/integration-guide.md)
+- [Task 配置 V2 设计草案](design/task-configuration-v2.md)
+
+## 目录结构
+
+- `architecture/`：系统结构和架构决策。
+- `interfaces/`：权威的 Plugin、Task、runtime-storage、adapter 与 solver 契约。
+- `components/`：Task execution 和 UniSolver 的组件说明。
+- `reference/`：schema、支持的 Action 和实现审计。
+- `design/`：尚未成为实现契约的双语设计提案。
+- `development/`：验证与贡献流程。
+
+文档存在独立中文版时使用 `.zh-CN.md` 后缀；部分既有参考文档在同一个文件中
+同时包含中英文。

@@ -1,0 +1,33 @@
+schema: fastsim-plugin/1
+id: plugin://agent/scenario
+version: 0.1.0
+kind: control_producer
+
+entrypoint: scenario.plugin:ScenarioPlugin
+
+requires:
+  fastsim_api: ">=1.0,<2.0"
+
+session_defaults:
+  command_groups:
+    required: [arm, gripper]
+    optional: [base]
+
+  observations:
+    rate_hz: 10
+    required:
+      - robot.joint_position
+      - robot.ee_pose
+      - scene.entity_pose
+    optional:
+      - robot.base_pose
+      - scene.articulation_state
+      - scene.contacts
+
+  priority: 100
+  lease:
+    mode: exclusive
+    timeout_s: 5.0
+
+config_schema: ./schemas/config.schema.json
+defaults: ./presets/default.yaml

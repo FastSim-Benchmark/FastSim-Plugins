@@ -1,0 +1,15 @@
+scenario:
+  format_version: 1
+  scene: asset://scenes/tabletop-v1
+  behaviour:
+    program: ./pick_task.yaml
+    bindings:
+      cube: scene://objects/cube
+    planner:
+      manipulation: planner://curobo/default
+    annotations:
+      grasp_selection: best_feasible
+      place_selection: best_feasible
+  evaluation:
+    format_version: 1
+    spec: benchmark://manipulation/pick-v1

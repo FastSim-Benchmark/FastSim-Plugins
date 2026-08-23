@@ -1,0 +1,452 @@
+# 内嵌 UniSolver 内部接口
+
+本文档是私有 `ruletask.unisolver` 子系统的权威内部契约，不是单独受支持的产品
+API。原有根级 package、扁平 scene API 及其兼容别名均不属于本契约。
+
+## 1. 架构边界
+
+UniSolver 从持有它的 Task 接收规范化状态，再路由到一个或多个 solver backend。
+各层所有权严格限定如下：
+
+| 层 | 持有内容 |
+| --- | --- |
+| 仿真器 / 状态 adapter | USD asset 与 prim、frame 发现、不可变物理机器人模型、权威原子 robot/link/joint 状态、铰接正向运动学 |
+| Task 聚合根 | Simulator 访问、精确 revision snapshot、reference-link Planning View 的 compile/project/restore、solver-profile 路由、一个 UniSolver session、取消与端到端清理 |
+| UniSolver core | backend 无关的碰撞形状和 object/link 层级、稳定 ID、revision、带 frame 的 pose、关节观测、机器人根观测 |
+| Solver backend | 机器人运动学模型、关节限制、planning/locked joints、自碰撞模型、末端选择、原生缓存和 solver 特有预处理 |
+
+对于 cuRobo，机器人模型来自它的 YAML/URDF 配置，UniSolver 不复制该模型。
+`JointState.joint_names` 只标识并排列一次观测，不是机器人拓扑的第二个数据源。
+
+对于 Lula，机器人模型来自 Lula robot-description YAML 与 URDF。USD 机器人仍是
+上游仿真 asset，既不是充分的运动学模型输入，也不会被该 backend 消费。
+
+USD 是上游事实来源。Task 持有的 adapter 从中提取碰撞形状和已求解 pose，冻结
+planning snapshot，并只把所需 value 推入 UniSolver。UniSolver 不保留
+Simulator port、callback、仿真器 object、USD prim handle 或传感器 buffer。
+
+当前碰撞契约覆盖刚体，以及 link transform 已由上游求解的铰接物体。柔性体和
+流体不在本契约范围内。
+
+## 2. Package
+
+- `ruletask.unisolver.core`：frame、transform、机器人观测、碰撞 value、错误、capability、
+  `Result` 和 backend registry。
+- `ruletask.unisolver.arm`：backend 无关的机械臂 request、result 和 protocol。
+- `ruletask.unisolver.navigation`：backend 无关的导航 request、result 和 protocol。
+- `ruletask.unisolver.backends.curobo`：cuRobo 配置、转换、生命周期和求解。
+- `ruletask.unisolver.backends.lula`：Isaac Sim Lula IK/FK 配置与 adapter。
+- `ruletask.unisolver.backends.fastsim_navigation`：SE(2) Hybrid A* 导航 adapter。
+- `ruletask.unisolver`：Task 内部使用的聚合 session 与稳定 solver 门面。
+
+子系统 package 不暴露 tensor、CUDA 状态、cuRobo result object 或导航原生
+object。FastSim 部署使用 `scenario`；此处 package 是私有 backend 实现
+契约。
+
+## 3. 通用数据规则
+
+- 长度单位是米，时间单位是秒，角度单位是弧度。
+- 四元数顺序为 `wxyz`，公共 value 会将其归一化。
+- 每个空间观测都带有显式 `FrameId`。
+- 跨 frame 输入会被拒绝，UniSolver 从不猜测 transform。
+- joint-name 顺序具有语义，backend 按名称对齐数值。
+- 稳定公共 value 是 frozen、slotted dataclass，只含 Python scalar、tuple、
+  mapping、enum 和 `Result` variant。
+
+`Transform` 不带 frame，表示 parent-to-child 刚体变换；`Pose` 表示在显式 frame
+中的变换。组合约定为：
+
+```text
+frame_from_child = frame_from_parent * parent_from_child
+```
+
+## 4. 碰撞世界
+
+唯一的公共 3D 环境模型为：
+
+```text
+CollisionWorld
+  CollisionObject
+    CollisionLink
+      CollisionElement
+        CollisionShape
+```
+
+各 value type 等价于：
+
+```python
+@dataclass(frozen=True, slots=True)
+class CollisionElement:
+    collision_id: str
+    geometry: CollisionShape
+    local_pose: Transform = IDENTITY_TRANSFORM
+
+@dataclass(frozen=True, slots=True)
+class CollisionLink:
+    link_id: str
+    collisions: tuple[CollisionElement, ...]
+    object_from_link: Transform = IDENTITY_TRANSFORM
+    revision: int = 0
+
+@dataclass(frozen=True, slots=True)
+class CollisionObject:
+    object_id: str
+    pose: Pose
+    links: tuple[CollisionLink, ...]
+    revision: int = 0
+
+@dataclass(frozen=True, slots=True)
+class CollisionWorld:
+    frame_id: FrameId
+    revision: int
+    objects: tuple[CollisionObject, ...] = ()
+```
+
+`CollisionShape` 严格限定为：
+
+```python
+TriangleMesh | Cuboid | Sphere | Capsule | Cylinder
+```
+
+triangle mesh 通过 `file_path` 引用不可变拓扑，具有三轴 `scale`，还可以提供
+保守的静态 `bounding_radius`。实时更新不会提交变化后的 vertex。
+
+object id 在 world 中唯一，link id 在 object 中唯一，collision id 在整个
+world 中唯一。最终 pose 为：
+
+```text
+world_from_collision =
+    world_from_object
+    * object_from_link
+    * link_from_collision
+```
+
+铰接关节运动后，由上游 adapter 计算 `object_from_link`。UniSolver 只组合
+transform，不保存铰接轴、关节限制或 object 运动学。
+
+## 5. 显式碰撞更新
+
+`CuroboBackend` 保留最近一次显式接受的 source `CollisionWorld`。环境只能通过
+以下方法改变：
+
+```python
+update_collision_world(world)
+upsert_collision_objects(objects, *, world_revision)
+update_object_poses(updates, *, world_revision)
+update_link_poses(updates, *, world_revision)
+remove_collision_objects(object_ids, *, world_revision)
+```
+
+`CollisionWorldConsumer` 是该接口的 backend-neutral Protocol；solver adapter
+以结构化方式实现它，并将保留的数据物化为各自的原生形式。
+
+只含 pose 的 payload 是
+`ObjectPoseUpdate(object_id, pose, object_revision)` 和
+`LinkPoseUpdate(object_id, link_id, object_from_link, link_revision)`。每个
+method 都接受 tuple，因此一次调用中的所有更新会一起成功或一起失败。
+
+- `update_collision_world` 安装完整的权威 snapshot。
+- `upsert_collision_objects` 创建 object 或替换 geometry/topology。
+- `update_object_poses` 用于高频整体刚体更新。
+- `update_link_poses` 用于高频铰接 link 更新。
+- `remove_collision_objects` 删除完整 object。
+
+object/link pose 更新只携带 ID、已求解 transform 和 revision，复用已保留的
+不可变 geometry。mutation 是原子的，返回 `Result[None, WorldUpdateError]`。
+revision 过期、同 revision 内容冲突、ID 缺失、ID 重复和 frame 不一致均返回
+类型化 `Err`。
+
+IK、FK、motion planning 和 MPC step 不读取仿真器，也不修改 source world。
+调用方必须先完成显式更新，再执行需要观察该状态的 solver 操作。
+
+## 6. 机器人观测
+
+UniSolver 暴露两类互不混淆的机器人状态：
+
+```python
+JointState(
+    robot_id,
+    frame_id,
+    joint_names,
+    position,
+    velocity=None,
+    acceleration=None,
+    revision=0,
+)
+
+RobotRootState(
+    robot_id,
+    pose,
+    revision=0,
+    timestamp_s=None,
+)
+```
+
+每次 solve 或控制 step 都提供 `JointState`，backend 不把它当成机器人模型。
+`RobotRootState` 是运动链根在世界中的观测 pose，可通过下列方法显式保留：
+
+```python
+update_robot_root(root) -> Result[None, RobotStateUpdateError]
+```
+
+`RobotRootConsumer` 是该保留状态的 backend-neutral Protocol。
+
+arm request 可以为本次操作提供 `robot_root` snapshot。没有提供时，backend 使用
+最近一次接受的根状态；若从未提供，则在 request frame 中使用单位根。request
+snapshot 不会修改保留的根状态。
+
+保留的 root 和 collision world 必须使用同一 frame。root identity、frame 或
+revision 冲突会被 `update_robot_root` 拒绝。
+
+### Planning View 归一化始终位于 UniSolver 外部
+
+有些物理机器人把原生 root 留在 spawn pose，并用三个 joint 编码 SE(2) carrier。
+这不是 solver backend 约定。Simulator adapter 发布 `PhysicalRobotModel` 和一个
+精确 `PhysicalRobotSnapshot`，不会创造 virtual root 或归一化 carrier。编写侧
+robot/solver binding 只指定稳定的 `reference_link`；Task 持有的中间层不依赖
+robot/joint name 启发式规则，推导并校验唯一 carrier path。
+
+`TaskSolverModelDescriptor` 是配置侧的预期锁，覆盖 solver model ID/digest、兼容的
+physical-model digest、root、joint layout 以及可选 reference link 的 neutral
+transform。已加载 backend 发布权威的 `ArmSolverModelDescriptor`；prepare 会拒绝
+预期锁与实际 solver identity、digest、root、layout、link 或 neutral transform 的
+任何不一致，descriptor 缺失或畸形也是强类型失败。
+
+物理 native root 可以不同于 solver root；所选实际 `ArmSolverReferenceLink` 上的
+neutral transform 定义二者关系并驱动 projection。solver layout 必须使用相同的稳定
+物理 joint ID，因为当前不支持 joint-name remapping。仅当实际 descriptor 声明
+`multi_robot_isolation=True` 时，一个有状态 solver key 才能绑定多个 robot
+instance。planned-carrier binding 仍会被拒绝。
+
+纯 projection compiler 不持有 collision metadata；attachment state 另由
+planning-environment digest 认证。对于非 identity
+binding，单独传入的中间层 `TaskProjectionSafetyEvidenceProvider` 必须返回与
+profile、robot/arm、物理与 solver digest、reference link、carrier-joint ID 及
+compiled projection digest 完全匹配的 attestation；
+`carrier_prefix_preserved` 与 `collision_geometry_preserved` 都必须严格为 true。这项
+证明不能在 `TaskProjectionBinding` 中编写；仅 topology compile 成功或
+configuration boolean 都不构成充分证据。
+
+包括 identity 在内的每个 projected binding 都要求 simulator 实现
+`ProjectedMotionAdmissionPort`。cuRobo 只在
+`CuroboConfig.publish_model_descriptor=True` 时暴露
+`ArmSolverModelDescriptorProvider`，默认不发布；Lula 没有 provider。产品未接入
+safety-evidence/admission 实现，因此 projected 产品路径仍保持关闭。
+
+中间层针对每次请求把 carrier 归一到 neutral，并向 solver 提供本节前述的普通
+`JointState` 与 `RobotRootState`。若 `L` 是参考 link，`S` 是 solver root，则计算：
+
+```text
+T_WS* = T_WL * inverse(T_SL(qn))
+```
+
+goal 与 `CollisionWorld` 保持原 world frame。cuRobo、Lula 与未来 backend 都不会
+收到 `reference_link`、projection kind、SE(2) codec、periodic branch 或
+restoration token。
+
+逆变换依据只存在于请求级不可变 `ProjectionContext`。求解后，Task 校验 request
+identity、digest、revision 与 joint layout，再恢复 `PhysicalJointTrajectory`。对于
+平面 carrier，恢复采用群复合，而不是逐分量加 offset：
+
+```text
+x = x0 + cos(yaw0) * x' - sin(yaw0) * y'
+y = y0 + sin(yaw0) * x' + cos(yaw0) * y'
+yaw_lift = yaw0_lift + yaw'_lift
+```
+
+恢复后的 `TimedTrajectory` 保留 `PhysicalTrajectoryProvenance`：精确 request 与
+publication basis、timestamp、physical/solver model digest、projection/input/context
+digest、reference link、carrier-joint ID、捕获的 carrier position、world frame 和
+native root。在 command submission 时，
+`ProjectedMotionAdmissionPort.submit_projected_motion` 会针对当前 model、world、
+attachment、controller 与 authority basis 原子重验 provenance、获取 carrier hold
+并提交 motion；成功的 port 会持有该资源，直至返回的 motion 进入 terminal result
+或被 cancel。缺少 port 或收到强类型 admission error 都会默认拒绝。Scenario intent
+codec 未实现这道 gate，会明确拒绝物理 provenance。
+
+连续 yaw sample 在同一个请求级连续 lift 上依次 unwrap；恢复结果绝不会在 `-pi`
+和 `+pi` 附近逐点 wrap。未来 planned-goal bridge 必须让普通 target 使用最短有
+符号转角；完整转圈必须显式提供 winding intent。wrapped 输入有歧义或出现意外的
+接近 `2*pi` 跳变时返回强类型失败。
+
+第一版支持 identity 与 `frozen` projection。world-frame pose goal 与 collision
+world 保持不变；指向 carrier coordinate 的 joint goal 会被拒绝。求解前，每个
+carrier velocity 与 acceleration 都必须显式观测为零；缺失 derivative observation
+返回 `CARRIER_NOT_SETTLED`。提交时的 carrier hold 由原子 admission port 持有，而
+不是 Task configuration。projection core 也支持校验 `planned` 恢复，但 Task 当前
+总会在求解前拒绝 planned execution；协调、同步的 base/arm 提交与取消尚未实现。
+
+长期所有权与恢复规则见
+[ADR 0008](../architecture/adr/0008-physical-planning-view-projection.md#adr-0008--物理事实与请求级规划视图投影)。
+
+## 7. 机械臂 solver request
+
+机械臂 request 不包含 scene 或 collision world。支持的 request family 为：
+
+- `IkRequest(goals, current_state, retract_position, collision_policy,
+  robot_root)`；
+- `BatchIkRequest(goals, current_state, retract_position, collision_policy,
+  robot_root)`；
+- `FkRequest(state, link_names, robot_root)`；
+- `PosePlanRequest(start_state, goals, options, collision_policy,
+  robot_root)`；
+- `JointPlanRequest(start_state, goal_state, options, collision_policy,
+  robot_root)`；
+- `ArmMpcStartRequest(waypoints, current_state, collision_policy,
+  use_motion_gen_seed, robot_root)`；
+- `ArmMpcStepRequest(current_state, robot_root)`。
+
+`CollisionPolicy.disabled_collision_ids` 是 request 级 solver 输入。例如主动推动
+门板时，可以只排除门板 collision，同时继续检查把手、柜体和周围环境。它绝不
+修改保留的 source world。
+
+MPC session 保留 waypoint 序列、collision policy、已观察的 world revision、
+robot-root revision 和 state revision。session 运行期间若 object 或铰接 link
+发生移动，应先更新 backend，再调用 `step`。`advance` 只切换当前 waypoint。
+
+## 8. cuRobo 机器人原点转换
+
+cuRobo 要求机器人运动链根固定在原生原点。因此 adapter 会物化 solver 特有
+视图，但不改变公共 world：
+
+```text
+robot_from_world = inverse(world_from_robot)
+robot_from_collision = robot_from_world * world_from_collision
+robot_from_goal = robot_from_world * world_from_goal
+world_from_fk_result = world_from_robot * robot_from_fk_result
+```
+
+world obstacle 和 goal pose 以 robot-root 坐标进入 cuRobo；FK pose 以调用方的
+world frame 返回。joint trajectory 和 command 没有笛卡尔原点，因此在 cuRobo
+adapter 内保持不变。如果 Task 使用 Planning View，则在 cuRobo 返回后由 Task 把
+solver trajectory 恢复到物理 carrier coordinate；backend 对此仍然无感。
+
+`CuroboConfig.publish_model_descriptor` 默认为 `False`，保留 native model 的 lazy
+loading。显式设为 `True` 时，构造阶段加载一次实际 native
+`RobotConfig`/`CudaRobotModel`，发布其 base link、有序 active-joint layout、确定性
+model digest 与唯一的 root identity `ArmSolverReferenceLink`，并让后续
+Motion/IK/MPC 构造复用同一 native configuration。digest 绑定 resolved robot
+configuration 以及已加载的 kinematic map/transform、limit、retract state 和
+collision-sphere fact。native fact 缺失或无法 canonicalize 时默认拒绝，不发布猜测的
+descriptor。该 cuRobo descriptor 不能选择非 root reference。
+
+`CuroboConfig.world_filter_radius` 默认是 `4.0` 米。过滤在转换到 robot-root 坐标
+后执行，使用 primitive 的保守包围范围或 mesh 的静态 `bounding_radius`。设为
+`None` 可关闭过滤。即使 source world revision 不变，root 移动也会使原生碰撞
+视图失效。
+
+机器人 YAML/URDF、planning joints、locked joints、末端配置、自碰撞和机器人
+自身碰撞 geometry 始终完全属于 cuRobo 配置及其 adapter。
+
+## 9. Lula 运动学 backend
+
+`lula` backend 封装独立的 `LulaKinematicsSolver`；它明确不使用
+`ArticulationKinematicsSolver`、USD prim 或 Isaac Sim `Articulation`。完整静态
+配置为：
+
+```python
+LulaConfig(
+    robot_description_path="robot_description.yaml",
+    urdf_path="robot.urdf",
+    end_effector_frame="tool0",
+    meters_per_stage_unit=1.0,
+    position_tolerance=None,
+    orientation_tolerance=None,
+)
+```
+
+Lula robot-description YAML 选择 active/fixed joint，并提供 USD 或 URDF 都没有
+完整表达的 Lula 专用 c-space 数据。URDF 提供运动学树、joint/link 名称和关节
+限制。`end_effector_frame` 必须是 Lula 接受的 URDF frame。对于 Isaac Sim 已支持
+的机器人，这两个文件可以来自 Motion Generation extension 自带的机器人配置；
+求解器仍然不接收 USD 文件。
+
+UniSolver 的规范长度单位是米。`LulaKinematicsSolver` 内部使用 Isaac Sim stage
+unit，因此 `meters_per_stage_unit` 必须与权威 stage 设置一致。adapter 在边界转换
+root pose、goal、tolerance 与 FK 输出；四元数继续使用 `wxyz`。`JointState` 值和
+可选 retract seed 按名称对齐到 Lula active-joint 顺序。每个 request 显式提供
+`RobotRootState`，UniSolver 不读取 Simulator 状态。
+
+该 backend 只声明 `arm.ik` 和 `arm.fk`。Lula IK 不执行碰撞避障，此 adapter 也
+不声明 motion planning、realtime MPC、collision-world 或 attachment 能力。因此，
+当前要求 `arm.motion_planning` 的 Task-owned `SolverRole.ARM` 不能把 Task
+`solver_profile` 路由到 `lula`。内部直接运动学调用方可以通过 registry 创建它，
+并使用 `ArmKinematics` protocol。该边界避免把两点关节插值伪装成经过碰撞检查的
+轨迹。
+
+必须先初始化 Isaac Sim application 及其 extension，再创建 backend。Isaac Sim
+6.0 已把 Motion Generation Lula wrapper 标记为 deprecated；本 adapter 有意只
+适配当前可用的 6.0 API，并且不隐藏其生命周期要求。
+
+## 10. 导航边界
+
+core 不生成平面地图，也不保留 navigation footprint。在 FastSim Plugin 部署中，
+`scenario` 把精确 revision Geometry snapshot 投影为 robot-and-payload
+footprint。costmap projection、高度过滤、rasterization、gap closing、inflation
+与 footprint policy 仍属于上游 navigation adapter，不属于
+`ruletask.unisolver.core`。
+
+当前 `fastsim_navigation` backend 通过 `update_costmap` 接受其 solver 原生公共
+输入 `NavigationCostmap`。上游 navigation adapter 负责产生该 costmap。
+`plan_path` 消费 `NavigationPlanRequest`，且绝不修改地图。独立契约见
+[navigation 接口](navigation.zh-CN.md)。
+
+如果未来某个 navigation backend 直接消费 `CollisionWorld`，其 map projection
+仍必须位于 backend 代码中，不能加入 `ruletask.unisolver.core`。
+
+## 11. Backend 生命周期与 registry
+
+backend 通过 `ruletask.unisolver.backends` entry-point group 发现。内置稳定 ID 为
+`curobo`、`lula` 和 `fastsim_navigation`。
+
+```python
+match registry.create("curobo", config):
+    case Ok(solver):
+        use(solver)
+    case Err(error):
+        handle(error)
+```
+
+capability 由 `SolverDescriptor` 声明，不能通过缺失 method 猜测不支持的功能。
+backend instance 默认非线程安全，其可变原生状态由 instance lock 保护。关闭
+backend 或 session 是幂等操作。
+
+Task 使用不可变 `SolverSpec` 创建 session。session 状态机为：
+
+```text
+created --prepare()--> prepared --close()--> closed
+```
+
+`prepare()` 幂等，并构建已配置的 navigation backend；arm backend 仍保持原生
+资源懒初始化。prepare 前、close 后，或 Task 尚未为所选 solver key 应用 context
+时，planning 都会明确拒绝。`close()` 按 spec 逆序访问所持有 backend，尝试全部
+清理，并报告第一个类型化 cleanup failure。
+
+每次 Task 集成的 arm 求解前，`apply_arm_context` 都转发一个原子的
+`ArmPlanningContext` envelope：
+
+```text
+revision + CollisionWorld + RobotRootState + RobotAttachmentState
+```
+
+envelope 拒绝 revision 回退和同 revision 内容冲突。backend 必须先校验完整候选，
+再修改任何保留字段。粒度较细的 world/root mutation 会使已接受 envelope 失效，
+避免后续代码把部分更新状态误认为精确 Task snapshot。
+
+cuRobo 当前以 `unsupported_attachments` 明确拒绝非空
+`RobotAttachmentState`，且不声明 `world.attachment_control`。这是有意的安全
+边界，不是静默忽略输入。
+
+cuRobo 将 CUDA/原生 solver 创建延迟到第一次对应的 IK、MotionGen 或 MPC 操作。
+`fastsim_navigation` 使用显式 `build`、`rebuild`、`update_costmap` 和 `close`。
+Lula 在 Isaac Sim 初始化完成后，于 backend 创建时加载原生机器人模型。
+
+## 12. 已删除接口
+
+`PlanningScene`、`Obstacle`、`Mesh`、`AttachedGeometry`、`WorldObjectState`、
+request 级 `scene` 以及 `update_world` 均不存在兼容入口。调用方必须构造
+`CollisionWorld`、使用 `TriangleMesh`、显式 mutation world，并提交不带 scene
+的 arm request。
+
+这是有意的单轨设计：环境只有一种模型和一种 mutation 路径，因此 solver 调用
+不会意外使用与 backend 保留状态不同的 world。

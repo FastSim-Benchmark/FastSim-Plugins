@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plugin://agent/scenario/config.schema.json",
+  "type": "object",
+  "required": ["scenario"],
+  "properties": {
+    "scenario": {
+      "type": "object",
+      "required": ["format_version", "scene"],
+      "anyOf": [
+        {"required": ["behaviour"]},
+        {"required": ["evaluation"]}
+      ],
+      "properties": {
+        "format_version": {"const": 1},
+        "scene": {"type": "string", "minLength": 1, "format": "resource"},
+        "behaviour": {"$ref": "#/$defs/behaviour"},
+        "evaluation": {"$ref": "#/$defs/evaluation"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "behaviour": {
+      "type": "object",
+      "required": ["program", "bindings"],
+      "properties": {
+        "program": {"type": "string", "minLength": 1, "format": "resource"},
+        "bindings": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"minLength": 1},
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "format": "scene-entity-reference"
+          }
+        },
+        "planner": {
+          "type": "object",
+          "properties": {
+            "navigation": {"type": "string", "minLength": 1, "format": "resource"},
+            "manipulation": {"type": "string", "minLength": 1, "format": "resource"}
+          },
+          "additionalProperties": false
+        },
+        "annotations": {
+          "type": "object",
+          "properties": {
+            "grasp_selection": {"const": "best_feasible"},
+            "place_selection": {"const": "best_feasible"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "evaluation": {
+      "type": "object",
+      "required": ["format_version", "spec"],
+      "properties": {
+        "format_version": {"const": 1},
+        "spec": {"type": "string", "minLength": 1, "format": "resource"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

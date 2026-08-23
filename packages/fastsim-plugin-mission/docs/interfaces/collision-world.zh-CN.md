@@ -1,0 +1,172 @@
+# 碰撞世界与机器人根位姿契约
+
+本文档定义 UniSolver backend 共用的稳定碰撞输入，也是唯一的公共 3D 环境表示。
+
+## 所有权边界
+
+上游仿真器或机器人状态提供方负责 USD 数据、坐标系发现、铰接正向运动学以及
+权威实时状态。上游向 UniSolver 提交规范化的 object pose、已经求解完成的
+铰接 link pose、静态碰撞几何、机器人关节观测和机器人运动链根位姿。
+UniSolver 保留最近一次显式接受的碰撞世界，但不会成为仿真状态的权威来源。
+
+机器人拓扑、关节限制、planning joints、locked joints、自碰撞、末端 link，以及
+arm planner 使用的机器人碰撞模型属于 backend 配置。对于 cuRobo，它们来自
+cuRobo 的 YAML/URDF 配置。用于投影导航 footprint 的粗略机器人 geometry 则来自
+FastSim Geometry Service，不作为 navigation 自己持有的第二份机器人模型保存。
+
+## FastSim Geometry snapshot 来源
+
+`scenario` 在求解所用的精确 Observation revision 下，请求静态 entity/link
+collision model 与完整实时 root/link pose。静态 model 按 entity ID、geometry
+revision 与 SHA-256 cache；每个带 profile 的求解前都会重新请求实时 pose。adapter
+校验响应并物化完整、不可变的 `CollisionWorld` 后才调用 Planner；service client
+永远不会进入 UniSolver。
+
+Plugin snapshot 可以同时包含当前机器人、环境与 Task-bound object。其中的
+`robot_entity_id` 与 attachment 集合告诉 Planner 哪些 object 会随机器人移动，
+不得把它们当作普通 world obstacle。导航会把这些选中的 collision element 投影进
+请求 footprint；arm 规划 adapter 则根据 planner 的 robot-model 契约把它们与环境
+world 分开。
+
+## 不可变碰撞层级
+
+公共层级为：
+
+```text
+CollisionWorld
+  CollisionObject
+    CollisionLink
+      CollisionElement
+        CollisionShape
+```
+
+`CollisionShape` 为 `TriangleMesh | Cuboid | Sphere | Capsule | Cylinder`。
+几何提交后保持不可变。刚体和铰接物体的实时运动只更新 object/link pose；替换
+几何必须显式 upsert 整个 object。
+
+```python
+from ruletask.unisolver.core import (
+    CollisionElement,
+    CollisionLink,
+    CollisionObject,
+    CollisionWorld,
+    Cuboid,
+    Err,
+    FrameId,
+    Ok,
+    Pose,
+    Transform,
+)
+
+frame = FrameId.world()
+world = CollisionWorld(
+    frame_id=frame,
+    revision=1,
+    objects=(
+        CollisionObject(
+            object_id="cabinet",
+            pose=Pose(frame, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            links=(
+                CollisionLink(
+                    link_id="door",
+                    object_from_link=Transform(),
+                    collisions=(
+                        CollisionElement(
+                            collision_id="cabinet/door/collision/0",
+                            geometry=Cuboid((0.8, 0.05, 1.2)),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+)
+```
+
+碰撞体最终的世界位姿为：
+
+```text
+world_from_collision =
+    world_from_object
+    * object_from_link
+    * link_from_collision
+```
+
+铰接关节运动后，由上游计算 `object_from_link`。UniSolver 只组合确定性的刚体
+变换，不保存铰接轴和限制，也不执行铰接正向运动学。
+
+object id 在 world 中唯一，link id 在 object 中唯一，collision id 在完整
+world 中唯一。所有长度使用米、时间使用秒、四元数顺序为 `wxyz`。
+
+## 显式更新
+
+`CuroboBackend` 接受完整 source world 和只改变 pose 的增量更新：
+
+```python
+def require_update(result):
+    match result:
+        case Ok():
+            return
+        case Err(error):
+            handle(error)
+
+
+require_update(solver.update_collision_world(world))
+require_update(solver.upsert_collision_objects(objects, world_revision=2))
+require_update(solver.update_object_poses(updates, world_revision=3))
+require_update(solver.update_link_poses(updates, world_revision=4))
+require_update(solver.remove_collision_objects(ids, world_revision=5))
+```
+
+所有 mutation API 都是原子的，并返回 `Result[None, WorldUpdateError]`。未知 ID、
+重复 ID、frame 不一致、revision 倒退，以及同 revision 内容冲突均返回类型化
+`Err`。solve 调用不修改 source world；显式更新之后，可以在下一次求解时惰性
+刷新 backend-native materialization。
+
+## 机器人根状态与 cuRobo 坐标
+
+cuRobo 将机器人固定在原生坐标原点，因此 UniSolver 还接受动态运动链根观测：
+
+```python
+from ruletask.unisolver.core import RobotRootState
+
+root = RobotRootState(
+    robot_id="robot",
+    pose=Pose(frame, (10.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+    revision=7,
+)
+require_update(solver.update_robot_root(root))
+```
+
+`RobotRootState` 不是机器人模型。它只包含机器人 ID、世界坐标中的根位姿、
+revision 和可选 timestamp。请求可以直接携带 `robot_root`；否则 backend 使用
+最近一次显式接受的根状态。两者都不存在时，backend 在 request frame 中使用
+单位根位姿。
+
+cuRobo adapter 派生：
+
+```text
+robot_from_world = inverse(world_from_robot)
+robot_from_collision = robot_from_world * world_from_collision
+robot_from_goal = robot_from_world * world_from_goal
+```
+
+cuRobo 返回的 FK pose 通过 `world_from_robot * robot_from_result` 转回世界坐标。
+关节轨迹和关节命令不需要空间变换。
+
+`world_filter_radius` 只在碰撞几何进入 robot-root frame 后应用。primitive 和
+triangle mesh 的静态 `bounding_radius` 都按保守包围范围判断。mesh 未提供
+该范围时退化为使用 collision origin。几何和包围范围只保留一次，实时更新仍然
+只上传 pose。
+
+即使 source world revision 不变，机器人根移动也会使所有 cuRobo world view
+失效。缓存标识包含完整 source world、根位姿及其 revision、collision policy
+和 backend filter 配置。
+
+## 导航边界
+
+UniSolver 的权威公共输入仍是 3D `CollisionWorld`。投影、高度过滤、栅格化、
+inflation 和 footprint policy 属于导航 solver 层。`fastsim_navigation` backend
+当前以 `NavigationCostmap` 作为公共 solver 输入，由上游 navigation adapter
+生成。未来可以为该 backend 增加直接 3D 输入，但 projection 仍不能进入
+`ruletask.unisolver.core`。

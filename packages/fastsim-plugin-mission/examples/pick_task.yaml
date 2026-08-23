@@ -1,0 +1,52 @@
+format_version: 1
+name: pick_cube_with_recovery
+actions:
+  - name: pick_cube
+    type: pick
+    robot: mobile_manipulator
+    motions:
+      pre_grasp:
+        kind: pose
+        arm: left_arm
+        solver_profile: default
+        pose:
+          source: local
+          frame: object
+          data: poses/pick_cube.yaml
+          object: cube
+      grasp:
+        kind: pose
+        arm: left_arm
+        solver_profile: default
+        pose:
+          source: local
+          frame: object
+          data: poses/pick_cube.yaml
+          object: cube
+      close:
+        kind: joints
+        arm: left_arm
+        joints:
+          finger_left: 0.0
+          finger_right: 0.0
+        attachment:
+          operation: attach
+          object: cube
+          link: body
+      lift:
+        kind: pose
+        arm: left_arm
+        solver_profile: default
+        pose:
+          source: inline
+          frame: ee
+          data:
+            - name: lift_120mm
+              position: [0.0, 0.0, 0.12]
+              quaternion: [1.0, 0.0, 0.0, 0.0]
+      orient: null
+policy:
+  retry:
+    max_attempts: 2
+  snapshot:
+    enabled: true
