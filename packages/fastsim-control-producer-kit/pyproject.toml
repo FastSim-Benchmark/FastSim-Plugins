@@ -13,7 +13,7 @@ authors = [
   { name = "Hofee", email = "lexhofee@gmail.com" },
 ]
 dependencies = [
-  "fastsim==0.1.0a0",
+  "fastsim==0.1.0a1",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -21,4 +21,3 @@ packages = ["src/fastsim_control_producer"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
-

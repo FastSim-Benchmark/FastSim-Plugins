@@ -89,6 +89,7 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
     assert project["name"] == package.distribution
     assert project["version"] == "0.1.0"
     assert project["license"] == "LicenseRef-Pending"
+    assert "fastsim==0.1.0a1" in project["dependencies"]
     entry_points = project["entry-points"]
     assert entry_points == {
         "fastsim.components": {
@@ -141,7 +142,7 @@ def test_catalog_digest_and_manifest_runtime_provenance_are_exact(package: Runti
 
 
 @pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
-def test_manifest_compiles_config_derived_exact_access(package: RuntimePackage, tmp_path: Path) -> None:
+def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: RuntimePackage, tmp_path: Path) -> None:
     resolver = ResourceResolver(
         trusted_roots=[package.index_path.parent, tmp_path],
         cache_dir=tmp_path / "cache",
@@ -171,10 +172,17 @@ def test_manifest_compiles_config_derived_exact_access(package: RuntimePackage, 
         }
     )
     plugin = thaw(compiled.effective)["plugins"]["source"]
-    assert plugin["bindings"] == {"robot": "robots.arm"}
-    assert plugin["access"]["control"] == {"robot": ["arm"]}
-    assert plugin["access"]["services"] == ["control.targets"]
-    assert plugin["access"]["observe"] == ["robot.joint_position"]
+    assert plugin["bindings"] == {"arm": "robots.arm"}
+    assert plugin["access"]["control"] == {"arm": ["arm"]}
+    assert plugin["access"]["services"] == ["control", "control.targets"]
+    assert plugin["access"]["observe"] == []
+    assert plugin["config"] == {}
+
+
+def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
+    for directory in ("fastsim-control-producer-kit", "fastsim-control-source-conformance"):
+        metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
+        assert metadata["project"]["dependencies"] == ["fastsim==0.1.0a1"]
 
 
 @pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)

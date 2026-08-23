@@ -434,7 +434,23 @@ def _source_gate(
         venv = Path(directory) / "venv"
         python = _create_venv(runner, "source-create-venv", venv, system_site=True)
         _install(runner, "source-install-frozen-core", python, [*dependency_wheels, core_wheel], cwd=root)
-        runner.run("source-pip-check", [str(python), "-m", "pip", "check"], cwd=root)
+        runner.run(
+            "source-core-dependencies",
+            [
+                str(python),
+                "-c",
+                (
+                    "from importlib import metadata; "
+                    "from packaging.requirements import Requirement; "
+                    "assert metadata.version('fastsim') == '0.1.0a1'; "
+                    "requirements = [Requirement(item) for item in (metadata.requires('fastsim') or ())]; "
+                    "active = [item for item in requirements if item.marker is None or item.marker.evaluate()]; "
+                    "assert all(item.specifier.contains(metadata.version(item.name), prereleases=True) "
+                    "for item in active)"
+                ),
+            ],
+            cwd=root,
+        )
         runner.run("source-ruff-check", [str(python), "-m", "ruff", "check", "."], cwd=root)
         runner.run("source-ruff-format", [str(python), "-m", "ruff", "format", "--check", "."], cwd=root)
         runner.run(

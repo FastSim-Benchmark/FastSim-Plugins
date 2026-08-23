@@ -5,8 +5,9 @@ pythonpath = [
   "packages/fastsim-plugin-model/src",
   "packages/fastsim-plugin-teleop/src",
   "packages/fastsim-control-source-conformance/src",
+  "templates/minimal-control-plugin/src",
 ]
-testpaths = ["packages", "tests"]
+testpaths = ["packages", "templates/minimal-control-plugin/tests", "tests"]
 
 [tool.ruff]
 target-version = "py311"

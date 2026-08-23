@@ -5,5 +5,4 @@ components:
     releases:
       0.1.0:
         manifest: teleop.yaml
-        sha256: cb99288545e3604f7519996082c8c1911e44c090d592bda4fed0b6b6b557d7e8
-
+        sha256: 89448ce18e9f060fbf9e60e3187b2262ea99d547f0ccdc3ad21d1fb34af26ac5

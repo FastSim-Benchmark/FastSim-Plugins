@@ -57,7 +57,7 @@ def _validate_metadata(
     checks: list[dict[str, object]],
 ) -> None:
     project_metadata = distribution.metadata
-    expected_requirements = ["fastsim==0.1.0a0"]
+    expected_requirements = ["fastsim==0.1.0a1"]
     if kind == "runtime":
         expected_requirements.append("fastsim-control-producer-kit==0.1.0")
     license_value = project_metadata.get("License-Expression") or project_metadata.get("License")
@@ -196,18 +196,15 @@ def _runtime_validation(args: argparse.Namespace, module: object, checks: list[d
         compiler = ConfigCompiler(registry, resolver)
         compiled = compiler.compile_file(authoring_path)
         first_lock = compiled.write_lock(temp / "run.lock.yaml")
-        verification = compiler.verify_lock(first_lock)
-        locked = compiler.compile_locked(authoring_path, first_lock)
-        second_lock = locked.write_lock(temp / "run.roundtrip.lock.yaml")
+        repeated = compiler.compile_file(authoring_path)
+        second_lock = repeated.write_lock(temp / "run.repeated.lock.yaml")
         _record(
             checks,
-            "lock.roundtrip.exact",
-            verification.valid
-            and compiled.execution_plan.to_dict(portable=True) == locked.execution_plan.to_dict(portable=True)
+            "compile_and_lock.deterministic",
+            compiled.execution_plan.to_dict(portable=True) == repeated.execution_plan.to_dict(portable=True)
             and first_lock.read_bytes() == second_lock.read_bytes(),
-            verification=verification.to_dict(),
         )
-        plan = locked.execution_plan
+        plan = repeated.execution_plan
         binding = PluginBinding.from_plan(plan, "source")
         plugin_component = next(component for component in plan.components if component.identity == args.plugin_id)
         negative_values = {

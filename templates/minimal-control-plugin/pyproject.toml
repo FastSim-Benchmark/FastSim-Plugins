@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-plugin-example"
+version = "0.1.0"
+description = "Minimal FastSim control-source lifecycle template"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = [
+  "fastsim==0.1.0a1",
+  "fastsim-control-producer-kit==0.1.0",
+]
+
+[project.entry-points."fastsim.components"]
+"fastsim.example" = "fastsim_plugin_example.catalog:component_index"
+
+[project.entry-points."fastsim.plugins"]
+"fastsim.example" = "fastsim_plugin_example.factory:plugin_factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_plugin_example"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/pyproject.toml", "/src", "/tests"]

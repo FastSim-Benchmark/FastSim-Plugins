@@ -5,5 +5,4 @@ components:
     releases:
       0.1.0:
         manifest: model.yaml
-        sha256: 826ec755f86b8e5038909543d241ae2890502100ea5069e2cfac6f4faf4c9533
-
+        sha256: c63a995bc3a1073a85a9ad12d7b851e27b8da13db5bfe576f2568661686369c3
