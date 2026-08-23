@@ -1,0 +1,10 @@
+schema: fastsim-component/1
+id: robot://example/readme-arm
+version: 1.0.0
+kind: robot
+semantics:
+  groups:
+    arm: [joint1, joint2]
+  joints: [joint1, joint2]
+variants:
+  "*": {}

@@ -1,0 +1,18 @@
+schema: fastsim/2
+name: plugin-readme-quickstart
+backend: pybullet
+
+scenario:
+  scene:
+    robots:
+      arm:
+        use: robot://example/readme-arm
+
+control:
+  precedence: [policy]
+
+plugins:
+  policy:
+    use: plugin://fastsim/model
+    bindings:
+      arm: arm

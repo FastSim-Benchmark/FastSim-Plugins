@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  robot://example/readme-arm:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: robot.yaml
+        sha256: 2d8c0bcf2c8314431cbb5fbd2be0acf49b75c38192d62bef1131fe17a7f61760
