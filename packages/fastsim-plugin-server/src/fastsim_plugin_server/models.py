@@ -1,0 +1,224 @@
+"""Strict HTTP v1 request DTOs."""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator
+
+EntityId = Annotated[
+    str,
+    StringConstraints(
+        min_length=1,
+        max_length=256,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$",
+    ),
+]
+GroupId = Annotated[
+    str,
+    StringConstraints(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$",
+    ),
+]
+FrameId = EntityId
+VersionedId = Annotated[
+    str,
+    StringConstraints(
+        min_length=3,
+        max_length=128,
+        pattern=r"^[a-z][a-z0-9_.-]*@[1-9][0-9]*$",
+    ),
+]
+UnitId = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9*/^_.-]*$"),
+]
+
+
+class StrictDto(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class EmptyRequest(StrictDto):
+    pass
+
+
+class StepRequest(StrictDto):
+    count: int = Field(default=1, ge=1, le=10_000, strict=True)
+
+
+class JointPathRequest(StrictDto):
+    actor: EntityId
+    group: GroupId
+    path: list[list[float]] = Field(min_length=1, max_length=4096)
+    dt: float = Field(gt=0.0, le=10.0)
+    preempt: bool = Field(default=False, strict=True)
+    timeout_s: float | None = Field(default=None, gt=0.0, le=3600.0)
+
+    @field_validator("dt", "timeout_s")
+    @classmethod
+    def finite_scalar(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("numeric values must be finite")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def bounded_finite_path(cls, path: list[list[float]]) -> list[list[float]]:
+        axis_count: int | None = None
+        total_values = 0
+        for frame in path:
+            if not 1 <= len(frame) <= 256:
+                raise ValueError("each path frame must contain 1 to 256 axes")
+            if axis_count is None:
+                axis_count = len(frame)
+            elif len(frame) != axis_count:
+                raise ValueError("all path frames must have the same axis count")
+            total_values += len(frame)
+            for value in frame:
+                if isinstance(value, bool) or not math.isfinite(value):
+                    raise ValueError("joint path values must be finite numbers")
+                if abs(value) > 1.0e9:
+                    raise ValueError("joint path value exceeds the transport bound")
+        if total_values > 262_144:
+            raise ValueError("joint path exceeds 262144 numeric values")
+        return path
+
+
+class ControlFrameRequest(StrictDto):
+    time_from_start_s: float = Field(ge=0.0, le=3600.0)
+    axes: list[GroupId] = Field(min_length=1, max_length=256)
+    values: list[float] = Field(min_length=1, max_length=256)
+    units: list[UnitId] = Field(min_length=1, max_length=256)
+    frame: FrameId | None = None
+
+    @field_validator("time_from_start_s")
+    @classmethod
+    def finite_time(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("frame time must be finite")
+        return value
+
+    @field_validator("values")
+    @classmethod
+    def finite_values(cls, values: list[float]) -> list[float]:
+        if any(isinstance(value, bool) or not math.isfinite(value) or abs(value) > 1.0e9 for value in values):
+            raise ValueError("frame values must be finite and within the transport bound")
+        return values
+
+
+class PhysicalTrackRequest(StrictDto):
+    entity_id: EntityId
+    resource_group: GroupId
+    controller: VersionedId
+    command_space: VersionedId
+    frames: list[ControlFrameRequest] = Field(min_length=1, max_length=4096)
+    interpolation: Literal["zero_order_hold", "linear"] = "zero_order_hold"
+    semantics: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("frames")
+    @classmethod
+    def coherent_timeline(cls, frames: list[ControlFrameRequest]) -> list[ControlFrameRequest]:
+        if frames[0].time_from_start_s != 0.0:
+            raise ValueError("track timeline must start at 0 seconds")
+        baseline = (frames[0].axes, frames[0].units, frames[0].frame)
+        previous = -1.0
+        for frame in frames:
+            if frame.time_from_start_s <= previous:
+                raise ValueError("track frame times must be strictly increasing")
+            if len(frame.axes) != len(frame.values) or len(frame.units) != len(frame.axes):
+                raise ValueError("track axes, values, and units must have identical lengths")
+            if len(set(frame.axes)) != len(frame.axes):
+                raise ValueError("track axes must be unique")
+            if (frame.axes, frame.units, frame.frame) != baseline:
+                raise ValueError("track axes, units, and frame must remain stable")
+            previous = frame.time_from_start_s
+        return frames
+
+    @field_validator("semantics")
+    @classmethod
+    def bounded_semantics(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        _validate_json_value(value)
+        return value
+
+
+class PhysicalTracksRequest(StrictDto):
+    tracks: list[PhysicalTrackRequest] = Field(min_length=1, max_length=64)
+    preempt: bool = Field(default=False, strict=True)
+    timeout_s: float | None = Field(default=None, gt=0.0, le=3600.0)
+
+    @field_validator("timeout_s")
+    @classmethod
+    def finite_timeout(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("timeout must be finite")
+        return value
+
+    @field_validator("tracks")
+    @classmethod
+    def bounded_non_overlapping_tracks(cls, tracks: list[PhysicalTrackRequest]) -> list[PhysicalTrackRequest]:
+        resources = [(track.entity_id, track.resource_group) for track in tracks]
+        if len(set(resources)) != len(resources):
+            raise ValueError("tracks cannot overlap one actuator resource")
+        if sum(len(track.frames) for track in tracks) > 16_384:
+            raise ValueError("tracks exceed the 16384-frame request limit")
+        return tracks
+
+
+def _validate_json_value(value: JsonValue, *, depth: int = 0, budget: list[int] | None = None) -> None:
+    if depth > 12:
+        raise ValueError("semantics exceeds the nesting-depth limit")
+    remaining = [4096] if budget is None else budget
+    remaining[0] -= 1
+    if remaining[0] < 0:
+        raise ValueError("semantics exceeds the entry-count limit")
+    if value is None or type(value) in {bool, int}:
+        return
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError("semantics contains a non-finite number")
+        return
+    if type(value) is str:
+        if len(value.encode("utf-8")) > 4096:
+            raise ValueError("semantics contains an oversized string")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _validate_json_value(item, depth=depth + 1, budget=remaining)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not key or len(key.encode("utf-8")) > 256:
+                raise ValueError("semantics contains an invalid key")
+            _validate_json_value(item, depth=depth + 1, budget=remaining)
+        return
+    raise ValueError("semantics contains a non-JSON value")
+
+
+_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def validate_idempotency_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not _IDEMPOTENCY_KEY.fullmatch(value):
+        raise ValueError("idempotency key must match [A-Za-z0-9._:-]{1,128}")
+    return value
+
+
+__all__ = (
+    "EmptyRequest",
+    "ControlFrameRequest",
+    "EntityId",
+    "FrameId",
+    "GroupId",
+    "JointPathRequest",
+    "PhysicalTrackRequest",
+    "PhysicalTracksRequest",
+    "StepRequest",
+    "validate_idempotency_key",
+)

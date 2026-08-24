@@ -14,6 +14,7 @@ FastSim Plugins 是 FastSim 官方运行时插件和控制源共享小型库的�
 | `fastsim-control-source-conformance` | 面向已安装发行包的公共一致性测试工具 | 已实现的测试库 |
 | `fastsim-plugin-model` | 模型控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚不加载或推理模型 |
 | `fastsim-plugin-teleop` | 遥操作控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚无硬件驱动和控制循环 |
+| `fastsim-plugin-server` | 面向直接应用开发与服务部署的异步 `fastsim-http/1` 传输层 | 已实现生命周期、控制、Operation、状态、场景、坐标系与 RGB 接口 |
 
 两个运行时插件都精确发布两组 entry point：
 
@@ -29,14 +30,15 @@ FastSim 通过这些已安装入口发现插件，不需要修改 FastSim 源码
 | 项目 | 支持版本 |
 | --- | --- |
 | Python | `>=3.11,<3.13` |
-| FastSim | 精确为 `0.1.0a1` |
+| FastSim | `0.1.0a3` |
 | Plugin Runtime API | `fastsim-plugin-runtime/1` |
 | Plugin Component Schema | `fastsim-component/2` |
 | 官方插件与辅助包 | `0.1.0` |
 
-四个发行包都固定依赖 `fastsim==0.1.0a1`。Model 和 Teleop 还固定依赖
+四个控制插件/辅助发行包固定依赖 `fastsim==0.1.0a3`。Model 和 Teleop 还固定依赖
 `fastsim-control-producer-kit==0.1.0`。如果需要另一版 FastSim 契约，应使用独立
-环境，不要强行覆盖这些版本约束。
+环境，不要强行覆盖这些版本约束。HTTP Server 接受兼容的
+`fastsim>=0.1.0a3,<0.2` Application API 修订。
 
 ## 安装官方插件
 
@@ -46,7 +48,7 @@ Python 3.11 或 3.12 环境，安装匹配的 FastSim，再按应用需要安装
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a1-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a3-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 python -m pip install \
@@ -69,7 +71,7 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` 必须输出 `fastsim 0.1.0a1`。`doctor` 会报告当前包和 Python
+`fastsim --version` 必须输出 `fastsim 0.1.0a3`。`doctor` 会报告当前包和 Python
 安装信息；其中 `backend_integration` 是安装诊断字段，不能代替真实仿真器运行
 验收。
 
@@ -80,6 +82,7 @@ fastsim doctor --json
 
 - [`examples/quickstart/run.yaml`](examples/quickstart/run.yaml)
 - [`examples/quickstart/robot-index.yaml`](examples/quickstart/robot-index.yaml)
+- [`examples/quickstart/source-project.yaml`](examples/quickstart/source-project.yaml)，用于源码仓库的确定性冒烟测试，并关闭已安装包发现
 
 完整 Run 配置如下：
 
@@ -115,7 +118,7 @@ plugins:
 
 ## FastSim CLI 工作流
 
-FastSim `0.1.0a1` 只有四个顶层命令：
+FastSim `0.1.0a3` 只有四个顶层命令：
 
 ```text
 fastsim doctor
@@ -145,6 +148,7 @@ fastsim config validate examples/quickstart/run.yaml \
 
 ```bash
 fastsim config validate examples/quickstart/run.yaml \
+  --project examples/quickstart/source-project.yaml \
   --registry examples/quickstart/robot-index.yaml \
   --registry packages/fastsim-plugin-model/src/fastsim_plugin_model/catalog/index.yaml \
   --offline \
@@ -288,7 +292,7 @@ FastSim-Plugins/
 
 ## 开发环境
 
-针对 FastSim `0.1.0a1`，用 editable 模式安装正在开发的包：
+针对 FastSim `0.1.0a3`，用 editable 模式安装正在开发的包：
 
 ```bash
 python -m pip install -e packages/fastsim-control-producer-kit
@@ -367,7 +371,7 @@ Rule-based 插件可以解释 action 程序，Model 插件可以解码模型输�
 - Model 和 Teleop 是生命周期骨架，不是完整控制产品；
 - 目前不宣称已发布到 Python 包索引，安装步骤使用源码仓库；
 - 快速示例机器人是编译期元数据，不是物理资产；
-- FastSim `0.1.0a1` 校验某些完全由 `scenario_aliases` 推导 bindings 的 V2 插件
+- FastSim `0.1.0a3` 校验某些完全由 `scenario_aliases` 推导 bindings 的 V2 插件
   Lock 时，可能误报推导 binding 来源不匹配。本文验证的 quick start 使用显式
   binding，其 Lock 校验通过。剩余推导 binding 情况属于 FastSim Core 问题，本
   仓库不会越界修改 Core；

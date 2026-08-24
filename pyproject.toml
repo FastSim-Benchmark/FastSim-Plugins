@@ -5,6 +5,7 @@ pythonpath = [
   "packages/fastsim-plugin-model/src",
   "packages/fastsim-plugin-teleop/src",
   "packages/fastsim-control-source-conformance/src",
+  "packages/fastsim-plugin-server/src",
   "templates/minimal-control-plugin/src",
 ]
 testpaths = ["packages", "templates/minimal-control-plugin/tests", "tests"]

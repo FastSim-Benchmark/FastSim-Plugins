@@ -57,7 +57,7 @@ def _validate_metadata(
     checks: list[dict[str, object]],
 ) -> None:
     project_metadata = distribution.metadata
-    expected_requirements = ["fastsim==0.1.0a1"]
+    expected_requirements = ["fastsim==0.1.0a3"]
     if kind == "runtime":
         expected_requirements.append("fastsim-control-producer-kit==0.1.0")
     license_value = project_metadata.get("License-Expression") or project_metadata.get("License")

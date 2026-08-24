@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "examples" / "quickstart" / "run.yaml"
 ROBOT_INDEX = ROOT / "examples" / "quickstart" / "robot-index.yaml"
 MODEL_INDEX = ROOT / "packages" / "fastsim-plugin-model" / "src" / "fastsim_plugin_model" / "catalog" / "index.yaml"
+SOURCE_PROJECT = ROOT / "examples" / "quickstart" / "source-project.yaml"
 
 
 def _cli(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -28,6 +29,8 @@ def _json_cli(*arguments: str) -> dict[str, object]:
 
 def _source_registry_arguments() -> tuple[str, ...]:
     return (
+        "--project",
+        str(SOURCE_PROJECT),
         "--registry",
         str(ROBOT_INDEX),
         "--registry",

@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from fastsim_plugin_server.cli import build_parser, main
+from fastsim_plugin_server.contract import read_token_file
+
+
+def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
+    help_text = build_parser().format_help()
+    assert "--workers" not in help_text
+    assert "--reload" not in help_text
+    assert "--token " not in help_text
+    assert "--token-file" in help_text
+    assert "--tls-cert-file" in help_text
+    assert "--tls-key-file" in help_text
+
+
+def test_token_file_must_be_private_and_bounded(tmp_path: Path) -> None:
+    token_file = tmp_path / "server.token"
+    token_file.write_text("x" * 32, encoding="utf-8")
+    token_file.chmod(0o600)
+    assert read_token_file(token_file) == "x" * 32
+    token_file.chmod(0o644)
+    with pytest.raises(ValueError, match="group or other"):
+        read_token_file(token_file)
+    token_file.chmod(0o600)
+    link = tmp_path / "server-link.token"
+    link.symlink_to(token_file)
+    with pytest.raises(OSError):
+        read_token_file(link)
+
+
+def test_cli_forces_single_worker_and_safe_uvicorn_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    application = object()
+    captured: dict[str, object] = {}
+
+    def application_factory(path: Path, **kwargs: object) -> object:
+        captured["application"] = (path, kwargs)
+        return application
+
+    def uvicorn_run(api: object, **kwargs: object) -> None:
+        captured["uvicorn"] = (api, kwargs)
+
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=uvicorn_run))
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+
+    assert main([str(config)]) == 0
+    _, kwargs = captured["uvicorn"]
+    assert kwargs["host"] == "127.0.0.1"
+    assert kwargs["workers"] == 1
+    assert kwargs["reload"] is False
+    assert kwargs["proxy_headers"] is False
+    assert kwargs["server_header"] is False
+    assert kwargs["ssl_certfile"] is None
+    assert kwargs["ssl_keyfile"] is None
+    _, application_kwargs = captured["application"]
+    assert application_kwargs["authority"] == "exclusive"
+
+
+def test_cli_rejects_non_loopback_without_token(tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main([str(config), "--host", "0.0.0.0"])
+    assert caught.value.code == 2
+
+
+def test_cli_requires_paired_tls_files(tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main([str(config), "--tls-cert-file", str(tmp_path / "server.crt")])
+    assert caught.value.code == 2
+
+
+def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    token = tmp_path / "server.token"
+    token.write_text("x" * 32, encoding="utf-8")
+    token.chmod(0o600)
+    certificate = tmp_path / "server.crt"
+    key = tmp_path / "server.key"
+    captured: dict[str, object] = {}
+
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=lambda *args, **kwargs: object()))
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        SimpleNamespace(run=lambda api, **kwargs: captured.update(kwargs)),
+    )
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+
+    assert (
+        main(
+            [
+                str(config),
+                "--host",
+                "0.0.0.0",
+                "--token-file",
+                str(token),
+                "--tls-cert-file",
+                str(certificate),
+                "--tls-key-file",
+                str(key),
+            ]
+        )
+        == 0
+    )
+    assert captured["host"] == "0.0.0.0"
+    assert captured["ssl_certfile"] == str(certificate)
+    assert captured["ssl_keyfile"] == str(key)
+    assert captured["workers"] == 1

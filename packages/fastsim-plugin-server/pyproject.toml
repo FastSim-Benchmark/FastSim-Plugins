@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-plugin-server"
+version = "0.1.0"
+description = "Optional HTTP v1 interface for FastSimApplication"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = [
+  "fastsim>=0.1.0a3,<0.2",
+  "fastapi>=0.115,<1",
+  "pydantic>=2.9,<3",
+  "uvicorn>=0.32,<1",
+]
+
+[project.scripts]
+fastsim-server = "fastsim_plugin_server.cli:main"
+
+[project.optional-dependencies]
+test = [
+  "httpx>=0.27,<1",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.24,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_plugin_server"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README*.md", "/pyproject.toml", "/src", "/tests"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "SIM", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/fastsim_plugin_server/codecs.py" = ["B009"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_ignores = true

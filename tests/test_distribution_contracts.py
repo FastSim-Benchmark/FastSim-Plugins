@@ -69,6 +69,7 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
     expected = {
         "fastsim-control-producer-kit",
         "fastsim-control-source-conformance",
+        "fastsim-plugin-server",
         *(package.directory for package in RUNTIME_PACKAGES),
     }
     actual = {path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")}
@@ -89,7 +90,7 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
     assert project["name"] == package.distribution
     assert project["version"] == "0.1.0"
     assert project["license"] == "LicenseRef-Pending"
-    assert "fastsim==0.1.0a1" in project["dependencies"]
+    assert "fastsim==0.1.0a3" in project["dependencies"]
     entry_points = project["entry-points"]
     assert entry_points == {
         "fastsim.components": {
@@ -115,8 +116,21 @@ def test_repository_has_no_cli_distribution_or_entry_point() -> None:
     assert not (ROOT / "packages" / "fastsim-plugin-cli").exists()
     for pyproject in (ROOT / "packages").glob("*/pyproject.toml"):
         metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        assert "scripts" not in metadata["project"]
+        scripts = metadata["project"].get("scripts", {})
+        if pyproject.parent.name == "fastsim-plugin-server":
+            assert scripts == {"fastsim-server": "fastsim_plugin_server.cli:main"}
+        else:
+            assert scripts == {}
         assert "fastsim-plugin-cli" not in pyproject.read_text(encoding="utf-8")
+
+
+def test_server_distribution_tracks_the_public_application_contract() -> None:
+    metadata = tomllib.loads(
+        (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert metadata["name"] == "fastsim-plugin-server"
+    assert "fastsim>=0.1.0a3,<0.2" in metadata["dependencies"]
+    assert "fastapi>=0.115,<1" in metadata["dependencies"]
 
 
 @pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
@@ -182,7 +196,7 @@ def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: R
 def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
     for directory in ("fastsim-control-producer-kit", "fastsim-control-source-conformance"):
         metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
-        assert metadata["project"]["dependencies"] == ["fastsim==0.1.0a1"]
+        assert metadata["project"]["dependencies"] == ["fastsim==0.1.0a3"]
 
 
 @pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)

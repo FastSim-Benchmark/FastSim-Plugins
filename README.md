@@ -16,6 +16,7 @@ is a development workspace, not an aggregate runtime package.
 | `fastsim-control-source-conformance` | Public installed-distribution conformance helpers | Implemented test library |
 | `fastsim-plugin-model` | Component catalog, runtime factory, and asynchronous lifecycle for a model control source | Lifecycle shell; no model loading or inference yet |
 | `fastsim-plugin-teleop` | Component catalog, runtime factory, and asynchronous lifecycle for a teleoperation source | Lifecycle shell; no hardware driver or control loop yet |
+| `fastsim-plugin-server` | Asynchronous `fastsim-http/1` transport for direct application development and service deployment | Implemented lifecycle, control, operation, state, scene, frame, and RGB interface |
 
 The two runtime plugins publish exactly two entry points:
 
@@ -33,14 +34,15 @@ This repository revision is validated against the following contract:
 | Item | Supported version |
 | --- | --- |
 | Python | `>=3.11,<3.13` |
-| FastSim | exactly `0.1.0a1` |
+| FastSim | `0.1.0a3` |
 | Plugin runtime API | `fastsim-plugin-runtime/1` |
 | Plugin component schema | `fastsim-component/2` |
 | Official plugin/helper packages | `0.1.0` |
 
-All four distributions pin `fastsim==0.1.0a1`. Model and Teleop also pin
+The four control plugin/helper distributions pin `fastsim==0.1.0a3`. Model and Teleop also pin
 `fastsim-control-producer-kit==0.1.0`. Use a separate environment for another
-FastSim contract rather than overriding these pins.
+FastSim contract rather than overriding these pins. The HTTP Server accepts compatible
+`fastsim>=0.1.0a3,<0.2` application-facade revisions.
 
 ## Install an official plugin
 
@@ -52,7 +54,7 @@ by the application.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a1-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a3-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 python -m pip install \
@@ -75,7 +77,7 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a1`. `doctor` reports the active
+`fastsim --version` must report `fastsim 0.1.0a3`. `doctor` reports the active
 package and Python installation; its `backend_integration` field is an
 installation diagnostic, not proof that a simulator backend has passed a real
 run.
@@ -87,6 +89,7 @@ the installed Model lifecycle shell:
 
 - [`examples/quickstart/run.yaml`](examples/quickstart/run.yaml)
 - [`examples/quickstart/robot-index.yaml`](examples/quickstart/robot-index.yaml)
+- [`examples/quickstart/source-project.yaml`](examples/quickstart/source-project.yaml), which disables installed-package discovery for a deterministic source-checkout smoke test
 
 The complete Run is intentionally small:
 
@@ -125,7 +128,7 @@ UniRoboSim provider installed.
 
 ## FastSim CLI workflow
 
-FastSim `0.1.0a1` exposes four top-level commands:
+FastSim `0.1.0a3` exposes four top-level commands:
 
 ```text
 fastsim doctor
@@ -158,6 +161,7 @@ its component index explicitly:
 
 ```bash
 fastsim config validate examples/quickstart/run.yaml \
+  --project examples/quickstart/source-project.yaml \
   --registry examples/quickstart/robot-index.yaml \
   --registry packages/fastsim-plugin-model/src/fastsim_plugin_model/catalog/index.yaml \
   --offline \
@@ -318,7 +322,7 @@ points.
 ## Developer setup
 
 Install the package under development in editable mode against FastSim
-`0.1.0a1`:
+`0.1.0a3`:
 
 ```bash
 python -m pip install -e packages/fastsim-control-producer-kit
@@ -406,7 +410,7 @@ simulator backend or reach through a native handle.
 - No package-index publication is claimed; installation instructions use the
   source repository.
 - The quick-start robot is compile-time metadata, not a physical asset.
-- FastSim `0.1.0a1` can report an inferred-binding provenance mismatch while
+- FastSim `0.1.0a3` can report an inferred-binding provenance mismatch while
   verifying a lock for some V2 plugins whose bindings are entirely inferred by
   `scenario_aliases`. The checked quick start uses an explicit binding and its
   lock passes. The remaining inferred-binding case is a FastSim Core issue and

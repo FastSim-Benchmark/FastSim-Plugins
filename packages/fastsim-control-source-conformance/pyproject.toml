@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
-dependencies = ["fastsim==0.1.0a1"]
+dependencies = ["fastsim==0.1.0a3"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastsim_control_source_conformance"]

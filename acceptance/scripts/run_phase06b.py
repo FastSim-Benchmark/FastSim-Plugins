@@ -442,7 +442,7 @@ def _source_gate(
                 (
                     "from importlib import metadata; "
                     "from packaging.requirements import Requirement; "
-                    "assert metadata.version('fastsim') == '0.1.0a1'; "
+                    "assert metadata.version('fastsim') == '0.1.0a3'; "
                     "requirements = [Requirement(item) for item in (metadata.requires('fastsim') or ())]; "
                     "active = [item for item in requirements if item.marker is None or item.marker.evaluate()]; "
                     "assert all(item.specifier.contains(metadata.version(item.name), prereleases=True) "

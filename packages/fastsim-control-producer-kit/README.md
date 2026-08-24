@@ -1,6 +1,6 @@
 # FastSim Control Producer Kit
 
-Optional helpers for implementing asynchronous FastSim `0.1.0a1` control
+Optional helpers for implementing asynchronous FastSim `0.1.0a3` control
 producers. The
 package uses only public FastSim APIs and does not define a new plugin SPI. It
 publishes no FastSim entry point.
