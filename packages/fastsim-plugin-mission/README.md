@@ -4,8 +4,9 @@
 
 FastSim Mission is an independently installable FastSim control-producer plugin.
 It discovers an immutable Scenario through FastSim's public `scenario.read`
-service, admits `scenario.behavior.task`, captures current planning state, and
-submits bounded control through a public scoped control session.
+service, admits `scenario.behavior.task`, and submits bounded control through
+public scoped services. Coherent live world capture is opt-in, so the default
+direct-joint path does not pay for planning or collision-geometry capture.
 
 The distribution identity is `fastsim-plugin-mission`; the component identity is
 `plugin://fastsim/mission`. The wheel publishes exactly the two FastSim entry
@@ -27,6 +28,27 @@ plugins:
           role: navigation
           config: {}
 ```
+
+For planning integration or public-contract acceptance, enable the optional
+world-capture path explicitly:
+
+```yaml
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    config:
+      world_capture:
+        enabled: true
+        geometry: true
+```
+
+Each Motion then uses FastSim's public `PluginClient` to capture live joint,
+entity, link, articulation, and frame state. With `geometry: true`, it also
+captures geometry transforms and resolves every digest-pinned resource as
+bounded bytes. The same one-shot capture is revalidated immediately before the
+existing direct joint Motion is submitted. Reset or world change therefore
+fails closed; Mission does not submit a stale command or pretend this wiring is
+a motion solver.
 
 ## Canonical Scenario shape
 
@@ -59,10 +81,15 @@ Mission plugin rejects unknown `behavior` fields and empty Task lists.
 - managed `prepare/start/stop/close` lifecycle;
 - exact locked Scenario identity and `scene`/`behavior` reads;
 - compile-derived dynamic robot/articulation bindings and scoped control grants;
-- `control`, `control.targets`, and `scenario.read` services;
+- required `control`, `control.targets`, `event.publish`, and `scenario.read` services, plus an
+  optional `planning.capture` dependency;
 - deterministic direct-motion state seeded from the locked Scenario pose and
   initial joints, plus an authoritative control-session context for each
   `joint.position@1` submission;
+- opt-in public planning capture with live joints, scene/link/articulation
+  state, frames, geometry transforms, bounded resource reads, SHA-256
+  verification, revalidation, and planning-authorized control submission;
+- bounded progress, capture, and terminal events for public completion evidence;
 - Host-owned background execution, bounded timeout, cancellation, and cleanup.
 
 Direct joint Motions and direct navigation Motions can currently reach control.

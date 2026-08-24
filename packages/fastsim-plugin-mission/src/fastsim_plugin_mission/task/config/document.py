@@ -6,7 +6,6 @@ import json
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
 
 import yaml
 
@@ -71,14 +70,11 @@ def dump_document(
     selected = _coerce_format(format)
     if selected is SerializationFormat.JSON:
         return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-    return cast(
-        str,
-        yaml.safe_dump(
-            dict(value),
-            sort_keys=False,
-            allow_unicode=True,
-            default_flow_style=False,
-        ),
+    return yaml.safe_dump(
+        dict(value),
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
     )
 
 
@@ -117,9 +113,7 @@ def validate_task_envelope(value: object) -> Mapping[str, object]:
                 f"duplicate Action name {name!r}",
             )
         names.add(name)
-        action_type = as_non_empty_string(
-            action["type"], child_path(action_path, "type")
-        )
+        action_type = as_non_empty_string(action["type"], child_path(action_path, "type"))
         try:
             ActionType(action_type)
         except ValueError as error:
@@ -131,7 +125,5 @@ def validate_task_envelope(value: object) -> Mapping[str, object]:
         as_non_empty_string(action["robot"], child_path(action_path, "robot"))
         motions = as_mapping(action["motions"], child_path(action_path, "motions"))
         if not motions:
-            raise ConfigurationError(
-                child_path(action_path, "motions"), "must not be empty"
-            )
+            raise ConfigurationError(child_path(action_path, "motions"), "must not be empty")
     return root

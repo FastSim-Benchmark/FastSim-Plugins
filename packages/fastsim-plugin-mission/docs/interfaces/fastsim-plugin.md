@@ -1,6 +1,6 @@
 # FastSim Mission public interface
 
-This document is the authoritative integration contract for version `0.1.1`.
+This document is the authoritative integration contract for version `0.1.2`.
 Older ADRs and internal runtime documents describe imported implementation
 history; they do not add public FastSim fields or compatibility paths.
 
@@ -8,8 +8,8 @@ history; they do not add public FastSim fields or compatibility paths.
 
 | Contract | Value |
 | --- | --- |
-| Distribution | `fastsim-plugin-mission==0.1.1` |
-| Component | `plugin://fastsim/mission@0.1.1` |
+| Distribution | `fastsim-plugin-mission==0.1.2` |
+| Component | `plugin://fastsim/mission@0.1.2` |
 | Component schema | `fastsim-component/2` |
 | Runtime API | `fastsim-plugin-runtime/1` |
 | Component entry point | `fastsim.mission -> fastsim_plugin_mission.catalog:component_index` |
@@ -17,8 +17,14 @@ history; they do not add public FastSim fields or compatibility paths.
 | Lifecycle | `prepare/start/stop/close` |
 
 The catalog requires `scene` and `behavior`, rejects `evaluation`, accepts
-dynamic robot/articulation bindings, and requests only these public services:
-`control`, `control.targets`, and `scenario.read`.
+dynamic robot/articulation bindings, and requires these public services:
+`control`, `control.targets`, `event.publish`, and `scenario.read`. It declares
+`planning.capture` as optional. The runtime never requests that service unless
+`config.world_capture.enabled` is true.
+
+Mission publishes bounded `mission.motion.*`, `mission.capture.completed`, and
+`mission.completed` events. Application clients can verify ordered terminal
+completion without accessing the plugin object or a private Host handle.
 
 ## Scenario input
 
@@ -46,9 +52,12 @@ Task envelope fields are not accepted.
 
 During `prepare`, Mission validates the exact `PluginBinding`, Scenario
 identity, locked `scene` and `behavior`, target grant, command-space identity,
-authored joint names, complete initial positions for each used target group,
-and direct-navigation embedded-base declaration. It opens no control session
-and captures no live state.
+authored joint names, direct-navigation embedded-base declaration, and—on the
+default direct path—complete initial positions for each used target group. It
+opens no control session and captures no live state. When world capture is
+enabled, locked initial joint positions are not required because every Motion
+starts from the captured live physical state; the locked entity pose remains
+the direct-navigation origin.
 
 During `start`, one Host-owned task executes Action and Motion recipe order.
 Mission seeds each used target from the locked Scenario pose and
@@ -63,12 +72,24 @@ dependency, and observation reference provide control admission authority;
 non-success terminal results fail the plugin. `stop` and `close` cancel
 outstanding work and close the scoped control session.
 
+With `world_capture.enabled: true`, each Motion instead acquires one coherent
+public planning capture through `fastsim.plugins.easy.PluginClient`. Mission
+reads live target joints, entity/link/articulation state, and frame transforms.
+`world_capture.geometry: true` selects a collision-aware capture, reads geometry
+transforms, resolves every advertised resource through the capture lease, and
+verifies its bounded bytes against SHA-256. `PluginClient` revalidates the same
+capture and supplies the planning submission handle to control. A reset or
+world change returns a typed failure and no stale result is retried. Motions
+remain direct joint Motions; this path is acceptance wiring, not a mock solver.
+
 ## Fail-closed capability table
 
 | Mission feature | FastSim public contract | Status |
 | --- | --- | --- |
 | Direct joint target | locked initial state + scoped control context + `joint.position@1` | Implemented |
 | Direct navigation target | locked entity pose + manifest-declared holonomic embedded base + `joint.position@1` | Implemented |
+| Live coherent state for direct Motion | optional `planning.capture` + public `PluginClient` revalidation | Implemented, opt-in |
+| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented, opt-in |
 | Pose/EE target | low-level command space exists, but Mission pose/resource/frame closure is incomplete | Rejected |
 | Planned navigation path | low-level command spaces exist, but Mission planning/resource closure is incomplete | Rejected |
 | Planned trajectory | no public planner discovery/locked planner grant | Rejected |

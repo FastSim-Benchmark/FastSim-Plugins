@@ -188,6 +188,18 @@ class _Targets:
         raise KeyError((binding_role, resource_group))
 
 
+class _Events:
+    service_id = "fastsim.event.publish@1"
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, object]]] = []
+
+    def publish(self, topic: str, payload=None):
+        detached = dict(payload or {})
+        self.events.append((topic, detached))
+        return SimpleNamespace(topic=topic, payload=detached)
+
+
 def _navigation_descriptor() -> ControlTargetDescriptor:
     controller = "joint.passthrough@1"
     axes = (
@@ -278,9 +290,10 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "evaluation": "none",
     }
     assert manifest["semantics"]["plugin"]["services"] == {
-        "required": ["control", "control.targets", "scenario.read"],
-        "optional": [],
+        "required": ["control", "control.targets", "event.publish", "scenario.read"],
+        "optional": ["planning.capture"],
     }
+    assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
     assert (
         index["components"][PLUGIN_ID]["releases"][PLUGIN_VERSION]["sha256"]
         == hashlib.sha256(manifest_path.read_bytes()).hexdigest()
@@ -387,6 +400,7 @@ async def _prepare_uses_public_services_without_starting_control() -> None:
             "scenario.read": _Scenario(run_id, plan_digest),
             "control.targets": _Targets(),
             "control": _Control(),
+            "event.publish": _Events(),
         }
     )
     await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
@@ -411,6 +425,7 @@ async def _prepare_rejects_task_target_outside_the_compiled_grant() -> None:
             "scenario.read": scenario,
             "control.targets": _Targets(),
             "control": _Control(),
+            "event.publish": _Events(),
         }
     )
     with pytest.raises(PluginContractError, match="outside the compiled FastSim grant"):
@@ -450,6 +465,7 @@ async def _prepare_rejects_incomplete_locked_initial_target_state() -> None:
             "scenario.read": scenario,
             "control.targets": _Targets(),
             "control": _Control(),
+            "event.publish": _Events(),
         }
     )
     with pytest.raises(PluginContractError, match="initial position for joint 'joint2'"):
@@ -513,11 +529,13 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
     run_id = "run-mission"
     plan_digest = "a" * 64
     session = _ExecutionSession()
+    events = _Events()
     services = PluginServices(
         {
             "scenario.read": _Scenario(run_id, plan_digest),
             "control.targets": _Targets(),
             "control": _Control(session),
+            "event.publish": events,
         }
     )
     await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
@@ -531,6 +549,13 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
     assert tuple(frame.time_from_start_s for frame in frames) == (0.0, 0.1)
     assert plugin.summary is not None
     assert (plugin.summary.action_count, plugin.summary.motion_count) == (1, 1)
+    assert [topic for topic, _ in events.events] == [
+        "mission.motion.started",
+        "mission.motion.completed",
+        "mission.completed",
+    ]
+    assert events.events[1][1]["terminal_status"] == "succeeded"
+    assert events.events[2][1]["motion_count"] == 1
     await plugin.close()
     assert session.closed is True
 
@@ -579,6 +604,7 @@ async def _start_executes_multiple_navigation_actions_in_order() -> None:
             "scenario.read": scenario,
             "control.targets": _NavigationTargets(),
             "control": _Control(session),
+            "event.publish": _Events(),
         }
     )
     await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))

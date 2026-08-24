@@ -1,19 +1,22 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.1
+version: 0.1.2
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
   motion_duration_s: 0.1
   motion_timeout_s: 30.0
   solvers: {}
+  world_capture:
+    enabled: false
+    geometry: false
 semantics:
   plugin:
     role: control_producer
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.1
+      distribution_version: 0.1.2
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -27,8 +30,8 @@ semantics:
       behavior: required
       evaluation: none
     services:
-      required: [control, control.targets, scenario.read]
-      optional: []
+      required: [control, control.targets, event.publish, scenario.read]
+      optional: [planning.capture]
     session:
       defaults:
         freshness: {max_observation_age_sim_s: 0.25}
@@ -116,6 +119,12 @@ config_schema:
               smoother_tolerance: {type: number, exclusiveMinimum: 0}
             additionalProperties: false
         additionalProperties: false
+    world_capture:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        geometry: {type: boolean}
+      additionalProperties: false
   additionalProperties: false
 variants:
   "*": {}

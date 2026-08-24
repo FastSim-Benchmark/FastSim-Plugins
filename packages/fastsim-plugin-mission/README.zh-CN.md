@@ -4,8 +4,9 @@
 
 FastSim Mission 是一个可独立安装的 FastSim `control_producer` 插件。它只通过
 FastSim 公共 `scenario.read` 服务读取不可变 Scenario，接纳
-`scenario.behavior.task`，捕获当前规划状态，并通过公共 scoped control session
-提交有界控制。
+`scenario.behavior.task`，并通过公共 scoped 服务提交有界控制。连贯的实时 world
+capture 必须显式开启，因此默认 direct-joint 路径不会承担 planning 或碰撞几何
+capture 的额外开销。
 
 distribution 为 `fastsim-plugin-mission`，组件 URI 为
 `plugin://fastsim/mission`。wheel 只发布 Core 要求的两组 entry point：
@@ -25,6 +26,24 @@ plugins:
           role: navigation
           config: {}
 ```
+
+需要接规划器或验收公共合同时，可显式开启可选 world-capture 路径：
+
+```yaml
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    config:
+      world_capture:
+        enabled: true
+        geometry: true
+```
+
+开启后，每个 Motion 都通过 FastSim 公共 `PluginClient` 捕获实时关节、entity、link、
+articulation 和 frame 状态。`geometry: true` 还会捕获几何变换，并以有界 bytes 解析
+所有摘要固定的资源。提交现有 direct joint Motion 前会重新验证同一个一次性 capture；
+reset 或 world change 会 fail closed，不会提交旧命令。该接线不是 motion solver，也不会
+伪装成 solver。
 
 ## 唯一 Scenario 结构
 
@@ -57,9 +76,14 @@ FastSim 要求 `behavior` 是 mapping，并把它锁进 ExecutionPlan。Mission 
 - 正式 `prepare/start/stop/close` 生命周期；
 - 精确校验锁定的 Scenario identity，并读取 `scene`/`behavior`；
 - 使用编译期生成的动态 robot/articulation binding 与 scoped control grant；
-- 使用 `control`、`control.targets`、`scenario.read` 公共服务；
+- 必需的 `control`、`control.targets`、`event.publish`、`scenario.read` 公共服务，以及可选的
+  `planning.capture` 依赖；
 - 从锁定后的 Scenario pose 与初始关节状态建立确定性的直接 Motion 状态，并用权威
   control-session context 提交每一个 `joint.position@1`；
+- 可选的公共 planning capture：实时 joints、scene/link/articulation 状态、frames、
+  geometry transforms、有界资源读取、SHA-256 校验、revalidation 和带 planning
+  authority 的 control submission；
+- 发布有界的进度、capture 和终态事件，供应用通过公共接口验证完成状态；
 - 由 Host 追踪的后台执行、有界 timeout、取消与清理。
 
 当前直接 joint Motion 与直接 navigation Motion 都可以到达 control。直接导航会把
