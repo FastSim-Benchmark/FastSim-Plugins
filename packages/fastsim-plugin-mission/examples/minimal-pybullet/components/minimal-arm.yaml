@@ -1,0 +1,23 @@
+schema: fastsim-component/1
+id: robot://fastsim/minimal-arm
+version: 1.0.0
+kind: robot
+semantics:
+  joints: [joint1]
+  groups:
+    arm: [joint1]
+  joint_units:
+    joint1: rad
+variants:
+  pybullet:
+    resources:
+      collision:
+        uri: ../assets/collision.obj
+        sha256: d78b9ce91b2db26f5b5180a35e7b5abef0a96ef531fb999661018f6580cce5d3
+        role: collision
+        format: model/obj
+      model:
+        uri: ../assets/minimal-arm.urdf
+        sha256: 01fa3a19e733d186d46c81a6e8a0f042c70617ef37bb131127f4316dd340731d
+        role: simulation
+        format: model/vnd.urdf+xml

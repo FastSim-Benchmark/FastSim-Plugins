@@ -441,8 +441,10 @@ projection remains backend code; it must not be added to
 
 ## 11. Backend lifecycle and registry
 
-Backends are discovered through the `fastsim_plugin_mission.task.unisolver.backends` entry-point group.
-Stable built-in ids are `curobo`, `lula`, and `fastsim_navigation`.
+Mission registers its built-in backends lazily in the product registry, so both
+editable installs and wheels expose the same stable IDs: `curobo`, `lula`, and
+`fastsim_navigation`. Optional third-party backends are discovered through the
+`fastsim_plugin_mission.task.unisolver.backends` entry-point group.
 
 ```python
 match registry.create("curobo", config):

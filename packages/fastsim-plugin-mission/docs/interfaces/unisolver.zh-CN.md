@@ -396,8 +396,9 @@ footprint。costmap projection、高度过滤、rasterization、gap closing、in
 
 ## 11. Backend 生命周期与 registry
 
-backend 通过 `fastsim_plugin_mission.task.unisolver.backends` entry-point group 发现。内置稳定 ID 为
-`curobo`、`lula` 和 `fastsim_navigation`。
+Mission 在产品 registry 中惰性注册内置 backend，因此 editable 安装与 wheel 都会
+提供相同的稳定 ID：`curobo`、`lula` 和 `fastsim_navigation`。可选的第三方 backend
+通过 `fastsim_plugin_mission.task.unisolver.backends` entry-point group 发现。
 
 ```python
 match registry.create("curobo", config):

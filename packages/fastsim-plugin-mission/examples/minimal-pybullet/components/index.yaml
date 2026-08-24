@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  robot://fastsim/minimal-arm:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: minimal-arm.yaml
+        sha256: 13c801e662fa0d6738849cebe6eb4ebac8ecefb603894729b5a1f90d54d9bdeb

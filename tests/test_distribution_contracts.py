@@ -28,6 +28,7 @@ class RuntimePackage:
     entry_point: str
     entry_point_value: str
     factory: object
+    version: str = "0.1.0"
     required_services: tuple[str, ...] = ("control", "control.targets")
     scenario_behavior: dict[str, object] | None = None
     expected_config: dict[str, object] | None = None
@@ -56,7 +57,8 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        ("control", "control.targets", "planning.capture", "scenario.read"),
+        "0.1.1",
+        ("control", "control.targets", "scenario.read"),
         {
             "task": [
                 {
@@ -73,7 +75,7 @@ RUNTIME_PACKAGES = (
                 }
             ]
         },
-        {"motion_duration_s": 0.1, "motion_timeout_s": 30.0},
+        {"motion_duration_s": 0.1, "motion_timeout_s": 30.0, "solvers": {}},
         False,
     ),
     RuntimePackage(
@@ -121,7 +123,7 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
     metadata = tomllib.loads((package.root / "pyproject.toml").read_text(encoding="utf-8"))
     project = metadata["project"]
     assert project["name"] == package.distribution
-    assert project["version"] == "0.1.0"
+    assert project["version"] == package.version
     assert project["license"] == "LicenseRef-Pending"
     assert "fastsim==0.1.0a1" in project["dependencies"]
     entry_points = project["entry-points"]
@@ -169,7 +171,7 @@ def test_catalog_digest_and_manifest_runtime_provenance_are_exact(package: Runti
     assert runtime == {
         "api_version": PLUGIN_API_VERSION,
         "distribution": package.distribution,
-        "distribution_version": "0.1.0",
+        "distribution_version": package.version,
         "entry_point": package.entry_point,
         "value": package.entry_point_value,
     }
@@ -216,6 +218,61 @@ def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: R
     assert plugin["config"] == (package.expected_config or {})
 
 
+def test_mission_manifest_compiles_inline_navigation_solver(tmp_path: Path) -> None:
+    package = RUNTIME_PACKAGES[0]
+    resolver = ResourceResolver(
+        trusted_roots=[package.index_path.parent, tmp_path],
+        cache_dir=tmp_path / "cache",
+        offline=True,
+    )
+    registry = ComponentRegistry()
+    registry.load_index(package.index_path, resolver=resolver, provider=package.distribution)
+    registry.register(
+        {
+            "schema": "fastsim-component/1",
+            "id": "robot://test-mobile",
+            "version": "1.0.0",
+            "kind": "robot",
+            "semantics": {"groups": {"base": ["x", "y", "yaw"]}, "joints": ["x", "y", "yaw"]},
+            "variants": {"*": {}},
+        },
+        stable=True,
+    )
+    compiled = ConfigCompiler(registry, resolver).compile_mapping(
+        {
+            "schema": "fastsim/2",
+            "name": "mission-navigation-config",
+            "backend": "pybullet",
+            "scenario": {
+                "scene": {"robots": {"mobile": {"use": "robot://test-mobile"}}},
+                "behavior": package.scenario_behavior,
+            },
+            "control": {"precedence": ["mission"]},
+            "plugins": {
+                "mission": {
+                    "use": package.plugin_id,
+                    "config": {
+                        "solvers": {
+                            "navigation": {
+                                "backend": "fastsim_navigation",
+                                "role": "navigation",
+                                "config": {},
+                            }
+                        }
+                    },
+                }
+            },
+        }
+    )
+
+    config = thaw(compiled.effective)["plugins"]["mission"]["config"]
+    assert config["solvers"]["navigation"] == {
+        "backend": "fastsim_navigation",
+        "role": "navigation",
+        "config": {},
+    }
+
+
 def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
     for directory in ("fastsim-control-producer-kit", "fastsim-control-source-conformance"):
         metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
@@ -230,9 +287,9 @@ def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
 def test_minimal_runtime_factory_passes_public_direct_conformance(package: RuntimePackage) -> None:
     spec = InstalledControlSourceSpec(
         plugin_id=package.plugin_id,
-        plugin_version="0.1.0",
+        plugin_version=package.version,
         distribution=package.distribution,
-        distribution_version="0.1.0",
+        distribution_version=package.version,
         entry_point=package.entry_point,
         entry_point_value=package.entry_point_value,
     )

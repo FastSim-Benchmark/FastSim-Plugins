@@ -49,9 +49,10 @@ base pose 伪装成关节。
 
 ## 导航 backend
 
-安装 UniSolver 和原生导航求解器：
+普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.1'
 python -m pip install -e '.[navigation]'
 ```
 

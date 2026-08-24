@@ -6,7 +6,12 @@ from fastsim_plugin_mission.task.unisolver.core import (
     Err,
     Ok,
     UnknownBackendError,
+    registry,
 )
+
+
+def test_product_registry_contains_builtins_without_self_entry_points() -> None:
+    assert set(registry._factories) == {"curobo", "fastsim_navigation", "lula"}
 
 
 def test_registry_creates_explicit_backend_without_importing_others() -> None:

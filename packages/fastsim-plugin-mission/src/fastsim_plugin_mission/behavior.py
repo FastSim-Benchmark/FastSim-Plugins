@@ -8,7 +8,7 @@ from fastsim.plan import FrozenDict, thaw
 
 from .task.config.admission import AdmittedTask, admit_task
 from .task.config.codec import task_from_dict
-from .task.motions import JointMotion, MotionConfig
+from .task.motions import JointMotion, MotionConfig, NavigationMotion
 from .task.result import Err, Ok, Result
 
 
@@ -40,11 +40,11 @@ def _unsupported_motion(motion: MotionConfig, path: str) -> MissionBehaviorError
             f"{path}.solver_profile",
             "FastSim does not expose a plugin planner-discovery or planner-lock service",
         )
-    if not isinstance(motion, JointMotion):
+    if not isinstance(motion, (JointMotion, NavigationMotion)):
         return MissionBehaviorError(
             "MOTION_ADAPTER_UNAVAILABLE",
             path,
-            "the current public FastSim Mission adapter supports direct joint Motions only",
+            "the current public FastSim Mission adapter supports direct joint and navigation Motions only",
         )
     return None
 

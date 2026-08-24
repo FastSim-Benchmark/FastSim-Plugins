@@ -55,9 +55,11 @@ can preserve `NavigationPath` rather than pretending base poses are joints.
 
 ## Navigation backend
 
-Install UniSolver with the native navigation solver:
+Install Mission with the native navigation solver, for either a regular or an
+editable installation:
 
 ```bash
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.1'
 python -m pip install -e '.[navigation]'
 ```
 

@@ -33,7 +33,7 @@ FastSim 通过这些已安装入口发现插件，不需要修改 FastSim 源码
 | FastSim | 精确为 `0.1.0a1` |
 | Plugin Runtime API | `fastsim-plugin-runtime/1` |
 | Plugin Component Schema | `fastsim-component/2` |
-| 官方插件与辅助包 | `0.1.0` |
+| 官方插件与辅助包 | `0.1.0`；Mission 为 `0.1.1` |
 
 五个发行包都固定依赖 `fastsim==0.1.0a1`。Mission、Model 和 Teleop 还固定依赖
 `fastsim-control-producer-kit==0.1.0`。如果需要另一版 FastSim 契约，应使用独立

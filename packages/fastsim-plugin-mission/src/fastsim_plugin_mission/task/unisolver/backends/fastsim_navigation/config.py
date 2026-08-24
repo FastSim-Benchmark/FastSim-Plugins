@@ -6,7 +6,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class FastSimNavigationConfig:
     minimum_turning_radius: float = 0.4
-    allow_in_place_rotation: bool = False
+    allow_in_place_rotation: bool = True
     allow_reverse: bool = True
     angle_bins: int = 72
     position_tolerance: float = 0.1

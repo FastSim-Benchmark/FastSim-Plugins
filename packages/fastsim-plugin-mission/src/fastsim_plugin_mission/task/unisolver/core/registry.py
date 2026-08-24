@@ -130,3 +130,33 @@ class BackendRegistry:
 
 
 registry = BackendRegistry()
+
+
+def _create_curobo(config: Any) -> Any:
+    from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend
+
+    return CuroboBackend(config)
+
+
+def _create_fastsim_navigation(config: Any) -> Any:
+    from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation import (
+        FastSimNavigationBackend,
+    )
+
+    return FastSimNavigationBackend(config)
+
+
+def _create_lula(config: Any) -> Any:
+    from fastsim_plugin_mission.task.unisolver.backends.lula import LulaBackend
+
+    return LulaBackend(config)
+
+
+for _backend_id, _factory in (
+    ("curobo", _create_curobo),
+    ("fastsim_navigation", _create_fastsim_navigation),
+    ("lula", _create_lula),
+):
+    _registration = registry.register(_backend_id, _factory)
+    if isinstance(_registration, Err):
+        raise RuntimeError(f"could not register built-in backend {_backend_id!r}")

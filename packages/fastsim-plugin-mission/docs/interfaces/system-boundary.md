@@ -5,7 +5,8 @@ planning captures, control authority, backend execution, plugin task ownership,
 fault propagation, and lifecycle supervision.
 
 FastSim Mission owns strict `behavior.task` admission, Action/Motion recipe
-ordering, direct-joint target construction, and Mission-specific diagnostics.
+ordering, direct-joint target construction, direct embedded-base navigation
+target construction, and Mission-specific diagnostics.
 
 ```text
 FastSim ExecutionPlan
@@ -14,7 +15,7 @@ FastSim ExecutionPlan
 PluginBinding + public PluginServices
         |
         v
-MissionPlugin -> PluginClient.capture -> PluginClient.control.joints
+MissionPlugin -> locked Scenario state -> ScopedControlSession.observe/submit
 ```
 
 The boundary is enforced by the V2 manifest and public SPI. Mission does not

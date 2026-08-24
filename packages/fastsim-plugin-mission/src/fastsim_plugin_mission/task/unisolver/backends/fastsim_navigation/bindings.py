@@ -14,7 +14,7 @@ def load_fastsim_navigation() -> Result[Any, NavigationError]:
         return Err(
             NavigationError(
                 NavigationErrorCode.DEPENDENCY_UNAVAILABLE,
-                "fastsim-navigation is required; install agent[navigation]",
+                "fastsim-navigation is required; install fastsim-plugin-mission[navigation]",
                 diagnostics={"exception_type": type(error).__name__},
             )
         )

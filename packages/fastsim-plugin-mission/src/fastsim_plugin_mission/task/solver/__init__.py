@@ -1,5 +1,6 @@
 """Private Task-to-UniSolver ownership and conversion boundary."""
 
+from fastsim_plugin_mission.task.solver.configuration import decode_solver_configuration
 from fastsim_plugin_mission.task.solver.models import (
     PlanningSnapshotError,
     PlanningSnapshotErrorCode,
@@ -81,6 +82,7 @@ __all__ = [
     "TaskSolverReferenceLink",
     "TaskSolverRole",
     "compile_projection",
+    "decode_solver_configuration",
     "project_robot_state",
     "restore_trajectory",
 ]

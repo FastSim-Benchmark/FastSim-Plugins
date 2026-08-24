@@ -37,7 +37,7 @@ This repository revision is validated against the following contract:
 | FastSim | exactly `0.1.0a1` |
 | Plugin runtime API | `fastsim-plugin-runtime/1` |
 | Plugin component schema | `fastsim-component/2` |
-| Official plugin/helper packages | `0.1.0` |
+| Official plugin/helper packages | `0.1.0`; Mission `0.1.1` |
 
 All five distributions pin `fastsim==0.1.0a1`. Mission, Model, and Teleop also pin
 `fastsim-control-producer-kit==0.1.0`. Use a separate environment for another

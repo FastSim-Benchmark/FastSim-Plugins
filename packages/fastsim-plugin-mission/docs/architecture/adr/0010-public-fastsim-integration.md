@@ -28,6 +28,11 @@ Version 0.1.0 closes the direct joint path with `scenario.read`,
 checkpoint/restore, planner locking, generic Task/pose resources, and object
 bindings are recorded as Core interface gaps.
 
+Version 0.1.1 replaces the direct-motion capture dependency with locked
+Scenario pose/initial-joint state plus the scoped control context. This keeps
+direct joint and embedded-base navigation independent of collision-geometry
+admission; planned Motions still require a future planner grant.
+
 ## 决策
 
 产品和插件统一命名为 FastSim Mission。唯一安装后的顶层 import package 是
@@ -46,3 +51,7 @@ Core internal 或修改 Core。
 0.1.0 使用 `scenario.read`、`control.targets`、`planning.capture` 和 `control`
 闭环直接 joint 路径。attachment mutation、checkpoint/restore、planner locking、
 通用 Task/pose resource 与 object binding 记录为 Core 接口缺口。
+
+0.1.1 把直接 Motion 的 capture 依赖替换为锁定后的 Scenario pose/初始关节状态与
+scoped control context，使直接 joint 和 embedded-base navigation 不再依赖碰撞几何
+admission；规划 Motion 仍需未来的 planner grant。
