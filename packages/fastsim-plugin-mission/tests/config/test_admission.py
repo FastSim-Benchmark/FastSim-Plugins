@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 
 import pytest
+from tests.support.fakes import FakeSimulator, FakeSolver
 
-from ruletask import Err, Ok
-
-from ruletask.actions import ActionSpecial, PoseBinding
-from ruletask.config import (
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.actions import ActionSpecial, PoseBinding
+from fastsim_plugin_mission.task.config import (
     ActionConfig,
     ActionType,
     RetryPolicy,
@@ -17,23 +17,21 @@ from ruletask.config import (
     admit_task,
     load_and_admit_task,
 )
-from ruletask.errors import AdmissionError
-from ruletask.motions import (
+from fastsim_plugin_mission.task.motions import (
     AttachmentConfig,
     AttachmentOperation,
-    PoseMotion,
     JointMotion,
     MotionKind,
+    PoseMotion,
 )
-from ruletask.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
-from ruletask.ports import (
+from fastsim_plugin_mission.task.ports import (
     MotionResult,
     MotionStatus,
     RetryHint,
     SolveResult,
 )
-from ruletask.runtime import ExecutionStatus, TaskExecutionEngine
-from tests.support.fakes import FakeSimulator, FakeSolver
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.runtime import ExecutionStatus, TaskExecutionEngine
 
 
 def entry(name: str, x: float = 0.0) -> PoseEntry:

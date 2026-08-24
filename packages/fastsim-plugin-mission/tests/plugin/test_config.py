@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from ruletask import Err, Ok
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     AnnotationSelection,
     PluginConfigurationErrorCode,
     decode_plugin_config,
 )
+from fastsim_plugin_mission.task import Err, Ok
 
 
 def scenario(**branches: object) -> dict[str, object]:

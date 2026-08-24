@@ -1,8 +1,8 @@
-# RuleTask execution
+# Mission Task execution
 
 FastSim Mission is deployed as a FastSim Plugin. Its
-simulator-independent Task implementation lives under `ruletask`, with the
-private solver subsystem nested at `ruletask.unisolver`. The current
+simulator-independent Task implementation lives under `fastsim_plugin_mission.task`, with the
+private solver subsystem nested at `fastsim_plugin_mission.task.unisolver`. The current
 `scenario.ScenarioPlugin` entry point is a compatibility lifecycle; the official
 SDK binding and target lifecycle are pending. The synchronous Task APIs in this
 document remain internal/test integration seams.
@@ -19,8 +19,8 @@ reconciliation state, and accepts project-owned `ScenarioMotionIntent` values.
 Those values are not FastSim `ControlChunk` wire DTOs. UniSolver never receives
 the store or any service boundary.
 
-The private ownership bridge is `ruletask.solver`. RuleTask creates and retains
-the session; `ruletask.unisolver` receives only pushed immutable context.
+The private ownership bridge is `fastsim_plugin_mission.task.solver`. Mission Task creates and retains
+the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immutable context.
 
 ## Canonical model
 
@@ -59,7 +59,7 @@ runtime/recovery semantics, error codes, and acceptance checklist.
 ## Retained synchronous load, admit, and execute
 
 ```python
-from ruletask import (
+from fastsim_plugin_mission.task import (
     Err,
     Ok,
     TaskExecution,
@@ -118,7 +118,7 @@ phased and release verification record is in [testing](../development/testing.md
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
 python -m mypy
-python -m compileall -q scenario ruletask
+python -m compileall -q scenario fastsim_plugin_mission.task
 python -m build
 ```
 

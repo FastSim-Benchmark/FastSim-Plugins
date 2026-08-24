@@ -2,15 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from ruletask import Err, Ok
-from ruletask.motions import PoseMotion
-from ruletask.ports import (
-    MotionExecutionCommand,
-    PhysicalTrajectoryProvenance,
-    TimedTrajectory,
-    TimedTrajectoryPoint,
-)
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     AttachmentCommand,
     ControlEncodingErrorCode,
     ControlResult,
@@ -25,10 +17,19 @@ from scenario import (
     PluginCapability,
     compile_plugin_plan,
     encode_control_chunk,
-    validate_observation_snapshot,
     validate_control_result,
+    validate_observation_snapshot,
 )
-from ruletask.ports import RetryHint, SimulatorState
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.motions import PoseMotion
+from fastsim_plugin_mission.task.ports import (
+    MotionExecutionCommand,
+    PhysicalTrajectoryProvenance,
+    RetryHint,
+    SimulatorState,
+    TimedTrajectory,
+    TimedTrajectoryPoint,
+)
 from tests.plugin.test_compiler import (
     ATTACHMENT_TASK,
     DIRECT_JOINT_TASK,
@@ -38,7 +39,6 @@ from tests.plugin.test_compiler import (
     config,
     locked_resource,
 )
-
 
 BASIS = ObservationBasis(
     observation_id=7,

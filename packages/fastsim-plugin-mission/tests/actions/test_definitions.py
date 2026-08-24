@@ -4,34 +4,32 @@ from dataclasses import replace
 
 import pytest
 
-from ruletask import Err, Ok
-
-from ruletask.actions import (
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.actions import (
     ACTION_DEFINITIONS,
     ActionSpecial,
     DefinitionValidationContext,
     PoseBinding,
     validate_action,
 )
-from ruletask.config import (
+from fastsim_plugin_mission.task.config import (
     ActionConfig,
     ActionType,
     TaskConfig,
     task_from_dict,
     task_to_dict,
 )
-from ruletask.errors import ConfigurationError
-from ruletask.motions import (
+from fastsim_plugin_mission.task.errors import ConfigurationError
+from fastsim_plugin_mission.task.motions import (
     AttachmentConfig,
     AttachmentOperation,
-    PoseMotion,
     JointMotion,
     MotionKind,
     NavigationMotion,
     NavigationPose,
+    PoseMotion,
 )
-from ruletask.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
-
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
 
 POSE = PoseConfig(
     source=PoseSource.INLINE,

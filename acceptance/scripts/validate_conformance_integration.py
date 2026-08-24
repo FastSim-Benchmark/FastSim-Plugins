@@ -26,7 +26,7 @@ def main() -> int:
 
     from fastsim.assets import ResourceResolver
     from fastsim.config import ComponentRegistry, ConfigCompiler
-    from fastsim.plugins import PluginBinding
+    from fastsim.plugins import InstalledPluginRegistry, PluginBinding
     from fastsim_control_source_conformance import (
         InstalledControlSourceSpec,
         run_installed_control_source_conformance,
@@ -48,6 +48,24 @@ def main() -> int:
             },
             stable=True,
         )
+        scenario: dict[str, object] = {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}}
+        if args.distribution == "fastsim-plugin-mission":
+            scenario["behavior"] = {
+                "task": [
+                    {
+                        "name": "close",
+                        "type": "grasp",
+                        "robot": "arm",
+                        "motions": {
+                            "close": {
+                                "kind": "joints",
+                                "arm": "arm",
+                                "joints": {"joint1": 0.0, "joint2": 0.0},
+                            }
+                        },
+                    }
+                ]
+            }
         plan = (
             ConfigCompiler(registry, resolver)
             .compile_mapping(
@@ -55,7 +73,7 @@ def main() -> int:
                     "schema": "fastsim/2",
                     "name": "installed-conformance-integration",
                     "backend": "pybullet",
-                    "scenario": {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}},
+                    "scenario": scenario,
                     "control": {"precedence": ["source"]},
                     "plugins": {"source": {"use": args.plugin_id}},
                 }
@@ -71,22 +89,43 @@ def main() -> int:
             entry_point=args.entry_point,
             entry_point_value=args.entry_point_value,
         )
-        report = run_installed_control_source_conformance(spec, binding=binding)
-
-    checks = {
-        "python_311": sys.version_info[:2] == (3, 11),
-        "isolated_mode": sys.flags.isolated == 1,
-        "wrapper_conformance_passed": report.passed,
-        "wrapper_conformance_exact_17": len(report.results) == 17,
-        "selected_only_check_present": report.results[0].code == "selected_only",
-    }
+        if args.distribution == "fastsim-plugin-mission":
+            selected = InstalledPluginRegistry()
+            selected.load_selected(plan)
+            installed = selected.inspect(args.plugin_id)
+            descriptor = installed.factory.descriptor
+            descriptor_exact = (
+                descriptor.plugin_id,
+                descriptor.plugin_version,
+                descriptor.api_version,
+            ) == (args.plugin_id, "0.1.0", "fastsim-plugin-runtime/1")
+            checks = {
+                "python_311": sys.version_info[:2] == (3, 11),
+                "isolated_mode": sys.flags.isolated == 1,
+                "selected_exactly_one": selected.identities == (args.plugin_id,),
+                "installed_factory_descriptor_exact": descriptor_exact,
+            }
+            conformance: dict[str, object] = {
+                "kind": "service-required-factory",
+                "descriptor_exact": descriptor_exact,
+            }
+        else:
+            report = run_installed_control_source_conformance(spec, binding=binding)
+            checks = {
+                "python_311": sys.version_info[:2] == (3, 11),
+                "isolated_mode": sys.flags.isolated == 1,
+                "wrapper_conformance_passed": report.passed,
+                "wrapper_conformance_exact_17": len(report.results) == 17,
+                "selected_only_check_present": report.results[0].code == "selected_only",
+            }
+            conformance = report.to_dict()
     payload = {
         "schema": "fastsim-phase06b-conformance-integration/1",
         "distribution": args.distribution,
         "plugin_id": args.plugin_id,
         "passed": all(checks.values()),
         "checks": checks,
-        "conformance": report.to_dict(),
+        "conformance": conformance,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")

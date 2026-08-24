@@ -1,26 +1,27 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 import math
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 import pytest
+from tests.support.fakes import FakeSimulator
 
-from ruletask import (
+from fastsim_plugin_mission.task import (
     ActionConfig,
     ActionType,
-    Err as TaskErr,
     ExecutionStatus,
     JointMotion,
     MotionKind,
     NavigationMotion,
     NavigationPose,
-    Ok as TaskOk,
     PoseConfig,
     PoseEntry,
     PoseFrame,
     PoseMotion,
     PoseSource,
+    ProjectedMotionAdmissionError,
+    ProjectedMotionAdmissionErrorCode,
     RetryPolicy,
     SnapshotPolicy,
     TaskConfig,
@@ -33,29 +34,14 @@ from ruletask import (
     TaskSolverConfiguration,
     TaskSolverProfile,
     TaskSolverRole,
-    ProjectedMotionAdmissionError,
-    ProjectedMotionAdmissionErrorCode,
 )
-from tests.support.fakes import FakeSimulator
-from ruletask.unisolver import (
-    ArmPlanningContext,
-    ArmSolverModelDescriptor,
-    ArmSolverReferenceLink,
-    BackendRegistry,
-    Capability,
-    CollisionWorld,
-    JointPlanRequest,
-    JointTrajectory,
-    MotionPlanResult,
-    Ok as SolverOk,
-    PlanStatus,
-    PosePlanRequest,
-    RobotAttachmentState,
-    RobotRootState,
-    Pose,
+from fastsim_plugin_mission.task import (
+    Err as TaskErr,
 )
-from ruletask.unisolver.core import SolverDescriptor
-from ruletask.ports import (
+from fastsim_plugin_mission.task import (
+    Ok as TaskOk,
+)
+from fastsim_plugin_mission.task.ports import (
     PhysicalJointKind,
     PhysicalJointLimits,
     PhysicalJointModel,
@@ -69,7 +55,7 @@ from ruletask.ports import (
     PhysicalRobotSnapshot,
     PhysicalRobotState,
 )
-from ruletask.solver import (
+from fastsim_plugin_mission.task.solver import (
     CarrierMode,
     PlanningSnapshotError,
     PlanningSnapshotErrorCode,
@@ -85,8 +71,27 @@ from ruletask.solver import (
     TaskSolverModelDescriptor,
     TaskSolverReferenceLink,
 )
-from ruletask.unisolver import Transform
-
+from fastsim_plugin_mission.task.unisolver import (
+    ArmPlanningContext,
+    ArmSolverModelDescriptor,
+    ArmSolverReferenceLink,
+    BackendRegistry,
+    Capability,
+    CollisionWorld,
+    JointPlanRequest,
+    JointTrajectory,
+    MotionPlanResult,
+    PlanStatus,
+    Pose,
+    PosePlanRequest,
+    RobotAttachmentState,
+    RobotRootState,
+    Transform,
+)
+from fastsim_plugin_mission.task.unisolver import (
+    Ok as SolverOk,
+)
+from fastsim_plugin_mission.task.unisolver.core import SolverDescriptor
 
 NO_RECOVERY = TaskPolicy(
     retry=RetryPolicy(max_attempts=1),
@@ -248,7 +253,7 @@ class PlanningSimulator(FakeSimulator):
 
     @staticmethod
     def _planning_frame():
-        from ruletask.unisolver import FrameId
+        from fastsim_plugin_mission.task.unisolver import FrameId
 
         return FrameId("planning:test:robot")
 
@@ -755,7 +760,7 @@ def test_projected_frozen_carrier_is_invisible_to_solver_and_arm_command() -> No
         math.isclose(actual, expected, abs_tol=1e-9)
         for actual, expected in zip(
             request.robot_root.pose.quaternion,
-            expected_quaternion,
+            expected_quaternion, strict=False,
         )
     )
     assert len(simulator.commands) == 1

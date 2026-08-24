@@ -1,4 +1,4 @@
-from scenario import ACTIVE_COMPATIBILITY, CompatibilityMarker
+from fastsim_plugin_mission.runtime import ACTIVE_COMPATIBILITY, CompatibilityMarker
 
 
 def test_compatibility_markers_are_unique_and_target_blockers_fail_closed() -> None:

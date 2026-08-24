@@ -1,6 +1,6 @@
 # 架构概览
 
-FastSim Mission Plugin 是目标部署 composition root；RuleTask 及其内嵌
+FastSim Mission Plugin 是目标部署 composition root；Mission Task 及其内嵌
 UniSolver 都是该边界之后的实现层，官方 SDK binding 仍待完成：
 
 ```text
@@ -20,8 +20,8 @@ ScenarioRuntimeStore
 AsyncTaskRuntime ---- PlannerPort / Task 持有的 Planning View
         |                  | compile / project / restore
         v                  | （请求级物理 context）
-ruletask                   v
-Task / Action / Motion     ruletask.unisolver ----> solver backend
+fastsim_plugin_mission.task                   v
+Task / Action / Motion     fastsim_plugin_mission.task.unisolver ----> solver backend
 retry / rollback / trace          只接收普通 root、joint、world、
         |                         goal 与 constraint
         |
@@ -64,9 +64,9 @@ driver 边界；未来官方 SDK adapter 会实现这些转换。旧 `ControlChu
 `scenario-internal/0.1`、非 wire 兼容 alias 保留。尚未确定的 lifecycle、manifest、
 control query、attachment 与 recovery 映射集中记录并默认拒绝。
 
-`ruletask` 继续保持与 Simulator 无关和确定性。同步 `SimulatorPort` 路径仅作为
+`fastsim_plugin_mission.task` 继续保持与 Simulator 无关和确定性。同步 `SimulatorPort` 路径仅作为
 内部 adapter/test seam 保留，不再是 FastSim 部署契约。UniSolver 是
-`ruletask.unisolver` 下的私有子模块，只接收 Task 推入的冻结、带 revision 的
+`fastsim_plugin_mission.task.unisolver` 下的私有子模块，只接收 Task 推入的冻结、带 revision 的
 规划值。
 
 完整说明见[系统边界](../interfaces/system-boundary.zh-CN.md)、

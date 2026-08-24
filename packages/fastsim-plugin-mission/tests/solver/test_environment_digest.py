@@ -1,5 +1,5 @@
-from ruletask.solver.environment_digest import planning_environment_digest
-from ruletask.unisolver import (
+from fastsim_plugin_mission.task.solver.environment_digest import planning_environment_digest
+from fastsim_plugin_mission.task.unisolver import (
     AttachedObject,
     CollisionElement,
     CollisionLink,

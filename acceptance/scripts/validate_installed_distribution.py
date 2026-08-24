@@ -60,6 +60,8 @@ def _validate_metadata(
     expected_requirements = ["fastsim==0.1.0a1"]
     if kind == "runtime":
         expected_requirements.append("fastsim-control-producer-kit==0.1.0")
+    if distribution_name == "fastsim-plugin-mission":
+        expected_requirements.append("PyYAML<7,>=6.0")
     license_value = project_metadata.get("License-Expression") or project_metadata.get("License")
     _record(checks, "metadata.name.exact", project_metadata.get("Name") == distribution_name)
     _record(checks, "metadata.version.exact", project_metadata.get("Version") == "0.1.0")
@@ -183,11 +185,29 @@ def _runtime_validation(args: argparse.Namespace, module: object, checks: list[d
             },
             stable=True,
         )
+        scenario: dict[str, object] = {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}}
+        if args.distribution == "fastsim-plugin-mission":
+            scenario["behavior"] = {
+                "task": [
+                    {
+                        "name": "close",
+                        "type": "grasp",
+                        "robot": "arm",
+                        "motions": {
+                            "close": {
+                                "kind": "joints",
+                                "arm": "arm",
+                                "joints": {"joint1": 0.0, "joint2": 0.0},
+                            }
+                        },
+                    }
+                ]
+            }
         authoring = {
             "schema": "fastsim/2",
             "name": "installed-package-validation",
             "backend": "pybullet",
-            "scenario": {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}},
+            "scenario": scenario,
             "control": {"precedence": ["source"]},
             "plugins": {"source": {"use": args.plugin_id}},
         }
@@ -270,13 +290,23 @@ def _runtime_validation(args: argparse.Namespace, module: object, checks: list[d
                 "fastsim-plugin-runtime/1",
             ),
         )
-        report = run_plugin_conformance(binding=binding, provenance=installed.provenance)
-        _record(
-            checks,
-            "public_conformance.passed",
-            report.passed and len(report.results) == 17,
-            report=report.to_dict(),
-        )
+        if args.distribution == "fastsim-plugin-mission":
+            factory = installed.factory
+            descriptor = factory.descriptor
+            _record(
+                checks,
+                "mission.factory_descriptor.exact",
+                (descriptor.plugin_id, descriptor.plugin_version, descriptor.api_version)
+                == (args.plugin_id, "0.1.0", "fastsim-plugin-runtime/1"),
+            )
+        else:
+            report = run_plugin_conformance(binding=binding, provenance=installed.provenance)
+            _record(
+                checks,
+                "public_conformance.passed",
+                report.passed and len(report.results) == 17,
+                report=report.to_dict(),
+            )
     loaded = importlib.import_module(args.entry_point_value.partition(":")[0])
     _record(checks, "factory.module.installed", "site-packages" in _module_path(loaded).parts)
     if args.distribution == "fastsim-plugin-model":

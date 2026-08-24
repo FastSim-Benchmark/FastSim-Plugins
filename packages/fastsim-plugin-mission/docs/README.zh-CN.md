@@ -7,12 +7,13 @@
 - [架构概览](architecture/overview.zh-CN.md)
 - [系统边界](interfaces/system-boundary.zh-CN.md)
 - [FastSim Mission Plugin 契约](interfaces/fastsim-plugin.md#fastsim-mission-plugin-契约)
+- [ADR 0010：公共 FastSim 对接](architecture/adr/0010-public-fastsim-integration.md)
 - [ADR 0006：Scenario Plugin 模式](architecture/adr/0006-scenario-plugin-modes.md#adr-0006--scenario-plugin-模式)
 - [ADR 0007：FastSim 适配器与存储边界](architecture/adr/0007-fastsim-adapter-storage-boundary.md#adr-0007--fastsim-适配器与存储边界)
 - [ADR 0009：FastSim Mission 产品身份](architecture/adr/0009-fastsim-mission-product-identity.md#adr-0009--fastsim-mission-产品身份)
 - [公共 API](interfaces/public-api.zh-CN.md)
 - [接入指南](interfaces/integration-guide.md)
-- [Task 配置 V2 设计草案](design/task-configuration-v2.md)
+- [Mission Scenario 配置](reference/configuration.md)
 
 ## 目录结构
 

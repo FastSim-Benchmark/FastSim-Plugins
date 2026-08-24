@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from ruletask import Err, Ok
-from ruletask.unisolver.core import (
+from fastsim_plugin_mission.runtime import (
+    FootprintProjectionErrorCode,
+    GeometryAttachment,
+    GeometryPlanningSnapshot,
+    project_navigation_footprint,
+)
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.unisolver.core import (
     Capsule,
     CollisionElement,
     CollisionLink,
@@ -17,13 +23,6 @@ from ruletask.unisolver.core import (
     Transform,
     TriangleMesh,
 )
-from scenario import (
-    FootprintProjectionErrorCode,
-    GeometryAttachment,
-    GeometryPlanningSnapshot,
-    project_navigation_footprint,
-)
-
 
 FRAME = FrameId.world()
 

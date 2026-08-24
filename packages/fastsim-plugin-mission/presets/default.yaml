@@ -1,6 +1,0 @@
-scenario:
-  behaviour:
-    planner: {}
-    annotations:
-      grasp_selection: best_feasible
-      place_selection: best_feasible

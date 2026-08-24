@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable, Iterable
 from dataclasses import replace
-from typing import Callable, Iterable
 
-from ruletask.motions import NavigationMotion
-from ruletask.pose import PoseEntry, PoseFrame
-from ruletask.ports import (
+from fastsim_plugin_mission.task.motions import NavigationMotion
+from fastsim_plugin_mission.task.ports import (
     EEPoseSolveRequest,
     JointSolveRequest,
     MotionExecutionCommand,
@@ -22,6 +21,7 @@ from ruletask.ports import (
     TimedTrajectory,
     TimedTrajectoryPoint,
 )
+from fastsim_plugin_mission.task.pose import PoseEntry, PoseFrame
 
 
 class FakeSolver(SolverPort):

@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ruletask.unisolver.arm import FkRequest, IkRequest, MotionPlanOptions, PosePlanRequest
-from ruletask.unisolver.backends.curobo import CuroboConfig
-from ruletask.unisolver.core import (
+from fastsim_plugin_mission.task.unisolver.arm import FkRequest, IkRequest, MotionPlanOptions, PosePlanRequest
+from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboConfig
+from fastsim_plugin_mission.task.unisolver.core import (
     Capability,
     CollisionWorld,
     Err,

@@ -3,9 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
-from ruletask import Err, Ok
-from ruletask.ports import RetryHint
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     ExecutionReceipt,
     JointPositionCommand,
     MotionExecutionOutcome,
@@ -17,6 +15,8 @@ from scenario import (
     ScenarioMotionIntent,
     ServiceBackedRuntimeStore,
 )
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.ports import RetryHint
 from tests.plugin.test_async_runtime import (
     FakeControls,
     FakeGeometry,

@@ -1,7 +1,7 @@
 # Nested UniSolver internal interface
 
 This document is the authoritative internal contract for the private
-`ruletask.unisolver` subsystem. It is not a separately supported product API.
+`fastsim_plugin_mission.task.unisolver` subsystem. It is not a separately supported product API.
 The former root package, flat scene API, and compatibility aliases are not part
 of this contract.
 
@@ -36,14 +36,14 @@ outside the contract.
 
 ## 2. Packages
 
-- `ruletask.unisolver.core`: frames, transforms, robot observations, collision values, errors,
+- `fastsim_plugin_mission.task.unisolver.core`: frames, transforms, robot observations, collision values, errors,
   capabilities, `Result`, and backend registry.
-- `ruletask.unisolver.arm`: backend-neutral arm requests, results, and protocols.
-- `ruletask.unisolver.navigation`: backend-neutral navigation requests, results, and protocols.
-- `ruletask.unisolver.backends.curobo`: cuRobo configuration, conversion, lifecycle, and solving.
-- `ruletask.unisolver.backends.lula`: Isaac Sim Lula IK/FK configuration and adapter.
-- `ruletask.unisolver.backends.fastsim_navigation`: SE(2) Hybrid A* navigation adapter.
-- `ruletask.unisolver`: the aggregate session and stable solver facade used internally by Task.
+- `fastsim_plugin_mission.task.unisolver.arm`: backend-neutral arm requests, results, and protocols.
+- `fastsim_plugin_mission.task.unisolver.navigation`: backend-neutral navigation requests, results, and protocols.
+- `fastsim_plugin_mission.task.unisolver.backends.curobo`: cuRobo configuration, conversion, lifecycle, and solving.
+- `fastsim_plugin_mission.task.unisolver.backends.lula`: Isaac Sim Lula IK/FK configuration and adapter.
+- `fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation`: SE(2) Hybrid A* navigation adapter.
+- `fastsim_plugin_mission.task.unisolver`: the aggregate session and stable solver facade used internally by Task.
 
 Subsystem packages never expose tensors, CUDA state, cuRobo result objects, or
 native navigation objects. FastSim deployments use `scenario`; the
@@ -427,7 +427,7 @@ footprint. In FastSim Plugin deployment, `scenario` projects the
 exact-revision Geometry snapshot into the robot-and-payload footprint. Costmap
 projection, height filtering, rasterization, gap closing, inflation, and
 footprint policy remain responsibilities of the upstream navigation adapter,
-not `ruletask.unisolver.core`.
+not `fastsim_plugin_mission.task.unisolver.core`.
 
 The current `fastsim_navigation` backend accepts its solver-native public
 input, `NavigationCostmap`, through `update_costmap`. The upstream navigation
@@ -437,11 +437,11 @@ adapter is responsible for producing that costmap. `plan_path` consumes
 
 If a future navigation backend consumes `CollisionWorld` directly, its map
 projection remains backend code; it must not be added to
-`ruletask.unisolver.core`.
+`fastsim_plugin_mission.task.unisolver.core`.
 
 ## 11. Backend lifecycle and registry
 
-Backends are discovered through the `ruletask.unisolver.backends` entry-point group.
+Backends are discovered through the `fastsim_plugin_mission.task.unisolver.backends` entry-point group.
 Stable built-in ids are `curobo`, `lula`, and `fastsim_navigation`.
 
 ```python

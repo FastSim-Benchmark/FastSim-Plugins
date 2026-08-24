@@ -25,7 +25,7 @@ Treating these values as early versions of the SDK types would create an
 accidental public compatibility obligation and would allow authority-bearing
 fields such as generation, dependency, target, controller, axis, unit, and
 session identity to be guessed outside FastSim. The migration must preserve the
-existing RuleTask and UniSolver ownership boundary without locking the Plugin
+existing Mission Task and UniSolver ownership boundary without locking the Plugin
 to those internal DTO shapes.
 
 ## Decision
@@ -35,7 +35,7 @@ to those internal DTO shapes.
 Only a thin adapter under `scenario.adapters` may import the target FastSim SDK
 or retain SDK service wrappers, sessions, submissions,
 subscriptions, resource leases, or other capability-bearing objects.
-`ruletask`, `ruletask.unisolver`, and Scenario domain/runtime logic outside that
+`fastsim_plugin_mission.task`, `fastsim_plugin_mission.task.unisolver`, and Scenario domain/runtime logic outside that
 adapter must not import FastSim or store an SDK object.
 
 The adapter converts SDK values into project-owned, frozen, slot-based values
@@ -52,7 +52,7 @@ single-flight control state, recovery coordination, and fail-closed generation
 handling. The runtime never receives those drivers or a legacy context.
 
 SDK capability objects are lifecycle-local and are never serialized into a
-Scenario private plan, cached as domain state, or passed to RuleTask or
+Scenario private plan, cached as domain state, or passed to Mission Task or
 UniSolver. A store may retain a project-owned adapter-port facade, but never an
 SDK capability object directly. Persisted or cached store state contains only
 immutable values, digests, portable identities, revisions, and bounded derived
@@ -95,7 +95,7 @@ converter must not synthesize missing authority from a legacy DTO.
 
 All target-contract compatibility decisions live in one FastSim adapter layer
 and one reviewed compatibility matrix. They must not be distributed through
-Action recipes, Planner code, RuleTask, UniSolver backends, private config, or
+Action recipes, Planner code, Mission Task, UniSolver backends, private config, or
 ad hoc call-site fallbacks.
 
 The following mappings are explicitly unsettled until the target SDK provides
@@ -120,12 +120,12 @@ or safe-stop policy. Compatibility annotations record provenance and migration
 status only; they never authorize execution or make an incompatible value
 compatible.
 
-### 4. RuleTask and UniSolver remain unchanged in ownership
+### 4. Mission Task and UniSolver remain unchanged in ownership
 
-RuleTask continues to own Task admission, closed Action recipes, deterministic
+Mission Task continues to own Task admission, closed Action recipes, deterministic
 Motion order, retry and rollback decisions, attachment state observed through
 successful Motions, and semantic results. UniSolver remains a private
-`ruletask.unisolver` subsystem owned for one Task execution.
+`fastsim_plugin_mission.task.unisolver` subsystem owned for one Task execution.
 
 Neither layer receives `PluginBinding`, `PluginRuntimeContext`, a public
 service broker, `ControlTargetDescriptor`, `ScopedControlSession`,
@@ -220,7 +220,7 @@ Migration proceeds in bounded stages:
    documented compatibility namespace.
 2. Represent Motion output as a project-owned semantic intent with explicit
    units, frames, resource needs, and provenance, while preserving existing
-   RuleTask and UniSolver behavior.
+   Mission Task and UniSolver behavior.
 3. Resolve the fail-closed target-contract items above and add contract tests
    for target selection, capture consistency, Geometry materialization,
    admission/result separation, cancellation reconciliation, Reset, revoke,
@@ -270,7 +270,7 @@ command 的 Scenario command batch，而不是目标 FastSim 基于 Track 的 wi
 
 若把这些 value 视为 SDK 类型的早期版本，会产生意外的公共兼容性义务，也会让
 generation、dependency、target、controller、axis、unit 与 session identity 等带有权威
-的字段在 FastSim 外部被猜测。迁移必须保留现有 RuleTask 与 UniSolver 所有权
+的字段在 FastSim 外部被猜测。迁移必须保留现有 Mission Task 与 UniSolver 所有权
 边界，同时避免 Plugin 被这些内部 DTO 形状锁死。
 
 ## 决策
@@ -279,7 +279,7 @@ generation、dependency、target、controller、axis、unit 与 session identity
 
 只有 `scenario.adapters` 下的薄 adapter 可以导入目标 FastSim SDK，或保留 SDK
 service wrapper、session、submission、subscription、resource lease 及其他带 capability
-的对象。`ruletask`、`ruletask.unisolver` 以及该 adapter 外部的 Scenario domain/runtime
+的对象。`fastsim_plugin_mission.task`、`fastsim_plugin_mission.task.unisolver` 以及该 adapter 外部的 Scenario domain/runtime
 逻辑不得导入 FastSim，也不得存储 SDK 对象。
 
 adapter 把 SDK value 转换为项目自有、冻结且带 slots 的 value，并暴露项目自有
@@ -294,7 +294,7 @@ capture、Geometry cache、single-flight control state、recovery coordination �
 拒绝的 generation 处理。runtime 绝不取得这些 driver 或遗留 context。
 
 SDK capability 对象只属于 lifecycle 局部状态，绝不序列化进 Scenario 私有 plan，
-不缓存为 domain state，也不传递给 RuleTask 或 UniSolver。store 可以保存项目自有的
+不缓存为 domain state，也不传递给 Mission Task 或 UniSolver。store 可以保存项目自有的
 adapter-port facade，但绝不直接保存 SDK capability 对象；持久化或缓存的 store state
 只包含不可变 value、digest、可移植 identity、revision 与有界派生数据。Reset、
 generation 变更、service revoke 或 close 会使这些 facade 后方的所有 SDK session、
@@ -329,7 +329,7 @@ non-wire-compatible，并预定删除时间。它们不得 subclass、alias、re
 ### 3. 未决的目标映射集中管理并默认拒绝
 
 所有目标合同兼容性决策都集中在一个 FastSim adapter 层和一份经审查的兼容矩阵中。
-它们不得分散到 Action recipe、Planner 代码、RuleTask、UniSolver backend、私有 config 或临时
+它们不得分散到 Action recipe、Planner 代码、Mission Task、UniSolver backend、私有 config 或临时
 call-site fallback 中。
 
 在目标 SDK 提供已接受合同之前，以下映射被明确视为尚未决定：
@@ -348,11 +348,11 @@ frame、controller、command space、target、dependency、generation、attachme
 mechanism 或 safe-stop policy。compatibility annotation 只记录 provenance 与迁移状态；它们
 绝不授权执行，也不会让不兼容的 value 变得兼容。
 
-### 4. RuleTask 与 UniSolver 的所有权保持不变
+### 4. Mission Task 与 UniSolver 的所有权保持不变
 
-RuleTask 继续拥有 Task 准入、封闭 Action recipe、确定性 Motion 顺序、retry/rollback 决策、
+Mission Task 继续拥有 Task 准入、封闭 Action recipe、确定性 Motion 顺序、retry/rollback 决策、
 通过成功 Motion 观察到的 attachment state 和语义结果。UniSolver 仍是为一次 Task 执行所有的
-私有 `ruletask.unisolver` 子系统。
+私有 `fastsim_plugin_mission.task.unisolver` 子系统。
 
 两层都不会取得 `PluginBinding`、`PluginRuntimeContext`、public service broker、
 `ControlTargetDescriptor`、`ScopedControlSession`、`ControlContext`、Geometry lease、backend 对象
@@ -425,7 +425,7 @@ session、credential、native handle 或可变 runtime state。
 1. 清点并隔离同名内部 DTO 与 port。引入清晰的 Scenario 自有名称，必要的旧 import 只保留在
    带版本且有文档的 compatibility namespace 中。
 2. 把 Motion 输出表示为项目自有 semantic intent，显式记录 unit、frame、resource need 与
-   provenance，同时保留现有 RuleTask 与 UniSolver 行为。
+   provenance，同时保留现有 Mission Task 与 UniSolver 行为。
 3. 解决上述默认拒绝的目标合同事项，并为 target selection、capture consistency、Geometry
    materialization、admission/result separation、cancellation reconciliation、Reset、revoke 与 cleanup
    添加合同测试。

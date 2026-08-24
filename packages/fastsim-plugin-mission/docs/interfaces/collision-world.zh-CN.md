@@ -45,7 +45,7 @@ CollisionWorld
 几何必须显式 upsert 整个 object。
 
 ```python
-from ruletask.unisolver.core import (
+from fastsim_plugin_mission.task.unisolver.core import (
     CollisionElement,
     CollisionLink,
     CollisionObject,
@@ -128,7 +128,7 @@ require_update(solver.remove_collision_objects(ids, world_revision=5))
 cuRobo 将机器人固定在原生坐标原点，因此 UniSolver 还接受动态运动链根观测：
 
 ```python
-from ruletask.unisolver.core import RobotRootState
+from fastsim_plugin_mission.task.unisolver.core import RobotRootState
 
 root = RobotRootState(
     robot_id="robot",
@@ -169,4 +169,4 @@ UniSolver 的权威公共输入仍是 3D `CollisionWorld`。投影、高度过�
 inflation 和 footprint policy 属于导航 solver 层。`fastsim_navigation` backend
 当前以 `NavigationCostmap` 作为公共 solver 输入，由上游 navigation adapter
 生成。未来可以为该 backend 增加直接 3D 输入，但 projection 仍不能进入
-`ruletask.unisolver.core`。
+`fastsim_plugin_mission.task.unisolver.core`。

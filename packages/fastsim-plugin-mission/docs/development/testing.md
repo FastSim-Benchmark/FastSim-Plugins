@@ -27,14 +27,14 @@ The final release checks are:
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
 python -m mypy
-python -m compileall -q scenario ruletask
-PYTHONPATH=. python -c '<import scenario, ruletask, and ruletask.unisolver>'
+python -m compileall -q scenario fastsim_plugin_mission.task
+PYTHONPATH=. python -c '<import scenario, fastsim_plugin_mission.task, and fastsim_plugin_mission.task.unisolver>'
 python -m build --sdist --wheel
 ```
 
 The build check inspects both archives for the unified package metadata,
-the `scenario` and `ruletask` packages, the nested
-`ruletask.unisolver` implementation, Plugin manifest/schema/preset artifacts,
+the `scenario` and `fastsim_plugin_mission.task` packages, the nested
+`fastsim_plugin_mission.task.unisolver` implementation, Plugin manifest/schema/preset artifacts,
 and typed package markers.
 
 ## Final result
@@ -74,13 +74,13 @@ and typed package markers.
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
 python -m mypy
-python -m compileall -q scenario ruletask
-PYTHONPATH=. python -c '<import scenario, ruletask, and ruletask.unisolver>'
+python -m compileall -q scenario fastsim_plugin_mission.task
+PYTHONPATH=. python -c '<import scenario, fastsim_plugin_mission.task, and fastsim_plugin_mission.task.unisolver>'
 python -m build --sdist --wheel
 ```
 
-构建检查会检查两个归档中的统一 package metadata、`scenario` 与 `ruletask`
-package、内嵌 `ruletask.unisolver` 实现、Plugin manifest/schema/preset artifact，以及
+构建检查会检查两个归档中的统一 package metadata、`scenario` 与 `fastsim_plugin_mission.task`
+package、内嵌 `fastsim_plugin_mission.task.unisolver` 实现、Plugin manifest/schema/preset artifact，以及
 typed package marker。
 
 ## 最终结果

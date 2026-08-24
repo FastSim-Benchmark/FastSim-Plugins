@@ -53,7 +53,7 @@ updates object and link poses only; replacing geometry requires an explicit
 object upsert.
 
 ```python
-from ruletask.unisolver.core import (
+from fastsim_plugin_mission.task.unisolver.core import (
     CollisionElement,
     CollisionLink,
     CollisionObject,
@@ -141,7 +141,7 @@ cuRobo keeps its robot at the native origin. UniSolver therefore also accepts
 the dynamic kinematic-root observation:
 
 ```python
-from ruletask.unisolver.core import RobotRootState
+from fastsim_plugin_mission.task.unisolver.core import RobotRootState
 
 root = RobotRootState(
     robot_id="robot",
@@ -186,4 +186,4 @@ height filtering, rasterization, inflation and footprint policy belong to the
 navigation solver layer. The `fastsim_navigation` backend accepts
 `NavigationCostmap` as its current public solver input; the upstream navigation
 adapter produces it. A future direct 3D input may be added to that backend
-without moving projection into `ruletask.unisolver.core`.
+without moving projection into `fastsim_plugin_mission.task.unisolver.core`.

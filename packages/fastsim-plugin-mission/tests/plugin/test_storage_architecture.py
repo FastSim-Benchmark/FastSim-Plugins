@@ -3,12 +3,17 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_async_runtime_depends_only_on_runtime_storage_boundary() -> None:
-    source = (PROJECT_ROOT / "scenario" / "async_runtime.py").read_text()
+    source = (
+        PROJECT_ROOT
+        / "src"
+        / "fastsim_plugin_mission"
+        / "runtime"
+        / "async_runtime.py"
+    ).read_text()
 
     for forbidden in (
         "PluginRuntimeContext",
@@ -30,10 +35,8 @@ def test_async_runtime_depends_only_on_runtime_storage_boundary() -> None:
 
 
 def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
-    paths = (
-        *PROJECT_ROOT.joinpath("scenario").rglob("*.py"),
-        *PROJECT_ROOT.joinpath("ruletask").rglob("*.py"),
-    )
+    package_root = PROJECT_ROOT / "src" / "fastsim_plugin_mission"
+    paths = tuple(package_root.rglob("*.py"))
     for path in paths:
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
@@ -47,19 +50,20 @@ def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
             if module == "fastsim" or (
                 module is not None and module.startswith("fastsim.")
             ):
-                assert path.is_relative_to(PROJECT_ROOT / "scenario" / "adapters")
+                assert path.parent == package_root
 
 
-def test_ruletask_never_depends_on_outer_scenario_package() -> None:
-    for path in PROJECT_ROOT.joinpath("ruletask").rglob("*.py"):
+def test_task_core_never_depends_on_outer_runtime_package() -> None:
+    task_root = PROJECT_ROOT / "src" / "fastsim_plugin_mission" / "task"
+    for path in task_root.rglob("*.py"):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module is not None:
-                assert node.module != "scenario"
-                assert not node.module.startswith("scenario.")
+                assert node.module != "fastsim_plugin_mission.runtime"
+                assert not node.module.startswith("fastsim_plugin_mission.runtime.")
             elif isinstance(node, ast.Import):
                 assert all(
-                    alias.name != "scenario"
-                    and not alias.name.startswith("scenario.")
+                    alias.name != "fastsim_plugin_mission.runtime"
+                    and not alias.name.startswith("fastsim_plugin_mission.runtime.")
                     for alias in node.names
                 )

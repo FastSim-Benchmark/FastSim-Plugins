@@ -6,7 +6,7 @@ backend 提供与仿真器无关的 SE(2) Hybrid A* 全局路径规划，并声�
 
 `NavigationCostmap` 是该 backend 当前的公共 solver 输入。它的上游 adapter
 负责 projection、高度过滤、rasterization、gap closing、inflation 和 footprint
-policy，这些操作都不属于 `ruletask.unisolver.core`。未来可以在 navigation backend 内实现直接
+policy，这些操作都不属于 `fastsim_plugin_mission.task.unisolver.core`。未来可以在 navigation backend 内实现直接
 `CollisionWorld` 输入，而不改变这一所有权边界。
 
 在 FastSim Plugin 部署中，该上游 adapter 是 `scenario`。Navigation 不会
@@ -42,12 +42,12 @@ binding，`update_costmap()` 完整替换缓存的代价地图及其原生 plann
 类型化的 `NavigationError` 值返回。
 
 ```python
-from ruletask.unisolver.backends.fastsim_navigation import (
+from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation import (
     FastSimNavigationBackend,
     FastSimNavigationConfig,
 )
-from ruletask.unisolver.core import Err, FrameId, Ok
-from ruletask.unisolver.navigation import (
+from fastsim_plugin_mission.task.unisolver.core import Err, FrameId, Ok
+from fastsim_plugin_mission.task.unisolver.navigation import (
     CircleFootprint,
     NavigationCostmap,
     NavigationPlanRequest,

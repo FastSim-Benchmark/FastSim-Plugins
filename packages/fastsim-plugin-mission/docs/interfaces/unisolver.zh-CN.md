@@ -1,6 +1,6 @@
 # 内嵌 UniSolver 内部接口
 
-本文档是私有 `ruletask.unisolver` 子系统的权威内部契约，不是单独受支持的产品
+本文档是私有 `fastsim_plugin_mission.task.unisolver` 子系统的权威内部契约，不是单独受支持的产品
 API。原有根级 package、扁平 scene API 及其兼容别名均不属于本契约。
 
 ## 1. 架构边界
@@ -30,14 +30,14 @@ Simulator port、callback、仿真器 object、USD prim handle 或传感器 buff
 
 ## 2. Package
 
-- `ruletask.unisolver.core`：frame、transform、机器人观测、碰撞 value、错误、capability、
+- `fastsim_plugin_mission.task.unisolver.core`：frame、transform、机器人观测、碰撞 value、错误、capability、
   `Result` 和 backend registry。
-- `ruletask.unisolver.arm`：backend 无关的机械臂 request、result 和 protocol。
-- `ruletask.unisolver.navigation`：backend 无关的导航 request、result 和 protocol。
-- `ruletask.unisolver.backends.curobo`：cuRobo 配置、转换、生命周期和求解。
-- `ruletask.unisolver.backends.lula`：Isaac Sim Lula IK/FK 配置与 adapter。
-- `ruletask.unisolver.backends.fastsim_navigation`：SE(2) Hybrid A* 导航 adapter。
-- `ruletask.unisolver`：Task 内部使用的聚合 session 与稳定 solver 门面。
+- `fastsim_plugin_mission.task.unisolver.arm`：backend 无关的机械臂 request、result 和 protocol。
+- `fastsim_plugin_mission.task.unisolver.navigation`：backend 无关的导航 request、result 和 protocol。
+- `fastsim_plugin_mission.task.unisolver.backends.curobo`：cuRobo 配置、转换、生命周期和求解。
+- `fastsim_plugin_mission.task.unisolver.backends.lula`：Isaac Sim Lula IK/FK 配置与 adapter。
+- `fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation`：SE(2) Hybrid A* 导航 adapter。
+- `fastsim_plugin_mission.task.unisolver`：Task 内部使用的聚合 session 与稳定 solver 门面。
 
 子系统 package 不暴露 tensor、CUDA 状态、cuRobo result object 或导航原生
 object。FastSim 部署使用 `scenario`；此处 package 是私有 backend 实现
@@ -384,7 +384,7 @@ core 不生成平面地图，也不保留 navigation footprint。在 FastSim Plu
 `scenario` 把精确 revision Geometry snapshot 投影为 robot-and-payload
 footprint。costmap projection、高度过滤、rasterization、gap closing、inflation
 与 footprint policy 仍属于上游 navigation adapter，不属于
-`ruletask.unisolver.core`。
+`fastsim_plugin_mission.task.unisolver.core`。
 
 当前 `fastsim_navigation` backend 通过 `update_costmap` 接受其 solver 原生公共
 输入 `NavigationCostmap`。上游 navigation adapter 负责产生该 costmap。
@@ -392,11 +392,11 @@ footprint。costmap projection、高度过滤、rasterization、gap closing、in
 [navigation 接口](navigation.zh-CN.md)。
 
 如果未来某个 navigation backend 直接消费 `CollisionWorld`，其 map projection
-仍必须位于 backend 代码中，不能加入 `ruletask.unisolver.core`。
+仍必须位于 backend 代码中，不能加入 `fastsim_plugin_mission.task.unisolver.core`。
 
 ## 11. Backend 生命周期与 registry
 
-backend 通过 `ruletask.unisolver.backends` entry-point group 发现。内置稳定 ID 为
+backend 通过 `fastsim_plugin_mission.task.unisolver.backends` entry-point group 发现。内置稳定 ID 为
 `curobo`、`lula` 和 `fastsim_navigation`。
 
 ```python

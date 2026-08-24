@@ -1,14 +1,14 @@
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
+from tests.support.fakes import FakeSimulator, FakeSolver
 
-from ruletask.motions import (
-    PoseMotion,
+from fastsim_plugin_mission.task.motions import (
     JointMotion,
     MotionKind,
+    PoseMotion,
 )
-from ruletask.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
-from ruletask.ports import (
+from fastsim_plugin_mission.task.ports import (
     EEPoseSolveRequest,
     MotionExecutionCommand,
     MotionResult,
@@ -19,15 +19,14 @@ from ruletask.ports import (
     SimulatorPort,
     SimulatorState,
     SolveResult,
-    SolveStatus,
     SolverPort,
+    SolveStatus,
     TimedTrajectory,
     TimedTrajectoryPoint,
     validate_physical_trajectory_provenance,
 )
-from ruletask.result import Err, Ok
-from tests.support.fakes import FakeSimulator, FakeSolver
-
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.result import Err, Ok
 
 ENTRY = PoseEntry(
     name="candidate",

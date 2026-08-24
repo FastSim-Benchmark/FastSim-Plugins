@@ -26,8 +26,8 @@ identity is required before the target V2 package and lifecycle are implemented.
 - The existing `scenario` package and `ScenarioPlugin` class remain temporary
   compatibility implementation details until the V2 factory and lifecycle
   migration is completed explicitly.
-- `ruletask` remains the complete internal Task implementation, and
-  `ruletask.unisolver` remains its private solver subsystem.
+- `fastsim_plugin_mission.task` remains the complete internal Task implementation, and
+  `fastsim_plugin_mission.task.unisolver` remains its private solver subsystem.
 - FastSim's public `behavior` Scenario section is translated at the adapter
   boundary to the existing internal `behaviour` terminology.
 
@@ -65,7 +65,7 @@ Task、Action、Motion、规划、重试、回滚和未来 evaluation 语义，�
 - 目标公开实现 package 为 `fastsim_plugin_mission`。
 - 在显式完成 V2 factory 与 lifecycle 迁移前，现有 `scenario` package 和
   `ScenarioPlugin` class 只作为临时兼容实现细节保留。
-- `ruletask` 继续作为完整的内部 Task 实现，`ruletask.unisolver` 继续作为其私有
+- `fastsim_plugin_mission.task` 继续作为完整的内部 Task 实现，`fastsim_plugin_mission.task.unisolver` 继续作为其私有
   solver 子系统。
 - FastSim 公开 Scenario section 使用 `behavior`；adapter 边界负责把它转换为现有
   内部术语 `behaviour`。

@@ -1,7 +1,7 @@
 # Architecture overview
 
 The FastSim Mission Plugin is the target deployment composition root.
-RuleTask and its nested UniSolver are implementation layers behind that
+Mission Task and its nested UniSolver are implementation layers behind that
 boundary; the official SDK binding is still pending:
 
 ```text
@@ -21,8 +21,8 @@ ScenarioRuntimeStore
 AsyncTaskRuntime ---- PlannerPort / Task-owned Planning View
         |                  | compile / project / restore
         v                  | (request-local physical context)
-ruletask                   v
-Task / Action / Motion     ruletask.unisolver ----> solver backends
+fastsim_plugin_mission.task                   v
+Task / Action / Motion     fastsim_plugin_mission.task.unisolver ----> solver backends
 retry / rollback / trace          ordinary root, joints, world,
         |                         goal, and constraints only
         |
@@ -75,10 +75,10 @@ translations. The old `ControlChunk`, `ControlTicket`, `ControlResult`, and
 non-wire-compatible aliases. Unresolved lifecycle, manifest, control-query,
 attachment, and recovery mappings are recorded centrally and fail closed.
 
-`ruletask` remains simulator-independent and deterministic. Its synchronous
+`fastsim_plugin_mission.task` remains simulator-independent and deterministic. Its synchronous
 `SimulatorPort` path is retained as an internal adapter/test seam, not the
 FastSim deployment contract. UniSolver is a private submodule at
-`ruletask.unisolver` and receives only frozen, revisioned planning values pushed
+`fastsim_plugin_mission.task.unisolver` and receives only frozen, revisioned planning values pushed
 by Task.
 
 See the [system boundary](../interfaces/system-boundary.md), the

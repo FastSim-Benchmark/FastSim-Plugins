@@ -1,7 +1,7 @@
-# RuleTask execution
+# Mission Task execution
 
 FastSim Mission 以 FastSim Plugin 形式部署。与 Simulator 无关的 Task 实现位于
-`ruletask`，私有 solver 子系统内嵌于 `ruletask.unisolver`。当前
+`fastsim_plugin_mission.task`，私有 solver 子系统内嵌于 `fastsim_plugin_mission.task.unisolver`。当前
 `scenario.ScenarioPlugin` 入口是兼容 lifecycle；官方 SDK binding 与目标 lifecycle
 尚待完成。本文同步 Task API 继续作为内部/test 接入 seam。
 
@@ -14,8 +14,8 @@ store 捕获经过校验的 Observation 与精确 revision Geometry，持有静�
 和 control 对账状态，并接受项目自有 `ScenarioMotionIntent`。这些 value 不是
 FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service 边界。
 
-私有持有关系桥接层是 `ruletask.solver`。RuleTask 创建并保存 session；
-`ruletask.unisolver` 只接收推送的不可变 context。
+私有持有关系桥接层是 `fastsim_plugin_mission.task.solver`。Mission Task 创建并保存 session；
+`fastsim_plugin_mission.task.unisolver` 只接收推送的不可变 context。
 
 ## Canonical 模型
 
@@ -42,7 +42,7 @@ recipe 见 [Action support matrix](../reference/action-support-matrix.md)，中�
 所有可能失败的公共操作返回 `Result[T, E] = Ok[T] | Err[E]`：
 
 ```python
-from ruletask import Err, Ok, TaskExecution, load_and_admit_task
+from fastsim_plugin_mission.task import Err, Ok, TaskExecution, load_and_admit_task
 
 admission = load_and_admit_task("examples/pick_task.yaml")
 match admission:
@@ -80,7 +80,7 @@ Task 与 solver 的取消。
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
 python -m mypy
-python -m compileall -q scenario ruletask
+python -m compileall -q scenario fastsim_plugin_mission.task
 python -m build
 ```
 

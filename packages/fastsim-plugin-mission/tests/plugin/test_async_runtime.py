@@ -5,19 +5,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from ruletask import Err, Ok
-from ruletask.pose import PoseEntry
-from ruletask.ports import (
-    PhysicalTrajectoryProvenance,
-    RetryHint,
-    SimulatorState,
-    SolveResult,
-    TimedTrajectory,
-    TimedTrajectoryPoint,
-)
-from ruletask.runtime import ExecutionStatus, FailureOrigin, TraceEventKind
-from ruletask.unisolver.core import CollisionElement, Cuboid, FrameId, Pose
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     AsyncTaskRuntime,
     AsyncTaskRuntimeState,
     ControlResult,
@@ -36,7 +24,19 @@ from scenario import (
     RuntimeServiceError,
     compile_plugin_plan,
 )
-from scenario.adapters import build_legacy_runtime_store
+from fastsim_plugin_mission.runtime.adapters import build_legacy_runtime_store
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.ports import (
+    PhysicalTrajectoryProvenance,
+    RetryHint,
+    SimulatorState,
+    SolveResult,
+    TimedTrajectory,
+    TimedTrajectoryPoint,
+)
+from fastsim_plugin_mission.task.pose import PoseEntry
+from fastsim_plugin_mission.task.runtime import ExecutionStatus, FailureOrigin, TraceEventKind
+from fastsim_plugin_mission.task.unisolver.core import CollisionElement, Cuboid, FrameId, Pose
 from tests.plugin.test_compiler import (
     DIRECT_JOINT_TASK,
     NAVIGATION_TASK,

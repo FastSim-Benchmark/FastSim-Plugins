@@ -3,19 +3,21 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field, replace
 
-from ruletask import Err, Ok
-from ruletask.ports import RetryHint
-from ruletask.runtime import ExecutionStatus
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     ControlResult,
-    PluginLifecycleErrorCode,
-    ScenarioPlugin,
-    ScenarioPluginState,
+    ControlResultStatus,
     FrozenPlanner,
+    PluginLifecycleErrorCode,
     ScenarioLaunch,
     ScenarioMode,
+    ScenarioPlugin,
+    ScenarioPluginState,
     compile_plugin_plan,
 )
+from fastsim_plugin_mission.runtime.adapters import build_legacy_runtime_store
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.ports import RetryHint
+from fastsim_plugin_mission.task.runtime import ExecutionStatus
 from tests.plugin.test_async_runtime import (
     FakeControls,
     FakeObservations,
@@ -31,8 +33,6 @@ from tests.plugin.test_compiler import (
     FakeCompileContext,
     locked_resource,
 )
-from scenario import ControlResultStatus
-from scenario.adapters import build_legacy_runtime_store
 
 
 @dataclass(frozen=True)
@@ -42,9 +42,11 @@ class FakePrepareContext:
     planner_dependencies: tuple[FrozenPlanner, ...] = ()
     planner: FakePlanner = field(default_factory=FakePlanner)
     poses: FakePoses = field(default_factory=FakePoses)
-    launch: ScenarioLaunch = ScenarioLaunch(
-        ScenarioMode.BEHAVIOUR,
-        "asset://scenes/test",
+    launch: ScenarioLaunch = field(
+        default_factory=lambda: ScenarioLaunch(
+            ScenarioMode.BEHAVIOUR,
+            "asset://scenes/test",
+        )
     )
 
 
@@ -54,9 +56,11 @@ class FakePrepareStorage:
     observation_channels: frozenset[str]
     planner_dependencies: tuple[FrozenPlanner, ...]
     planner: FakePlanner = field(default_factory=FakePlanner)
-    launch: ScenarioLaunch = ScenarioLaunch(
-        ScenarioMode.BEHAVIOUR,
-        "asset://scenes/test",
+    launch: ScenarioLaunch = field(
+        default_factory=lambda: ScenarioLaunch(
+            ScenarioMode.BEHAVIOUR,
+            "asset://scenes/test",
+        )
     )
 
 

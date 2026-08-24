@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from ruletask import Ok
+from tests.support.fakes import FakeSimulator, FakeSolver
 
-from ruletask.config import (
+from fastsim_plugin_mission.task import Ok
+from fastsim_plugin_mission.task.config import (
     ActionConfig,
     ActionType,
     RetryPolicy,
@@ -10,15 +11,14 @@ from ruletask.config import (
     TaskConfig,
     TaskPolicy,
 )
-from ruletask.motions import (
+from fastsim_plugin_mission.task.motions import (
     AttachmentConfig,
     AttachmentOperation,
-    PoseMotion,
     JointMotion,
     MotionKind,
+    PoseMotion,
 )
-from ruletask.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
-from ruletask.ports import (
+from fastsim_plugin_mission.task.ports import (
     MotionResult,
     MotionStatus,
     RetryHint,
@@ -26,13 +26,13 @@ from ruletask.ports import (
     TimedTrajectory,
     TimedTrajectoryPoint,
 )
-from ruletask.runtime import (
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.runtime import (
     ExecutionStatus,
     FailureOrigin,
     TaskExecutionEngine,
     TraceEventKind,
 )
-from tests.support.fakes import FakeSimulator, FakeSolver
 
 
 def retry_policy(max_attempts: int = 2) -> TaskPolicy:

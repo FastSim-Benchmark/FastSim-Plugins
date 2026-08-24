@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from ruletask.actions import DefinitionValidationContext, validate_action
-from ruletask.compat import (
+from fastsim_plugin_mission.task.actions import DefinitionValidationContext, validate_action
+from fastsim_plugin_mission.task.compat import (
     CompatibilityImportError,
     materialize_approach_pose,
     materialize_click_action,
@@ -14,9 +14,9 @@ from ruletask.compat import (
     materialize_pull_revolute_action,
     materialize_twist_action,
 )
-from ruletask.config import ActionType
-from ruletask.motions import PoseMotion
-from ruletask.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.config import ActionType
+from fastsim_plugin_mission.task.motions import PoseMotion
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
 
 
 def pose() -> PoseConfig:
@@ -173,8 +173,10 @@ def test_revolute_geometry_expands_without_runtime_action_calls() -> None:
     ]
     engine_source = (
         Path(__file__).resolve().parents[2]
-        / "ruletask"
+        / "src"
+        / "fastsim_plugin_mission"
+        / "task"
         / "runtime"
         / "engine.py"
     ).read_text(encoding="utf-8")
-    assert "ruletask.compat" not in engine_source
+    assert "fastsim_plugin_mission.task.compat" not in engine_source

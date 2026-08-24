@@ -14,7 +14,7 @@ will own scoring and benchmark state. Evaluation semantics are not yet defined.
 
 The existing `scenario` implementation compiled one control Task from a
 flat Plugin configuration. Putting evaluation inside `TaskConfig` would couple
-benchmark policy to Action/Motion execution and contradict the strict RuleTask
+benchmark policy to Action/Motion execution and contradict the strict Mission Task
 boundary.
 
 ## Decision
@@ -52,7 +52,7 @@ boundary.
 
 ## Consequences
 
-RuleTask remains execution-only and requires no Evaluator or Behaviour domain
+Mission Task remains execution-only and requires no Evaluator or Behaviour domain
 objects. Configuration can be behaviour-only, evaluation-only, or contain both,
 while runtime selection remains explicit and reproducible. The current manifest
 still advertises control-producer defaults because evaluation execution is not
@@ -75,7 +75,7 @@ ticket、retry 状态、attachment 和派生 collision-model cache；Evaluation 
 
 现有 `scenario` 从扁平 Plugin 配置编译一个控制 Task。如果把 evaluation
 放进 `TaskConfig`，benchmark policy 会与 Action/Motion 执行耦合，也会破坏严格的
-RuleTask 边界。
+Mission Task 边界。
 
 ## 决策
 
@@ -106,7 +106,7 @@ RuleTask 边界。
 
 ## 后果
 
-RuleTask 继续只负责执行，不需要引入 Evaluator 或 Behaviour domain object。配置可
+Mission Task 继续只负责执行，不需要引入 Evaluator 或 Behaviour domain object。配置可
 以 behaviour-only、evaluation-only 或双分支形式存在，而运行选择保持显式、可复现。
 由于 evaluation 执行尚未实现，当前 manifest 仍声明 control-producer 默认权限。
 启用 evaluation 前，FastSim manifest/session 契约必须支持按模式派生 observation 与

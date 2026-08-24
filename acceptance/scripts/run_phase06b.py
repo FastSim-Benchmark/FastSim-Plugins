@@ -19,6 +19,14 @@ from pathlib import Path
 
 RUNTIME_PACKAGES = (
     (
+        "fastsim-plugin-mission",
+        "fastsim_plugin_mission",
+        "plugin://fastsim/mission",
+        "fastsim.mission",
+        "fastsim_plugin_mission.factory:plugin_factory",
+        "fastsim_plugin_mission.catalog:component_index",
+    ),
+    (
         "fastsim-plugin-model",
         "fastsim_plugin_model",
         "plugin://fastsim/model",

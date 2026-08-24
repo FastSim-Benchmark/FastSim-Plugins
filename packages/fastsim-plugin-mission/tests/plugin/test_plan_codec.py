@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from ruletask import Err, Ok
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     PluginPlanErrorCode,
     compile_plugin_plan,
     plugin_plan_from_dict,
     plugin_plan_to_dict,
 )
+from fastsim_plugin_mission.task import Err, Ok
 from tests.plugin.test_compiler import (
     DIRECT_JOINT_TASK,
     LOCAL_POSE_TASK,
@@ -16,7 +16,6 @@ from tests.plugin.test_compiler import (
     config,
     locked_resource,
 )
-
 
 POSE_DOCUMENT = """\
 - name: target

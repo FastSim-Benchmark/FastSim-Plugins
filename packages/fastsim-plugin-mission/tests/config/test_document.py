@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from ruletask.config import (
+from fastsim_plugin_mission.task.config import (
     ActionType,
     SerializationFormat,
     TaskPolicy,
@@ -11,8 +11,7 @@ from ruletask.config import (
     policy_from_dict,
     validate_task_envelope,
 )
-from ruletask.errors import ConfigurationError
-
+from fastsim_plugin_mission.task.errors import ConfigurationError
 
 ACTION_VALUES = {
     "move",
@@ -94,13 +93,12 @@ def test_envelope_rejects_invalid_or_legacy_shape(mutate, message: str) -> None:
         validate_task_envelope(value)
 
 
-def test_action_name_must_be_first_field() -> None:
+def test_mapping_field_order_is_not_semantic() -> None:
     action = minimal_document()["actions"][0]
     reordered = {"type": action["type"], "name": action["name"], **dict(action)}
     value = minimal_document()
     value["actions"] = [reordered]
-    with pytest.raises(ConfigurationError, match="'name' must be the first field"):
-        validate_task_envelope(value)
+    assert validate_task_envelope(value)["actions"] == [reordered]
 
 
 def test_task_policy_defaults_to_snapshot_and_one_attempt() -> None:
@@ -108,7 +106,7 @@ def test_task_policy_defaults_to_snapshot_and_one_attempt() -> None:
 
 
 def test_retry_requires_snapshots() -> None:
-    with pytest.raises(ConfigurationError, match="snapshot.enabled must be true"):
+    with pytest.raises(ConfigurationError, match=r"snapshot\.enabled must be true"):
         policy_from_dict(
             {
                 "retry": {"max_attempts": 2},

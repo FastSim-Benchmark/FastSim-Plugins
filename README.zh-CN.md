@@ -12,10 +12,11 @@ FastSim Plugins 是 FastSim 官方运行时插件和控制源共享小型库的�
 | --- | --- | --- |
 | `fastsim-control-producer-kit` | 控制源无关的生命周期、代际隔离、心跳监督、有限执行所有权和 `ControlChunk` 构造 | 已实现的辅助库 |
 | `fastsim-control-source-conformance` | 面向已安装发行包的公共一致性测试工具 | 已实现的测试库 |
+| `fastsim-plugin-mission` | 接纳 Scenario `behavior.task` 并按序执行 Mission | 已实现直接 joint 执行；Core 缺失能力默认拒绝 |
 | `fastsim-plugin-model` | 模型控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚不加载或推理模型 |
 | `fastsim-plugin-teleop` | 遥操作控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚无硬件驱动和控制循环 |
 
-两个运行时插件都精确发布两组 entry point：
+三个运行时插件都精确发布两组 entry point：
 
 - `fastsim.components` 暴露静态组件索引，不加载运行时代码；
 - `fastsim.plugins` 暴露由编译后 Run 选择的运行时工厂。
@@ -34,7 +35,7 @@ FastSim 通过这些已安装入口发现插件，不需要修改 FastSim 源码
 | Plugin Component Schema | `fastsim-component/2` |
 | 官方插件与辅助包 | `0.1.0` |
 
-四个发行包都固定依赖 `fastsim==0.1.0a1`。Model 和 Teleop 还固定依赖
+五个发行包都固定依赖 `fastsim==0.1.0a1`。Mission、Model 和 Teleop 还固定依赖
 `fastsim-control-producer-kit==0.1.0`。如果需要另一版 FastSim 契约，应使用独立
 环境，不要强行覆盖这些版本约束。
 
@@ -51,7 +52,7 @@ python -m pip install /path/to/fastsim-0.1.0a1-py3-none-any.whl
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 python -m pip install \
   ./FastSim-Plugins/packages/fastsim-control-producer-kit \
-  ./FastSim-Plugins/packages/fastsim-plugin-model
+  ./FastSim-Plugins/packages/fastsim-plugin-mission
 ```
 
 需要 Teleop 时，可以替换或同时安装 Teleop：

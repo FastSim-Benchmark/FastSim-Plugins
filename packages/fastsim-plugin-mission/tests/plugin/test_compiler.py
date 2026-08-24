@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import hashlib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
-from ruletask import Err, Ok
-from ruletask.config import SerializationFormat
-from ruletask.errors import ConfigurationError
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     CompileServiceError,
     LockedPlannerDependency,
     LockedTextResource,
@@ -18,7 +15,9 @@ from scenario import (
     ResolvedSceneEntity,
     compile_plugin_plan,
 )
-
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.config import SerializationFormat
+from fastsim_plugin_mission.task.errors import ConfigurationError
 
 DIRECT_JOINT_TASK = """\
 format_version: 1
@@ -70,7 +69,11 @@ policy:
 
 
 LOCAL_POSE_TASK = OBJECT_TASK.replace(
-    "source: inline\n          frame: object\n          object: cube\n          data:\n            - name: target\n              position: [0.0, 0.0, 0.0]\n              quaternion: [1.0, 0.0, 0.0, 0.0]",
+    (
+        "source: inline\n          frame: object\n          object: cube\n          data:\n"
+        "            - name: target\n              position: [0.0, 0.0, 0.0]\n"
+        "              quaternion: [1.0, 0.0, 0.0, 0.0]"
+    ),
     "source: local\n          frame: object\n          object: cube\n          data: missing-poses.yaml",
 )
 
@@ -505,7 +508,7 @@ def test_compile_plugin_plan_translates_pose_admission_failure(tmp_path: Path) -
 def test_compile_plugin_plan_translates_unexpected_encoding_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import scenario.compiler as compiler
+    import fastsim_plugin_mission.runtime.compiler as compiler
 
     monkeypatch.setattr(
         compiler,

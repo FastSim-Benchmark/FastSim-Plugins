@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 import numpy as np
 import yaml
 
-from ruletask.unisolver.backends.lula.bindings import LulaBindings
+from fastsim_plugin_mission.task.unisolver.backends.lula.bindings import LulaBindings
 
 
 def _yaw_from_wxyz(quaternion: np.ndarray) -> float:
@@ -145,7 +145,7 @@ class AnalyticPlanarLulaSolver:
             candidates,
             key=lambda candidate: sum(
                 _angle_distance(value, seed) ** 2
-                for value, seed in zip(candidate, warm_start)
+                for value, seed in zip(candidate, warm_start, strict=False)
             ),
         )
         return np.asarray(selected, dtype=np.float64), True

@@ -4,14 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from ruletask import Err, Ok
-from ruletask.unisolver.core import (
-    CollisionElement,
-    Cuboid,
-    FrameId,
-    Pose,
-)
-from scenario import (
+from fastsim_plugin_mission.runtime import (
     GeometryAttachment,
     GeometryEntityModel,
     GeometryEntityState,
@@ -23,7 +16,13 @@ from scenario import (
     build_geometry_snapshot_request,
     materialize_geometry_snapshot,
 )
-
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.unisolver.core import (
+    CollisionElement,
+    Cuboid,
+    FrameId,
+    Pose,
+)
 
 WORLD = FrameId.world()
 
@@ -70,12 +69,13 @@ def geometry_state(
 
 
 def request_for(
-    cache: GeometryModelCache = GeometryModelCache(),
+    cache: GeometryModelCache | None = None,
     *,
     revision: int | str = "world:7",
     entity_ids: tuple[str, ...] = ("entity:a", "entity:b"),
     generation: int = 2,
 ):
+    cache = GeometryModelCache() if cache is None else cache
     result = build_geometry_snapshot_request(
         observation_id="observation:7",
         generation=generation,

@@ -11,6 +11,7 @@ from fastsim.config import ComponentRegistry, ConfigCompiler
 from fastsim.plan import thaw
 from fastsim.plugins import PLUGIN_API_VERSION, run_plugin_conformance
 from fastsim_control_source_conformance import InstalledControlSourceSpec, make_control_source_binding
+from fastsim_plugin_mission.factory import plugin_factory as mission_factory
 from fastsim_plugin_model.factory import plugin_factory as model_factory
 from fastsim_plugin_teleop.factory import plugin_factory as teleop_factory
 
@@ -27,6 +28,10 @@ class RuntimePackage:
     entry_point: str
     entry_point_value: str
     factory: object
+    required_services: tuple[str, ...] = ("control", "control.targets")
+    scenario_behavior: dict[str, object] | None = None
+    expected_config: dict[str, object] | None = None
+    direct_conformance: bool = True
 
     @property
     def root(self) -> Path:
@@ -42,6 +47,35 @@ class RuntimePackage:
 
 
 RUNTIME_PACKAGES = (
+    RuntimePackage(
+        "fastsim-plugin-mission",
+        "fastsim_plugin_mission",
+        "mission.yaml",
+        "plugin://fastsim/mission",
+        "fastsim-plugin-mission",
+        "fastsim.mission",
+        "fastsim_plugin_mission.factory:plugin_factory",
+        mission_factory,
+        ("control", "control.targets", "planning.capture", "scenario.read"),
+        {
+            "task": [
+                {
+                    "name": "close",
+                    "type": "grasp",
+                    "robot": "arm",
+                    "motions": {
+                        "close": {
+                            "kind": "joints",
+                            "arm": "arm",
+                            "joints": {"joint1": 0.0, "joint2": 0.0},
+                        }
+                    },
+                }
+            ]
+        },
+        {"motion_duration_s": 0.1, "motion_timeout_s": 30.0},
+        False,
+    ),
     RuntimePackage(
         "fastsim-plugin-model",
         "fastsim_plugin_model",
@@ -161,12 +195,15 @@ def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: R
         },
         stable=True,
     )
+    scenario: dict[str, object] = {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}}
+    if package.scenario_behavior is not None:
+        scenario["behavior"] = package.scenario_behavior
     compiled = ConfigCompiler(registry, resolver).compile_mapping(
         {
             "schema": "fastsim/2",
             "name": "package-contract",
             "backend": "pybullet",
-            "scenario": {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}},
+            "scenario": scenario,
             "control": {"precedence": ["source"]},
             "plugins": {"source": {"use": package.plugin_id}},
         }
@@ -174,9 +211,9 @@ def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: R
     plugin = thaw(compiled.effective)["plugins"]["source"]
     assert plugin["bindings"] == {"arm": "robots.arm"}
     assert plugin["access"]["control"] == {"arm": ["arm"]}
-    assert plugin["access"]["services"] == ["control", "control.targets"]
+    assert plugin["access"]["services"] == list(package.required_services)
     assert plugin["access"]["observe"] == []
-    assert plugin["config"] == {}
+    assert plugin["config"] == (package.expected_config or {})
 
 
 def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
@@ -185,7 +222,11 @@ def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
         assert metadata["project"]["dependencies"] == ["fastsim==0.1.0a1"]
 
 
-@pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
+@pytest.mark.parametrize(
+    "package",
+    tuple(package for package in RUNTIME_PACKAGES if package.direct_conformance),
+    ids=lambda item: item.distribution,
+)
 def test_minimal_runtime_factory_passes_public_direct_conformance(package: RuntimePackage) -> None:
     spec = InstalledControlSourceSpec(
         plugin_id=package.plugin_id,

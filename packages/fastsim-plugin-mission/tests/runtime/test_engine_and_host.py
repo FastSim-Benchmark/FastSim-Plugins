@@ -3,11 +3,11 @@ from __future__ import annotations
 from threading import Event
 
 import pytest
+from tests.support.fakes import FakeSimulator, FakeSolver
 
-from ruletask import Err, Ok
-
-from ruletask.actions import validate_task
-from ruletask.config import (
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.actions import validate_task
+from fastsim_plugin_mission.task.config import (
     ActionConfig,
     ActionType,
     RetryPolicy,
@@ -15,15 +15,14 @@ from ruletask.config import (
     TaskConfig,
     TaskPolicy,
 )
-from ruletask.motions import (
-    PoseMotion,
+from fastsim_plugin_mission.task.motions import (
     JointMotion,
     MotionKind,
     NavigationMotion,
     NavigationPose,
+    PoseMotion,
 )
-from ruletask.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
-from ruletask.ports import (
+from fastsim_plugin_mission.task.ports import (
     MotionResult,
     MotionStatus,
     PhysicalTrajectoryProvenance,
@@ -32,7 +31,8 @@ from ruletask.ports import (
     TimedTrajectory,
     TimedTrajectoryPoint,
 )
-from ruletask.runtime import (
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.runtime import (
     EngineState,
     ExecutionStatus,
     HostState,
@@ -40,8 +40,6 @@ from ruletask.runtime import (
     TaskExecutionHost,
     TraceEventKind,
 )
-from tests.support.fakes import FakeSimulator, FakeSolver
-
 
 NO_SNAPSHOT_POLICY = TaskPolicy(
     retry=RetryPolicy(max_attempts=1),

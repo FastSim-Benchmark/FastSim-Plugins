@@ -1,16 +1,14 @@
-from copy import deepcopy
 import math
+from copy import deepcopy
 
 import pytest
 
-from ruletask import Err, Ok
-
-from ruletask.config import dumps_task, loads_task, task_from_dict, task_to_dict
-from ruletask.errors import ConfigurationError
-from ruletask.motions import (
-    PoseMotion,
+from fastsim_plugin_mission.task import Err, Ok
+from fastsim_plugin_mission.task.config import dumps_task, loads_task, task_from_dict, task_to_dict
+from fastsim_plugin_mission.task.motions import (
     JointMotion,
     NavigationMotion,
+    PoseMotion,
 )
 
 

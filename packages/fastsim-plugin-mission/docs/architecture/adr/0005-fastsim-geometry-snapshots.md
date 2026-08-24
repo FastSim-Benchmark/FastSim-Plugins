@@ -18,7 +18,7 @@ articulated-link poses may change before every solve.
 ## Decision
 
 - The FastSim adapter in `scenario` owns `GeometryClient`. Neither
-  `ruletask` nor `ruletask.unisolver` receives that client or performs an
+  `fastsim_plugin_mission.task` nor `fastsim_plugin_mission.task.unisolver` receives that client or performs an
   implicit world read.
 - Immediately before every profiled Motion solve, the runtime issues one batch
   `GeometrySnapshotRequest` tied to the current Observation ID, generation, and
@@ -80,8 +80,8 @@ geometry 很少变化，但物体 root 与关节 link pose 可能在每次求解
 
 ## 决策
 
-- `scenario` 内的 FastSim adapter 持有 `GeometryClient`；`ruletask` 与
-  `ruletask.unisolver` 都不会取得该 client，也不会隐式读取 world。
+- `scenario` 内的 FastSim adapter 持有 `GeometryClient`；`fastsim_plugin_mission.task` 与
+  `fastsim_plugin_mission.task.unisolver` 都不会取得该 client，也不会隐式读取 world。
 - 每个带 profile 的 Motion 求解前，runtime 立即发送一次批量
   `GeometrySnapshotRequest`，并绑定当前 Observation ID、generation 与 world
   revision。identity 或 revision 不同的响应必须拒绝。

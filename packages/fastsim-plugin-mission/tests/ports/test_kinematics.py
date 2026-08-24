@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, replace
 import math
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
-from ruletask.ports import (
+from fastsim_plugin_mission.task.ports import (
     PhysicalJointKind,
     PhysicalJointLimits,
     PhysicalJointModel,
@@ -24,9 +24,8 @@ from ruletask.ports import (
     validate_physical_robot_snapshot,
     validate_physical_robot_state,
 )
-from ruletask.result import Err, Ok, Result
-from ruletask.unisolver.core import FrameId, Pose, Transform, WORLD_FRAME
-
+from fastsim_plugin_mission.task.result import Err, Ok, Result
+from fastsim_plugin_mission.task.unisolver.core import WORLD_FRAME, FrameId, Pose, Transform
 
 TOKEN = PhysicalModelToken("mobile-arm", 4, "a" * 64)
 BOUNDED = PhysicalJointPeriodicity(

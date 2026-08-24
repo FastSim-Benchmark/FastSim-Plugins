@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 
 import pytest
 
-from ruletask.ports.kinematics import (
+from fastsim_plugin_mission.task.ports.kinematics import (
     PhysicalJointKind,
     PhysicalJointLimits,
     PhysicalJointModel,
@@ -19,8 +19,8 @@ from ruletask.ports.kinematics import (
     PhysicalRobotSnapshot,
     PhysicalRobotState,
 )
-from ruletask.result import Err, Ok
-from ruletask.solver.projection import (
+from fastsim_plugin_mission.task.result import Err, Ok
+from fastsim_plugin_mission.task.solver.projection import (
     CarrierMode,
     PeriodicJointLift,
     PeriodicTurnIntent,
@@ -33,15 +33,15 @@ from ruletask.solver.projection import (
     project_robot_state,
     restore_trajectory,
 )
-from ruletask.unisolver.core.frames import WORLD_FRAME
-from ruletask.unisolver.core.models import Pose, Transform
-
+from fastsim_plugin_mission.task.unisolver.core.frames import WORLD_FRAME
+from fastsim_plugin_mission.task.unisolver.core.models import Pose, Transform
 
 _BOUNDED = PhysicalJointPeriodicity(
     range=PhysicalJointRange.BOUNDED,
     period=None,
     reported_as=PhysicalJointPositionReporting.UNBOUNDED,
 )
+_IDENTITY_TRANSFORM = Transform()
 
 
 def _limits(lower: float, upper: float) -> PhysicalJointLimits:
@@ -63,7 +63,7 @@ def _joint(
     *,
     periodicity: PhysicalJointPeriodicity = _BOUNDED,
     limits: PhysicalJointLimits | None = None,
-    parent_from_joint: Transform = Transform(),
+    parent_from_joint: Transform = _IDENTITY_TRANSFORM,
 ) -> PhysicalJointModel:
     return PhysicalJointModel(
         joint_id=joint_id,

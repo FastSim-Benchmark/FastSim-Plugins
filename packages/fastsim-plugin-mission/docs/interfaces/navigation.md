@@ -7,7 +7,7 @@ provides simulator-neutral SE(2) Hybrid A* global path planning and advertises
 `NavigationCostmap` is the backend's current public solver input. Its upstream
 adapter owns projection, height filtering, rasterization, gap closing,
 inflation, and footprint policy. None of those operations belong to
-`ruletask.unisolver.core`.
+`fastsim_plugin_mission.task.unisolver.core`.
 A future direct `CollisionWorld` input can be implemented inside the navigation
 backend without changing that ownership boundary.
 
@@ -49,12 +49,12 @@ timeout, cancellation, invalid input, stale revisions, and missing optional
 dependencies are returned as typed `NavigationError` values.
 
 ```python
-from ruletask.unisolver.backends.fastsim_navigation import (
+from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation import (
     FastSimNavigationBackend,
     FastSimNavigationConfig,
 )
-from ruletask.unisolver.core import Err, FrameId, Ok
-from ruletask.unisolver.navigation import (
+from fastsim_plugin_mission.task.unisolver.core import Err, FrameId, Ok
+from fastsim_plugin_mission.task.unisolver.navigation import (
     CircleFootprint,
     NavigationCostmap,
     NavigationPlanRequest,
