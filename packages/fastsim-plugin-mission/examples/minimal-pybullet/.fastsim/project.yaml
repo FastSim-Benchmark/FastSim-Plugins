@@ -1,0 +1,6 @@
+schema: fastsim-project/1
+installed_packages: true
+offline: true
+registries:
+  - name: mission-minimal-pybullet
+    path: components/index.yaml

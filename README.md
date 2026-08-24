@@ -14,11 +14,12 @@ is a development workspace, not an aggregate runtime package.
 | --- | --- | --- |
 | `fastsim-control-producer-kit` | Source-neutral lifecycle, generation fencing, heartbeat supervision, bounded execution ownership, and `ControlChunk` construction | Implemented helper library |
 | `fastsim-control-source-conformance` | Public installed-distribution conformance helpers | Implemented test library |
+| `fastsim-plugin-mission` | Scenario `behavior.task` admission and ordered Mission execution | Direct joint execution implemented; unsupported Core capabilities fail closed |
 | `fastsim-plugin-model` | Component catalog, runtime factory, and asynchronous lifecycle for a model control source | Lifecycle shell; no model loading or inference yet |
 | `fastsim-plugin-teleop` | Component catalog, runtime factory, and asynchronous lifecycle for a teleoperation source | Lifecycle shell; no hardware driver or control loop yet |
 | `fastsim-plugin-server` | Asynchronous `fastsim-http/1` transport for direct application development and service deployment | Implemented lifecycle, control, operation, state, scene, frame, and RGB interface |
 
-The two runtime plugins publish exactly two entry points:
+The three runtime plugins publish exactly two entry points:
 
 - `fastsim.components` exposes a static component index without loading runtime
   code;
@@ -37,9 +38,9 @@ This repository revision is validated against the following contract:
 | FastSim | `0.1.0a3` |
 | Plugin runtime API | `fastsim-plugin-runtime/1` |
 | Plugin component schema | `fastsim-component/2` |
-| Official plugin/helper packages | `0.1.0` |
+| Official plugin/helper packages | `0.1.0`; Mission `0.1.1` |
 
-The four control plugin/helper distributions pin `fastsim==0.1.0a3`. Model and Teleop also pin
+The five control plugin/helper distributions pin `fastsim==0.1.0a3`. Mission, Model, and Teleop also pin
 `fastsim-control-producer-kit==0.1.0`. Use a separate environment for another
 FastSim contract rather than overriding these pins. The HTTP Server accepts compatible
 `fastsim>=0.1.0a3,<0.2` application-facade revisions.
@@ -59,7 +60,7 @@ python -m pip install /path/to/fastsim-0.1.0a3-py3-none-any.whl
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 python -m pip install \
   ./FastSim-Plugins/packages/fastsim-control-producer-kit \
-  ./FastSim-Plugins/packages/fastsim-plugin-model
+  ./FastSim-Plugins/packages/fastsim-plugin-mission
 ```
 
 Install Teleop instead of, or alongside, Model when required:

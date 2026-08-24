@@ -1,0 +1,126 @@
+# Mission Task execution
+
+FastSim Mission is deployed as a FastSim Plugin. Its
+simulator-independent Task implementation lives under `fastsim_plugin_mission.task`, with the
+private solver subsystem nested at `fastsim_plugin_mission.task.unisolver`. The current
+`scenario.ScenarioPlugin` entry point is a compatibility lifecycle; the official
+SDK binding and target lifecycle are pending. The synchronous Task APIs in this
+document remain internal/test integration seams.
+
+The core owns strict JSON/YAML decoding, Task admission, 21 closed Action
+recipes, solver/simulator orchestration, retry/snapshot recovery, deterministic
+traces, and a Task aggregate. `TaskExecution` is the retained synchronous
+aggregate: it owns one UniSolver session and the session's backends for exactly
+one run. In the asynchronous Plugin path, `AsyncTaskRuntime` receives only an
+episode-scoped `ScenarioRuntimeStore` plus `PlannerPort`; it never receives an
+SDK service or simulator object. The store captures validated Observation and
+exact-revision Geometry values, owns static-model cache and control
+reconciliation state, and accepts project-owned `ScenarioMotionIntent` values.
+Those values are not FastSim `ControlChunk` wire DTOs. UniSolver never receives
+the store or any service boundary.
+
+The private ownership bridge is `fastsim_plugin_mission.task.solver`. Mission Task creates and retains
+the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immutable context.
+
+## Canonical model
+
+- An authored Action has exactly `name`, `type`, `robot`, `motions`, and optional
+  typed `special.pose_bindings`. `motions` is a recipe-shaped name-to-Motion
+  mapping; the key is the Motion name and is not repeated inside its body.
+- Three Motion DTOs are independent classes: `PoseMotion`, `JointMotion`, and
+  `NavigationMotion`.
+- A Motion body uses `kind`, with exactly one of `pose`, `joints`,
+  or `navigation`. The enclosing Action alone uses `type`.
+- Each Motion may name one `solver_profile`; omitting it bypasses planning.
+  Profiles are resolved by the Task-owned solver configuration and are not
+  backend objects stored in Action configuration.
+- Pose targets live only inside their Motion. Local and remote candidate data
+  is frozen once by Task admission; dynamic frames are resolved from live
+  Simulator state on every attempt.
+- Attachment is an optional tail operation on a Motion. The Motion succeeds
+  only after its attachment operation succeeds.
+- Retry and snapshot policy belongs to the Task. A retryable Simulator failure
+  restores the pre-Action snapshot and Task-observed attachment selection, then
+  reruns from the first Motion.
+- There are no Goal/Evaluator/Behavior objects, Action inheritance, child Action
+  calls, or hidden runtime Motion generation.
+
+Optional recipe slots are written explicitly as `null`. Loading compiles the
+named slots into the ActionDefinition's deterministic execution order; this is
+an internal representation step, not Action reuse or an Action-to-Action call.
+
+The complete, tested Pick example is [examples/pick_task.yaml](../../examples/pick_task.yaml).
+All Action recipes are listed in the [Action support matrix](../reference/action-support-matrix.md).
+External modules should use the self-contained
+[integration interface guide](../interfaces/integration-guide.md) as the primary contract;
+it includes the full configuration schema, all port DTOs, adapter obligations,
+runtime/recovery semantics, error codes, and acceptance checklist.
+
+## Retained synchronous load, admit, and execute
+
+```python
+from fastsim_plugin_mission.task import (
+    Err,
+    Ok,
+    TaskExecution,
+    load_and_admit_task,
+)
+
+admission = load_and_admit_task("examples/pick_task.yaml")
+match admission:
+    case Err(error):
+        handle_admission_error(error)
+    case Ok(admitted):
+        created = TaskExecution.create(
+            admitted,
+            simulator_port,
+            solver_configuration,
+        )
+
+        match created:
+            case Err(error):
+                handle_execution_error(error)
+            case Ok(execution):
+                match execution.run():
+                    case Err(error):
+                        handle_execution_error(error)
+                    case Ok(result):
+                        assert result.succeeded
+```
+
+`TaskSolverConfiguration` and `TaskSolverProfile` are Task-layer composition
+types. The caller never constructs or injects a UniSolver session. For each
+profiled arm Motion, Task obtains an immutable `TaskPlanningSnapshot` at the
+same Simulator revision used by the Engine, pushes its arm context into
+UniSolver, plans, and then submits the resulting timed trajectory back through
+the Simulator port. `TaskExecution.run()` and `close()` release all owned
+backends idempotently; `cancel()` coordinates Task and solver cancellation.
+
+`TaskExecutionEngine`, `SimulatorPort`, and `SolverPort` remain only as a
+low-level migration and test surface. Target FastSim integration is defined by
+the adapter/storage boundary in the
+[Plugin contract](../interfaces/fastsim-plugin.md); the concrete SDK adapter is
+not yet shipped.
+
+`load_task()` returns `Result[TaskConfig, ConfigurationError]`. On success it
+performs strict decoding and compiles named slots against the
+closed Action recipe. `admit_task()` additionally validates cross-Motion
+constraints and freezes all pose files/URLs. The Engine repeats capability-aware
+validation after `read_state()` so a complete
+`move_to_joint_state` target can be checked against the live arm joint set.
+
+See the [public API](../interfaces/public-api.md) for the main APIs and
+[configuration reference](../reference/configuration.md) for field rules. The
+phased and release verification record is in [testing](../development/testing.md).
+
+## Verification
+
+```bash
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
+python -m mypy
+python -m compileall -q scenario fastsim_plugin_mission.task
+python -m build
+```
+
+The pytest environment variable isolates this repository from an unrelated
+globally installed ROS pytest plugin in the development host.

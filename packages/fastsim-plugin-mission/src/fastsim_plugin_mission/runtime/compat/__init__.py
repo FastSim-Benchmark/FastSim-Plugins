@@ -1,0 +1,43 @@
+"""Versioned imports for the pre-adapter Scenario contract."""
+
+from fastsim_plugin_mission.runtime.compat.v0_1 import (
+    CONTRACT_ORIGIN,
+    WIRE_COMPATIBLE,
+    ControlChunk,
+    ControlClient,
+    ControlResult,
+    ControlResultStatus,
+    ControlTicket,
+    GeometryClient,
+    ObservationClient,
+    PlannerClient,
+    PluginCompileContext,
+    PluginPrepareContext,
+    PluginRuntimeContext,
+    PoseResolverClient,
+    RecoveryClient,
+    RecoverySnapshot,
+    ScenarioReadContext,
+    encode_control_chunk,
+)
+
+__all__ = [
+    "CONTRACT_ORIGIN",
+    "WIRE_COMPATIBLE",
+    "ControlChunk",
+    "ControlClient",
+    "ControlResult",
+    "ControlResultStatus",
+    "ControlTicket",
+    "GeometryClient",
+    "ObservationClient",
+    "PlannerClient",
+    "PluginCompileContext",
+    "PluginPrepareContext",
+    "PluginRuntimeContext",
+    "PoseResolverClient",
+    "RecoveryClient",
+    "RecoverySnapshot",
+    "ScenarioReadContext",
+    "encode_control_chunk",
+]

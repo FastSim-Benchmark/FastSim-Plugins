@@ -1,0 +1,87 @@
+# Mission Task execution
+
+FastSim Mission 以 FastSim Plugin 形式部署。与 Simulator 无关的 Task 实现位于
+`fastsim_plugin_mission.task`，私有 solver 子系统内嵌于 `fastsim_plugin_mission.task.unisolver`。当前
+`scenario.ScenarioPlugin` 入口是兼容 lifecycle；官方 SDK binding 与目标 lifecycle
+尚待完成。本文同步 Task API 继续作为内部/test 接入 seam。
+
+核心包含严格 JSON/YAML 解码、Task admission、21 种封闭 Action recipe、
+Solver/Simulator 编排、retry/snapshot 恢复、确定性 trace 和 Task 聚合根。
+`TaskExecution` 是保留的同步聚合根：每次执行独占一个 UniSolver session 及其
+backend。在异步 Plugin 路径中，`AsyncTaskRuntime` 只接收 episode 范围的
+`ScenarioRuntimeStore` 与 `PlannerPort`，不会取得 SDK service 或 Simulator object。
+store 捕获经过校验的 Observation 与精确 revision Geometry，持有静态 model cache
+和 control 对账状态，并接受项目自有 `ScenarioMotionIntent`。这些 value 不是
+FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service 边界。
+
+私有持有关系桥接层是 `fastsim_plugin_mission.task.solver`。Mission Task 创建并保存 session；
+`fastsim_plugin_mission.task.unisolver` 只接收推送的不可变 context。
+
+## Canonical 模型
+
+- Action 只包含 `name`、`type`、`robot`、`motions` 和可选的
+  `special.pose_bindings`。
+- Motion DTO 分为 `PoseMotion`、`JointMotion` 和 `NavigationMotion`，互不继承。
+- Motion body 使用 `kind`，且只能取 `pose`、`joints` 或 `navigation`；只有外层
+  Action 使用 `type`。
+- 每个 Motion 可指定一个 `solver_profile`；省略时绕过规划。profile 由 Task
+  持有的 solver configuration 解析，Action 配置不持有 backend object。
+- local/remote pose 在 admission 时只冻结一次；动态 frame 在每个 attempt 从
+  Simulator 实时状态解析。
+- attachment 属于 Motion 成功条件。retry 属于 Task，恢复 Action 前 snapshot 与
+  Task 已观察的 attachment selection 后，从第一个 Motion 重试。
+- 不存在 Goal/Evaluator/Behavior、Action 继承、子 Action 或隐藏 Motion 生成。
+
+完整 Pick 示例见 [examples/pick_task.yaml](../../examples/pick_task.yaml)，21 种
+recipe 见 [Action support matrix](../reference/action-support-matrix.md)，中文接入
+契约见[接入指南](../interfaces/integration-guide.md)，中英文公共 API 索引分别见
+[中文版](../interfaces/public-api.zh-CN.md)和[英文版](../interfaces/public-api.md)。
+
+## 保留的同步加载、准入与执行
+
+所有可能失败的公共操作返回 `Result[T, E] = Ok[T] | Err[E]`：
+
+```python
+from fastsim_plugin_mission.task import Err, Ok, TaskExecution, load_and_admit_task
+
+admission = load_and_admit_task("examples/pick_task.yaml")
+match admission:
+    case Err(error):
+        report_error(error)
+    case Ok(admitted):
+        created = TaskExecution.create(
+            admitted, simulator_port, solver_configuration
+        )
+
+match created:
+    case Err(error):
+        report_error(error)
+    case Ok(execution):
+        match execution.run():
+            case Err(error):
+                report_error(error)
+            case Ok(result):
+                consume(result)
+```
+
+调用方必须显式处理 `Ok` 和 `Err`；项目不提供 `unwrap`、`expect` 或隐藏错误
+分支的默认值接口。每个带 profile 的 arm Motion 都由 Task 在 Engine 所用的同一
+Simulator revision 上取得不可变 `TaskPlanningSnapshot`，再把 context 推入
+UniSolver。`run()`、`close()` 会幂等释放 session 及 backend，`cancel()` 协调
+Task 与 solver 的取消。
+
+`TaskExecutionEngine`、`SimulatorPort` 与 `SolverPort` 仅保留为迁移和测试低层
+接口。目标 FastSim 接入由
+[Plugin 契约](../interfaces/fastsim-plugin.md#fastsim-plugin-契约)中的 adapter/storage
+边界定义；具体 SDK adapter 尚未交付。
+
+## 验证
+
+```bash
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q
+python -m mypy
+python -m compileall -q scenario fastsim_plugin_mission.task
+python -m build
+```
+
+pytest 环境变量用于隔离开发机上与本项目无关的全局 ROS pytest 插件。

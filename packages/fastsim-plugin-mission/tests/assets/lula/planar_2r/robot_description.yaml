@@ -1,0 +1,11 @@
+format: lula-robot-description
+format_version: 1.0
+
+cspace:
+  - joint_a
+  - joint_b
+
+default_q: [0.0, 0.0]
+
+# Used only by the analytic test double to emulate a centimetre-based stage.
+test_meters_per_stage_unit: 0.01

@@ -1,0 +1,81 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-plugin-mission"
+version = "0.1.1"
+description = "FastSim Mission Task execution plugin"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = [
+  "fastsim==0.1.0a3",
+  "fastsim-control-producer-kit==0.1.0",
+  "PyYAML>=6.0,<7",
+]
+
+[project.optional-dependencies]
+navigation = ["fastsim-navigation>=0.1.2,<0.2"]
+dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1", "types-PyYAML>=6.0"]
+
+[project.entry-points."fastsim.components"]
+"fastsim.mission" = "fastsim_plugin_mission.catalog:component_index"
+
+[project.entry-points."fastsim.plugins"]
+"fastsim.mission" = "fastsim_plugin_mission.factory:plugin_factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_plugin_mission"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/AGENTS.md",
+  "/README.md",
+  "/README.zh-CN.md",
+  "/pyproject.toml",
+  "/src",
+  "/tests",
+  "/docs",
+  "/examples",
+]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/fastsim_plugin_mission"]
+ignore_missing_imports = true
+show_error_codes = true
+follow_imports_for_stubs = true
+exclude = '''(?x)(
+  task/unisolver/backends/curobo/bindings\.py
+  | task/unisolver/backends/fastsim_navigation/backend\.py
+  | task/unisolver/backends/lula/bindings\.py
+)'''
+
+[[tool.mypy.overrides]]
+module = [
+  "fastsim_plugin_mission.task.unisolver.backends.curobo.bindings",
+  "fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation.backend",
+  "fastsim_plugin_mission.task.unisolver.backends.lula.bindings",
+]
+disable_error_code = ["import-not-found"]
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
+follow_imports = "skip"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

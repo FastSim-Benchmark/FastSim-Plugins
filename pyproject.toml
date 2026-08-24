@@ -3,6 +3,7 @@ addopts = "-ra --strict-config --strict-markers"
 pythonpath = [
   "packages/fastsim-control-producer-kit/src",
   "packages/fastsim-plugin-model/src",
+  "packages/fastsim-plugin-mission/src",
   "packages/fastsim-plugin-teleop/src",
   "packages/fastsim-control-source-conformance/src",
   "packages/fastsim-plugin-server/src",

@@ -1,0 +1,30 @@
+schema: fastsim/2
+name: mission-direct-joint-example
+backend: pybullet
+
+scenario:
+  scene:
+    robots:
+      arm:
+        use: robot://example/readme-arm
+  behavior:
+    task:
+      - name: close
+        type: grasp
+        robot: arm
+        motions:
+          close:
+            kind: joints
+            arm: arm
+            joints:
+              joint1: 0.0
+              joint2: 0.0
+
+control:
+  precedence: [mission]
+
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    bindings:
+      arm: arm
