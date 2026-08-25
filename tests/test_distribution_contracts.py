@@ -110,6 +110,7 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
     expected = {
         "fastsim-control-producer-kit",
         "fastsim-control-source-conformance",
+        "fastsim-recording-format",
         "fastsim-plugin-server",
         *(package.directory for package in RUNTIME_PACKAGES),
     }
@@ -145,7 +146,11 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
 
 @pytest.mark.parametrize(
     "directory",
-    ("fastsim-control-producer-kit", "fastsim-control-source-conformance"),
+    (
+        "fastsim-control-producer-kit",
+        "fastsim-control-source-conformance",
+        "fastsim-recording-format",
+    ),
 )
 def test_non_runtime_distributions_publish_no_fastsim_entry_points(directory: str) -> None:
     metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))

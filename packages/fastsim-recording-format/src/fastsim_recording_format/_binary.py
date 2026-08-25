@@ -1,0 +1,185 @@
+"""Private binary layout constants and checked I/O helpers."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import struct
+from dataclasses import dataclass
+from enum import IntEnum
+
+from .errors import FSRFormatError, FSRIntegrityError, FSRLimitError
+from .model import BinaryReadPort, BinaryWritePort, FSRLimits
+
+HEADER_MAGIC = b"FSIMFSR\x00"
+HEADER_MAJOR = 1
+HEADER_MINOR = 0
+HEADER_STRUCT = struct.Struct("<8sHHI16s")
+HEADER_BYTES = HEADER_STRUCT.pack(HEADER_MAGIC, HEADER_MAJOR, HEADER_MINOR, HEADER_STRUCT.size, bytes(16))
+
+FRAME_MAGIC = b"FSRF"
+FRAME_STRUCT = struct.Struct("<4sBBHIQ")
+
+TRAILER_MAGIC = b"FSRTAIL\x00"
+TRAILER_STRUCT = struct.Struct("<8sQQ32s8s")
+TRAILER_RESERVED = bytes(8)
+
+U64_MAX = (1 << 64) - 1
+
+
+class FrameKind(IntEnum):
+    STREAM = 1
+    SCHEMA = 2
+    MANIFEST = 3
+    RECORD = 4
+    GAP = 5
+    INDEX = 6
+    FOOTER = 7
+
+
+FRAME_NAMES = {
+    FrameKind.STREAM: "stream",
+    FrameKind.SCHEMA: "schema",
+    FrameKind.MANIFEST: "manifest",
+    FrameKind.RECORD: "record",
+    FrameKind.GAP: "gap",
+    FrameKind.INDEX: "index",
+    FrameKind.FOOTER: "footer",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class FrameHeader:
+    kind: FrameKind
+    metadata_length: int
+    payload_length: int
+
+    @property
+    def size_bytes(self) -> int:
+        return checked_add(FRAME_STRUCT.size, self.metadata_length, self.payload_length)
+
+
+def checked_add(*values: int) -> int:
+    total = 0
+    for value in values:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise FSRFormatError("binary length or offset is not a non-negative integer")
+        if value > U64_MAX - total:
+            raise FSRFormatError("binary length or offset overflows uint64")
+        total += value
+    return total
+
+
+def encode_frame_prefix(kind: FrameKind, metadata_length: int, payload_length: int) -> bytes:
+    if metadata_length < 0 or metadata_length > (1 << 32) - 1:
+        raise FSRLimitError("metadata length does not fit uint32")
+    if payload_length < 0 or payload_length > U64_MAX:
+        raise FSRLimitError("payload length does not fit uint64")
+    return FRAME_STRUCT.pack(FRAME_MAGIC, int(kind), 0, 0, metadata_length, payload_length)
+
+
+def decode_frame_prefix(data: bytes) -> FrameHeader:
+    if len(data) != FRAME_STRUCT.size:
+        raise FSRFormatError("truncated frame prefix")
+    magic, raw_kind, flags, reserved, metadata_length, payload_length = FRAME_STRUCT.unpack(data)
+    if magic != FRAME_MAGIC:
+        raise FSRFormatError("invalid frame magic")
+    if flags != 0 or reserved != 0:
+        raise FSRFormatError("unsupported frame flags or non-zero reserved field")
+    try:
+        kind = FrameKind(raw_kind)
+    except ValueError as exc:
+        raise FSRFormatError(f"unknown frame kind: {raw_kind}") from exc
+    return FrameHeader(kind=kind, metadata_length=metadata_length, payload_length=payload_length)
+
+
+def validate_header(data: bytes) -> None:
+    if len(data) != HEADER_STRUCT.size:
+        raise FSRFormatError("truncated FSR header")
+    magic, major, minor, header_size, reserved = HEADER_STRUCT.unpack(data)
+    if magic != HEADER_MAGIC:
+        raise FSRFormatError("invalid FSR magic")
+    if major != HEADER_MAJOR or minor != HEADER_MINOR:
+        raise FSRFormatError(f"unsupported FSR binary version {major}.{minor}")
+    if header_size != HEADER_STRUCT.size or reserved != bytes(16):
+        raise FSRFormatError("invalid FSR header size or reserved bytes")
+
+
+def write_all(port: BinaryWritePort, data: bytes | bytearray | memoryview) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        count = port.write(view[written:])
+        if count is None:
+            count = len(view) - written
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            raise OSError("binary port made no progress while writing")
+        if count > len(view) - written:
+            raise OSError("binary port reported writing more bytes than supplied")
+        written += count
+
+
+def read_exact(port: BinaryReadPort, size: int) -> bytes:
+    if size < 0:
+        raise FSRFormatError("negative read size")
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining:
+        chunk = port.read(remaining)
+        if not isinstance(chunk, bytes):
+            raise FSRFormatError("binary port read() must return bytes")
+        if not chunk:
+            raise FSRFormatError(f"truncated input; expected {remaining} more bytes")
+        if len(chunk) > remaining:
+            raise FSRFormatError("binary port returned more bytes than requested")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def port_size(port: BinaryReadPort) -> int:
+    try:
+        original = port.tell()
+        end = port.seek(0, io.SEEK_END)
+        if not isinstance(end, int) or end < 0:
+            end = port.tell()
+        port.seek(original, io.SEEK_SET)
+    except (AttributeError, OSError, ValueError) as exc:
+        raise FSRFormatError("FSR input must be a seekable binary port") from exc
+    if not isinstance(end, int) or isinstance(end, bool) or end < 0:
+        raise FSRFormatError("binary port returned an invalid file size")
+    return end
+
+
+def hash_range(port: BinaryReadPort, offset: int, length: int, *, limits: FSRLimits) -> str:
+    checked_add(offset, length)
+    port.seek(offset, io.SEEK_SET)
+    digest = hashlib.sha256()
+    remaining = length
+    while remaining:
+        chunk = port.read(min(remaining, limits.io_chunk_bytes))
+        if not isinstance(chunk, bytes) or not chunk:
+            raise FSRFormatError("truncated input while hashing")
+        if len(chunk) > remaining:
+            raise FSRFormatError("binary port returned more bytes than requested")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def require_sha256(value: object, *, field: str) -> str:
+    if not isinstance(value, str) or len(value) != 64:
+        raise FSRFormatError(f"{field} must be a lowercase SHA-256 hex digest")
+    try:
+        decoded = bytes.fromhex(value)
+    except ValueError as exc:
+        raise FSRFormatError(f"{field} is not hexadecimal") from exc
+    if len(decoded) != 32 or value != value.lower():
+        raise FSRFormatError(f"{field} must be a lowercase SHA-256 hex digest")
+    return value
+
+
+def require_range(offset: int, length: int, *, lower: int, upper: int, label: str) -> None:
+    end = checked_add(offset, length)
+    if offset < lower or end > upper:
+        raise FSRIntegrityError(f"{label} range [{offset}, {end}) is outside [{lower}, {upper})")

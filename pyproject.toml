@@ -2,6 +2,8 @@
 addopts = "-ra --strict-config --strict-markers --import-mode=importlib"
 pythonpath = [
   "packages/fastsim-control-producer-kit/src",
+  "packages/fastsim-recording-format/src",
+  "packages/fastsim-recording-format/tests",
   "packages/fastsim-plugin-model/src",
   "packages/fastsim-plugin-mission/src",
   "packages/fastsim-plugin-teleop/src",

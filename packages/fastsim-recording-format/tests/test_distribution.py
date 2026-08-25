@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+
+def test_wheel_is_sdk_free_and_imports_in_an_isolated_environment(tmp_path: Path) -> None:
+    package_root = Path(__file__).resolve().parents[1]
+    wheel_dir = tmp_path / "wheel"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "build",
+            "--wheel",
+            "--no-isolation",
+            "--outdir",
+            str(wheel_dir),
+        ],
+        cwd=package_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    wheel = next(wheel_dir.glob("fastsim_recording_format-*.whl"))
+    with zipfile.ZipFile(wheel) as archive:
+        metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        metadata = archive.read(metadata_name).decode()
+    runtime_requirements = [
+        line for line in metadata.splitlines() if line.startswith("Requires-Dist:") and "extra ==" not in line
+    ]
+    assert runtime_requirements == []
+
+    environment = tmp_path / "isolated"
+    subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True, capture_output=True, text=True)
+    python = environment / "bin" / "python"
+    subprocess.run(
+        [str(python), "-m", "pip", "install", "--no-deps", str(wheel)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    script = """
+from io import BytesIO
+import sys
+from fastsim_recording_format import FSRReader, FSRWriter
+
+assert "fastsim" not in sys.modules
+assert "unirobosim" not in sys.modules
+port = BytesIO()
+writer = FSRWriter(port)
+writer.write_manifest({"run_id": "wheel"})
+writer.finalize(completion={"status": "succeeded"}, last_record_sequence=0)
+assert FSRReader(port).manifest == {"run_id": "wheel"}
+"""
+    subprocess.run([str(python), "-I", "-c", script], check=True, capture_output=True, text=True)
+
