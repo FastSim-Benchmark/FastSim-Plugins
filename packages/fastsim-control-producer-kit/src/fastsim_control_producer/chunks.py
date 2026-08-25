@@ -25,8 +25,10 @@ from fastsim.control import (
     ControlProvenance,
     ControlTrack,
     InterpolationMode,
+    ResourceGroupId,
 )
 from fastsim.plan import FrozenDict, freeze
+from fastsim.runtime import EntityId
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +145,7 @@ class ControlChunkBuilder:
         frames = tuple(_build_frame(frame, axes, command_space) for frame in candidate.frames)
         return ControlTrack(
             track_id=candidate.track_id,
-            resource=ActuatorResource(target.entity_id, target.resource_group),
+            resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.resource_group)),
             controller=ControllerId(candidate.controller_id),
             command_space=CommandSpaceId(candidate.command_space_id),
             frames=frames,

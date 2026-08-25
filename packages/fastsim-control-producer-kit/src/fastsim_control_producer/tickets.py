@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from fastsim.api import ScopedControlSession
 from fastsim.control import (
     ActuatorResource,
+    ChunkProgress,
     ChunkResult,
     ChunkTicket,
     ControlChunk,
@@ -57,6 +58,7 @@ class _ExecutionRecord:
     submission: ControlSubmission | None = None
     replacement_chunk_id: str | None = None
     replaces_chunk_id: str | None = None
+    cancel_pending: bool = False
 
 
 class ProducerCleanupError(RuntimeError):
@@ -174,6 +176,8 @@ class BoundedExecutionOwner:
             raise RuntimeError("replaced execution already has a pending replacement")
         if incumbent.replaces_chunk_id is not None:
             raise RuntimeError("a pending replacement cannot itself be replaced")
+        if incumbent.cancel_pending:
+            raise RuntimeError("replaced execution has a pending cancellation")
         if incumbent.submission is None:
             raise RuntimeError("replaced execution has not completed admission")
         if incumbent.preemption is not PreemptionPolicy.ALLOW:
@@ -236,6 +240,59 @@ class BoundedExecutionOwner:
             raise RuntimeError("replacement ownership was reclaimed while collecting its predecessor")
         return ExecutionReplacement(replaced, handle, result)
 
+    def progress(self, handle: ExecutionHandle) -> ChunkProgress:
+        """Read immutable canonical progress for one exactly owned execution."""
+
+        if not isinstance(handle, ExecutionHandle):
+            raise TypeError("execution progress requires ExecutionHandle")
+        record = self._by_chunk.get(handle.chunk_id)
+        if record is None or record.handle is not handle:
+            raise RuntimeError("execution handle is not owned")
+        submission = record.submission
+        if submission is None:
+            raise RuntimeError("execution submission is not yet available")
+        progress = submission.execution.progress
+        return _validate_progress_identity(handle, progress)
+
+    async def cancel(
+        self,
+        session: ScopedControlSession,
+        handle: ExecutionHandle,
+        *,
+        timeout_s: float,
+    ) -> ChunkResult:
+        """Cancel one owned execution without closing its producer session.
+
+        Ownership is released only after canonical Control proves a terminal
+        result.  A timeout or caller cancellation therefore keeps the record so
+        the Host can retry or close the session conservatively.
+        """
+
+        if not isinstance(session, ScopedControlSession):
+            raise TypeError("execution cancel requires ScopedControlSession")
+        if not isinstance(handle, ExecutionHandle):
+            raise TypeError("execution cancel requires ExecutionHandle")
+        timeout = _positive_seconds(timeout_s, "execution cancel timeout")
+        self._require_bound_session(session)
+        if self._cleanup_active:
+            raise RuntimeError("producer cleanup is active")
+        record = self._by_chunk.get(handle.chunk_id)
+        if record is None or record.handle is not handle:
+            raise RuntimeError("execution handle is not owned")
+        if record.replacement_chunk_id is not None or record.replaces_chunk_id is not None:
+            raise RuntimeError("execution cancellation conflicts with a pending replacement")
+        if record.submission is None:
+            raise RuntimeError("execution submission is not yet available")
+        if record.cancel_pending:
+            raise RuntimeError("execution cancellation is already pending")
+        record.cancel_pending = True
+        try:
+            return await self._cancel_and_confirm(session, record, timeout)
+        except BaseException:
+            if self._by_chunk.get(handle.chunk_id) is record:
+                record.cancel_pending = False
+            raise
+
     async def wait_terminal(self, handle: ExecutionHandle, *, timeout_s: float) -> ChunkResult:
         if not isinstance(handle, ExecutionHandle):
             raise TypeError("wait_terminal requires ExecutionHandle")
@@ -245,6 +302,8 @@ class BoundedExecutionOwner:
             raise RuntimeError("execution handle is not owned")
         if record.replacement_chunk_id is not None or record.replaces_chunk_id is not None:
             raise RuntimeError("execution terminal result belongs to a pending replacement")
+        if record.cancel_pending:
+            raise RuntimeError("execution cancellation is pending")
         if record.submission is None:
             raise RuntimeError("execution submission is not yet available")
         result = await record.submission.wait_result_async(timeout)
@@ -295,8 +354,8 @@ class BoundedExecutionOwner:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _positive_seconds(timeout_s, "cancel confirmation timeout")
         try:
-            ticket = await session.cancel(handle.chunk_id, _remaining(deadline))
-            await ticket.async_result(_remaining(deadline))
+            cancel_ticket = await session.cancel(handle.chunk_id, _remaining(deadline))
+            await cancel_ticket.async_result(_remaining(deadline))
         except Exception:
             # A rejected or concurrently completed chunk may make cancellation
             # fail even though its execution ticket is already terminal. The
@@ -304,10 +363,10 @@ class BoundedExecutionOwner:
             pass
         submission = record.submission
         if submission is None:
-            ticket = await session.query(handle.chunk_id, _remaining(deadline))
-            if not isinstance(ticket, ChunkTicket):
+            query_ticket = await session.query(handle.chunk_id, _remaining(deadline))
+            if not isinstance(query_ticket, ChunkTicket):
                 raise TypeError("execution query returned a non-canonical ticket")
-            result = await ticket.async_result(_remaining(deadline))
+            result = await query_ticket.async_result(_remaining(deadline))
         else:
             result = await submission.wait_result_async(_remaining(deadline))
         _validate_result_identity(handle, result)
@@ -352,6 +411,16 @@ def _validate_result_identity(handle: ExecutionHandle, result: object) -> ChunkR
     if result.session_id != handle.session_id:
         raise RuntimeError("execution terminal result session identity mismatch")
     return result
+
+
+def _validate_progress_identity(handle: ExecutionHandle, progress: object) -> ChunkProgress:
+    if not isinstance(progress, ChunkProgress):
+        raise TypeError("execution progress read returned non-canonical progress")
+    if progress.chunk_id != handle.chunk_id:
+        raise RuntimeError("execution progress chunk identity mismatch")
+    if progress.session_id != handle.session_id:
+        raise RuntimeError("execution progress session identity mismatch")
+    return progress
 
 
 def _positive_seconds(value: float, label: str) -> float:

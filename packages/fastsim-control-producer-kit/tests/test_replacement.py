@@ -11,8 +11,10 @@ from fastsim.control import (
     ActuatorResource,
     AuthorityActuationPort,
     ChunkExecutionPolicy,
+    ChunkProgress,
     ChunkResult,
     ChunkStatus,
+    ChunkTicket,
     CommandSpaceId,
     ControlAuthorityDriver,
     ControlChunk,
@@ -108,6 +110,12 @@ class _Ticket:
 class _PendingSubmission:
     def __init__(self, chunk: ControlChunk) -> None:
         self.chunk = chunk
+        self.execution = ChunkTicket(
+            chunk_id=chunk.chunk_id,
+            session_id=chunk.session_id,
+            generation=chunk.generation,
+            planned_frames=chunk.planned_frame_count,
+        )
         self.admitted = asyncio.Event()
         self.admitted.set()
         self.result_wait_entered = asyncio.Event()
@@ -359,12 +367,120 @@ def test_control_producer_kernel_exposes_the_same_bounded_replacement_contract()
         kernel.prepare(context)
         await kernel.start()
         old_handle = await kernel.submit(_chunk("old"))
+        progress = kernel.progress(old_handle)
+        assert isinstance(progress, ChunkProgress)
+        assert progress.chunk_id == old_handle.chunk_id
+        assert progress.planned_frames == 2
         outcome = await kernel.replace(old_handle, _chunk("new"))
         assert outcome.replaced_result.status is ChunkStatus.PREEMPTED
         assert kernel.execution_handles == (outcome.replacement,)
+        cancelled = await kernel.cancel(outcome.replacement)
+        assert cancelled.status is ChunkStatus.CANCELLED
+        assert not session.closed
+        assert kernel.execution_handles == ()
         await kernel.stop()
         await kernel.close()
         assert session.closed
+
+    asyncio.run(scenario())
+
+
+def test_progress_reads_only_the_exact_owned_canonical_ticket() -> None:
+    async def scenario() -> None:
+        session = _PreemptingSession()
+        owner = BoundedExecutionOwner(max_inflight=1)
+        handle = await owner.submit(session, _chunk("old"), admission_timeout_s=0.1)
+
+        progress = owner.progress(handle)
+        assert type(progress) is ChunkProgress
+        assert progress.chunk_id == "old"
+        assert progress.session_id == session.session_id
+        assert progress.planned_frames == 2
+        assert progress.applied_frames == 0
+        with pytest.raises(RuntimeError, match="handle is not owned"):
+            owner.progress(replace(handle))
+
+        await owner.cancel_all(session, timeout_s=0.1)
+
+    asyncio.run(scenario())
+
+
+def test_cancel_one_owned_execution_preserves_session_for_a_new_submission() -> None:
+    async def scenario() -> None:
+        session = _PreemptingSession()
+        owner = BoundedExecutionOwner(max_inflight=1)
+        first = await owner.submit(session, _chunk("first"), admission_timeout_s=0.1)
+
+        result = await owner.cancel(session, first, timeout_s=0.1)
+
+        assert result.status is ChunkStatus.CANCELLED
+        assert owner.handles == ()
+        assert not session.closed
+        second = await owner.submit(session, _chunk("second"), admission_timeout_s=0.1)
+        assert owner.handles == (second,)
+        await owner.cancel_all(session, timeout_s=0.1)
+
+    asyncio.run(scenario())
+
+
+def test_cancel_timeout_retains_ownership_for_a_truthful_retry() -> None:
+    class UncertainCancelSession(_PreemptingSession):
+        def __init__(self) -> None:
+            super().__init__(preempt_on_successor=False)
+            self.uncertain = True
+
+        async def cancel(self, chunk_id: str, timeout: float | None = None):
+            if self.uncertain:
+                del chunk_id, timeout
+                raise TimeoutError("cancel transport uncertain")
+            return await super().cancel(chunk_id, timeout)
+
+    async def scenario() -> None:
+        session = UncertainCancelSession()
+        owner = BoundedExecutionOwner(max_inflight=1)
+        handle = await owner.submit(session, _chunk("old"), admission_timeout_s=0.1)
+
+        with pytest.raises(TimeoutError):
+            await owner.cancel(session, handle, timeout_s=0.01)
+        assert owner.handles == (handle,)
+        assert not session.closed
+
+        session.uncertain = False
+        result = await owner.cancel(session, handle, timeout_s=0.1)
+        assert result.status is ChunkStatus.CANCELLED
+        assert owner.handles == ()
+
+    asyncio.run(scenario())
+
+
+def test_pending_cancel_blocks_replacement_until_control_confirms_terminal() -> None:
+    class BlockingCancelSession(_PreemptingSession):
+        def __init__(self) -> None:
+            super().__init__(preempt_on_successor=False)
+            self.cancel_entered = asyncio.Event()
+            self.release_cancel = asyncio.Event()
+
+        async def cancel(self, chunk_id: str, timeout: float | None = None):
+            self.cancel_entered.set()
+            await self.release_cancel.wait()
+            return await super().cancel(chunk_id, timeout)
+
+    async def scenario() -> None:
+        session = BlockingCancelSession()
+        owner = BoundedExecutionOwner(max_inflight=1)
+        handle = await owner.submit(session, _chunk("old"), admission_timeout_s=0.1)
+        cancelling = asyncio.create_task(owner.cancel(session, handle, timeout_s=1.0))
+        await session.cancel_entered.wait()
+
+        with pytest.raises(RuntimeError, match="pending cancellation"):
+            await owner.replace(session, handle, _chunk("new"), timeout_s=0.1)
+        with pytest.raises(RuntimeError, match="cancellation is pending"):
+            await owner.wait_terminal(handle, timeout_s=0.1)
+
+        session.release_cancel.set()
+        result = await cancelling
+        assert result.status is ChunkStatus.CANCELLED
+        assert owner.handles == ()
 
     asyncio.run(scenario())
 
@@ -720,6 +836,9 @@ def test_real_core_executor_self_preempts_at_authority_boundary() -> None:
             )
             old_handle = await owner.submit(session, old, admission_timeout_s=1.0)
             await asyncio.to_thread(runtime.single_step, timeout=1.0)
+            old_progress = owner.progress(old_handle)
+            assert old_progress.applied_frames == 1
+            assert old_progress.status is ChunkStatus.RUNNING
             context = await session.observe(1.0)
             new = replace(
                 _chunk("new", session_id=session.session_id),
@@ -739,7 +858,9 @@ def test_real_core_executor_self_preempts_at_authority_boundary() -> None:
             outcome = await replacing
             assert outcome.replaced_result.status is ChunkStatus.PREEMPTED
             assert owner.handles == (outcome.replacement,)
-            await owner.cancel_all(session, timeout_s=1.0)
+            cancelled = await owner.cancel(session, outcome.replacement, timeout_s=1.0)
+            assert cancelled.status is ChunkStatus.CANCELLED
+            assert not session.closed
             assert owner.handles == ()
         finally:
             with suppress(Exception):

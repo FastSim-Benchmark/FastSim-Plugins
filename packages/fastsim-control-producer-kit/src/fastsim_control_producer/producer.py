@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from fastsim.api import ScopedControlService, ScopedControlSession, ScopedControlTargetService
-from fastsim.control import ChunkResult, ControlChunk, ControlContext
+from fastsim.control import ChunkProgress, ChunkResult, ControlChunk, ControlContext
 from fastsim.plugins import PluginRuntimeContext
 
 from .chunks import ControlCandidate, ControlChunkBuilder
@@ -163,6 +163,24 @@ class ControlProducerKernel:
             self._required_session(),
             replaced,
             chunk,
+            timeout_s=self._options.operation_timeout_s,
+        )
+
+    def progress(self, handle: ExecutionHandle) -> ChunkProgress:
+        """Read canonical progress for one execution owned by this Host."""
+
+        self._lifecycle.require(ProducerState.STARTED)
+        self.raise_if_failed()
+        return self._executions.progress(handle)
+
+    async def cancel(self, handle: ExecutionHandle) -> ChunkResult:
+        """Cancel one owned execution while preserving the control session."""
+
+        self._lifecycle.require(ProducerState.STARTED)
+        self.raise_if_failed()
+        return await self._executions.cancel(
+            self._required_session(),
+            handle,
             timeout_s=self._options.operation_timeout_s,
         )
 
