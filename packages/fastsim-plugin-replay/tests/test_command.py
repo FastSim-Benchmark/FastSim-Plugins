@@ -108,6 +108,7 @@ async def test_session_heartbeat_continues_while_waiting_for_a_chunk_result(
     await asyncio.wait_for(entered.wait(), timeout=1.0)
     await asyncio.sleep(0.04)
     assert session.heartbeats >= 3
+    assert set(session.heartbeat_timeouts) == {0.5}
     release.set()
     summary = await asyncio.wait_for(task, timeout=1.0)
     assert summary.submitted == summary.terminal == 2
@@ -400,16 +401,22 @@ async def test_managed_failure_and_cancel_each_request_one_terminal_outcome(tmp_
 
             return SlowSubmission()
 
-    cancelled_binding = replay_binding(source)
-    cancelled_control = FakeControl(SlowSession([]))
-    cancelled_context, cancelled_lifecycle, _ = runtime_context(source, cancelled_binding, cancelled_control)
-    cancelled = ReplayPlugin(cancelled_binding)
-    await cancelled.prepare(cancelled_context)
-    await cancelled.start()
-    await entered.wait()
-    await asyncio.sleep(0)
-    await cancelled.stop("superseded")
-    await cancelled.stop("superseded")
-    await cancelled.close()
-    assert len(cancelled_lifecycle.requests) == 1
-    assert cancelled_lifecycle.requests[0].outcome == "cancelled"
+        async def cancel(self, chunk_id: str, timeout: float | None = None):
+            await asyncio.sleep(0.02)
+            return await super().cancel(chunk_id, timeout)
+
+    for _iteration in range(100):
+        entered.clear()
+        cancelled_binding = replay_binding(source)
+        cancelled_control = FakeControl(SlowSession([]))
+        cancelled_context, cancelled_lifecycle, _ = runtime_context(source, cancelled_binding, cancelled_control)
+        cancelled = ReplayPlugin(cancelled_binding)
+        await cancelled.prepare(cancelled_context)
+        await cancelled.start()
+        await entered.wait()
+        await asyncio.sleep(0)
+        await cancelled.stop("superseded")
+        await cancelled.stop("superseded")
+        await cancelled.close()
+        assert len(cancelled_lifecycle.requests) == 1
+        assert cancelled_lifecycle.requests[0].outcome == "cancelled"

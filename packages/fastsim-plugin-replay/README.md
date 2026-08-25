@@ -13,10 +13,12 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.1` is aligned with FastSim Core `0.1.0a5` and
+Version `0.2.2` is aligned with FastSim Core `0.1.0a5` and
 `fastsim-recording-format==0.1.1`. Managed Replay keeps its control session alive while
 it waits for long-running Chunks, so normal execution cannot be cancelled by the
-session heartbeat timeout. The FSR file-format version remains v1.
+session heartbeat timeout. User cancellation remains a cancellation even when a
+Chunk cancel acknowledgement is delayed, and heartbeat operations use a short bounded
+timeout. The FSR file-format version remains v1.
 
 ## Installation
 
@@ -25,7 +27,7 @@ Python 3.11 and 3.12 are supported.
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.1"
+  "fastsim-plugin-replay==0.2.2"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -33,7 +35,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 contract:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.1"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.2"
 ```
 
 For local source development:

@@ -38,6 +38,7 @@ from .errors import ReplayCancelled, ReplayCompatibilityError, ReplayControlErro
 from .offline import ReplayReader
 
 _HEARTBEAT_INTERVAL_S = 0.25
+_HEARTBEAT_OPERATION_TIMEOUT_S = 0.5
 
 
 class ControlSessionPort(Protocol):
@@ -278,6 +279,8 @@ class CommandReplayRunner:
         try:
             done, _ = await asyncio.wait((operation, keepalive), return_when=asyncio.FIRST_COMPLETED)
             if keepalive in done and not operation.done():
+                if self._cancelled.is_set():
+                    raise ReplayCancelled("Replay was cancelled while a command was active")
                 await keepalive
                 raise ReplayControlError("control session heartbeat stopped before Replay completed")
             terminal = await operation
@@ -321,8 +324,9 @@ class CommandReplayRunner:
     async def _keep_session_alive(self, session: ControlSessionPort) -> None:
         try:
             while not self._keepalive_stop.is_set():
-                ticket = await session.heartbeat(self._config.chunk_timeout_s)
-                await _await_ticket(ticket, self._config.chunk_timeout_s)
+                timeout = min(self._config.chunk_timeout_s, _HEARTBEAT_OPERATION_TIMEOUT_S)
+                ticket = await session.heartbeat(timeout)
+                await _await_ticket(ticket, timeout)
                 try:
                     await asyncio.wait_for(self._keepalive_stop.wait(), timeout=_HEARTBEAT_INTERVAL_S)
                 except TimeoutError:
