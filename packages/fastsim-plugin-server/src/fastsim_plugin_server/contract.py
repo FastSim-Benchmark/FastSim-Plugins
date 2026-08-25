@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 JsonScalar = str | int | float | bool | None
 JsonValue = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
+_BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/\-]+={0,}\Z", flags=re.ASCII)
 
 
 @runtime_checkable
@@ -138,6 +141,7 @@ class ServerSettings:
     host: str = "127.0.0.1"
     port: int = 8000
     bearer_token: str | None = None
+    browser_origins: tuple[str, ...] = ()
     max_body_bytes: int = 4 * 1024 * 1024
     max_buffered_body_bytes: int = 32 * 1024 * 1024
     max_in_flight_requests: int = 256
@@ -184,10 +188,19 @@ class ServerSettings:
         if self.planning_reads_enabled is not None and type(self.planning_reads_enabled) is not bool:
             raise TypeError("planning_reads_enabled must be boolean or None")
         if self.bearer_token is not None:
-            if not 32 <= len(self.bearer_token) <= 4096:
-                raise ValueError("bearer token must contain 32 to 4096 characters")
-            if any(character.isspace() for character in self.bearer_token):
-                raise ValueError("bearer token must not contain whitespace")
+            _validate_bearer_token(self.bearer_token)
+        if type(self.browser_origins) is not tuple:
+            raise TypeError("browser_origins must be a tuple")
+        if len(self.browser_origins) > 64:
+            raise ValueError("browser_origins must contain at most 64 entries")
+        canonical_origins: list[str] = []
+        for origin in self.browser_origins:
+            if type(origin) is str and len(origin) > 2048:
+                raise ValueError("browser origin must contain at most 2048 characters")
+            canonical = normalize_browser_origin(origin)
+            if canonical not in canonical_origins:
+                canonical_origins.append(canonical)
+        object.__setattr__(self, "browser_origins", tuple(canonical_origins))
         if not is_loopback_host(self.host) and self.bearer_token is None:
             raise ValueError("a non-loopback bind requires a bearer token")
 
@@ -200,6 +213,74 @@ def is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def normalize_browser_origin(value: str) -> str:
+    """Validate and canonicalize one exact HTTP browser origin.
+
+    Explicit default ports and omitted default ports have the same origin
+    semantics, so both canonicalize to the port-free form.
+    """
+
+    if type(value) is not str:
+        raise TypeError("browser origin must be a string")
+    if len(value) > 2048:
+        raise ValueError("browser origin must contain at most 2048 characters")
+    if value != value.strip() or value.lower() == "null" or value == "*":
+        raise ValueError("browser origin must be an exact http or https origin")
+    if any(character.isspace() for character in value):
+        raise ValueError("browser origin must not contain whitespace")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("browser origin has an invalid port or authority") from exc
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("browser origin scheme must be http or https")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("browser origin must not contain userinfo")
+    if parsed.hostname is None:
+        raise ValueError("browser origin must contain a host")
+    if parsed.path or parsed.query or parsed.fragment:
+        raise ValueError("browser origin must not contain a path, query, or fragment")
+    host = _normalize_origin_host(parsed.hostname)
+    if scheme == "http" and not is_loopback_host(host):
+        raise ValueError("non-loopback browser origins must use https")
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    if not 1 <= effective_port <= 65535:
+        raise ValueError("browser origin port must be between 1 and 65535")
+    display_host = f"[{host}]" if ":" in host else host
+    default_port = 443 if scheme == "https" else 80
+    suffix = "" if effective_port == default_port else f":{effective_port}"
+    return f"{scheme}://{display_host}{suffix}"
+
+
+def _normalize_origin_host(value: str) -> str:
+    candidate = value.lower()
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        address = None
+    if address is not None:
+        return address.compressed
+    try:
+        candidate.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ValueError("browser origin host must be ASCII") from exc
+    if len(candidate) > 253:
+        raise ValueError("browser origin host is too long")
+    labels = candidate.split(".")
+    if any(
+        not label
+        or len(label) > 63
+        or label[0] == "-"
+        or label[-1] == "-"
+        or any(not (character.isalnum() or character == "-") for character in label)
+        for label in labels
+    ):
+        raise ValueError("browser origin host is invalid")
+    return candidate
 
 
 def read_token_file(path: str | Path) -> str:
@@ -218,13 +299,21 @@ def read_token_file(path: str | Path) -> str:
             raise ValueError("token file must not be accessible by group or other users")
         with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
             descriptor = -1
-            token = stream.read(4097).strip()
+            token = stream.read(4097).rstrip("\r\n")
     finally:
         if descriptor >= 0:
             os.close(descriptor)
     if not token:
         raise ValueError("token file is empty")
+    _validate_bearer_token(token)
     return token
+
+
+def _validate_bearer_token(token: str) -> None:
+    if not 32 <= len(token) <= 4096:
+        raise ValueError("bearer token must contain 32 to 4096 characters")
+    if _BEARER_TOKEN.fullmatch(token) is None:
+        raise ValueError("bearer token must use the RFC 6750 b64token character set")
 
 
 def validate_private_key_file(path: str | Path) -> Path:
@@ -256,6 +345,7 @@ __all__ = (
     "RgbFrame",
     "ServerSettings",
     "is_loopback_host",
+    "normalize_browser_origin",
     "read_token_file",
     "validate_private_key_file",
 )

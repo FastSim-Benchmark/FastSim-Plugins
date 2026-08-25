@@ -12,9 +12,26 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contract import ServerSettings, is_loopback_host
+from starlette.routing import Match
+
+from .contract import ServerSettings, is_loopback_host, normalize_browser_origin
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+_CORS_METHODS = frozenset({"GET", "POST", "DELETE"})
+_CORS_REQUEST_HEADERS = frozenset(
+    {"accept", "authorization", "content-type", "idempotency-key", "range", "x-request-id"}
+)
+_CORS_EXPOSE_HEADERS = (
+    "Accept-Ranges, Content-Range, Location, Retry-After, WWW-Authenticate, X-Request-Id, "
+    "X-FastSim-Byte-Order, X-FastSim-Catalog-Revision, X-FastSim-Content-SHA256, "
+    "X-FastSim-DType, X-FastSim-Encoding, X-FastSim-Entity-Id, X-FastSim-Generation, "
+    "X-FastSim-Geometry-Format, X-FastSim-Geometry-Id, X-FastSim-Geometry-Revision, "
+    "X-FastSim-Height, X-FastSim-Layout, X-FastSim-Particle-Count, X-FastSim-Position-Unit, "
+    "X-FastSim-Representation, X-FastSim-Resource-Id, X-FastSim-Run-Id, X-FastSim-Shape, "
+    "X-FastSim-Sim-Time-S, X-FastSim-Tick, X-FastSim-Total-Bytes, "
+    "X-FastSim-Velocity-Unit, X-FastSim-Width"
+)
 
 
 class HttpGateway:
@@ -38,10 +55,22 @@ class HttpGateway:
         request_id = candidate if _REQUEST_ID.fullmatch(candidate) else str(uuid.uuid4())
         scope.setdefault("state", {})["request_id"] = request_id
 
+        cors_origin, cors_error, browser_trusted = _browser_cors_origin(scope, self._settings)
+        response_send = _cors_response_sender(send, cors_origin)
+        if cors_error is not None:
+            await _send_error(
+                response_send,
+                403,
+                "browser_origin_forbidden",
+                cors_error,
+                request_id,
+            )
+            return
+
         exposed = not is_loopback_host(self._settings.host) or not _scope_server_is_loopback(scope)
         if exposed and scope.get("scheme") != "https":
             await _send_error(
-                send,
+                response_send,
                 426,
                 "tls_required",
                 "non-loopback FastSim HTTP access requires HTTPS",
@@ -50,7 +79,7 @@ class HttpGateway:
             return
         if exposed and self._settings.bearer_token is None:
             await _send_error(
-                send,
+                response_send,
                 403,
                 "unsafe_listener",
                 "the ASGI server address is outside the configured loopback boundary",
@@ -58,12 +87,16 @@ class HttpGateway:
             )
             return
 
-        if _is_mutation(scope) and not _browser_mutation_is_trusted(scope, self._settings):
+        if str(scope.get("method", "")).upper() == "OPTIONS":
+            await self._preflight(scope, response_send, cors_origin, request_id)
+            return
+
+        if _is_mutation(scope) and not browser_trusted and _has_browser_fetch_metadata(scope):
             await _send_error(
-                send,
+                response_send,
                 403,
                 "browser_origin_forbidden",
-                "browser mutation requests must come from the server's own origin",
+                "browser mutation requests must provide an allowed Origin",
                 request_id,
             )
             return
@@ -72,7 +105,7 @@ class HttpGateway:
             headers.get("authorization"), self._settings.bearer_token
         ):
             await _send_error(
-                send,
+                response_send,
                 401,
                 "unauthorized",
                 "valid bearer authentication is required",
@@ -83,7 +116,7 @@ class HttpGateway:
 
         if not await self._try_enter():
             await _send_error(
-                send,
+                response_send,
                 429,
                 "request_capacity_exhausted",
                 "the HTTP request concurrency limit is exhausted",
@@ -91,9 +124,70 @@ class HttpGateway:
             )
             return
         try:
-            await self._dispatch(scope, receive, send, headers, request_id)
+            await self._dispatch(scope, receive, response_send, headers, request_id)
         finally:
             await self._leave()
+
+    async def _preflight(
+        self,
+        scope: dict[str, Any],
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+        cors_origin: str | None,
+        request_id: str,
+    ) -> None:
+        if cors_origin is None:
+            await _send_error(
+                send,
+                403,
+                "cors_preflight_forbidden",
+                "CORS preflight requires an allowed Origin",
+                request_id,
+            )
+            return
+        methods = _header_values(scope, b"access-control-request-method")
+        if len(methods) != 1:
+            await _send_error(
+                send,
+                403,
+                "cors_preflight_forbidden",
+                "CORS preflight requires exactly one requested method",
+                request_id,
+            )
+            return
+        method = methods[0].strip().upper()
+        if method not in _CORS_METHODS or not _route_accepts_method(scope.get("app", self._app), scope, method):
+            await _send_error(
+                send,
+                403,
+                "cors_preflight_forbidden",
+                "the requested CORS method is not available for this route",
+                request_id,
+            )
+            return
+        requested_headers = _requested_cors_headers(scope)
+        if requested_headers is None or not requested_headers <= _CORS_REQUEST_HEADERS:
+            await _send_error(
+                send,
+                403,
+                "cors_preflight_forbidden",
+                "the requested CORS headers are not allowed",
+                request_id,
+            )
+            return
+        response_headers = [
+            (b"access-control-allow-origin", cors_origin.encode("ascii")),
+            (b"access-control-allow-methods", method.encode("ascii")),
+            (b"access-control-max-age", b"600"),
+            (b"cache-control", b"no-store"),
+            (b"vary", b"Origin, Access-Control-Request-Method, Access-Control-Request-Headers"),
+            (b"x-request-id", request_id.encode("ascii")),
+        ]
+        if requested_headers:
+            response_headers.append(
+                (b"access-control-allow-headers", ", ".join(sorted(requested_headers)).encode("ascii"))
+            )
+        await send({"type": "http.response.start", "status": 204, "headers": response_headers})
+        await send({"type": "http.response.body", "body": b""})
 
     async def _try_enter(self) -> bool:
         async with self._capacity_lock:
@@ -264,25 +358,87 @@ def _is_mutation(scope: dict[str, Any]) -> bool:
     return str(scope.get("method", "")).upper() in {"POST", "PUT", "PATCH", "DELETE"}
 
 
-def _browser_mutation_is_trusted(
+def _browser_cors_origin(
     scope: dict[str, Any],
     settings: ServerSettings,
-) -> bool:
-    """Reject cross-origin browser writes while preserving ordinary API clients.
-
-    Browsers attach ``Origin`` and Fetch Metadata to unsafe same-origin requests.
-    Command-line and SDK clients normally attach neither, so the absence of both
-    remains the explicit non-browser compatibility path.
-    """
+) -> tuple[str | None, str | None, bool]:
+    """Return one configured CORS origin or a public rejection reason."""
 
     origins = _header_values(scope, b"origin")
-    fetch_sites = _header_values(scope, b"sec-fetch-site")
     if not origins:
-        return not fetch_sites
-    if len(origins) != 1 or len(fetch_sites) != 1:
+        fetch_metadata = _fetch_metadata(scope)
+        if not fetch_metadata:
+            return None, None, False
+        if any(len(values) != 1 for values in fetch_metadata.values()):
+            return None, "browser API requests must not duplicate Fetch Metadata headers", False
+        fetch_sites = _header_values(scope, b"sec-fetch-site")
+        fetch_modes = _header_values(scope, b"sec-fetch-mode")
+        if len(fetch_sites) != 1:
+            return None, "browser API requests must provide exactly one Sec-Fetch-Site header", False
+        if len(fetch_modes) != 1:
+            return None, "browser API requests must provide exactly one Sec-Fetch-Mode header", False
+        site = fetch_sites[0].strip().lower()
+        mode = fetch_modes[0].strip().lower()
+        if site in {"cross-site", "same-site"}:
+            return None, "cross-origin browser API requests must provide an allowed Origin", False
+        if site not in {"none", "same-origin"}:
+            return None, "browser API requests provide invalid Sec-Fetch-Site metadata", False
+        if mode not in {"cors", "navigate", "same-origin"}:
+            return None, "browser API requests provide invalid Sec-Fetch-Mode metadata", False
+        if mode == "navigate" and str(scope.get("method", "")).upper() != "GET":
+            return None, "browser navigation mode is accepted only for GET requests", False
+        if not _fetch_destination_is_valid(scope, mode):
+            return None, "browser API requests provide inconsistent Fetch Metadata", False
+        if _header_values(scope, b"cookie"):
+            return None, "browser cookie credentials are not accepted; use Authorization bearer tokens", False
+        if not _browser_request_host_is_trusted(scope, settings):
+            return None, "the browser request Host does not match the configured listener", False
+        return None, None, False
+    if len(origins) != 1:
+        return None, "browser API requests must provide exactly one Origin", False
+    try:
+        origin = normalize_browser_origin(origins[0])
+    except (TypeError, ValueError):
+        return None, "browser API requests must provide a valid HTTP Origin", False
+    self_origin = _origin_matches_request(scope, origin)
+    cors_origin = None if self_origin else origin
+    if not self_origin and origin not in settings.browser_origins:
+        return None, "the browser Origin is not in the configured allowlist", False
+    fetch_sites = _header_values(scope, b"sec-fetch-site")
+    allowed_fetch_sites = {"none", "same-origin"} if self_origin else {"cross-site", "same-site"}
+    if len(fetch_sites) != 1 or fetch_sites[0].strip().lower() not in allowed_fetch_sites:
+        return cors_origin, "browser API requests provide inconsistent Sec-Fetch-Site metadata", False
+    fetch_modes = _header_values(scope, b"sec-fetch-mode")
+    allowed_fetch_modes = {"cors", "same-origin"} if self_origin else {"cors"}
+    if len(fetch_modes) != 1 or fetch_modes[0].strip().lower() not in allowed_fetch_modes:
+        return cors_origin, "browser API requests must use CORS or same-origin fetch mode", False
+    if any(len(values) != 1 for values in _fetch_metadata(scope).values()):
+        return cors_origin, "browser API requests must not duplicate Fetch Metadata headers", False
+    if not _fetch_destination_is_valid(scope, fetch_modes[0].strip().lower()):
+        return cors_origin, "browser API requests provide inconsistent Fetch Metadata", False
+    if _header_values(scope, b"cookie"):
+        return cors_origin, "browser cookie credentials are not accepted; use Authorization bearer tokens", False
+    if not _browser_request_host_is_trusted(scope, settings):
+        return cors_origin, "the browser request Host does not match the configured listener", False
+    return cors_origin, None, True
+
+
+def _origin_matches_request(scope: dict[str, Any], origin: str) -> bool:
+    hosts = _header_values(scope, b"host")
+    if len(hosts) != 1:
         return False
-    if fetch_sites[0].strip().lower() not in {"same-origin", "none"}:
+    scheme = str(scope.get("scheme", "")).lower()
+    request_authority = _parse_authority(hosts[0], scheme)
+    parsed_origin = _parse_origin(origin)
+    if request_authority is None or parsed_origin is None:
         return False
+    request_host, request_port = request_authority
+    origin_scheme, origin_host, origin_port = parsed_origin
+    return (origin_scheme, origin_host, origin_port) == (scheme, request_host, request_port)
+
+
+def _browser_request_host_is_trusted(scope: dict[str, Any], settings: ServerSettings) -> bool:
+    """Validate the API authority independently of the allowed frontend Origin."""
 
     hosts = _header_values(scope, b"host")
     if len(hosts) != 1:
@@ -291,13 +447,9 @@ def _browser_mutation_is_trusted(
     if scheme not in {"http", "https"}:
         return False
     request_authority = _parse_authority(hosts[0], scheme)
-    origin = _parse_origin(origins[0])
-    if request_authority is None or origin is None:
+    if request_authority is None:
         return False
     request_host, request_port = request_authority
-    origin_scheme, origin_host, origin_port = origin
-    if (origin_scheme, origin_host, origin_port) != (scheme, request_host, request_port):
-        return False
     if request_port != settings.port:
         return False
 
@@ -307,10 +459,107 @@ def _browser_mutation_is_trusted(
     if is_loopback_host(settings.host):
         return is_loopback_host(request_host)
     if configured_host in {"0.0.0.0", "::"}:
-        # A wildcard bind is not an origin. Browser control requires an exact
-        # configured host rather than trusting attacker-controlled Host data.
+        # A wildcard bind is not a trusted API authority.
         return False
     return request_host == configured_host
+
+
+def _has_browser_fetch_metadata(scope: dict[str, Any]) -> bool:
+    return bool(_fetch_metadata(scope))
+
+
+def _fetch_metadata(scope: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    names: set[bytes] = set()
+    for raw_name, _ in scope.get("headers", []):
+        if isinstance(raw_name, bytes) and raw_name.lower().startswith(b"sec-fetch-"):
+            names.add(raw_name.lower())
+    result: dict[str, tuple[str, ...]] = {}
+    for name in names:
+        result[name.decode("latin-1")] = _header_values(scope, name)
+    return result
+
+
+def _fetch_destination_is_valid(scope: dict[str, Any], mode: str) -> bool:
+    destinations = _header_values(scope, b"sec-fetch-dest")
+    users = _header_values(scope, b"sec-fetch-user")
+    if len(destinations) > 1 or len(users) > 1:
+        return False
+    if destinations:
+        expected = "document" if mode == "navigate" else "empty"
+        if destinations[0].strip().lower() != expected:
+            return False
+    return not users or (mode == "navigate" and users[0].strip() == "?1")
+
+
+def _requested_cors_headers(scope: dict[str, Any]) -> frozenset[str] | None:
+    values = _header_values(scope, b"access-control-request-headers")
+    if not values:
+        return frozenset()
+    if len(values) != 1 or len(values[0]) > 1024:
+        return None
+    names = [item.strip().lower() for item in values[0].split(",")]
+    if len(names) > 32 or any(not name or _HEADER_NAME.fullmatch(name) is None for name in names):
+        return None
+    return frozenset(names)
+
+
+def _route_accepts_method(app: Any, scope: dict[str, Any], method: str) -> bool:
+    candidate = {**scope, "method": method}
+    current = app
+    visited: set[int] = set()
+    while current is not None and id(current) not in visited:
+        visited.add(id(current))
+        routes = getattr(current, "routes", None)
+        if routes is None:
+            routes = getattr(getattr(current, "router", None), "routes", None)
+        if routes is None:
+            routes = ()
+        for route in routes:
+            matches = getattr(route, "matches", None)
+            if not callable(matches):
+                continue
+            match, _ = matches(candidate)
+            if match is Match.FULL:
+                return True
+        current = getattr(current, "app", None)
+    return False
+
+
+def _cors_response_sender(
+    send: Callable[[dict[str, Any]], Awaitable[None]],
+    origin: str | None,
+) -> Callable[[dict[str, Any]], Awaitable[None]]:
+    async def send_with_cors(message: dict[str, Any]) -> None:
+        if message.get("type") != "http.response.start":
+            await send(message)
+            return
+        headers = list(message.get("headers", []))
+        vary_values: list[str] = []
+        vary_keys: set[str] = set()
+        retained_headers: list[tuple[bytes, bytes]] = []
+        for name, value in headers:
+            if name.lower() == b"vary":
+                for item in value.decode("latin-1").split(","):
+                    token = item.strip()
+                    key = token.lower()
+                    if token and key not in vary_keys:
+                        vary_values.append(token)
+                        vary_keys.add(key)
+            else:
+                retained_headers.append((name, value))
+        if "origin" not in vary_keys:
+            vary_values.append("Origin")
+        headers = retained_headers
+        headers.append((b"vary", ", ".join(vary_values).encode("latin-1")))
+        header_names = {name.lower() for name, _ in headers}
+        if origin is not None:
+            if b"access-control-allow-origin" not in header_names:
+                headers.append((b"access-control-allow-origin", origin.encode("ascii")))
+            if b"access-control-expose-headers" not in header_names:
+                headers.append((b"access-control-expose-headers", _CORS_EXPOSE_HEADERS.encode("ascii")))
+        await send({**message, "headers": headers})
+
+    return send_with_cors
 
 
 def _header_values(scope: dict[str, Any], expected_name: bytes) -> tuple[str, ...]:

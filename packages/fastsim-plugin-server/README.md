@@ -21,7 +21,7 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-Package version `0.2.0` extends the additive HTTP v1 surface; it does not imply
+Package version `0.3.0` extends the additive HTTP v1 surface; it does not imply
 that a package has been published to PyPI.
 
 ## Start one Run
@@ -56,10 +56,12 @@ Useful launch options:
 | `--max-buffered-body-bytes N` | Bound request bodies buffered across all clients; default `32 MiB` |
 | `--max-binary-requests N` | Bound concurrent camera, fluid, and geometry responses; default `4` |
 | `--host` / `--port` | Select the listener; default `127.0.0.1:8000` |
+| `--browser-origin ORIGIN` | Allow one exact independent Web Client origin; repeat as needed; disabled by default |
 
-The first application-backed request opens FastSim lazily. This step always has
-an independent hard deadline, even when FastSim itself was created with
-no explicit `--timeout`. The launcher also passes a finite timeout no greater
+The first lifecycle or control request that owns Run startup opens FastSim
+lazily; read-only data routes never trigger startup. This step always has an
+independent hard deadline, even when FastSim itself was created with no explicit
+`--timeout`. The launcher also passes a finite timeout no greater
 than the application-open deadline into the FastSim facade, so Core cleanup and
 the outer HTTP cancellation boundary agree. Expiry returns
 `504 application_open_timeout`, leaves health and operation history available,
@@ -131,7 +133,7 @@ client does not cancel it. Use
 
 | Method and path | Result |
 | --- | --- |
-| `GET /api/v1/run` | Run identity, readiness, and transport lifecycle state |
+| `GET /api/v1/run` | Side-effect-free Run metadata; provider identity is added only in a stable Run |
 | `GET /api/v1/run/snapshot` | Public FastSim application snapshot |
 | `POST /api/v1/run/prepare` | Prepare the Run |
 | `POST /api/v1/run/start` | Start simulation |
@@ -156,12 +158,20 @@ after a Run has already been closed.
 
 Only one lifecycle transition is admitted at a time. New lifecycle and control
 submissions receive `409 lifecycle_transition_in_progress` while it runs.
-`reset`, `stop`, and `close` cancel and fully drain active control, including
-the underlying operation release, close admission for new application reads,
-and wait boundedly for admitted state/camera/scene/geometry reads before
-touching the simulator. Health and operation-history reads remain available
-throughout that barrier. `pause`, `resume`, and `step` remain usable while
-control is active.
+Every lifecycle transition closes admission for new data-plane reads and waits
+boundedly for already admitted reads before touching the simulator. `reset`,
+`stop`, and `close` additionally cancel and fully drain active control,
+including the underlying operation release. `pause`, `resume`, and `step`
+remain usable while control is active.
+
+Raw data-plane reads are admitted only while the lifecycle is stably
+`prepared`, `running`, or `paused`. Application snapshots, plugin status and
+events, state/control inspection, camera/fluid frames, and planning reads return
+the deterministic `503 data_plane_unavailable` response while the Run is cold,
+transitioning, stopped, closed, or failed. A rejected read never lazily opens
+FastSim and is never queued on its `ApplicationEventLoop`. Health, operation
+history, `/api/v1/run` metadata, capabilities, and immutable Scenario routes
+remain readable across those states and transitions.
 
 ### Plugins, state, and control
 
@@ -247,8 +257,10 @@ curl -sS "$BASE/api/v1/fluids/fluids.water/particles?timeout_s=5" -o water.f64
 ## Remote listener security
 
 Loopback is the default. A non-loopback bind requires both TLS and a bearer
-token of 32 to 4096 non-whitespace characters stored in a regular file readable
-only by its owner. The TLS private key must also be a non-symlink regular file
+token of 32 to 4096 RFC 6750 `b64token` characters stored in a regular file readable
+only by its owner. The accepted token body is ASCII letters, digits, `-._~+/`,
+with optional `=` padding only at the end; Unicode and control characters are
+rejected. The TLS private key must also be a non-symlink regular file
 with mode `0600` (or stricter):
 
 ```bash
@@ -257,23 +269,55 @@ chmod 600 ./server.key
 
 fastsim-server run.yaml --planning-reads \
   --host 192.0.2.10 \
+  --browser-origin https://console.example \
   --token-file ./fastsim-server.token \
   --tls-cert-file ./server.crt \
   --tls-key-file ./server.key
 ```
 
 Send `Authorization: Bearer ...` on every request. Authentication also protects
-health, OpenAPI, and interactive documentation. Tokens are not accepted inline
-on the command line or from Run configuration.
+health, OpenAPI, and interactive documentation. Tokens are not accepted inline,
+in cookies, or from Run configuration.
 
-Unsafe browser requests are accepted only when `Origin` exactly matches the
-validated request origin and Fetch Metadata reports `same-origin` or `none`.
-Cross-origin forms, mismatched `Host`, duplicate origin headers, and browser
-requests missing `Origin` are rejected before their body is read or any
-simulation mutation is admitted. SDK and command-line clients that send neither
-`Origin` nor Fetch Metadata remain compatible. For browser control, bind an
-explicit host; a wildcard bind is intentionally not treated as a trusted
-origin.
+Cross-origin browser access is disabled by default. An independently hosted
+static Web Client is enabled with one or more repeated exact origins:
+
+```bash
+fastsim-server run.yaml \
+  --browser-origin http://127.0.0.1:4173 \
+  --browser-origin https://console.example
+```
+
+Each value is an origin only: `http` or `https`, a host, and an optional port.
+Wildcards, `null`, userinfo, paths, queries, and fragments are rejected. Omitted
+and explicit default ports are equivalent. Plain HTTP is accepted only for a
+loopback frontend; non-loopback frontend origins require HTTPS. The list is
+bounded to 64 entries. A browser uses `Authorization: Bearer ...` and
+`credentials: "omit"`; cookie credentials are not enabled.
+
+The gateway answers a valid `OPTIONS` preflight before bearer authentication,
+body receipt, or FastAPI/application dispatch. It accepts only real API route
+methods and the bounded request-header set `Accept`, `Authorization`,
+`Content-Type`, `Idempotency-Key`, `Range`, and `X-Request-Id`. Actual browser
+requests still pass bearer authentication and all normal API limits. Allowed
+responses expose `Location`, `Retry-After`, range metadata, `X-Request-Id`, and
+the complete portable `X-FastSim-*` metadata set; `Access-Control-Allow-Credentials`
+is never emitted.
+
+Origin, Host, and Fetch Metadata are checked before lazy application open or
+camera encoding. A same-origin browser request remains compatible without an
+allowlist and must provide one trusted Host plus unique Site/Mode metadata. It
+must not carry cookies, may use `cors`/`same-origin` API fetches or a GET
+`navigate` request, and must report Site `same-origin` (or `none`). A separately hosted allowed
+frontend must report `same-site` or `cross-site` and CORS fetch mode. Duplicate
+security headers, inconsistent Fetch Metadata, missing Origin on cross-site
+resource probes, and mismatched Host are rejected. SDK and command-line clients
+that send neither Origin nor browser Fetch Metadata remain compatible.
+
+Browser mode requires the API authority to match the exact configured
+`--host`/`--port`. A wildcard bind such as `0.0.0.0` is not a trusted public
+browser authority; this release intentionally does not infer public origins
+from reverse-proxy headers.
 
 ## Bounds and errors
 
@@ -311,6 +355,7 @@ http_application = create_http_app(
     settings=ServerSettings(
         planning_reads_enabled=True,
         application_open_timeout_s=120.0,
+        browser_origins=("http://127.0.0.1:4173",),
     ),
 )
 ```

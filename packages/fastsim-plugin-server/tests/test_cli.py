@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from fastsim_plugin_server import __version__
 from fastsim_plugin_server.cli import build_parser, main
 from fastsim_plugin_server.contract import read_token_file
+
+
+def test_public_version_matches_package_metadata() -> None:
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert __version__ == project["project"]["version"] == "0.3.0"
 
 
 def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
@@ -18,6 +25,7 @@ def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
     assert "--token-file" in help_text
     assert "--tls-cert-file" in help_text
     assert "--tls-key-file" in help_text
+    assert "--browser-origin" in help_text
     assert "--planning-reads" in help_text
     assert "--max-in-flight-requests" in help_text
     assert "--control-timeout" in help_text
@@ -41,6 +49,35 @@ def test_token_file_must_be_private_and_bounded(tmp_path: Path) -> None:
     link.symlink_to(token_file)
     with pytest.raises(OSError):
         read_token_file(link)
+
+
+@pytest.mark.parametrize(
+    "token",
+    (
+        "令" * 32,
+        "x" * 31 + "\x00",
+        "x" * 31 + "\x1f",
+        "x" * 31 + "$",
+        "x" * 30 + "=x",
+        " " + "x" * 32,
+    ),
+)
+def test_token_file_rejects_values_that_cannot_be_an_authorization_b64token(
+    tmp_path: Path,
+    token: str,
+) -> None:
+    token_file = tmp_path / "invalid.token"
+    token_file.write_text(token, encoding="utf-8")
+    token_file.chmod(0o600)
+    with pytest.raises(ValueError, match="RFC 6750"):
+        read_token_file(token_file)
+
+
+def test_token_file_accepts_a_conventional_terminal_newline(tmp_path: Path) -> None:
+    token_file = tmp_path / "server.token"
+    token_file.write_text("A" * 31 + "=\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    assert read_token_file(token_file) == "A" * 31 + "="
 
 
 def test_cli_forces_single_worker_and_safe_uvicorn_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -131,6 +168,10 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
                 str(8 * 1024 * 1024),
                 "--max-binary-requests",
                 "3",
+                "--browser-origin",
+                "http://127.0.0.1:4173",
+                "--browser-origin",
+                "https://console.example",
             ]
         )
         == 0
@@ -149,6 +190,7 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
     assert settings.body_read_timeout_s == 2.5
     assert settings.max_buffered_body_bytes == 8 * 1024 * 1024
     assert settings.max_binary_requests == 3
+    assert settings.browser_origins == ("http://127.0.0.1:4173", "https://console.example")
 
 
 @pytest.mark.parametrize(
@@ -189,6 +231,18 @@ def test_cli_rejects_request_capacity_outside_the_hard_bound(tmp_path: Path, val
     config.write_text("schema: test\n", encoding="utf-8")
     with pytest.raises(SystemExit) as caught:
         main([str(config), "--max-in-flight-requests", value])
+    assert caught.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "origin",
+    ("*", "null", "http://console.example", "https://console.example/path"),
+)
+def test_cli_rejects_unsafe_browser_origins(tmp_path: Path, origin: str) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main([str(config), "--browser-origin", origin])
     assert caught.value.code == 2
 
 

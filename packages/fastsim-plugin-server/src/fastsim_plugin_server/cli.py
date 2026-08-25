@@ -20,10 +20,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="listener address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="listener port (default: 8000)")
     parser.add_argument(
+        "--browser-origin",
+        action="append",
+        default=[],
+        metavar="ORIGIN",
+        help=(
+            "exact static Web Client origin allowed by CORS; repeat for multiple origins "
+            "(default: browser cross-origin access disabled)"
+        ),
+    )
+    parser.add_argument(
         "--token-file",
         type=Path,
         default=None,
-        help="private bearer-token file; required for a non-loopback listener",
+        help="private RFC 6750 b64token file; required for a non-loopback listener",
     )
     parser.add_argument(
         "--tls-cert-file",
@@ -147,6 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             host=args.host,
             port=args.port,
             bearer_token=token,
+            browser_origins=tuple(args.browser_origin),
             max_in_flight_requests=args.max_in_flight_requests,
             max_buffered_body_bytes=args.max_buffered_body_bytes,
             max_binary_requests=args.max_binary_requests,

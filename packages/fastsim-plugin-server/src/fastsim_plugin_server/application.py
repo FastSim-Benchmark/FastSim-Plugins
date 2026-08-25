@@ -200,6 +200,8 @@ class ApiError(RuntimeError):
 
 
 class _ServerController:
+    _DATA_PLANE_STATES = frozenset({"prepared", "running", "paused"})
+
     def __init__(self, application: FastSimApplicationProtocol, settings: ServerSettings) -> None:
         self.application = application
         self.settings = settings
@@ -273,6 +275,50 @@ class _ServerController:
                     "application reads are quiescing for a lifecycle transition",
                 )
             self._active_application_reads += 1
+        try:
+            yield
+        finally:
+            async with self._read_condition:
+                self._active_application_reads -= 1
+                if self._active_application_reads == 0:
+                    self._read_condition.notify_all()
+
+    def require_data_plane_readable(self) -> None:
+        """Reject provider reads unless the Run is stable and simulation-ready."""
+
+        if (
+            self.lifecycle_state not in self._DATA_PLANE_STATES
+            or self._lifecycle_transition is not None
+            or not self.application_opened
+            or not self.ready
+            or self._draining
+            or self._application_closed
+            or self._open_failed
+        ):
+            raise ApiError(
+                503,
+                "data_plane_unavailable",
+                "data-plane reads require a stable prepared, running, or paused Run",
+            )
+
+    @asynccontextmanager
+    async def data_plane_read(self) -> AsyncIterator[None]:
+        """Atomically admit one read without ever opening the application."""
+
+        # Cold and terminal Runs must fail immediately. In particular, do not
+        # wait for a prepare request that may currently own ``_mutation_lock``
+        # while entering the simulator's ApplicationEventLoop.
+        self.require_data_plane_readable()
+        async with self._mutation_lock:
+            self.require_data_plane_readable()
+            async with self._read_condition:
+                if self._read_barriers:
+                    raise ApiError(
+                        503,
+                        "data_plane_unavailable",
+                        "data-plane reads require a stable prepared, running, or paused Run",
+                    )
+                self._active_application_reads += 1
         try:
             yield
         finally:
@@ -423,7 +469,7 @@ class _ServerController:
                         "control.",
                         timeout_s=self.settings.shutdown_timeout_s,
                     )
-                    await self.wait_for_application_reads()
+                await self.wait_for_application_reads()
                 async with self._lifecycle_lock:
                     if action not in {"stop", "close"}:
                         self.require_ready()
@@ -461,7 +507,7 @@ class _ServerController:
                         self.ready = True
                 return {"action": action, "count": count}
             except BaseException:
-                if action == "stop" or quiescing_action and not lifecycle_invoked:
+                if action == "stop" or not lifecycle_invoked:
                     # Stop remains retryable on failure. A quiescence failure
                     # before any lifecycle method also has not touched the
                     # application. Restore admission so callers can inspect and
@@ -478,14 +524,12 @@ class _ServerController:
                 async with self._mutation_lock:
                     if self._lifecycle_transition == action:
                         self._lifecycle_transition = None
-                if quiescing_action:
-                    await self.end_read_barrier()
+                await self.end_read_barrier()
 
         body = f'{{"count":{count}}}'
         fingerprint = request_fingerprint(f"lifecycle.{action}", body)
         async with self._mutation_lock:
             terminal_action = action in {"stop", "close"}
-            quiescing_action = action in {"reset", "stop", "close"}
             if idempotency_key is not None:
                 replay = await self.operations.replay_idempotent(
                     idempotency_key=idempotency_key,
@@ -509,8 +553,7 @@ class _ServerController:
             prior_ready = self.ready
             prior_draining = self._draining
             self._lifecycle_transition = action
-            if quiescing_action:
-                await self.begin_read_barrier()
+            await self.begin_read_barrier()
             if terminal_action:
                 self._draining = True
                 self.ready = False
@@ -527,8 +570,7 @@ class _ServerController:
                     self._draining = prior_draining
                     self.ready = prior_ready
                 self._lifecycle_transition = None
-                if quiescing_action:
-                    await self.end_read_barrier()
+                await self.end_read_barrier()
                 raise
 
     async def submit_control(
@@ -588,8 +630,8 @@ def create_http_app(
     api.state.fastsim_controller = controller
     api.add_middleware(HttpGateway, settings=actual_settings)
 
-    async def application_read_lease() -> AsyncIterator[None]:
-        async with controller.application_read():
+    async def data_plane_read_lease() -> AsyncIterator[None]:
+        async with controller.data_plane_read():
             yield
 
     @api.exception_handler(ApiError)
@@ -677,6 +719,12 @@ def create_http_app(
                 "capabilities": "/api/v1/capabilities",
                 "control_idempotency_key_required": True,
                 "lifecycle_idempotency_key_required": False,
+                "browser_access": {
+                    "cross_origin_enabled": bool(controller.settings.browser_origins),
+                    "allowed_origin_count": len(controller.settings.browser_origins),
+                    "credentials": False,
+                    "authentication_header": "Authorization",
+                },
                 "binary_formats": {
                     "camera_rgb": "application/vnd.fastsim.rgb24",
                     "camera_png": "image/png",
@@ -702,7 +750,6 @@ def create_http_app(
     @api.get(
         "/api/v1/capabilities",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def capabilities() -> JSONResponse:
         return _json_response(_capability_document(controller))
@@ -710,56 +757,54 @@ def create_http_app(
     @api.get(
         "/api/v1/run",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def run_info() -> JSONResponse:
-        if controller.lifecycle_state in {"closed", "stopped", "failed"} and not controller.ready:
-            return _json_response(
-                {
-                    "api_version": API_VERSION,
-                    "lifecycle_state": controller.lifecycle_state,
-                    "ready": False,
-                    "application_opened": controller.application_opened,
-                    "accepting_work": controller.accepting_work,
-                }
-            )
-        await _ensure_query_open(controller)
-        info: dict[str, JsonValue] = {
-            "api_version": API_VERSION,
-            "lifecycle_state": controller.lifecycle_state,
-            "ready": controller.ready,
-        }
-        provider = getattr(controller.application, "run_info", None)
-        if callable(provider):
-            value = await _await_query(controller, provider())
-            portable = _portable_json(value)
-            if isinstance(portable, dict):
-                assert isinstance(portable, dict)
-                for key in ("run_id", "plan_digest", "name", "backend", "generation", "tick"):
-                    if key in portable:
-                        info[key] = portable[key]
-        else:
-            run_id = getattr(controller.application, "run_id", None)
-            plan_digest = getattr(controller.application, "plan_digest", None)
-            if isinstance(run_id, str):
-                info["run_id"] = run_id
-            if isinstance(plan_digest, str):
-                info["plan_digest"] = plan_digest
+        info = _run_metadata(controller)
+        if (
+            controller.lifecycle_state not in controller._DATA_PLANE_STATES
+            or controller._lifecycle_transition is not None
+            or not controller.application_opened
+            or not controller.ready
+        ):
+            return _json_response(info)
+        try:
+            async with controller.data_plane_read():
+                provider = getattr(controller.application, "run_info", None)
+                if callable(provider):
+                    value = await _await_query(controller, provider())
+                    portable = _portable_json(value)
+                    if isinstance(portable, dict):
+                        assert isinstance(portable, dict)
+                        for key in ("run_id", "plan_digest", "name", "backend", "generation", "tick"):
+                            if key in portable:
+                                info[key] = portable[key]
+                else:
+                    run_id = getattr(controller.application, "run_id", None)
+                    plan_digest = getattr(controller.application, "plan_digest", None)
+                    if isinstance(run_id, str):
+                        info["run_id"] = run_id
+                    if isinstance(plan_digest, str):
+                        info["plan_digest"] = plan_digest
+        except ApiError as exc:
+            if exc.code != "data_plane_unavailable":
+                raise
+            # A transition won the admission race. Metadata still has a
+            # side-effect-free answer and must never wait for the provider.
+            info = _run_metadata(controller)
         return _json_response(info)
 
     @api.get(
         "/api/v1/run/snapshot",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def run_snapshot() -> JSONResponse:
-        value = await _optional_application_call(controller, "snapshot", allow_terminal=True)
+        value = await _optional_application_call(controller, "snapshot")
         return _json_response({"snapshot": _portable_json(value)})
 
     @api.get(
         "/api/v1/scenario",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def scenario_summary() -> JSONResponse:
         scenario = await _scenario(controller)
@@ -778,7 +823,6 @@ def create_http_app(
     @api.get(
         "/api/v1/scenario/source",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def scenario_source() -> JSONResponse:
         return await _scenario_section_response(controller, "source")
@@ -786,7 +830,6 @@ def create_http_app(
     @api.get(
         "/api/v1/scenario/scene",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def scenario_scene() -> JSONResponse:
         return await _scenario_section_response(controller, "scene")
@@ -794,7 +837,6 @@ def create_http_app(
     @api.get(
         "/api/v1/scenario/behavior",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def scenario_behavior() -> JSONResponse:
         return await _scenario_section_response(controller, "behavior")
@@ -802,7 +844,6 @@ def create_http_app(
     @api.get(
         "/api/v1/scenario/evaluation",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
     )
     async def scenario_evaluation() -> JSONResponse:
         return await _scenario_section_response(controller, "evaluation")
@@ -810,7 +851,7 @@ def create_http_app(
     @api.get(
         "/api/v1/plugins/status",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def plugin_status() -> JSONResponse:
         value = await _optional_application_call(controller, "plugin_status")
@@ -819,7 +860,7 @@ def create_http_app(
     @api.get(
         "/api/v1/plugins/{instance}/status",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def plugin_instance_status(
         instance: str = Path(min_length=1, max_length=128, pattern=_ENTITY_PATTERN),
@@ -842,7 +883,7 @@ def create_http_app(
     @api.get(
         "/api/v1/plugins/events",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def plugin_events(
         after_sequence: int = Query(default=0, ge=0, le=2**63 - 1),
@@ -950,7 +991,7 @@ def create_http_app(
     @api.get(
         "/api/v1/control/targets",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def control_targets() -> JSONResponse:
         await _ensure_query_open(controller)
@@ -960,7 +1001,7 @@ def create_http_app(
     @api.get(
         "/api/v1/control/state",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def control_state(
         timeout_s: _QueryTimeout = None,
@@ -975,7 +1016,7 @@ def create_http_app(
     @api.get(
         "/api/v1/state",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def state() -> JSONResponse:
         await _ensure_query_open(controller)
@@ -1085,7 +1126,7 @@ def create_http_app(
         "/api/v1/cameras/{entity_id}/rgb",
         response_class=Response,
         responses=_RGB_RESPONSES,
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def camera_rgb(
         entity_id: str = Path(min_length=1, max_length=136, pattern=_CAMERA_ENTITY_PATTERN),
@@ -1109,7 +1150,7 @@ def create_http_app(
         "/api/v1/cameras/{entity_id}/png",
         response_class=Response,
         responses=_PNG_RESPONSES,
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def camera_png(
         entity_id: str = Path(min_length=1, max_length=136, pattern=_CAMERA_ENTITY_PATTERN),
@@ -1138,7 +1179,7 @@ def create_http_app(
         "/api/v1/fluids/{entity_id}/particles",
         response_class=Response,
         responses=_PARTICLE_RESPONSES,
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def particle_fluid(
         entity_id: str = Path(min_length=1, max_length=135, pattern=_FLUID_ENTITY_PATTERN),
@@ -1177,7 +1218,7 @@ def create_http_app(
     @api.get(
         "/api/v1/scene/catalog",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def scene_catalog(
         entity_id: _FilterValues = None,
@@ -1194,7 +1235,7 @@ def create_http_app(
     @api.get(
         "/api/v1/scene/state",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def scene_state(
         entity_id: _FilterValues = None,
@@ -1209,7 +1250,7 @@ def create_http_app(
     @api.get(
         "/api/v1/frames/catalog",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def frames_catalog(
         frame_id: _FilterValues = None,
@@ -1225,7 +1266,7 @@ def create_http_app(
     @api.get(
         "/api/v1/frames/transform",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def frame_transform(
         source: str = Query(min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
@@ -1260,7 +1301,7 @@ def create_http_app(
     @api.get(
         "/api/v1/geometry/capabilities",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def geometry_capabilities() -> JSONResponse:
         value = await _optional_read(controller, "geometry", "capabilities")
@@ -1269,7 +1310,7 @@ def create_http_app(
     @api.get(
         "/api/v1/geometry/catalog",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def geometry_catalog(
         entity_id: _FilterValues = None,
@@ -1293,7 +1334,7 @@ def create_http_app(
     @api.get(
         "/api/v1/geometry/transforms",
         response_model=dict[str, object],
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def geometry_transforms(
         entity_id: _FilterValues = None,
@@ -1316,7 +1357,7 @@ def create_http_app(
         "/api/v1/geometry/resources/{geometry_id:path}",
         response_class=Response,
         responses=_GEOMETRY_RESOURCE_RESPONSES,
-        dependencies=[Depends(application_read_lease)],
+        dependencies=[Depends(data_plane_read_lease)],
     )
     async def geometry_resource(
         request: Request,
@@ -1408,10 +1449,16 @@ def create_http_app(
         security_schemes["BearerAuth"] = {
             "type": "http",
             "scheme": "bearer",
-            "description": "Bearer token required when configured by the process owner.",
+            "description": ("RFC 6750 b64token required in Authorization when configured by the process owner."),
         }
         schema["security"] = [{"BearerAuth": []}]
         schema["x-fastsim-application-open-timeout-seconds"] = controller.settings.application_open_timeout_s
+        schema["x-fastsim-browser-access"] = {
+            "crossOriginEnabled": bool(controller.settings.browser_origins),
+            "allowedOriginCount": len(controller.settings.browser_origins),
+            "credentials": False,
+            "authenticationHeader": "Authorization",
+        }
         api.openapi_schema = schema
         return schema
 
@@ -1495,13 +1542,24 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
     }
 
 
+def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
+    info: dict[str, JsonValue] = {
+        "api_version": API_VERSION,
+        "lifecycle_state": controller.lifecycle_state,
+        "ready": controller.ready,
+        "application_opened": controller.application_opened,
+        "accepting_work": controller.accepting_work,
+    }
+    if controller._lifecycle_transition is not None:
+        info["lifecycle_transition"] = controller._lifecycle_transition
+    return info
+
+
 async def _optional_application_call(
     controller: _ServerController,
     method_name: str,
-    *,
-    allow_terminal: bool = False,
 ) -> object:
-    await _ensure_query_open(controller, allow_draining=allow_terminal)
+    await _ensure_query_open(controller)
     method = getattr(controller.application, method_name, None)
     if not callable(method):
         raise ApiError(501, "capability_unavailable", f"application.{method_name} is unavailable in this Run")
@@ -1509,7 +1567,6 @@ async def _optional_application_call(
 
 
 async def _scenario(controller: _ServerController) -> object:
-    await _ensure_query_open(controller)
     scenario = getattr(controller.application, "scenario", None)
     if scenario is None:
         raise ApiError(501, "capability_unavailable", "scenario reads are unavailable in this Run")

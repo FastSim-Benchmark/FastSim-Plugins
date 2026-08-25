@@ -18,7 +18,7 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-包版本 `0.2.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
+包版本 `0.3.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
 
 ## 启动一个 Run
 
@@ -52,9 +52,10 @@ fastsim-server run.yaml --planning-reads
 | `--max-buffered-body-bytes N` | 限制所有客户端累计缓冲的请求体；默认 `32 MiB` |
 | `--max-binary-requests N` | 限制相机、流体和几何二进制并发；默认 `4` |
 | `--host` / `--port` | 设置监听地址；默认 `127.0.0.1:8000` |
+| `--browser-origin ORIGIN` | 允许一个独立 Web Client 的精确源；可重复指定；默认关闭 |
 
-第一个需要应用数据的请求会延迟打开 FastSim。即使 FastSim 本身以
-未显式指定 `--timeout` 的方式创建，这一步仍有独立硬截止时间。启动器同时会给
+第一个负责启动 Run 的生命周期或控制请求会延迟打开 FastSim；只读数据接口绝不会
+触发启动。即使 FastSim 本身未显式指定 `--timeout`，这一步仍有独立硬截止时间。启动器同时会给
 FastSim facade 传入一个有限且不大于应用打开期限的 timeout，使 Core 内部清理与
 HTTP 外层取消边界一致。超时会返回 `504 application_open_timeout`，健康检查和
 operation 历史仍可访问，后续请求也可以重新尝试启动。实际截止时间会出现在
@@ -123,7 +124,7 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
-| `GET /api/v1/run` | Run 标识、就绪状态和传输层生命周期状态 |
+| `GET /api/v1/run` | 无副作用的 Run 元数据；仅在稳定 Run 中补充 provider 身份信息 |
 | `GET /api/v1/run/snapshot` | 公开 FastSim 应用快照 |
 | `POST /api/v1/run/prepare` | 准备 Run |
 | `POST /api/v1/run/start` | 启动仿真 |
@@ -145,10 +146,17 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 原 operation；Run 已关闭后再结束服务进程也不会重复清理或报错。
 
 同一时刻只接纳一个生命周期转换。转换期间的新 lifecycle/control 请求立即返回
-`409 lifecycle_transition_in_progress`。`reset`、`stop`、`close` 会先取消并彻底
-排空控制 operation（包括底层 release），关闭新的应用查询入口，并在有界时间内
-等待已接纳的状态、相机、场景和几何查询退出，再操作仿真器。此屏障期间健康检查和
-operation 历史仍可查询；活动控制期间仍可使用 `pause`、`resume` 和 `step`。
+`409 lifecycle_transition_in_progress`。每一种生命周期转换都会先关闭新的数据面
+读取入口，并在有界时间内等待已接纳的读取退出，再操作仿真器。`reset`、`stop`、
+`close` 还会取消并彻底排空控制 operation，包括底层 release；活动控制期间仍可
+使用 `pause`、`resume` 和 `step`。
+
+原始数据面读取仅在生命周期稳定处于 `prepared`、`running` 或 `paused` 时准入。
+应用快照、插件状态与事件、状态/控制查询、相机/流体帧和规划读取，在冷启动、状态
+转换、`stopped`、`closed` 或 `failed` 时统一快速返回
+`503 data_plane_unavailable`。被拒绝的读取不会隐式打开 FastSim，也不会排入其
+`ApplicationEventLoop`。健康检查、operation 历史、`/api/v1/run` 元数据、能力声明
+和不可变 Scenario 接口在上述状态与转换期间仍保持可读。
 
 ### 插件、状态与控制
 
@@ -232,7 +240,8 @@ curl -sS "$BASE/api/v1/fluids/fluids.water/particles?timeout_s=5" -o water.f64
 ## 远程监听安全
 
 默认只监听 loopback。监听非本机地址时，必须同时启用 TLS，并使用一个长度为
-32～4096、无空白字符的 bearer token。token 文件必须是仅当前用户可读的普通文件；
+32～4096 的 RFC 6750 `b64token`。token 主体只接受 ASCII 字母、数字和 `-._~+/`，
+可选的 `=` padding 只能位于末尾；Unicode 和控制字符会被拒绝。token 文件必须是仅当前用户可读的普通文件；
 TLS 私钥也必须是非符号链接的普通文件，权限为 `0600` 或更严格：
 
 ```bash
@@ -241,19 +250,48 @@ chmod 600 ./server.key
 
 fastsim-server run.yaml --planning-reads \
   --host 192.0.2.10 \
+  --browser-origin https://console.example \
   --token-file ./fastsim-server.token \
   --tls-cert-file ./server.crt \
   --tls-key-file ./server.key
 ```
 
 每次请求都要发送 `Authorization: Bearer ...`。健康检查、OpenAPI 和交互式文档也
-经过相同鉴权。token 不能以内联命令行参数或 Run 配置的方式提供。
+经过相同鉴权。token 不能以内联参数、cookie 或 Run 配置的方式提供。
 
-浏览器的不安全方法请求只有在 `Origin` 与校验后的请求源严格一致，且 Fetch
-Metadata 为 `same-origin` 或 `none` 时才会被接纳。跨站表单、Host 不匹配、重复
-Origin，以及带浏览器 Fetch Metadata 却缺少 Origin 的请求，都会在读取请求体和
-接纳任何仿真变更之前被拒绝。不发送 Origin 和 Fetch Metadata 的 SDK、命令行客户
-端保持兼容。浏览器控制应绑定明确主机名或地址；通配监听地址不会被当作可信源。
+默认关闭浏览器跨域访问。独立托管的静态 Web Client 需要显式配置一个或多个精确
+来源：
+
+```bash
+fastsim-server run.yaml \
+  --browser-origin http://127.0.0.1:4173 \
+  --browser-origin https://console.example
+```
+
+每个值只能包含 `http` 或 `https`、主机和可选端口。通配符、`null`、userinfo、路径、
+query 和 fragment 都会被拒绝；省略默认端口和显式写出默认端口语义相同。非 loopback
+前端必须使用 HTTPS，整个 allowlist 最多 64 项。浏览器用
+`Authorization: Bearer ...` 传 token，并使用 `credentials: "omit"`；服务不会启用
+cookie credentials。
+
+合法的 `OPTIONS` 预检会在 bearer 鉴权、请求体接收和 FastAPI/应用分发之前完成。
+预检只接受真实 API 路由的方法，以及有上限的 `Accept`、`Authorization`、
+`Content-Type`、`Idempotency-Key`、`Range` 和 `X-Request-Id` 请求头。实际浏览器请求
+仍要经过 bearer 鉴权和全部常规 API 限制。允许的响应会暴露 `Location`、
+`Retry-After`、range 元数据、`X-Request-Id` 和完整的可移植 `X-FastSim-*` 元数据，
+并且永远不会返回 `Access-Control-Allow-Credentials`。
+
+Origin、Host 和 Fetch Metadata 会在延迟打开应用或相机编码前校验。同源浏览器无需
+allowlist，但必须提供唯一可信 Host 和唯一 Site/Mode，不能携带 cookie；API fetch 可用
+`cors`/`same-origin`，GET 页面导航可用 `navigate`，Site 必须为 `same-origin`（或
+`none`）。独立部署且已允许的前端
+必须报告 `same-site` 或 `cross-site`，并使用 CORS fetch mode。重复安全头、Fetch
+Metadata 与 Origin 不一致、跨站资源探测缺少 Origin、Host 不匹配都会被拒绝。不发送
+Origin 和浏览器 Fetch Metadata 的 SDK、命令行客户端保持兼容。
+
+浏览器访问的 API authority 必须与明确配置的 `--host`/`--port` 一致。`0.0.0.0` 等
+通配监听地址不会被当作可信浏览器公开地址；当前版本也不会根据反向代理请求头推断
+公开 Origin。
 
 ## 数据边界与错误
 
@@ -287,6 +325,7 @@ http_application = create_http_app(
     settings=ServerSettings(
         planning_reads_enabled=True,
         application_open_timeout_s=120.0,
+        browser_origins=("http://127.0.0.1:4173",),
     ),
 )
 ```
