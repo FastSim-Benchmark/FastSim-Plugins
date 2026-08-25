@@ -49,9 +49,9 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-plugin-teleop` | `0.2.0` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.0` | 面向早期 `0.1` 版本线的安装态一致性工具 |
 | `fastsim-plugin-mission` | `0.1.2` | Scenario `behavior.task` 接纳与有序 Mission 执行 |
-| `fastsim-recording-format` | `0.1.0` | 可校验完整性、后端无关的 `.fsr` 容器 |
-| `fastsim-plugin-record` | `0.1.0` | 有序采集和异步 `.fsr` 持久化 |
-| `fastsim-plugin-replay` | `0.1.0` | 无 SDK 离线读取和新 Session 命令回放 |
+| `fastsim-recording-format` | `0.1.1` | 可校验完整性、后端无关的 `.fsr` 容器 |
+| `fastsim-plugin-record` | `0.2.0` | 有序采集和异步 `.fsr` 持久化 |
+| `fastsim-plugin-replay` | `0.2.0` | 无 SDK 离线读取和新 Session 命令回放 |
 | `fastsim-plugin-server` | `0.4.0` | 异步 `fastsim-http/1` 应用与服务接口 |
 
 运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
@@ -63,11 +63,14 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | 版本线 | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
 | Model Host `0.2.0` 与 Teleop Host `0.2.0` | `>=3.11,<3.13` | `0.1.0a4` | `0.2.0` |
-| Mission、Record 与安装态一致性检查点 | `>=3.11,<3.13` | `0.1.0a3` | 以具体包为准 |
+| Record `0.2.0` 与托管 Replay `0.2.0` | `>=3.11,<3.13` | `0.1.0a5` | 不需要 |
+| Mission 与安装态一致性检查点 | `>=3.11,<3.13` | `0.1.0a3` | 以具体包为准 |
 | Server `0.4.0` | `>=3.11,<3.13` | `>=0.1.0a3,<0.2` | 不需要 |
 
 精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。Model 与 Teleop
-`0.2.0` 使用 FastSim Core `0.1.0a4` 提供的组件锁定和配置 preset 能力。
+`0.2.0` 使用 FastSim Core `0.1.0a4` 提供的组件锁定和配置 preset 能力。Record 与
+托管 Replay `0.2.0` 使用 Core `0.1.0a5` 的精确终态生命周期和可移植 simulation
+contract digest 语义。
 
 ## 安装 Model 或 Teleop
 
@@ -354,8 +357,8 @@ python -m ruff format --check .
   验证物理遥操作硬件；
 - Model 与 Teleop 的源码态 DROID 门禁使用标准 FastSim 控制链路。正式发布声明仍
   取决于发布流程记录的 resolver 安装 Wheel 和后端证据；
-- Mission、Record、Replay 和 conformance 包仍处于各自标明的版本线；本文不暗示
-  它们已经迁移到 Core `0.1.0a4`；
+- Mission 和 conformance 包仍处于已标明的早期版本线；Record 与托管 Replay
+  `0.2.0` 已与 Core `0.1.0a5` 对齐；
 - 快速示例机器人是编译期元数据，不是物理资产；
 - 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。
 

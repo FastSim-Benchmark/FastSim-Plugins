@@ -12,11 +12,16 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.1.0` 已实现 Record 侧数据平面，并通过 FastSim `0.1.0a3` 源码与 Wheel 边界测试。
+`0.2.0` 是首个与 FastSim Core `0.1.0a5` 和
+`fastsim-recording-format==0.1.1` 对齐的 Record 发行包。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。剩余发布门禁是真实 backend 的 DROID 录制与跨 backend
 Replay 证据。
+
+`0.2.0` 使用新身份是因为早期 `0.1.0` checkpoint 之后已更改终态协调、捕获失败
+传播和 reset-generation 处理。组件目录仍保留旧 Manifest，以便旧 Lock 能够定位原版本；
+新编译默认选择 `0.2.0`。
 
 相机录制当前也会被明确拒绝。该功能依赖 Core 发布逐通道、带统一序号和时钟戳的相机
 信封，才能在不复制全局录制序号的前提下保持 numeric 与 media lane 相互独立。
@@ -26,9 +31,9 @@ Replay 证据。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a3" \
-  "fastsim-recording-format==0.1.0" \
-  "fastsim-plugin-record==0.1.0"
+python -m pip install "fastsim==0.1.0a5" \
+  "fastsim-recording-format==0.1.1" \
+  "fastsim-plugin-record==0.2.0"
 ```
 
 从源码安装：
@@ -207,8 +212,9 @@ python -m build
 当前测试覆盖有界过载与精确 gap、并发丢失记账、全局有序合并、reset generation 定位、
 四类 batch flush、慢盘和停滞写入、仅 worker 编码、真实 Core source 的启动历史回放、精确
 终止切面、正常/失败/取消/停止四类结束、required finalizer 优先级、finalizer 超时、捕获故障
-传播、prepare 全阶段故障清理、损坏回读、精确 lease 身份、stop/close 幂等、Wheel 安装和
-entry-point 发现。真实仿真器 Record 与跨 backend Replay 证据属于集成 backend 验收阶段。
+传播、prepare 全阶段故障清理、损坏回读、精确 lease 身份、stop/close 幂等、双 Python 源码
+测试、隔离 Wheel 依赖解析、`pip check`、安装态 entry point 发现和源码隔离。真实仿真器
+Record 与跨 backend Replay 证据属于集成 backend 验收阶段，不由上述包级门禁代替。
 
 ## 许可证与作者
 

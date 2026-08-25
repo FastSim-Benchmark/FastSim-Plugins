@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-recording-format"
-version = "0.1.0"
+version = "0.1.1"
 description = "Dependency-free single-file recording container for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -22,7 +22,7 @@ test = [
 packages = ["src/fastsim_recording_format"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+include = ["/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]

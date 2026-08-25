@@ -26,8 +26,11 @@ def test_wheel_is_sdk_free_and_imports_in_an_isolated_environment(tmp_path: Path
     )
     wheel = next(wheel_dir.glob("fastsim_recording_format-*.whl"))
     with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
         metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = archive.read(metadata_name).decode()
+        assert "fastsim_recording_format/py.typed" in names
+    assert "Version: 0.1.1" in metadata
     runtime_requirements = [
         line for line in metadata.splitlines() if line.startswith("Requires-Dist:") and "extra ==" not in line
     ]
@@ -46,9 +49,11 @@ def test_wheel_is_sdk_free_and_imports_in_an_isolated_environment(tmp_path: Path
 from io import BytesIO
 import sys
 from fastsim_recording_format import FSRReader, FSRWriter
+from fastsim_recording_format import __version__
 
 assert "fastsim" not in sys.modules
 assert "unirobosim" not in sys.modules
+assert __version__ == "0.1.1"
 port = BytesIO()
 writer = FSRWriter(port)
 writer.write_manifest({"run_id": "wheel"})
@@ -56,4 +61,3 @@ writer.finalize(completion={"status": "succeeded"}, last_record_sequence=0)
 assert FSRReader(port).manifest == {"run_id": "wheel"}
 """
     subprocess.run([str(python), "-I", "-c", script], check=True, capture_output=True, text=True)
-

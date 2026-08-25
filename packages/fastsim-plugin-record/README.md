@@ -13,12 +13,17 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.1.0` implements the Record-side data plane and is tested against FastSim
-`0.1.0a3` source and Wheel boundaries. It uses Core's exact
+Version `0.2.0` is the first Record distribution aligned with FastSim Core
+`0.1.0a5` and `fastsim-recording-format==0.1.1`. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. The remaining release
 gate is real-backend DROID recording and cross-backend Replay evidence.
+
+The `0.2.0` identity is intentional: terminal coordination, capture-failure
+propagation, and reset-generation handling changed after the earlier `0.1.0`
+checkpoint. The catalog retains that old manifest for existing locks; new compilation
+selects `0.2.0`.
 
 Camera capture is also intentionally rejected for now. It requires Core to publish
 individually stamped camera-channel envelopes so numeric and media lanes can remain
@@ -30,9 +35,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a3" \
-  "fastsim-recording-format==0.1.0" \
-  "fastsim-plugin-record==0.1.0"
+python -m pip install "fastsim==0.1.0a5" \
+  "fastsim-recording-format==0.1.1" \
+  "fastsim-plugin-record==0.2.0"
 ```
 
 For a source checkout:
@@ -226,8 +231,10 @@ slow and stalled writers, worker-only encoding, startup-history replay against r
 Core source objects, exact terminal cuts, normal/failed/cancelled/stopped completion,
 required-finalizer precedence, finalizer timeout, capture-failure propagation,
 fault-injected prepare cleanup, corrupt readback, exact lease identity, idempotent
-stop/close, Wheel installation, and entry-point discovery. Real simulator Record and
-cross-backend Replay evidence belongs to the integrated backend acceptance phase.
+stop/close, dual-Python source tests, isolated Wheel dependency resolution, `pip
+check`, installed entry-point discovery, and source-isolation checks. Real simulator
+Record and cross-backend Replay evidence belongs to the integrated backend acceptance
+phase and is not implied by these package gates.
 
 ## License and authorship
 

@@ -11,12 +11,25 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
+`0.2.0` 与 FastSim Core `0.1.0a5` 和 `fastsim-recording-format==0.1.1`
+对齐。新版本身份用于表明：托管结束流程现在使用精确的 Core `RunCompletionRequest`
+契约和稳定终态原因码，不再是早期 `0.1.0` checkpoint 的实现。FSR 文件格式仍为 v1。
+
 ## 安装
 
 支持 Python 3.11 和 3.12。
 
 ```bash
-python -m pip install fastsim-plugin-replay
+python -m pip install \
+  "fastsim-recording-format==0.1.1" \
+  "fastsim-plugin-replay==0.2.0"
+```
+
+上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
+`managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
+
+```bash
+python -m pip install "fastsim-plugin-replay[managed]==0.2.0"
 ```
 
 从源码安装：
@@ -27,7 +40,8 @@ python -m pip install ./packages/fastsim-plugin-replay
 ```
 
 托管插件通过 `fastsim.plugins` 和 `fastsim.components` entry point 被发现。FastSim Core
-不是离线 API 的运行依赖；启动托管命令回放时，环境中必须已经安装 FastSim Core。
+仍不属于 base 运行依赖，因此离线检查环境可保持无 SDK；`managed` extra 会添加托管命令回放
+需要的精确 Core 依赖。
 
 ## 离线 ReplayReader
 
@@ -148,3 +162,9 @@ JSON 边界、applied frame 禁入、目标预检、新 authority 重绑定、�
 剩余的集成发布门禁不属于本包当前阶段：
 
 - DROID 在 Isaac Lab 中录制源数据，并分别在 Isaac Lab、MuJoCo、PyBullet 中 Replay + Record。
+
+## 许可证与作者
+
+作者：Hofee <lexhofee@gmail.com>
+
+仓库许可证确定前，本包暂用 `LicenseRef-Pending`。

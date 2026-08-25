@@ -13,12 +13,28 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
+Version `0.2.0` is aligned with FastSim Core `0.1.0a5` and
+`fastsim-recording-format==0.1.1`. It has a new release identity because managed
+completion now uses the exact Core `RunCompletionRequest` contract and stable terminal
+reason codes introduced after the earlier `0.1.0` checkpoint. The FSR file-format
+version remains v1.
+
 ## Installation
 
 Python 3.11 and 3.12 are supported.
 
 ```bash
-python -m pip install fastsim-plugin-replay
+python -m pip install \
+  "fastsim-recording-format==0.1.1" \
+  "fastsim-plugin-replay==0.2.0"
+```
+
+This installs the SDK-free offline reader. For managed command Replay, install the
+`managed` extra; it pins the exact compatible Core rather than widening the runtime
+contract:
+
+```bash
+python -m pip install "fastsim-plugin-replay[managed]==0.2.0"
 ```
 
 For local source development:
@@ -29,9 +45,9 @@ python -m pip install ./packages/fastsim-plugin-replay
 ```
 
 The managed plugin is discovered through the `fastsim.plugins` and
-`fastsim.components` entry-point groups. FastSim Core is intentionally not a runtime
-dependency of the offline API; it must already be present when managed command Replay
-is launched.
+`fastsim.components` entry-point groups. FastSim Core remains outside the base runtime
+dependencies so an offline inspection environment stays SDK-free; the `managed` extra
+adds the exact Core dependency required for command Replay.
 
 ## Offline ReplayReader
 
@@ -169,3 +185,10 @@ absolute-time preemption against the real Core `ControlChunkExecutor`.
 The remaining integrated release gate is outside this package checkpoint:
 
 - real DROID source recording plus Isaac Lab, MuJoCo, and PyBullet Replay/Record runs.
+
+## License and authorship
+
+Author: Hofee <lexhofee@gmail.com>
+
+The package currently uses `LicenseRef-Pending` until the repository license is
+finalized.
