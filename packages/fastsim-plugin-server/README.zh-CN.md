@@ -158,6 +158,10 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 `ApplicationEventLoop`。健康检查、operation 历史、`/api/v1/run` 元数据、能力声明
 和不可变 Scenario 接口在上述状态与转换期间仍保持可读。
 
+使用 `manage_application=False` 嵌入 Python 时，调用方持有已经进入的应用，因此
+稳定的 `open` 状态允许数据面读取，但不会被伪装成 `running`；转换、排空、终态和
+失败态门禁仍然有效。
+
 ### 插件、状态与控制
 
 | 方法与路径 | 返回内容 |

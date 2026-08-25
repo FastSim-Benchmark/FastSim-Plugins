@@ -774,6 +774,61 @@ async def test_failed_run_rejects_data_plane_without_calling_the_provider() -> N
         assert run.json()["lifecycle_state"] == "failed"
 
 
+@pytest.mark.asyncio
+async def test_externally_managed_stable_open_run_can_read_the_data_plane() -> None:
+    fake = FakeApplication()
+    api = create_http_app(fake, settings=ServerSettings(manage_application=False))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        run = (await client.get("/api/v1/run")).json()
+        assert run["lifecycle_state"] == "open"
+        assert run["ready"] is True
+        assert run["application_opened"] is True
+        assert run["run_id"] == "demo"
+
+        state = await client.get("/api/v1/state")
+        assert state.status_code == 200
+        assert state.json()["state"]["tick"] == 18
+        assert fake.entered == 0
+        assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_externally_managed_open_run_rejects_reads_during_a_transition() -> None:
+    fake = FakeApplication()
+    fake.lifecycle_started = asyncio.Event()
+    fake.lifecycle_hold = asyncio.Event()
+    api = create_http_app(fake, settings=ServerSettings(manage_application=False))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        prepare = await client.post("/api/v1/run/prepare")
+        assert prepare.status_code == 202
+        await asyncio.wait_for(fake.lifecycle_started.wait(), 0.2)
+        try:
+            unavailable = await asyncio.wait_for(client.get("/api/v1/state"), 0.2)
+            assert unavailable.status_code == 503
+            assert unavailable.json()["error"]["code"] == "data_plane_unavailable"
+            run = await asyncio.wait_for(client.get("/api/v1/run"), 0.2)
+            assert run.status_code == 200
+            assert run.json()["lifecycle_state"] == "open"
+            assert run.json()["lifecycle_transition"] == "prepare"
+        finally:
+            fake.lifecycle_hold.set()
+        assert (await _poll_terminal(client, prepare.json()["operation_id"]))["state"] == "succeeded"
+        assert (await client.get("/api/v1/state")).status_code == 200
+        assert fake.entered == 0
+
+
+@pytest.mark.asyncio
+async def test_managed_open_run_still_rejects_cold_data_plane_reads() -> None:
+    fake = FakeApplication()
+    api = create_http_app(fake, settings=ServerSettings(manage_application=True))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        unavailable = await client.get("/api/v1/state")
+        assert unavailable.status_code == 503
+        assert unavailable.json()["error"]["code"] == "data_plane_unavailable"
+        assert fake.entered == 0
+        assert fake.calls == []
+
+
 @pytest.mark.parametrize("value", (0.09, 3600.1))
 def test_application_open_timeout_has_a_hard_configuration_bound(value: float) -> None:
     with pytest.raises(ValueError, match="application_open_timeout_s"):

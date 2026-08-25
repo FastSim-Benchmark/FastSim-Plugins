@@ -173,6 +173,11 @@ FastSim and is never queued on its `ApplicationEventLoop`. Health, operation
 history, `/api/v1/run` metadata, capabilities, and immutable Scenario routes
 remain readable across those states and transitions.
 
+For Python embedding with `manage_application=False`, the caller owns an
+already-entered application. Its stable `open` state is therefore data-plane
+readable without being relabeled `running`; transition, draining, terminal,
+and failure gates still apply.
+
 ### Plugins, state, and control
 
 | Method and path | Result |

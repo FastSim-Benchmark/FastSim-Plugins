@@ -243,6 +243,12 @@ class _ServerController:
         return not self.settings.manage_application or self._entered
 
     @property
+    def data_plane_lifecycle_stable(self) -> bool:
+        return self.lifecycle_state in self._DATA_PLANE_STATES or (
+            not self.settings.manage_application and self.lifecycle_state == "open"
+        )
+
+    @property
     def accepting_work(self) -> bool:
         return (
             self.live
@@ -287,7 +293,7 @@ class _ServerController:
         """Reject provider reads unless the Run is stable and simulation-ready."""
 
         if (
-            self.lifecycle_state not in self._DATA_PLANE_STATES
+            not self.data_plane_lifecycle_stable
             or self._lifecycle_transition is not None
             or not self.application_opened
             or not self.ready
@@ -761,7 +767,7 @@ def create_http_app(
     async def run_info() -> JSONResponse:
         info = _run_metadata(controller)
         if (
-            controller.lifecycle_state not in controller._DATA_PLANE_STATES
+            not controller.data_plane_lifecycle_stable
             or controller._lifecycle_transition is not None
             or not controller.application_opened
             or not controller.ready
