@@ -8,7 +8,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 
 from fastsim.api import ScopedControlSession
-from fastsim.control import ActuatorResource, ChunkResult, ChunkTicket, ControlChunk, ControlSubmission
+from fastsim.control import (
+    ActuatorResource,
+    ChunkResult,
+    ChunkTicket,
+    ControlChunk,
+    ControlSubmission,
+    PreemptionPolicy,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,10 +25,38 @@ class ExecutionHandle:
     resources: tuple[ActuatorResource, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ExecutionReplacement:
+    """One admitted execution and the terminal execution it superseded."""
+
+    replaced: ExecutionHandle
+    replacement: ExecutionHandle
+    replaced_result: ChunkResult
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.replaced, ExecutionHandle):
+            raise TypeError("execution replacement requires the replaced handle")
+        if not isinstance(self.replacement, ExecutionHandle):
+            raise TypeError("execution replacement requires the replacement handle")
+        if not isinstance(self.replaced_result, ChunkResult):
+            raise TypeError("execution replacement requires a canonical terminal result")
+        if self.replaced.chunk_id == self.replacement.chunk_id:
+            raise ValueError("execution replacement requires distinct chunk IDs")
+        if self.replaced.session_id != self.replacement.session_id:
+            raise ValueError("execution replacement handles must belong to one session")
+        if self.replaced.resources != self.replacement.resources:
+            raise ValueError("execution replacement handles must cover identical resources")
+        _validate_result_identity(self.replaced, self.replaced_result)
+
+
 @dataclass(slots=True)
 class _ExecutionRecord:
     handle: ExecutionHandle
+    run_id: str
+    preemption: PreemptionPolicy
     submission: ControlSubmission | None = None
+    replacement_chunk_id: str | None = None
+    replaces_chunk_id: str | None = None
 
 
 class ProducerCleanupError(RuntimeError):
@@ -79,7 +114,7 @@ class BoundedExecutionOwner:
         if any(resource in active_resources for resource in resources):
             raise RuntimeError("producer already owns an execution for this resource")
         handle = ExecutionHandle(chunk.chunk_id, session.session_id, resources)
-        record = _ExecutionRecord(handle)
+        record = _ExecutionRecord(handle, chunk.run_id, chunk.execution.preemption)
         # This reservation happens before the first await. Concurrent submit
         # calls therefore observe the chunk ID, bound and resource ownership.
         self._by_chunk[chunk.chunk_id] = record
@@ -103,6 +138,104 @@ class BoundedExecutionOwner:
             raise RuntimeError("submission ownership was reclaimed during admission")
         return handle
 
+    async def replace(
+        self,
+        session: ScopedControlSession,
+        replaced: ExecutionHandle,
+        chunk: ControlChunk,
+        *,
+        timeout_s: float,
+    ) -> ExecutionReplacement:
+        """Admit one same-resource successor and collect its predecessor.
+
+        The successor is submitted through the same scoped session. FastSim Core,
+        not this helper, performs the authority-boundary self-preemption. During
+        that hand-off this owner permits one reserved successor per active root
+        execution, so transient ticket ownership remains bounded by
+        ``2 * max_inflight``.
+        """
+
+        if not isinstance(session, ScopedControlSession):
+            raise TypeError("execution replacement requires ScopedControlSession")
+        if not isinstance(replaced, ExecutionHandle):
+            raise TypeError("execution replacement requires ExecutionHandle")
+        if not isinstance(chunk, ControlChunk):
+            raise TypeError("execution replacement requires ControlChunk")
+        timeout = _positive_seconds(timeout_s, "replacement timeout")
+        if chunk.session_id != session.session_id:
+            raise RuntimeError("replacement chunk session differs from the scoped control session")
+        self._require_bound_session(session)
+        if self._cleanup_active:
+            raise RuntimeError("producer cleanup is active")
+        incumbent = self._by_chunk.get(replaced.chunk_id)
+        if incumbent is None or incumbent.handle is not replaced:
+            raise RuntimeError("replaced execution handle is not owned")
+        if incumbent.replacement_chunk_id is not None:
+            raise RuntimeError("replaced execution already has a pending replacement")
+        if incumbent.replaces_chunk_id is not None:
+            raise RuntimeError("a pending replacement cannot itself be replaced")
+        if incumbent.submission is None:
+            raise RuntimeError("replaced execution has not completed admission")
+        if incumbent.preemption is not PreemptionPolicy.ALLOW:
+            raise RuntimeError("replaced execution denies preemption")
+        if chunk.execution.preemption is not PreemptionPolicy.ALLOW:
+            raise RuntimeError("replacement execution must allow future preemption")
+        if chunk.run_id != session.run_id or chunk.run_id != incumbent.run_id:
+            raise RuntimeError("replacement chunk run differs from the owned execution")
+        if chunk.chunk_id in self._by_chunk:
+            raise RuntimeError("chunk ID is already owned")
+        resources = tuple(chunk.resources)
+        if resources != incumbent.handle.resources:
+            raise RuntimeError("replacement chunk must cover the identical resources")
+        if len(self._by_chunk) >= self._max_inflight * 2:
+            raise RuntimeError("producer replacement bound is full")
+
+        handle = ExecutionHandle(chunk.chunk_id, session.session_id, resources)
+        successor = _ExecutionRecord(
+            handle,
+            chunk.run_id,
+            chunk.execution.preemption,
+            replaces_chunk_id=replaced.chunk_id,
+        )
+        incumbent.replacement_chunk_id = chunk.chunk_id
+        # Both the successor reservation and its relationship are committed
+        # before the first await. Concurrent callers can neither overbook the
+        # transient slot nor form an unbounded replacement chain.
+        self._by_chunk[chunk.chunk_id] = successor
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        try:
+            submission = await session.submit(chunk)
+        except BaseException:
+            with suppress(Exception):
+                await self._cancel_and_confirm(session, successor, _remaining(deadline))
+            raise
+        if self._by_chunk.get(chunk.chunk_id) is not successor:
+            raise RuntimeError("replacement ownership was reclaimed during submit")
+        successor.submission = submission
+        try:
+            await submission.wait_admitted_async(_remaining(deadline))
+        except BaseException:
+            with suppress(Exception):
+                await self._cancel_and_confirm(session, successor, _remaining(deadline))
+            raise
+        if self._by_chunk.get(chunk.chunk_id) is not successor:
+            raise RuntimeError("replacement ownership was reclaimed during admission")
+        if self._by_chunk.get(replaced.chunk_id) is not incumbent:
+            raise RuntimeError("replaced execution ownership was reclaimed during admission")
+        try:
+            result = await incumbent.submission.wait_result_async(_remaining(deadline))
+        except BaseException:
+            # Both records remain visible and bounded. A caller may retry
+            # cleanup, but it cannot accidentally submit an additional
+            # successor while this relationship is unresolved.
+            raise
+        _validate_result_identity(replaced, result)
+        self._release(incumbent)
+        if self._by_chunk.get(chunk.chunk_id) is not successor:
+            raise RuntimeError("replacement ownership was reclaimed while collecting its predecessor")
+        return ExecutionReplacement(replaced, handle, result)
+
     async def wait_terminal(self, handle: ExecutionHandle, *, timeout_s: float) -> ChunkResult:
         if not isinstance(handle, ExecutionHandle):
             raise TypeError("wait_terminal requires ExecutionHandle")
@@ -110,6 +243,8 @@ class BoundedExecutionOwner:
         record = self._by_chunk.get(handle.chunk_id)
         if record is None or record.handle is not handle:
             raise RuntimeError("execution handle is not owned")
+        if record.replacement_chunk_id is not None or record.replaces_chunk_id is not None:
+            raise RuntimeError("execution terminal result belongs to a pending replacement")
         if record.submission is None:
             raise RuntimeError("execution submission is not yet available")
         result = await record.submission.wait_result_async(timeout)
@@ -180,8 +315,18 @@ class BoundedExecutionOwner:
         return result
 
     def _release(self, record: _ExecutionRecord) -> None:
-        if self._by_chunk.get(record.handle.chunk_id) is record:
-            self._by_chunk.pop(record.handle.chunk_id, None)
+        chunk_id = record.handle.chunk_id
+        if self._by_chunk.get(chunk_id) is not record:
+            return
+        self._by_chunk.pop(chunk_id, None)
+        if record.replacement_chunk_id is not None:
+            successor = self._by_chunk.get(record.replacement_chunk_id)
+            if successor is not None and successor.replaces_chunk_id == chunk_id:
+                successor.replaces_chunk_id = None
+        if record.replaces_chunk_id is not None:
+            incumbent = self._by_chunk.get(record.replaces_chunk_id)
+            if incumbent is not None and incumbent.replacement_chunk_id == chunk_id:
+                incumbent.replacement_chunk_id = None
 
     def _bind_or_require_session(self, session: ScopedControlSession) -> None:
         if self._session is None:
@@ -225,4 +370,4 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
-__all__ = ("BoundedExecutionOwner", "ExecutionHandle", "ProducerCleanupError")
+__all__ = ("BoundedExecutionOwner", "ExecutionHandle", "ExecutionReplacement", "ProducerCleanupError")

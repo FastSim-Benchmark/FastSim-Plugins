@@ -15,7 +15,7 @@ from .chunks import ControlCandidate, ControlChunkBuilder
 from .generation import GenerationFence, GenerationToken, GenerationUpdate
 from .heartbeat import HeartbeatSupervisor
 from .lifecycle import ProducerLifecycle, ProducerState
-from .tickets import BoundedExecutionOwner, ExecutionHandle
+from .tickets import BoundedExecutionOwner, ExecutionHandle, ExecutionReplacement
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +152,18 @@ class ControlProducerKernel:
             self._required_session(),
             chunk,
             admission_timeout_s=self._options.operation_timeout_s,
+        )
+
+    async def replace(self, replaced: ExecutionHandle, chunk: ControlChunk) -> ExecutionReplacement:
+        """Replace one owned same-resource execution through canonical Control."""
+
+        self._lifecycle.require(ProducerState.STARTED)
+        self.raise_if_failed()
+        return await self._executions.replace(
+            self._required_session(),
+            replaced,
+            chunk,
+            timeout_s=self._options.operation_timeout_s,
         )
 
     async def wait_terminal(self, handle: ExecutionHandle) -> ChunkResult:

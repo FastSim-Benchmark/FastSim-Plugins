@@ -1,11 +1,55 @@
 # FastSim Control Producer Kit
 
 Optional helpers for implementing asynchronous FastSim `0.1.0a3` control
-producers. The
-package uses only public FastSim APIs and does not define a new plugin SPI. It
-publishes no FastSim entry point.
+producers. The package uses only public FastSim APIs, defines no new plugin SPI,
+and publishes no FastSim entry point.
 
 The package provides strict lifecycle state, generation fencing, heartbeat
 supervision, bounded execution ownership, deterministic `ControlChunk`
 construction, and explicit cleanup. Model, device, planner, and task behavior
 remain the responsibility of the consuming plugin.
+
+## Receding-horizon replacement
+
+`submit()` keeps its original single-flight semantics: a second chunk cannot
+overlap an owned resource. A model-style producer that intentionally replaces
+its own active horizon uses the separate additive API:
+
+```python
+first = await kernel.submit(first_chunk)
+outcome = await kernel.replace(first, next_chunk)
+
+assert outcome.replacement.chunk_id == next_chunk.chunk_id
+# Usually PREEMPTED for a live receding-horizon hand-off. SUCCEEDED is also a
+# truthful result when the predecessor finishes at the same authority boundary.
+previous_status = outcome.replaced_result.status
+```
+
+`replace()` does not cancel the predecessor or apply commands itself. It submits
+the canonical successor through the same `ScopedControlSession`; FastSim Core
+decides and applies self-preemption at an authority boundary.
+
+The replacement contract is deliberately narrow:
+
+- the predecessor must be identified by the exact `ExecutionHandle` owned by
+  this owner and scoped session;
+- predecessor and successor must have the same run, session, and complete
+  actuator-resource set;
+- both chunks must permit preemption, so a returned successor remains eligible
+  for the next horizon hand-off;
+- one predecessor can reserve at most one successor, and a pending successor
+  cannot itself be replaced;
+- the successor and relationship are reserved before the first await;
+- admission and predecessor-terminal collection share one monotonic timeout
+  budget;
+- a canonical predecessor result is returned exactly, including the natural
+  completion race; the mandatory 40/20 Model acceptance gate separately expects
+  `PREEMPTED`;
+- errors, timeouts, and caller cancellation never erase an execution whose
+  terminal state is uncertain. It remains visible in `handles` until terminal
+  proof or confirmed scoped-session close.
+
+With `max_inflight=1`, normal ownership is one execution and a hand-off owns at
+most the predecessor plus one reserved successor. In general, the transient
+bound is `2 * max_inflight`; successful collection immediately returns it to the
+normal bound. `cancel_all()` uses one cleanup deadline for all retained records.

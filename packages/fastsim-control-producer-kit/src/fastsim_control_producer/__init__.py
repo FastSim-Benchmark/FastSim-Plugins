@@ -5,7 +5,7 @@ from .generation import GenerationFence, GenerationToken, GenerationUpdate
 from .heartbeat import HeartbeatSupervisor
 from .lifecycle import LifecycleSnapshot, ProducerLifecycle, ProducerState
 from .producer import ControlProducerKernel, ProducerKernelCleanupError, ProducerKernelOptions
-from .tickets import BoundedExecutionOwner, ExecutionHandle, ProducerCleanupError
+from .tickets import BoundedExecutionOwner, ExecutionHandle, ExecutionReplacement, ProducerCleanupError
 
 __all__ = (
     "BoundedExecutionOwner",
@@ -14,6 +14,7 @@ __all__ = (
     "ControlChunkBuilder",
     "ControlProducerKernel",
     "ExecutionHandle",
+    "ExecutionReplacement",
     "GenerationFence",
     "GenerationToken",
     "GenerationUpdate",
