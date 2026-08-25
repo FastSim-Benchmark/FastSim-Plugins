@@ -1,0 +1,481 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import threading
+import time
+
+import pytest
+from fastsim_recording_format import FSRReader
+
+from fastsim_plugin_record.config import BatchingConfig
+from fastsim_plugin_record.lanes import BoundedLane
+from fastsim_plugin_record.model import CaptureItem, LaneName, OverloadPolicy, PublishStatus, StreamSpec
+from fastsim_plugin_record.ports import BoundedReadbackLeasePort
+from fastsim_plugin_record.worker import RecordWorker
+
+
+class FakeWriteLease:
+    def __init__(self, *, delay_s: float = 0.0) -> None:
+        self.buffer = io.BytesIO()
+        self.delay_s = delay_s
+        self.worker: int | None = None
+        self._closed = False
+        self.flush_calls = 0
+        self.stall = threading.Event()
+        self.write_stalled = threading.Event()
+        self.release_write = threading.Event()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def bytes_written(self) -> int:
+        return len(self.buffer.getvalue())
+
+    def handoff_to_worker(self, worker_identity: int) -> None:
+        assert worker_identity == threading.get_ident()
+        assert self.worker is None
+        self.worker = worker_identity
+
+    def write(self, data: memoryview) -> int:
+        assert threading.get_ident() == self.worker
+        if self.stall.is_set():
+            self.write_stalled.set()
+            assert self.release_write.wait(5.0)
+        if self.delay_s:
+            time.sleep(self.delay_s)
+        return self.buffer.write(data)
+
+    def flush(self) -> None:
+        assert threading.get_ident() == self.worker
+        self.flush_calls += 1
+
+    def close(self) -> None:
+        assert threading.get_ident() == self.worker
+        self._closed = True
+
+
+class FakeReadbackLease:
+    def __init__(self, value: bytes, *, max_read_chunk: int | None = None) -> None:
+        self._buffer = io.BytesIO(value)
+        self._max_read_chunk = max_read_chunk
+        self.worker: int | None = None
+        self.closed = False
+
+    @property
+    def size_bytes(self) -> int:
+        return len(self._buffer.getvalue())
+
+    def handoff_to_worker(self, worker_identity: int) -> None:
+        assert worker_identity == threading.get_ident()
+        assert self.worker is None
+        self.worker = worker_identity
+
+    def readinto(self, buffer: memoryview) -> int:
+        assert threading.get_ident() == self.worker
+        selected = buffer
+        if self._max_read_chunk is not None:
+            selected = buffer[: self._max_read_chunk]
+        return self._buffer.readinto(selected)
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        assert threading.get_ident() == self.worker
+        return self._buffer.seek(offset, whence)
+
+    def tell(self) -> int:
+        assert threading.get_ident() == self.worker
+        return self._buffer.tell()
+
+    def close(self) -> None:
+        assert threading.get_ident() == self.worker
+        self.closed = True
+
+
+def make_lane(name: LaneName, *, overload: OverloadPolicy = OverloadPolicy.FAIL_RUN, items: int = 32) -> BoundedLane:
+    return BoundedLane(
+        name,
+        max_items=items,
+        max_bytes=1 << 20,
+        overload=overload,
+        all_streams_optional=overload is not OverloadPolicy.FAIL_RUN,
+    )
+
+
+def spec(stream_id: str, lane: LaneName, *, required: bool) -> StreamSpec:
+    return StreamSpec(
+        stream_id=stream_id,
+        schema_id=f"{stream_id}.schema/1",
+        lane=lane,
+        required=required,
+        schema_document={"type": "bytes"},
+    )
+
+
+def batching(
+    *,
+    max_items: int = 256,
+    max_bytes: int = 1 << 20,
+    max_sim_duration_s: float = 1.0,
+) -> BatchingConfig:
+    return BatchingConfig(max_items, max_bytes, max_sim_duration_s)
+
+
+def item(
+    stream_id: str,
+    record: int,
+    source: int,
+    payload: bytes = b"x",
+    *,
+    estimate: int | None = None,
+) -> CaptureItem:
+    return CaptureItem(
+        stream_id=stream_id,
+        record_sequence=record,
+        source_sequence=source,
+        generation=1,
+        tick=record,
+        sim_time_s=record / 60.0,
+        payload=payload,
+        estimated_size_bytes=len(payload) if estimate is None else estimate,
+    )
+
+
+def finish(worker: RecordWorker, lease: FakeWriteLease, *, cut: int) -> FSRReader:
+    worker.request_finalize(last_record_sequence=cut, completion={"status": "complete"})
+    assert worker.wait_written(10.0)
+    assert worker.failure is None
+    readback = FakeReadbackLease(lease.buffer.getvalue())
+    worker.provide_readback(readback)
+    assert worker.wait_validated(10.0)
+    worker.join(10.0)
+    assert not worker.is_alive
+    assert worker.failure is None
+    assert readback.closed
+    return FSRReader(io.BytesIO(lease.buffer.getvalue()))
+
+
+def test_global_merge_writes_three_lanes_in_record_sequence_order() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    numeric = make_lane(LaneName.NUMERIC)
+    media = make_lane(LaneName.MEDIA)
+    assert media.try_publish(item("camera", 4, 1, b"rgb")) is PublishStatus.ACCEPTED
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    assert critical.try_publish(item("control", 3, 2)) is PublishStatus.ACCEPTED
+    assert numeric.try_publish(item("joints", 2, 1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical, numeric, media),
+        streams=(
+            spec("control", LaneName.CRITICAL, required=True),
+            spec("joints", LaneName.NUMERIC, required=True),
+            spec("camera", LaneName.MEDIA, required=False),
+        ),
+        manifest={"run_id": "run-1"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=4)
+    assert [record.record_sequence for record in reader.records()] == [1, 2, 3, 4]
+    assert reader.footer.primary_integrity == "complete"
+
+
+def test_optional_drop_is_written_as_exact_gap_and_degrades_primary() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    numeric = make_lane(LaneName.NUMERIC, overload=OverloadPolicy.DROP_NEWEST, items=1)
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    assert numeric.try_publish(item("joints", 2, 1)) is PublishStatus.ACCEPTED
+    assert numeric.try_publish(item("joints", 3, 2)) is PublishStatus.DROPPED
+    assert critical.try_publish(item("control", 4, 2)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical, numeric),
+        streams=(
+            spec("control", LaneName.CRITICAL, required=True),
+            spec("joints", LaneName.NUMERIC, required=False),
+        ),
+        manifest={"run_id": "run-2"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=4)
+    assert [record.record_sequence for record in reader.records(include_gaps=True)] == [1, 2, 3, 4]
+    gap = reader.read_gap(reader.gaps()[0])
+    assert (gap.first_record_sequence, gap.last_record_sequence, gap.reason) == (3, 3, "drop_newest")
+    assert reader.footer.primary_integrity == "degraded"
+    assert reader.footer.command_replayable is True
+
+
+def test_encoded_size_exceeding_admitted_upper_bound_fails_closed() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    assert critical.try_publish(item("control", 1, 1, b"four", estimate=1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-3"},
+        batching=batching(),
+    )
+    worker.start()
+    worker.request_finalize(last_record_sequence=1, completion={"status": "complete"})
+    assert worker.wait_written(2.0)
+    worker.join(2.0)
+    assert worker.failure is not None
+    assert "conservative byte bound" in worker.failure.message
+
+
+def test_missing_bootstrap_prefix_is_fatal_not_synthesized_as_gap() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    assert critical.try_publish(item("control", 2, 1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-bootstrap"},
+        batching=batching(),
+    )
+    worker.start()
+    worker.request_finalize(last_record_sequence=2, completion={"status": "complete"})
+    assert worker.wait_written(2.0)
+    worker.join(2.0)
+    assert worker.failure is not None
+    assert "unexplained global Record sequence hole at 1" in worker.failure.message
+
+
+def test_slow_writer_never_puts_storage_wait_on_try_publish_path() -> None:
+    critical = make_lane(LaneName.CRITICAL, items=256)
+    lease = FakeWriteLease(delay_s=0.001)
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-slow"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(5.0)
+    start = time.perf_counter()
+    for sequence in range(1, 101):
+        assert critical.try_publish(item("control", sequence, sequence)) is PublishStatus.ACCEPTED
+        worker.notify()
+    authority_elapsed = time.perf_counter() - start
+    reader = finish(worker, lease, cut=100)
+    assert len(reader.records()) == 100
+    assert authority_elapsed < 0.1
+
+
+def test_stalled_writer_reaches_exact_critical_overload_while_fake_ticks_keep_advancing() -> None:
+    critical = make_lane(LaneName.CRITICAL, items=4)
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-stalled"},
+        batching=batching(max_items=1),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    lease.stall.set()
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    worker.notify()
+    assert lease.write_stalled.wait(2.0)
+
+    fake_tick = 1
+    statuses: list[PublishStatus] = []
+    started = time.perf_counter()
+    for sequence in range(2, 102):
+        statuses.append(critical.try_publish(item("control", sequence, sequence)))
+        fake_tick += 1
+    elapsed = time.perf_counter() - started
+    assert fake_tick == 101
+    assert PublishStatus.FAILED in statuses
+    assert critical.metrics().lost_items == 0
+    assert elapsed < 0.1
+
+    lease.release_write.set()
+    assert worker.wait_written(2.0)
+    worker.join(2.0)
+    assert worker.failure is not None
+    assert "capacity exceeded" in worker.failure.message
+
+
+def test_payload_encoder_runs_only_on_dedicated_writer_thread() -> None:
+    encoder_threads: list[int] = []
+
+    def encoder(value: object) -> bytes:
+        encoder_threads.append(threading.get_ident())
+        assert isinstance(value, bytes)
+        return value
+
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1))
+    base = spec("control", LaneName.CRITICAL, required=True)
+    stream = StreamSpec(
+        base.stream_id,
+        base.schema_id,
+        base.lane,
+        base.required,
+        base.schema_document,
+        encoder=encoder,
+    )
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(stream,),
+        manifest={"run_id": "run-encoder"},
+        batching=batching(),
+    )
+    authority_thread = threading.get_ident()
+    worker.start()
+    assert worker.wait_ready(2.0)
+    finish(worker, lease, cut=1)
+    assert encoder_threads and set(encoder_threads) == {lease.worker}
+    assert lease.worker != authority_thread
+
+
+def test_readback_corruption_is_latched_before_commit_can_be_confirmed() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1))
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-corrupt"},
+        batching=batching(),
+    )
+    worker.start()
+    worker.request_finalize(last_record_sequence=1, completion={"status": "complete"})
+    assert worker.wait_written(2.0)
+    damaged = bytearray(lease.buffer.getvalue())
+    damaged[-1] ^= 0x01
+    worker.provide_readback(FakeReadbackLease(bytes(damaged)))
+    assert worker.wait_validated(2.0)
+    worker.join(2.0)
+    assert worker.failure is not None
+
+
+def test_manifest_is_detached_before_writer_thread_starts() -> None:
+    manifest: dict[str, object] = {"run_id": "run-frozen", "labels": ["a"]}
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1))
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest=manifest,
+        batching=batching(),
+    )
+    manifest["run_id"] = "mutated"
+    labels = manifest["labels"]
+    assert isinstance(labels, list)
+    labels.append("b")
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=1)
+    assert reader.manifest == {"run_id": "run-frozen", "labels": ["a"]}
+
+
+def test_readback_receipt_covers_exact_sealed_bytes_and_footer_identity() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1))
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-receipt"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    finish(worker, lease, cut=1)
+    receipt = worker.validation_receipt
+    assert receipt is not None
+    assert receipt.schema == "fastsim-run-output-validation/1"
+    assert receipt.validator_schema == "fastsim-fsr-validation/1"
+    assert receipt.validation_profile == "full-file-and-inventory"
+    assert receipt.validated_bytes == len(lease.buffer.getvalue())
+    assert receipt.content_sha256 == hashlib.sha256(lease.buffer.getvalue()).hexdigest()
+    assert receipt.footer_identity.startswith("sha256:")
+    assert len(receipt.footer_identity) == len("sha256:") + 64
+
+
+def test_readback_port_supports_partial_readinto_and_rejects_unbounded_reads() -> None:
+    lease = FakeReadbackLease(b"abcdef", max_read_chunk=2)
+    lease.handoff_to_worker(threading.get_ident())
+    port = BoundedReadbackLeasePort(lease, max_read_bytes=4)
+    assert port.read(4) == b"abcd"
+    assert port.read(4) == b"ef"
+    with pytest.raises(ValueError, match="explicit"):
+        port.read()
+    with pytest.raises(ValueError, match="bound"):
+        port.read(5)
+
+
+@pytest.mark.parametrize(
+    ("policy", "values"),
+    [
+        (batching(max_items=2, max_bytes=1 << 20, max_sim_duration_s=10.0), ((1, 1), (2, 1))),
+        (batching(max_items=100, max_bytes=2, max_sim_duration_s=10.0), ((1, 1), (2, 1))),
+        (batching(max_items=100, max_bytes=1 << 20, max_sim_duration_s=0.01), ((1, 1), (2, 1))),
+    ],
+    ids=("item-threshold", "byte-threshold", "simulation-duration-threshold"),
+)
+def test_writer_flushes_a_batch_when_any_configured_threshold_is_reached(
+    policy: BatchingConfig,
+    values: tuple[tuple[int, int], ...],
+) -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-batch-threshold"},
+        batching=policy,
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    for sequence, estimate in values:
+        assert critical.try_publish(item("control", sequence, sequence, estimate=estimate)) is PublishStatus.ACCEPTED
+        worker.notify()
+    deadline = time.monotonic() + 2.0
+    while lease.flush_calls == 0 and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert lease.flush_calls == 1
+    finish(worker, lease, cut=len(values))
+    assert worker.summary is not None
+    assert worker.summary.batch_count == 1
+
+
+def test_finalize_forces_a_partial_batch_flush() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-finalize-flush"},
+        batching=batching(max_items=100, max_bytes=1 << 20, max_sim_duration_s=10.0),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    worker.notify()
+    time.sleep(0.02)
+    assert lease.flush_calls == 0
+    finish(worker, lease, cut=1)
+    assert lease.flush_calls == 2  # one forced data-batch flush plus FSR footer flush
+    assert worker.summary is not None
+    assert worker.summary.batch_count == 1

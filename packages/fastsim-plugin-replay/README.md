@@ -1,0 +1,170 @@
+# FastSim Replay
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+`fastsim-plugin-replay` is the official reader and command-replay distribution for
+FastSim Recording (`.fsr`) files. It has two separate surfaces:
+
+- `ReplayReader` is an offline, simulator-independent API for observations, events,
+  lifecycle records, camera media, and calibration.
+- `plugin://fastsim/replay` is a managed FastSim `control_producer` that submits
+  portable authored `ControlChunk` records through a fresh control session.
+
+The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
+NumPy, or a rendering SDK.
+
+## Installation
+
+Python 3.11 and 3.12 are supported.
+
+```bash
+python -m pip install fastsim-plugin-replay
+```
+
+For local source development:
+
+```bash
+python -m pip install ./packages/fastsim-recording-format
+python -m pip install ./packages/fastsim-plugin-replay
+```
+
+The managed plugin is discovered through the `fastsim.plugins` and
+`fastsim.components` entry-point groups. FastSim Core is intentionally not a runtime
+dependency of the offline API; it must already be present when managed command Replay
+is launched.
+
+## Offline ReplayReader
+
+Opening a file validates its complete FSR header, inventory, frame ranges, hashes,
+index, footer, and trailer before exposing any record.
+
+```python
+from fastsim_plugin_replay import ReplayReader
+
+with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
+    print(replay.footer.primary_integrity)
+
+    sample = replay.seek(
+        "observations.robot.joints",
+        generation=1,
+        tick=120,
+        mode="at_or_after",
+    )
+    if sample is not None:
+        print(sample.metadata, sample.decoded)
+
+    for frame in replay.iter_media():
+        print(frame.ref.sim_time_s, frame.decoded)
+```
+
+Seek is available by generation, simulation tick, or simulation time. RGB and
+calibration payloads are decoded only when their stream definitions declare a known,
+self-describing codec. Unknown codecs, inconsistent shape/dtype metadata, non-finite
+numeric data, duplicate JSON keys, excessive JSON nesting, and oversized values fail
+closed.
+
+Path-based opening uses a non-following, nonblocking POSIX open, accepts only regular
+files, pins the file descriptor, optionally verifies a compiled SHA-256 digest on that
+same descriptor, and then rewinds it for FSR validation. FIFO, device, final-component
+symlink, and post-resolution pathname-substitution inputs are rejected. Callers may
+also construct `ReplayReader` from an already opened binary port and retain ownership
+of that port. Managed preparation performs this work on one Replay-instance-owned
+worker. Cancellation is checked before every bounded read and seek, then the worker is
+joined and its pinned descriptor is closed before cancellation returns.
+
+## Managed command Replay
+
+The component identity is `plugin://fastsim/replay`. A normal plugin instance supplies
+the recording and can select sequential or recorded-preemption execution:
+
+```yaml
+plugins:
+  replay:
+    use: plugin://fastsim/replay
+    bindings:
+      robot: droid
+    access:
+      control:
+        robot: [arm, gripper]
+    config:
+      source:
+        uri: ./recordings/droid-source.fsr
+        sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      timing:
+        mode: recorded_sim_time
+        speed: 1.0
+      execution:
+        mode: sequential
+        chunk_timeout_s: 120
+      input:
+        max_bytes: 1099511627776
+```
+
+Compilation turns `source.uri` into the safe `recording` artifact selector. At
+runtime, Replay performs this complete preflight before opening a control session:
+
+1. resolve and rehash `artifact://recording`;
+2. enforce the configured input byte limit;
+3. reopen a pinned regular-file descriptor and verify the compiled digest again;
+4. validate the complete FSR inventory and footer;
+5. decode every authored command and reject duplicate IDs;
+6. compare the source and target simulation contracts; and
+7. validate every target resource, controller, command space, axis, unit, frame,
+   interpolation mode, semantic requirement, and terminal policy.
+
+Replay then opens a new scoped control session. Each command receives a fresh run ID,
+session ID, generation, world dependency, observation reference, target entity/group,
+and chunk ID. Original identity and digest fields remain in provenance, while accepted
+record order and relative simulation timing are retained.
+
+`execution.mode: sequential` waits for the fresh terminal `ChunkResult` before
+submitting the next chunk. `recorded_preemption` admits commands in source order and
+retains their relative simulation-time starts, allowing a later command to preempt an
+earlier one. `timing.mode: as_fast_as_valid` removes source-time waiting while retaining
+admission order.
+
+### Authored commands are not applied evidence
+
+Command Replay accepts exactly this required stream contract:
+
+| Field | Value |
+| --- | --- |
+| stream | `control.authored` |
+| schema | `fastsim-control/1` |
+| media type | `application/vnd.fastsim.control+json` |
+| payload codec | `fastsim-control-json-v1` |
+| `attributes.kind` | `control.authored` |
+
+`control.applied` / `fastsim-applied-control-frame/1` records describe what a backend
+actually received. They are evidence only and are never converted into Replay
+commands. A recording containing applied frames without the authored stream is
+rejected before control access.
+
+## Lifecycle behavior
+
+Replay requests completion exactly once after all fresh terminal results are known:
+
+- `succeeded / replay.completed` after all checks and results pass;
+- `failed / replay.failed` after compatibility, admission, execution, or result
+  failure; or
+- `cancelled / replay.cancelled` after managed cancellation or Server replacement.
+
+`stop()` and `close()` are idempotent. Active submitted chunks are cancelled and the
+fresh control session is closed during teardown.
+
+## Verification status
+
+Phase 03A includes package tests for offline seek and decoding, full integrity failure,
+size limits, FIFO/device/symlink/path-substitution attacks, JSON bounds, applied-frame
+rejection, target preflight, fresh authority rebinding, sequential execution,
+recorded preemption, terminal results, cancellation, exactly-once completion, Wheel
+contents, SDK-free isolated installation on Python 3.11 and 3.12, and absolute-time
+preemption against the real Core `ControlChunkExecutor`.
+
+The package is ready for Core integration. The following release gates remain outside
+this package checkpoint:
+
+- the final Core `run.lifecycle.request_completion` implementation and terminal
+  coordinator;
+- installed-Wheel managed conformance against that finalized Core service; and
+- real DROID source recording plus Isaac Lab, MuJoCo, and PyBullet Replay/Record runs.

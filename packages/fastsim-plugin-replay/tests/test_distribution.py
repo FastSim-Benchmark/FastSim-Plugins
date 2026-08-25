@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+
+def test_wheel_offline_reader_installs_without_fastsim_or_backend_sdk(tmp_path: Path) -> None:
+    package_root = Path(__file__).resolve().parents[1]
+    format_root = package_root.parent / "fastsim-recording-format"
+    wheel_dir = tmp_path / "wheel"
+    for root in (format_root, package_root):
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "build",
+                "--wheel",
+                "--no-isolation",
+                "--outdir",
+                str(wheel_dir),
+            ],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    replay_wheel = next(wheel_dir.glob("fastsim_plugin_replay-*.whl"))
+    format_wheel = next(wheel_dir.glob("fastsim_recording_format-*.whl"))
+    with zipfile.ZipFile(replay_wheel) as archive:
+        names = archive.namelist()
+        metadata_name = next(name for name in names if name.endswith(".dist-info/METADATA"))
+        metadata = archive.read(metadata_name).decode()
+        assert "fastsim_plugin_replay/catalog/replay.yaml" in names
+        assert "fastsim_plugin_replay/catalog/index.yaml" in names
+        assert "fastsim_plugin_replay/py.typed" in names
+    runtime_requirements = [line for line in metadata.splitlines() if line.startswith("Requires-Dist:")]
+    assert runtime_requirements == ["Requires-Dist: fastsim-recording-format==0.1.0"]
+
+    environment = tmp_path / "isolated"
+    subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True, capture_output=True, text=True)
+    python = environment / "bin" / "python"
+    subprocess.run(
+        [str(python), "-m", "pip", "install", "--no-deps", str(format_wheel), str(replay_wheel)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    script = """
+from pathlib import Path
+import sys
+from fastsim_recording_format import FSRWriter
+from fastsim_plugin_replay import ReplayReader
+
+assert "fastsim" not in sys.modules
+assert "unirobosim" not in sys.modules
+path = Path("recording.fsr")
+with path.open("w+b") as port:
+    writer = FSRWriter(port)
+    writer.write_manifest({"simulation_contract_digest": "a" * 64})
+    writer.define_schema("observation/1", {"schema": "observation/1"})
+    writer.define_stream(
+        "observations.joints", "observation/1", required=False,
+        media_type="application/json", payload_codec="fastsim-json-v1",
+        attributes={"kind": "observation"},
+    )
+    writer.write_record(
+        "observations.joints", record_sequence=1, source_sequence=1,
+        generation=1, tick=0, sim_time_s=0.0, payload=b'{"value":1}',
+    )
+    writer.finalize(completion={"status": "succeeded"}, last_record_sequence=1)
+with ReplayReader.open(path) as reader:
+    assert len(tuple(reader.iter_observations())) == 1
+assert "fastsim" not in sys.modules
+assert "unirobosim" not in sys.modules
+"""
+    subprocess.run(
+        [str(python), "-I", "-c", script],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )

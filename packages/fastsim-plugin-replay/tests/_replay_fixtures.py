@@ -1,0 +1,429 @@
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastsim.control import (
+    ActuatorResource,
+    ChunkExecutionPolicy,
+    CommandSpaceId,
+    CompletionPolicy,
+    ControlChunk,
+    ControlFrame,
+    ControllerId,
+    ControlObservationRef,
+    ControlProvenance,
+    ControlTrack,
+    InterpolationMode,
+    ResourceGroupId,
+    TerminalPolicy,
+    WorldDependencyStamp,
+    encode_chunk,
+)
+from fastsim_recording_format import FSRWriter
+
+from fastsim_plugin_replay._contract import (
+    APPLIED_KIND,
+    APPLIED_SCHEMA_ID,
+    APPLIED_STREAM_ID,
+    ARTIFACT_FORMAT,
+    ARTIFACT_ID,
+    AUTHORED_KIND,
+    AUTHORED_MEDIA_TYPE,
+    AUTHORED_PAYLOAD_CODEC,
+    AUTHORED_SCHEMA_ID,
+    AUTHORED_STREAM_ID,
+    PLUGIN_ID,
+    PLUGIN_VERSION,
+)
+
+CONTRACT_DIGEST = "a" * 64
+AXES = ("joint_b", "joint_a")
+TARGET_AXES = ("joint_a", "joint_b")
+
+
+def make_chunk(
+    index: int,
+    *,
+    run_id: str = "source-run",
+    session_id: str = "source-session",
+    frame_name: str | None = None,
+    interpolation: InterpolationMode = InterpolationMode.ZERO_ORDER_HOLD,
+    semantics: dict[str, object] | None = None,
+    terminal: TerminalPolicy = TerminalPolicy.HOLD,
+    completion: CompletionPolicy = CompletionPolicy.ALL_FRAMES_APPLIED,
+) -> ControlChunk:
+    frame = ControlFrame(
+        time_from_start_s=0.0,
+        axes=AXES,
+        values=(float(index) + 0.2, float(index) + 0.1),
+        units=("rad", "rad"),
+        frame=frame_name,
+    )
+    return ControlChunk(
+        run_id=run_id,
+        chunk_id=f"source-chunk-{index}",
+        session_id=session_id,
+        generation=3,
+        dependency=WorldDependencyStamp(3, "source-scene", "source-collision"),
+        observation=ControlObservationRef(
+            run_id=run_id,
+            generation=3,
+            sim_tick=index,
+            sim_time_s=float(index),
+            sequence=index,
+            captured_monotonic_ns=index,
+            schema_version="fastsim-observation/1",
+        ),
+        tracks=(
+            ControlTrack(
+                track_id="arm-track",
+                resource=ActuatorResource("source.robot", ResourceGroupId("arm")),
+                controller=ControllerId("joint.position@1"),
+                command_space=CommandSpaceId("joint.position@1"),
+                frames=(frame,),
+                interpolation=interpolation,
+                semantics={} if semantics is None else semantics,
+            ),
+        ),
+        execution=ChunkExecutionPolicy(completion=completion, terminal=terminal),
+        provenance=ControlProvenance("fixture", "1", f"source-{index}"),
+    )
+
+
+def write_recording(
+    path: Path,
+    *,
+    include_control: bool = True,
+    applied_only: bool = False,
+    chunks: tuple[ControlChunk, ...] | None = None,
+) -> Path:
+    with path.open("w+b") as port:
+        writer = FSRWriter(port)
+        writer.write_manifest(
+            {
+                "run_id": "source-run",
+                "simulation_contract_digest": CONTRACT_DIGEST,
+            }
+        )
+        writer.define_schema(AUTHORED_SCHEMA_ID, {"schema": AUTHORED_SCHEMA_ID})
+        writer.define_schema("fastsim-observation/1", {"schema": "fastsim-observation/1"})
+        writer.define_schema("fastsim-plugin-event-envelope/1", {"schema": "fastsim-plugin-event-envelope/1"})
+        writer.define_schema("sensor.camera.rgb/1", {"schema": "sensor.camera.rgb@1"})
+        writer.define_schema("sensor.camera.intrinsics/1", {"schema": "sensor.camera.intrinsics@1"})
+        writer.define_schema(APPLIED_SCHEMA_ID, {"schema": APPLIED_SCHEMA_ID})
+        if include_control:
+            writer.define_stream(
+                AUTHORED_STREAM_ID,
+                AUTHORED_SCHEMA_ID,
+                required=True,
+                media_type=AUTHORED_MEDIA_TYPE,
+                payload_codec=AUTHORED_PAYLOAD_CODEC,
+                attributes={"kind": AUTHORED_KIND},
+            )
+        writer.define_stream(
+            "observations.joints",
+            "fastsim-observation/1",
+            required=False,
+            media_type="application/json",
+            payload_codec="fastsim-json-v1",
+            attributes={"kind": "observation"},
+        )
+        writer.define_stream(
+            "events.plugins",
+            "fastsim-plugin-event-envelope/1",
+            required=False,
+            media_type="application/json",
+            payload_codec="fastsim-json-v1",
+            attributes={"kind": "event"},
+        )
+        writer.define_stream(
+            "cameras.overview.rgb",
+            "sensor.camera.rgb/1",
+            required=False,
+            media_type="image/rgb",
+            payload_codec="rgb24-srgb",
+            attributes={
+                "color_space": "srgb",
+                "dtype": "uint8",
+                "kind": "media",
+                "layout": "HWC",
+                "shape": [2, 3, 3],
+            },
+        )
+        writer.define_stream(
+            "cameras.overview.intrinsics",
+            "sensor.camera.intrinsics/1",
+            required=False,
+            media_type="application/octet-stream",
+            payload_codec="float64-le",
+            attributes={"dtype": "float64", "kind": "calibration", "shape": [3, 3]},
+        )
+        if applied_only:
+            writer.define_stream(
+                APPLIED_STREAM_ID,
+                APPLIED_SCHEMA_ID,
+                required=True,
+                media_type="application/vnd.fastsim.applied-control+json",
+                payload_codec="fastsim-applied-control-json-v1",
+                attributes={"kind": APPLIED_KIND},
+            )
+
+        sequence = 1
+        sources: dict[str, int] = {}
+
+        def record(stream: str, tick: int, sim_time: float, payload: bytes) -> None:
+            nonlocal sequence
+            sources[stream] = sources.get(stream, 0) + 1
+            writer.write_record(
+                stream,
+                record_sequence=sequence,
+                source_sequence=sources[stream],
+                generation=1,
+                tick=tick,
+                sim_time_s=sim_time,
+                payload=payload,
+            )
+            sequence += 1
+
+        authored = chunks if chunks is not None else (make_chunk(1), make_chunk(2))
+        if include_control:
+            record(AUTHORED_STREAM_ID, 1, 0.1, encode_chunk(authored[0]))
+        record("observations.joints", 1, 0.1, b'{"positions":[0.1,0.2]}')
+        record("events.plugins", 1, 0.1, b'{"topic":"ready"}')
+        record("cameras.overview.rgb", 1, 0.1, bytes(range(18)))
+        import struct
+
+        record("cameras.overview.intrinsics", 1, 0.1, struct.pack("<9d", *range(9)))
+        if include_control:
+            for offset, chunk in enumerate(authored[1:], 1):
+                record(AUTHORED_STREAM_ID, 10 * offset, float(offset), encode_chunk(chunk))
+        if applied_only:
+            record(APPLIED_STREAM_ID, 2, 0.2, b'{"schema_version":"fastsim-applied-control-frame/1"}')
+        writer.finalize(
+            completion={"status": "succeeded"},
+            last_record_sequence=sequence - 1,
+            command_replayable=True,
+        )
+    return path
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def replay_binding(path: Path, *, mode: str = "sequential", max_bytes: int = 1 << 30):
+    return SimpleNamespace(
+        plugin_id=PLUGIN_ID,
+        plugin_version=PLUGIN_VERSION,
+        role="control_producer",
+        config={
+            "source": {"uri": "artifact://recording", "sha256": sha256(path)},
+            "timing": {"mode": "as_fast_as_valid", "speed": 1.0},
+            "execution": {"mode": mode, "chunk_timeout_s": 2.0},
+            "input": {"max_bytes": max_bytes},
+        },
+    )
+
+
+def target_descriptor(
+    *,
+    axes_names: tuple[str, ...] = TARGET_AXES,
+    unit: str = "rad",
+    controller: str = "joint.position@1",
+    entity_id: str = "target.robot",
+    resource_group: str = "arm",
+    frame_requirement: str = "forbidden",
+    allowed_frames: tuple[str, ...] | None = None,
+    supports_linear: bool = True,
+    required_semantics: dict[str, tuple[str, ...]] | None = None,
+    terminal_policies: tuple[str, ...] = ("hold", "zero", "controller_default"),
+    supports_convergence: bool = True,
+):
+    axes = tuple(SimpleNamespace(name=name, units=(unit,)) for name in axes_names)
+    space = SimpleNamespace(
+        command_space_id="joint.position@1",
+        controller_ids=(controller,),
+        axes=axes,
+        frame_requirement=frame_requirement,
+        allowed_frames=allowed_frames,
+        unit_rule="exact",
+        supports_linear=supports_linear,
+        required_semantics={} if required_semantics is None else required_semantics,
+    )
+    return SimpleNamespace(
+        binding_role="robot",
+        entity_id=entity_id,
+        resource_group=resource_group,
+        command_spaces=(space,),
+        controller_executions=(
+            SimpleNamespace(
+                controller_id=controller,
+                terminal_policies=terminal_policies,
+                supports_convergence=supports_convergence,
+            ),
+        ),
+    )
+
+
+class FakeSubmission:
+    def __init__(self, chunk, log: list[str], *, status: str = "succeeded") -> None:
+        self.chunk = chunk
+        self._log = log
+        self._status = status
+
+    async def wait_admitted_async(self, timeout: float):
+        assert timeout > 0
+        self._log.append(f"admit:{self.chunk.chunk_id}")
+        return SimpleNamespace(chunk_id=self.chunk.chunk_id)
+
+    async def wait_result_async(self, timeout: float):
+        assert timeout > 0
+        self._log.append(f"result:{self.chunk.chunk_id}")
+        return SimpleNamespace(status=self._status, reason_code=None)
+
+
+class FakeSession:
+    def __init__(self, log: list[str], *, statuses: tuple[str, ...] = ()) -> None:
+        self.session_id = "fresh-session"
+        self.run_id = "target-run"
+        self.closed = False
+        self.log = log
+        self.chunks = []
+        self.cancelled = []
+        self._statuses = statuses
+        self._observe_count = 0
+
+    async def observe(self, timeout: float | None = None):
+        assert timeout is None or timeout > 0
+        self._observe_count += 1
+        sim_time = 0.2 + self._observe_count * 0.1
+        observation = ControlObservationRef(
+            run_id=self.run_id,
+            generation=9,
+            sim_tick=self._observe_count,
+            sim_time_s=sim_time,
+            sequence=self._observe_count,
+            captured_monotonic_ns=self._observe_count,
+            schema_version="fastsim-observation/1",
+        )
+        return SimpleNamespace(
+            run_id=self.run_id,
+            generation=9,
+            dependency=WorldDependencyStamp(9, "fresh-scene", "fresh-collision"),
+            observation_ref=observation,
+        )
+
+    async def submit(self, chunk, *, planning_submission=None):
+        assert planning_submission is None
+        self.log.append(f"submit:{chunk.chunk_id}")
+        self.chunks.append(chunk)
+        index = len(self.chunks) - 1
+        status = self._statuses[index] if index < len(self._statuses) else "succeeded"
+        return FakeSubmission(chunk, self.log, status=status)
+
+    async def cancel(self, chunk_id: str, timeout: float | None = None):
+        self.cancelled.append(chunk_id)
+        return None
+
+    async def close(self, timeout: float | None = None):
+        self.closed = True
+        self.log.append("close")
+
+
+class FakeControl:
+    service_id = "fastsim.control@1"
+
+    def __init__(self, session: FakeSession) -> None:
+        self.session = session
+        self.open_calls = 0
+
+    async def open_session(self, timeout: float | None = None):
+        self.open_calls += 1
+        return self.session
+
+
+class FakeArtifact:
+    service_id = "fastsim.artifact.read@1"
+
+    def __init__(self, path: Path, *, size_bytes: int | None = None, digest: str | None = None) -> None:
+        self.path = path
+        self.size_bytes = path.stat().st_size if size_bytes is None else size_bytes
+        self.digest = sha256(path) if digest is None else digest
+        self.resolve_calls = 0
+
+    async def resolve(self, artifact_id: str):
+        assert artifact_id == ARTIFACT_ID
+        self.resolve_calls += 1
+        return SimpleNamespace(
+            artifact_id=ARTIFACT_ID,
+            format=ARTIFACT_FORMAT,
+            sha256=self.digest,
+            size_bytes=self.size_bytes,
+            local_path=str(self.path.resolve()),
+        )
+
+
+class FakeLifecycle:
+    service_id = "fastsim.run.lifecycle@1"
+
+    def __init__(self) -> None:
+        self.requests = []
+
+    async def request_completion(self, request):
+        assert request.schema == "fastsim-run-completion-request/1"
+        assert request.reason_code in {"replay.completed", "replay.failed", "replay.cancelled"}
+        self.requests.append(request)
+        return SimpleNamespace(won=True)
+
+
+class FakeEvents:
+    service_id = "fastsim.event.publish@1"
+
+    def __init__(self) -> None:
+        self.values = []
+
+    def publish(self, topic: str, payload):
+        self.values.append((topic, dict(payload)))
+
+
+class FakeServices:
+    def __init__(self, values: dict[str, object]) -> None:
+        self.values = values
+        self.requested = []
+
+    def require(self, name: str):
+        self.requested.append(name)
+        return self.values[name]
+
+
+def runtime_context(
+    path: Path,
+    binding,
+    control: FakeControl,
+    *,
+    artifact: FakeArtifact | None = None,
+    descriptor: object | None = None,
+    descriptors: tuple[object, ...] | None = None,
+    target_contract_digest: object = CONTRACT_DIGEST,
+):
+    lifecycle = FakeLifecycle()
+    events = FakeEvents()
+    services = FakeServices(
+        {
+            "artifact.read": artifact or FakeArtifact(path),
+            "control": control,
+            "control.targets": SimpleNamespace(
+                service_id="fastsim.control.targets@1",
+                descriptors=(descriptor or target_descriptor(),) if descriptors is None else descriptors,
+            ),
+            "run.lifecycle": lifecycle,
+            "run.manifest": SimpleNamespace(
+                service_id="fastsim.run.manifest@1",
+                get=lambda: SimpleNamespace(simulation_contract_digest=target_contract_digest),
+            ),
+            "event.publish": events,
+        }
+    )
+    return SimpleNamespace(binding=binding, services=services), lifecycle, events

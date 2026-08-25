@@ -1,0 +1,515 @@
+"""Dedicated Record writer, global merge and post-seal FSR readback validation."""
+
+from __future__ import annotations
+
+import hashlib
+import heapq
+import threading
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
+
+from fastsim.api.output import RunOutputValidationReceipt
+from fastsim_recording_format import FSRReader, FSRWriter, GapRecord
+
+from .codecs import encode_portable_json
+from .config import BatchingConfig
+from .lanes import BoundedLane
+from .model import CaptureItem, ImmutableEnvelope, StreamSpec, WorkerFailure
+from .ports import (
+    AppendOnlyLeasePort,
+    BoundedReadbackLeasePort,
+    WorkerReadbackLease,
+    WorkerWriteLease,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WriterSummary:
+    last_record_sequence: int
+    primary_integrity: str
+    command_replayable: bool
+    bytes_written: int
+    record_count: int
+    gap_count: int
+    batch_count: int
+
+
+class RecordWorker:
+    """One same-process worker that exclusively owns write and readback leases."""
+
+    def __init__(
+        self,
+        *,
+        lease: WorkerWriteLease,
+        lanes: Sequence[BoundedLane],
+        streams: Sequence[StreamSpec],
+        manifest: Mapping[str, Any],
+        batching: BatchingConfig,
+        name: str = "fastsim-record-writer",
+    ) -> None:
+        if not lanes:
+            raise ValueError("RecordWorker requires at least one lane")
+        if not streams:
+            raise ValueError("RecordWorker requires at least one stream")
+        if not isinstance(batching, BatchingConfig):
+            raise TypeError("RecordWorker requires a validated BatchingConfig")
+        stream_map: dict[str, StreamSpec] = {}
+        for stream in streams:
+            if stream.stream_id in stream_map:
+                raise ValueError(f"duplicate Record stream {stream.stream_id!r}")
+            stream_map[stream.stream_id] = stream
+        self._lease = lease
+        self._lanes = tuple(lanes)
+        self._streams = MappingProxyType(stream_map)
+        self._manifest = _freeze_manifest(manifest)
+        self._batching = batching
+        self._thread = threading.Thread(target=self._run, name=name, daemon=False)
+        self._wake = threading.Event()
+        self._ready = threading.Event()
+        self._written = threading.Event()
+        self._validated = threading.Event()
+        self._lock = threading.Lock()
+        self._cut: int | None = None
+        self._completion: Mapping[str, Any] | None = None
+        self._readback: WorkerReadbackLease | None = None
+        self._cancelled = False
+        self._failure: WorkerFailure | None = None
+        self._summary: WriterSummary | None = None
+        self._validation_receipt: RunOutputValidationReceipt | None = None
+        self._record_count = 0
+        self._gap_count = 0
+        self._batch_count = 0
+
+    @property
+    def failure(self) -> WorkerFailure | None:
+        with self._lock:
+            return self._failure
+
+    @property
+    def summary(self) -> WriterSummary | None:
+        with self._lock:
+            return self._summary
+
+    @property
+    def validation_receipt(self) -> RunOutputValidationReceipt | None:
+        with self._lock:
+            return self._validation_receipt
+
+    @property
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def wait_ready(self, timeout: float) -> bool:
+        return self._ready.wait(timeout)
+
+    def notify(self) -> None:
+        self._wake.set()
+
+    def request_finalize(self, *, last_record_sequence: int, completion: Mapping[str, Any]) -> None:
+        if type(last_record_sequence) is not int or last_record_sequence < 0:
+            raise ValueError("last_record_sequence must be a non-negative exact integer")
+        frozen = _freeze_manifest(completion)
+        with self._lock:
+            if self._cut is not None:
+                if self._cut != last_record_sequence or self._completion != frozen:
+                    raise RuntimeError("Record terminal cut retry changed values")
+                return
+            self._cut = last_record_sequence
+            self._completion = frozen
+        for lane in self._lanes:
+            lane.close()
+        self._wake.set()
+
+    def wait_written(self, timeout: float) -> bool:
+        return self._written.wait(timeout)
+
+    def provide_readback(self, lease: WorkerReadbackLease) -> None:
+        with self._lock:
+            if self._failure is not None:
+                raise RuntimeError("cannot provide readback after writer failure")
+            if not self._written.is_set():
+                raise RuntimeError("readback is available only after writer completion")
+            if self._readback is not None:
+                if self._readback is not lease:
+                    raise RuntimeError("Record readback lease can be provided exactly once")
+                return
+            self._readback = lease
+        self._wake.set()
+
+    def wait_validated(self, timeout: float) -> bool:
+        return self._validated.wait(timeout)
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+        self._wake.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def _run(self) -> None:
+        write_closed = False
+        try:
+            self._lease.handoff_to_worker(threading.get_ident())
+            port = AppendOnlyLeasePort(self._lease)
+            writer = FSRWriter(port)
+            self._initialize_writer(writer)
+            self._ready.set()
+            self._drain_until_cut(writer, port)
+            cut, completion = self._terminal_values()
+            degraded = self._gap_count > 0 or any(lane.metrics().degraded for lane in self._lanes)
+            writer.finalize(
+                completion=completion,
+                last_record_sequence=cut,
+                primary_integrity="degraded" if degraded else "complete",
+                command_replayable=self._critical_streams_complete(),
+            )
+            self._lease.close()
+            write_closed = True
+            with self._lock:
+                self._summary = WriterSummary(
+                    last_record_sequence=cut,
+                    primary_integrity="degraded" if degraded else "complete",
+                    command_replayable=self._critical_streams_complete(),
+                    bytes_written=self._lease.bytes_written,
+                    record_count=self._record_count,
+                    gap_count=self._gap_count,
+                    batch_count=self._batch_count,
+                )
+            self._written.set()
+            readback = self._wait_for_readback()
+            readback.handoff_to_worker(threading.get_ident())
+            try:
+                readback_port = BoundedReadbackLeasePort(readback)
+                reader = FSRReader(readback_port)
+                receipt = self._verify_readback(reader, readback_port)
+                with self._lock:
+                    self._validation_receipt = receipt
+            finally:
+                readback.close()
+            self._validated.set()
+        except BaseException as error:
+            if not write_closed:
+                with suppress(BaseException):
+                    self._lease.close()
+            self._latch_failure(error)
+            self._ready.set()
+            self._written.set()
+            self._validated.set()
+
+    def _initialize_writer(self, writer: FSRWriter) -> None:
+        writer.write_manifest(_thaw_portable(self._manifest))
+        schemas: dict[str, Mapping[str, Any]] = {}
+        for spec in self._streams.values():
+            existing = schemas.get(spec.schema_id)
+            if existing is not None and existing != spec.schema_document:
+                raise ValueError(f"schema {spec.schema_id!r} has conflicting documents")
+            if existing is None:
+                writer.define_schema(spec.schema_id, _thaw_portable(spec.schema_document))
+                schemas[spec.schema_id] = spec.schema_document
+            writer.define_stream(
+                spec.stream_id,
+                spec.schema_id,
+                required=spec.required,
+                media_type=spec.media_type,
+                payload_codec=spec.payload_codec,
+                attributes=spec.attributes,
+            )
+
+    def _drain_until_cut(self, writer: FSRWriter, port: AppendOnlyLeasePort) -> None:
+        pending: list[tuple[int, int, CaptureItem | GapRecord]] = []
+        pending_bytes = 0
+        ordinal = 0
+        max_pending_items = sum(lane.max_items for lane in self._lanes)
+        max_pending_bytes = sum(lane.max_bytes for lane in self._lanes)
+        batch: list[CaptureItem | GapRecord] = []
+        batch_bytes = 0
+        batch_generation: int | None = None
+        batch_first_sim_time: float | None = None
+        batch_last_sim_time: float | None = None
+        expected = writer.next_record_sequence
+        while True:
+            self._raise_lane_failure()
+            with self._lock:
+                if self._cancelled:
+                    raise RuntimeError("Record worker cancelled")
+                cut = self._cut
+            while len(pending) < max_pending_items:
+                selected_lane: BoundedLane | None = None
+                selected: CaptureItem | GapRecord | None = None
+                for lane in self._lanes:
+                    candidate = lane.peek()
+                    if candidate is not None and (
+                        selected is None or _first_sequence(candidate) < _first_sequence(selected)
+                    ):
+                        selected = candidate
+                        selected_lane = lane
+                if selected_lane is None or selected is None:
+                    break
+                candidate_bytes = _candidate_bytes(selected)
+                if pending and pending_bytes + candidate_bytes > max_pending_bytes:
+                    break
+                popped = selected_lane.pop()
+                if popped is None:
+                    continue
+                sequence = _first_sequence(popped)
+                heapq.heappush(pending, (sequence, ordinal, popped))
+                ordinal += 1
+                pending_bytes += _candidate_bytes(popped)
+
+            candidate = None if not pending else pending[0][2]
+            if candidate is not None:
+                first = _first_sequence(candidate)
+                if first < expected:
+                    raise RuntimeError(f"late or overlapping Record sequence {first}; expected {expected}")
+                if first == expected:
+                    heapq.heappop(pending)
+                    pending_bytes -= _candidate_bytes(candidate)
+                    candidate_generation, candidate_sim_time = _candidate_clock(candidate)
+                    if batch and candidate_generation != batch_generation:
+                        self._flush_batch(writer, port, batch)
+                        batch = []
+                        batch_bytes = 0
+                        batch_first_sim_time = None
+                        batch_last_sim_time = None
+                    if not batch:
+                        batch_generation = candidate_generation
+                    batch.append(candidate)
+                    batch_bytes += _candidate_bytes(candidate)
+                    if candidate_sim_time is not None:
+                        if batch_first_sim_time is None:
+                            batch_first_sim_time = candidate_sim_time
+                        batch_last_sim_time = candidate_sim_time
+                    expected = _last_sequence(candidate) + 1
+                    if self._batch_reached(
+                        item_count=len(batch),
+                        byte_count=batch_bytes,
+                        first_sim_time=batch_first_sim_time,
+                        last_sim_time=batch_last_sim_time,
+                    ):
+                        self._flush_batch(writer, port, batch)
+                        batch = []
+                        batch_bytes = 0
+                        batch_generation = None
+                        batch_first_sim_time = None
+                        batch_last_sim_time = None
+                    continue
+            if cut is not None:
+                if expected > cut:
+                    if candidate is not None and _first_sequence(candidate) <= cut:
+                        raise RuntimeError("Record queue retained content at or before terminal cut")
+                    self._flush_batch(writer, port, batch)
+                    return
+                if candidate is None or _first_sequence(candidate) > expected:
+                    raise RuntimeError(f"unexplained global Record sequence hole at {expected} before cut {cut}")
+            self._wake.wait(0.05)
+            self._wake.clear()
+
+    def _batch_reached(
+        self,
+        *,
+        item_count: int,
+        byte_count: int,
+        first_sim_time: float | None,
+        last_sim_time: float | None,
+    ) -> bool:
+        duration_reached = (
+            first_sim_time is not None
+            and last_sim_time is not None
+            and last_sim_time - first_sim_time >= self._batching.max_sim_duration_s
+        )
+        return (
+            item_count >= self._batching.max_items
+            or byte_count >= self._batching.max_bytes
+            or duration_reached
+        )
+
+    def _flush_batch(
+        self,
+        writer: FSRWriter,
+        port: AppendOnlyLeasePort,
+        batch: Sequence[CaptureItem | GapRecord],
+    ) -> None:
+        if not batch:
+            return
+        for candidate in batch:
+            self._write_candidate(writer, candidate)
+        port.flush()
+        self._batch_count += 1
+
+    def _write_candidate(self, writer: FSRWriter, candidate: CaptureItem | GapRecord) -> None:
+        if isinstance(candidate, GapRecord):
+            writer.write_gap(candidate)
+            self._gap_count += 1
+            return
+        try:
+            spec = self._streams[candidate.stream_id]
+        except KeyError as error:
+            raise RuntimeError(f"Record item references undeclared stream {candidate.stream_id!r}") from error
+        source = candidate.payload.value if isinstance(candidate.payload, ImmutableEnvelope) else candidate.payload
+        payload = spec.encoder(source)
+        if not isinstance(payload, bytes):
+            raise TypeError(f"encoder for {candidate.stream_id!r} must return exact bytes")
+        if len(payload) > candidate.estimated_size_bytes:
+            raise RuntimeError(
+                f"encoded payload for {candidate.stream_id!r} exceeded its admitted conservative byte bound"
+            )
+        writer.write_record(
+            candidate.stream_id,
+            record_sequence=candidate.record_sequence,
+            source_sequence=candidate.source_sequence,
+            generation=candidate.generation,
+            tick=candidate.tick,
+            sim_time_s=candidate.sim_time_s,
+            attributes=candidate.attributes,
+            payload=payload,
+        )
+        self._record_count += 1
+
+    def _terminal_values(self) -> tuple[int, Mapping[str, Any]]:
+        with self._lock:
+            assert self._cut is not None and self._completion is not None
+            return self._cut, self._completion
+
+    def _wait_for_readback(self) -> WorkerReadbackLease:
+        while True:
+            with self._lock:
+                if self._cancelled:
+                    raise RuntimeError("Record worker cancelled before readback")
+                if self._readback is not None:
+                    return self._readback
+            self._wake.wait(0.05)
+            self._wake.clear()
+
+    def _verify_readback(
+        self,
+        reader: FSRReader,
+        port: BoundedReadbackLeasePort,
+    ) -> RunOutputValidationReceipt:
+        summary = self.summary
+        if summary is None:
+            raise RuntimeError("Record writer summary is unavailable")
+        if _freeze_manifest(reader.manifest) != self._manifest:
+            raise RuntimeError("Record readback manifest differs from the written manifest")
+        footer = reader.footer
+        if (
+            footer.last_record_sequence != summary.last_record_sequence
+            or footer.primary_integrity != summary.primary_integrity
+            or footer.command_replayable != summary.command_replayable
+            or footer.data_record_count != summary.record_count
+            or footer.gap_count != summary.gap_count
+        ):
+            raise RuntimeError("Record readback footer differs from the writer summary")
+        content_sha256 = _hash_complete_readback(port, reader.file_size)
+        footer_identity = encode_portable_json(
+            {
+                "canonical_profile": footer.canonical_profile,
+                "command_replayable": footer.command_replayable,
+                "completion": footer.completion,
+                "content_sha256": footer.content_sha256,
+                "format": footer.format,
+                "index_sha256": footer.index_sha256,
+                "last_record_sequence": footer.last_record_sequence,
+                "primary_integrity": footer.primary_integrity,
+            }
+        )
+        return RunOutputValidationReceipt(
+            validator_schema="fastsim-fsr-validation/1",
+            validation_profile="full-file-and-inventory",
+            validated_bytes=reader.file_size,
+            content_sha256=content_sha256,
+            footer_identity=f"sha256:{hashlib.sha256(footer_identity).hexdigest()}",
+        )
+
+    def _critical_streams_complete(self) -> bool:
+        # FSRWriter rejects every gap targeting a required stream before finalization.
+        return True
+
+    def _raise_lane_failure(self) -> None:
+        for lane in self._lanes:
+            failure = lane.failure
+            if failure is not None:
+                raise failure
+
+    def _latch_failure(self, error: BaseException) -> None:
+        message = str(error).strip() or type(error).__name__
+        with self._lock:
+            if self._failure is None:
+                self._failure = WorkerFailure(type(error).__name__.upper(), message[:4096])
+
+
+def _first_sequence(value: CaptureItem | GapRecord) -> int:
+    return value.record_sequence if isinstance(value, CaptureItem) else value.first_record_sequence
+
+
+def _last_sequence(value: CaptureItem | GapRecord) -> int:
+    return value.record_sequence if isinstance(value, CaptureItem) else value.last_record_sequence
+
+
+def _candidate_bytes(value: CaptureItem | GapRecord) -> int:
+    return value.estimated_size_bytes if isinstance(value, CaptureItem) else value.byte_count
+
+
+def _candidate_clock(value: CaptureItem | GapRecord) -> tuple[int, float | None]:
+    if isinstance(value, CaptureItem):
+        return value.generation, value.sim_time_s
+    return value.generation, None
+
+
+def _hash_complete_readback(port: BoundedReadbackLeasePort, size_bytes: int) -> str:
+    digest = hashlib.sha256()
+    port.seek(0)
+    remaining = size_bytes
+    while remaining:
+        chunk = port.read(min(1 << 20, remaining))
+        if not chunk:
+            raise OSError("sealed readback ended before its declared size")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    if port.tell() != size_bytes:
+        raise OSError("sealed readback validation consumed an unexpected byte count")
+    return digest.hexdigest()
+
+
+def _freeze_manifest(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    def freeze(item: object) -> Any:
+        if item is None or type(item) in {bool, int, float, str}:
+            return item
+        if isinstance(item, bytes):
+            return item
+        if isinstance(item, Mapping):
+            result: dict[str, Any] = {}
+            for key, nested in item.items():
+                if type(key) is not str:
+                    raise TypeError("manifest keys must be exact strings")
+                result[key] = freeze(nested)
+            return MappingProxyType(result)
+        if isinstance(item, list | tuple):
+            return tuple(freeze(nested) for nested in item)
+        raise TypeError("manifest must be deeply portable")
+
+    frozen = freeze(value)
+    assert isinstance(frozen, Mapping)
+    return frozen
+
+
+def _thaw_portable(value: Mapping[str, Any]) -> dict[str, Any]:
+    def thaw(item: object) -> Any:
+        if item is None or type(item) in {bool, int, float, str, bytes}:
+            return item
+        if isinstance(item, Mapping):
+            return {key: thaw(nested) for key, nested in item.items()}
+        if isinstance(item, tuple):
+            return [thaw(nested) for nested in item]
+        raise TypeError("frozen manifest contains a non-portable value")
+
+    return {key: thaw(item) for key, item in value.items()}
+
+
+__all__ = ("RecordWorker", "WriterSummary")

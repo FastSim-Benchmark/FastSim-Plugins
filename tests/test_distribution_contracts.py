@@ -111,6 +111,8 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
         "fastsim-control-producer-kit",
         "fastsim-control-source-conformance",
         "fastsim-recording-format",
+        "fastsim-plugin-record",
+        "fastsim-plugin-replay",
         "fastsim-plugin-server",
         *(package.directory for package in RUNTIME_PACKAGES),
     }

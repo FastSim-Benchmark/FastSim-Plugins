@@ -1,0 +1,149 @@
+# FastSim Replay
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+`fastsim-plugin-replay` 是 FastSim Recording（`.fsr`）的官方读取与控制命令回放包，
+包含两个相互独立的使用面：
+
+- `ReplayReader`：离线读取观测、事件、生命周期、相机媒体和标定信息，不依赖仿真器。
+- `plugin://fastsim/replay`：FastSim 托管的 `control_producer`，通过全新的控制会话重放
+  可移植的原始 `ControlChunk`。
+
+离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
+
+## 安装
+
+支持 Python 3.11 和 3.12。
+
+```bash
+python -m pip install fastsim-plugin-replay
+```
+
+从源码安装：
+
+```bash
+python -m pip install ./packages/fastsim-recording-format
+python -m pip install ./packages/fastsim-plugin-replay
+```
+
+托管插件通过 `fastsim.plugins` 和 `fastsim.components` entry point 被发现。FastSim Core
+不是离线 API 的运行依赖；启动托管命令回放时，环境中必须已经安装 FastSim Core。
+
+## 离线 ReplayReader
+
+文件打开成功前，会完整验证 FSR 文件头、记录清单、帧范围、摘要、索引、footer 和 trailer。
+任何记录都不会在全量验证完成前暴露。
+
+```python
+from fastsim_plugin_replay import ReplayReader
+
+with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
+    print(replay.footer.primary_integrity)
+
+    sample = replay.seek(
+        "observations.robot.joints",
+        generation=1,
+        tick=120,
+        mode="at_or_after",
+    )
+    if sample is not None:
+        print(sample.metadata, sample.decoded)
+
+    for frame in replay.iter_media():
+        print(frame.ref.sim_time_s, frame.decoded)
+```
+
+读取器支持按 generation、仿真 tick 或仿真时间定位。RGB 和标定数据只有在流定义声明了
+已知、自描述 codec 时才会解码。未知 codec、不一致的 shape/dtype、非有限数值、重复 JSON
+键、过深 JSON 和超限数据都会显式失败。
+
+路径入口使用不跟随符号链接、非阻塞的 POSIX open，只接受普通文件，并固定文件描述符。
+如果提供编译期 SHA-256，读取器会在同一个文件描述符上再次计算摘要，再 rewind 并验证 FSR。
+FIFO、设备、末级符号链接以及 artifact resolve 后的路径替换都会被拒绝。高级调用方也可以传入
+已经打开的二进制端口，并继续持有该端口的所有权。托管 prepare 使用 Replay 实例独占的加载
+线程；每次有限长度的 read 和 seek 前都会检查取消令牌，取消返回前会回收线程并关闭固定的文件
+描述符。
+
+## 托管命令回放
+
+组件 ID 为 `plugin://fastsim/replay`。插件实例可以选择顺序执行或按录制时序抢占：
+
+```yaml
+plugins:
+  replay:
+    use: plugin://fastsim/replay
+    bindings:
+      robot: droid
+    access:
+      control:
+        robot: [arm, gripper]
+    config:
+      source:
+        uri: ./recordings/droid-source.fsr
+        sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      timing:
+        mode: recorded_sim_time
+        speed: 1.0
+      execution:
+        mode: sequential
+        chunk_timeout_s: 120
+      input:
+        max_bytes: 1099511627776
+```
+
+配置编译会把 `source.uri` 转换成安全的 `recording` artifact selector。打开控制会话之前，
+Replay 必须依次完成：
+
+1. resolve 并重新校验 `artifact://recording`；
+2. 检查输入字节上限；
+3. 用固定的普通文件描述符再次校验编译期摘要；
+4. 验证完整 FSR 清单和 footer；
+5. 解码全部原始命令并拒绝重复 ID；
+6. 比较源仿真与目标仿真的 simulation contract；
+7. 检查每个目标资源、controller、command space、axis、unit、frame、插值、语义要求和终止策略。
+
+预检通过后，Replay 才会打开新的 scoped control session。每条命令都会换成新的 run ID、
+session ID、generation、world dependency、observation reference、目标 entity/group 和 chunk ID；
+原始 ID 与摘要保留在 provenance 中，录制时的接受顺序和相对仿真时序仍然保留。
+
+`execution.mode: sequential` 会等待当前命令得到新的终态 `ChunkResult` 后再发送下一条命令。
+`recorded_preemption` 按源顺序接受命令，并保留相对仿真开始时间，因此后续命令可以抢占前一条。
+`timing.mode: as_fast_as_valid` 不等待源时间，但仍保留接受顺序。
+
+### 原始命令不等于实际施加记录
+
+命令回放只接受以下必需流：
+
+| 字段 | 固定值 |
+| --- | --- |
+| stream | `control.authored` |
+| schema | `fastsim-control/1` |
+| media type | `application/vnd.fastsim.control+json` |
+| payload codec | `fastsim-control-json-v1` |
+| `attributes.kind` | `control.authored` |
+
+`control.applied` / `fastsim-applied-control-frame/1` 描述后端实际接收到的控制量，只能作为证据，
+绝不会被转换成回放命令。只有 applied frame、没有 authored stream 的录制会在控制访问前被拒绝。
+
+## 生命周期行为
+
+Replay 只会在所有新的终态结果明确之后请求一次结束：
+
+- 全部检查和结果通过：`succeeded / replay.completed`；
+- 兼容、接受、执行或结果失败：`failed / replay.failed`；
+- 托管取消或 Server 替换：`cancelled / replay.cancelled`。
+
+`stop()` 与 `close()` 均可重复调用。清理阶段会取消正在执行的 chunk，并关闭新建的控制会话。
+
+## 验证状态
+
+Phase 03A 已覆盖：离线 seek 与解码、完整性失败、大小限制、FIFO/设备/符号链接/路径替换攻击、
+JSON 边界、applied frame 禁入、目标预检、新 authority 重绑定、顺序执行、录制时序抢占、终态结果、
+取消、只请求一次结束、Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装，以及真实 Core
+`ControlChunkExecutor` 的绝对时刻抢占。
+
+以下发布门禁不属于本包当前阶段，仍需在后续集成中完成：
+
+- Core 最终版 `run.lifecycle.request_completion` 与 terminal coordinator；
+- 针对该 Core 服务的已安装 Wheel 托管 conformance；
+- DROID 在 Isaac Lab 中录制源数据，并分别在 Isaac Lab、MuJoCo、PyBullet 中 Replay + Record。

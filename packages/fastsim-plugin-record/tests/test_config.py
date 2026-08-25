@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from fastsim_plugin_record.catalog import component_index
+from fastsim_plugin_record.config import RecordConfig, RecordConfigurationError
+from fastsim_plugin_record.model import LaneName, OverloadPolicy
+
+
+def defaults() -> dict[str, object]:
+    return {
+        "output": {"name": "auto"},
+        "streams": {
+            "lifecycle": True,
+            "events": True,
+            "control": True,
+            "observations": {"mode": "all_numeric", "include": {}},
+            "cameras": {},
+        },
+        "queues": {
+            "critical": {"max_items": 4096, "max_bytes": 67_108_864, "overload": "fail_run"},
+            "numeric": {"max_items": 2048, "max_bytes": 268_435_456, "overload": "fail_run"},
+            "media": {"max_items": 64, "max_bytes": 536_870_912, "overload": "fail_run"},
+        },
+        "batching": {"max_items": 256, "max_bytes": 16_777_216, "max_sim_duration_s": 1.0},
+        "finalize": {"requested_timeout_s": 60, "preserve_incomplete": True, "postprocessors": {}},
+    }
+
+
+def test_frozen_manifest_defaults_project_to_runtime_config() -> None:
+    config = RecordConfig.from_mapping(defaults())
+    assert config.output_name == "auto"
+    assert config.streams.observation_mode == "all_numeric"
+    assert config.queues[LaneName.CRITICAL].overload is OverloadPolicy.FAIL_RUN
+    assert config.finalize.requested_timeout_s == 60.0
+
+
+def test_runtime_config_rejects_unknown_or_missing_fields() -> None:
+    value = defaults()
+    value["unknown"] = True
+    with pytest.raises(RecordConfigurationError, match="invalid fields"):
+        RecordConfig.from_mapping(value)
+
+
+def test_lossy_numeric_queue_is_rejected_for_all_numeric_required_demand() -> None:
+    value = defaults()
+    queues = value["queues"]
+    assert isinstance(queues, dict)
+    numeric = queues["numeric"]
+    assert isinstance(numeric, dict)
+    numeric["overload"] = "drop_oldest"
+    with pytest.raises(RecordConfigurationError, match="required streams"):
+        RecordConfig.from_mapping(value)
+
+
+def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
+    value = defaults()
+    streams = value["streams"]
+    assert isinstance(streams, dict)
+    streams["observations"] = {
+        "mode": "explicit",
+        "include": {"joints": {"channel": "robot.joints", "required": False, "every_n_samples": 2}},
+    }
+    streams["cameras"] = {
+        "overview": {
+            "rgb": "sensors.overview.camera.rgb",
+            "intrinsics": "sensors.overview.camera.intrinsics",
+            "translation": "sensors.overview.camera.extrinsics.translation",
+            "quaternion_xyzw": "sensors.overview.camera.extrinsics.quaternion_xyzw",
+            "required": False,
+            "every_n_samples": 1,
+        }
+    }
+    queues = value["queues"]
+    assert isinstance(queues, dict)
+    for name in ("numeric", "media"):
+        queue = queues[name]
+        assert isinstance(queue, dict)
+        queue["overload"] = "drop_newest"
+    config = RecordConfig.from_mapping(value)
+    assert config.queues[LaneName.NUMERIC].overload is OverloadPolicy.DROP_NEWEST
+
+
+def test_catalog_index_digest_matches_record_manifest() -> None:
+    index_path = component_index()
+    manifest_path = index_path.with_name("record.yaml")
+    digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    assert digest == "d1e8bfc4fb876e5c3283bb8584e52b5d222371bbc1718b9f162dd58acc4367d9"
+    index_text = index_path.read_text(encoding="utf-8")
+    assert "plugin://fastsim/record" in index_text
+    assert digest in index_text
+
+
+def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
+    text = component_index().with_name("record.yaml").read_text(encoding="utf-8")
+    assert "role: data_consumer" in text
+    for service in ("control.audit", "event.subscribe", "run.lifecycle", "run.manifest", "run.output"):
+        assert f"- {service}" in text
+    assert "optional: [observations]" in text

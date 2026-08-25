@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-plugin-replay"
+version = "0.1.0"
+description = "Portable offline and command replay for FastSim FSR recordings"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = ["fastsim-recording-format==0.1.0"]
+
+[project.entry-points."fastsim.components"]
+"fastsim.replay" = "fastsim_plugin_replay.catalog:component_index"
+
+[project.entry-points."fastsim.plugins"]
+"fastsim.replay" = "fastsim_plugin_replay.factory:plugin_factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_plugin_replay"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["fastsim_plugin_replay"]
+mypy_path = ["src", "../fastsim-recording-format/src"]
