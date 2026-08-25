@@ -29,9 +29,13 @@ class RuntimePackage:
     entry_point_value: str
     factory: object
     version: str = "0.1.0"
+    fastsim_requirement: str = "fastsim==0.1.0a3"
     required_services: tuple[str, ...] = ("control", "control.targets")
     scenario_behavior: dict[str, object] | None = None
     expected_config: dict[str, object] | None = None
+    configuration_catalog: str | None = None
+    configuration_preset: str | None = None
+    configuration_params: dict[str, object] | None = None
     direct_conformance: bool = True
 
     @property
@@ -58,6 +62,7 @@ RUNTIME_PACKAGES = (
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
         "0.1.2",
+        "fastsim==0.1.0a3",
         ("control", "control.targets", "event.publish", "planning.capture", "scenario.read"),
         {
             "task": [
@@ -81,7 +86,7 @@ RUNTIME_PACKAGES = (
             "solvers": {},
             "world_capture": {"enabled": False, "geometry": False},
         },
-        False,
+        direct_conformance=False,
     ),
     RuntimePackage(
         "fastsim-plugin-model",
@@ -92,6 +97,12 @@ RUNTIME_PACKAGES = (
         "fastsim.model",
         "fastsim_plugin_model.factory:plugin_factory",
         model_factory,
+        "0.2.0",
+        "fastsim==0.1.0a4",
+        configuration_catalog=("fastsim-model-reference-remote/src/fastsim_model_reference_remote/catalog/index.yaml"),
+        configuration_preset="model-preset://fastsim/reference-droid",
+        configuration_params={"endpoint": "tcp://127.0.0.1:9000"},
+        direct_conformance=False,
     ),
     RuntimePackage(
         "fastsim-plugin-teleop",
@@ -102,6 +113,13 @@ RUNTIME_PACKAGES = (
         "fastsim.teleop",
         "fastsim_plugin_teleop.factory:plugin_factory",
         teleop_factory,
+        "0.2.0",
+        "fastsim==0.1.0a4",
+        configuration_catalog=(
+            "fastsim-teleop-virtual-reference/src/fastsim_teleop_virtual_reference/catalog/index.yaml"
+        ),
+        configuration_preset="teleop-preset://fastsim/reference-droid",
+        direct_conformance=False,
     ),
 )
 
@@ -109,11 +127,18 @@ RUNTIME_PACKAGES = (
 def test_repository_root_is_not_an_aggregate_distribution() -> None:
     expected = {
         "fastsim-control-producer-kit",
+        "fastsim-control-source-spi",
         "fastsim-control-source-conformance",
+        "fastsim-model-adapter-spi",
+        "fastsim-model-reference-remote",
+        "fastsim-model-transport-spi",
         "fastsim-recording-format",
         "fastsim-plugin-record",
         "fastsim-plugin-replay",
         "fastsim-plugin-server",
+        "fastsim-teleop-driver-spi",
+        "fastsim-teleop-mapping-spi",
+        "fastsim-teleop-virtual-reference",
         *(package.directory for package in RUNTIME_PACKAGES),
     }
     actual = {path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")}
@@ -134,7 +159,7 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
     assert project["name"] == package.distribution
     assert project["version"] == package.version
     assert project["license"] == "LicenseRef-Pending"
-    assert "fastsim==0.1.0a3" in project["dependencies"]
+    assert package.fastsim_requirement in project["dependencies"]
     entry_points = project["entry-points"]
     assert entry_points == {
         "fastsim.components": {
@@ -150,8 +175,13 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
     "directory",
     (
         "fastsim-control-producer-kit",
+        "fastsim-control-source-spi",
         "fastsim-control-source-conformance",
+        "fastsim-model-adapter-spi",
+        "fastsim-model-transport-spi",
         "fastsim-recording-format",
+        "fastsim-teleop-driver-spi",
+        "fastsim-teleop-mapping-spi",
     ),
 )
 def test_non_runtime_distributions_publish_no_fastsim_entry_points(directory: str) -> None:
@@ -160,16 +190,49 @@ def test_non_runtime_distributions_publish_no_fastsim_entry_points(directory: st
     assert "scripts" not in metadata["project"]
 
 
-def test_repository_has_no_cli_distribution_or_entry_point() -> None:
+def test_repository_has_no_cli_distribution_or_aggregate_cli_entry_point() -> None:
     assert not (ROOT / "packages" / "fastsim-plugin-cli").exists()
     for pyproject in (ROOT / "packages").glob("*/pyproject.toml"):
         metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
         scripts = metadata["project"].get("scripts", {})
         if pyproject.parent.name == "fastsim-plugin-server":
             assert scripts == {"fastsim-server": "fastsim_plugin_server.cli:main"}
+        elif pyproject.parent.name == "fastsim-model-reference-remote":
+            assert scripts == {"fastsim-reference-model-service": "fastsim_model_reference_remote.service:main"}
         else:
             assert scripts == {}
         assert "fastsim-plugin-cli" not in pyproject.read_text(encoding="utf-8")
+
+
+def test_reference_control_sources_publish_spi_and_static_component_entry_points() -> None:
+    model = tomllib.loads(
+        (ROOT / "packages" / "fastsim-model-reference-remote" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert model["entry-points"] == {
+        "fastsim.model_adapters": {
+            "model-adapter://fastsim/reference-joint": ("fastsim_model_reference_remote.adapter:adapter_factory")
+        },
+        "fastsim.model_transports": {
+            "model-transport://fastsim/reference-tcp": ("fastsim_model_reference_remote.transport:transport_factory")
+        },
+        "fastsim.components": {
+            "fastsim.model-reference-remote": "fastsim_model_reference_remote.catalog:component_index"
+        },
+    }
+    teleop = tomllib.loads(
+        (ROOT / "packages" / "fastsim-teleop-virtual-reference" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert teleop["entry-points"] == {
+        "fastsim.teleop_drivers": {
+            "fastsim.virtual": "fastsim_teleop_virtual_reference:driver_factory",
+        },
+        "fastsim.teleop_mappings": {
+            "fastsim.joint_axes_pose": "fastsim_teleop_virtual_reference:mapping_factory",
+        },
+        "fastsim.components": {
+            "fastsim.teleop-virtual-reference": "fastsim_teleop_virtual_reference.catalog:component_index",
+        },
+    }
 
 
 def test_server_distribution_tracks_the_public_application_contract() -> None:
@@ -205,27 +268,50 @@ def test_catalog_digest_and_manifest_runtime_provenance_are_exact(package: Runti
 
 @pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)
 def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: RuntimePackage, tmp_path: Path) -> None:
+    trusted_roots = [package.index_path.parent, tmp_path]
+    configuration_index: Path | None = None
+    if package.configuration_catalog is not None:
+        configuration_index = ROOT / "packages" / package.configuration_catalog
+        trusted_roots.append(configuration_index.parent)
     resolver = ResourceResolver(
-        trusted_roots=[package.index_path.parent, tmp_path],
+        trusted_roots=trusted_roots,
         cache_dir=tmp_path / "cache",
         offline=True,
     )
     registry = ComponentRegistry()
     registry.load_index(package.index_path, resolver=resolver, provider=package.distribution)
+    if configuration_index is not None:
+        registry.load_index(
+            configuration_index,
+            resolver=resolver,
+            provider=configuration_index.parents[3].name,
+        )
     registry.register(
         {
             "schema": "fastsim-component/1",
             "id": "robot://test-arm",
             "version": "1.0.0",
             "kind": "robot",
-            "semantics": {"groups": {"arm": ["joint1", "joint2"]}, "joints": ["joint1", "joint2"]},
+            "semantics": {
+                "groups": {"arm": ["joint1", "joint2"]},
+                "joint_units": {"joint1": "rad", "joint2": "rad"},
+                "joints": ["joint1", "joint2"],
+                "links": ["base", "tool"],
+            },
             "variants": {"*": {}},
         },
         stable=True,
     )
-    scenario: dict[str, object] = {"scene": {"robots": {"arm": {"use": "robot://test-arm"}}}}
+    robot_alias = "robot" if package.configuration_preset is not None else "arm"
+    scenario: dict[str, object] = {"scene": {"robots": {robot_alias: {"use": "robot://test-arm"}}}}
     if package.scenario_behavior is not None:
         scenario["behavior"] = package.scenario_behavior
+    plugin_authoring: dict[str, object] = {"use": package.plugin_id}
+    if package.configuration_preset is not None:
+        plugin_config: dict[str, object] = {"preset": package.configuration_preset}
+        if package.configuration_params is not None:
+            plugin_config["params"] = package.configuration_params
+        plugin_authoring["config"] = plugin_config
     compiled = ConfigCompiler(registry, resolver).compile_mapping(
         {
             "schema": "fastsim/2",
@@ -233,15 +319,23 @@ def test_manifest_v2_compiles_dynamic_bindings_and_discovered_control(package: R
             "backend": "pybullet",
             "scenario": scenario,
             "control": {"precedence": ["source"]},
-            "plugins": {"source": {"use": package.plugin_id}},
+            "plugins": {"source": plugin_authoring},
         }
     )
     plugin = thaw(compiled.effective)["plugins"]["source"]
-    assert plugin["bindings"] == {"arm": "robots.arm"}
-    assert plugin["access"]["control"] == {"arm": ["arm"]}
+    assert plugin["bindings"] == {robot_alias: f"robots.{robot_alias}"}
+    assert plugin["access"]["control"] == {robot_alias: ["arm"]}
     assert plugin["access"]["services"] == list(package.required_services)
-    assert plugin["access"]["observe"] == []
-    assert plugin["config"] == (package.expected_config or {})
+    if package.configuration_preset is None:
+        assert plugin["access"]["observe"] == [
+            "robot.joint_position",
+            "robot.joint_velocity",
+        ]
+        assert plugin["config"] == (package.expected_config or {})
+    else:
+        assert plugin["access"]["observe"] == ["robot.joint_position"]
+        assert plugin["configuration"]["preset"]["identity"] == package.configuration_preset
+        assert plugin["config"]
 
 
 def test_mission_manifest_compiles_inline_navigation_solver(tmp_path: Path) -> None:
@@ -300,9 +394,13 @@ def test_mission_manifest_compiles_inline_navigation_solver(tmp_path: Path) -> N
 
 
 def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
-    for directory in ("fastsim-control-producer-kit", "fastsim-control-source-conformance"):
+    expected = {
+        "fastsim-control-producer-kit": ["fastsim==0.1.0a4"],
+        "fastsim-control-source-conformance": ["fastsim==0.1.0a3"],
+    }
+    for directory, dependencies in expected.items():
         metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
-        assert metadata["project"]["dependencies"] == ["fastsim==0.1.0a3"]
+        assert metadata["project"]["dependencies"] == dependencies
 
 
 @pytest.mark.parametrize(

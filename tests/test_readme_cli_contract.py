@@ -10,6 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "examples" / "quickstart" / "run.yaml"
 ROBOT_INDEX = ROOT / "examples" / "quickstart" / "robot-index.yaml"
 MODEL_INDEX = ROOT / "packages" / "fastsim-plugin-model" / "src" / "fastsim_plugin_model" / "catalog" / "index.yaml"
+MODEL_REFERENCE_INDEX = (
+    ROOT
+    / "packages"
+    / "fastsim-model-reference-remote"
+    / "src"
+    / "fastsim_model_reference_remote"
+    / "catalog"
+    / "index.yaml"
+)
 SOURCE_PROJECT = ROOT / "examples" / "quickstart" / "source-project.yaml"
 
 
@@ -35,6 +44,8 @@ def _source_registry_arguments() -> tuple[str, ...]:
         str(ROBOT_INDEX),
         "--registry",
         str(MODEL_INDEX),
+        "--registry",
+        str(MODEL_REFERENCE_INDEX),
         "--offline",
         "--json",
     )
@@ -83,7 +94,8 @@ def test_documented_quickstart_compiles_inspects_and_locks(tmp_path: Path) -> No
 
     expanded = _json_cli("config", "expand", str(RUN), *common)
     assert expanded["schema"] == "fastsim-effective/2"
-    assert expanded["plugins"]["policy"]["bindings"] == {"arm": "robots.arm"}  # type: ignore[index]
+    assert expanded["plugins"]["policy"]["bindings"] == {"robot": "robots.robot"}  # type: ignore[index]
+    assert expanded["plugins"]["policy"]["config"]["scheduling"]["horizon_frames"] == 40  # type: ignore[index]
 
     listed = _json_cli("plugins", "list", str(RUN), *common)
     assert listed["ok"] is True

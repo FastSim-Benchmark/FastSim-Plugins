@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import asyncio
+import time
+
+import numpy as np
+import pytest
+from fastsim_control_source_spi import ObservationChannel, ObservationView
+from fastsim_teleop_driver_spi import DeviceFrame, DevicePose, TeleopDeviceDriver, TeleopDeviceDriverFactory
+from fastsim_teleop_mapping_spi import TeleopMapping, TeleopMappingFactory
+
+from fastsim_teleop_virtual_reference import driver_factory, mapping_factory
+
+
+def _pose(x: float = 0.0) -> dict[str, object]:
+    return {
+        "frame": "device",
+        "orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "position_xyz_m": [x, 0.0, 0.0],
+    }
+
+
+def _scheduled(delay_s: float = 0.0) -> dict[str, object]:
+    return {
+        "axes": {"axis.joint1": 0.25},
+        "buttons": {"button.deadman": True},
+        "connected": True,
+        "connection_epoch": 1,
+        "connection_quality": 1.0,
+        "delay_s": delay_s,
+        "poses": {"pose.hand": _pose(0.2)},
+        "sequence": 1,
+    }
+
+
+def _observation() -> ObservationView:
+    positions = tuple(float(index) / 10.0 for index in range(13))
+    channel = ObservationChannel(
+        key="robot.joint_position",
+        entity_id="robots.droid",
+        schema="robot.joint-position@1",
+        schema_version="1",
+        shape=(13,),
+        dtype="float64",
+        unit="rad",
+        frame="none",
+        provider="unirobosim.isaaclab",
+        provider_version="1.0.0",
+        freshness="fresh",
+        age_ticks=0,
+        value=positions,
+    )
+    return ObservationView(
+        run_id="run-1",
+        generation=1,
+        sim_tick=1,
+        sim_time_s=0.01,
+        sequence=1,
+        captured_monotonic_ns=time.monotonic_ns(),
+        observation_id="obs-1",
+        channels={channel.key: channel},
+    )
+
+
+def _numpy_observation() -> ObservationView:
+    positions = np.asarray([float(index) / 10.0 for index in range(13)], dtype=np.float64)
+    positions.setflags(write=False)
+    channel = ObservationChannel(
+        key="robot.joint_position",
+        entity_id="robots.droid",
+        schema="robot.joint-position@1",
+        schema_version="1",
+        shape=(13,),
+        dtype="float64",
+        unit="rad",
+        frame="none",
+        provider="unirobosim.isaaclab",
+        provider_version="1.0.0",
+        freshness="fresh",
+        age_ticks=0,
+        value=positions,
+    )
+    return ObservationView(
+        run_id="run-1",
+        generation=1,
+        sim_tick=1,
+        sim_time_s=0.01,
+        sequence=1,
+        captured_monotonic_ns=time.monotonic_ns(),
+        observation_id="obs-1",
+        channels={channel.key: channel},
+    )
+
+
+def test_factories_conform_to_public_spis() -> None:
+    assert isinstance(driver_factory(), TeleopDeviceDriverFactory)
+    assert isinstance(mapping_factory(), TeleopMappingFactory)
+
+
+def test_driver_descriptor_schema_matches_the_factory_contract() -> None:
+    factory = driver_factory()
+    schema = factory.descriptor.config_schema
+    assert schema["required"] == ("device_id", "frames", "queue_capacity")
+    properties = schema["properties"]
+    assert set(properties) == {"device_id", "frames", "queue_capacity"}  # type: ignore[arg-type]
+    driver = factory.create({"device_id": "virtual.1", "frames": [_scheduled()], "queue_capacity": 1})
+    assert isinstance(driver, TeleopDeviceDriver)
+    with pytest.raises(ValueError, match="exactly"):
+        factory.create({"device_id": "virtual.1", "frames": [_scheduled()]})
+    with pytest.raises(ValueError, match="exactly"):
+        factory.create(
+            {
+                "device_id": "virtual.1",
+                "frames": [_scheduled()],
+                "queue_capacity": 1,
+                "unexpected": True,
+            }
+        )
+    invalid_quality = _scheduled()
+    invalid_quality["connection_quality"] = 2.0
+    with pytest.raises(ValueError, match="connection_quality"):
+        factory.create({"device_id": "virtual.1", "frames": [invalid_quality], "queue_capacity": 1})
+
+
+def test_driver_timestamps_frames_when_they_are_emitted_not_when_config_is_parsed() -> None:
+    async def scenario() -> None:
+        factory = driver_factory()
+        driver = factory.create({"device_id": "virtual.1", "frames": [_scheduled(0.04)], "queue_capacity": 1})
+        assert isinstance(driver, TeleopDeviceDriver)
+        created_before = time.monotonic_ns()
+        await driver.open()
+        with pytest.raises(TimeoutError):
+            await driver.read_frame(0.01)
+        frame = await driver.read_frame(0.1)
+        assert frame.captured_monotonic_ns > created_before
+        assert frame.sequence == 1
+        await driver.close()
+
+    asyncio.run(scenario())
+
+
+def test_mapping_projects_canonical_thirteen_joint_droid_state_to_seven_arm_axes() -> None:
+    factory = mapping_factory()
+    mapping = factory.create(
+        {
+            "axis_scale": 0.4,
+            "hold_s": 0.05,
+            "joint_indices": [0, 1, 2, 3, 4, 5, 6],
+            "pose_scale": 0.5,
+        }
+    )
+    assert isinstance(mapping, TeleopMapping)
+    frame = DeviceFrame(
+        device_id="virtual.1",
+        connection_epoch=1,
+        sequence=3,
+        captured_monotonic_ns=time.monotonic_ns(),
+        connected=True,
+        connection_quality=1.0,
+        axes={"axis.joint1": 0.25},
+        buttons={"button.deadman": True},
+        poses={"pose.hand": DevicePose((0.2, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), "device")},
+    )
+    batch = mapping.map_frame(frame, _observation())
+    assert batch is not None
+    values = batch.intents[0].frames[0].values
+    assert values == pytest.approx((0.1, 0.2, 0.2, 0.3, 0.4, 0.5, 0.6))
+    assert len(values) == 7
+    mapping.close()
+
+
+def test_mapping_accepts_real_backend_numpy_joint_scalars_without_numpy_runtime_dependency() -> None:
+    mapping = mapping_factory().create(
+        {
+            "axis_scale": 0.4,
+            "hold_s": 0.05,
+            "joint_indices": [0, 1, 2, 3, 4, 5, 6],
+            "pose_scale": 0.5,
+        }
+    )
+    frame = DeviceFrame(
+        device_id="virtual.1",
+        connection_epoch=1,
+        sequence=3,
+        captured_monotonic_ns=time.monotonic_ns(),
+        connected=True,
+        connection_quality=1.0,
+        axes={"axis.joint1": 0.25},
+        buttons={"button.deadman": True},
+        poses={"pose.hand": DevicePose((0.2, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), "device")},
+    )
+    batch = mapping.map_frame(frame, _numpy_observation())
+    assert batch is not None
+    assert batch.intents[0].frames[0].values == pytest.approx((0.1, 0.2, 0.2, 0.3, 0.4, 0.5, 0.6))
+    mapping.close()
+
+
+def test_mapping_rejects_out_of_range_projection_without_slicing_in_the_fixture() -> None:
+    mapping = mapping_factory().create(
+        {
+            "axis_scale": 0.4,
+            "hold_s": 0.05,
+            "joint_indices": [0, 1, 2, 3, 4, 5, 13],
+            "pose_scale": 0.5,
+        }
+    )
+    frame = DeviceFrame(
+        "virtual.1",
+        1,
+        1,
+        time.monotonic_ns(),
+        True,
+        1.0,
+        {"axis.joint1": 0.0},
+        {"button.deadman": True},
+        {"pose.hand": DevicePose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), "device")},
+    )
+    with pytest.raises(ValueError, match="exceed"):
+        mapping.map_frame(frame, _observation())

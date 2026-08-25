@@ -4,7 +4,16 @@ version: 1.0.0
 kind: robot
 semantics:
   groups:
-    arm: [joint1, joint2]
-  joints: [joint1, joint2]
+    arm: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+  joint_units:
+    joint1: rad
+    joint2: rad
+    joint3: rad
+    joint4: rad
+    joint5: rad
+    joint6: rad
+    joint7: rad
+  joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+  links: [base, tool]
 variants:
   "*": {}

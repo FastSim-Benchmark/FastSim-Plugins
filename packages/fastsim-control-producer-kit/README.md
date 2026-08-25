@@ -1,13 +1,20 @@
 # FastSim Control Producer Kit
 
-Optional helpers for implementing asynchronous FastSim `0.1.0a3` control
-producers. The package uses only public FastSim APIs, defines no new plugin SPI,
-and publishes no FastSim entry point.
+Version `0.2.0` provides optional helpers for implementing asynchronous FastSim
+Core `0.1.0a4` control producers. The package uses only public FastSim APIs,
+defines no new plugin SPI, and publishes no FastSim entry point.
 
 The package provides strict lifecycle state, generation fencing, heartbeat
 supervision, bounded execution ownership, deterministic `ControlChunk`
 construction, and explicit cleanup. Model, device, planner, and task behavior
 remain the responsibility of the consuming plugin.
+
+The Kit is the shared boundary between source-specific Host logic and FastSim
+control authority. A Model Adapter, Teleop Mapping, or Rule-based planner should
+produce authority-free intents. The owning Host validates and lowers those intents
+through this package; the resulting canonical `ControlChunk` is still admitted,
+arbitrated, preempted, and executed by FastSim Core. The Kit never writes directly
+to a simulator backend.
 
 ## Receding-horizon replacement
 

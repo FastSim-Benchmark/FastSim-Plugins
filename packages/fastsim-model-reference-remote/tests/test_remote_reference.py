@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Mapping
+from contextlib import suppress
+
+from fastsim_control_source_spi import ObservationChannel, ObservationView
+from fastsim_model_transport_spi import InferenceResponse
+
+from fastsim_model_reference_remote.adapter import ReferenceJointAdapter
+from fastsim_model_reference_remote.service import DeterministicReferenceModelService
+from fastsim_model_reference_remote.transport import ReferenceTcpTransport
+from fastsim_model_reference_remote.wire import request_from_mapping, response_to_mapping
+
+
+def _observation(sequence: int = 1) -> ObservationView:
+    channel = ObservationChannel(
+        key="robot.joint_position",
+        entity_id="robots.droid",
+        schema="joint.position@1",
+        schema_version="1",
+        shape=(7,),
+        dtype="float32",
+        unit="rad",
+        frame="none",
+        provider="unirobosim.joint-state",
+        provider_version="1",
+        freshness="fresh",
+        age_ticks=0,
+        value=(0.0, -0.2, 0.0, -1.8, 0.0, 1.6, 0.7),
+    )
+    return ObservationView(
+        run_id="run-1",
+        generation=1,
+        sim_tick=sequence - 1,
+        sim_time_s=(sequence - 1) / 60.0,
+        sequence=sequence,
+        captured_monotonic_ns=time.monotonic_ns(),
+        observation_id=f"obs-sha256:{sequence}",
+        channels={channel.key: channel},
+    )
+
+
+def test_real_tcp_service_receives_adapter_request_and_returns_40_intent_frames() -> None:
+    async def scenario() -> None:
+        service = DeterministicReferenceModelService(host="127.0.0.1", port=0)
+        await service.start()
+        transport = ReferenceTcpTransport({"endpoint": service.endpoint})
+        adapter = ReferenceJointAdapter({})
+        try:
+            await transport.open()
+            observation = _observation()
+            adapter.reset(run_id=observation.run_id, generation=observation.generation)
+            created = time.monotonic_ns()
+            request = adapter.build_request(
+                observation,
+                request_id="request-1",
+                trace_id="trace-1",
+                created_monotonic_ns=created,
+                deadline_monotonic_ns=created + 2_000_000_000,
+            )
+            response = await transport.infer(request)
+            batch = adapter.decode_response(response, observation=observation)
+            assert service.request_count == 1
+            assert response.produced_monotonic_ns == 1
+            assert len(batch.intents) == 1
+            assert len(batch.intents[0].frames) == 40
+            assert batch.intents[0].frames[-1].values == (0.25, -0.5, 0.2, -2.1, 0.15, 2.1, 0.5)
+        finally:
+            await transport.close()
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_droid_13_joint_observation_is_explicitly_projected_to_7_arm_values() -> None:
+    channel = ObservationChannel(
+        key="robot.joint_position",
+        entity_id="robots.droid",
+        schema="joint.position@1",
+        schema_version="1",
+        shape=(13,),
+        dtype="float32",
+        unit="rad",
+        frame="none",
+        provider="unirobosim.joint-state",
+        provider_version="1",
+        freshness="fresh",
+        age_ticks=0,
+        value=tuple(float(index) for index in range(13)),
+    )
+    observation = ObservationView("run-1", 1, 0, 0.0, 1, 1, "obs-sha256:13", {channel.key: channel})
+    adapter = ReferenceJointAdapter({"joint_indices": (0, 2, 4, 6, 8, 10, 12)})
+    adapter.reset(run_id="run-1", generation=1)
+    request = adapter.build_request(
+        observation,
+        request_id="request-13",
+        trace_id="trace-13",
+        created_monotonic_ns=10,
+        deadline_monotonic_ns=20,
+    )
+    assert isinstance(request.payload, Mapping)
+    assert request.payload["joint_positions"] == (0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0)
+
+
+def test_timeout_disconnects_before_a_late_response_can_poison_the_next_request() -> None:
+    async def scenario() -> None:
+        connection_count = 0
+
+        async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            nonlocal connection_count
+            connection_count += 1
+            connection = connection_count
+            try:
+                line = await reader.readline()
+                decoded = json.loads(line)
+                request = request_from_mapping(decoded)
+                if connection == 1:
+                    await asyncio.sleep(0.08)
+                response = InferenceResponse(
+                    response_id=f"response-{request.request_id}",
+                    request_id=request.request_id,
+                    trace_id=request.trace_id,
+                    run_id=request.run_id,
+                    generation=request.generation,
+                    observation_id=request.observation_id,
+                    produced_monotonic_ns=time.monotonic_ns(),
+                    payload_codec=request.payload_codec,
+                    payload={"request_index": connection, "frames": ()},
+                )
+                writer.write(json.dumps(response_to_mapping(response)).encode() + b"\n")
+                await writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            finally:
+                writer.close()
+                with suppress(Exception):
+                    await writer.wait_closed()
+
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        address = server.sockets[0].getsockname()
+        transport = ReferenceTcpTransport({"endpoint": f"tcp://127.0.0.1:{address[1]}"})
+        adapter = ReferenceJointAdapter({})
+        observation = _observation()
+        adapter.reset(run_id="run-1", generation=1)
+        try:
+            await transport.open()
+            now = time.monotonic_ns()
+            first = adapter.build_request(
+                observation,
+                request_id="request-timeout",
+                trace_id="trace-timeout",
+                created_monotonic_ns=now,
+                deadline_monotonic_ns=now + 20_000_000,
+            )
+            try:
+                await transport.infer(first)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("first request must time out")
+            now = time.monotonic_ns()
+            second = adapter.build_request(
+                observation,
+                request_id="request-second",
+                trace_id="trace-second",
+                created_monotonic_ns=now,
+                deadline_monotonic_ns=now + 1_000_000_000,
+            )
+            response = await transport.infer(second)
+            assert response.request_id == "request-second"
+            assert response.payload is not None and response.payload["request_index"] == 2  # type: ignore[index]
+            assert connection_count == 2
+        finally:
+            await transport.close()
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(scenario())

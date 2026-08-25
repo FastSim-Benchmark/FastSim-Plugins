@@ -5,4 +5,4 @@ components:
     releases:
       1.0.0:
         manifest: robot.yaml
-        sha256: 2d8c0bcf2c8314431cbb5fbd2be0acf49b75c38192d62bef1131fe17a7f61760
+        sha256: 01a5c568fb556092d0534d604da96de909cc414c384133ce869dc0a6830c3f04

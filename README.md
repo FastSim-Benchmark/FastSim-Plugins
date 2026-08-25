@@ -2,116 +2,131 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-FastSim Plugins is the source workspace for official FastSim runtime plugins
-and the small libraries shared by control-source implementations. Each package
-under `packages/` is an independent Python distribution with its own version,
-dependencies, build artifacts, and installed entry points. The repository root
-is a development workspace, not an aggregate runtime package.
+FastSim Plugins is the source workspace for official FastSim runtime plugins and
+the small, versioned interfaces used to extend them. Every directory under
+`packages/` is an independent Python distribution. The repository root is a
+development workspace; applications install only the distributions they need.
+
+## Design boundary
+
+FastSim owns configuration compilation, execution-plan locks, simulator and plugin
+lifecycle, observation access, control authority, arbitration, and backend-neutral
+command execution. A control-source plugin may interpret private model, device, or
+task semantics, but it cannot bypass FastSim control:
+
+```text
+Model service / Teleop device / Rule-based planner
+                         |
+                         v
+             authority-free ControlIntentBatch
+                         |
+                         v
+        Host + FastSim Control Producer Kit 0.2.0
+                         |
+                         v
+              canonical FastSim ControlChunk
+                         |
+                         v
+       ControlChunkExecutor -> UniRoboSim backend
+```
+
+Model adapters, model transports, device drivers, and teleoperation mappings are
+installed separately. They never receive a FastSim control session, generation
+token, simulator-native handle, or `ControlChunk` constructor. Only the selected
+Host can lower validated intents and submit them through its scoped FastSim session.
 
 ## Package inventory
 
-| Distribution | Installed purpose | Current implementation status |
-| --- | --- | --- |
-| `fastsim-control-producer-kit` | Source-neutral lifecycle, generation fencing, heartbeat supervision, bounded execution ownership, and `ControlChunk` construction | Implemented helper library |
-| `fastsim-control-source-conformance` | Public installed-distribution conformance helpers | Implemented test library |
-| `fastsim-recording-format` | Backend-neutral, integrity-verifiable `.fsr` container and offline reader/writer | Implemented format library |
-| `fastsim-plugin-mission` | Scenario `behavior.task` admission and ordered Mission execution | Direct joint execution implemented; unsupported Core capabilities fail closed |
-| `fastsim-plugin-model` | Component catalog, runtime factory, and asynchronous lifecycle for a model control source | Lifecycle shell; no model loading or inference yet |
-| `fastsim-plugin-teleop` | Component catalog, runtime factory, and asynchronous lifecycle for a teleoperation source | Lifecycle shell; no hardware driver or control loop yet |
-| `fastsim-plugin-record` | Demand-activated ordered capture and asynchronous `.fsr` persistence | Package checkpoint implemented; Core terminal-cut integration and real-backend release gates remain |
-| `fastsim-plugin-replay` | SDK-free offline reading and fresh-session command replay | Package checkpoint implemented; final lifecycle integration and three-backend DROID gates remain |
-| `fastsim-plugin-server` | Asynchronous `fastsim-http/1` transport for direct application development and service deployment | Implemented lifecycle, control, operation, state, scene, frame, and RGB interface |
+| Distribution | Version | Purpose |
+| --- | ---: | --- |
+| `fastsim-control-producer-kit` | `0.2.0` | Lifecycle, generation fences, heartbeat, bounded ownership, `ControlChunk` construction, and receding-horizon replacement |
+| `fastsim-control-source-spi` | `0.1.0` | Dependency-light observation, intent, and inference envelope contracts |
+| `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
+| `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
+| `fastsim-model-reference-remote` | `0.1.0` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
+| `fastsim-plugin-model` | `0.2.0` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
+| `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
+| `fastsim-teleop-virtual-reference` | `0.1.0` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
+| `fastsim-plugin-teleop` | `0.2.0` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
+| `fastsim-control-source-conformance` | `0.1.0` | Installed-distribution conformance helpers for the earlier `0.1` train |
+| `fastsim-plugin-mission` | `0.1.2` | Scenario `behavior.task` admission and ordered Mission execution |
+| `fastsim-recording-format` | `0.1.0` | Integrity-verifiable, backend-neutral `.fsr` container |
+| `fastsim-plugin-record` | `0.1.0` | Ordered capture and asynchronous `.fsr` persistence |
+| `fastsim-plugin-replay` | `0.1.0` | SDK-free offline reading and fresh-session command replay |
+| `fastsim-plugin-server` | `0.4.0` | Asynchronous `fastsim-http/1` application and service interface |
 
-Mission, Model, Teleop, Record, and Replay each publish exactly two entry points:
-
-- `fastsim.components` exposes a static component index without loading runtime
-  code;
-- `fastsim.plugins` exposes the runtime factory selected by a compiled Run.
-
-FastSim discovers installed plugins from these entry points. No FastSim source
-patch or central registration table is required.
+Runtime plugin packages publish `fastsim.components` for static discovery and
+`fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
+Mapping packages publish their own SPI entry-point groups. No FastSim source patch
+or central registration table is required.
 
 ## Compatibility
 
-This repository revision is validated against the following contract:
+| Release train | Python | FastSim Core | Producer Kit |
+| --- | --- | --- | --- |
+| Model Host `0.2.0` and Teleop Host `0.2.0` | `>=3.11,<3.13` | `0.1.0a4` | `0.2.0` |
+| Mission, Record, and installed conformance checkpoints | `>=3.11,<3.13` | `0.1.0a3` | package-specific |
+| Server `0.4.0` | `>=3.11,<3.13` | `>=0.1.0a3,<0.2` | not required |
 
-| Item | Supported version |
-| --- | --- |
-| Python | `>=3.11,<3.13` |
-| FastSim | `0.1.0a3` |
-| Plugin runtime API | `fastsim-plugin-runtime/1` |
-| Plugin component schema | `fastsim-component/2` |
-| Official plugin/helper packages | `0.1.0`; Mission `0.1.2`; Server `0.4.0` |
+Exact pins are intentional. Do not force packages from different release trains
+into one environment. Model and Teleop `0.2.0` require the component-lock and
+configuration-preset support provided by FastSim Core `0.1.0a4`.
 
-The five control plugin/helper distributions pin `fastsim==0.1.0a3`. Mission, Model, and Teleop also pin
-`fastsim-control-producer-kit==0.1.0`. Use a separate environment for another
-FastSim contract rather than overriding these pins. The HTTP Server accepts compatible
-`fastsim>=0.1.0a3,<0.2` application-facade revisions.
+## Install Model or Teleop
 
-Record currently pins the same FastSim checkpoint and depends on
-`fastsim-recording-format==0.1.0`. Replay's offline reader depends only on the
-format package; managed replay additionally requires a compatible FastSim runtime at
-execution time. Record and Replay are committed implementation checkpoints, not a
-public release, until their terminal lifecycle and real-backend gates close.
-
-## Install an official plugin
-
-The packages are currently installed from source; this README does not assume a
-package-index release. Create a Python 3.11 or 3.12 environment, install the
-matching FastSim distribution, and then install only the plugin packages needed
-by the application.
+The repository is installed from source; no package-index publication is implied.
+Start with a Python 3.11 or 3.12 environment and the matching Core wheel:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a3-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a4-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
-python -m pip install \
-  ./FastSim-Plugins/packages/fastsim-control-producer-kit \
-  ./FastSim-Plugins/packages/fastsim-plugin-mission
+cd FastSim-Plugins
 ```
 
-Install Teleop instead of, or alongside, Model when required:
+Install the Model Host and deterministic remote reference:
 
 ```bash
 python -m pip install \
-  ./FastSim-Plugins/packages/fastsim-control-producer-kit \
-  ./FastSim-Plugins/packages/fastsim-plugin-teleop
+  ./packages/fastsim-control-source-spi \
+  ./packages/fastsim-model-transport-spi \
+  ./packages/fastsim-model-adapter-spi \
+  ./packages/fastsim-control-producer-kit \
+  ./packages/fastsim-model-reference-remote \
+  ./packages/fastsim-plugin-model
 ```
 
-For staged Record/Replay development, install the format and only the runtime package
-you need:
+Install the Teleop Host and virtual reference input:
 
 ```bash
 python -m pip install \
-  ./FastSim-Plugins/packages/fastsim-recording-format \
-  ./FastSim-Plugins/packages/fastsim-plugin-record \
-  ./FastSim-Plugins/packages/fastsim-plugin-replay
+  ./packages/fastsim-control-source-spi \
+  ./packages/fastsim-teleop-driver-spi \
+  ./packages/fastsim-teleop-mapping-spi \
+  ./packages/fastsim-control-producer-kit \
+  ./packages/fastsim-teleop-virtual-reference \
+  ./packages/fastsim-plugin-teleop
 ```
 
-Confirm that the expected FastSim is active:
+Confirm the active installation before compiling a Run:
 
 ```bash
 fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a3`. `doctor` reports the active
-package and Python installation; its `backend_integration` field is an
-installation diagnostic, not proof that a simulator backend has passed a real
-run.
+`fastsim --version` must report `fastsim 0.1.0a4` for the Model/Teleop `0.2`
+train. `doctor` is an installation diagnostic; it is not evidence that a simulator,
+physical device, or real learned model has passed an integration gate.
 
-## Compileable quick start
+## Quick start with a preset
 
-The repository includes a metadata-only robot component and a Run that selects
-the installed Model lifecycle shell:
-
-- [`examples/quickstart/run.yaml`](examples/quickstart/run.yaml)
-- [`examples/quickstart/robot-index.yaml`](examples/quickstart/robot-index.yaml)
-- [`examples/quickstart/source-project.yaml`](examples/quickstart/source-project.yaml), which disables installed-package discovery for a deterministic source-checkout smoke test
-
-The complete Run is intentionally small:
+The recommended authoring form selects an installable preset. The preset supplies
+the reference Adapter/Transport, observation selection, joint mapping, scheduling,
+and lockable defaults. The user supplies only values that are application-specific:
 
 ```yaml
 schema: fastsim/2
@@ -121,7 +136,7 @@ backend: pybullet
 scenario:
   scene:
     robots:
-      arm:
+      robot:
         use: robot://example/readme-arm
 
 control:
@@ -130,25 +145,55 @@ control:
 plugins:
   policy:
     use: plugin://fastsim/model
-    bindings:
-      arm: arm
+    config:
+      preset: model-preset://fastsim/reference-droid
+      params:
+        endpoint: tcp://127.0.0.1:9000
 ```
 
-`policy` is the local plugin instance name. `plugin://fastsim/model` is the
-stable component URI resolved from the installed component index. The explicit
-binding maps the plugin-local role `arm` to the Scenario entity alias `arm`.
-FastSim compiles that alias to the canonical entity ID `robots.arm` and derives
-the granted control group from the robot manifest.
+The maintained files are:
 
-The quick-start robot contains only component metadata, so this example is a
-configuration, discovery, and lifecycle-contract smoke test. It is not a
-physical robot asset and must not be presented as a simulator run. A real Run
-must reference backend-loadable robot and scene assets and have the matching
-UniRoboSim provider installed.
+- [`examples/quickstart/run.yaml`](examples/quickstart/run.yaml)
+- [`examples/quickstart/robot-index.yaml`](examples/quickstart/robot-index.yaml)
+- [`examples/quickstart/source-project.yaml`](examples/quickstart/source-project.yaml)
+
+The example robot is metadata-only. This is a configuration, discovery, and lock
+smoke test, not a physical simulation asset. A real Run also needs backend-loadable
+assets and the matching UniRoboSim provider.
+
+Start the deterministic fake remote-model service in a separate process before a
+Model reference run:
+
+```bash
+fastsim-reference-model-service --host 127.0.0.1 --port 9000
+```
+
+The service receives inference envelopes and returns deterministic 40-frame
+responses. It does not import FastSim Core and cannot submit control. The Host
+requests the successor after exactly 20 applied frames and asks Core to replace the
+active horizon. This fixture validates the integration contract; it is not a real
+learned model.
+
+The corresponding minimal Teleop configuration is:
+
+```yaml
+plugins:
+  operator:
+    use: plugin://fastsim/teleop
+    config:
+      preset: teleop-preset://fastsim/reference-droid
+```
+
+That preset installs a deterministic fake device sequence for safety and DROID
+control-path verification. It is not evidence for a physical teleoperation device.
+
+Advanced users may expand or materialize a preset and replace its Adapter,
+Transport, Driver, or Mapping with another installed implementation. FastSim locks
+the exact selected implementation and its validated private `config`.
 
 ## FastSim CLI workflow
 
-FastSim `0.1.0a3` exposes four top-level commands:
+FastSim Core `0.1.0a4` exposes four top-level command groups:
 
 ```text
 fastsim doctor
@@ -157,293 +202,185 @@ fastsim plugins ...
 fastsim run ...
 ```
 
-There is no `fastsim config compile` command. `config validate` invokes the
-compiler and reports whether a Run resolves; `config expand` invokes the same
-compiler and prints the canonical effective configuration.
+There is no `fastsim config compile` command. `config validate` compiles and checks a
+Run; `config expand` prints the canonical effective configuration.
 
-### 1. Validate the Run
+### Validate and inspect configuration
 
-With Model installed, only the example robot registry needs to be supplied:
+With Model and its reference distribution installed:
 
 ```bash
 fastsim config validate examples/quickstart/run.yaml \
-  --registry examples/quickstart/robot-index.yaml \
-  --offline \
-  --json
+  --registry examples/quickstart/robot-index.yaml --offline --json
+
+fastsim config expand examples/quickstart/run.yaml \
+  --registry examples/quickstart/robot-index.yaml --offline --json
 ```
 
-Successful JSON contains `ok: true`, the selected backend, the source path, and
-the deterministic `plan_digest`. `--registry` is repeatable. `--offline`
-forbids remote downloads, which is useful for reproducible checks.
-
-When validating directly from a source checkout without installing Model, add
-its component index explicitly:
+For a deterministic source-checkout check, disable installed discovery and provide
+all three indexes explicitly:
 
 ```bash
 fastsim config validate examples/quickstart/run.yaml \
   --project examples/quickstart/source-project.yaml \
   --registry examples/quickstart/robot-index.yaml \
   --registry packages/fastsim-plugin-model/src/fastsim_plugin_model/catalog/index.yaml \
-  --offline \
-  --json
+  --registry packages/fastsim-model-reference-remote/src/fastsim_model_reference_remote/catalog/index.yaml \
+  --offline --json
 ```
 
-### 2. Inspect the compiled configuration
+Additional inspection and conversion commands are available:
 
 ```bash
-fastsim config expand examples/quickstart/run.yaml \
-  --registry examples/quickstart/robot-index.yaml \
-  --offline \
-  --json
-```
-
-`expand` prints `fastsim-effective/2`: normalized runtime rates, canonical
-Scenario entities, plugin component provenance, derived bindings, access,
-session policy, and private configuration. Use it to review what FastSim will
-execute rather than inferring behavior from the authoring YAML.
-
-Other real configuration inspection commands include:
-
-```bash
-fastsim config explain examples/quickstart/run.yaml plugins.policy.bindings.arm \
+fastsim config explain examples/quickstart/run.yaml plugins.policy.config.scheduling \
   --registry examples/quickstart/robot-index.yaml --offline --json
 fastsim config diff before.yaml after.yaml --registry registry-index.yaml --offline --json
-fastsim config materialize run.yaml --output materialized.yaml \
-  --registry registry-index.yaml --offline --json
-fastsim config convert run.yaml --to json --output run.json
+fastsim config materialize examples/quickstart/run.yaml --output materialized.yaml \
+  --registry examples/quickstart/robot-index.yaml --offline --json
+fastsim config convert examples/quickstart/run.yaml --to json --output run.json
 ```
 
-`explain` reports the origin of one effective field, `diff` compares canonical
-effective configurations, `materialize` writes authoring with an inline
-Scenario, and `convert` converts portable YAML, JSON, or TOML authoring.
+`materialize` replaces preset shorthand with editable `use` and `config` blocks. It
+does not discard component identity; compilation still resolves and locks the chosen
+implementations.
 
-### 3. Inspect and diagnose selected plugins
+### Inspect installed plugin selection
 
 ```bash
 fastsim plugins list examples/quickstart/run.yaml \
   --registry examples/quickstart/robot-index.yaml --offline --json
-
 fastsim plugins inspect examples/quickstart/run.yaml policy \
   --registry examples/quickstart/robot-index.yaml --offline --json
-
 fastsim plugins diagnose examples/quickstart/run.yaml \
   --registry examples/quickstart/robot-index.yaml --offline --json
 ```
 
-- `plugins list` prints locked metadata for every selected plugin without
-  importing plugin runtime code.
-- `plugins inspect` prints one compiled instance, including its component,
-  bindings, access, session, role, and runtime provenance, without importing
-  runtime code.
-- `plugins diagnose` explicitly loads only the factories selected by the Run
-  and verifies that installed distribution name, version, entry point, API, and
-  factory descriptor match the compiled plan.
+`list` and `inspect` read compiled metadata without importing unselected runtime
+code. `diagnose` loads only the selected factories and verifies distribution,
+version, entry-point, API, manifest, and capability provenance.
 
-Use `diagnose` after installation to catch a missing wheel, a stale entry point,
-or a provenance mismatch before opening a simulator.
-
-### 4. Write and verify a content-addressed lock
+### Create and verify a lock
 
 ```bash
 fastsim config lock examples/quickstart/run.yaml \
   --registry examples/quickstart/robot-index.yaml \
-  --output run.lock.yaml \
-  --offline \
-  --json
-
+  --output run.lock.yaml --offline --json
 fastsim config verify-lock run.lock.yaml \
-  --registry examples/quickstart/robot-index.yaml \
-  --offline \
-  --json
+  --registry examples/quickstart/robot-index.yaml --offline --json
 ```
 
-`config lock` writes the exact execution plan, component provenance, resource
-locations, `plan_digest`, and `lock_digest`. `verify-lock` checks the lock and
-referenced resource integrity and returns `valid`, `problems`, and the number of
-checked resources. Do not run a release job when `valid` is false.
+Nested Adapter/Transport and Driver/Mapping selections are recorded with these
+fields:
 
-### 5. Run a physical application
+```yaml
+schema: fastsim-config-component-lock/1
+identity: model-adapter://fastsim/reference-joint
+version: 0.1.0
+variant: "*"
+manifest_sha256: <64 lowercase hexadecimal characters>
+api_version: fastsim-model-adapter/1
+capability_digest: sha256:<64 lowercase hexadecimal characters>
+distribution: fastsim-model-reference-remote
+distribution_version: 0.1.0
+entry_point_group: fastsim.model_adapters
+entry_point_name: model-adapter://fastsim/reference-joint
+entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory
+config:
+  binding_role: robot
+  resource_group: arm
+  controller_id: joint.passthrough@1
+  command_space_id: joint.position@1
+  horizon_frames: 40
+  frame_dt_s: 0.016666666666666666
+  joint_indices: [0, 1, 2, 3, 4, 5, 6]
+```
 
-Use a real Run containing backend-loadable assets, an installed UniRoboSim
-provider, and any required plugin distributions:
+The lock is generated output. Authors should use a preset or editable `use` form;
+they should not hand-copy digests or installed provenance.
+
+### Run a physical application
 
 ```bash
 fastsim run path/to/physical-run.yaml \
   --lock path/to/physical-run.lock.yaml \
-  --duration 10 \
-  --timeout 30 \
-  --offline \
-  --json
+  --duration 10 --timeout 30 --offline --json
 ```
 
-The command compiles the authoring or verifies the supplied lock, loads only
-selected plugin factories, constructs the application, starts the simulation,
-and performs bounded shutdown. `--duration` is an optional wall-clock run
-limit; without it the application runs until interrupted. `--timeout` is the
-lifecycle-operation timeout in seconds. `--project` selects an explicit
-`.fastsim/project.yaml`, and repeatable `--registry` adds component indexes.
-`--backend` may override the backend only when compiling an unlocked Run; it
-cannot override a locked backend.
-
-The current Model plugin completes lifecycle operations but produces no model
-commands. The current Teleop plugin completes lifecycle operations but reads no
-device input. Selecting either shell therefore validates integration but will
-not move a robot.
+`fastsim run` verifies the supplied lock, loads only selected factories, constructs
+the application, starts simulation, and performs bounded shutdown. A backend may be
+overridden only while compiling an unlocked Run.
 
 ## Plugin configuration contract
 
-A minimal plugin instance needs only `use` when its manifest defaults are
-sufficient:
+The normal plugin instance has five authoring blocks:
 
-```yaml
-plugins:
-  policy:
-    use: plugin://fastsim/model
-```
-
-FastSim exposes five authoring blocks for a plugin:
-
-| Block | Owner and meaning |
+| Block | Meaning |
 | --- | --- |
-| `use` | Selects an installed component URI and version |
+| `use` | Selects the Host component |
 | `bindings` | Maps plugin-local roles to Scenario entity aliases |
-| `access` | Narrows granted services, observation channels, and control groups |
-| `session` | Overrides FastSim-owned freshness, heartbeat, and lease policy |
-| `config` | Contains plugin-owned options validated by its component manifest |
+| `access` | Optionally narrows services, observation channels, and control groups |
+| `session` | Optionally overrides FastSim-owned freshness, heartbeat, and lease policy |
+| `config` | Contains plugin-owned options or a configuration preset |
 
-Current V2 control-source manifests use dynamic `scenario_aliases` bindings and
-`bound_entities` control-target discovery. If `bindings` is omitted, eligible
-robot and articulation aliases are selected dynamically. If `access` is
-omitted, it is equivalent to `access: all` within the manifest contract and
-selected bindings. Explicit access is intended for deployment isolation or
-deliberate narrowing, not routine boilerplate.
+When `bindings` is omitted, the Model and Teleop manifests discover eligible robot
+and articulation aliases. When `access` is omitted, FastSim grants `access: all`
+within the manifest contract and the selected bindings. Explicit restrictions are
+for deployment isolation, not routine boilerplate. Multiple active control sources
+must have a complete `control.precedence` ordering.
 
-When more than one effective control source is enabled, the Run must provide a
-complete `control.precedence` ordering.
-
-## Repository layout
+## Repository layout and development
 
 ```text
 FastSim-Plugins/
 ├── packages/                     independently released official packages
 ├── templates/minimal-control-plugin/
-│   └── ...                       buildable lifecycle-only template
-├── examples/quickstart/          README configuration smoke test
+├── examples/quickstart/          preset-based compile and lock example
 ├── docs/                         English and Chinese contribution guides
-├── tests/                        repository contract and CLI documentation tests
+├── tests/                        repository contract tests
 └── acceptance/                   isolated build/install/conformance gates
 ```
 
-Official, generally useful FastSim plugins are maintained under `packages/` in
-this repository. Project-specific and community plugins may use independent
-repositories. FastSim discovers both forms through the same installed entry
-points.
-
-## Developer setup
-
-Install the package under development in editable mode against FastSim
-`0.1.0a3`:
+Install packages in editable mode against the matching Core release train:
 
 ```bash
 python -m pip install -e packages/fastsim-control-producer-kit
 python -m pip install -e packages/fastsim-plugin-model
-```
-
-Run the repository checks:
-
-```bash
+python -m pip install -e packages/fastsim-plugin-teleop
 python -m pytest
 python -m ruff check .
 python -m ruff format --check .
 ```
 
-Build every official distribution independently:
+Build each distribution independently with `python -m build packages/<name>`. The
+release gate must also resolve dependencies without `--no-deps`, install wheels into
+a clean environment, run `pip check`, verify exact entry points and source isolation,
+and exercise failure cleanup.
 
-```bash
-python -m build packages/fastsim-control-producer-kit
-python -m build packages/fastsim-control-source-conformance
-python -m build packages/fastsim-recording-format
-python -m build packages/fastsim-plugin-mission
-python -m build packages/fastsim-plugin-model
-python -m build packages/fastsim-plugin-record
-python -m build packages/fastsim-plugin-replay
-python -m build packages/fastsim-plugin-server
-python -m build packages/fastsim-plugin-teleop
-```
-
-The release gate also installs each wheel in an isolated environment, checks
-metadata and exact entry points, verifies selected-only discovery and factory
-provenance, runs public lifecycle conformance, and verifies clean uninstall.
-
-## Add an official plugin
-
-Use the complete contribution guide and the buildable template:
+To add an official plugin, use:
 
 - [Add a plugin — English](docs/adding-a-plugin.md)
 - [添加插件 — 简体中文](docs/adding-a-plugin.zh-CN.md)
 - [Minimal control-source template](templates/minimal-control-plugin)
 
-The guide covers the package layout, both installed entry points, a complete
-`fastsim-component/2` manifest, dynamic bindings, service requirements,
-configuration schema, component-index SHA-256, factory and lifecycle code,
-installation discovery, tests, and pull-request checks.
+Project-specific and community plugins may live in independent repositories. They
+use the same installed discovery and runtime contracts as official packages.
 
-For an official plugin, the required path is:
+## Verification scope and limitations
 
-1. copy and rename the template under `packages/fastsim-plugin-<name>`;
-2. implement only against public FastSim services;
-3. add the package to repository inventory and acceptance matrices;
-4. test source behavior and failure cleanup;
-5. build wheel and sdist;
-6. test clean installed discovery, factory provenance, conformance, and
-   uninstall;
-7. add real backend or hardware evidence for every capability claimed;
-8. submit a pull request with status and limitations stated precisely.
-
-## Release checklist
-
-- Package versions and FastSim pins are exact.
-- Runtime distributions publish one `fastsim.components` and one
-  `fastsim.plugins` entry point; helper packages publish neither.
-- Manifest runtime provenance matches installed metadata and the factory
-  descriptor.
-- Manifest SHA-256 in `catalog/index.yaml` matches the manifest bytes.
-- Configuration defaults do not select a robot, group, joint order, or backend.
-- Source tests, lint, formatting, wheel, and sdist builds pass.
-- Clean installed-distribution discovery and public conformance pass.
-- Stop, close, exception, and uninstall cleanup are verified.
-- README status distinguishes an implemented feature from a lifecycle shell.
-- Claims requiring a simulator, device, model, or planner have corresponding
-  real integration evidence.
-
-## Responsibility boundary
-
-FastSim validates configuration, locks execution plans, owns simulation and
-plugin lifecycle, grants scoped services, arbitrates control producers, and
-executes backend-neutral control chunks. It does not interpret domain concepts
-such as `task`, `action`, `grasp`, or `place`.
-
-A Rule-based plugin may interpret an action program, a Model plugin may decode
-model output, and a Teleop plugin may map hardware input. Each implementation
-must convert its private semantics into queries, observations, and control
-commands through public FastSim services. Plugin code must not import a
-simulator backend or reach through a native handle.
-
-## Current limitations
-
-- Model and Teleop are lifecycle shells, not complete control products.
-- No package-index publication is claimed; installation instructions use the
-  source repository.
+- The deterministic reference Model runs as a separate TCP process and verifies the
+  Model Host contract; it is not a learned model.
+- The virtual Teleop Driver/Mapping verifies input, mapping, safety, and canonical
+  control flow; no physical teleoperation hardware is claimed as verified.
+- Model and Teleop source-state DROID gates use the canonical FastSim control path.
+  A release claim still depends on the corresponding resolver-installed Wheel and
+  backend evidence recorded by the release process.
+- Mission, Record, Replay, and conformance packages remain on their stated release
+  trains; this README does not imply that they were migrated to Core `0.1.0a4`.
 - The quick-start robot is compile-time metadata, not a physical asset.
-- FastSim `0.1.0a3` can report an inferred-binding provenance mismatch while
-  verifying a lock for some V2 plugins whose bindings are entirely inferred by
-  `scenario_aliases`. The checked quick start uses an explicit binding and its
-  lock passes. The remaining inferred-binding case is a FastSim Core issue and
-  is not patched in this repository.
-- A simulator backend, hardware device, model runtime, planner, or physical
-  asset is supported only when its separate real integration gate has passed.
+- Support for a simulator, model runtime, physical device, planner, or asset is
+  claimed only after its separate integration gate passes.
 
 ## License
 
-The repository currently uses `LicenseRef-Pending`. See [LICENSE](LICENSE)
-before copying or redistributing the source.
+The repository currently uses `LicenseRef-Pending`. See [LICENSE](LICENSE) before
+copying or redistributing the source.

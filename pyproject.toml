@@ -1,7 +1,14 @@
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers --import-mode=importlib"
 pythonpath = [
+  "packages/fastsim-control-source-spi/src",
   "packages/fastsim-control-producer-kit/src",
+  "packages/fastsim-model-transport-spi/src",
+  "packages/fastsim-model-adapter-spi/src",
+  "packages/fastsim-model-reference-remote/src",
+  "packages/fastsim-teleop-driver-spi/src",
+  "packages/fastsim-teleop-mapping-spi/src",
+  "packages/fastsim-teleop-virtual-reference/src",
   "packages/fastsim-recording-format/src",
   "packages/fastsim-recording-format/tests",
   "packages/fastsim-plugin-record/src",

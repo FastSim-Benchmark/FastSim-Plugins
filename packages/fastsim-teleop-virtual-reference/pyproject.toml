@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-teleop-virtual-reference"
+version = "0.1.0"
+description = "Deterministic virtual Teleop driver and joint mapping for FastSim conformance"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = [
+  "fastsim-control-source-spi==0.1.0",
+  "fastsim-teleop-driver-spi==0.1.0",
+  "fastsim-teleop-mapping-spi==0.1.0",
+]
+
+[project.entry-points."fastsim.teleop_drivers"]
+"fastsim.virtual" = "fastsim_teleop_virtual_reference:driver_factory"
+
+[project.entry-points."fastsim.teleop_mappings"]
+"fastsim.joint_axes_pose" = "fastsim_teleop_virtual_reference:mapping_factory"
+
+[project.entry-points."fastsim.components"]
+"fastsim.teleop-virtual-reference" = "fastsim_teleop_virtual_reference.catalog:component_index"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_teleop_virtual_reference"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["fastsim_teleop_virtual_reference"]
+mypy_path = [
+  "src",
+  "../fastsim-control-source-spi/src",
+  "../fastsim-teleop-driver-spi/src",
+  "../fastsim-teleop-mapping-spi/src",
+]

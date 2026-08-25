@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import hashlib
+
+from fastsim.config.codecs import load_config_file
+from fastsim.config.registry import ComponentManifest
+from fastsim.plugins import PluginFactoryDescriptor
+
+from fastsim_plugin_teleop.catalog import component_index
+from fastsim_plugin_teleop.factory import plugin_factory
+
+
+def test_catalog_preserves_released_shell_and_publishes_host_as_new_version() -> None:
+    index = component_index()
+    old_manifest = index.with_name("teleop-0.1.0.yaml")
+    host_manifest = index.with_name("teleop.yaml")
+    old_digest = hashlib.sha256(old_manifest.read_bytes()).hexdigest()
+    host_digest = hashlib.sha256(host_manifest.read_bytes()).hexdigest()
+    assert old_digest == "89448ce18e9f060fbf9e60e3187b2262ea99d547f0ccdc3ad21d1fb34af26ac5"
+    assert host_digest == "d586057598f5424e1463f0c78750f422145ab6f85b3c692d1f0a943bffe25d6d"
+    text = index.read_text(encoding="utf-8")
+    assert "stable: 0.2.0" in text
+    assert old_digest in text and host_digest in text
+    manifest = host_manifest.read_text(encoding="utf-8")
+    assert "selectors: [observations.channels.*]" in manifest
+    assert "required: [control, control.targets]" in manifest
+
+
+def test_factory_descriptor_matches_the_host_component() -> None:
+    descriptor = plugin_factory().descriptor
+    assert type(descriptor) is PluginFactoryDescriptor
+    assert descriptor.plugin_id == "plugin://fastsim/teleop"
+    assert descriptor.plugin_version == "0.2.0"
+
+
+def test_host_manifest_satisfies_the_current_core_plugin_contract() -> None:
+    path = component_index().with_name("teleop.yaml").resolve()
+    parsed = load_config_file(path)
+    manifest = ComponentManifest.from_mapping(
+        parsed.data,
+        source=path.as_uri(),
+        provider="fastsim-plugin-teleop",
+    )
+    assert manifest.identity == "plugin://fastsim/teleop"

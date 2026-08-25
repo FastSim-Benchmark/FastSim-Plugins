@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-model-reference-remote"
+version = "0.1.0"
+description = "Deterministic out-of-process reference model for FastSim conformance"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = [
+  "fastsim-control-source-spi==0.1.0",
+  "fastsim-model-adapter-spi==0.1.0",
+  "fastsim-model-transport-spi==0.1.0",
+]
+
+[project.optional-dependencies]
+dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1"]
+
+[project.entry-points."fastsim.model_adapters"]
+"model-adapter://fastsim/reference-joint" = "fastsim_model_reference_remote.adapter:adapter_factory"
+
+[project.entry-points."fastsim.model_transports"]
+"model-transport://fastsim/reference-tcp" = "fastsim_model_reference_remote.transport:transport_factory"
+
+[project.entry-points."fastsim.components"]
+"fastsim.model-reference-remote" = "fastsim_model_reference_remote.catalog:component_index"
+
+[project.scripts]
+fastsim-reference-model-service = "fastsim_model_reference_remote.service:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_model_reference_remote"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+testpaths = ["tests"]
+pythonpath = [
+  "src",
+  "../fastsim-control-source-spi/src",
+  "../fastsim-model-transport-spi/src",
+  "../fastsim-model-adapter-spi/src",
+]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/fastsim_model_reference_remote"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

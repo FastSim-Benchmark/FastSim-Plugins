@@ -1,0 +1,20 @@
+schema: fastsim-registry-index/1
+components:
+  model-adapter://fastsim/reference-joint:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: adapter.yaml
+        sha256: a8d8a6611a281529094ed72d7edc66d80cf506f50eacd277b173fcaf5316985d
+  model-transport://fastsim/reference-tcp:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: transport.yaml
+        sha256: b773f4ec5aa26116090ff045b945d416b69396c64cf46a8cc46a2a3e87c4a0ce
+  model-preset://fastsim/reference-droid:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: preset.yaml
+        sha256: 247c75e0c5f0767c09f328f4eccb9f1d95db1e1d58cfcf01d13e29833ad3ee1a

@@ -1,0 +1,20 @@
+schema: fastsim-registry-index/1
+components:
+  teleop-driver://fastsim/virtual:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: driver.yaml
+        sha256: 31ff796765600d35fc7aee01545c8773aa586dae4eee7148a0a1240ac3247c36
+  teleop-mapping://fastsim/joint-axes-pose:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: mapping.yaml
+        sha256: dba02334e8103818ffee73b43daf4e7fd1c7e05fdaf2c2f44c9343dcaccb0222
+  teleop-preset://fastsim/reference-droid:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: preset.yaml
+        sha256: 1a362b568c7e5dcfe8e963dbcf94d9bc30e3c7127da46f2abc621144f281767d

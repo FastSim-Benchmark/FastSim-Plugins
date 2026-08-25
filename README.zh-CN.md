@@ -2,107 +2,125 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-FastSim Plugins 是 FastSim 官方运行时插件和控制源共享小型库的源码仓库。
-`packages/` 下的每个包都是独立 Python 发行包，分别维护版本、依赖、构建产物和
-安装入口。仓库根目录只是开发工作区，不是一个聚合运行时包。
+FastSim Plugins 是 FastSim 官方运行时插件及其版本化扩展接口的源码工作区。
+`packages/` 下每个目录都是独立的 Python 发行包。仓库根目录用于开发和发布管理，
+应用只需安装实际使用的发行包。
+
+## 设计边界
+
+FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期、观测访问、控制权限、
+控制源仲裁和后端无关命令执行。控制源插件可以解释模型、设备或任务的私有语义，但
+不能绕过 FastSim 控制链路：
+
+```text
+模型服务 / 遥操作设备 / Rule-based Planner
+                         |
+                         v
+             不含执行权限的 ControlIntentBatch
+                         |
+                         v
+        Host + FastSim Control Producer Kit 0.2.0
+                         |
+                         v
+               标准 FastSim ControlChunk
+                         |
+                         v
+       ControlChunkExecutor -> UniRoboSim 后端
+```
+
+模型 Adapter、模型 Transport、设备 Driver 和遥操作 Mapping 均可独立安装。它们不会
+获得 FastSim 控制 Session、generation token、仿真器 native handle 或
+`ControlChunk` 构造器。只有选中的 Host 能把已校验 intent 转换为标准控制，并通过
+受限 FastSim Session 提交。
 
 ## 包清单
 
-| 发行包 | 安装后的用途 | 当前实现状态 |
-| --- | --- | --- |
-| `fastsim-control-producer-kit` | 控制源无关的生命周期、代际隔离、心跳监督、有限执行所有权和 `ControlChunk` 构造 | 已实现的辅助库 |
-| `fastsim-control-source-conformance` | 面向已安装发行包的公共一致性测试工具 | 已实现的测试库 |
-| `fastsim-recording-format` | 后端无关、可校验完整性的 `.fsr` 容器与离线读写器 | 已实现的格式库 |
-| `fastsim-plugin-mission` | 接纳 Scenario `behavior.task` 并按序执行 Mission | 已实现直接 joint 执行；Core 缺失能力默认拒绝 |
-| `fastsim-plugin-model` | 模型控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚不加载或推理模型 |
-| `fastsim-plugin-teleop` | 遥操作控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚无硬件驱动和控制循环 |
-| `fastsim-plugin-record` | 按需启用的全序采集与异步 `.fsr` 落盘 | 包级实现已完成；仍待 Core 终止切面与真实后端发布门禁 |
-| `fastsim-plugin-replay` | 无 SDK 的离线读取与新会话命令回放 | 包级实现已完成；仍待最终生命周期接入和 DROID 三后端门禁 |
-| `fastsim-plugin-server` | 面向直接应用开发与服务部署的异步 `fastsim-http/1` 传输层 | 已实现生命周期、控制、Operation、状态、场景、坐标系与 RGB 接口 |
+| 发行包 | 版本 | 用途 |
+| --- | ---: | --- |
+| `fastsim-control-producer-kit` | `0.2.0` | 生命周期、generation fence、心跳、有限执行所有权、`ControlChunk` 构造和滚动时域替换 |
+| `fastsim-control-source-spi` | `0.1.0` | 轻依赖的观测、intent 和推理信封契约 |
+| `fastsim-model-adapter-spi` | `0.1.0` | 语义 Adapter 契约：观测/请求编码和响应/intent 解码 |
+| `fastsim-model-transport-spi` | `0.1.0` | 本地或远端模型 Transport 契约 |
+| `fastsim-model-reference-remote` | `0.1.0` | 确定性参考 Adapter、TCP Transport、配置 preset 和独立假远端模型服务 |
+| `fastsim-plugin-model` | `0.2.0` | 支持串行与滚动时域调度的 Model Host |
+| `fastsim-teleop-driver-spi` | `0.1.0` | 不可变设备帧和 Driver 契约 |
+| `fastsim-teleop-mapping-spi` | `0.1.0` | 设备帧到控制 intent 的 Mapping 契约 |
+| `fastsim-teleop-virtual-reference` | `0.1.0` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
+| `fastsim-plugin-teleop` | `0.2.0` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
+| `fastsim-control-source-conformance` | `0.1.0` | 面向早期 `0.1` 版本线的安装态一致性工具 |
+| `fastsim-plugin-mission` | `0.1.2` | Scenario `behavior.task` 接纳与有序 Mission 执行 |
+| `fastsim-recording-format` | `0.1.0` | 可校验完整性、后端无关的 `.fsr` 容器 |
+| `fastsim-plugin-record` | `0.1.0` | 有序采集和异步 `.fsr` 持久化 |
+| `fastsim-plugin-replay` | `0.1.0` | 无 SDK 离线读取和新 Session 命令回放 |
+| `fastsim-plugin-server` | `0.4.0` | 异步 `fastsim-http/1` 应用与服务接口 |
 
-Mission、Model、Teleop、Record 和 Replay 均精确发布两组 entry point：
-
-- `fastsim.components` 暴露静态组件索引，不加载运行时代码；
-- `fastsim.plugins` 暴露由编译后 Run 选择的运行时工厂。
-
-FastSim 通过这些已安装入口发现插件，不需要修改 FastSim 源码或中心注册表。
+运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
+运行时工厂。Adapter、Transport、Driver 和 Mapping 使用各自的 SPI entry-point
+group。接入新实现无需修改 FastSim 源码或中心注册表。
 
 ## 兼容版本
 
-当前仓库版本通过了以下契约验证：
+| 版本线 | Python | FastSim Core | Producer Kit |
+| --- | --- | --- | --- |
+| Model Host `0.2.0` 与 Teleop Host `0.2.0` | `>=3.11,<3.13` | `0.1.0a4` | `0.2.0` |
+| Mission、Record 与安装态一致性检查点 | `>=3.11,<3.13` | `0.1.0a3` | 以具体包为准 |
+| Server `0.4.0` | `>=3.11,<3.13` | `>=0.1.0a3,<0.2` | 不需要 |
 
-| 项目 | 支持版本 |
-| --- | --- |
-| Python | `>=3.11,<3.13` |
-| FastSim | `0.1.0a3` |
-| Plugin Runtime API | `fastsim-plugin-runtime/1` |
-| Plugin Component Schema | `fastsim-component/2` |
-| 官方插件与辅助包 | `0.1.0`；Mission 为 `0.1.2`；Server 为 `0.4.0` |
+精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。Model 与 Teleop
+`0.2.0` 使用 FastSim Core `0.1.0a4` 提供的组件锁定和配置 preset 能力。
 
-五个控制插件/辅助发行包固定依赖 `fastsim==0.1.0a3`。Mission、Model 和 Teleop 还固定依赖
-`fastsim-control-producer-kit==0.1.0`。如果需要另一版 FastSim 契约，应使用独立
-环境，不要强行覆盖这些版本约束。HTTP Server 接受兼容的
-`fastsim>=0.1.0a3,<0.2` Application API 修订。
+## 安装 Model 或 Teleop
 
-Record 当前固定到同一 FastSim 检查点，并依赖
-`fastsim-recording-format==0.1.0`。Replay 的离线读取只依赖格式包；执行托管回放时
-还需要兼容的 FastSim Runtime。在终止生命周期和真实后端门禁完成之前，Record 与
-Replay 只是已提交的实现检查点，不代表公开发布。
-
-## 安装官方插件
-
-当前安装方式是从源码安装；本文不假设这些包已经发布到 Python 包索引。先创建
-Python 3.11 或 3.12 环境，安装匹配的 FastSim，再按应用需要安装对应插件。
+当前文档采用源码安装，不代表已经发布到 Python 包索引。先创建 Python 3.11 或
+3.12 环境，并安装匹配的 Core wheel：
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a3-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a4-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
-python -m pip install \
-  ./FastSim-Plugins/packages/fastsim-control-producer-kit \
-  ./FastSim-Plugins/packages/fastsim-plugin-mission
+cd FastSim-Plugins
 ```
 
-需要 Teleop 时，可以替换或同时安装 Teleop：
+安装 Model Host 和确定性远端参考实现：
 
 ```bash
 python -m pip install \
-  ./FastSim-Plugins/packages/fastsim-control-producer-kit \
-  ./FastSim-Plugins/packages/fastsim-plugin-teleop
+  ./packages/fastsim-control-source-spi \
+  ./packages/fastsim-model-transport-spi \
+  ./packages/fastsim-model-adapter-spi \
+  ./packages/fastsim-control-producer-kit \
+  ./packages/fastsim-model-reference-remote \
+  ./packages/fastsim-plugin-model
 ```
 
-进行阶段性的 Record/Replay 开发时，安装格式包和需要的运行时包：
+安装 Teleop Host 和虚拟参考输入：
 
 ```bash
 python -m pip install \
-  ./FastSim-Plugins/packages/fastsim-recording-format \
-  ./FastSim-Plugins/packages/fastsim-plugin-record \
-  ./FastSim-Plugins/packages/fastsim-plugin-replay
+  ./packages/fastsim-control-source-spi \
+  ./packages/fastsim-teleop-driver-spi \
+  ./packages/fastsim-teleop-mapping-spi \
+  ./packages/fastsim-control-producer-kit \
+  ./packages/fastsim-teleop-virtual-reference \
+  ./packages/fastsim-plugin-teleop
 ```
 
-确认当前环境使用了预期 FastSim：
+编译 Run 前确认当前安装：
 
 ```bash
 fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` 必须输出 `fastsim 0.1.0a3`。`doctor` 会报告当前包和 Python
-安装信息；其中 `backend_integration` 是安装诊断字段，不能代替真实仿真器运行
-验收。
+Model/Teleop `0.2` 版本线要求 `fastsim --version` 输出 `fastsim 0.1.0a4`。
+`doctor` 只用于安装诊断，不能证明某仿真器、物理设备或真实学习模型已经通过验收。
 
-## 可真实编译的快速示例
+## 使用 preset 快速开始
 
-仓库提供了一个仅含元数据的机器人组件，以及一个选择已安装 Model 生命周期骨架
-的 Run：
-
-- [`examples/quickstart/run.yaml`](examples/quickstart/run.yaml)
-- [`examples/quickstart/robot-index.yaml`](examples/quickstart/robot-index.yaml)
-- [`examples/quickstart/source-project.yaml`](examples/quickstart/source-project.yaml)，用于源码仓库的确定性冒烟测试，并关闭已安装包发现
-
-完整 Run 配置如下：
+推荐配置方式是选择可安装 preset。preset 提供参考 Adapter/Transport、观测选择、
+关节映射、调度和可锁定默认值；用户只填写与本次应用有关的参数：
 
 ```yaml
 schema: fastsim/2
@@ -112,7 +130,7 @@ backend: pybullet
 scenario:
   scene:
     robots:
-      arm:
+      robot:
         use: robot://example/readme-arm
 
 control:
@@ -121,22 +139,50 @@ control:
 plugins:
   policy:
     use: plugin://fastsim/model
-    bindings:
-      arm: arm
+    config:
+      preset: model-preset://fastsim/reference-droid
+      params:
+        endpoint: tcp://127.0.0.1:9000
 ```
 
-`policy` 是本次运行中的插件实例名；`plugin://fastsim/model` 是从已安装组件索引
-解析的稳定组件 URI。显式 binding 把插件局部角色 `arm` 映射到 Scenario 实体
-别名 `arm`。FastSim 会把它编译成规范实体 ID `robots.arm`，并从机器人 Manifest
-推导授权控制组。
+仓库中对应文件为：
 
-快速示例中的机器人只有组件元数据，因此它用于配置、发现和生命周期契约冒烟
-测试，不是物理机器人资产，也不应被描述为真实仿真运行。真正运行时必须引用后端
-可加载的机器人和场景资产，并安装匹配的 UniRoboSim Provider。
+- [`examples/quickstart/run.yaml`](examples/quickstart/run.yaml)
+- [`examples/quickstart/robot-index.yaml`](examples/quickstart/robot-index.yaml)
+- [`examples/quickstart/source-project.yaml`](examples/quickstart/source-project.yaml)
+
+示例机器人只有元数据。该示例用于配置、发现和 Lock 冒烟验证，不是物理仿真资产。
+真实 Run 还需要后端可加载资产及对应 UniRoboSim Provider。
+
+运行 Model 参考链路前，在独立进程启动假远端模型服务：
+
+```bash
+fastsim-reference-model-service --host 127.0.0.1 --port 9000
+```
+
+该服务接收推理信封并返回确定性的 40 帧响应。它不导入 FastSim Core，也不能提交
+控制。Host 在前一段轨迹恰好应用 20 帧后请求下一段，并让 Core 替换活动时域。
+这个 fixture 验证集成契约，不代表真实学习模型。
+
+对应的最简 Teleop 配置为：
+
+```yaml
+plugins:
+  operator:
+    use: plugin://fastsim/teleop
+    config:
+      preset: teleop-preset://fastsim/reference-droid
+```
+
+该 preset 提供确定性的假设备输入序列，用于安全门禁和 DROID 控制链路验证；它不
+代表物理遥操作设备已经通过验收。
+
+高级用户可以展开或 materialize preset，再替换为其他已安装 Adapter、Transport、
+Driver 或 Mapping。FastSim 会锁定精确实现及其校验后的私有 `config`。
 
 ## FastSim CLI 工作流
 
-FastSim `0.1.0a3` 只有四个顶层命令：
+FastSim Core `0.1.0a4` 提供四组顶层命令：
 
 ```text
 fastsim doctor
@@ -145,261 +191,173 @@ fastsim plugins ...
 fastsim run ...
 ```
 
-不存在 `fastsim config compile`。`config validate` 会调用编译器并报告 Run 是否可
-解析；`config expand` 调用同一个编译器并输出规范化后的有效配置。
+不存在 `fastsim config compile`。`config validate` 编译并校验 Run，
+`config expand` 输出规范有效配置。
 
-### 1. 校验 Run
+### 校验和查看配置
 
-已经安装 Model 后，只需要显式提供示例机器人索引：
+已安装 Model 及其参考发行包时：
 
 ```bash
 fastsim config validate examples/quickstart/run.yaml \
-  --registry examples/quickstart/robot-index.yaml \
-  --offline \
-  --json
+  --registry examples/quickstart/robot-index.yaml --offline --json
+
+fastsim config expand examples/quickstart/run.yaml \
+  --registry examples/quickstart/robot-index.yaml --offline --json
 ```
 
-成功 JSON 包含 `ok: true`、选中后端、源码路径和确定性的 `plan_digest`。
-`--registry` 可以重复使用；`--offline` 禁止远程下载，适合可复现检查。
-
-如果直接在源码仓库中验证、尚未安装 Model，则再显式提供它的组件索引：
+直接从源码仓库做确定性检查时，关闭已安装发现并显式提供三个索引：
 
 ```bash
 fastsim config validate examples/quickstart/run.yaml \
   --project examples/quickstart/source-project.yaml \
   --registry examples/quickstart/robot-index.yaml \
   --registry packages/fastsim-plugin-model/src/fastsim_plugin_model/catalog/index.yaml \
-  --offline \
-  --json
+  --registry packages/fastsim-model-reference-remote/src/fastsim_model_reference_remote/catalog/index.yaml \
+  --offline --json
 ```
 
-### 2. 查看编译结果
+其他配置检查和转换命令：
 
 ```bash
-fastsim config expand examples/quickstart/run.yaml \
-  --registry examples/quickstart/robot-index.yaml \
-  --offline \
-  --json
-```
-
-`expand` 输出 `fastsim-effective/2`，其中包括规范化运行频率、规范 Scenario 实体、
-插件组件来源、推导后的 bindings、access、session 策略和插件私有配置。应根据它
-审查 FastSim 实际要执行的内容，而不是只从原始 YAML 猜测。
-
-其他真实存在的配置检查命令如下：
-
-```bash
-fastsim config explain examples/quickstart/run.yaml plugins.policy.bindings.arm \
+fastsim config explain examples/quickstart/run.yaml plugins.policy.config.scheduling \
   --registry examples/quickstart/robot-index.yaml --offline --json
 fastsim config diff before.yaml after.yaml --registry registry-index.yaml --offline --json
-fastsim config materialize run.yaml --output materialized.yaml \
-  --registry registry-index.yaml --offline --json
-fastsim config convert run.yaml --to json --output run.json
+fastsim config materialize examples/quickstart/run.yaml --output materialized.yaml \
+  --registry examples/quickstart/robot-index.yaml --offline --json
+fastsim config convert examples/quickstart/run.yaml --to json --output run.json
 ```
 
-`explain` 说明某个有效字段的来源；`diff` 比较两个规范有效配置；`materialize` 写出
-内联 Scenario 的可运行 authoring；`convert` 在可移植 YAML、JSON、TOML 配置间
-转换。
+`materialize` 把 preset 简写转换为可编辑的 `use` 与 `config` 块，不会丢失组件身份；
+编译时仍会解析并锁定所选实现。
 
-### 3. 检查并诊断选中的插件
+### 检查已安装插件选择
 
 ```bash
 fastsim plugins list examples/quickstart/run.yaml \
   --registry examples/quickstart/robot-index.yaml --offline --json
-
 fastsim plugins inspect examples/quickstart/run.yaml policy \
   --registry examples/quickstart/robot-index.yaml --offline --json
-
 fastsim plugins diagnose examples/quickstart/run.yaml \
   --registry examples/quickstart/robot-index.yaml --offline --json
 ```
 
-- `plugins list` 在不导入运行时代码的前提下，列出全部已选择插件的锁定元数据；
-- `plugins inspect` 在不导入运行时代码的前提下，查看一个编译后实例的 component、
-  bindings、access、session、role 和 runtime 来源；
-- `plugins diagnose` 只加载本次 Run 选择的工厂，并检查已安装发行包名、版本、
-  entry point、API 和工厂描述符是否与编译后计划一致。
+`list` 和 `inspect` 读取编译元数据，不导入未选择的运行时代码。`diagnose` 只加载
+本次选择的工厂，并校验发行包、版本、entry point、API、Manifest 与 capability
+来源。
 
-安装完成后应先执行 `diagnose`，在启动仿真器前发现缺失 wheel、过期 entry point
-或来源不匹配问题。
-
-### 4. 生成并校验内容寻址 Lock
+### 生成并校验 Lock
 
 ```bash
 fastsim config lock examples/quickstart/run.yaml \
   --registry examples/quickstart/robot-index.yaml \
-  --output run.lock.yaml \
-  --offline \
-  --json
-
+  --output run.lock.yaml --offline --json
 fastsim config verify-lock run.lock.yaml \
-  --registry examples/quickstart/robot-index.yaml \
-  --offline \
-  --json
+  --registry examples/quickstart/robot-index.yaml --offline --json
 ```
 
-`config lock` 写入精确 Execution Plan、组件来源、资源位置、`plan_digest` 和
-`lock_digest`。`verify-lock` 校验 Lock 及引用资源完整性，并返回 `valid`、
-`problems` 和已检查资源数量。`valid` 为 false 时不能启动正式生产任务。
+嵌套 Adapter/Transport 和 Driver/Mapping 使用以下字段记录精确实现：
 
-### 5. 运行真实物理应用
+```yaml
+schema: fastsim-config-component-lock/1
+identity: model-adapter://fastsim/reference-joint
+version: 0.1.0
+variant: "*"
+manifest_sha256: <64 位小写十六进制>
+api_version: fastsim-model-adapter/1
+capability_digest: sha256:<64 位小写十六进制>
+distribution: fastsim-model-reference-remote
+distribution_version: 0.1.0
+entry_point_group: fastsim.model_adapters
+entry_point_name: model-adapter://fastsim/reference-joint
+entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory
+config:
+  binding_role: robot
+  resource_group: arm
+  controller_id: joint.passthrough@1
+  command_space_id: joint.position@1
+  horizon_frames: 40
+  frame_dt_s: 0.016666666666666666
+  joint_indices: [0, 1, 2, 3, 4, 5, 6]
+```
 
-真实 Run 必须包含后端可加载资产、已安装的 UniRoboSim Provider 和所需插件：
+Lock 是生成产物。配置作者应使用 preset 或可编辑 `use` 形式，不应手工复制摘要值和
+安装来源字段。
+
+### 运行物理应用
 
 ```bash
 fastsim run path/to/physical-run.yaml \
   --lock path/to/physical-run.lock.yaml \
-  --duration 10 \
-  --timeout 30 \
-  --offline \
-  --json
+  --duration 10 --timeout 30 --offline --json
 ```
 
-该命令会编译 authoring 或校验给定 Lock，只加载已选择插件工厂，构造应用、启动
-仿真并执行有界清理。`--duration` 是可选的墙钟运行时长；省略后持续运行直到收到
-中断。`--timeout` 是生命周期操作超时秒数。`--project` 选择明确的
-`.fastsim/project.yaml`，可重复的 `--registry` 增加组件索引。只有编译未锁定 Run
-时才能用 `--backend` 覆盖后端；锁定后端不能被覆盖。
-
-当前 Model 插件能完成生命周期操作，但不会输出模型控制命令。当前 Teleop 插件能
-完成生命周期操作，但不会读取设备输入。因此，选择任一骨架可以验证集成，但不会
-让机器人运动。
+`fastsim run` 校验 Lock，只加载选中的工厂，构造应用、启动仿真并执行有界清理。
+只有编译未锁定 Run 时才能覆盖 backend。
 
 ## 插件配置契约
 
-当 Manifest 默认行为足够时，最简插件实例只需要 `use`：
+普通插件实例包含五个 authoring 配置块：
 
-```yaml
-plugins:
-  policy:
-    use: plugin://fastsim/model
-```
-
-FastSim 对插件暴露五个 authoring 配置块：
-
-| 配置块 | 所有者和含义 |
+| 配置块 | 含义 |
 | --- | --- |
-| `use` | 选择已安装组件 URI 和版本 |
+| `use` | 选择 Host 组件 |
 | `bindings` | 把插件局部角色映射到 Scenario 实体别名 |
-| `access` | 收窄已授权服务、观测通道和控制组 |
-| `session` | 覆盖由 FastSim 管理的新鲜度、心跳和租约策略 |
-| `config` | 保存经组件 Manifest 校验的插件私有选项 |
+| `access` | 可选地收窄服务、观测通道和控制组 |
+| `session` | 可选地覆盖 FastSim 管理的新鲜度、心跳和租约策略 |
+| `config` | 保存插件私有选项或配置 preset |
 
-当前 V2 控制源 Manifest 使用动态 `scenario_aliases` bindings 和
-`bound_entities` 控制目标发现。省略 `bindings` 时会动态选择符合条件的机器人和
-铰接物体别名；省略 `access` 等价于在 Manifest 契约及选中 bindings 范围内使用
-`access: all`。显式 access 用于部署隔离或有意收窄，不应成为普通配置样板。
+省略 `bindings` 时，Model 与 Teleop Manifest 会发现符合条件的机器人和铰接物体
+别名。省略 `access` 等价于在 Manifest 契约和选中 bindings 范围内授予
+`access: all`。显式限制用于部署隔离，不是日常样板。多个活动控制源必须在
+`control.precedence` 中给出完整顺序。
 
-同时启用多个有效控制源时，Run 必须用 `control.precedence` 给出完整仲裁顺序。
-
-## 仓库结构
+## 仓库结构与开发
 
 ```text
 FastSim-Plugins/
 ├── packages/                     独立发布的官方包
 ├── templates/minimal-control-plugin/
-│   └── ...                       可构建、仅含生命周期的模板
-├── examples/quickstart/          README 配置冒烟示例
-├── docs/                         中英文插件贡献指南
-├── tests/                        仓库契约和 CLI 文档回归测试
-└── acceptance/                   隔离构建、安装和一致性门禁
+├── examples/quickstart/          基于 preset 的编译与 Lock 示例
+├── docs/                         中英文贡献指南
+├── tests/                        仓库契约测试
+└── acceptance/                   隔离构建、安装与一致性门禁
 ```
 
-通用且由 FastSim 官方维护的插件放在本仓库 `packages/` 下。项目专用和社区插件可
-放在独立仓库；两者都通过相同的已安装 entry point 被 FastSim 发现。
-
-## 开发环境
-
-针对 FastSim `0.1.0a3`，用 editable 模式安装正在开发的包：
+针对匹配的 Core 版本线，以 editable 模式安装开发包：
 
 ```bash
 python -m pip install -e packages/fastsim-control-producer-kit
 python -m pip install -e packages/fastsim-plugin-model
-```
-
-运行仓库检查：
-
-```bash
+python -m pip install -e packages/fastsim-plugin-teleop
 python -m pytest
 python -m ruff check .
 python -m ruff format --check .
 ```
 
-分别构建每个官方发行包：
+使用 `python -m build packages/<name>` 独立构建每个发行包。发布门禁还必须在不使用
+`--no-deps` 的情况下完成依赖解析，在干净环境安装 wheel，执行 `pip check`，校验
+精确 entry point 和源码隔离，并验证异常清理。
 
-```bash
-python -m build packages/fastsim-control-producer-kit
-python -m build packages/fastsim-control-source-conformance
-python -m build packages/fastsim-recording-format
-python -m build packages/fastsim-plugin-mission
-python -m build packages/fastsim-plugin-model
-python -m build packages/fastsim-plugin-record
-python -m build packages/fastsim-plugin-replay
-python -m build packages/fastsim-plugin-server
-python -m build packages/fastsim-plugin-teleop
-```
-
-发布门禁还会把各 wheel 安装到隔离环境，检查元数据和精确 entry point，验证只加载
-选中插件和工厂来源，执行公共生命周期一致性测试，并验证卸载后无残留。
-
-## 添加官方插件
-
-请使用完整贡献指南和可构建模板：
+添加官方插件时使用：
 
 - [添加插件 — 简体中文](docs/adding-a-plugin.zh-CN.md)
 - [Add a plugin — English](docs/adding-a-plugin.md)
 - [最小控制源模板](templates/minimal-control-plugin)
 
-指南覆盖包目录、两组已安装 entry point、完整 `fastsim-component/2` Manifest、
-动态 bindings、服务依赖、配置 Schema、组件索引 SHA-256、工厂和生命周期代码、
-安装发现、测试及 Pull Request 检查。
+项目专用和社区插件可以使用独立仓库；它们与官方包使用相同的安装发现和运行时契约。
 
-官方插件的完整加入路径如下：
+## 验证范围与限制
 
-1. 复制模板并放到 `packages/fastsim-plugin-<name>`，统一改名；
-2. 只使用 FastSim 公共服务实现功能；
-3. 把新包加入仓库清单和验收矩阵；
-4. 测试源码行为及异常清理；
-5. 构建 wheel 和 sdist；
-6. 验证干净安装后的发现、工厂来源、一致性和卸载；
-7. 每一项真实能力声明都补充对应后端或硬件证据；
-8. 提交 Pull Request，准确说明状态和限制。
-
-## 发布清单
-
-- 包版本和 FastSim 版本约束精确；
-- 运行时发行包分别发布一个 `fastsim.components` 和一个 `fastsim.plugins` 入口，
-  辅助包不发布这两组入口；
-- Manifest runtime 来源与安装元数据、工厂描述符一致；
-- `catalog/index.yaml` 中 Manifest SHA-256 与实际字节一致；
-- 配置默认值不选择机器人、控制组、关节顺序或后端；
-- 源码测试、Lint、格式、wheel 和 sdist 构建通过；
-- 干净安装后的发现和公共一致性测试通过；
-- stop、close、异常及卸载清理通过；
-- README 明确区分已实现能力和生命周期骨架；
-- 涉及仿真器、设备、模型或规划器的声明有对应真实集成证据。
-
-## 职责边界
-
-FastSim 负责配置校验、Execution Plan 锁定、仿真和插件生命周期、服务授权、控制源
-仲裁，以及后端无关 Control Chunk 执行。FastSim 不解释 `task`、`action`、
-`grasp`、`place` 等领域概念。
-
-Rule-based 插件可以解释 action 程序，Model 插件可以解码模型输出，Teleop 插件
-可以映射硬件输入。它们必须通过 FastSim 公共服务，把私有语义转换为查询、观测和
-控制命令。插件代码不得导入特定仿真器后端，也不得穿透访问 native handle。
-
-## 当前限制
-
-- Model 和 Teleop 是生命周期骨架，不是完整控制产品；
-- 目前不宣称已发布到 Python 包索引，安装步骤使用源码仓库；
+- 确定性参考 Model 作为独立 TCP 进程运行，用于验证 Model Host 契约；它不是学习模型；
+- 虚拟 Teleop Driver/Mapping 用于验证输入、映射、安全门禁和标准控制链路；不宣称已
+  验证物理遥操作硬件；
+- Model 与 Teleop 的源码态 DROID 门禁使用标准 FastSim 控制链路。正式发布声明仍
+  取决于发布流程记录的 resolver 安装 Wheel 和后端证据；
+- Mission、Record、Replay 和 conformance 包仍处于各自标明的版本线；本文不暗示
+  它们已经迁移到 Core `0.1.0a4`；
 - 快速示例机器人是编译期元数据，不是物理资产；
-- FastSim `0.1.0a3` 校验某些完全由 `scenario_aliases` 推导 bindings 的 V2 插件
-  Lock 时，可能误报推导 binding 来源不匹配。本文验证的 quick start 使用显式
-  binding，其 Lock 校验通过。剩余推导 binding 情况属于 FastSim Core 问题，本
-  仓库不会越界修改 Core；
-- 仿真器后端、硬件设备、模型运行时、规划器或物理资产，只有通过各自真实集成门禁
-  后才算支持。
+- 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。
 
 ## 许可证
 
