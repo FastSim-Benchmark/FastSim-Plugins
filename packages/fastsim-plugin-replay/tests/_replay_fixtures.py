@@ -292,6 +292,7 @@ class FakeSession:
         self.log = log
         self.chunks = []
         self.cancelled = []
+        self.heartbeats = 0
         self._statuses = statuses
         self._observe_count = 0
 
@@ -325,6 +326,11 @@ class FakeSession:
 
     async def cancel(self, chunk_id: str, timeout: float | None = None):
         self.cancelled.append(chunk_id)
+        return None
+
+    async def heartbeat(self, timeout: float | None = None):
+        assert timeout is None or timeout > 0
+        self.heartbeats += 1
         return None
 
     async def close(self, timeout: float | None = None):

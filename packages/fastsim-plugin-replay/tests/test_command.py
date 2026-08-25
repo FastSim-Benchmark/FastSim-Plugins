@@ -18,6 +18,7 @@ from _replay_fixtures import (
 )
 from fastsim.control import CompletionPolicy, InterpolationMode, TerminalPolicy
 
+import fastsim_plugin_replay.command as command_module
 from fastsim_plugin_replay.command import (
     CommandReplayRunner,
     ReplayExecutionConfig,
@@ -67,6 +68,89 @@ async def test_sequential_replay_uses_fresh_authority_and_waits_each_result(tmp_
         assert chunk.tracks[0].frames[0].axes == ("joint_a", "joint_b")
         assert chunk.tracks[0].frames[0].values == (index + 0.1, index + 0.2)
         assert chunk.provenance.details["original_chunk_id"] == f"source-chunk-{index}"
+
+
+@pytest.mark.asyncio
+async def test_session_heartbeat_continues_while_waiting_for_a_chunk_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowSession(FakeSession):
+        async def submit(self, chunk, *, planning_submission=None):
+            base = await super().submit(chunk, planning_submission=planning_submission)
+
+            class SlowSubmission:
+                async def wait_admitted_async(self, timeout: float):
+                    return await base.wait_admitted_async(timeout)
+
+                async def wait_result_async(self, timeout: float):
+                    entered.set()
+                    await release.wait()
+                    return await base.wait_result_async(timeout)
+
+            return SlowSubmission()
+
+    monkeypatch.setattr(command_module, "_HEARTBEAT_INTERVAL_S", 0.005)
+    session = SlowSession([])
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+    task = asyncio.create_task(runner.run())
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+    await asyncio.sleep(0.04)
+    assert session.heartbeats >= 3
+    release.set()
+    summary = await asyncio.wait_for(task, timeout=1.0)
+    assert summary.submitted == summary.terminal == 2
+    assert session.closed is True
+    assert runner._keepalive_task is None
+
+
+@pytest.mark.asyncio
+async def test_session_heartbeat_failure_aborts_replay_and_closes_the_session(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    entered = asyncio.Event()
+
+    class FailingSession(FakeSession):
+        async def submit(self, chunk, *, planning_submission=None):
+            base = await super().submit(chunk, planning_submission=planning_submission)
+
+            class SlowSubmission:
+                async def wait_admitted_async(self, timeout: float):
+                    return await base.wait_admitted_async(timeout)
+
+                async def wait_result_async(self, timeout: float):
+                    entered.set()
+                    await asyncio.Event().wait()
+                    raise AssertionError("unreachable")
+
+            return SlowSubmission()
+
+        async def heartbeat(self, timeout: float | None = None):
+            raise RuntimeError("heartbeat transport failed")
+
+    session = FailingSession([])
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+    with pytest.raises(ReplayControlError, match="heartbeat failed"):
+        await asyncio.wait_for(runner.run(), timeout=1.0)
+    assert entered.is_set()
+    assert session.closed is True
 
 
 @pytest.mark.asyncio

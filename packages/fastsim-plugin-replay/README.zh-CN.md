@@ -11,9 +11,9 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.0` 与 FastSim Core `0.1.0a5` 和 `fastsim-recording-format==0.1.1`
-对齐。新版本身份用于表明：托管结束流程现在使用精确的 Core `RunCompletionRequest`
-契约和稳定终态原因码，不再是早期 `0.1.0` checkpoint 的实现。FSR 文件格式仍为 v1。
+`0.2.1` 与 FastSim Core `0.1.0a5` 和 `fastsim-recording-format==0.1.1`
+对齐。托管 Replay 在等待长 Chunk 执行时会持续维护控制会话心跳，正常回放不会再被
+会话心跳超时取消。FSR 文件格式仍为 v1。
 
 ## 安装
 
@@ -22,14 +22,14 @@
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.0"
+  "fastsim-plugin-replay==0.2.1"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.0"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.1"
 ```
 
 从源码安装：

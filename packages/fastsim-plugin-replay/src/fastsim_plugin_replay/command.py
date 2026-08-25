@@ -9,6 +9,7 @@ import math
 import re
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -36,6 +37,8 @@ from ._contract import (
 from .errors import ReplayCancelled, ReplayCompatibilityError, ReplayControlError, ReplayInputError
 from .offline import ReplayReader
 
+_HEARTBEAT_INTERVAL_S = 0.25
+
 
 class ControlSessionPort(Protocol):
     session_id: str
@@ -52,6 +55,8 @@ class ControlSessionPort(Protocol):
     ) -> ControlSubmission: ...
 
     async def cancel(self, chunk_id: str, timeout: float | None = None) -> object: ...
+
+    async def heartbeat(self, timeout: float | None = None) -> object: ...
 
     async def close(self, timeout: float | None = None) -> None: ...
 
@@ -258,18 +263,24 @@ class CommandReplayRunner:
         self._submitted: dict[str, object] = {}
         self._cancelled = asyncio.Event()
         self._close_lock = asyncio.Lock()
+        self._keepalive_stop = asyncio.Event()
+        self._keepalive_task: asyncio.Task[None] | None = None
 
     async def run(self) -> ReplayRunSummary:
         if self._cancelled.is_set():
             raise ReplayCancelled("Replay was cancelled before session opening")
         session = await self._control.open_session(self._config.chunk_timeout_s)
         self._session = session
+        operation = asyncio.create_task(self._run_commands(session), name="fastsim-replay-commands")
+        keepalive = asyncio.create_task(self._keep_session_alive(session), name="fastsim-replay-heartbeat")
+        self._keepalive_task = keepalive
         terminal = 0
         try:
-            if self._config.execution_mode == "sequential":
-                terminal = await self._run_sequential(session)
-            else:
-                terminal = await self._run_recorded_preemption(session)
+            done, _ = await asyncio.wait((operation, keepalive), return_when=asyncio.FIRST_COMPLETED)
+            if keepalive in done and not operation.done():
+                await keepalive
+                raise ReplayControlError("control session heartbeat stopped before Replay completed")
+            terminal = await operation
             return ReplayRunSummary(
                 submitted=len(self._submitted),
                 terminal=terminal,
@@ -277,20 +288,60 @@ class CommandReplayRunner:
                 source_last_sequence=self._commands[-1].record_sequence,
             )
         finally:
-            await self._close_session()
+            if not operation.done():
+                operation.cancel()
+                with suppress(asyncio.CancelledError):
+                    await operation
+            try:
+                await self._stop_keepalive()
+            finally:
+                await self._close_session()
 
     async def cancel(self) -> None:
         self._cancelled.set()
         session = self._session
         if session is None or session.closed:
             return
-        for chunk_id in tuple(self._submitted):
-            try:
-                ticket = await session.cancel(chunk_id, self._config.chunk_timeout_s)
+        try:
+            await self._stop_keepalive()
+        finally:
+            for chunk_id in tuple(self._submitted):
+                try:
+                    ticket = await session.cancel(chunk_id, self._config.chunk_timeout_s)
+                    await _await_ticket(ticket, self._config.chunk_timeout_s)
+                except Exception:
+                    pass
+            await self._close_session()
+
+    async def _run_commands(self, session: ControlSessionPort) -> int:
+        if self._config.execution_mode == "sequential":
+            return await self._run_sequential(session)
+        return await self._run_recorded_preemption(session)
+
+    async def _keep_session_alive(self, session: ControlSessionPort) -> None:
+        try:
+            while not self._keepalive_stop.is_set():
+                ticket = await session.heartbeat(self._config.chunk_timeout_s)
                 await _await_ticket(ticket, self._config.chunk_timeout_s)
-            except Exception:
-                pass
-        await self._close_session()
+                try:
+                    await asyncio.wait_for(self._keepalive_stop.wait(), timeout=_HEARTBEAT_INTERVAL_S)
+                except TimeoutError:
+                    continue
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise ReplayControlError("control session heartbeat failed") from error
+
+    async def _stop_keepalive(self) -> None:
+        self._keepalive_stop.set()
+        task = self._keepalive_task
+        self._keepalive_task = None
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
     async def _run_sequential(self, session: ControlSessionPort) -> int:
         first_source_time = self._commands[0].source_sim_time_s
