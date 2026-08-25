@@ -12,12 +12,15 @@ FastSim Plugins 是 FastSim 官方运行时插件和控制源共享小型库的�
 | --- | --- | --- |
 | `fastsim-control-producer-kit` | 控制源无关的生命周期、代际隔离、心跳监督、有限执行所有权和 `ControlChunk` 构造 | 已实现的辅助库 |
 | `fastsim-control-source-conformance` | 面向已安装发行包的公共一致性测试工具 | 已实现的测试库 |
+| `fastsim-recording-format` | 后端无关、可校验完整性的 `.fsr` 容器与离线读写器 | 已实现的格式库 |
 | `fastsim-plugin-mission` | 接纳 Scenario `behavior.task` 并按序执行 Mission | 已实现直接 joint 执行；Core 缺失能力默认拒绝 |
 | `fastsim-plugin-model` | 模型控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚不加载或推理模型 |
 | `fastsim-plugin-teleop` | 遥操作控制源的组件目录、运行时工厂和异步生命周期 | 仅生命周期骨架，尚无硬件驱动和控制循环 |
+| `fastsim-plugin-record` | 按需启用的全序采集与异步 `.fsr` 落盘 | 包级实现已完成；仍待 Core 终止切面与真实后端发布门禁 |
+| `fastsim-plugin-replay` | 无 SDK 的离线读取与新会话命令回放 | 包级实现已完成；仍待最终生命周期接入和 DROID 三后端门禁 |
 | `fastsim-plugin-server` | 面向直接应用开发与服务部署的异步 `fastsim-http/1` 传输层 | 已实现生命周期、控制、Operation、状态、场景、坐标系与 RGB 接口 |
 
-三个运行时插件都精确发布两组 entry point：
+Mission、Model、Teleop、Record 和 Replay 均精确发布两组 entry point：
 
 - `fastsim.components` 暴露静态组件索引，不加载运行时代码；
 - `fastsim.plugins` 暴露由编译后 Run 选择的运行时工厂。
@@ -41,6 +44,11 @@ FastSim 通过这些已安装入口发现插件，不需要修改 FastSim 源码
 环境，不要强行覆盖这些版本约束。HTTP Server 接受兼容的
 `fastsim>=0.1.0a3,<0.2` Application API 修订。
 
+Record 当前固定到同一 FastSim 检查点，并依赖
+`fastsim-recording-format==0.1.0`。Replay 的离线读取只依赖格式包；执行托管回放时
+还需要兼容的 FastSim Runtime。在终止生命周期和真实后端门禁完成之前，Record 与
+Replay 只是已提交的实现检查点，不代表公开发布。
+
 ## 安装官方插件
 
 当前安装方式是从源码安装；本文不假设这些包已经发布到 Python 包索引。先创建
@@ -63,6 +71,15 @@ python -m pip install \
 python -m pip install \
   ./FastSim-Plugins/packages/fastsim-control-producer-kit \
   ./FastSim-Plugins/packages/fastsim-plugin-teleop
+```
+
+进行阶段性的 Record/Replay 开发时，安装格式包和需要的运行时包：
+
+```bash
+python -m pip install \
+  ./FastSim-Plugins/packages/fastsim-recording-format \
+  ./FastSim-Plugins/packages/fastsim-plugin-record \
+  ./FastSim-Plugins/packages/fastsim-plugin-replay
 ```
 
 确认当前环境使用了预期 FastSim：
@@ -313,8 +330,11 @@ python -m ruff format --check .
 ```bash
 python -m build packages/fastsim-control-producer-kit
 python -m build packages/fastsim-control-source-conformance
+python -m build packages/fastsim-recording-format
 python -m build packages/fastsim-plugin-mission
 python -m build packages/fastsim-plugin-model
+python -m build packages/fastsim-plugin-record
+python -m build packages/fastsim-plugin-replay
 python -m build packages/fastsim-plugin-server
 python -m build packages/fastsim-plugin-teleop
 ```

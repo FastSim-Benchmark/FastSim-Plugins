@@ -14,12 +14,15 @@ is a development workspace, not an aggregate runtime package.
 | --- | --- | --- |
 | `fastsim-control-producer-kit` | Source-neutral lifecycle, generation fencing, heartbeat supervision, bounded execution ownership, and `ControlChunk` construction | Implemented helper library |
 | `fastsim-control-source-conformance` | Public installed-distribution conformance helpers | Implemented test library |
+| `fastsim-recording-format` | Backend-neutral, integrity-verifiable `.fsr` container and offline reader/writer | Implemented format library |
 | `fastsim-plugin-mission` | Scenario `behavior.task` admission and ordered Mission execution | Direct joint execution implemented; unsupported Core capabilities fail closed |
 | `fastsim-plugin-model` | Component catalog, runtime factory, and asynchronous lifecycle for a model control source | Lifecycle shell; no model loading or inference yet |
 | `fastsim-plugin-teleop` | Component catalog, runtime factory, and asynchronous lifecycle for a teleoperation source | Lifecycle shell; no hardware driver or control loop yet |
+| `fastsim-plugin-record` | Demand-activated ordered capture and asynchronous `.fsr` persistence | Package checkpoint implemented; Core terminal-cut integration and real-backend release gates remain |
+| `fastsim-plugin-replay` | SDK-free offline reading and fresh-session command replay | Package checkpoint implemented; final lifecycle integration and three-backend DROID gates remain |
 | `fastsim-plugin-server` | Asynchronous `fastsim-http/1` transport for direct application development and service deployment | Implemented lifecycle, control, operation, state, scene, frame, and RGB interface |
 
-The three runtime plugins publish exactly two entry points:
+Mission, Model, Teleop, Record, and Replay each publish exactly two entry points:
 
 - `fastsim.components` exposes a static component index without loading runtime
   code;
@@ -45,6 +48,12 @@ The five control plugin/helper distributions pin `fastsim==0.1.0a3`. Mission, Mo
 FastSim contract rather than overriding these pins. The HTTP Server accepts compatible
 `fastsim>=0.1.0a3,<0.2` application-facade revisions.
 
+Record currently pins the same FastSim checkpoint and depends on
+`fastsim-recording-format==0.1.0`. Replay's offline reader depends only on the
+format package; managed replay additionally requires a compatible FastSim runtime at
+execution time. Record and Replay are committed implementation checkpoints, not a
+public release, until their terminal lifecycle and real-backend gates close.
+
 ## Install an official plugin
 
 The packages are currently installed from source; this README does not assume a
@@ -69,6 +78,16 @@ Install Teleop instead of, or alongside, Model when required:
 python -m pip install \
   ./FastSim-Plugins/packages/fastsim-control-producer-kit \
   ./FastSim-Plugins/packages/fastsim-plugin-teleop
+```
+
+For staged Record/Replay development, install the format and only the runtime package
+you need:
+
+```bash
+python -m pip install \
+  ./FastSim-Plugins/packages/fastsim-recording-format \
+  ./FastSim-Plugins/packages/fastsim-plugin-record \
+  ./FastSim-Plugins/packages/fastsim-plugin-replay
 ```
 
 Confirm that the expected FastSim is active:
@@ -343,8 +362,11 @@ Build every official distribution independently:
 ```bash
 python -m build packages/fastsim-control-producer-kit
 python -m build packages/fastsim-control-source-conformance
+python -m build packages/fastsim-recording-format
 python -m build packages/fastsim-plugin-mission
 python -m build packages/fastsim-plugin-model
+python -m build packages/fastsim-plugin-record
+python -m build packages/fastsim-plugin-replay
 python -m build packages/fastsim-plugin-server
 python -m build packages/fastsim-plugin-teleop
 ```
