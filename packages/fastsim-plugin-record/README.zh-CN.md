@@ -12,10 +12,11 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.1.0` 已实现 Record 侧数据平面，并通过 FastSim `0.1.0a3` 源码与 wheel 边界测试。
-目前还不能宣称完整的真实 `CompositionRoot` 纵切已经发布：不透明输出回读已接通，并通过
-真实 Core transaction 测试，但同一发布 wheel 仍需包含待完成的 required finalizer 和
-终止语义切面。
+`0.1.0` 已实现 Record 侧数据平面，并通过 FastSim `0.1.0a3` 源码与 Wheel 边界测试。
+插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
+`TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
+finalizer 结果返回 Core 终态协调器。剩余发布门禁是真实 backend 的 DROID 录制与跨 backend
+Replay 证据。
 
 相机录制当前也会被明确拒绝。该功能依赖 Core 发布逐通道、带统一序号和时钟戳的相机
 信封，才能在不复制全局录制序号的前提下保持 numeric 与 media lane 相互独立。
@@ -153,7 +154,9 @@ Observation 均从全局录制序号 `1` 申请原子的“历史 + 实时”订
 - 同一 generation 内，已排序记录的仿真时间跨度。
 
 generation 变化会结束当前 batch，finalize 会强制 flush 尚未达到阈值的尾部 batch。
-慢盘或停滞的输出不能阻塞仿真发布路径；required 队列过载会被锁存为致命录制错误。
+慢盘或停滞的输出不能阻塞仿真发布路径；required 队列过载会被锁存为致命录制错误。仅在
+启用 Record 时存在的轻量 monitor 会把 pump、lane 或 worker 的锁存故障转换成一次普通 Core
+结束请求。如果已有其他控制源先请求结束，required finalizer 仍会报告故障，避免错误成功。
 
 ## 输出、校验与失败处理
 
@@ -177,6 +180,10 @@ required 数据丢失是致命错误。成功 finalize 前调用 `close` 会中�
 如何发布 `.incomplete` 临时文件由可信 Core `RunOutputPolicy` 控制，而不是由插件选择宿主
 路径。当前配置中的 `preserve_incomplete` 必须保持为 `true`，且不会覆盖部署策略。
 
+Host 在绝对截止时间取消 finalizer 时，Record 会取消 pump 与 writer，但不会调用公开的无界
+transaction abort。Core 负责在统一截止时间内撤销 lease 并隔离 incomplete 文件，从而避免
+停滞文件系统把终态清理变成无期限等待。
+
 ## 验证
 
 在 `fastsim-plugins` 仓库根目录运行：
@@ -197,10 +204,11 @@ python -m mypy --config-file pyproject.toml
 python -m build
 ```
 
-当前测试覆盖有界过载与精确 gap、并发丢失记账、全局有序合并、四类 batch flush、慢盘和
-停滞写入、仅 worker 编码、真实 Core source 的启动历史回放、prepare 全阶段故障清理、
-损坏回读、精确 lease 身份、stop/close 幂等、wheel 安装和 entry-point 发现。真实仿真器
-Record 与跨 backend Replay 证据属于后续集成验收阶段。
+当前测试覆盖有界过载与精确 gap、并发丢失记账、全局有序合并、reset generation 定位、
+四类 batch flush、慢盘和停滞写入、仅 worker 编码、真实 Core source 的启动历史回放、精确
+终止切面、正常/失败/取消/停止四类结束、required finalizer 优先级、finalizer 超时、捕获故障
+传播、prepare 全阶段故障清理、损坏回读、精确 lease 身份、stop/close 幂等、Wheel 安装和
+entry-point 发现。真实仿真器 Record 与跨 backend Replay 证据属于集成 backend 验收阶段。
 
 ## 许可证与作者
 

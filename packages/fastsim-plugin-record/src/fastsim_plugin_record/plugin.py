@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -11,6 +12,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any
 
+from fastsim.api.recording import RunCompletionRequest
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
 
 from ._contract import PLUGIN_ID, PLUGIN_VERSION
@@ -66,6 +68,9 @@ class RecordPlugin:
         self._transaction: Any | None = None
         self._write_lease: Any | None = None
         self._finalizer: Any | None = None
+        self._lifecycle: Any | None = None
+        self._failure_monitor: asyncio.Task[None] | None = None
+        self._failure_completion_requested = False
         self._commit_receipt: object | None = None
         self._prepared = False
         self._started = False
@@ -186,12 +191,13 @@ class RecordPlugin:
             # registration prepare performs only local assignments and returns.
             finalizer = lifecycle.register_finalizer(
                 FinalizerRegistrationRequest(
-                    idempotency_key=f"{self._binding.instance}:record-finalizer:1",
+                    finalizer_id=f"{self._binding.instance}:record-finalizer:1",
                     required=True,
                     requested_timeout_s=config.finalize.requested_timeout_s,
                 )
             )
             self._finalizer = finalizer
+            self._lifecycle = lifecycle
             self._prepared = True
         except BaseException:
             await self._cleanup_prepare_failure()
@@ -201,6 +207,10 @@ class RecordPlugin:
         if not self._prepared or self._closed:
             raise PluginContractError("Record plugin must be prepared before start")
         self._started = True
+        self._failure_monitor = asyncio.create_task(
+            self._monitor_capture_failure(),
+            name=f"fastsim-record-failure-monitor-{self._binding.instance}",
+        )
 
     async def stop(self, reason: PluginStopReason) -> None:
         if not isinstance(reason, PluginStopReason):
@@ -208,6 +218,7 @@ class RecordPlugin:
         async with self._stop_lock:
             if self._stopped:
                 return
+            await self._stop_failure_monitor()
             finalizer = self._finalizer
             if finalizer is None:
                 self._stopped = True
@@ -222,7 +233,7 @@ class RecordPlugin:
                 await self._close_pumps(deadline)
                 worker = self._require_worker()
                 worker.request_finalize(
-                    last_record_sequence=cut.last_record_sequence,
+                    last_record_sequence=cut.record_sequence,
                     completion={"status": _completion_status(reason), "stop_reason": reason.value},
                 )
                 if not await _wait_predicate(lambda: worker.wait_written(0.0), _remaining(deadline)):
@@ -264,13 +275,17 @@ class RecordPlugin:
                         output_commit_receipts=(receipt,),
                     )
                 )
-            except BaseException as error:
+            except asyncio.CancelledError:
+                self._cancel_pipeline()
+                raise
+            except Exception as error:
                 await self._finalize_failed(finalizer, error, deadline)
             self._stopped = True
 
     async def close(self) -> None:
         if self._closed:
             return
+        await self._stop_failure_monitor()
         for pump in self._pumps:
             pump.close()
         for pump in self._pumps:
@@ -283,6 +298,74 @@ class RecordPlugin:
             with suppress(BaseException):
                 self._transaction.abort("RECORD_CLOSED_WITHOUT_FINALIZE")
         self._closed = True
+
+    async def _monitor_capture_failure(self) -> None:
+        """Submit one Core-owned failure intent after an enabled Record failure.
+
+        This task exists only for an enabled Record instance.  It performs no
+        serialization, hashing, compression, filesystem work, or capacity wait.
+        """
+
+        while not self._stopped and not self._closed:
+            failure = self._capture_failure()
+            if failure is None:
+                await asyncio.sleep(0.02)
+                continue
+            if self._failure_completion_requested:
+                return
+            self._failure_completion_requested = True
+            lifecycle = self._lifecycle
+            if lifecycle is None:
+                return
+            request = RunCompletionRequest(
+                request_id=f"{self._binding.instance}:record-capture-failed",
+                outcome="failed",
+                reason_code="RECORD_CAPTURE_FAILED",
+                summary={
+                    "error_type": type(failure).__name__,
+                    "message": (str(failure) or type(failure).__name__)[:1024],
+                },
+            )
+            try:
+                receipt = lifecycle.request_completion(request)
+                if inspect.isawaitable(receipt):
+                    await receipt
+            except Exception:
+                # A concurrent completion may already have closed admission.  The
+                # required finalizer still reports this latched failure, so Core
+                # cannot publish a false successful outcome.
+                return
+            return
+
+    def _capture_failure(self) -> BaseException | None:
+        failure = self._failures.error
+        if failure is not None:
+            return failure
+        for lane in self._lanes.values():
+            lane_failure = lane.failure
+            if lane_failure is not None:
+                return lane_failure
+        worker = self._worker
+        if worker is not None and worker.failure is not None:
+            return RuntimeError(worker.failure.message)
+        return None
+
+    async def _stop_failure_monitor(self) -> None:
+        task = self._failure_monitor
+        self._failure_monitor = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    def _cancel_pipeline(self) -> None:
+        for pump in self._pumps:
+            pump.close()
+        worker = self._worker
+        if worker is not None and worker.is_alive:
+            worker.cancel()
+            worker.join(0.0)
 
     def _validate_phase_02b_shape(self, config: RecordConfig) -> None:
         if not (config.streams.lifecycle and config.streams.events and config.streams.control):
@@ -389,7 +472,7 @@ class RecordPlugin:
             worker.cancel()
             worker.join(max(0.0, min(1.0, _remaining(deadline))))
         transaction = self._transaction
-        if transaction is not None:
+        if transaction is not None and (worker is None or not worker.is_alive):
             with suppress(BaseException):
                 transaction.abort("RECORD_FINALIZE_FAILED")
         finalizer.complete(

@@ -5,4 +5,4 @@ components:
     releases:
       0.1.0:
         manifest: replay.yaml
-        sha256: 3ffd3818b9a919e33eb23eb6a6e5664a7240aa36984edf0265983fb799267b8f
+        sha256: 327eda9b41a4f49a35ef7e6e23b39f2fffa39ab95919aa938ea19d4fd24e2cf8

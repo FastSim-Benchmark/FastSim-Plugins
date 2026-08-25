@@ -144,10 +144,14 @@ rejected before control access.
 
 Replay requests completion exactly once after all fresh terminal results are known:
 
-- `succeeded / replay.completed` after all checks and results pass;
-- `failed / replay.failed` after compatibility, admission, execution, or result
+- `succeeded / REPLAY_COMPLETED` after all checks and results pass;
+- `failed / REPLAY_FAILED` after compatibility, admission, execution, or result
   failure; or
-- `cancelled / replay.cancelled` after managed cancellation or Server replacement.
+- `cancelled / REPLAY_CANCELLED` after managed cancellation or Server replacement.
+
+These are exact Core `RunCompletionRequest` values. The stable uppercase reason codes
+are validated at the lifecycle boundary rather than translated by a local look-alike
+type.
 
 `stop()` and `close()` are idempotent. Active submitted chunks are cancelled and the
 fresh control session is closed during teardown.
@@ -157,14 +161,11 @@ fresh control session is closed during teardown.
 Phase 03A includes package tests for offline seek and decoding, full integrity failure,
 size limits, FIFO/device/symlink/path-substitution attacks, JSON bounds, applied-frame
 rejection, target preflight, fresh authority rebinding, sequential execution,
-recorded preemption, terminal results, cancellation, exactly-once completion, Wheel
-contents, SDK-free isolated installation on Python 3.11 and 3.12, and absolute-time
-preemption against the real Core `ControlChunkExecutor`.
+recorded preemption, terminal results, cancellation, exact Core completion requests,
+exactly-once completion, Wheel contents, SDK-free isolated installation on Python 3.11
+and 3.12, installed-Wheel managed discovery against the current Core Wheel, and
+absolute-time preemption against the real Core `ControlChunkExecutor`.
 
-The package is ready for Core integration. The following release gates remain outside
-this package checkpoint:
+The remaining integrated release gate is outside this package checkpoint:
 
-- the final Core `run.lifecycle.request_completion` implementation and terminal
-  coordinator;
-- installed-Wheel managed conformance against that finalized Core service; and
 - real DROID source recording plus Isaac Lab, MuJoCo, and PyBullet Replay/Record runs.

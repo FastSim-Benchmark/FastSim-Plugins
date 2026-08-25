@@ -129,14 +129,17 @@ def item(
     payload: bytes = b"x",
     *,
     estimate: int | None = None,
+    generation: int = 1,
+    tick: int | None = None,
+    sim_time_s: float | None = None,
 ) -> CaptureItem:
     return CaptureItem(
         stream_id=stream_id,
         record_sequence=record,
         source_sequence=source,
-        generation=1,
-        tick=record,
-        sim_time_s=record / 60.0,
+        generation=generation,
+        tick=record if tick is None else tick,
+        sim_time_s=record / 60.0 if sim_time_s is None else sim_time_s,
         payload=payload,
         estimated_size_bytes=len(payload) if estimate is None else estimate,
     )
@@ -479,3 +482,33 @@ def test_finalize_forces_a_partial_batch_flush() -> None:
     assert lease.flush_calls == 2  # one forced data-batch flush plus FSR footer flush
     assert worker.summary is not None
     assert worker.summary.batch_count == 1
+
+
+def test_reset_generation_is_preserved_and_offline_seek_is_unambiguous() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    values = (
+        item("control", 1, 1, b"g1-t0", generation=1, tick=0, sim_time_s=0.0),
+        item("control", 2, 2, b"g1-t1", generation=1, tick=1, sim_time_s=1.0 / 60.0),
+        item("control", 3, 3, b"g2-t0", generation=2, tick=0, sim_time_s=0.0),
+        item("control", 4, 4, b"g2-t1", generation=2, tick=1, sim_time_s=1.0 / 60.0),
+    )
+    for value in values:
+        assert critical.try_publish(value) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-reset"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=4)
+
+    records = reader.records()
+    assert [(record.generation, record.tick) for record in records] == [(1, 0), (1, 1), (2, 0), (2, 1)]
+    by_tick = reader.seek("control", generation=2, tick=0, mode="exact")
+    by_time = reader.seek("control", generation=2, sim_time_s=1.0 / 60.0, mode="exact")
+    assert by_tick is not None and reader.read_payload(by_tick) == b"g2-t0"
+    assert by_time is not None and reader.read_payload(by_time) == b"g2-t1"

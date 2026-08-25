@@ -173,7 +173,7 @@ class ReplayPlugin:
         if reason_value in {"superseded", "runtime_stopped"}:
             await self._request_completion(
                 outcome="cancelled",
-                reason_code="replay.cancelled",
+                reason_code="REPLAY_CANCELLED",
                 summary={"stop_reason": reason_value},
             )
 
@@ -197,7 +197,7 @@ class ReplayPlugin:
         except ReplayCancelled:
             await self._request_completion(
                 outcome="cancelled",
-                reason_code="replay.cancelled",
+                reason_code="REPLAY_CANCELLED",
                 summary={},
             )
         except Exception as error:
@@ -205,7 +205,7 @@ class ReplayPlugin:
                 self._publish("failed", {"error_type": type(error).__name__})
             await self._request_completion(
                 outcome="failed",
-                reason_code="replay.failed",
+                reason_code="REPLAY_FAILED",
                 summary={"error_type": type(error).__name__},
             )
         else:
@@ -220,13 +220,13 @@ class ReplayPlugin:
             except Exception as error:
                 await self._request_completion(
                     outcome="failed",
-                    reason_code="replay.failed",
+                    reason_code="REPLAY_FAILED",
                     summary={"error_type": type(error).__name__},
                 )
             else:
                 await self._request_completion(
                     outcome="succeeded",
-                    reason_code="replay.completed",
+                    reason_code="REPLAY_COMPLETED",
                     summary=values,
                 )
 

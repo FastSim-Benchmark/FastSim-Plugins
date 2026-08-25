@@ -12,7 +12,7 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
     index = component_index()
     manifest = index.with_name("replay.yaml")
     digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    assert digest == "3ffd3818b9a919e33eb23eb6a6e5664a7240aa36984edf0265983fb799267b8f"
+    assert digest == "327eda9b41a4f49a35ef7e6e23b39f2fffa39ab95919aa938ea19d4fd24e2cf8"
     index_text = index.read_text(encoding="utf-8")
     manifest_text = manifest.read_text(encoding="utf-8")
     assert digest in index_text

@@ -129,9 +129,12 @@ session ID、generation、world dependency、observation reference、目标 enti
 
 Replay 只会在所有新的终态结果明确之后请求一次结束：
 
-- 全部检查和结果通过：`succeeded / replay.completed`；
-- 兼容、接受、执行或结果失败：`failed / replay.failed`；
-- 托管取消或 Server 替换：`cancelled / replay.cancelled`。
+- 全部检查和结果通过：`succeeded / REPLAY_COMPLETED`；
+- 兼容、接受、执行或结果失败：`failed / REPLAY_FAILED`；
+- 托管取消或 Server 替换：`cancelled / REPLAY_CANCELLED`。
+
+以上均为精确的 Core `RunCompletionRequest` 值。稳定的大写原因码会直接在生命周期边界校验，
+而不是由插件自定义的相似类型转换。
 
 `stop()` 与 `close()` 均可重复调用。清理阶段会取消正在执行的 chunk，并关闭新建的控制会话。
 
@@ -139,11 +142,9 @@ Replay 只会在所有新的终态结果明确之后请求一次结束：
 
 Phase 03A 已覆盖：离线 seek 与解码、完整性失败、大小限制、FIFO/设备/符号链接/路径替换攻击、
 JSON 边界、applied frame 禁入、目标预检、新 authority 重绑定、顺序执行、录制时序抢占、终态结果、
-取消、只请求一次结束、Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装，以及真实 Core
-`ControlChunkExecutor` 的绝对时刻抢占。
+取消、精确 Core 结束请求、只请求一次结束、Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装、
+针对当前 Core Wheel 的已安装 Wheel 托管发现，以及真实 Core `ControlChunkExecutor` 的绝对时刻抢占。
 
-以下发布门禁不属于本包当前阶段，仍需在后续集成中完成：
+剩余的集成发布门禁不属于本包当前阶段：
 
-- Core 最终版 `run.lifecycle.request_completion` 与 terminal coordinator；
-- 针对该 Core 服务的已安装 Wheel 托管 conformance；
 - DROID 在 Isaac Lab 中录制源数据，并分别在 Isaac Lab、MuJoCo、PyBullet 中 Replay + Record。

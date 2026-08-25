@@ -373,7 +373,7 @@ class FakeLifecycle:
 
     async def request_completion(self, request):
         assert request.schema == "fastsim-run-completion-request/1"
-        assert request.reason_code in {"replay.completed", "replay.failed", "replay.cancelled"}
+        assert request.reason_code in {"REPLAY_COMPLETED", "REPLAY_FAILED", "REPLAY_CANCELLED"}
         self.requests.append(request)
         return SimpleNamespace(won=True)
 

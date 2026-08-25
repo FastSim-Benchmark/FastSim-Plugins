@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from fastsim.api.recording import TerminalSemanticCut
 from fastsim_recording_format import GapRecord
 
 from .lanes import BoundedLane
@@ -37,30 +38,6 @@ class Subscription(Protocol):
     def get(self, timeout: float | None = None) -> object: ...
 
     def close(self) -> None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class TerminalSemanticCut:
-    last_record_sequence: int
-    last_lifecycle_sequence: int
-    last_control_audit_sequence: int
-    last_plugin_event_sequence: int
-    last_observation_sequence: int
-
-    def __post_init__(self) -> None:
-        for name in self.__dataclass_fields__:
-            value = getattr(self, name)
-            minimum = 1 if name == "last_record_sequence" else 0
-            if type(value) is not int or value < minimum:
-                raise ValueError(f"TerminalSemanticCut.{name} is invalid")
-
-    def source_target(self, source: str) -> int:
-        return {
-            SOURCE_LIFECYCLE: self.last_lifecycle_sequence,
-            SOURCE_CONTROL: self.last_control_audit_sequence,
-            SOURCE_EVENTS: self.last_plugin_event_sequence,
-            SOURCE_OBSERVATIONS: self.last_observation_sequence,
-        }[source]
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +95,7 @@ class TerminalCutTracker:
             if sequence != previous + 1:
                 raise RuntimeError(f"{source} source sequence {sequence} does not follow {previous}")
             cut = self._cut
-            if cut is not None and sequence > cut.source_target(source):
+            if cut is not None and sequence > _cut_source_target(cut, source):
                 raise RuntimeError(f"{source} source advanced beyond TerminalSemanticCut")
             self._latest[source] = sequence
             self._update_ready_locked()
@@ -130,21 +107,21 @@ class TerminalCutTracker:
                     raise RuntimeError("TerminalSemanticCut changed after publication")
                 return
             for source in self._latest:
-                if self._latest[source] > cut.source_target(source):
+                if self._latest[source] > _cut_source_target(cut, source):
                     raise RuntimeError(f"TerminalSemanticCut is behind consumed {source} source")
             self._cut = cut
             self._update_ready_locked()
 
     def source_complete(self, source: str) -> bool:
         with self._lock:
-            return self._cut is not None and self._latest[source] == self._cut.source_target(source)
+            return self._cut is not None and self._latest[source] == _cut_source_target(self._cut, source)
 
     def wait_ready(self, timeout: float) -> bool:
         return self._ready.wait(timeout)
 
     def _update_ready_locked(self) -> None:
         if self._cut is not None and all(
-            self._latest[source] == self._cut.source_target(source) for source in self._latest
+            self._latest[source] == _cut_source_target(self._cut, source) for source in self._latest
         ):
             self._ready.set()
 
@@ -355,17 +332,16 @@ def translate_lifecycle(value: object) -> PumpEmission:
         if not isinstance(details, Mapping):
             raise RuntimeError("TerminalSemanticCut lifecycle details must be a mapping")
         terminal = TerminalSemanticCut(
-            last_record_sequence=_positive(details.get("last_record_sequence"), "cut last_record_sequence"),
-            last_lifecycle_sequence=_nonnegative(
-                details.get("last_lifecycle_sequence"), "cut last_lifecycle_sequence"
-            ),
-            last_control_audit_sequence=_nonnegative(
+            run_id=str(getattr(value, "run_id", "")),
+            record_sequence=_nonnegative(details.get("last_record_sequence"), "cut last_record_sequence"),
+            lifecycle_sequence=_nonnegative(details.get("last_lifecycle_sequence"), "cut last_lifecycle_sequence"),
+            control_audit_sequence=_nonnegative(
                 details.get("last_control_audit_sequence"), "cut last_control_audit_sequence"
             ),
-            last_plugin_event_sequence=_nonnegative(
+            plugin_event_sequence=_nonnegative(
                 details.get("last_plugin_event_sequence"), "cut last_plugin_event_sequence"
             ),
-            last_observation_sequence=_nonnegative(
+            observation_sequence=_nonnegative(
                 details.get("last_observation_sequence"), "cut last_observation_sequence"
             ),
         )
@@ -411,6 +387,15 @@ def _clock(committed: object) -> tuple[int, int, float]:
         _nonnegative(getattr(committed, "sim_tick", None), "committed tick"),
         _optional_nonnegative_float(getattr(committed, "sim_time_s", None)) or 0.0,
     )
+
+
+def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
+    return {
+        SOURCE_LIFECYCLE: cut.lifecycle_sequence,
+        SOURCE_CONTROL: cut.control_audit_sequence,
+        SOURCE_EVENTS: cut.plugin_event_sequence,
+        SOURCE_OBSERVATIONS: cut.observation_sequence,
+    }[source]
 
 
 def _observation_value_bound(sample: object) -> int:

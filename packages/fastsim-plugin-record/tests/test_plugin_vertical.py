@@ -8,8 +8,13 @@ from collections import deque
 from dataclasses import dataclass
 
 import pytest
+from fastsim.api.output import RunOutputCommitReceipt
+from fastsim.api.recording import RunCompletionRequest, RunTerminalPolicy
+from fastsim.application.recording_services import RunLifecycleEnvelope
+from fastsim.application.terminal import RunTerminalCoordinator
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginRuntimeContext, PluginServices, PluginStopReason
+from fastsim.runtime import CommittedTickEnvelope
 from fastsim_recording_format import FSRReader
 
 from fastsim_plugin_record.model import CaptureItem, LaneName, StreamSpec
@@ -39,7 +44,7 @@ def runtime_config(*, observation_mode: str = "none") -> dict[str, object]:
             "cameras": {},
         },
         "queues": {
-            "critical": {"max_items": 64, "max_bytes": 1_048_576, "overload": "fail_run"},
+            "critical": {"max_items": 64, "max_bytes": 8_388_608, "overload": "fail_run"},
             "numeric": {"max_items": 8, "max_bytes": 1_048_576, "overload": "fail_run"},
             "media": {"max_items": 8, "max_bytes": 1_048_576, "overload": "fail_run"},
         },
@@ -147,6 +152,39 @@ class FakeLifecycleService:
         return self.handle
 
 
+class ActiveToken:
+    def require_active(self, service_id: str) -> None:
+        assert service_id == "fastsim.run.lifecycle@1"
+
+
+class CoordinatorLifecycleService:
+    service_id = "fastsim.run.lifecycle@1"
+
+    def __init__(self, bootstrap: tuple[object, ...], coordinator: RunTerminalCoordinator) -> None:
+        self.subscription = FakeSubscription(bootstrap)
+        self.coordinator = coordinator
+        self.handle: object | None = None
+        self.token = ActiveToken()
+
+    def subscribe(self, **kwargs: object) -> FakeSubscription:
+        assert kwargs["replay_history"] is True
+        assert kwargs["from_record_sequence"] == 1
+        return self.subscription
+
+    def register_finalizer(self, request: object) -> object:
+        self.handle = self.coordinator.register_finalizer(
+            "record",
+            "data_consumer",
+            request,
+            token=self.token,
+            service_id=self.service_id,
+        )
+        return self.handle
+
+    def request_completion(self, request: RunCompletionRequest) -> object:
+        return self.coordinator.request_completion("record", request)
+
+
 class FakeSourceService:
     def __init__(self, service_id: str, *, fail_subscribe: bool = False) -> None:
         self.service_id = service_id
@@ -184,6 +222,9 @@ class FakeWriteLease:
         self.buffer = io.BytesIO()
         self.worker: int | None = None
         self.closed = False
+        self.stall = threading.Event()
+        self.write_stalled = threading.Event()
+        self.release_write = threading.Event()
 
     @property
     def bytes_written(self) -> int:
@@ -195,6 +236,9 @@ class FakeWriteLease:
 
     def write(self, data: memoryview) -> int:
         assert threading.get_ident() == self.worker
+        if self.stall.is_set():
+            self.write_stalled.set()
+            assert self.release_write.wait(5.0)
         return self.buffer.write(data)
 
     def flush(self) -> None:
@@ -243,12 +287,6 @@ class FakeReadbackLease:
         self.closed = True
 
 
-@dataclass(frozen=True)
-class FakeCommitReceipt:
-    logical_name: str
-    bytes_written: int
-
-
 class FakeTransaction:
     def __init__(self, *, fail_open: bool = False, corrupt_readback: bool = False) -> None:
         self.transaction_id = "tx-1"
@@ -281,13 +319,24 @@ class FakeTransaction:
         assert self.readback is not None and self.readback.closed
         self.validation = receipt
 
-    def commit(self) -> FakeCommitReceipt:
+    def commit(self) -> RunOutputCommitReceipt:
         assert self.validation is not None
         self.commits += 1
-        return FakeCommitReceipt(self.logical_name, self.lease.bytes_written)
+        content = self.lease.buffer.getvalue()
+        return RunOutputCommitReceipt(
+            run_id="run-1",
+            plugin_instance="record",
+            transaction_id=self.transaction_id,
+            logical_name=self.logical_name,
+            format="fastsim-recording/1",
+            bytes_written=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+            committed_monotonic_ns=1,
+        )
 
     def abort(self, reason_code: str = "PLUGIN_ABORTED") -> object:
         self.aborts.append(reason_code)
+        self.lease.release_write.set()
         self.lease.force_close()
         return reason_code
 
@@ -312,7 +361,7 @@ class FakeOutputService:
 class Harness:
     plugin: RecordPlugin
     context: PluginRuntimeContext
-    lifecycle: FakeLifecycleService
+    lifecycle: FakeLifecycleService | CoordinatorLifecycleService
     control: FakeSourceService
     events: FakeSourceService
     observations: FakeSourceService | None
@@ -340,6 +389,93 @@ def capture(
     return PumpEmission(value, source_name, source, cut)
 
 
+def lifecycle_envelope(
+    *,
+    record_sequence: int,
+    lifecycle_sequence: int,
+    event_kind: str,
+    details: dict[str, object] | None = None,
+) -> RunLifecycleEnvelope:
+    committed = CommittedTickEnvelope(
+        run_id="run-1",
+        generation=1,
+        sim_tick=0,
+        sim_time_s=0.0,
+        observation_sequence=1,
+        captured_monotonic_ns=1,
+    )
+    return RunLifecycleEnvelope(
+        record_sequence=record_sequence,
+        lifecycle_sequence=lifecycle_sequence,
+        run_id="run-1",
+        plan_digest="b" * 64,
+        event_kind=event_kind,
+        runtime_state="paused" if event_kind == "terminal_semantic_cut" else "ready",
+        published_monotonic_ns=lifecycle_sequence,
+        committed=committed,
+        details=freeze({} if details is None else details),
+    )
+
+
+def coordinator_harness(
+    coordinator: RunTerminalCoordinator,
+    *,
+    corrupt_readback: bool = False,
+) -> tuple[Harness, CoordinatorLifecycleService]:
+    lifecycle = CoordinatorLifecycleService(
+        (
+            lifecycle_envelope(
+                record_sequence=1,
+                lifecycle_sequence=1,
+                event_kind="prepared",
+            ),
+        ),
+        coordinator,
+    )
+    control = FakeSourceService("fastsim.control.audit@1")
+    events = FakeSourceService("fastsim.event.subscribe@1")
+    manifest = FakeManifestService()
+    output = FakeOutputService(corrupt_readback=corrupt_readback)
+    plugin_binding = binding()
+    context = PluginRuntimeContext(
+        "run-1",
+        "b" * 64,
+        plugin_binding,
+        PluginServices(
+            {
+                "control.audit": control,
+                "event.subscribe": events,
+                "run.lifecycle": lifecycle,
+                "run.manifest": manifest,
+                "run.output": output,
+            }
+        ),
+    )
+    target = Harness(RecordPlugin(plugin_binding), context, lifecycle, control, events, None, output)
+    return target, lifecycle
+
+
+def emit_terminal_cut(target: Harness) -> TerminalSemanticCut:
+    target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
+    target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 3, 1, SOURCE_EVENTS))
+    cut = TerminalSemanticCut("run-1", 4, 2, 1, 1, 0)
+    target.lifecycle.subscription.emit(
+        lifecycle_envelope(
+            record_sequence=4,
+            lifecycle_sequence=2,
+            event_kind="terminal_semantic_cut",
+            details={
+                "last_record_sequence": 4,
+                "last_lifecycle_sequence": 2,
+                "last_control_audit_sequence": 1,
+                "last_plugin_event_sequence": 1,
+                "last_observation_sequence": 0,
+            },
+        )
+    )
+    return cut
+
+
 def harness(
     *,
     fail_lifecycle: bool = False,
@@ -362,11 +498,7 @@ def harness(
     events = FakeSourceService("fastsim.event.subscribe@1", fail_subscribe=fail_events)
     manifest = FakeManifestService(fail_get=fail_manifest, observations=observation_manifest)
     output = FakeOutputService(fail_begin=fail_begin, fail_open=fail_open, corrupt_readback=corrupt_readback)
-    observations = (
-        FakeSourceService("fastsim.observations@1")
-        if observation_manifest
-        else None
-    )
+    observations = FakeSourceService("fastsim.observations@1") if observation_manifest else None
     plugin_binding = binding(observation_mode=observation_mode)
     service_values: dict[str, object] = {
         "control.audit": control,
@@ -412,7 +544,7 @@ def test_strict_fake_service_vertical_bootstrap_cut_readback_commit_and_idempote
     asyncio.run(target.plugin.start())
     target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
     target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 3, 1, SOURCE_EVENTS))
-    cut = TerminalSemanticCut(4, 2, 1, 1, 0)
+    cut = TerminalSemanticCut("run-1", 4, 2, 1, 1, 0)
     target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 4, 2, SOURCE_LIFECYCLE, cut=cut))
     target.lifecycle.handle.activate()
     asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
@@ -424,9 +556,7 @@ def test_strict_fake_service_vertical_bootstrap_cut_readback_commit_and_idempote
     validation = target.output.transaction.validation
     assert validation is not None
     assert validation.validated_bytes == len(target.output.transaction.lease.buffer.getvalue())
-    assert validation.content_sha256 == hashlib.sha256(
-        target.output.transaction.lease.buffer.getvalue()
-    ).hexdigest()
+    assert validation.content_sha256 == hashlib.sha256(target.output.transaction.lease.buffer.getvalue()).hexdigest()
     reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
     assert [item.record_sequence for item in reader.records()] == [1, 2, 3, 4]
     assert reader.footer.last_record_sequence == 4
@@ -439,7 +569,7 @@ def test_corrupt_readback_aborts_incomplete_and_completes_failed_finalizer() -> 
     asyncio.run(target.plugin.prepare(target.context))
     target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
     target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 3, 1, SOURCE_EVENTS))
-    cut = TerminalSemanticCut(4, 2, 1, 1, 0)
+    cut = TerminalSemanticCut("run-1", 4, 2, 1, 1, 0)
     target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 4, 2, SOURCE_LIFECYCLE, cut=cut))
     target.lifecycle.handle.activate()
     asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
@@ -471,9 +601,7 @@ def test_all_numeric_with_no_declared_channels_requires_no_observation_grant() -
 def test_observation_subscription_requests_atomic_history_and_live_bootstrap() -> None:
     target = harness(
         observation_mode="all_numeric",
-        observation_manifest=(
-            {"key": "robot.joint_position", "schema": "robot.joint_position@1"},
-        ),
+        observation_manifest=({"key": "robot.joint_position", "schema": "robot.joint_position@1"},),
     )
     asyncio.run(target.plugin.prepare(target.context))
     assert target.observations is not None
@@ -505,7 +633,7 @@ def test_pump_path_never_invokes_any_stream_encoder(monkeypatch: pytest.MonkeyPa
     asyncio.run(target.plugin.prepare(target.context))
     target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
     target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 3, 1, SOURCE_EVENTS))
-    cut = TerminalSemanticCut(4, 2, 1, 1, 0)
+    cut = TerminalSemanticCut("run-1", 4, 2, 1, 1, 0)
     target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 4, 2, SOURCE_LIFECYCLE, cut=cut))
     target.lifecycle.handle.activate()
     asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
@@ -514,3 +642,164 @@ def test_pump_path_never_invokes_any_stream_encoder(monkeypatch: pytest.MonkeyPa
     assert authority_thread not in calls
     assert not pump_threads.intersection(calls)
     asyncio.run(target.plugin.close())
+
+
+@pytest.mark.parametrize(
+    ("requested_outcome", "stop_reason", "footer_status", "final_outcome", "outcome_source"),
+    [
+        ("succeeded", PluginStopReason.COMPLETED, "complete", "succeeded", "completion_request"),
+        ("failed", PluginStopReason.FAILED, "failed", "failed", "completion_request"),
+        ("cancelled", PluginStopReason.SUPERSEDED, "cancelled", "cancelled", "completion_request"),
+        (None, PluginStopReason.RUNTIME_STOPPED, "stopped", "cancelled", "user_api"),
+    ],
+)
+def test_real_core_finalizer_and_terminal_cut_commit_exact_outcome(
+    requested_outcome: str | None,
+    stop_reason: PluginStopReason,
+    footer_status: str,
+    final_outcome: str,
+    outcome_source: str,
+) -> None:
+    async def scenario() -> None:
+        coordinator = RunTerminalCoordinator(
+            run_id="run-1",
+            plan_digest="b" * 64,
+            policy=RunTerminalPolicy(global_deadline_s=5.0, per_consumer_cap_s=3.0, cleanup_reserve_s=1.0),
+            schedule_winner=lambda: None,
+        )
+        target, lifecycle = coordinator_harness(coordinator)
+        await target.plugin.prepare(target.context)
+        await target.plugin.start()
+        if requested_outcome is not None:
+            coordinator.request_completion(
+                "mission",
+                RunCompletionRequest(
+                    "mission-terminal",
+                    requested_outcome,
+                    "MISSION_TERMINAL",
+                ),
+            )
+        cut = emit_terminal_cut(target)
+        coordinator.begin_terminal()
+        coordinator.set_terminal_cut(cut)
+        coordinator.activate_finalizers()
+        await target.plugin.stop(stop_reason)
+
+        snapshot = coordinator.snapshot()
+        assert lifecycle.handle is not None
+        assert snapshot.terminal_cut is cut
+        assert snapshot.finalizers[0].result is not None
+        assert snapshot.finalizers[0].result.status == "succeeded"
+        assert snapshot.finalizers[0].result.reason_code == "RECORD_COMMITTED"
+        assert len(snapshot.finalizers[0].result.output_commit_receipts) == 1
+        outcome = coordinator.finalize_outcome()
+        assert outcome.outcome == final_outcome
+        assert outcome.source == outcome_source
+
+        reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
+        assert reader.footer.completion["status"] == footer_status
+        assert reader.footer.last_record_sequence == cut.record_sequence
+        await target.plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_real_core_required_record_failure_overrides_success() -> None:
+    async def scenario() -> None:
+        coordinator = RunTerminalCoordinator(
+            run_id="run-1",
+            plan_digest="b" * 64,
+            policy=RunTerminalPolicy(global_deadline_s=5.0, per_consumer_cap_s=3.0, cleanup_reserve_s=1.0),
+            schedule_winner=lambda: None,
+        )
+        target, _ = coordinator_harness(coordinator, corrupt_readback=True)
+        await target.plugin.prepare(target.context)
+        await target.plugin.start()
+        coordinator.request_completion(
+            "mission",
+            RunCompletionRequest("mission-success", "succeeded", "MISSION_COMPLETED"),
+        )
+        cut = emit_terminal_cut(target)
+        coordinator.begin_terminal()
+        coordinator.set_terminal_cut(cut)
+        coordinator.activate_finalizers()
+        await target.plugin.stop(PluginStopReason.COMPLETED)
+
+        result = coordinator.snapshot().finalizers[0].result
+        assert result is not None and result.status == "failed"
+        assert result.reason_code == "RECORD_FINALIZE_FAILED"
+        outcome = coordinator.finalize_outcome()
+        assert outcome.outcome == "failed"
+        assert outcome.source == "required_finalizer"
+        assert target.output.transaction.commits == 0
+        assert target.output.transaction.aborts == ["RECORD_FINALIZE_FAILED"]
+        await target.plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_finalizer_cancellation_quarantines_output_and_core_marks_timeout() -> None:
+    async def scenario() -> None:
+        coordinator = RunTerminalCoordinator(
+            run_id="run-1",
+            plan_digest="b" * 64,
+            policy=RunTerminalPolicy(global_deadline_s=2.0, per_consumer_cap_s=1.0, cleanup_reserve_s=0.5),
+            schedule_winner=lambda: None,
+        )
+        target, _ = coordinator_harness(coordinator)
+        await target.plugin.prepare(target.context)
+        await target.plugin.start()
+        coordinator.request_completion(
+            "mission",
+            RunCompletionRequest("mission-success", "succeeded", "MISSION_COMPLETED"),
+        )
+        cut = emit_terminal_cut(target)
+        target.output.transaction.lease.stall.set()
+        coordinator.begin_terminal()
+        coordinator.set_terminal_cut(cut)
+        coordinator.activate_finalizers()
+
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(target.plugin.stop(PluginStopReason.COMPLETED), timeout=0.02)
+        # The cancelled plugin does not call the public unbounded abort path.  Core
+        # owns revocation and quarantines the outstanding lease under its absolute
+        # terminal deadline; this fake performs that exact cleanup step.
+        target.output.transaction.abort("FINALIZER_TIMEOUT")
+        assert target.output.transaction.aborts == ["FINALIZER_TIMEOUT"]
+        assert target.output.transaction.commits == 0
+        coordinator.synthesize_unfinished("record", "FINALIZER_TIMEOUT")
+        result = coordinator.snapshot().finalizers[0].result
+        assert result is not None and result.reason_code == "FINALIZER_TIMEOUT"
+        outcome = coordinator.finalize_outcome()
+        assert outcome.outcome == "failed"
+        assert outcome.source == "required_finalizer"
+        await target.plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_capture_pump_failure_requests_core_completion_without_waiting_for_stop() -> None:
+    async def scenario() -> None:
+        coordinator = RunTerminalCoordinator(
+            run_id="run-1",
+            plan_digest="b" * 64,
+            policy=RunTerminalPolicy(),
+            schedule_winner=lambda: None,
+        )
+        target, _ = coordinator_harness(coordinator)
+        await target.plugin.prepare(target.context)
+        await target.plugin.start()
+        target.control.subscription.emit(object())
+        for _ in range(100):
+            winner = coordinator.winner
+            if winner is not None:
+                break
+            await asyncio.sleep(0.005)
+        winner = coordinator.winner
+        assert winner is not None
+        assert winner.requester_instance == "record"
+        assert winner.outcome == "failed"
+        assert winner.reason_code == "RECORD_CAPTURE_FAILED"
+        await target.plugin.close()
+
+    asyncio.run(scenario())

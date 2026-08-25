@@ -14,10 +14,11 @@ recording cost only when `plugin://fastsim/record` is selected.
 ## Status
 
 Version `0.1.0` implements the Record-side data plane and is tested against FastSim
-`0.1.0a3` source and wheel boundaries. The complete live `CompositionRoot` path is not
-yet a release claim: the opaque output-readback contract is connected and passes a
-real Core transaction test, but the same release wheel must also contain the pending
-required-finalizer and terminal semantic cut contracts.
+`0.1.0a3` source and Wheel boundaries. It uses Core's exact
+`FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
+commits only after consuming every selected source through the cut, and reports its
+required finalizer result back to the Core terminal coordinator. The remaining release
+gate is real-backend DROID recording and cross-backend Replay evidence.
 
 Camera capture is also intentionally rejected for now. It requires Core to publish
 individually stamped camera-channel envelopes so numeric and media lanes can remain
@@ -164,7 +165,10 @@ limit is reached:
 
 Generation changes close the current batch. Finalization always flushes the remaining
 partial batch. A slow or stalled output cannot block simulation publication; required
-queue overflow is latched as a fatal recording error.
+queue overflow is latched as a fatal recording error. An enabled-only monitor turns a
+latched pump, lane, or worker error into one normal Core completion request. If another
+source already won completion, the required finalizer still reports the failure and
+prevents false success.
 
 ## Output, validation, and failure behavior
 
@@ -191,6 +195,11 @@ finalization aborts the output transaction. Preservation and publication of an
 a plugin-selected host path. The authored `preserve_incomplete` field currently must
 remain `true` and does not override deployment policy.
 
+When the Host cancels a finalizer at its absolute deadline, Record cancels its pumps
+and writer but does not call the public unbounded transaction-abort path. Core owns the
+deadline-bounded lease revocation and incomplete-file quarantine. This keeps a stalled
+filesystem from converting terminal cleanup into an unbounded application wait.
+
 ## Verification
 
 From the `fastsim-plugins` repository:
@@ -212,11 +221,13 @@ python -m build
 ```
 
 The current package suite covers bounded overload and exact gaps, concurrent loss
-accounting, global ordered merge, all four batch-flush paths, slow and stalled writers,
-worker-only encoding, startup-history replay against real Core source objects,
+accounting, global ordered merge, reset-generation seek, all four batch-flush paths,
+slow and stalled writers, worker-only encoding, startup-history replay against real
+Core source objects, exact terminal cuts, normal/failed/cancelled/stopped completion,
+required-finalizer precedence, finalizer timeout, capture-failure propagation,
 fault-injected prepare cleanup, corrupt readback, exact lease identity, idempotent
-stop/close, wheel installation, and entry-point discovery. Real simulator Record and
-cross-backend Replay evidence belongs to the later integrated acceptance phase.
+stop/close, Wheel installation, and entry-point discovery. Real simulator Record and
+cross-backend Replay evidence belongs to the integrated backend acceptance phase.
 
 ## License and authorship
 
