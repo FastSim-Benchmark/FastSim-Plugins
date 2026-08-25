@@ -5,6 +5,7 @@ from .contract import (
     ApplicationControlOperationProtocol,
     ApplicationControlProtocol,
     FastSimApplicationProtocol,
+    ParticleFluidFrame,
     RgbFrame,
     ServerSettings,
 )
@@ -13,6 +14,7 @@ __all__ = (
     "ApplicationControlOperationProtocol",
     "ApplicationControlProtocol",
     "FastSimApplicationProtocol",
+    "ParticleFluidFrame",
     "RgbFrame",
     "ServerSettings",
     "create_http_app",

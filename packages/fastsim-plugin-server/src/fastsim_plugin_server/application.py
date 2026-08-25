@@ -6,15 +6,29 @@ import asyncio
 import inspect
 import json
 import math
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from enum import Enum
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, Literal, NoReturn, TypeVar
 
-from fastapi import Body, FastAPI, Header, Path, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
-from fastsim.api import FrameQueryError, SceneGeometryError, SceneQueryError, SimulationQueryError
+from fastsim.api import (
+    FrameKind,
+    FrameQuery,
+    FrameQueryError,
+    GeometryMotionClass,
+    GeometryPurpose,
+    GeometryQuery,
+    GeometryRepresentation,
+    SceneGeometryError,
+    SceneQuery,
+    SceneQueryError,
+    SimulationQueryError,
+)
 from fastsim.control import (
     ActuatorResource,
     CommandSpaceId,
@@ -28,24 +42,39 @@ from fastsim.runtime import EntityId
 from starlette.exceptions import HTTPException as StarletteHttpException
 
 from .codecs import (
+    MAX_PNG_BYTES,
     MAX_PORTABLE_JSON_BYTES,
     MAX_PORTABLE_STRING_BYTES,
     NOT_HANDLED,
     PublicCodecError,
     PublicPayloadTooLargeError,
     chunk_result_summary,
+    encode_catalog_page,
     encode_known_public,
+    encode_plugin_instance_status,
+    geometry_resource_metadata,
+    normalize_particle_fluid,
     normalize_rgb_frame,
+    rgb24_to_png,
 )
-from .contract import FastSimApplicationProtocol, JsonValue, RgbFrame, ServerSettings
+from .contract import FastSimApplicationProtocol, JsonValue, ParticleFluidFrame, RgbFrame, ServerSettings
 from .gateway import HttpGateway
-from .models import EmptyRequest, JointPathRequest, PhysicalTracksRequest, StepRequest, validate_idempotency_key
+from .models import (
+    ApiErrorResponse,
+    EmptyRequest,
+    JointPathRequest,
+    PhysicalTracksRequest,
+    StepRequest,
+    validate_idempotency_key,
+)
 from .operations import (
     IdempotencyConflictError,
     OperationContext,
+    OperationDrainTimeoutError,
     OperationNotCancellableError,
     OperationNotFoundError,
     OperationRegistry,
+    OperationState,
     RegistryClosedError,
     RegistryFullError,
     request_fingerprint,
@@ -54,10 +83,102 @@ from .operations import (
 API_VERSION = "fastsim-http/1"
 _ENTITY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$"
 _CAMERA_ENTITY_PATTERN = r"^sensors\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
+_FLUID_ENTITY_PATTERN = r"^fluids\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
+_QUERY_ITEM_LIMIT = 256
+_PLUGIN_EVENT_HISTORY_LIMIT = 10_000
+_GEOMETRY_RANGE_LIMIT_BYTES = 64 * 1024 * 1024
 _EmptyBody = Annotated[EmptyRequest | None, Body()]
 _StepBody = Annotated[StepRequest | None, Body()]
 _IdempotencyHeader = Annotated[str | None, Header(alias="Idempotency-Key")]
 _RequiredIdempotencyHeader = Annotated[str, Header(alias="Idempotency-Key")]
+_QueryTimeout = Annotated[float | None, Query(gt=0.0, le=3600.0)]
+_RangeHeader = Annotated[str | None, Header(alias="Range", max_length=128)]
+_FilterValues = Annotated[list[str] | None, Query()]
+_OperationStateFilter = Annotated[
+    Literal["queued", "running", "cancellation_requested", "succeeded", "failed", "cancelled"] | None,
+    Query(),
+]
+_COMMON_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    status: {"model": ApiErrorResponse, "description": description}
+    for status, description in {
+        400: "Malformed HTTP request",
+        408: "Request body deadline exceeded",
+        401: "Bearer authentication required",
+        403: "Access denied",
+        404: "Resource not found",
+        409: "State or idempotency conflict",
+        413: "Request or response exceeds a hard bound",
+        416: "Requested byte range is unavailable",
+        422: "Request does not match fastsim-http/1",
+        429: "HTTP concurrency capacity exhausted",
+        500: "Internal or integrity failure",
+        501: "Capability unavailable",
+        503: "Application or server unavailable",
+        504: "Bounded operation or application open timed out",
+    }.items()
+}
+_BINARY_SCHEMA: dict[str, Any] = {"schema": {"type": "string", "format": "binary"}}
+_FRAME_HEADERS: dict[str, dict[str, Any]] = {
+    "X-FastSim-Run-Id": {"description": "Immutable Run identity", "schema": {"type": "string"}},
+    "X-FastSim-Entity-Id": {"description": "Requested entity identity", "schema": {"type": "string"}},
+    "X-FastSim-Generation": {"description": "Run generation", "schema": {"type": "integer"}},
+    "X-FastSim-Tick": {"description": "Committed simulation tick", "schema": {"type": "integer"}},
+    "X-FastSim-Sim-Time-S": {
+        "description": "Committed simulation time in seconds",
+        "schema": {"type": "number"},
+    },
+}
+_RGB_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Packed row-major sRGB RGB24 frame",
+        "content": {"application/vnd.fastsim.rgb24": _BINARY_SCHEMA},
+        "headers": _FRAME_HEADERS,
+    }
+}
+_PNG_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Lossless non-interlaced RGB PNG frame",
+        "content": {"image/png": _BINARY_SCHEMA},
+        "headers": _FRAME_HEADERS,
+    }
+}
+_PARTICLE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Little-endian float64 positions followed by velocities",
+        "content": {"application/vnd.fastsim.particle-fluid-f64": _BINARY_SCHEMA},
+        "headers": _FRAME_HEADERS,
+    }
+}
+_GEOMETRY_RESOURCE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Complete immutable geometry resource",
+        "content": {"application/octet-stream": _BINARY_SCHEMA},
+        "headers": {
+            "Accept-Ranges": {"schema": {"type": "string"}},
+            "X-FastSim-Geometry-Id": {"schema": {"type": "string"}},
+            "X-FastSim-Content-SHA256": {"schema": {"type": "string"}},
+            "X-FastSim-Total-Bytes": {"schema": {"type": "integer"}},
+        },
+    },
+    206: {
+        "description": "Bounded immutable geometry resource byte range",
+        "content": {"application/octet-stream": _BINARY_SCHEMA},
+        "headers": {
+            "Accept-Ranges": {"schema": {"type": "string"}},
+            "Content-Range": {"schema": {"type": "string"}},
+            "X-FastSim-Geometry-Id": {"schema": {"type": "string"}},
+            "X-FastSim-Content-SHA256": {"schema": {"type": "string"}},
+            "X-FastSim-Total-Bytes": {"schema": {"type": "integer"}},
+        },
+    },
+    416: {
+        "model": ApiErrorResponse,
+        "description": "Requested immutable byte range is unavailable",
+        "headers": {
+            "Content-Range": {"schema": {"type": "string"}},
+        },
+    },
+}
 
 
 class ApiError(RuntimeError):
@@ -68,12 +189,14 @@ class ApiError(RuntimeError):
         message: str,
         *,
         choices: Sequence[str] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.choices = tuple(choices) if choices else ()
+        self.headers = dict(headers) if headers else {}
 
 
 class _ServerController:
@@ -92,7 +215,16 @@ class _ServerController:
         self._application_open_lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
         self._mutation_lock = asyncio.Lock()
+        self._shutdown_lock = asyncio.Lock()
         self._draining = False
+        self._application_closed = False
+        self._open_failed = False
+        self._lifecycle_transition: str | None = None
+        self._binary_lock = asyncio.Lock()
+        self._binary_in_flight = 0
+        self._read_condition = asyncio.Condition()
+        self._active_application_reads = 0
+        self._read_barriers = 0
 
     async def open(self) -> None:
         # Listening and health checks do not create an application loop or open
@@ -104,6 +236,68 @@ class _ServerController:
             # the application before serving this ASGI app.
             self.ready = True
 
+    @property
+    def application_opened(self) -> bool:
+        return not self.settings.manage_application or self._entered
+
+    @property
+    def accepting_work(self) -> bool:
+        return (
+            self.live
+            and not self._application_closed
+            and not self._draining
+            and not self._open_failed
+            and self._lifecycle_transition is None
+        )
+
+    async def try_enter_binary(self) -> bool:
+        async with self._binary_lock:
+            if self._binary_in_flight >= self.settings.max_binary_requests:
+                return False
+            self._binary_in_flight += 1
+            return True
+
+    async def leave_binary(self) -> None:
+        async with self._binary_lock:
+            self._binary_in_flight -= 1
+
+    @asynccontextmanager
+    async def application_read(self) -> AsyncIterator[None]:
+        """Lease application state while terminal lifecycle work is excluded."""
+
+        async with self._read_condition:
+            if self._read_barriers:
+                raise ApiError(
+                    503,
+                    "application_reads_quiescing",
+                    "application reads are quiescing for a lifecycle transition",
+                )
+            self._active_application_reads += 1
+        try:
+            yield
+        finally:
+            async with self._read_condition:
+                self._active_application_reads -= 1
+                if self._active_application_reads == 0:
+                    self._read_condition.notify_all()
+
+    async def begin_read_barrier(self) -> None:
+        async with self._read_condition:
+            self._read_barriers += 1
+
+    async def end_read_barrier(self) -> None:
+        async with self._read_condition:
+            if self._read_barriers <= 0:
+                raise RuntimeError("application read barrier underflow")
+            self._read_barriers -= 1
+            if self._read_barriers == 0:
+                self._read_condition.notify_all()
+
+    async def wait_for_application_reads(self) -> None:
+        async with asyncio.timeout(self.settings.shutdown_timeout_s):
+            async with self._read_condition:
+                await self._read_condition.wait_for(lambda: self._active_application_reads == 0)
+
     async def ensure_application_open(self, *, allow_draining: bool = False) -> None:
         if not self.live or self._draining and not allow_draining:
             raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
@@ -113,54 +307,95 @@ class _ServerController:
             if not self.ready and not allow_draining:
                 raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
             return
-        async with self._application_open_lock:
-            if self._entered:
-                if not self.ready and not allow_draining:
-                    raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
-                return
-            try:
-                entered = await self.application.__aenter__()
-            except Exception:
-                self.ready = False
-                raise ApiError(
-                    503,
-                    "application_not_ready",
-                    "the FastSim application could not be opened",
-                ) from None
-            if entered is not None:
-                self.application = entered
-            self._entered = True
-            self.ready = True
+        try:
+            async with asyncio.timeout(self.settings.application_open_timeout_s):
+                async with self._application_open_lock:
+                    if self._entered:
+                        if not self.ready and not allow_draining:
+                            raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
+                        return
+                    entered = await self.application.__aenter__()
+                    if entered is not None:
+                        self.application = entered
+                    self._entered = True
+                    self.ready = True
+                    self._open_failed = False
+        except TimeoutError:
+            self.ready = False
+            self._open_failed = True
+            raise ApiError(
+                504,
+                "application_open_timeout",
+                "the FastSim application did not open before the configured deadline",
+            ) from None
+        except ApiError:
+            raise
+        except Exception:
+            self.ready = False
+            self._open_failed = True
+            raise ApiError(
+                503,
+                "application_not_ready",
+                "the FastSim application could not be opened",
+            ) from None
 
     async def close(self) -> None:
-        self.ready = False
-        await self.operations.shutdown(timeout_s=self.settings.shutdown_timeout_s)
+        async with self._shutdown_lock:
+            if not self.live:
+                return
+            await self.begin_read_barrier()
+            async with self._mutation_lock:
+                self.ready = False
+                self._draining = True
+            primary: BaseException | None = None
+            try:
+                await self.operations.shutdown(timeout_s=self.settings.shutdown_timeout_s)
+                await self.wait_for_application_reads()
+                if self.settings.manage_application and self._entered and not self._application_closed:
+                    async with self._lifecycle_lock:
+                        primary = await self._close_application()
+            except OperationDrainTimeoutError:
+                self.lifecycle_state = "failed"
+                raise
+            except TimeoutError as exc:
+                self.lifecycle_state = "failed"
+                raise OperationDrainTimeoutError("application reads did not drain during shutdown") from exc
+            finally:
+                self.live = False
+            if primary is not None:
+                raise primary
+
+    async def _close_application(self) -> BaseException | None:
+        """Stop and close the one public application without closing HTTP history."""
+
+        if self._application_closed:
+            self.lifecycle_state = "closed"
+            return None
         primary: BaseException | None = None
         try:
-            if self.settings.manage_application and self._entered:
-                # Pass the cleanup budget into the public facade.  Wrapping
-                # these calls in asyncio.wait_for would cancel only the caller
-                # bridge while the application-owned loop kept running.
-                try:
-                    await _call_cleanup(self.application.stop, self.settings.shutdown_timeout_s)
-                except BaseException as error:
-                    primary = error
-                close = getattr(self.application, "close", None)
-                try:
-                    if callable(close):
-                        await _call_cleanup(close, self.settings.shutdown_timeout_s)
-                    else:
-                        await self.application.__aexit__(None, None, None)
-                except BaseException as error:
-                    if primary is None:
-                        primary = error
-                    else:
-                        with suppress(Exception):
-                            primary.add_note(f"additional application cleanup failure: {type(error).__name__}")
+            await _call_cleanup(self.application.stop, self.settings.shutdown_timeout_s)
+        except BaseException as error:
+            primary = error
+        close = getattr(self.application, "close", None)
+        try:
+            if callable(close):
+                await _call_cleanup(close, self.settings.shutdown_timeout_s)
+            else:
+                await self.application.__aexit__(None, None, None)
+        except BaseException as error:
+            if primary is None:
+                primary = error
+            else:
+                with suppress(Exception):
+                    primary.add_note(f"additional application cleanup failure: {type(error).__name__}")
         finally:
-            self.live = False
-        if primary is not None:
-            raise primary
+            # FastSimApplication.close is terminal even when cleanup reports a
+            # failure.  Never attempt to reopen or double-own the same Run.
+            self._application_closed = True
+            self.ready = False
+            self._draining = True
+            self.lifecycle_state = "closed"
+        return primary
 
     def require_ready(self) -> None:
         if not self.ready:
@@ -173,47 +408,110 @@ class _ServerController:
         count: int = 1,
         idempotency_key: str | None,
     ) -> tuple[dict[str, object], bool]:
+        prior_lifecycle_state = self.lifecycle_state
+        prior_ready = self.ready
+        prior_draining = self._draining
+
         async def run(_: OperationContext) -> dict[str, object]:
-            await self.ensure_application_open(allow_draining=action == "stop")
-            if action == "stop":
-                with suppress(TimeoutError):
-                    await self.operations.cancel_kind(
+            terminal_action = action in {"stop", "close"}
+            quiescing_action = action in {"reset", "stop", "close"}
+            lifecycle_invoked = False
+            try:
+                await self.ensure_application_open(allow_draining=terminal_action)
+                if quiescing_action:
+                    await self.operations.cancel_and_drain_kind(
                         "control.",
                         timeout_s=self.settings.shutdown_timeout_s,
                     )
-            async with self._lifecycle_lock:
-                if action != "stop":
-                    self.require_ready()
-                method_name = "single_step" if action == "step" else action
-                method = getattr(self.application, method_name, None)
-                if method is None or not callable(method):
-                    raise ApiError(501, "capability_unavailable", f"lifecycle action '{action}' is unavailable")
-                for _index in range(count):
-                    await _call_with_optional_timeout(method, self.settings.control_timeout_s)
-                self.lifecycle_state = {
-                    "prepare": "prepared",
-                    "start": "running",
-                    "pause": "paused",
-                    "resume": "running",
-                    "step": "paused",
-                    "reset": "prepared",
-                    "stop": "stopped",
-                }[action]
-            return {"action": action, "count": count}
+                    await self.wait_for_application_reads()
+                async with self._lifecycle_lock:
+                    if action not in {"stop", "close"}:
+                        self.require_ready()
+                    if action == "close":
+                        lifecycle_invoked = True
+                        error = await self._close_application()
+                        if error is not None:
+                            raise error
+                        return {"action": action, "count": 1}
+                    method_name = "single_step" if action == "step" else action
+                    method = getattr(self.application, method_name, None)
+                    if method is None or not callable(method):
+                        raise ApiError(
+                            501,
+                            "capability_unavailable",
+                            f"lifecycle action '{action}' is unavailable",
+                        )
+                    for _index in range(count):
+                        lifecycle_invoked = True
+                        await _call_with_optional_timeout(method, self.settings.control_timeout_s)
+                    self.lifecycle_state = {
+                        "prepare": "prepared",
+                        "start": "running",
+                        "pause": "paused",
+                        "resume": "running",
+                        "step": "paused",
+                        "reset": "prepared",
+                        "stop": "stopped",
+                        "close": "closed",
+                    }[action]
+                    if action == "stop":
+                        self.ready = False
+                        self._draining = True
+                    else:
+                        self.ready = True
+                return {"action": action, "count": count}
+            except BaseException:
+                if action == "stop" or quiescing_action and not lifecycle_invoked:
+                    # Stop remains retryable on failure. A quiescence failure
+                    # before any lifecycle method also has not touched the
+                    # application. Restore admission so callers can inspect and
+                    # retry instead of stranding the Run.
+                    self.lifecycle_state = prior_lifecycle_state
+                    self.ready = prior_ready
+                    self._draining = prior_draining
+                elif action != "close":
+                    self.lifecycle_state = "failed"
+                    self.ready = False
+                    self._draining = True
+                raise
+            finally:
+                async with self._mutation_lock:
+                    if self._lifecycle_transition == action:
+                        self._lifecycle_transition = None
+                if quiescing_action:
+                    await self.end_read_barrier()
 
         body = f'{{"count":{count}}}'
         fingerprint = request_fingerprint(f"lifecycle.{action}", body)
         async with self._mutation_lock:
-            if action == "stop" and not self.ready and idempotency_key is not None:
+            terminal_action = action in {"stop", "close"}
+            quiescing_action = action in {"reset", "stop", "close"}
+            if idempotency_key is not None:
                 replay = await self.operations.replay_idempotent(
                     idempotency_key=idempotency_key,
                     fingerprint=fingerprint,
                 )
                 if replay is not None:
                     return replay, True
-            await self.ensure_application_open(allow_draining=action == "stop")
-            self.require_ready()
-            if action == "stop":
+            if self._lifecycle_transition is not None:
+                raise ApiError(
+                    409,
+                    "lifecycle_transition_in_progress",
+                    f"lifecycle transition '{self._lifecycle_transition}' is still running",
+                )
+            await self.ensure_application_open(allow_draining=terminal_action)
+            closing_terminal_run = action == "close" and (
+                self._application_closed or self.lifecycle_state in {"stopped", "failed"}
+            )
+            if not closing_terminal_run:
+                self.require_ready()
+            prior_lifecycle_state = self.lifecycle_state
+            prior_ready = self.ready
+            prior_draining = self._draining
+            self._lifecycle_transition = action
+            if quiescing_action:
+                await self.begin_read_barrier()
+            if terminal_action:
                 self._draining = True
                 self.ready = False
             try:
@@ -225,9 +523,12 @@ class _ServerController:
                     cancellable=False,
                 )
             except BaseException:
-                if action == "stop":
-                    self._draining = False
-                    self.ready = True
+                if terminal_action:
+                    self._draining = prior_draining
+                    self.ready = prior_ready
+                self._lifecycle_transition = None
+                if quiescing_action:
+                    await self.end_read_barrier()
                 raise
 
     async def submit_control(
@@ -239,6 +540,12 @@ class _ServerController:
         fingerprint: str,
     ) -> tuple[dict[str, object], bool]:
         async with self._mutation_lock:
+            if self._lifecycle_transition is not None:
+                raise ApiError(
+                    409,
+                    "lifecycle_transition_in_progress",
+                    f"lifecycle transition '{self._lifecycle_transition}' is still running",
+                )
             await self.ensure_application_open()
             self.require_ready()
             return await self.operations.submit(
@@ -276,9 +583,14 @@ def create_http_app(
         openapi_url="/api/v1/openapi.json",
         debug=False,
         lifespan=lifespan,
+        responses=_COMMON_ERROR_RESPONSES,
     )
     api.state.fastsim_controller = controller
     api.add_middleware(HttpGateway, settings=actual_settings)
+
+    async def application_read_lease() -> AsyncIterator[None]:
+        async with controller.application_read():
+            yield
 
     @api.exception_handler(ApiError)
     async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
@@ -288,6 +600,16 @@ def create_http_app(
             exc.code,
             exc.message,
             choices=exc.choices,
+            headers=exc.headers,
+        )
+
+    @api.exception_handler(TimeoutError)
+    async def timeout_error_handler(request: Request, _: TimeoutError) -> JSONResponse:
+        return _error_response(
+            request,
+            504,
+            "query_timeout",
+            "the query did not complete before its configured deadline",
         )
 
     @api.exception_handler(RequestValidationError)
@@ -327,32 +649,81 @@ def create_http_app(
             "the server could not complete the request",
         )
 
-    @api.get("/health/live")
+    @api.get("/health/live", response_model=dict[str, object])
     async def health_live() -> JSONResponse:
         status = 200 if controller.live else 503
         return _json_response({"status": "live" if controller.live else "stopping"}, status=status)
 
-    @api.get("/health/ready")
+    @api.get("/health/ready", response_model=dict[str, object])
     async def health_ready() -> JSONResponse:
-        status = 200 if controller.ready else 503
-        return _json_response({"status": "ready" if controller.ready else "not_ready"}, status=status)
+        accepting = controller.accepting_work
+        status = 200 if accepting else 503
+        return _json_response(
+            {
+                "status": "ready" if accepting else "not_ready",
+                "application_opened": controller.application_opened,
+                "accepting_work": accepting,
+            },
+            status=status,
+        )
 
-    @api.get("/api/v1")
+    @api.get("/api/v1", response_model=dict[str, object])
     async def discovery() -> JSONResponse:
         return _json_response(
             {
                 "api_version": API_VERSION,
                 "openapi": "/api/v1/openapi.json",
                 "docs": "/api/v1/docs",
+                "capabilities": "/api/v1/capabilities",
                 "control_idempotency_key_required": True,
                 "lifecycle_idempotency_key_required": False,
-                "binary_formats": {"camera_rgb": "application/vnd.fastsim.rgb24"},
+                "binary_formats": {
+                    "camera_rgb": "application/vnd.fastsim.rgb24",
+                    "camera_png": "image/png",
+                    "particle_fluid": "application/vnd.fastsim.particle-fluid-f64",
+                    "geometry_resource": "application/octet-stream",
+                },
+                "limits": {
+                    "request_body_bytes": controller.settings.max_body_bytes,
+                    "json_response_bytes": MAX_PORTABLE_JSON_BYTES,
+                    "json_string_bytes": MAX_PORTABLE_STRING_BYTES,
+                    "in_flight_requests": controller.settings.max_in_flight_requests,
+                    "buffered_request_body_bytes": controller.settings.max_buffered_body_bytes,
+                    "binary_requests": controller.settings.max_binary_requests,
+                    "retained_operations": controller.settings.max_operations,
+                    "operation_page_size": 200,
+                    "query_items_per_field": _QUERY_ITEM_LIMIT,
+                    "geometry_range_bytes": _GEOMETRY_RANGE_LIMIT_BYTES,
+                    "application_open_timeout_seconds": controller.settings.application_open_timeout_s,
+                },
             }
         )
 
-    @api.get("/api/v1/run")
+    @api.get(
+        "/api/v1/capabilities",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def capabilities() -> JSONResponse:
+        return _json_response(_capability_document(controller))
+
+    @api.get(
+        "/api/v1/run",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
     async def run_info() -> JSONResponse:
-        await controller.ensure_application_open()
+        if controller.lifecycle_state in {"closed", "stopped", "failed"} and not controller.ready:
+            return _json_response(
+                {
+                    "api_version": API_VERSION,
+                    "lifecycle_state": controller.lifecycle_state,
+                    "ready": False,
+                    "application_opened": controller.application_opened,
+                    "accepting_work": controller.accepting_work,
+                }
+            )
+        await _ensure_query_open(controller)
         info: dict[str, JsonValue] = {
             "api_version": API_VERSION,
             "lifecycle_state": controller.lifecycle_state,
@@ -360,7 +731,7 @@ def create_http_app(
         }
         provider = getattr(controller.application, "run_info", None)
         if callable(provider):
-            value = await _maybe_await(provider())
+            value = await _await_query(controller, provider())
             portable = _portable_json(value)
             if isinstance(portable, dict):
                 assert isinstance(portable, dict)
@@ -376,7 +747,137 @@ def create_http_app(
                 info["plan_digest"] = plan_digest
         return _json_response(info)
 
-    @api.post("/api/v1/run/prepare", status_code=202)
+    @api.get(
+        "/api/v1/run/snapshot",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def run_snapshot() -> JSONResponse:
+        value = await _optional_application_call(controller, "snapshot", allow_terminal=True)
+        return _json_response({"snapshot": _portable_json(value)})
+
+    @api.get(
+        "/api/v1/scenario",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scenario_summary() -> JSONResponse:
+        scenario = await _scenario(controller)
+        return _json_response(
+            {
+                "digest": _scenario_digest(scenario),
+                "sections": {
+                    "source": True,
+                    "scene": True,
+                    "behavior": _scenario_value(scenario, "behavior") is not None,
+                    "evaluation": _scenario_value(scenario, "evaluation") is not None,
+                },
+            }
+        )
+
+    @api.get(
+        "/api/v1/scenario/source",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scenario_source() -> JSONResponse:
+        return await _scenario_section_response(controller, "source")
+
+    @api.get(
+        "/api/v1/scenario/scene",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scenario_scene() -> JSONResponse:
+        return await _scenario_section_response(controller, "scene")
+
+    @api.get(
+        "/api/v1/scenario/behavior",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scenario_behavior() -> JSONResponse:
+        return await _scenario_section_response(controller, "behavior")
+
+    @api.get(
+        "/api/v1/scenario/evaluation",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scenario_evaluation() -> JSONResponse:
+        return await _scenario_section_response(controller, "evaluation")
+
+    @api.get(
+        "/api/v1/plugins/status",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def plugin_status() -> JSONResponse:
+        value = await _optional_application_call(controller, "plugin_status")
+        return _json_response({"status": _portable_json(value)})
+
+    @api.get(
+        "/api/v1/plugins/{instance}/status",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def plugin_instance_status(
+        instance: str = Path(min_length=1, max_length=128, pattern=_ENTITY_PATTERN),
+    ) -> JSONResponse:
+        value = await _optional_application_call(controller, "plugin_status")
+        if value is None:
+            raise ApiError(404, "plugin_host_unavailable", "the Run has no plugin host status")
+        encoded = encode_plugin_instance_status(value, instance)
+        if encoded is NOT_HANDLED:
+            raise ApiError(
+                501,
+                "portable_codec_unavailable",
+                "plugin host status has no fastsim-http/1 codec",
+            )
+        if encoded is None:
+            raise ApiError(404, "plugin_not_found", "the requested plugin instance does not exist")
+        assert isinstance(encoded, dict)
+        return _json_response(encoded)
+
+    @api.get(
+        "/api/v1/plugins/events",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def plugin_events(
+        after_sequence: int = Query(default=0, ge=0, le=2**63 - 1),
+        limit: int = Query(default=100, ge=1, le=200),
+        instance: str | None = Query(default=None, min_length=1, max_length=128, pattern=_ENTITY_PATTERN),
+        topic: str | None = Query(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$"),
+    ) -> JSONResponse:
+        values = await _optional_application_call(controller, "plugin_events")
+        if not isinstance(values, (list, tuple)):
+            raise ApiError(501, "portable_codec_unavailable", "plugin events are not a bounded sequence")
+        if len(values) > _PLUGIN_EVENT_HISTORY_LIMIT:
+            raise ApiError(413, "payload_too_large", "plugin event history exceeds the response bound")
+        sequences = tuple(_event_sequence(value) for value in values)
+        if sequences != tuple(sorted(set(sequences))):
+            raise ApiError(500, "plugin_event_integrity", "plugin event history is not strictly ordered")
+        filtered = [
+            value
+            for value in values
+            if _event_sequence(value) > after_sequence
+            and (instance is None or _event_field(value, "instance") == instance)
+            and (topic is None or _event_field(value, "topic") == topic)
+        ]
+        page = filtered[:limit]
+        next_sequence = _event_sequence(page[-1]) if page else after_sequence
+        return _json_response(
+            {
+                "events": [_portable_json(value) for value in page],
+                "after_sequence": after_sequence,
+                "next_after_sequence": next_sequence,
+                "limit": limit,
+                "has_more": len(filtered) > len(page),
+            }
+        )
+
+    @api.post("/api/v1/run/prepare", status_code=202, response_model=dict[str, object])
     async def lifecycle_prepare(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -384,7 +885,7 @@ def create_http_app(
         del payload
         return await _lifecycle_response(controller, "prepare", 1, idempotency_key)
 
-    @api.post("/api/v1/run/start", status_code=202)
+    @api.post("/api/v1/run/start", status_code=202, response_model=dict[str, object])
     async def lifecycle_start(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -392,7 +893,7 @@ def create_http_app(
         del payload
         return await _lifecycle_response(controller, "start", 1, idempotency_key)
 
-    @api.post("/api/v1/run/pause", status_code=202)
+    @api.post("/api/v1/run/pause", status_code=202, response_model=dict[str, object])
     async def lifecycle_pause(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -400,7 +901,7 @@ def create_http_app(
         del payload
         return await _lifecycle_response(controller, "pause", 1, idempotency_key)
 
-    @api.post("/api/v1/run/resume", status_code=202)
+    @api.post("/api/v1/run/resume", status_code=202, response_model=dict[str, object])
     async def lifecycle_resume(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -408,7 +909,7 @@ def create_http_app(
         del payload
         return await _lifecycle_response(controller, "resume", 1, idempotency_key)
 
-    @api.post("/api/v1/run/step", status_code=202)
+    @api.post("/api/v1/run/step", status_code=202, response_model=dict[str, object])
     async def lifecycle_step(
         payload: _StepBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -420,7 +921,7 @@ def create_http_app(
             idempotency_key,
         )
 
-    @api.post("/api/v1/run/reset", status_code=202)
+    @api.post("/api/v1/run/reset", status_code=202, response_model=dict[str, object])
     async def lifecycle_reset(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -428,7 +929,7 @@ def create_http_app(
         del payload
         return await _lifecycle_response(controller, "reset", 1, idempotency_key)
 
-    @api.post("/api/v1/run/stop", status_code=202)
+    @api.post("/api/v1/run/stop", status_code=202, response_model=dict[str, object])
     async def lifecycle_stop(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
@@ -436,17 +937,52 @@ def create_http_app(
         del payload
         return await _lifecycle_response(controller, "stop", 1, idempotency_key)
 
-    @api.get("/api/v1/control/targets")
+    @api.post("/api/v1/run/close", status_code=202, response_model=dict[str, object])
+    async def lifecycle_close(
+        payload: _EmptyBody = None,
+        idempotency_key: _IdempotencyHeader = None,
+    ) -> JSONResponse:
+        """Terminally close the owned Run while preserving operation history."""
+
+        del payload
+        return await _lifecycle_response(controller, "close", 1, idempotency_key)
+
+    @api.get(
+        "/api/v1/control/targets",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
     async def control_targets() -> JSONResponse:
-        await controller.ensure_application_open()
-        return _json_response({"targets": _portable_json(await controller.application.control.targets())})
+        await _ensure_query_open(controller)
+        value = await _invoke_query(controller, controller.application.control.targets)
+        return _json_response({"targets": _portable_json(value)})
 
-    @api.get("/api/v1/state")
+    @api.get(
+        "/api/v1/control/state",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def control_state(
+        timeout_s: _QueryTimeout = None,
+    ) -> JSONResponse:
+        await _ensure_query_open(controller)
+        method = getattr(controller.application.control, "state", None)
+        if not callable(method):
+            raise ApiError(501, "capability_unavailable", "control state is unavailable in this Run")
+        value = await _call_with_query_timeout(controller, method, timeout_s)
+        return _json_response({"state": _portable_json(value)})
+
+    @api.get(
+        "/api/v1/state",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
     async def state() -> JSONResponse:
-        await controller.ensure_application_open()
-        return _json_response({"state": _portable_json(await controller.application.state())})
+        await _ensure_query_open(controller)
+        value = await _invoke_query(controller, controller.application.state)
+        return _json_response({"state": _portable_json(value)})
 
-    @api.post("/api/v1/control/joint-paths", status_code=202)
+    @api.post("/api/v1/control/joint-paths", status_code=202, response_model=dict[str, object])
     async def submit_joint_path(
         payload: JointPathRequest,
         idempotency_key: _RequiredIdempotencyHeader,
@@ -479,7 +1015,7 @@ def create_http_app(
             _raise_registry_error(exc)
         return _operation_response(view, duplicate=duplicate)
 
-    @api.post("/api/v1/control/tracks", status_code=202)
+    @api.post("/api/v1/control/tracks", status_code=202, response_model=dict[str, object])
     async def submit_physical_tracks(
         payload: PhysicalTracksRequest,
         idempotency_key: _RequiredIdempotencyHeader,
@@ -509,7 +1045,23 @@ def create_http_app(
             _raise_registry_error(exc)
         return _operation_response(view, duplicate=duplicate)
 
-    @api.get("/api/v1/operations/{operation_id}")
+    @api.get("/api/v1/operations", response_model=dict[str, object])
+    async def list_operations(
+        offset: int = Query(default=0, ge=0, le=100_000),
+        limit: int = Query(default=50, ge=1, le=200),
+        state: _OperationStateFilter = None,
+        kind: str | None = Query(default=None, min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_.-]*$"),
+    ) -> JSONResponse:
+        canonical_state = None if state is None else OperationState(state)
+        value = await controller.operations.list_operations(
+            offset=offset,
+            limit=limit,
+            state=canonical_state,
+            kind=kind,
+        )
+        return _json_response(value)
+
+    @api.get("/api/v1/operations/{operation_id}", response_model=dict[str, object])
     async def get_operation(
         operation_id: str = Path(min_length=36, max_length=36, pattern=r"^[0-9a-f-]{36}$"),
     ) -> JSONResponse:
@@ -519,7 +1071,7 @@ def create_http_app(
             _raise_registry_error(exc)
         return _json_response(view)
 
-    @api.delete("/api/v1/operations/{operation_id}")
+    @api.delete("/api/v1/operations/{operation_id}", response_model=dict[str, object])
     async def cancel_operation(
         operation_id: str = Path(min_length=36, max_length=36, pattern=r"^[0-9a-f-]{36}$"),
     ) -> JSONResponse:
@@ -529,62 +1081,341 @@ def create_http_app(
             _raise_registry_error(exc)
         return _json_response(view)
 
-    @api.get("/api/v1/cameras/{entity_id}/rgb")
+    @api.get(
+        "/api/v1/cameras/{entity_id}/rgb",
+        response_class=Response,
+        responses=_RGB_RESPONSES,
+        dependencies=[Depends(application_read_lease)],
+    )
     async def camera_rgb(
         entity_id: str = Path(min_length=1, max_length=136, pattern=_CAMERA_ENTITY_PATTERN),
+        timeout_s: _QueryTimeout = None,
     ) -> Response:
-        await controller.ensure_application_open()
-        provider = getattr(controller.application, "camera_rgb", None)
-        if not callable(provider):
-            raise ApiError(501, "capability_unavailable", "camera RGB is unavailable in this Run")
-        frame = _rgb_frame(await _maybe_await(provider(entity_id)))
-        return Response(
-            content=frame.data,
-            status_code=200,
-            media_type="application/vnd.fastsim.rgb24",
-            headers={
+        async with _binary_slot(controller):
+            await _ensure_query_open(controller)
+            provider = getattr(controller.application, "camera_rgb", None)
+            if not callable(provider):
+                raise ApiError(501, "capability_unavailable", "camera RGB is unavailable in this Run")
+            frame = _rgb_frame(await _call_entity_query(controller, provider, entity_id, timeout_s))
+            _require_frame_entity(frame.entity_id, entity_id, "camera")
+            return Response(
+                content=frame.data,
+                status_code=200,
+                media_type="application/vnd.fastsim.rgb24",
+                headers=_camera_headers(frame, entity_id),
+            )
+
+    @api.get(
+        "/api/v1/cameras/{entity_id}/png",
+        response_class=Response,
+        responses=_PNG_RESPONSES,
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def camera_png(
+        entity_id: str = Path(min_length=1, max_length=136, pattern=_CAMERA_ENTITY_PATTERN),
+        timeout_s: _QueryTimeout = None,
+    ) -> Response:
+        async with _binary_slot(controller):
+            await _ensure_query_open(controller)
+            provider = getattr(controller.application, "camera_rgb", None)
+            if not callable(provider):
+                raise ApiError(501, "capability_unavailable", "camera RGB is unavailable in this Run")
+            frame = _rgb_frame(await _call_entity_query(controller, provider, entity_id, timeout_s))
+            _require_frame_entity(frame.entity_id, entity_id, "camera")
+            try:
+                async with asyncio.timeout(controller.settings.query_timeout_s):
+                    payload = await asyncio.to_thread(rgb24_to_png, frame)
+            except PublicPayloadTooLargeError:
+                raise ApiError(413, "payload_too_large", "the encoded PNG exceeds the response size limit") from None
+            return Response(
+                content=payload,
+                status_code=200,
+                media_type="image/png",
+                headers=_camera_headers(frame, entity_id),
+            )
+
+    @api.get(
+        "/api/v1/fluids/{entity_id}/particles",
+        response_class=Response,
+        responses=_PARTICLE_RESPONSES,
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def particle_fluid(
+        entity_id: str = Path(min_length=1, max_length=135, pattern=_FLUID_ENTITY_PATTERN),
+        timeout_s: _QueryTimeout = None,
+    ) -> Response:
+        async with _binary_slot(controller):
+            await _ensure_query_open(controller)
+            provider = getattr(controller.application, "particle_fluid", None)
+            if not callable(provider):
+                raise ApiError(501, "capability_unavailable", "particle-fluid state is unavailable in this Run")
+            frame = _particle_fluid_frame(await _call_entity_query(controller, provider, entity_id, timeout_s))
+            _require_frame_entity(frame.entity_id, entity_id, "particle_fluid")
+            frame_headers = {
                 "Cache-Control": "no-store",
-                "X-FastSim-Width": str(frame.width),
-                "X-FastSim-Height": str(frame.height),
+                "X-FastSim-Entity-Id": frame.entity_id or entity_id,
+                "X-FastSim-Particle-Count": str(frame.particle_count),
                 "X-FastSim-Generation": str(frame.generation),
                 "X-FastSim-Tick": str(frame.tick),
-                "X-FastSim-Color-Space": "srgb",
-                "X-FastSim-Pixel-Format": "rgb24",
-            },
-        )
+                "X-FastSim-Sim-Time-S": repr(frame.sim_time_s),
+                "X-FastSim-DType": "float64",
+                "X-FastSim-Byte-Order": "little",
+                "X-FastSim-Shape": f"{frame.particle_count},3",
+                "X-FastSim-Layout": "positions_xyz_then_velocities_xyz",
+                "X-FastSim-Position-Unit": "m",
+                "X-FastSim-Velocity-Unit": "m/s",
+            }
+            if frame.run_id is not None:
+                frame_headers["X-FastSim-Run-Id"] = frame.run_id
+            return Response(
+                content=frame.data,
+                status_code=200,
+                media_type="application/vnd.fastsim.particle-fluid-f64",
+                headers=frame_headers,
+            )
 
-    @api.get("/api/v1/scene/catalog")
-    async def scene_catalog() -> JSONResponse:
-        value = await _optional_read(controller, "scene", "catalog")
-        return _catalog_response(value, "entities")
+    @api.get(
+        "/api/v1/scene/catalog",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scene_catalog(
+        entity_id: _FilterValues = None,
+        link_id: _FilterValues = None,
+        kind: _FilterValues = None,
+        enabled: bool | None = Query(default=None),
+        offset: int = Query(default=0, ge=0, le=100_000),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> JSONResponse:
+        query = _scene_query(entity_id=entity_id, link_id=link_id, kind=kind, enabled=enabled)
+        value = await _optional_read(controller, "scene", "catalog", query)
+        return _catalog_response(value, "entities", offset=offset, limit=limit)
 
-    @api.get("/api/v1/scene/state")
-    async def scene_state() -> JSONResponse:
-        value = await _optional_read(controller, "scene", "state")
+    @api.get(
+        "/api/v1/scene/state",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def scene_state(
+        entity_id: _FilterValues = None,
+        link_id: _FilterValues = None,
+        kind: _FilterValues = None,
+        enabled: bool | None = Query(default=None),
+    ) -> JSONResponse:
+        query = _scene_query(entity_id=entity_id, link_id=link_id, kind=kind, enabled=enabled)
+        value = await _optional_read(controller, "scene", "state", query)
         return _json_response({"state": _portable_json(value)})
 
-    @api.get("/api/v1/frames/catalog")
-    async def frames_catalog() -> JSONResponse:
-        value = await _optional_read(controller, "frames", "catalog")
-        return _catalog_response(value, "frames")
+    @api.get(
+        "/api/v1/frames/catalog",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def frames_catalog(
+        frame_id: _FilterValues = None,
+        entity_id: _FilterValues = None,
+        kind: _FilterValues = None,
+        offset: int = Query(default=0, ge=0, le=100_000),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> JSONResponse:
+        query = _frame_query(frame_id=frame_id, entity_id=entity_id, kind=kind)
+        value = await _optional_read(controller, "frames", "catalog", query)
+        return _catalog_response(value, "frames", offset=offset, limit=limit)
 
-    @api.get("/api/v1/frames/transform")
+    @api.get(
+        "/api/v1/frames/transform",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
     async def frame_transform(
         source: str = Query(min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
         target: str = Query(min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
+        generation: int | None = Query(default=None, ge=1, le=2**63 - 1),
     ) -> JSONResponse:
-        await controller.ensure_application_open()
+        _require_planning_reads(controller)
+        await _ensure_query_open(controller)
         facade = getattr(controller.application, "frames", None)
         lookup = getattr(facade, "lookup", None) if facade is not None else None
         transform = getattr(facade, "transform", None) if facade is not None else None
         if callable(lookup):
-            value = await _maybe_await(lookup(target, source))
+            value = await _invoke_frame_transform(
+                controller,
+                lookup,
+                target,
+                source,
+                generation=generation,
+            )
         elif callable(transform):
-            value = await _maybe_await(transform(source, target))
+            value = await _invoke_frame_transform(
+                controller,
+                transform,
+                source,
+                target,
+                generation=generation,
+            )
         else:
             raise ApiError(501, "capability_unavailable", "frames.lookup is unavailable in this Run")
         return _json_response({"transform": _portable_json(value)})
 
+    @api.get(
+        "/api/v1/geometry/capabilities",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def geometry_capabilities() -> JSONResponse:
+        value = await _optional_read(controller, "geometry", "capabilities")
+        return _json_response({"capabilities": _portable_json(value)})
+
+    @api.get(
+        "/api/v1/geometry/catalog",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def geometry_catalog(
+        entity_id: _FilterValues = None,
+        motion_class: _FilterValues = None,
+        collision_layer: _FilterValues = None,
+        purpose: _FilterValues = None,
+        representation: _FilterValues = None,
+        offset: int = Query(default=0, ge=0, le=100_000),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ) -> JSONResponse:
+        query = _geometry_query(
+            entity_id=entity_id,
+            motion_class=motion_class,
+            collision_layer=collision_layer,
+            purpose=purpose,
+            representation=representation,
+        )
+        value = await _optional_read(controller, "geometry", "catalog", query)
+        return _catalog_response(value, "entries", offset=offset, limit=limit)
+
+    @api.get(
+        "/api/v1/geometry/transforms",
+        response_model=dict[str, object],
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def geometry_transforms(
+        entity_id: _FilterValues = None,
+        motion_class: _FilterValues = None,
+        collision_layer: _FilterValues = None,
+        purpose: _FilterValues = None,
+        representation: _FilterValues = None,
+    ) -> JSONResponse:
+        query = _geometry_query(
+            entity_id=entity_id,
+            motion_class=motion_class,
+            collision_layer=collision_layer,
+            purpose=purpose,
+            representation=representation,
+        )
+        value = await _optional_read(controller, "geometry", "transforms", query)
+        return _json_response({"transforms": _portable_json(value)})
+
+    @api.get(
+        "/api/v1/geometry/resources/{geometry_id:path}",
+        response_class=Response,
+        responses=_GEOMETRY_RESOURCE_RESPONSES,
+        dependencies=[Depends(application_read_lease)],
+    )
+    async def geometry_resource(
+        request: Request,
+        geometry_id: str = Path(min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
+        representation: str | None = Query(default=None, min_length=1, max_length=64),
+        offset: int = Query(default=0, ge=0, le=2**63 - 1),
+        length: int | None = Query(default=None, ge=1, le=_GEOMETRY_RANGE_LIMIT_BYTES),
+        range_header: _RangeHeader = None,
+    ) -> Response:
+        range_values = request.headers.getlist("range")
+        canonical_range = ",".join(range_values) if len(range_values) > 1 else range_header
+        if canonical_range is not None and (offset != 0 or length is not None):
+            raise ApiError(
+                422,
+                "conflicting_resource_range",
+                "Range cannot be combined with offset or length query parameters",
+            )
+        async with _binary_slot(controller):
+            _require_planning_reads(controller)
+            await _ensure_query_open(controller)
+            facade = getattr(controller.application, "geometry", None)
+            resolve = getattr(facade, "resolve", None) if facade is not None else None
+            if not callable(resolve):
+                raise ApiError(501, "capability_unavailable", "geometry.resolve is unavailable in this Run")
+            canonical_representation = _geometry_representation(representation)
+            resource = await _invoke_query(controller, resolve, geometry_id, canonical_representation)
+            descriptor_method = getattr(resource, "descriptor", None)
+            read = getattr(resource, "read", None)
+            close = getattr(resource, "close", None)
+            if not callable(descriptor_method) or not callable(read) or not callable(close):
+                if callable(close):
+                    await _invoke_query(controller, close)
+                raise ApiError(501, "portable_codec_unavailable", "geometry resource lease is invalid")
+            try:
+                descriptor = await _invoke_query(controller, descriptor_method)
+                metadata = geometry_resource_metadata(descriptor)
+                if metadata is None:
+                    raise ApiError(501, "portable_codec_unavailable", "geometry resource metadata is unsupported")
+                if metadata.get("geometry_id") != geometry_id:
+                    raise ApiError(500, "geometry_integrity", "geometry resource identity does not match the request")
+                if (
+                    canonical_representation is not None
+                    and metadata.get("representation") != canonical_representation.value
+                ):
+                    raise ApiError(
+                        500,
+                        "geometry_integrity",
+                        "geometry resource representation does not match the request",
+                    )
+                total = _metadata_integer(metadata, "byte_size")
+                span_offset, span_length, explicit_range = _resource_span(
+                    total,
+                    offset=offset,
+                    length=length,
+                    range_header=canonical_range,
+                )
+                payload = await _invoke_query(controller, read, span_offset, span_length)
+                if type(payload) is not bytes or len(payload) != span_length:
+                    raise ApiError(500, "geometry_integrity", "geometry resource returned an invalid byte span")
+                last = span_offset + span_length - 1
+                complete = span_offset == 0 and span_length == total and not explicit_range
+                status = 200 if complete else 206
+                headers = _geometry_headers(metadata)
+                headers.update({"Cache-Control": "no-store", "Accept-Ranges": "bytes"})
+                if status == 206:
+                    headers["Content-Range"] = f"bytes {span_offset}-{last}/{total}"
+                return Response(
+                    content=payload,
+                    status_code=status,
+                    media_type="application/octet-stream",
+                    headers=headers,
+                )
+            finally:
+                await _invoke_query(controller, close)
+
+    def custom_openapi() -> dict[str, Any]:
+        if api.openapi_schema is not None:
+            return api.openapi_schema
+        schema = get_openapi(
+            title=api.title,
+            version=api.version,
+            description=("Authenticated fastsim-http/1 transport over one immutable FastSimApplication Run."),
+            routes=api.routes,
+        )
+        components = schema.setdefault("components", {})
+        assert isinstance(components, dict)
+        security_schemes = components.setdefault("securitySchemes", {})
+        assert isinstance(security_schemes, dict)
+        security_schemes["BearerAuth"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "Bearer token required when configured by the process owner.",
+        }
+        schema["security"] = [{"BearerAuth": []}]
+        schema["x-fastsim-application-open-timeout-seconds"] = controller.settings.application_open_timeout_s
+        api.openapi_schema = schema
+        return schema
+
+    api.openapi = custom_openapi  # type: ignore[method-assign]
     return api
 
 
@@ -606,13 +1437,127 @@ async def _lifecycle_response(
     return _operation_response(view, duplicate=duplicate)
 
 
+def _capability_document(controller: _ServerController) -> dict[str, object]:
+    """Return a side-effect-free, fail-closed feature declaration."""
+
+    application = controller.application
+    authority_value = getattr(application, "authority", "unknown")
+    authority = authority_value.value if isinstance(authority_value, Enum) else str(authority_value)
+    control_writable = authority in {"exclusive", "operator", "background"}
+    planning = controller.settings.planning_reads_enabled is not False
+    return {
+        "api_version": API_VERSION,
+        "authority": authority,
+        "lifecycle": {
+            "prepare": callable(getattr(application, "prepare", None)),
+            "start": callable(getattr(application, "start", None)),
+            "pause": callable(getattr(application, "pause", None)),
+            "resume": callable(getattr(application, "resume", None)),
+            "step": callable(getattr(application, "single_step", None)),
+            "reset": callable(getattr(application, "reset", None)),
+            "stop": callable(getattr(application, "stop", None)),
+            "close": callable(getattr(application, "close", None)),
+        },
+        "reads": {
+            "application_snapshot": callable(getattr(application, "snapshot", None)),
+            "scenario": getattr(application, "scenario", None) is not None,
+            "plugin_status": callable(getattr(application, "plugin_status", None)),
+            "plugin_events": callable(getattr(application, "plugin_events", None)),
+            "state": callable(getattr(application, "state", None)),
+            "control_state": callable(getattr(getattr(application, "control", None), "state", None)),
+            "scene": planning and getattr(application, "scene", None) is not None,
+            "frames": planning and getattr(application, "frames", None) is not None,
+            "geometry": planning and getattr(application, "geometry", None) is not None,
+            "geometry_resource_bytes": planning
+            and callable(getattr(getattr(application, "geometry", None), "resolve", None)),
+            "camera_rgb24": callable(getattr(application, "camera_rgb", None)),
+            "camera_png": callable(getattr(application, "camera_rgb", None)),
+            "particle_fluid": callable(getattr(application, "particle_fluid", None)),
+        },
+        "writes": {
+            "control": control_writable,
+            "configuration": False,
+            "entity_mutation": False,
+        },
+        "features": {
+            "planning_reads_enabled": controller.settings.planning_reads_enabled,
+            "application_open_timeout_s": controller.settings.application_open_timeout_s,
+            "camera_depth": False,
+            "camera_normals": False,
+            "camera_segmentation": False,
+            "contacts": False,
+            "deformable_state": False,
+            "entity_mutation": False,
+            "continuous_subscriptions": False,
+            "logs": False,
+            "metrics": False,
+        },
+    }
+
+
+async def _optional_application_call(
+    controller: _ServerController,
+    method_name: str,
+    *,
+    allow_terminal: bool = False,
+) -> object:
+    await _ensure_query_open(controller, allow_draining=allow_terminal)
+    method = getattr(controller.application, method_name, None)
+    if not callable(method):
+        raise ApiError(501, "capability_unavailable", f"application.{method_name} is unavailable in this Run")
+    return await _invoke_query(controller, method)
+
+
+async def _scenario(controller: _ServerController) -> object:
+    await _ensure_query_open(controller)
+    scenario = getattr(controller.application, "scenario", None)
+    if scenario is None:
+        raise ApiError(501, "capability_unavailable", "scenario reads are unavailable in this Run")
+    if _scenario_value(scenario, "source") is None or _scenario_value(scenario, "scene") is None:
+        raise ApiError(500, "scenario_integrity", "the immutable Scenario is incomplete")
+    return scenario
+
+
+def _scenario_value(scenario: object, section: str) -> object | None:
+    if isinstance(scenario, Mapping):
+        return scenario.get(section)
+    return getattr(scenario, section, None)
+
+
+def _scenario_digest(scenario: object) -> str:
+    digest = _scenario_value(scenario, "digest")
+    if type(digest) is not str or not 1 <= len(digest) <= 256:
+        raise ApiError(500, "scenario_integrity", "the immutable Scenario digest is invalid")
+    return digest
+
+
+async def _scenario_section_response(controller: _ServerController, section: str) -> JSONResponse:
+    scenario = await _scenario(controller)
+    value = _scenario_value(scenario, section)
+    if value is None:
+        raise ApiError(404, "scenario_section_absent", f"Scenario section '{section}' is absent")
+    return _json_response({section: _portable_json(value), "digest": _scenario_digest(scenario)})
+
+
+def _event_field(value: object, name: str) -> object | None:
+    return value.get(name) if isinstance(value, Mapping) else getattr(value, name, None)
+
+
+def _event_sequence(value: object) -> int:
+    sequence = _event_field(value, "sequence")
+    if type(sequence) is not int or sequence <= 0:
+        raise ApiError(501, "portable_codec_unavailable", "plugin event sequence is invalid")
+    return sequence
+
+
 async def _optional_read(
     controller: _ServerController,
     facade_name: str,
     method_name: str,
-    *args: str,
+    *args: object,
 ) -> object:
-    await controller.ensure_application_open()
+    _require_planning_reads(controller)
+    await _ensure_query_open(controller)
     facade = getattr(controller.application, facade_name, None)
     method = getattr(facade, method_name, None) if facade is not None else None
     if not callable(method):
@@ -621,7 +1566,374 @@ async def _optional_read(
             "capability_unavailable",
             f"{facade_name}.{method_name} is unavailable in this Run",
         )
-    return await _maybe_await(method(*args))
+    effective_args = () if args == (None,) else args
+    return await _invoke_query(controller, method, *effective_args)
+
+
+async def _call_with_query_timeout(
+    controller: _ServerController,
+    method: Callable[..., object],
+    timeout_s: float | None,
+) -> object:
+    timeout = _query_timeout(controller, timeout_s)
+    async with asyncio.timeout(timeout):
+        try:
+            inspect.signature(method).bind(timeout)
+        except (TypeError, ValueError):
+            return await _maybe_await(method())
+        return await _maybe_await(method(timeout))
+
+
+async def _call_entity_query(
+    controller: _ServerController,
+    method: Callable[..., object],
+    entity_id: str,
+    timeout_s: float | None,
+) -> object:
+    timeout = _query_timeout(controller, timeout_s)
+    async with asyncio.timeout(timeout):
+        try:
+            inspect.signature(method).bind(entity_id, timeout)
+        except (TypeError, ValueError):
+            return await _maybe_await(method(entity_id))
+        return await _maybe_await(method(entity_id, timeout))
+
+
+async def _invoke_frame_transform(
+    controller: _ServerController,
+    method: Callable[..., object],
+    first_frame: str,
+    second_frame: str,
+    *,
+    generation: int | None,
+) -> object:
+    async with asyncio.timeout(controller.settings.query_timeout_s):
+        if generation is None:
+            return await _maybe_await(method(first_frame, second_frame))
+        try:
+            inspect.signature(method).bind(first_frame, second_frame, generation=generation)
+        except (TypeError, ValueError):
+            raise ApiError(
+                501,
+                "capability_unavailable",
+                "generation-constrained frame lookup is unavailable in this Run",
+            ) from None
+        return await _maybe_await(method(first_frame, second_frame, generation=generation))
+
+
+def _query_timeout(controller: _ServerController, value: float | None) -> float:
+    if value is None:
+        return controller.settings.query_timeout_s
+    if not math.isfinite(value) or not 0.0 < value <= 3600.0:
+        raise ApiError(422, "invalid_request", "timeout_s must be finite and between 0 and 3600 seconds")
+    return min(value, controller.settings.query_timeout_s)
+
+
+async def _await_query(controller: _ServerController, value: object) -> object:
+    async with asyncio.timeout(controller.settings.query_timeout_s):
+        return await _maybe_await(value)
+
+
+async def _invoke_query(
+    controller: _ServerController,
+    method: Callable[..., object],
+    *args: object,
+) -> object:
+    async with asyncio.timeout(controller.settings.query_timeout_s):
+        return await _maybe_await(method(*args))
+
+
+async def _ensure_query_open(controller: _ServerController, *, allow_draining: bool = False) -> None:
+    await _await_query(controller, controller.ensure_application_open(allow_draining=allow_draining))
+
+
+def _require_planning_reads(controller: _ServerController) -> None:
+    if controller.settings.planning_reads_enabled is False:
+        raise ApiError(
+            501,
+            "planning_reads_disabled",
+            "planning scene, frame, and geometry reads are disabled for this server",
+        )
+
+
+@asynccontextmanager
+async def _binary_slot(controller: _ServerController) -> AsyncIterator[None]:
+    if not await controller.try_enter_binary():
+        raise ApiError(
+            429,
+            "binary_request_capacity_exhausted",
+            "the binary response concurrency limit is exhausted",
+        )
+    try:
+        yield
+    finally:
+        await controller.leave_binary()
+
+
+def _filter_identifiers(values: list[str] | None, field_name: str) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    if len(values) > _QUERY_ITEM_LIMIT:
+        raise ApiError(422, "invalid_request", f"{field_name} contains more than {_QUERY_ITEM_LIMIT} items")
+    canonical: set[str] = set()
+    for value in values:
+        if type(value) is not str or re.fullmatch(_ENTITY_PATTERN, value) is None:
+            raise ApiError(422, "invalid_request", f"{field_name} contains an invalid identifier")
+        canonical.add(value)
+    return tuple(sorted(canonical))
+
+
+_EnumT = TypeVar("_EnumT", bound=Enum)
+
+
+def _filter_enums(
+    values: list[str] | None,
+    enum_type: type[_EnumT],
+    field_name: str,
+) -> tuple[_EnumT, ...]:
+    if values is None:
+        return ()
+    if len(values) > _QUERY_ITEM_LIMIT:
+        raise ApiError(422, "invalid_request", f"{field_name} contains more than {_QUERY_ITEM_LIMIT} items")
+    choices = tuple(str(item.value) for item in enum_type)
+    canonical: set[_EnumT] = set()
+    for value in values:
+        try:
+            canonical.add(enum_type(value))
+        except (TypeError, ValueError):
+            raise ApiError(
+                422,
+                "invalid_request",
+                f"{field_name} contains an unsupported value",
+                choices=choices,
+            ) from None
+    return tuple(sorted(canonical, key=lambda item: str(item.value)))
+
+
+def _scene_query(
+    *,
+    entity_id: list[str] | None,
+    link_id: list[str] | None,
+    kind: list[str] | None,
+    enabled: bool | None,
+) -> SceneQuery | None:
+    try:
+        query = SceneQuery(
+            entity_ids=_filter_identifiers(entity_id, "entity_id"),
+            link_ids=_filter_identifiers(link_id, "link_id"),
+            kinds=_filter_identifiers(kind, "kind"),
+            enabled=enabled,
+        )
+    except ApiError:
+        raise
+    except (TypeError, ValueError):
+        raise ApiError(422, "invalid_request", "scene filters are invalid") from None
+    return None if query == SceneQuery() else query
+
+
+def _frame_query(
+    *,
+    frame_id: list[str] | None,
+    entity_id: list[str] | None,
+    kind: list[str] | None,
+) -> FrameQuery | None:
+    try:
+        query = FrameQuery(
+            frame_ids=_filter_identifiers(frame_id, "frame_id"),
+            entity_ids=_filter_identifiers(entity_id, "entity_id"),
+            kinds=_filter_enums(kind, FrameKind, "kind"),
+        )
+    except ApiError:
+        raise
+    except (TypeError, ValueError):
+        raise ApiError(422, "invalid_request", "frame filters are invalid") from None
+    return None if query == FrameQuery() else query
+
+
+def _geometry_query(
+    *,
+    entity_id: list[str] | None,
+    motion_class: list[str] | None,
+    collision_layer: list[str] | None,
+    purpose: list[str] | None,
+    representation: list[str] | None,
+) -> GeometryQuery | None:
+    try:
+        query = GeometryQuery(
+            entity_ids=_filter_identifiers(entity_id, "entity_id"),
+            motion_classes=_filter_enums(motion_class, GeometryMotionClass, "motion_class"),
+            collision_layers=_filter_identifiers(collision_layer, "collision_layer"),
+            purposes=_filter_enums(purpose, GeometryPurpose, "purpose"),
+            representations=_filter_enums(representation, GeometryRepresentation, "representation"),
+        )
+    except ApiError:
+        raise
+    except (TypeError, ValueError):
+        raise ApiError(422, "invalid_request", "geometry filters are invalid") from None
+    return None if query == GeometryQuery() else query
+
+
+def _geometry_representation(value: str | None) -> GeometryRepresentation | None:
+    if value is None:
+        return None
+    try:
+        return GeometryRepresentation(value)
+    except (TypeError, ValueError):
+        raise ApiError(
+            422,
+            "invalid_request",
+            "representation is unsupported",
+            choices=tuple(item.value for item in GeometryRepresentation),
+        ) from None
+
+
+def _resource_span(
+    total: int,
+    *,
+    offset: int,
+    length: int | None,
+    range_header: str | None,
+) -> tuple[int, int, bool]:
+    invalid_headers = {"Content-Range": f"bytes */{total}"}
+
+    def invalid() -> NoReturn:
+        raise ApiError(
+            416,
+            "invalid_resource_range",
+            "geometry byte range is outside the resource",
+            headers=invalid_headers,
+        )
+
+    if total <= 0:
+        invalid()
+    if range_header is None:
+        if offset >= total:
+            invalid()
+        span_length = min(total - offset, _GEOMETRY_RANGE_LIMIT_BYTES) if length is None else length
+        if span_length <= 0 or offset + span_length > total:
+            invalid()
+        return offset, span_length, False
+
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+    if match is None or "," in range_header:
+        invalid()
+    raw_start, raw_end = match.groups()
+    if not raw_start and not raw_end:
+        invalid()
+    if raw_start:
+        start = int(raw_start)
+        if start >= total:
+            invalid()
+        end = total - 1 if not raw_end else int(raw_end)
+        if end < start or end >= total:
+            invalid()
+    else:
+        suffix = int(raw_end)
+        if suffix <= 0:
+            invalid()
+        span = min(suffix, total)
+        start = total - span
+        end = total - 1
+    span_length = end - start + 1
+    if span_length > _GEOMETRY_RANGE_LIMIT_BYTES:
+        invalid()
+    return start, span_length, True
+
+
+def _metadata_integer(metadata: Mapping[str, JsonValue], field_name: str) -> int:
+    value = metadata.get(field_name)
+    if type(value) is not int or value < 0:
+        raise ApiError(500, "geometry_integrity", f"geometry resource {field_name} is invalid")
+    return value
+
+
+def _metadata_header(metadata: Mapping[str, JsonValue], field_name: str) -> str:
+    value = metadata.get(field_name)
+    if type(value) not in {str, int}:
+        raise ApiError(500, "geometry_integrity", f"geometry resource {field_name} is invalid")
+    text = str(value)
+    if not text or len(text) > 1024 or any(ord(character) < 32 or ord(character) >= 127 for character in text):
+        raise ApiError(500, "geometry_integrity", f"geometry resource {field_name} is invalid")
+    return text
+
+
+def _geometry_headers(metadata: Mapping[str, JsonValue]) -> dict[str, str]:
+    return {
+        "X-FastSim-Geometry-Id": _metadata_header(metadata, "geometry_id"),
+        "X-FastSim-Resource-Id": _metadata_header(metadata, "resource_id"),
+        "X-FastSim-Representation": _metadata_header(metadata, "representation"),
+        "X-FastSim-Geometry-Format": _metadata_header(metadata, "format"),
+        "X-FastSim-Generation": _metadata_header(metadata, "generation"),
+        "X-FastSim-Catalog-Revision": _metadata_header(metadata, "catalog_revision"),
+        "X-FastSim-Geometry-Revision": _metadata_header(metadata, "geometry_revision"),
+        "X-FastSim-Content-SHA256": _metadata_header(metadata, "sha256"),
+        "X-FastSim-Total-Bytes": _metadata_header(metadata, "byte_size"),
+    }
+
+
+def _camera_headers(frame: RgbFrame, requested_entity_id: str) -> dict[str, str]:
+    headers = {
+        "Cache-Control": "no-store",
+        "X-FastSim-Entity-Id": frame.entity_id or requested_entity_id,
+        "X-FastSim-Width": str(frame.width),
+        "X-FastSim-Height": str(frame.height),
+        "X-FastSim-Generation": str(frame.generation),
+        "X-FastSim-Tick": str(frame.tick),
+        "X-FastSim-DType": "uint8",
+        "X-FastSim-Encoding": "rgb24",
+        "X-FastSim-Shape": f"{frame.height},{frame.width},3",
+    }
+    if frame.run_id is not None:
+        headers["X-FastSim-Run-Id"] = frame.run_id
+    if frame.sim_time_s is not None:
+        headers["X-FastSim-Sim-Time-S"] = repr(frame.sim_time_s)
+    return headers
+
+
+def _require_frame_entity(actual: str | None, requested: str, kind: str) -> None:
+    if actual is not None and actual != requested:
+        raise ApiError(500, f"{kind}_integrity", f"{kind} response identity does not match the request")
+
+
+def _particle_fluid_frame(value: object) -> ParticleFluidFrame:
+    normalized = normalize_particle_fluid(value)
+    if normalized is not None:
+        frame = normalized
+    elif type(value) is dict and {"data", "particle_count", "generation", "tick", "sim_time_s"} <= set(value) <= {
+        "data",
+        "particle_count",
+        "generation",
+        "tick",
+        "sim_time_s",
+        "run_id",
+        "entity_id",
+    }:
+        frame = ParticleFluidFrame(
+            data=value["data"],
+            particle_count=value["particle_count"],
+            generation=value["generation"],
+            tick=value["tick"],
+            sim_time_s=value["sim_time_s"],
+            run_id=value.get("run_id"),
+            entity_id=value.get("entity_id"),
+        )
+    else:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid state has no float64 codec")
+    if type(frame.data) is not bytes:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid data is not immutable bytes")
+    if type(frame.particle_count) is not int or frame.particle_count <= 0:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid count is invalid")
+    if type(frame.generation) is not int or frame.generation <= 0:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid generation is invalid")
+    if type(frame.tick) is not int or frame.tick < 0:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid tick is invalid")
+    if type(frame.sim_time_s) is not float or not math.isfinite(frame.sim_time_s) or frame.sim_time_s < 0.0:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid simulation time is invalid")
+    _validate_frame_identity(frame.run_id, frame.entity_id, "particle-fluid")
+    expected = frame.particle_count * 3 * 8 * 2
+    if len(frame.data) != expected or expected > _GEOMETRY_RANGE_LIMIT_BYTES:
+        raise ApiError(501, "portable_codec_unavailable", "particle-fluid byte count is invalid")
+    return frame
 
 
 async def _maybe_await(value: object) -> object:
@@ -633,22 +1945,23 @@ async def _maybe_await(value: object) -> object:
 async def _call_cleanup(method: Callable[..., object], timeout_s: float) -> object:
     """Call a public bounded cleanup method while retaining injectable fakes."""
 
-    try:
-        inspect.signature(method).bind(timeout_s)
-    except (TypeError, ValueError):
-        return await _maybe_await(method())
-    return await _maybe_await(method(timeout_s))
+    async with asyncio.timeout(timeout_s):
+        try:
+            inspect.signature(method).bind(timeout_s)
+        except (TypeError, ValueError):
+            return await _maybe_await(method())
+        return await _maybe_await(method(timeout_s))
 
 
 async def _call_with_optional_timeout(method: Callable[..., object], timeout_s: float) -> object:
     """Use the public deadline parameter while retaining small injectable fakes."""
 
-    try:
-        inspect.signature(method).bind(timeout_s)
-    except (TypeError, ValueError):
-        async with asyncio.timeout(timeout_s):
+    async with asyncio.timeout(timeout_s):
+        try:
+            inspect.signature(method).bind(timeout_s)
+        except (TypeError, ValueError):
             return await _maybe_await(method())
-    return await _maybe_await(method(timeout_s))
+        return await _maybe_await(method(timeout_s))
 
 
 async def _run_control_operation(
@@ -671,8 +1984,9 @@ async def _run_control_operation(
     if callable(status):
 
         async def status_view() -> dict[str, object]:
-            portable = _portable_json(await status())
-            return dict(portable) if isinstance(portable, dict) else {"value": portable}
+            async with controller.application_read():
+                portable = _portable_json(await status())
+                return dict(portable) if isinstance(portable, dict) else {"value": portable}
 
         context.attach_status(status_view)
 
@@ -698,11 +2012,8 @@ async def _run_control_operation(
         return {"application_operation_id": application_operation_id, **summary}
     finally:
         if callable(release):
-            with suppress(Exception):
-                await asyncio.wait_for(
-                    asyncio.shield(release()),
-                    timeout=controller.settings.shutdown_timeout_s,
-                )
+            async with asyncio.timeout(controller.settings.shutdown_timeout_s):
+                await _maybe_await(release())
 
 
 def _control_tracks(payload: PhysicalTracksRequest) -> tuple[ControlTrack, ...]:
@@ -737,11 +2048,67 @@ def _operation_response(view: Mapping[str, object], *, duplicate: bool) -> JSONR
     )
 
 
-def _catalog_response(value: object, collection_key: str) -> JSONResponse:
-    portable = _portable_json(value)
-    if isinstance(portable, dict) and collection_key in portable:
-        return _json_response(portable)
-    return _json_response({collection_key: portable})
+def _catalog_response(
+    value: object,
+    collection_key: str,
+    *,
+    offset: int,
+    limit: int,
+) -> JSONResponse:
+    known_page = encode_catalog_page(value, offset=offset, limit=limit)
+    if known_page is not NOT_HANDLED:
+        assert isinstance(known_page, dict)
+        return _json_response(known_page)
+
+    if isinstance(value, Mapping):
+        collection_keys = ("entities", "links", "articulations") if collection_key == "entities" else (collection_key,)
+        result: dict[str, object] = {}
+        totals: dict[str, int] = {}
+        next_offsets: dict[str, int | None] = {}
+        for key, item in value.items():
+            if key in collection_keys:
+                continue
+            result[str(key)] = _portable_json(item)
+        for key in collection_keys:
+            raw = value.get(key, ())
+            if not isinstance(raw, (list, tuple)):
+                raise ApiError(501, "portable_codec_unavailable", f"catalog field '{key}' is not a sequence")
+            page = raw[offset : offset + limit]
+            total = len(raw)
+            result[key] = [_portable_json(item) for item in page]
+            totals[key] = total
+            candidate = offset + len(page)
+            next_offsets[key] = candidate if candidate < total else None
+        result["offset"] = offset
+        result["limit"] = limit
+        if collection_key == "entities":
+            result["pagination"] = {
+                "offset": offset,
+                "limit": limit,
+                "total": totals,
+                "next_offset": next_offsets,
+            }
+            result.pop("offset", None)
+            result.pop("limit", None)
+        else:
+            result["total"] = totals[collection_key]
+            result["next_offset"] = next_offsets[collection_key]
+        return _json_response(result)
+
+    if not isinstance(value, (list, tuple)):
+        raise ApiError(501, "portable_codec_unavailable", "catalog is not a bounded public sequence")
+    page = value[offset : offset + limit]
+    total = len(value)
+    candidate = offset + len(page)
+    return _json_response(
+        {
+            collection_key: [_portable_json(item) for item in page],
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            "next_offset": candidate if candidate < total else None,
+        }
+    )
 
 
 def _idempotency_key(value: str | None) -> str | None:
@@ -929,7 +2296,8 @@ def _rgb_frame(value: object) -> RgbFrame:
         frame = value
     elif type(value) is dict:
         required = {"data", "width", "height", "generation", "tick"}
-        if set(value) != required:
+        allowed = required | {"run_id", "entity_id", "sim_time_s"}
+        if not required <= set(value) <= allowed:
             raise ApiError(501, "portable_codec_unavailable", "camera frame fields are invalid")
         frame = RgbFrame(
             data=value["data"],
@@ -937,6 +2305,9 @@ def _rgb_frame(value: object) -> RgbFrame:
             height=value["height"],
             generation=value["generation"],
             tick=value["tick"],
+            run_id=value.get("run_id"),
+            entity_id=value.get("entity_id"),
+            sim_time_s=value.get("sim_time_s"),
         )
     else:
         raise ApiError(501, "portable_codec_unavailable", "camera frame has no RGB24 codec") from None
@@ -946,15 +2317,30 @@ def _rgb_frame(value: object) -> RgbFrame:
         raise ApiError(501, "portable_codec_unavailable", "camera width is invalid")
     if isinstance(frame.height, bool) or not isinstance(frame.height, int) or not 1 <= frame.height <= 16_384:
         raise ApiError(501, "portable_codec_unavailable", "camera height is invalid")
-    if not isinstance(frame.generation, int) or frame.generation < 0:
+    if type(frame.generation) is not int or frame.generation < 0:
         raise ApiError(501, "portable_codec_unavailable", "camera generation is invalid")
-    if not isinstance(frame.tick, int) or frame.tick < 0:
+    if type(frame.tick) is not int or frame.tick < 0:
         raise ApiError(501, "portable_codec_unavailable", "camera tick is invalid")
+    if frame.sim_time_s is not None and (
+        type(frame.sim_time_s) is not float or not math.isfinite(frame.sim_time_s) or frame.sim_time_s < 0.0
+    ):
+        raise ApiError(501, "portable_codec_unavailable", "camera simulation time is invalid")
+    _validate_frame_identity(frame.run_id, frame.entity_id, "camera")
     if len(frame.data) != frame.width * frame.height * 3:
         raise ApiError(501, "portable_codec_unavailable", "camera RGB24 byte count is invalid")
-    if len(frame.data) > 256 * 1024 * 1024:
+    if len(frame.data) > MAX_PNG_BYTES:
         raise ApiError(501, "portable_codec_unavailable", "camera frame exceeds the response bound")
     return frame
+
+
+def _validate_frame_identity(run_id: str | None, entity_id: str | None, kind: str) -> None:
+    for field_name, value in (("run_id", run_id), ("entity_id", entity_id)):
+        if value is not None and (type(value) is not str or re.fullmatch(_ENTITY_PATTERN, value) is None):
+            raise ApiError(
+                501,
+                "portable_codec_unavailable",
+                f"{kind} {field_name} is invalid",
+            )
 
 
 def _json_response(
@@ -979,6 +2365,7 @@ def _error_response(
     message: str,
     *,
     choices: Sequence[str] = (),
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unknown")
     error: dict[str, object] = {
@@ -995,6 +2382,7 @@ def _error_response(
             "error": error,
         },
         status=status,
+        headers=headers,
     )
 
 

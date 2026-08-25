@@ -1,23 +1,40 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import struct
+import zlib
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 
 from fastsim_plugin_server import RgbFrame, ServerSettings, create_http_app
 from fastsim_plugin_server.application import ApiError, _json_response
 from fastsim_plugin_server.codecs import MAX_PORTABLE_JSON_BYTES, MAX_PORTABLE_STRING_BYTES
+from fastsim_plugin_server.contract import ParticleFluidFrame
 from fastsim_plugin_server.operations import OperationContext, OperationRegistry, request_fingerprint
 
 
 class FakeOperation:
-    def __init__(self, operation_id: str, *, held: bool) -> None:
+    def __init__(
+        self,
+        operation_id: str,
+        *,
+        held: bool,
+        release_started: asyncio.Event | None = None,
+        release_hold: asyncio.Event | None = None,
+        trace: list[str] | None = None,
+    ) -> None:
         self.operation_id = operation_id
         self.cancel_calls = 0
         self.release_calls = 0
         self.done = asyncio.Event()
+        self.release_started = release_started
+        self.release_hold = release_hold
+        self.trace = trace
         if not held:
             self.done.set()
 
@@ -34,11 +51,21 @@ class FakeOperation:
     async def cancel(self, timeout: float | None = None) -> bool:
         del timeout
         self.cancel_calls += 1
+        if self.trace is not None:
+            self.trace.append("control.cancel")
         self.done.set()
         return True
 
     async def release(self) -> bool:
         self.release_calls += 1
+        if self.trace is not None:
+            self.trace.append("control.release.started")
+        if self.release_started is not None:
+            self.release_started.set()
+        if self.release_hold is not None:
+            await self.release_hold.wait()
+        if self.trace is not None:
+            self.trace.append("control.release.finished")
         return True
 
 
@@ -49,6 +76,9 @@ class FakeControl:
         self.operations: list[FakeOperation] = []
         self.hold = False
         self.target_value: object | None = None
+        self.state_value: object = {"active": None, "queue_depth": 0}
+        self.state_timeouts: list[float | None] = []
+        self.operation_factory: Any | None = None
 
     async def targets(self) -> list[dict[str, object]]:
         if self.target_value is not None:
@@ -62,15 +92,27 @@ class FakeControl:
             }
         ]
 
+    async def state(self, timeout: float | None = None) -> object:
+        self.state_timeouts.append(timeout)
+        return self.state_value
+
     async def submit_joints(self, **kwargs: Any) -> FakeOperation:
         self.calls.append(kwargs)
-        operation = FakeOperation(f"core-{len(self.calls)}", held=self.hold)
+        operation = (
+            self.operation_factory(f"core-{len(self.calls)}", self.hold)
+            if self.operation_factory is not None
+            else FakeOperation(f"core-{len(self.calls)}", held=self.hold)
+        )
         self.operations.append(operation)
         return operation
 
     async def submit_tracks(self, tracks: object, **kwargs: Any) -> FakeOperation:
         self.track_calls.append({"tracks": tracks, **kwargs})
-        operation = FakeOperation(f"core-track-{len(self.track_calls)}", held=self.hold)
+        operation = (
+            self.operation_factory(f"core-track-{len(self.track_calls)}", self.hold)
+            if self.operation_factory is not None
+            else FakeOperation(f"core-track-{len(self.track_calls)}", held=self.hold)
+        )
         self.operations.append(operation)
         return operation
 
@@ -79,13 +121,17 @@ class FakeScene:
     def __init__(self) -> None:
         self.catalog_value: object | None = None
         self.state_value: object | None = None
+        self.catalog_queries: list[object | None] = []
+        self.state_queries: list[object | None] = []
 
-    async def catalog(self) -> list[dict[str, str]]:
+    async def catalog(self, query: object | None = None) -> list[dict[str, str]]:
+        self.catalog_queries.append(query)
         if self.catalog_value is not None:
             return self.catalog_value  # type: ignore[return-value]
         return [{"entity_id": "objects.block", "kind": "rigid_body"}]
 
-    async def state(self) -> dict[str, object]:
+    async def state(self, query: object | None = None) -> dict[str, object]:
+        self.state_queries.append(query)
         if self.state_value is not None:
             return self.state_value  # type: ignore[return-value]
         return {"generation": 2, "tick": 18, "objects.block.pose": [0.0, 0.0, 0.5]}
@@ -95,16 +141,78 @@ class FakeFrames:
     def __init__(self) -> None:
         self.catalog_value: object | None = None
         self.transform_value: object | None = None
+        self.catalog_queries: list[object | None] = []
+        self.transform_calls: list[tuple[str, str, int | None]] = []
 
-    async def catalog(self) -> list[str]:
+    async def catalog(self, query: object | None = None) -> list[str]:
+        self.catalog_queries.append(query)
         if self.catalog_value is not None:
             return self.catalog_value  # type: ignore[return-value]
         return ["world", "robots.droid.ee"]
 
-    async def transform(self, source: str, target: str) -> dict[str, object]:
+    async def transform(
+        self,
+        source: str,
+        target: str,
+        *,
+        generation: int | None = None,
+    ) -> dict[str, object]:
+        self.transform_calls.append((source, target, generation))
         if self.transform_value is not None:
             return self.transform_value  # type: ignore[return-value]
         return {"source": source, "target": target, "xyz": [0.0, 0.0, 1.0]}
+
+
+class FakeGeometryLease:
+    def __init__(self, descriptor: object, payload: bytes) -> None:
+        self._descriptor = descriptor
+        self._payload = payload
+        self.descriptor_calls = 0
+        self.read_calls: list[tuple[int, int]] = []
+        self.close_calls = 0
+
+    async def descriptor(self) -> object:
+        self.descriptor_calls += 1
+        return self._descriptor
+
+    async def read(self, offset: int, length: int) -> bytes:
+        self.read_calls.append((offset, length))
+        return self._payload[offset : offset + length]
+
+    async def close(self) -> bool:
+        self.close_calls += 1
+        return True
+
+
+class FakeGeometry:
+    def __init__(self) -> None:
+        self.capabilities_value: object = {"representations": ["triangle_mesh"]}
+        self.catalog_value: object = {"entries": []}
+        self.transforms_value: object = {"transforms": []}
+        self.catalog_queries: list[object | None] = []
+        self.transform_queries: list[object | None] = []
+        self.resolve_calls: list[tuple[str, object | None]] = []
+        self.leases: list[FakeGeometryLease] = []
+        self.descriptor: object | None = None
+        self.payload = b""
+
+    async def capabilities(self) -> object:
+        return self.capabilities_value
+
+    async def catalog(self, query: object | None = None) -> object:
+        self.catalog_queries.append(query)
+        return self.catalog_value
+
+    async def transforms(self, query: object | None = None) -> object:
+        self.transform_queries.append(query)
+        return self.transforms_value
+
+    async def resolve(self, geometry_id: str, representation: object | None = None) -> FakeGeometryLease:
+        self.resolve_calls.append((geometry_id, representation))
+        assert self.descriptor is not None
+        lease = FakeGeometryLease(self.descriptor, self.payload)
+        self.leases.append(lease)
+        return lease
 
 
 class FakeApplication:
@@ -115,10 +223,30 @@ class FakeApplication:
         self.exited = 0
         self.scene = FakeScene() if optional_reads else None
         self.frames = FakeFrames() if optional_reads else None
+        self.geometry = FakeGeometry() if optional_reads else None
         self._optional_reads = optional_reads
         self.state_value: object | None = None
         self.run_info_value: object | None = None
+        self.snapshot_value: object = {"run_id": "demo", "state": "ready"}
+        self.plugin_status_value: object = {"state": "started", "instances": []}
+        self.plugin_events_value: object = ()
+        self.scenario: object = {
+            "source": {"use": "scenario://demo/remote"},
+            "scene": {"objects": {"cube": {"enabled": True}}},
+            "behavior": {"steps": [{"id": "inspect"}]},
+            "evaluation": {"metrics": ["success"]},
+            "digest": "d" * 64,
+        }
+        self.authority = "exclusive"
+        self.state_started: asyncio.Event | None = None
+        self.state_hold: asyncio.Event | None = None
+        self.state_error: Exception | None = None
+        self.camera_timeouts: list[float | None] = []
+        self.fluid_timeouts: list[float | None] = []
         self.lifecycle_hold: asyncio.Event | None = None
+        self.lifecycle_started: asyncio.Event | None = None
+        self.lifecycle_errors: dict[str, list[BaseException]] = {}
+        self.trace: list[str] = []
         self.enter_error: Exception | None = None
 
     async def __aenter__(self) -> FakeApplication:
@@ -132,8 +260,15 @@ class FakeApplication:
 
     async def _lifecycle(self, name: str) -> None:
         self.calls.append(name)
+        self.trace.append(f"lifecycle.{name}.started")
+        if self.lifecycle_started is not None:
+            self.lifecycle_started.set()
         if self.lifecycle_hold is not None:
             await self.lifecycle_hold.wait()
+        failures = self.lifecycle_errors.get(name)
+        if failures:
+            raise failures.pop(0)
+        self.trace.append(f"lifecycle.{name}.finished")
 
     async def prepare(self) -> None:
         await self._lifecycle("prepare")
@@ -157,6 +292,12 @@ class FakeApplication:
         await self._lifecycle("stop")
 
     async def state(self) -> dict[str, object]:
+        if self.state_started is not None:
+            self.state_started.set()
+        if self.state_hold is not None:
+            await self.state_hold.wait()
+        if self.state_error is not None:
+            raise self.state_error
         if self.state_value is not None:
             return self.state_value  # type: ignore[return-value]
         return {
@@ -170,11 +311,39 @@ class FakeApplication:
             return self.run_info_value  # type: ignore[return-value]
         return {"run_id": "demo", "plan_digest": "sha256:abc", "private": "not exposed"}
 
-    async def camera_rgb(self, entity_id: str) -> RgbFrame:
+    async def snapshot(self) -> object:
+        return self.snapshot_value
+
+    async def plugin_status(self) -> object:
+        return self.plugin_status_value
+
+    async def plugin_events(self) -> object:
+        return self.plugin_events_value
+
+    async def camera_rgb(self, entity_id: str, timeout: float | None = None) -> RgbFrame:
         if not self._optional_reads:
             raise AssertionError("should not be called")
         assert entity_id == "sensors.front"
+        self.camera_timeouts.append(timeout)
         return RgbFrame(bytes(range(12)), width=2, height=2, generation=2, tick=18)
+
+    async def particle_fluid(
+        self,
+        entity_id: str,
+        timeout: float | None = None,
+    ) -> ParticleFluidFrame:
+        if not self._optional_reads:
+            raise AssertionError("should not be called")
+        assert entity_id == "fluids.water"
+        self.fluid_timeouts.append(timeout)
+        values = (0.0, 0.1, 0.2, 1.0, 1.1, 1.2, 0.3, 0.4, 0.5, 1.3, 1.4, 1.5)
+        return ParticleFluidFrame(
+            struct.pack("<12d", *values),
+            particle_count=2,
+            generation=2,
+            tick=18,
+            sim_time_s=0.3,
+        )
 
 
 @pytest.fixture
@@ -212,17 +381,33 @@ async def _poll_terminal(client: httpx.AsyncClient, operation_id: str) -> dict[s
     raise AssertionError("operation did not become terminal")
 
 
+def _joint_request(*, timeout_s: float = 5.0) -> dict[str, object]:
+    return {
+        "actor": "robots.droid",
+        "group": "arm",
+        "path": [[0.0, -0.4], [0.2, -0.2]],
+        "dt": 1.0 / 60.0,
+        "preempt": False,
+        "timeout_s": timeout_s,
+    }
+
+
 @pytest.mark.asyncio
 async def test_lifecycle_state_targets_and_run_info(api: Any, fake: FakeApplication) -> None:
     async with api.router.lifespan_context(api), await _client(api) as client:
         assert (await client.get("/health/live")).status_code == 200
         readiness = await client.get("/health/ready")
-        assert readiness.status_code == 503
-        assert readiness.json() == {"status": "not_ready"}
+        assert readiness.status_code == 200
+        assert readiness.json() == {
+            "status": "ready",
+            "application_opened": False,
+            "accepting_work": True,
+        }
         discovery = (await client.get("/api/v1")).json()
         assert discovery["api_version"] == "fastsim-http/1"
         assert discovery["control_idempotency_key_required"] is True
         assert discovery["lifecycle_idempotency_key_required"] is False
+        assert discovery["limits"]["application_open_timeout_seconds"] == 120.0
         assert (await client.get(discovery["openapi"])).status_code == 200
         assert (await client.get(discovery["docs"])).status_code == 200
         assert fake.entered == 0
@@ -235,7 +420,11 @@ async def test_lifecycle_state_targets_and_run_info(api: Any, fake: FakeApplicat
             "plan_digest": "sha256:abc",
         }
         assert "private" not in run
-        assert (await client.get("/health/ready")).json() == {"status": "ready"}
+        assert (await client.get("/health/ready")).json() == {
+            "status": "ready",
+            "application_opened": True,
+            "accepting_work": True,
+        }
 
         response = await client.post("/api/v1/run/prepare")
         assert response.status_code == 202
@@ -268,7 +457,12 @@ async def test_liveness_never_opens_the_application_and_failed_open_stays_not_re
             assert (await client.get("/health/live")).json() == {"status": "live"}
         assert fake.entered == 0
         readiness = await client.get("/health/ready")
-        assert readiness.status_code == 503
+        assert readiness.status_code == 200
+        assert readiness.json() == {
+            "status": "ready",
+            "application_opened": False,
+            "accepting_work": True,
+        }
         assert fake.entered == 0
 
         failed = await client.get("/api/v1/state")
@@ -280,6 +474,112 @@ async def test_liveness_never_opens_the_application_and_failed_open_stays_not_re
         assert (await client.get("/health/live")).status_code == 200
     assert fake.exited == 0
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_first_query_bounds_lazy_application_startup_with_the_query_deadline() -> None:
+    class HangingApplication(FakeApplication):
+        def __init__(self) -> None:
+            super().__init__()
+            self.open_started = asyncio.Event()
+            self.open_cancelled = asyncio.Event()
+
+        async def __aenter__(self) -> FakeApplication:
+            self.entered += 1
+            self.open_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.open_cancelled.set()
+            raise AssertionError("unreachable")
+
+    fake = HangingApplication()
+    api = create_http_app(fake, settings=ServerSettings(query_timeout_s=0.1))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await asyncio.wait_for(client.get("/api/v1/state"), 0.5)
+        assert response.status_code == 504
+        assert response.json()["error"]["code"] == "query_timeout"
+        await asyncio.wait_for(fake.open_started.wait(), 0.1)
+        await asyncio.wait_for(fake.open_cancelled.wait(), 0.1)
+        assert fake.entered == 1
+        assert (await client.get("/health/ready")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_never_returning_application_open_has_a_server_deadline_and_clean_shutdown() -> None:
+    class NeverOpeningApplication(FakeApplication):
+        def __init__(self) -> None:
+            super().__init__()
+            self.open_started = asyncio.Event()
+            self.open_cancelled = asyncio.Event()
+
+        async def __aenter__(self) -> FakeApplication:
+            self.entered += 1
+            self.open_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.open_cancelled.set()
+            raise AssertionError("unreachable")
+
+    fake = NeverOpeningApplication()
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(application_open_timeout_s=0.1, shutdown_timeout_s=0.1),
+    )
+
+    async def exercise() -> None:
+        async with api.router.lifespan_context(api), await _client(api) as client:
+            started_at = asyncio.get_running_loop().time()
+            response = await client.post("/api/v1/run/prepare")
+            elapsed = asyncio.get_running_loop().time() - started_at
+            assert response.status_code == 504
+            assert response.json()["error"]["code"] == "application_open_timeout"
+            assert elapsed < 0.5
+            await asyncio.wait_for(fake.open_started.wait(), 0.1)
+            await asyncio.wait_for(fake.open_cancelled.wait(), 0.1)
+
+            history = await client.get("/api/v1/operations")
+            assert history.status_code == 200
+            assert history.json()["total"] == 0
+            assert (await client.get("/health/live")).status_code == 200
+            readiness = await client.get("/health/ready")
+            assert readiness.status_code == 503
+            assert readiness.json()["application_opened"] is False
+
+    await asyncio.wait_for(exercise(), 1.0)
+    assert fake.calls == []
+    assert fake.exited == 0
+
+
+@pytest.mark.asyncio
+async def test_application_open_timeout_can_be_retried_successfully() -> None:
+    class OpensOnRetryApplication(FakeApplication):
+        async def __aenter__(self) -> FakeApplication:
+            self.entered += 1
+            if self.entered == 1:
+                await asyncio.Event().wait()
+            return self
+
+    fake = OpensOnRetryApplication()
+    api = create_http_app(fake, settings=ServerSettings(application_open_timeout_s=0.1))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        first = await client.post("/api/v1/run/prepare")
+        assert first.status_code == 504
+        assert first.json()["error"]["code"] == "application_open_timeout"
+
+        retry = await client.post("/api/v1/run/prepare")
+        assert retry.status_code == 202
+        assert (await _poll_terminal(client, retry.json()["operation_id"]))["state"] == "succeeded"
+        assert (await client.get("/health/ready")).status_code == 200
+
+    assert fake.entered == 2
+
+
+@pytest.mark.parametrize("value", (0.09, 3600.1))
+def test_application_open_timeout_has_a_hard_configuration_bound(value: float) -> None:
+    with pytest.raises(ValueError, match="application_open_timeout_s"):
+        ServerSettings(application_open_timeout_s=value)
 
 
 @pytest.mark.asyncio
@@ -467,10 +767,15 @@ async def test_lifecycle_operations_are_not_delete_cancellable(fake: FakeApplica
         response = await client.post("/api/v1/run/start")
         operation_id = response.json()["operation_id"]
         await asyncio.sleep(0)
-        cancelled = await client.delete(f"/api/v1/operations/{operation_id}")
+        try:
+            cancelled = await asyncio.wait_for(
+                client.delete(f"/api/v1/operations/{operation_id}"),
+                0.5,
+            )
+        finally:
+            fake.lifecycle_hold.set()
         assert cancelled.status_code == 409
         assert cancelled.json()["error"]["code"] == "operation_not_cancellable"
-        fake.lifecycle_hold.set()
         assert (await _poll_terminal(client, operation_id))["state"] == "succeeded"
 
 
@@ -480,12 +785,17 @@ async def test_stop_idempotency_replays_after_the_server_enters_draining(fake: F
     api = create_http_app(fake)
     async with api.router.lifespan_context(api), await _client(api) as client:
         first = await client.post("/api/v1/run/stop", headers={"Idempotency-Key": "stop-once"})
-        second = await client.post("/api/v1/run/stop", headers={"Idempotency-Key": "stop-once"})
+        try:
+            second = await asyncio.wait_for(
+                client.post("/api/v1/run/stop", headers={"Idempotency-Key": "stop-once"}),
+                0.5,
+            )
+        finally:
+            fake.lifecycle_hold.set()
         assert first.status_code == second.status_code == 202
         assert first.json()["operation_id"] == second.json()["operation_id"]
         assert first.json()["duplicate"] is False
         assert second.json()["duplicate"] is True
-        fake.lifecycle_hold.set()
         assert (await _poll_terminal(client, first.json()["operation_id"]))["state"] == "succeeded"
 
 
@@ -808,19 +1118,21 @@ async def test_rgb_is_packed_binary_with_explicit_metadata(api: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_optional_scene_and_frame_reads_and_typed_501(fake: FakeApplication) -> None:
-    api = create_http_app(fake)
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
     async with api.router.lifespan_context(api), await _client(api) as client:
         assert (await client.get("/api/v1/scene/catalog")).json()["entities"][0]["entity_id"] == "objects.block"
         assert (await client.get("/api/v1/scene/state")).json()["state"]["tick"] == 18
         assert (await client.get("/api/v1/frames/catalog")).json()["frames"] == ["world", "robots.droid.ee"]
         transform = await client.get(
             "/api/v1/frames/transform",
-            params={"source": "world", "target": "robots.droid.ee"},
+            params={"source": "world", "target": "robots.droid.ee", "generation": 7},
         )
         assert transform.json()["transform"]["target"] == "robots.droid.ee"
+        assert fake.frames is not None
+        assert fake.frames.transform_calls == [("world", "robots.droid.ee", 7)]
 
     unavailable = FakeApplication(optional_reads=False)
-    api = create_http_app(unavailable)
+    api = create_http_app(unavailable, settings=ServerSettings(planning_reads_enabled=True))
     async with api.router.lifespan_context(api), await _client(api) as client:
         response = await client.get("/api/v1/scene/catalog")
         assert response.status_code == 501
@@ -889,7 +1201,7 @@ async def test_real_public_fastsim_state_and_target_dtos_have_explicit_codecs(fa
         ),
     )
 
-    api = create_http_app(fake)
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
     async with api.router.lifespan_context(api), await _client(api) as client:
         state = (await client.get("/api/v1/state")).json()["state"]
         assert state["run_id"] == "run-public-codec"
@@ -970,7 +1282,7 @@ async def test_real_run_scene_frame_and_transform_dtos_have_stable_shapes(fake: 
         target_T_source=Pose("world", (0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0)),
     )
 
-    api = create_http_app(fake)
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
     async with api.router.lifespan_context(api), await _client(api) as client:
         run = (await client.get("/api/v1/run")).json()
         assert run["run_id"] == "run-public-catalog"
@@ -981,6 +1293,7 @@ async def test_real_run_scene_frame_and_transform_dtos_have_stable_shapes(fake: 
         state = (await client.get("/api/v1/scene/state")).json()["state"]
         assert state["world_revision"] == 1
         frames = (await client.get("/api/v1/frames/catalog")).json()
+        assert frames["content_sha256"] == "c" * 64
         assert frames["frames"] == [
             {
                 "frame_id": "world",
@@ -1027,7 +1340,7 @@ async def test_public_query_errors_map_to_stable_http_status_without_provider_me
 
     fake.scene = FailingScene()
     fake.camera_rgb = failed_camera  # type: ignore[method-assign]
-    api = create_http_app(fake)
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
     async with api.router.lifespan_context(api), await _client(api) as client:
         scene = await client.get("/api/v1/scene/catalog")
         assert scene.status_code == 404
@@ -1113,3 +1426,1769 @@ async def test_terminal_history_is_evicted_before_rejecting_new_work(fake: FakeA
         assert second.json()["operation_id"] != first_id
         expired = await client.get(f"/api/v1/operations/{first_id}")
         assert expired.status_code == 404
+
+
+def _decode_rgb_png(payload: bytes) -> tuple[int, int, bytes]:
+    """Decode the deliberately small non-interlaced RGB PNG used by the transport."""
+
+    assert payload.startswith(b"\x89PNG\r\n\x1a\n")
+    offset = 8
+    width = height = 0
+    compressed = bytearray()
+    while offset < len(payload):
+        length = struct.unpack(">I", payload[offset : offset + 4])[0]
+        kind = payload[offset + 4 : offset + 8]
+        data = payload[offset + 8 : offset + 8 + length]
+        crc = struct.unpack(">I", payload[offset + 8 + length : offset + 12 + length])[0]
+        assert crc == zlib.crc32(kind + data) & 0xFFFFFFFF
+        offset += 12 + length
+        if kind == b"IHDR":
+            width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", data)
+            assert (depth, color, compression, filtering, interlace) == (8, 2, 0, 0, 0)
+        elif kind == b"IDAT":
+            compressed.extend(data)
+        elif kind == b"IEND":
+            break
+    rows = zlib.decompress(bytes(compressed))
+    row_bytes = width * 3
+    pixels = bytearray()
+    for row in range(height):
+        start = row * (row_bytes + 1)
+        assert rows[start] == 0
+        pixels.extend(rows[start + 1 : start + 1 + row_bytes])
+    return width, height, bytes(pixels)
+
+
+def _install_geometry_values(fake: FakeApplication) -> tuple[str, bytes]:
+    from fastsim.api import (
+        CollisionFilterMetadata,
+        GeometryAxisConvention,
+        GeometryCapabilities,
+        GeometryCatalogEntry,
+        GeometryCatalogSnapshot,
+        GeometryContentProfile,
+        GeometryDType,
+        GeometryLocatorScheme,
+        GeometryMotionClass,
+        GeometryPurpose,
+        GeometryRepresentation,
+        GeometryResourceLeaseDescriptor,
+        GeometryStorageKind,
+        GeometryTransform,
+        GeometryTransformSnapshot,
+        MeshResourceSchema,
+        Pose,
+        ScopedResourceLocator,
+        SignedGeometryAxis,
+    )
+
+    assert fake.geometry is not None
+    geometry_id = "robots/droid/arm/collision"
+    payload = bytes(range(48))
+    digest = hashlib.sha256(payload).hexdigest()
+    catalog_digest = "c" * 64
+    fake.geometry.capabilities_value = GeometryCapabilities(
+        representations=(GeometryRepresentation.TRIANGLE_MESH,),
+        storage_kinds=(GeometryStorageKind.PROVIDER_STREAM,),
+        content_profiles=(GeometryContentProfile.MESH_RAW_LE_V1,),
+        max_catalog_entries=1024,
+        max_subscription_capacity=16,
+        max_resource_bytes=1024 * 1024,
+        max_decoded_resource_bytes=1024 * 1024,
+        supports_structural_deltas=True,
+        supports_transform_deltas=True,
+    )
+    entry = GeometryCatalogEntry(
+        geometry_id=geometry_id,
+        entity_id="robots.droid",
+        link_id=None,
+        purpose=GeometryPurpose.COLLISION,
+        representation=GeometryRepresentation.TRIANGLE_MESH,
+        local_pose=Pose("robots.droid", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)),
+        scale_xyz=(1.0, 1.0, 1.0),
+        motion_class=GeometryMotionClass.DYNAMIC,
+        collision_filter=CollisionFilterMetadata("robot", ("world",)),
+        provenance_sha256="a" * 64,
+        resource_id="droid-arm-mesh",
+        sha256=digest,
+        content_profile=GeometryContentProfile.MESH_RAW_LE_V1,
+    )
+    fake.geometry.catalog_value = GeometryCatalogSnapshot(
+        run_id="geometry-run",
+        plan_digest="b" * 64,
+        generation=2,
+        world_revision=3,
+        catalog_revision=4,
+        geometry_revision=5,
+        content_sha256=catalog_digest,
+        entries=(entry,),
+    )
+    fake.geometry.transforms_value = GeometryTransformSnapshot(
+        run_id="geometry-run",
+        generation=2,
+        sim_tick=18,
+        sim_time_s=0.3,
+        sequence=6,
+        captured_monotonic_ns=7,
+        world_revision=3,
+        catalog_revision=4,
+        geometry_revision=5,
+        catalog_content_sha256=catalog_digest,
+        transform_revision=8,
+        attachment_revision=9,
+        world_frame_id="world",
+        transforms=(
+            GeometryTransform(
+                geometry_id,
+                Pose("world", (0.1, 0.2, 0.3), (0.0, 0.0, 0.0, 1.0)),
+            ),
+        ),
+        attachments=(),
+    )
+    fake.geometry.payload = payload
+    fake.geometry.descriptor = GeometryResourceLeaseDescriptor(
+        run_id="geometry-run",
+        plan_digest="b" * 64,
+        generation=2,
+        catalog_revision=4,
+        geometry_revision=5,
+        catalog_content_sha256=catalog_digest,
+        lease_token="private-lease-token",
+        resource_id="droid-arm-mesh",
+        geometry_id=geometry_id,
+        representation=GeometryRepresentation.TRIANGLE_MESH,
+        storage_kind=GeometryStorageKind.PROVIDER_STREAM,
+        locator=ScopedResourceLocator(
+            GeometryLocatorScheme.PROVIDER_STREAM,
+            "private-provider-locator",
+        ),
+        format=GeometryContentProfile.MESH_RAW_LE_V1,
+        units="m",
+        axis_convention=GeometryAxisConvention(
+            SignedGeometryAxis.POSITIVE_Z,
+            SignedGeometryAxis.POSITIVE_X,
+        ),
+        schema=MeshResourceSchema(
+            GeometryDType.FLOAT32,
+            (3, 3),
+            GeometryDType.UINT32,
+            (1, 3),
+        ),
+        byte_size=len(payload),
+        sha256=digest,
+    )
+    return geometry_id, payload
+
+
+@pytest.mark.asyncio
+async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get("/api/v1/capabilities")
+        assert response.status_code == 200
+        capabilities = response.json()
+        assert fake.entered == 0
+        assert capabilities["api_version"] == "fastsim-http/1"
+        assert capabilities["authority"] == "exclusive"
+        assert capabilities["lifecycle"]["close"] is False
+        assert capabilities["reads"]["application_snapshot"] is True
+        assert capabilities["reads"]["scenario"] is True
+        assert capabilities["reads"]["camera_rgb24"] is True
+        assert capabilities["reads"]["particle_fluid"] is True
+        assert capabilities["reads"]["scene"] is True
+        assert capabilities["reads"]["frames"] is True
+        assert capabilities["reads"]["geometry"] is True
+        assert capabilities["writes"] == {
+            "control": True,
+            "configuration": False,
+            "entity_mutation": False,
+        }
+        assert capabilities["features"] == {
+            "planning_reads_enabled": None,
+            "application_open_timeout_s": 120.0,
+            "camera_depth": False,
+            "camera_normals": False,
+            "camera_segmentation": False,
+            "contacts": False,
+            "deformable_state": False,
+            "entity_mutation": False,
+            "continuous_subscriptions": False,
+            "logs": False,
+            "metrics": False,
+        }
+
+    planning_api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
+    async with planning_api.router.lifespan_context(planning_api), await _client(planning_api) as client:
+        reads = (await client.get("/api/v1/capabilities")).json()["reads"]
+        assert reads["scene"] is True
+        assert reads["frames"] is True
+        assert reads["geometry"] is True
+        assert reads["geometry_resource_bytes"] is True
+
+
+@pytest.mark.asyncio
+async def test_application_snapshot_scenario_sections_and_absent_optionals(fake: FakeApplication) -> None:
+    from fastsim.api import ApplicationSnapshot, ApplicationState
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    fake.snapshot_value = ApplicationSnapshot(
+        run_id="snapshot-run",
+        plan_digest="a" * 64,
+        state=ApplicationState.READY,
+        runtime=RuntimeSnapshot(
+            run_id="snapshot-run",
+            state=RuntimeState.READY,
+            tick=18,
+            sim_time_seconds=0.3,
+            wall_time_seconds=1.5,
+            generation=2,
+        ),
+        plugins=None,
+        failures=(),
+        application_thread_id=123,
+    )
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        snapshot = (await client.get("/api/v1/run/snapshot")).json()["snapshot"]
+        assert snapshot["run_id"] == "snapshot-run"
+        assert snapshot["runtime"]["tick"] == 18
+        summary = (await client.get("/api/v1/scenario")).json()
+        assert summary == {
+            "digest": "d" * 64,
+            "sections": {"source": True, "scene": True, "behavior": True, "evaluation": True},
+        }
+        for section in ("source", "scene", "behavior", "evaluation"):
+            response = await client.get(f"/api/v1/scenario/{section}")
+            assert response.status_code == 200
+            assert response.json()["digest"] == "d" * 64
+            assert section in response.json()
+
+    fake.scenario = SimpleNamespace(
+        source={"use": "scenario://demo/minimal"},
+        scene={"objects": {}},
+        behavior=None,
+        evaluation=None,
+        digest="e" * 64,
+    )
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        assert (await client.get("/api/v1/scenario")).json()["sections"] == {
+            "source": True,
+            "scene": True,
+            "behavior": False,
+            "evaluation": False,
+        }
+        for section in ("behavior", "evaluation"):
+            response = await client.get(f"/api/v1/scenario/{section}")
+            assert response.status_code == 404
+            assert response.json()["error"]["code"] == "scenario_section_absent"
+
+
+@pytest.mark.asyncio
+async def test_plugin_status_and_event_cursor_filtering(fake: FakeApplication) -> None:
+    from fastsim.api import PublishedPluginEvent
+    from fastsim.plugins import PluginHostSnapshot, PluginHostState
+
+    fake.plugin_status_value = PluginHostSnapshot(
+        run_id="plugin-run",
+        plan_digest="a" * 64,
+        state=PluginHostState.STARTED,
+        event_sequence=5,
+        instances=(),
+        failures=(),
+        active_task_count=0,
+    )
+    fake.plugin_events_value = tuple(
+        PublishedPluginEvent(
+            run_id="plugin-run",
+            plan_digest="a" * 64,
+            instance="model" if sequence % 2 else "record",
+            topic="progress" if sequence < 5 else "finished",
+            sequence=sequence,
+            published_monotonic_ns=100 + sequence,
+            payload=MappingProxyType({"sequence": sequence}),
+        )
+        for sequence in range(1, 6)
+    )
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        status = (await client.get("/api/v1/plugins/status")).json()["status"]
+        assert status["run_id"] == "plugin-run"
+        assert status["event_sequence"] == 5
+
+        first = (await client.get("/api/v1/plugins/events", params={"limit": 2})).json()
+        assert [event["sequence"] for event in first["events"]] == [1, 2]
+        assert first["next_after_sequence"] == 2
+        assert first["has_more"] is True
+        second = (
+            await client.get(
+                "/api/v1/plugins/events",
+                params={"after_sequence": first["next_after_sequence"], "limit": 2},
+            )
+        ).json()
+        assert [event["sequence"] for event in second["events"]] == [3, 4]
+
+        filtered = (
+            await client.get(
+                "/api/v1/plugins/events",
+                params={"instance": "model", "topic": "progress", "limit": 10},
+            )
+        ).json()
+        assert [event["sequence"] for event in filtered["events"]] == [1, 3]
+        assert all(event["qualified_topic"] == "plugin/model/progress" for event in filtered["events"])
+
+        assert (await client.get("/api/v1/plugins/events", params={"limit": 0})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_plugin_instance_status_is_public_bounded_and_has_stable_errors(
+    fake: FakeApplication,
+) -> None:
+    from fastsim.plugins import (
+        PluginFactoryProvenance,
+        PluginFailureRecord,
+        PluginHostSnapshot,
+        PluginHostState,
+        PluginInstanceSnapshot,
+        PluginInstanceState,
+        PluginLifecyclePhase,
+    )
+
+    provenance = PluginFactoryProvenance(
+        distribution="fastsim-plugin-model",
+        distribution_version="1.2.3",
+        entry_point="model",
+        entry_point_value="fastsim_plugin_model.plugin:create_factory",
+    )
+
+    def host(*, failure: PluginFailureRecord | None = None) -> PluginHostSnapshot:
+        return PluginHostSnapshot(
+            run_id="plugin-run",
+            plan_digest="a" * 64,
+            state=PluginHostState.FAILED if failure is not None else PluginHostState.STARTED,
+            event_sequence=7,
+            instances=(
+                PluginInstanceSnapshot(
+                    instance="model",
+                    role="control_producer",
+                    plugin_id="plugin://demo/model",
+                    plugin_version="1.2.3",
+                    manifest_sha256="b" * 64,
+                    variant="default",
+                    provenance=provenance,
+                    state=PluginInstanceState.FAILED if failure is not None else PluginInstanceState.STARTED,
+                    active_task_count=0,
+                    failure=failure,
+                ),
+            ),
+            failures=() if failure is None else (failure,),
+            active_task_count=0,
+        )
+
+    fake.plugin_status_value = host()
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get("/api/v1/plugins/model/status")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload == {
+            "status": {
+                "instance": "model",
+                "role": "control_producer",
+                "plugin_id": "plugin://demo/model",
+                "plugin_version": "1.2.3",
+                "manifest_sha256": "b" * 64,
+                "variant": "default",
+                "provenance": {
+                    "distribution": "fastsim-plugin-model",
+                    "distribution_version": "1.2.3",
+                    "entry_point": "model",
+                    "entry_point_value": "fastsim_plugin_model.plugin:create_factory",
+                    "api_version": "fastsim-plugin-runtime/1",
+                },
+                "state": "started",
+                "active_task_count": 0,
+                "failure": None,
+            },
+            "host": {
+                "run_id": "plugin-run",
+                "plan_digest": "a" * 64,
+                "state": "started",
+                "event_sequence": 7,
+            },
+        }
+        assert not {"access", "bindings", "config"}.intersection(payload["status"])
+
+        missing = await client.get("/api/v1/plugins/missing/status")
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "plugin_not_found"
+
+        invalid = await client.get("/api/v1/plugins/%20/status")
+        assert invalid.status_code == 422
+
+        fake.plugin_status_value = None
+        unavailable = await client.get("/api/v1/plugins/model/status")
+        assert unavailable.status_code == 404
+        assert unavailable.json()["error"]["code"] == "plugin_host_unavailable"
+
+        secret = "private token at /opt/fastsim/internal/config.yaml"
+        failure = PluginFailureRecord(
+            instance="model",
+            plugin_id="plugin://demo/model",
+            phase=PluginLifecyclePhase.TASK,
+            error_type="RuntimeError",
+            message=secret,
+            fatal=False,
+        )
+        fake.plugin_status_value = host(failure=failure)
+        failed = await client.get("/api/v1/plugins/model/status")
+        assert failed.status_code == 200
+        failed_payload = failed.json()
+        assert failed_payload["status"]["failure"]["message"] == "redacted"
+        assert secret not in repr(failed_payload)
+
+
+@pytest.mark.asyncio
+async def test_plugin_event_history_is_bounded_and_strictly_ordered(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    fake.plugin_events_value = (
+        {"sequence": 2, "instance": "model", "topic": "progress"},
+        {"sequence": 1, "instance": "model", "topic": "progress"},
+    )
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        unordered = await client.get("/api/v1/plugins/events")
+        assert unordered.status_code == 500
+        assert unordered.json()["error"]["code"] == "plugin_event_integrity"
+
+    fake.plugin_events_value = tuple({} for _index in range(10_001))
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        oversized = await client.get("/api/v1/plugins/events")
+        assert oversized.status_code == 413
+        assert oversized.json()["error"]["code"] == "payload_too_large"
+
+
+@pytest.mark.asyncio
+async def test_control_state_forwards_the_public_deadline(fake: FakeApplication) -> None:
+    fake.control.state_value = {"active": {"chunk_id": "chunk-1"}, "queue_depth": 2}
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get("/api/v1/control/state", params={"timeout_s": 1.25})
+        assert response.status_code == 200
+        assert response.json()["state"]["active"]["chunk_id"] == "chunk-1"
+        assert fake.control.state_timeouts == [1.25]
+        assert (await client.get("/api/v1/control/state", params={"timeout_s": 0})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_operation_collection_is_bounded_pageable_and_filterable(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        for index in range(3):
+            response = await client.post(
+                "/api/v1/run/start",
+                headers={"Idempotency-Key": f"start-page-{index}"},
+            )
+            assert (await _poll_terminal(client, response.json()["operation_id"]))["state"] == "succeeded"
+        reset = await client.post("/api/v1/run/reset")
+        await _poll_terminal(client, reset.json()["operation_id"])
+
+        first = (
+            await client.get(
+                "/api/v1/operations",
+                params={"kind": "lifecycle.start", "state": "succeeded", "limit": 2},
+            )
+        ).json()
+        assert first["total"] == 3
+        assert len(first["operations"]) == 2
+        assert first["next_offset"] == 2
+        assert all(item["kind"] == "lifecycle.start" for item in first["operations"])
+        second = (
+            await client.get(
+                "/api/v1/operations",
+                params={
+                    "kind": "lifecycle.start",
+                    "state": "succeeded",
+                    "offset": first["next_offset"],
+                    "limit": 2,
+                },
+            )
+        ).json()
+        assert len(second["operations"]) == 1
+        assert second["next_offset"] is None
+        assert (await client.get("/api/v1/operations", params={"limit": 0})).status_code == 422
+        assert (await client.get("/api/v1/operations", params={"state": "unknown"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_planning_filters_are_canonical_bounded_and_call_each_facade_once(
+    fake: FakeApplication,
+) -> None:
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        scene = await client.get(
+            "/api/v1/scene/catalog",
+            params=[
+                ("entity_id", "objects.z"),
+                ("entity_id", "objects.a"),
+                ("entity_id", "objects.z"),
+                ("link_id", "links.tool"),
+                ("kind", "rigid_body"),
+                ("enabled", "true"),
+            ],
+        )
+        assert scene.status_code == 200
+        assert fake.scene is not None
+        scene_query = fake.scene.catalog_queries[-1]
+        assert scene_query.entity_ids == ("objects.a", "objects.z")
+        assert scene_query.link_ids == ("links.tool",)
+        assert scene_query.kinds == ("rigid_body",)
+        assert scene_query.enabled is True
+
+        entity_ids = [f"objects.item-{index:03d}" for index in range(32)]
+        state = await client.get(
+            "/api/v1/scene/state",
+            params=[("entity_id", entity_id) for entity_id in reversed(entity_ids)],
+        )
+        assert state.status_code == 200
+        assert len(fake.scene.state_queries) == 1
+        assert fake.scene.state_queries[0].entity_ids == tuple(entity_ids)
+
+        frames = await client.get(
+            "/api/v1/frames/catalog",
+            params=[("frame_id", "world"), ("entity_id", "robots.droid"), ("kind", "ee")],
+        )
+        assert frames.status_code == 200
+        assert fake.frames is not None
+        frame_query = fake.frames.catalog_queries[-1]
+        assert frame_query.frame_ids == ("world",)
+        assert frame_query.entity_ids == ("robots.droid",)
+        assert tuple(kind.value for kind in frame_query.kinds) == ("ee",)
+
+        for endpoint in ("catalog", "transforms"):
+            response = await client.get(
+                f"/api/v1/geometry/{endpoint}",
+                params=[
+                    ("entity_id", "robots.droid"),
+                    ("motion_class", "dynamic"),
+                    ("collision_layer", "robot"),
+                    ("purpose", "collision"),
+                    ("representation", "triangle_mesh"),
+                ],
+            )
+            assert response.status_code == 200
+        assert fake.geometry is not None
+        geometry_query = fake.geometry.catalog_queries[-1]
+        assert geometry_query.entity_ids == ("robots.droid",)
+        assert tuple(value.value for value in geometry_query.motion_classes) == ("dynamic",)
+        assert tuple(value.value for value in geometry_query.purposes) == ("collision",)
+        assert tuple(value.value for value in geometry_query.representations) == ("triangle_mesh",)
+        assert len(fake.geometry.catalog_queries) == 1
+        assert len(fake.geometry.transform_queries) == 1
+
+        invalid_enum = await client.get(
+            "/api/v1/geometry/catalog",
+            params={"representation": "backend-native-secret"},
+        )
+        assert invalid_enum.status_code == 422
+        assert invalid_enum.json()["error"]["code"] == "invalid_request"
+        assert "triangle_mesh" in invalid_enum.json()["error"]["choices"]
+        too_many = await client.get(
+            "/api/v1/scene/catalog",
+            params=[("entity_id", f"objects.{index}") for index in range(257)],
+        )
+        assert too_many.status_code == 422
+        assert too_many.json()["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_transport_planning_gate_denies_before_calling_a_permissive_facade(fake: FakeApplication) -> None:
+    class PermissiveScene:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def catalog(self, query: object | None = None) -> object:
+            del query
+            self.calls += 1
+            return {"entities": [{"entity_id": "private.entity"}]}
+
+    scene = PermissiveScene()
+    fake.scene = scene
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=False))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        assert (await client.get("/api/v1/capabilities")).json()["reads"]["scene"] is False
+        for route in (
+            "/api/v1/scene/catalog",
+            "/api/v1/scene/state",
+            "/api/v1/frames/catalog",
+            "/api/v1/frames/transform?source=world&target=robots.droid.ee",
+            "/api/v1/geometry/capabilities",
+            "/api/v1/geometry/catalog",
+            "/api/v1/geometry/transforms",
+            "/api/v1/geometry/resources/objects/cube/collision",
+        ):
+            response = await client.get(route)
+            assert response.status_code == 501, route
+            assert response.json()["error"]["code"] == "planning_reads_disabled", route
+
+    assert scene.calls == 0
+    assert fake.frames is not None
+    assert fake.frames.catalog_queries == []
+    assert fake.frames.transform_calls == []
+    assert fake.geometry is not None
+    assert fake.geometry.catalog_queries == []
+    assert fake.geometry.transform_queries == []
+    assert fake.geometry.resolve_calls == []
+
+
+@pytest.mark.asyncio
+async def test_geometry_catalog_transforms_resource_ranges_and_lease_cleanup(fake: FakeApplication) -> None:
+    from fastsim.api import GeometryRepresentation
+
+    geometry_id, payload = _install_geometry_values(fake)
+    assert fake.geometry is not None
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        capabilities = (await client.get("/api/v1/geometry/capabilities")).json()["capabilities"]
+        assert capabilities["representations"] == ["triangle_mesh"]
+        catalog = (await client.get("/api/v1/geometry/catalog")).json()
+        assert catalog["entries"][0]["geometry_id"] == geometry_id
+        transforms = (await client.get("/api/v1/geometry/transforms")).json()["transforms"]
+        assert transforms["transforms"][0]["world_pose"]["xyz_m"] == [0.1, 0.2, 0.3]
+
+        full = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            params={"representation": "triangle_mesh"},
+        )
+        assert full.status_code == 200
+        assert full.content == payload
+        assert full.headers["content-type"] == "application/octet-stream"
+        assert full.headers["x-fastsim-geometry-id"] == geometry_id
+        assert full.headers["x-fastsim-total-bytes"] == str(len(payload))
+        assert "content-range" not in full.headers
+        assert fake.geometry.resolve_calls[-1] == (geometry_id, GeometryRepresentation.TRIANGLE_MESH)
+        assert fake.geometry.leases[-1].read_calls == [(0, len(payload))]
+        assert fake.geometry.leases[-1].close_calls == 1
+        exposed = repr(dict(full.headers)).lower() + repr(full.content).lower()
+        assert "private-lease-token" not in exposed
+        assert "private-provider-locator" not in exposed
+
+        partial = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            params={"offset": 7, "length": 11},
+        )
+        assert partial.status_code == 206
+        assert partial.content == payload[7:18]
+        assert partial.headers["content-range"] == f"bytes 7-17/{len(payload)}"
+        assert fake.geometry.leases[-1].read_calls == [(7, 11)]
+        assert fake.geometry.leases[-1].close_calls == 1
+
+        standard_range = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            headers={"Range": "bytes=9-19"},
+        )
+        assert standard_range.status_code == 206
+        assert standard_range.content == payload[9:20]
+        assert standard_range.headers["accept-ranges"] == "bytes"
+        assert standard_range.headers["content-range"] == f"bytes 9-19/{len(payload)}"
+        assert fake.geometry.leases[-1].read_calls == [(9, 11)]
+        assert fake.geometry.leases[-1].close_calls == 1
+
+        suffix_range = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            headers={"Range": "bytes=-8"},
+        )
+        assert suffix_range.status_code == 206
+        assert suffix_range.content == payload[-8:]
+        assert suffix_range.headers["content-range"] == f"bytes 40-47/{len(payload)}"
+
+        lease_count = len(fake.geometry.leases)
+        conflict = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            params={"offset": 1, "length": 2},
+            headers={"Range": "bytes=9-19"},
+        )
+        assert conflict.status_code == 422
+        assert conflict.json()["error"]["code"] == "conflicting_resource_range"
+        assert len(fake.geometry.leases) == lease_count
+
+        outside = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            headers={"Range": f"bytes={len(payload)}-{len(payload) + 10}"},
+        )
+        assert outside.status_code == 416
+        assert outside.json()["error"]["code"] == "invalid_resource_range"
+        assert outside.headers["content-range"] == f"bytes */{len(payload)}"
+        assert fake.geometry.leases[-1].read_calls == []
+        assert fake.geometry.leases[-1].close_calls == 1
+
+        multiple = await client.get(
+            f"/api/v1/geometry/resources/{geometry_id}",
+            headers={"Range": "bytes=0-1,4-5"},
+        )
+        assert multiple.status_code == 416
+        assert multiple.json()["error"]["code"] == "invalid_resource_range"
+        assert multiple.headers["content-range"] == f"bytes */{len(payload)}"
+        assert fake.geometry.leases[-1].read_calls == []
+        assert fake.geometry.leases[-1].close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_raw_rgb_png_exact_pixels_metadata_timeouts_and_openapi(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        raw = await client.get(
+            "/api/v1/cameras/sensors.front/rgb",
+            params={"timeout_s": 1.25},
+        )
+        assert raw.status_code == 200
+        assert raw.content == bytes(range(12))
+        assert raw.headers["content-type"] == "application/vnd.fastsim.rgb24"
+        assert raw.headers["x-fastsim-width"] == "2"
+        assert raw.headers["x-fastsim-height"] == "2"
+        assert raw.headers["x-fastsim-generation"] == "2"
+        assert raw.headers["x-fastsim-tick"] == "18"
+        assert raw.headers["x-fastsim-dtype"] == "uint8"
+        assert raw.headers["x-fastsim-shape"] == "2,2,3"
+
+        png = await client.get(
+            "/api/v1/cameras/sensors.front/png",
+            params={"timeout_s": 2.5},
+        )
+        assert png.status_code == 200
+        assert png.headers["content-type"] == "image/png"
+        assert png.headers["x-fastsim-generation"] == raw.headers["x-fastsim-generation"]
+        assert _decode_rgb_png(png.content) == (2, 2, bytes(range(12)))
+        assert fake.camera_timeouts == [1.25, 2.5]
+
+        openapi = (await client.get("/api/v1/openapi.json")).json()
+        paths = openapi["paths"]
+        assert (
+            "application/vnd.fastsim.rgb24"
+            in paths["/api/v1/cameras/{entity_id}/rgb"]["get"]["responses"]["200"]["content"]
+        )
+        assert "image/png" in paths["/api/v1/cameras/{entity_id}/png"]["get"]["responses"]["200"]["content"]
+        assert (
+            "application/vnd.fastsim.particle-fluid-f64"
+            in paths["/api/v1/fluids/{entity_id}/particles"]["get"]["responses"]["200"]["content"]
+        )
+        assert (
+            "application/octet-stream"
+            in paths["/api/v1/geometry/resources/{geometry_id}"]["get"]["responses"]["206"]["content"]
+        )
+        assert "429" in paths["/api/v1/state"]["get"]["responses"]
+
+
+@pytest.mark.asyncio
+async def test_camera_public_timeout_is_mapped_and_private_message_is_hidden(fake: FakeApplication) -> None:
+    from fastsim.api import SimulationQueryError, SimulationQueryErrorCode
+
+    observed: list[tuple[str, float | None]] = []
+
+    async def timeout_camera(entity_id: str, timeout: float | None = None) -> object:
+        observed.append((entity_id, timeout))
+        raise SimulationQueryError(
+            SimulationQueryErrorCode.TIMEOUT,
+            "private renderer deadline trace",
+            entity_id=entity_id,
+        )
+
+    fake.camera_rgb = timeout_camera  # type: ignore[method-assign]
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get(
+            "/api/v1/cameras/sensors.front/png",
+            params={"timeout_s": 0.25},
+        )
+        assert response.status_code == 504
+        assert response.json()["error"]["code"] == "simulation_timeout"
+        assert "private renderer" not in response.text
+        assert observed == [("sensors.front", 0.25)]
+
+
+@pytest.mark.asyncio
+async def test_particle_fluid_binary_layout_and_metadata(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get(
+            "/api/v1/fluids/fluids.water/particles",
+            params={"timeout_s": 0.75},
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/vnd.fastsim.particle-fluid-f64"
+        assert response.headers["x-fastsim-particle-count"] == "2"
+        assert response.headers["x-fastsim-shape"] == "2,3"
+        assert response.headers["x-fastsim-layout"] == "positions_xyz_then_velocities_xyz"
+        assert response.headers["x-fastsim-dtype"] == "float64"
+        assert response.headers["x-fastsim-byte-order"] == "little"
+        assert struct.unpack("<12d", response.content) == pytest.approx(
+            (0.0, 0.1, 0.2, 1.0, 1.1, 1.2, 0.3, 0.4, 0.5, 1.3, 1.4, 1.5)
+        )
+        assert fake.fluid_timeouts == [0.75]
+
+
+@pytest.mark.asyncio
+async def test_request_concurrency_returns_429_and_releases_permits(fake: FakeApplication) -> None:
+    fake.state_started = asyncio.Event()
+    fake.state_hold = asyncio.Event()
+    api = create_http_app(fake, settings=ServerSettings(max_in_flight_requests=1))
+    async with (
+        api.router.lifespan_context(api),
+        await _client(api) as first_client,
+        await _client(api) as second_client,
+    ):
+        held_request = asyncio.create_task(first_client.get("/api/v1/state"))
+        await asyncio.wait_for(fake.state_started.wait(), 1.0)
+        rejected = await second_client.get("/health/live")
+        assert rejected.status_code == 429
+        assert rejected.json()["error"]["code"] == "request_capacity_exhausted"
+        assert rejected.json()["error"]["retryable"] is True
+        fake.state_hold.set()
+        assert (await held_request).status_code == 200
+        assert (await second_client.get("/health/live")).status_code == 200
+
+        fake.state_error = ApiError(503, "test_failure", "bounded public failure")
+        failed = await second_client.get("/api/v1/state")
+        assert failed.status_code == 503
+        fake.state_error = None
+        assert (await second_client.get("/api/v1/state")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_terminal_run_close_keeps_http_history_and_closes_application_once() -> None:
+    class CloseAwareApplication(FakeApplication):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_timeouts: list[float | None] = []
+
+        async def close(self, timeout: float | None = None) -> None:
+            self.close_timeouts.append(timeout)
+
+    fake = CloseAwareApplication()
+    api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=0.5))
+    operation_id = ""
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post(
+            "/api/v1/run/close",
+            headers={"Idempotency-Key": "close-one-run"},
+        )
+        assert response.status_code == 202
+        operation_id = response.json()["operation_id"]
+        terminal = await _poll_terminal(client, operation_id)
+        assert terminal["state"] == "succeeded"
+        assert terminal["result"] == {"action": "close", "count": 1}
+        assert fake.calls == ["stop"]
+        assert fake.close_timeouts == [0.5]
+        assert (await client.get("/health/live")).status_code == 200
+        assert (await client.get("/health/ready")).status_code == 503
+        assert (await client.get(f"/api/v1/operations/{operation_id}")).status_code == 200
+        unavailable = await client.get("/api/v1/state")
+        assert unavailable.status_code == 503
+        assert unavailable.json()["error"]["code"] == "application_not_ready"
+    assert fake.close_timeouts == [0.5]
+    assert fake.exited == 0
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_control_release_before_closing_the_application(fake: FakeApplication) -> None:
+    release_started = asyncio.Event()
+    release_hold = asyncio.Event()
+    fake.control.hold = True
+    fake.control.operation_factory = lambda operation_id, held: FakeOperation(
+        operation_id,
+        held=held,
+        release_started=release_started,
+        release_hold=release_hold,
+        trace=fake.trace,
+    )
+    api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=1.0))
+
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        submitted = await client.post(
+            "/api/v1/control/joint-paths",
+            json=_joint_request(),
+            headers={"Idempotency-Key": "shutdown-release-drain"},
+        )
+        assert submitted.status_code == 202
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while not fake.control.operations and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0)
+        assert len(fake.control.operations) == 1
+
+        close_task = asyncio.create_task(api.state.fastsim_controller.close())
+        try:
+            await asyncio.wait_for(release_started.wait(), 1.0)
+            await asyncio.sleep(0)
+            assert "lifecycle.stop.started" not in fake.trace
+        finally:
+            release_hold.set()
+        await asyncio.wait_for(close_task, 1.0)
+
+    assert fake.trace.index("control.release.finished") < fake.trace.index("lifecycle.stop.started")
+    assert fake.control.operations[0].release_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ("stop", "close"))
+async def test_terminal_lifecycle_drains_control_through_release_before_stopping(
+    fake: FakeApplication,
+    action: str,
+) -> None:
+    fake.control.hold = True
+    fake.control.operation_factory = lambda operation_id, held: FakeOperation(
+        operation_id,
+        held=held,
+        trace=fake.trace,
+    )
+    api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=1.0))
+
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        submitted = await client.post(
+            "/api/v1/control/joint-paths",
+            json=_joint_request(),
+            headers={"Idempotency-Key": f"{action}-drain-control"},
+        )
+        assert submitted.status_code == 202
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while not fake.control.operations and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0)
+        assert len(fake.control.operations) == 1
+
+        terminal_request = await client.post(
+            f"/api/v1/run/{action}",
+            headers={"Idempotency-Key": f"terminal-{action}-drain"},
+        )
+        assert terminal_request.status_code == 202
+        terminal = await _poll_terminal(client, terminal_request.json()["operation_id"])
+        assert terminal["state"] == "succeeded"
+
+    assert fake.control.operations[0].cancel_calls == 1
+    assert fake.control.operations[0].release_calls == 1
+    assert fake.trace.index("control.release.finished") < fake.trace.index("lifecycle.stop.started")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "held_endpoint"),
+    (
+        ("reset", "/api/v1/cameras/sensors.front/rgb"),
+        ("stop", "/api/v1/scene/state"),
+        ("close", "/api/v1/cameras/sensors.front/rgb"),
+    ),
+)
+async def test_terminal_lifecycle_waits_for_admitted_application_reads(
+    fake: FakeApplication,
+    action: str,
+    held_endpoint: str,
+) -> None:
+    read_started = asyncio.Event()
+    release_read = asyncio.Event()
+    fake.lifecycle_started = asyncio.Event()
+
+    if held_endpoint.startswith("/api/v1/cameras"):
+
+        async def held_camera(entity_id: str, timeout: float | None = None) -> RgbFrame:
+            del timeout
+            assert entity_id == "sensors.front"
+            read_started.set()
+            await release_read.wait()
+            return RgbFrame(bytes(range(12)), width=2, height=2, generation=2, tick=18)
+
+        fake.camera_rgb = held_camera  # type: ignore[method-assign]
+    else:
+        assert fake.scene is not None
+
+        async def held_scene_state(query: object | None = None) -> dict[str, object]:
+            del query
+            read_started.set()
+            await release_read.wait()
+            return {"generation": 2, "tick": 18, "objects.block.pose": [0.0, 0.0, 0.5]}
+
+        fake.scene.state = held_scene_state  # type: ignore[method-assign]
+
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(query_timeout_s=2.0, shutdown_timeout_s=1.0, planning_reads_enabled=True),
+    )
+    async with (
+        api.router.lifespan_context(api),
+        await _client(api) as read_client,
+        await _client(api) as control_client,
+    ):
+        held_read = asyncio.create_task(read_client.get(held_endpoint))
+        await asyncio.wait_for(read_started.wait(), 0.5)
+
+        terminal_request = await control_client.post(
+            f"/api/v1/run/{action}",
+            headers={"Idempotency-Key": f"read-drain-{action}"},
+        )
+        assert terminal_request.status_code == 202
+        operation_id = terminal_request.json()["operation_id"]
+        await asyncio.sleep(0)
+        assert fake.lifecycle_started is not None
+        assert not fake.lifecycle_started.is_set()
+
+        rejected = await control_client.get("/api/v1/state")
+        assert rejected.status_code == 503
+        assert rejected.json()["error"]["code"] == "application_reads_quiescing"
+        assert (await control_client.get("/health/live")).status_code == 200
+        operation = await control_client.get(f"/api/v1/operations/{operation_id}")
+        assert operation.status_code == 200
+        assert operation.json()["state"] in {"queued", "running"}
+
+        release_read.set()
+        assert (await asyncio.wait_for(held_read, 0.5)).status_code == 200
+        terminal = await _poll_terminal(control_client, operation_id)
+        assert terminal["state"] == "succeeded"
+        assert fake.lifecycle_started.is_set()
+
+        if action == "reset":
+            assert (await control_client.get("/api/v1/state")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ("reset", "stop", "close"))
+async def test_terminal_read_drain_timeout_fails_without_touching_the_application_and_is_retryable(
+    fake: FakeApplication,
+    action: str,
+) -> None:
+    fake.state_started = asyncio.Event()
+    fake.state_hold = asyncio.Event()
+    fake.lifecycle_started = asyncio.Event()
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(query_timeout_s=1.0, shutdown_timeout_s=0.1),
+    )
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        held_read = asyncio.create_task(client.get("/api/v1/state"))
+        await asyncio.wait_for(fake.state_started.wait(), 0.5)
+        request = await client.post(
+            f"/api/v1/run/{action}",
+            headers={"Idempotency-Key": f"read-drain-timeout-{action}"},
+        )
+        terminal = await _poll_terminal(client, request.json()["operation_id"])
+        assert terminal["state"] == "failed"
+        assert terminal["error_code"] == "operation_timeout"
+        assert fake.lifecycle_started is not None
+        assert not fake.lifecycle_started.is_set()
+        assert (await client.get("/health/ready")).status_code == 200
+
+        fake.state_hold.set()
+        assert (await asyncio.wait_for(held_read, 0.5)).status_code == 200
+        assert (await client.get("/api/v1/state")).status_code == 200
+
+        retry = await client.post(
+            f"/api/v1/run/{action}",
+            headers={"Idempotency-Key": f"read-drain-retry-{action}"},
+        )
+        assert retry.status_code == 202
+        assert (await _poll_terminal(client, retry.json()["operation_id"]))["state"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_reset_drains_active_control_before_resetting_the_simulator(fake: FakeApplication) -> None:
+    fake.control.hold = True
+    fake.control.operation_factory = lambda operation_id, held: FakeOperation(
+        operation_id,
+        held=held,
+        trace=fake.trace,
+    )
+    api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=1.0))
+
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        submitted = await client.post(
+            "/api/v1/control/joint-paths",
+            json=_joint_request(),
+            headers={"Idempotency-Key": "reset-drain-control"},
+        )
+        assert submitted.status_code == 202
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while not fake.control.operations and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0)
+        assert len(fake.control.operations) == 1
+
+        reset = await client.post(
+            "/api/v1/run/reset",
+            headers={"Idempotency-Key": "reset-after-control"},
+        )
+        assert reset.status_code == 202
+        reset_terminal = await _poll_terminal(client, reset.json()["operation_id"])
+        assert reset_terminal["state"] == "succeeded"
+
+    assert fake.control.operations[0].cancel_calls == 1
+    assert fake.control.operations[0].release_calls == 1
+    assert fake.trace.index("control.release.finished") < fake.trace.index("lifecycle.reset.started")
+
+
+@pytest.mark.asyncio
+async def test_failed_stop_restores_admission_and_still_allows_terminal_close(fake: FakeApplication) -> None:
+    fake.lifecycle_errors["stop"] = [RuntimeError("private /srv/assets/failed.usd")]
+    api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=0.5))
+
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        failed_stop = await client.post(
+            "/api/v1/run/stop",
+            headers={"Idempotency-Key": "recoverable-stop-failure"},
+        )
+        assert failed_stop.status_code == 202
+        failed_terminal = await _poll_terminal(client, failed_stop.json()["operation_id"])
+        assert failed_terminal["state"] == "failed"
+        assert "/srv/assets" not in repr(failed_terminal)
+
+        readiness = await client.get("/health/ready")
+        assert readiness.status_code == 200
+        assert (await client.get("/api/v1/state")).status_code == 200
+
+        close = await client.post(
+            "/api/v1/run/close",
+            headers={"Idempotency-Key": "close-after-stop-failure"},
+        )
+        assert close.status_code == 202
+        close_terminal = await _poll_terminal(client, close.json()["operation_id"])
+        assert close_terminal["state"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_transition_replays_exact_request_and_rejects_new_mutations(fake: FakeApplication) -> None:
+    fake.lifecycle_hold = asyncio.Event()
+    fake.lifecycle_started = asyncio.Event()
+    api = create_http_app(fake)
+
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        reset = await client.post(
+            "/api/v1/run/reset",
+            headers={"Idempotency-Key": "held-reset"},
+        )
+        assert reset.status_code == 202
+        await asyncio.wait_for(fake.lifecycle_started.wait(), 0.5)
+
+        try:
+            replay = await asyncio.wait_for(
+                client.post(
+                    "/api/v1/run/reset",
+                    headers={"Idempotency-Key": "held-reset"},
+                ),
+                0.5,
+            )
+            assert replay.status_code == 202
+            assert replay.json()["operation_id"] == reset.json()["operation_id"]
+            assert replay.json()["duplicate"] is True
+
+            lifecycle_conflict = await asyncio.wait_for(
+                client.post(
+                    "/api/v1/run/pause",
+                    headers={"Idempotency-Key": "pause-during-reset"},
+                ),
+                0.5,
+            )
+            assert lifecycle_conflict.status_code == 409
+            assert lifecycle_conflict.json()["error"]["code"] == "lifecycle_transition_in_progress"
+
+            control_conflict = await asyncio.wait_for(
+                client.post(
+                    "/api/v1/control/joint-paths",
+                    json=_joint_request(),
+                    headers={"Idempotency-Key": "control-during-reset"},
+                ),
+                0.5,
+            )
+            assert control_conflict.status_code == 409
+            assert control_conflict.json()["error"]["code"] == "lifecycle_transition_in_progress"
+            readiness = await client.get("/health/ready")
+            assert readiness.status_code == 503
+            assert readiness.json() == {
+                "status": "not_ready",
+                "application_opened": True,
+                "accepting_work": False,
+            }
+        finally:
+            fake.lifecycle_hold.set()
+        terminal = await _poll_terminal(client, reset.json()["operation_id"])
+        assert terminal["state"] == "succeeded"
+        accepted_after_reset = await client.post(
+            "/api/v1/control/joint-paths",
+            json=_joint_request(),
+            headers={"Idempotency-Key": "control-after-reset"},
+        )
+        assert accepted_after_reset.status_code == 202
+        assert (await _poll_terminal(client, accepted_after_reset.json()["operation_id"]))["state"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cancel_requests_share_one_domain_cancel_callback(fake: FakeApplication) -> None:
+    cancel_started = asyncio.Event()
+    cancel_hold = asyncio.Event()
+
+    class BlockingCancelOperation(FakeOperation):
+        async def cancel(self, timeout: float | None = None) -> bool:
+            del timeout
+            self.cancel_calls += 1
+            cancel_started.set()
+            await cancel_hold.wait()
+            self.done.set()
+            return True
+
+    fake.control.hold = True
+    fake.control.operation_factory = lambda operation_id, held: BlockingCancelOperation(operation_id, held=held)
+    api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=1.0))
+    async with api.router.lifespan_context(api), await _client(api) as first, await _client(api) as second:
+        submitted = await first.post(
+            "/api/v1/control/joint-paths",
+            json=_joint_request(),
+            headers={"Idempotency-Key": "one-domain-cancel"},
+        )
+        assert submitted.status_code == 202
+        operation_id = submitted.json()["operation_id"]
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while not fake.control.operations and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0)
+        assert len(fake.control.operations) == 1
+
+        first_cancel = asyncio.create_task(first.delete(f"/api/v1/operations/{operation_id}"))
+        await asyncio.wait_for(cancel_started.wait(), 0.5)
+        second_cancel = asyncio.create_task(second.delete(f"/api/v1/operations/{operation_id}"))
+        try:
+            await asyncio.sleep(0)
+            assert fake.control.operations[0].cancel_calls == 1
+        finally:
+            cancel_hold.set()
+        first_response, second_response = await asyncio.wait_for(
+            asyncio.gather(first_cancel, second_cancel),
+            0.5,
+        )
+        assert first_response.status_code == 200
+        assert second_response.status_code == 200
+        assert (await _poll_terminal(first, operation_id))["state"] == "cancelled"
+
+    assert fake.control.operations[0].cancel_calls == 1
+    assert fake.control.operations[0].release_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_openapi_declares_bearer_security_and_binary_metadata_headers(fake: FakeApplication) -> None:
+    token = "openapi-test-token-with-at-least-32-chars"
+    api = create_http_app(fake, settings=ServerSettings(bearer_token=token, planning_reads_enabled=True))
+    async with (
+        api.router.lifespan_context(api),
+        await _client(
+            api,
+            headers={"Authorization": f"Bearer {token}"},
+        ) as client,
+    ):
+        document = (await client.get("/api/v1/openapi.json")).json()
+
+    bearer = document["components"]["securitySchemes"]["BearerAuth"]
+    assert bearer["type"] == "http"
+    assert bearer["scheme"] == "bearer"
+    assert document["security"] == [{"BearerAuth": []}]
+    assert document["x-fastsim-application-open-timeout-seconds"] == 120.0
+    for path in (
+        "/api/v1/cameras/{entity_id}/rgb",
+        "/api/v1/cameras/{entity_id}/png",
+        "/api/v1/fluids/{entity_id}/particles",
+    ):
+        headers = document["paths"][path]["get"]["responses"]["200"]["headers"]
+        assert "X-FastSim-Run-Id" in headers
+        assert "X-FastSim-Entity-Id" in headers
+        assert "X-FastSim-Sim-Time-S" in headers
+        assert "X-FastSim-Generation" in headers
+        assert "X-FastSim-Tick" in headers
+    geometry_responses = document["paths"]["/api/v1/geometry/resources/{geometry_id}"]["get"]["responses"]
+    assert "Accept-Ranges" in geometry_responses["200"]["headers"]
+    assert "Content-Range" in geometry_responses["206"]["headers"]
+    assert "Content-Range" in geometry_responses["416"]["headers"]
+
+
+@pytest.mark.asyncio
+async def test_binary_frames_preserve_run_entity_and_simulation_time(fake: FakeApplication) -> None:
+    from fastsim.runtime import CameraRgbFrame, ParticleFluidSnapshot
+
+    async def camera(entity_id: str, timeout: float | None = None) -> CameraRgbFrame:
+        del timeout
+        return CameraRgbFrame(
+            run_id="remote-run-7",
+            generation=3,
+            sim_tick=9,
+            sim_time_s=0.15,
+            entity_id=entity_id,
+            width_px=2,
+            height_px=2,
+            data=bytes(range(12)),
+        )
+
+    async def fluid(entity_id: str, timeout: float | None = None) -> ParticleFluidSnapshot:
+        del timeout
+        return ParticleFluidSnapshot(
+            run_id="remote-run-7",
+            generation=3,
+            sim_tick=9,
+            sim_time_s=0.15,
+            entity_id=entity_id,
+            particle_count=2,
+            positions_m=np.asarray(((0.0, 0.1, 0.2), (1.0, 1.1, 1.2)), dtype=np.float64),
+            velocities_m_s=np.asarray(((0.3, 0.4, 0.5), (1.3, 1.4, 1.5)), dtype=np.float64),
+        )
+
+    fake.camera_rgb = camera  # type: ignore[method-assign]
+    fake.particle_fluid = fluid  # type: ignore[method-assign]
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        responses = (
+            await client.get("/api/v1/cameras/sensors.front/rgb"),
+            await client.get("/api/v1/cameras/sensors.front/png"),
+            await client.get("/api/v1/fluids/fluids.water/particles"),
+        )
+
+    for response, entity_id in zip(
+        responses,
+        ("sensors.front", "sensors.front", "fluids.water"),
+        strict=True,
+    ):
+        assert response.status_code == 200
+        assert response.headers["x-fastsim-run-id"] == "remote-run-7"
+        assert response.headers["x-fastsim-entity-id"] == entity_id
+        assert response.headers["x-fastsim-sim-time-s"] == "0.15"
+        assert response.headers["x-fastsim-generation"] == "3"
+        assert response.headers["x-fastsim-tick"] == "9"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_and_plugin_failure_diagnostics_are_redacted(fake: FakeApplication) -> None:
+    from fastsim.api import ApplicationFailureRecord, ApplicationSnapshot, ApplicationState
+    from fastsim.plugins import PluginFailureRecord, PluginHostSnapshot, PluginHostState, PluginLifecyclePhase
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    secret = "failed to load /srv/private/assets/robot.usd?token=top-secret"
+    plugin_failure = PluginFailureRecord(
+        instance="model",
+        plugin_id="plugin://demo/model",
+        phase=PluginLifecyclePhase.START,
+        error_type="RuntimeError",
+        message=secret,
+        fatal=True,
+    )
+    plugin_snapshot = PluginHostSnapshot(
+        run_id="failure-run",
+        plan_digest="a" * 64,
+        state=PluginHostState.FAILED,
+        event_sequence=1,
+        instances=(),
+        failures=(plugin_failure,),
+        active_task_count=0,
+    )
+    fake.plugin_status_value = plugin_snapshot
+    fake.snapshot_value = ApplicationSnapshot(
+        run_id="failure-run",
+        plan_digest="a" * 64,
+        state=ApplicationState.FAILED,
+        runtime=RuntimeSnapshot(
+            run_id="failure-run",
+            state=RuntimeState.FAILED,
+            tick=0,
+            sim_time_seconds=0.0,
+            wall_time_seconds=0.1,
+            generation=1,
+        ),
+        plugins=plugin_snapshot,
+        failures=(
+            ApplicationFailureRecord(
+                operation="prepare",
+                error_type="RuntimeError",
+                message=secret,
+                fatal=True,
+            ),
+        ),
+        application_thread_id=123,
+    )
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        snapshot = (await client.get("/api/v1/run/snapshot")).json()["snapshot"]
+        plugin_status = (await client.get("/api/v1/plugins/status")).json()["status"]
+
+    assert snapshot["failures"][0] == {
+        "operation": "prepare",
+        "error_type": "RuntimeError",
+        "message": "redacted",
+        "fatal": True,
+    }
+    assert snapshot["plugins"]["failures"][0]["message"] == "redacted"
+    assert plugin_status["failures"][0]["message"] == "redacted"
+    combined = repr((snapshot, plugin_status))
+    assert "/srv/private" not in combined
+    assert "top-secret" not in combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "provider_path"),
+    (
+        ("/api/v1/run", "run_info"),
+        ("/api/v1/run/snapshot", "snapshot"),
+        ("/api/v1/state", "state"),
+        ("/api/v1/control/targets", "control.targets"),
+        ("/api/v1/control/state", "control.state"),
+        ("/api/v1/plugins/status", "plugin_status"),
+        ("/api/v1/plugins/events", "plugin_events"),
+        ("/api/v1/scene/catalog", "scene.catalog"),
+        ("/api/v1/scene/state", "scene.state"),
+        ("/api/v1/frames/catalog", "frames.catalog"),
+        ("/api/v1/frames/transform?source=world&target=robots.droid.ee", "frames.transform"),
+        ("/api/v1/geometry/capabilities", "geometry.capabilities"),
+        ("/api/v1/geometry/catalog", "geometry.catalog"),
+        ("/api/v1/geometry/transforms", "geometry.transforms"),
+        ("/api/v1/geometry/resources/objects/cube/collision", "geometry.resolve"),
+        ("/api/v1/cameras/sensors.front/rgb", "camera_rgb"),
+        ("/api/v1/fluids/fluids.water/particles", "particle_fluid"),
+    ),
+)
+async def test_all_remote_reads_share_the_bounded_query_deadline(
+    route: str,
+    provider_path: str,
+) -> None:
+    fake = FakeApplication()
+    cancelled = asyncio.Event()
+
+    async def blocked(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    owner: object = fake
+    parts = provider_path.split(".")
+    for part in parts[:-1]:
+        owner = getattr(owner, part)
+    setattr(owner, parts[-1], blocked)
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(
+            planning_reads_enabled=True,
+            query_timeout_s=0.1,
+        ),
+    )
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get(route)
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "query_timeout"
+    await asyncio.wait_for(cancelled.wait(), 0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_phase", ("descriptor", "read", "close"))
+async def test_every_geometry_lease_phase_obeys_the_query_deadline(blocked_phase: str) -> None:
+    fake = FakeApplication()
+    geometry_id, payload = _install_geometry_values(fake)
+    assert fake.geometry is not None
+    assert fake.geometry.descriptor is not None
+    cancelled = asyncio.Event()
+
+    class PhaseLease(FakeGeometryLease):
+        async def _block(self) -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        async def descriptor(self) -> object:
+            if blocked_phase == "descriptor":
+                await self._block()
+            return await super().descriptor()
+
+        async def read(self, offset: int, length: int) -> bytes:
+            if blocked_phase == "read":
+                await self._block()
+            return await super().read(offset, length)
+
+        async def close(self) -> bool:
+            if blocked_phase == "close":
+                await self._block()
+            return await super().close()
+
+    lease = PhaseLease(fake.geometry.descriptor, payload)
+
+    async def resolve(geometry_id_value: str, representation: object | None = None) -> PhaseLease:
+        del representation
+        assert geometry_id_value == geometry_id
+        return lease
+
+    fake.geometry.resolve = resolve  # type: ignore[method-assign]
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(planning_reads_enabled=True, query_timeout_s=0.1),
+    )
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get(f"/api/v1/geometry/resources/{geometry_id}")
+
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "query_timeout"
+    await asyncio.wait_for(cancelled.wait(), 0.5)
+
+
+@pytest.mark.asyncio
+async def test_planning_catalogs_have_deterministic_bounded_pagination(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    assert fake.frames is not None
+    assert fake.geometry is not None
+    fake.scene.catalog_value = {
+        "run_id": "page-run",
+        "entities": [{"entity_id": f"objects.{index}"} for index in range(5)],
+        "links": [{"link_id": f"links.{index}"} for index in range(4)],
+        "articulations": [{"entity_id": f"articulations.{index}"} for index in range(3)],
+    }
+    fake.frames.catalog_value = {
+        "run_id": "page-run",
+        "frames": [{"frame_id": f"frame.{index}"} for index in range(5)],
+    }
+    fake.geometry.catalog_value = {
+        "run_id": "page-run",
+        "entries": [{"geometry_id": f"geometry.{index}"} for index in range(5)],
+    }
+    api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        scene = (await client.get("/api/v1/scene/catalog", params={"offset": 1, "limit": 2})).json()
+        frames = (await client.get("/api/v1/frames/catalog", params={"offset": 1, "limit": 2})).json()
+        geometry = (await client.get("/api/v1/geometry/catalog", params={"offset": 1, "limit": 2})).json()
+
+    assert [item["entity_id"] for item in scene["entities"]] == ["objects.1", "objects.2"]
+    assert [item["link_id"] for item in scene["links"]] == ["links.1", "links.2"]
+    assert [item["entity_id"] for item in scene["articulations"]] == [
+        "articulations.1",
+        "articulations.2",
+    ]
+    assert scene["pagination"] == {
+        "offset": 1,
+        "limit": 2,
+        "total": {"entities": 5, "links": 4, "articulations": 3},
+        "next_offset": {"entities": 3, "links": 3, "articulations": None},
+    }
+    assert [item["frame_id"] for item in frames["frames"]] == ["frame.1", "frame.2"]
+    assert {key: frames[key] for key in ("offset", "limit", "total", "next_offset")} == {
+        "offset": 1,
+        "limit": 2,
+        "total": 5,
+        "next_offset": 3,
+    }
+    assert [item["geometry_id"] for item in geometry["entries"]] == ["geometry.1", "geometry.2"]
+    assert {key: geometry[key] for key in ("offset", "limit", "total", "next_offset")} == {
+        "offset": 1,
+        "limit": 2,
+        "total": 5,
+        "next_offset": 3,
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_and_delete_requests_reject_nonempty_bodies_before_routing(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        get_response = await client.request("GET", "/api/v1/state", content=b"unexpected")
+        delete_response = await client.request(
+            "DELETE",
+            "/api/v1/operations/00000000-0000-0000-0000-000000000000",
+            content=b"unexpected",
+        )
+
+    for response in (get_response, delete_response):
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "request_body_not_allowed"
+    assert fake.entered == 0
+
+
+@pytest.mark.asyncio
+async def test_cross_origin_browser_mutations_are_rejected_before_body_or_application(
+    fake: FakeApplication,
+) -> None:
+    api = create_http_app(fake, settings=ServerSettings(host="127.0.0.1", port=8000))
+    hostile_headers = (
+        {"Origin": "https://attacker.example", "Sec-Fetch-Site": "cross-site"},
+        {"Origin": "http://127.0.0.1:8000", "Sec-Fetch-Site": "cross-site"},
+        {"Origin": "http://localhost:8000", "Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Site": "same-origin"},
+    )
+    async with api.router.lifespan_context(api), await _client(api, base_url="http://127.0.0.1:8000") as client:
+        for headers in hostile_headers:
+            response = await client.post("/api/v1/run/close", headers=headers)
+            assert response.status_code == 403
+            assert response.json()["error"]["code"] == "browser_origin_forbidden"
+
+    assert fake.entered == 0
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "base_url", "origin", "fetch_site"),
+    (
+        ("127.0.0.1", "http://127.0.0.1:8000", "http://127.0.0.1:8000", "same-origin"),
+        ("::1", "http://[::1]:8000", "http://[0:0:0:0:0:0:0:1]:8000", "none"),
+    ),
+)
+async def test_same_origin_browser_mutation_accepts_canonical_loopback_origins(
+    host: str,
+    base_url: str,
+    origin: str,
+    fetch_site: str,
+) -> None:
+    fake = FakeApplication()
+    api = create_http_app(fake, settings=ServerSettings(host=host, port=8000))
+    async with api.router.lifespan_context(api), await _client(api, base_url=base_url) as client:
+        response = await client.post(
+            "/api/v1/run/prepare",
+            headers={"Origin": origin, "Sec-Fetch-Site": fetch_site},
+        )
+        assert response.status_code == 202
+        assert (await _poll_terminal(client, response.json()["operation_id"]))["state"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_non_browser_client_without_origin_can_send_bodyless_close(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post("/api/v1/run/close")
+        assert response.status_code == 202
+        assert (await _poll_terminal(client, response.json()["operation_id"]))["state"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_request_body_receive_has_a_hard_deadline(fake: FakeApplication) -> None:
+    api = create_http_app(fake, settings=ServerSettings(body_read_timeout_s=0.1))
+    sent: list[dict[str, object]] = []
+    receive_count = 0
+
+    async def receive() -> dict[str, object]:
+        nonlocal receive_count
+        receive_count += 1
+        if receive_count == 1:
+            return {"type": "http.request", "body": b"{", "more_body": True}
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    scope: dict[str, object] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/run/start",
+        "raw_path": b"/api/v1/run/start",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8000),
+        "root_path": "",
+    }
+    async with api.router.lifespan_context(api):
+        await asyncio.wait_for(api(scope, receive, send), 0.5)
+
+    start = next(message for message in sent if message.get("type") == "http.response.start")
+    body = next(message for message in sent if message.get("type") == "http.response.body")
+    assert start["status"] == 408
+    assert b'"code":"request_body_timeout"' in body["body"]
+    assert fake.entered == 0
+
+
+@pytest.mark.asyncio
+async def test_aggregate_buffered_body_budget_rejects_excess_concurrent_requests(fake: FakeApplication) -> None:
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(
+            max_body_bytes=64,
+            max_buffered_body_bytes=64,
+            body_read_timeout_s=1.0,
+        ),
+    )
+    first_waiting = asyncio.Event()
+    release_first = asyncio.Event()
+    first_receive_count = 0
+    first_sent: list[dict[str, object]] = []
+    second_sent: list[dict[str, object]] = []
+
+    async def first_receive() -> dict[str, object]:
+        nonlocal first_receive_count
+        first_receive_count += 1
+        if first_receive_count == 1:
+            return {"type": "http.request", "body": b"x" * 64, "more_body": True}
+        first_waiting.set()
+        await release_first.wait()
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def second_receive() -> dict[str, object]:
+        return {"type": "http.request", "body": b"y" * 64, "more_body": False}
+
+    async def first_send(message: dict[str, object]) -> None:
+        first_sent.append(message)
+
+    async def second_send(message: dict[str, object]) -> None:
+        second_sent.append(message)
+
+    scope: dict[str, object] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/run/start",
+        "raw_path": b"/api/v1/run/start",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8000),
+        "root_path": "",
+    }
+    async with api.router.lifespan_context(api):
+        first_task = asyncio.create_task(api(scope, first_receive, first_send))
+        await asyncio.wait_for(first_waiting.wait(), 0.5)
+        try:
+            await asyncio.wait_for(api(scope, second_receive, second_send), 0.5)
+            second_start = next(message for message in second_sent if message.get("type") == "http.response.start")
+            second_body = next(message for message in second_sent if message.get("type") == "http.response.body")
+            assert second_start["status"] == 429
+            assert b'"code":"request_body_capacity_exhausted"' in second_body["body"]
+        finally:
+            release_first.set()
+        await asyncio.wait_for(first_task, 0.5)
+
+    first_start = next(message for message in first_sent if message.get("type") == "http.response.start")
+    assert first_start["status"] == 422
+    assert fake.entered == 0
+
+
+@pytest.mark.asyncio
+async def test_binary_request_gate_bounds_concurrent_camera_work(fake: FakeApplication) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_camera(entity_id: str, timeout: float | None = None) -> RgbFrame:
+        del timeout
+        assert entity_id == "sensors.front"
+        started.set()
+        await release.wait()
+        return RgbFrame(bytes(range(12)), width=2, height=2, generation=2, tick=18)
+
+    fake.camera_rgb = blocked_camera  # type: ignore[method-assign]
+    api = create_http_app(
+        fake,
+        settings=ServerSettings(max_binary_requests=1, query_timeout_s=1.0),
+    )
+    async with api.router.lifespan_context(api), await _client(api) as first, await _client(api) as second:
+        held = asyncio.create_task(first.get("/api/v1/cameras/sensors.front/rgb"))
+        await asyncio.wait_for(started.wait(), 0.5)
+        try:
+            rejected = await asyncio.wait_for(
+                second.get("/api/v1/cameras/sensors.front/rgb"),
+                0.5,
+            )
+            assert rejected.status_code == 429
+            assert rejected.json()["error"]["code"] == "binary_request_capacity_exhausted"
+        finally:
+            release.set()
+        completed = await asyncio.wait_for(held, 0.5)
+        assert completed.status_code == 200
+
+        admitted_again = await second.get("/api/v1/cameras/sensors.front/rgb")
+        assert admitted_again.status_code == 200

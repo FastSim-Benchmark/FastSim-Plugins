@@ -43,6 +43,19 @@ class StrictDto(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class ApiErrorDetail(StrictDto):
+    code: str
+    message: str
+    retryable: bool
+    choices: list[str] | None = None
+
+
+class ApiErrorResponse(StrictDto):
+    schema_id: Literal["fastsim-http-error/1"] = Field(alias="schema")
+    request_id: str
+    error: ApiErrorDetail
+
+
 class EmptyRequest(StrictDto):
     pass
 
@@ -211,6 +224,7 @@ def validate_idempotency_key(value: str | None) -> str | None:
 
 
 __all__ = (
+    "ApiErrorResponse",
     "EmptyRequest",
     "ControlFrameRequest",
     "EntityId",

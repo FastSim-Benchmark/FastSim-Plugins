@@ -53,6 +53,10 @@ class IdempotencyConflictError(RegistryError):
     code = "idempotency_conflict"
 
 
+class OperationDrainTimeoutError(RegistryError):
+    code = "operation_drain_timeout"
+
+
 CancelCallback = Callable[[], Awaitable[object]]
 StatusCallback = Callable[[], Awaitable[dict[str, object]]]
 Runner = Callable[["OperationContext"], Awaitable[dict[str, object] | None]]
@@ -73,6 +77,7 @@ class _Entry:
     cancel_requested: bool = False
     cancel_succeeded: bool | None = None
     cancel_callback: CancelCallback | None = None
+    cancel_task: asyncio.Task[object] | None = None
     status_callback: StatusCallback | None = None
     task: asyncio.Task[None] | None = None
     cancellable: bool = True
@@ -102,7 +107,7 @@ class OperationContext:
     async def attach_cancel(self, callback: CancelCallback) -> None:
         self._entry.cancel_callback = callback
         if self._entry.cancel_requested:
-            await _invoke_cancel_callback(self._entry, callback)
+            await asyncio.shield(_ensure_cancel_task(self._entry, callback))
 
     def attach_status(self, callback: StatusCallback) -> None:
         self._entry.status_callback = callback
@@ -124,6 +129,7 @@ class OperationRegistry:
         self._idempotency: dict[str, str] = {}
         self._closed = False
         self._lock = asyncio.Lock()
+        self._aux_tasks: set[asyncio.Task[Any]] = set()
 
     async def submit(
         self,
@@ -186,7 +192,13 @@ class OperationRegistry:
         if callback is not None:
             status: dict[str, object] | None = None
             try:
-                candidate = await _bounded_callback(callback, self._cancel_timeout_s)
+                status_task = self._track_aux(
+                    asyncio.create_task(
+                        _bounded_callback(callback, self._cancel_timeout_s),
+                        name=f"fastsim-http:status:{operation_id}",
+                    )
+                )
+                candidate = await asyncio.shield(status_task)
             except Exception:
                 pass
             else:
@@ -208,6 +220,43 @@ class OperationRegistry:
                 if outer_terminal == inner_terminal:
                     view["application_status"] = status
         return view
+
+    async def list_operations(
+        self,
+        *,
+        offset: int,
+        limit: int,
+        state: OperationState | None = None,
+        kind: str | None = None,
+    ) -> dict[str, object]:
+        """Return one deterministic bounded page of retained operation records."""
+
+        if type(offset) is not int or not 0 <= offset <= 100_000:
+            raise ValueError("operation offset must be between 0 and 100000")
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("operation limit must be between 1 and 200")
+        if state is not None and type(state) is not OperationState:
+            raise TypeError("operation state filter must be an exact OperationState")
+        if kind is not None and (type(kind) is not str or not 1 <= len(kind) <= 128):
+            raise ValueError("operation kind filter must contain 1 to 128 characters")
+        async with self._lock:
+            self._purge_expired_locked()
+            retained = tuple(
+                entry
+                for entry in self._entries.values()
+                if (state is None or entry.state is state) and (kind is None or entry.kind == kind)
+            )
+            ordered = sorted(retained, key=lambda entry: (-entry.created_at, entry.operation_id))
+            total = len(ordered)
+            page = ordered[offset : offset + limit]
+            next_offset = offset + len(page) if offset + len(page) < total else None
+            return {
+                "operations": [self._view_locked(entry) for entry in page],
+                "offset": offset,
+                "limit": limit,
+                "total": total,
+                "next_offset": next_offset,
+            }
 
     async def replay_idempotent(
         self,
@@ -231,7 +280,7 @@ class OperationRegistry:
             return self._view_locked(entry)
 
     async def cancel(self, operation_id: str) -> dict[str, object]:
-        callback: CancelCallback | None = None
+        callback_task: asyncio.Task[object] | None = None
         task: asyncio.Task[None] | None = None
         async with self._lock:
             self._purge_expired_locked()
@@ -245,13 +294,15 @@ class OperationRegistry:
             entry.cancel_requested = True
             entry.state = OperationState.CANCELLATION_REQUESTED
             callback = entry.cancel_callback
-            if callback is None and not entry.defer_cancel_until_attached:
+            if callback is not None:
+                callback_task = _ensure_cancel_task(entry, callback)
+            elif not entry.defer_cancel_until_attached:
                 task = entry.task
             view = self._view_locked(entry)
 
-        if callback is not None:
+        if callback_task is not None:
             with suppress(Exception):
-                await _invoke_cancel_callback(entry, callback)
+                await asyncio.shield(callback_task)
         elif task is not None:
             task.cancel()
             entry.cancel_succeeded = True
@@ -270,11 +321,29 @@ class OperationRegistry:
             )
         if not operation_ids:
             return
-        tasks = tuple(asyncio.create_task(self.cancel(operation_id)) for operation_id in operation_ids)
-        await _bounded_tasks(tasks, timeout_s)
+        tasks = tuple(self._track_aux(asyncio.create_task(self.cancel(operation_id))) for operation_id in operation_ids)
+        pending = await _wait_tasks(tasks, timeout_s)
+        if pending:
+            await _cancel_tasks(pending, min(timeout_s, 1.0))
+            raise OperationDrainTimeoutError("operation cancellation requests did not finish")
+
+    async def cancel_and_drain_kind(self, prefix: str, *, timeout_s: float) -> None:
+        """Cancel matching work and wait until each runner, including release, exits."""
+
+        deadline = time.monotonic() + timeout_s
+        await self.cancel_kind(prefix, timeout_s=max(1.0e-9, deadline - time.monotonic()))
+        async with self._lock:
+            runners = tuple(
+                entry.task
+                for entry in self._entries.values()
+                if entry.kind.startswith(prefix) and entry.task is not None and not entry.task.done()
+            )
+        pending = await _wait_tasks(runners, max(0.0, deadline - time.monotonic()))
+        if pending:
+            raise OperationDrainTimeoutError("active operation runners did not drain before the deadline")
 
     async def shutdown(self, *, timeout_s: float) -> None:
-        callback_entries: list[tuple[_Entry, CancelCallback]] = []
+        callback_tasks: list[asyncio.Task[object]] = []
         tasks: list[asyncio.Task[None]] = []
         deadline = time.monotonic() + timeout_s
         async with self._lock:
@@ -286,20 +355,37 @@ class OperationRegistry:
                     entry.cancel_requested = True
                     entry.state = OperationState.CANCELLATION_REQUESTED
                     if entry.cancel_callback is not None:
-                        callback_entries.append((entry, entry.cancel_callback))
+                        callback_tasks.append(_ensure_cancel_task(entry, entry.cancel_callback))
                 if entry.task is not None:
                     tasks.append(entry.task)
 
-        if callback_entries:
+        if callback_tasks:
             remaining = max(1.0e-9, deadline - time.monotonic())
-            callback_tasks = tuple(
-                asyncio.create_task(self._ignore_cancel_failure(entry, callback))
-                for entry, callback in callback_entries
-            )
-            await _bounded_tasks(callback_tasks, remaining)
+            pending_callbacks = await _wait_tasks(tuple(callback_tasks), remaining)
+            if pending_callbacks:
+                drained = await _cancel_tasks(pending_callbacks, min(timeout_s, 1.0))
+                if not drained:
+                    raise OperationDrainTimeoutError("operation cancellation callbacks did not drain")
         if tasks:
             remaining = max(0.0, deadline - time.monotonic())
-            await _bounded_tasks(tuple(tasks), remaining)
+            pending_runners = await _wait_tasks(tuple(tasks), remaining)
+            if pending_runners:
+                drained = await _cancel_tasks(pending_runners, min(timeout_s, 1.0))
+                if not drained:
+                    raise OperationDrainTimeoutError("operation runners did not drain during shutdown")
+        auxiliary = tuple(task for task in self._aux_tasks if not task.done())
+        if auxiliary:
+            remaining = max(0.0, deadline - time.monotonic())
+            pending_auxiliary = await _wait_tasks(auxiliary, remaining)
+            if pending_auxiliary:
+                drained = await _cancel_tasks(pending_auxiliary, min(timeout_s, 1.0))
+                if not drained:
+                    raise OperationDrainTimeoutError("operation auxiliary tasks did not drain during shutdown")
+
+    def _track_aux(self, task: asyncio.Task[Any]) -> asyncio.Task[Any]:
+        self._aux_tasks.add(task)
+        task.add_done_callback(self._aux_tasks.discard)
+        return task
 
     async def _run(self, entry: _Entry, runner: Runner) -> None:
         if not entry.cancel_requested:
@@ -319,12 +405,6 @@ class OperationRegistry:
         finally:
             entry.finished_at = time.time()
             entry.finished_monotonic = time.monotonic()
-
-    async def _ignore_cancel_failure(self, entry: _Entry, callback: CancelCallback) -> None:
-        try:
-            await _invoke_cancel_callback(entry, callback)
-        except Exception:
-            return
 
     def _purge_expired_locked(self) -> None:
         now = time.monotonic()
@@ -416,25 +496,39 @@ async def _invoke_cancel_callback(entry: _Entry, callback: CancelCallback) -> No
     entry.cancel_succeeded = result if type(result) is bool else None
 
 
+def _ensure_cancel_task(entry: _Entry, callback: CancelCallback) -> asyncio.Task[object]:
+    """Return the one domain-cancellation task shared by all request races."""
+
+    if entry.cancel_task is None:
+        entry.cancel_task = asyncio.create_task(
+            _invoke_cancel_callback(entry, callback),
+            name=f"fastsim-http:cancel:{entry.operation_id}",
+        )
+    return entry.cancel_task
+
+
 async def _bounded_callback(callback: Callable[[], Awaitable[object]], timeout_s: float) -> object:
-    task: asyncio.Future[object] = asyncio.ensure_future(callback())
-    done, pending = await asyncio.wait((task,), timeout=timeout_s)
-    if pending:
-        task.cancel()
-        task.add_done_callback(_consume_task)
-        raise TimeoutError("operation callback exceeded its bounded deadline")
-    return task.result()
+    async with asyncio.timeout(timeout_s):
+        return await callback()
 
 
-async def _bounded_tasks(tasks: tuple[asyncio.Task[Any], ...], timeout_s: float) -> None:
+async def _wait_tasks(
+    tasks: tuple[asyncio.Task[Any], ...],
+    timeout_s: float,
+) -> tuple[asyncio.Task[Any], ...]:
     if not tasks:
-        return
+        return ()
     done, pending = await asyncio.wait(tasks, timeout=max(0.0, timeout_s))
     for task in done:
         _consume_task(task)
-    for task in pending:
+    return tuple(pending)
+
+
+async def _cancel_tasks(tasks: tuple[asyncio.Task[Any], ...], timeout_s: float) -> bool:
+    for task in tasks:
         task.cancel()
-        task.add_done_callback(_consume_task)
+    pending = await _wait_tasks(tasks, timeout_s)
+    return not pending
 
 
 def _consume_task(task: asyncio.Future[Any]) -> None:
@@ -456,6 +550,7 @@ def _safe_error_code(exc: Exception) -> str:
 __all__ = (
     "IdempotencyConflictError",
     "OperationContext",
+    "OperationDrainTimeoutError",
     "OperationNotCancellableError",
     "OperationNotFoundError",
     "OperationRegistry",

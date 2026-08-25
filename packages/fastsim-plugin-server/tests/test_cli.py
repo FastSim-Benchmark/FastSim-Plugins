@@ -18,6 +18,14 @@ def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
     assert "--token-file" in help_text
     assert "--tls-cert-file" in help_text
     assert "--tls-key-file" in help_text
+    assert "--planning-reads" in help_text
+    assert "--max-in-flight-requests" in help_text
+    assert "--control-timeout" in help_text
+    assert "--application-open-timeout" in help_text
+    assert "--query-timeout" in help_text
+    assert "--body-read-timeout" in help_text
+    assert "--max-buffered-body-bytes" in help_text
+    assert "--max-binary-requests" in help_text
 
 
 def test_token_file_must_be_private_and_bounded(tmp_path: Path) -> None:
@@ -52,8 +60,8 @@ def test_cli_forces_single_worker_and_safe_uvicorn_flags(monkeypatch: pytest.Mon
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=uvicorn_run))
     monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
 
-    assert main([str(config)]) == 0
-    _, kwargs = captured["uvicorn"]
+    assert main([str(config), "--timeout", "7.5"]) == 0
+    served_api, kwargs = captured["uvicorn"]
     assert kwargs["host"] == "127.0.0.1"
     assert kwargs["workers"] == 1
     assert kwargs["reload"] is False
@@ -63,6 +71,125 @@ def test_cli_forces_single_worker_and_safe_uvicorn_flags(monkeypatch: pytest.Mon
     assert kwargs["ssl_keyfile"] is None
     _, application_kwargs = captured["application"]
     assert application_kwargs["authority"] == "exclusive"
+    assert application_kwargs["planning_reads"] is False
+    assert application_kwargs["timeout"] == 7.5
+    _, settings = served_api
+    assert settings.planning_reads_enabled is False
+    assert settings.max_in_flight_requests == 256
+    assert settings.application_open_timeout_s == 7.5
+    assert settings.control_timeout_s == 7.5
+    assert settings.query_timeout_s == 7.5
+    assert settings.body_read_timeout_s == 10.0
+    assert settings.max_body_bytes == 4 * 1024 * 1024
+    assert settings.max_buffered_body_bytes == 32 * 1024 * 1024
+    assert settings.max_binary_requests == 4
+
+
+def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    application = object()
+    captured: dict[str, object] = {}
+
+    def application_factory(path: Path, **kwargs: object) -> object:
+        captured["application"] = (path, kwargs)
+        return application
+
+    def create_api(app: object, settings: object) -> object:
+        captured["http"] = (app, settings)
+        return object()
+
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        SimpleNamespace(run=lambda api, **kwargs: captured.update(uvicorn_api=api, uvicorn_kwargs=kwargs)),
+    )
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+
+    assert (
+        main(
+            [
+                str(config),
+                "--planning-reads",
+                "--max-in-flight-requests",
+                "17",
+                "--timeout",
+                "12.5",
+                "--control-timeout",
+                "4.5",
+                "--application-open-timeout",
+                "2.0",
+                "--query-timeout",
+                "3.5",
+                "--body-read-timeout",
+                "2.5",
+                "--max-buffered-body-bytes",
+                str(8 * 1024 * 1024),
+                "--max-binary-requests",
+                "3",
+            ]
+        )
+        == 0
+    )
+    application_path, application_kwargs = captured["application"]
+    assert application_path == config
+    assert application_kwargs["planning_reads"] is True
+    assert application_kwargs["timeout"] == 2.0
+    http_application, settings = captured["http"]
+    assert http_application is application
+    assert settings.planning_reads_enabled is True
+    assert settings.max_in_flight_requests == 17
+    assert settings.application_open_timeout_s == 2.0
+    assert settings.control_timeout_s == 4.5
+    assert settings.query_timeout_s == 3.5
+    assert settings.body_read_timeout_s == 2.5
+    assert settings.max_buffered_body_bytes == 8 * 1024 * 1024
+    assert settings.max_binary_requests == 3
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_timeout"),
+    (
+        ((), 120.0),
+        (("--application-open-timeout", "45"), 45.0),
+        (("--timeout", "30", "--application-open-timeout", "45"), 30.0),
+        (("--timeout", "60", "--application-open-timeout", "45"), 45.0),
+    ),
+)
+def test_cli_always_passes_a_finite_facade_timeout_bounded_by_application_open(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+    expected_timeout: float,
+) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    captured: dict[str, object] = {}
+
+    def application_factory(path: Path, **kwargs: object) -> object:
+        captured["application"] = (path, kwargs)
+        return object()
+
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+
+    assert main([str(config), *arguments]) == 0
+    _, application_kwargs = captured["application"]
+    assert application_kwargs["timeout"] == expected_timeout
+
+
+@pytest.mark.parametrize("value", ("0", "10001"))
+def test_cli_rejects_request_capacity_outside_the_hard_bound(tmp_path: Path, value: str) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main([str(config), "--max-in-flight-requests", value])
+    assert caught.value.code == 2
 
 
 def test_cli_rejects_non_loopback_without_token(tmp_path: Path) -> None:
@@ -91,14 +218,18 @@ def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
     token.write_text("x" * 32, encoding="utf-8")
     token.chmod(0o600)
     certificate = tmp_path / "server.crt"
+    certificate.write_text("test certificate", encoding="utf-8")
+    certificate.chmod(0o644)
     key = tmp_path / "server.key"
+    key.write_text("test private key", encoding="utf-8")
+    key.chmod(0o600)
     captured: dict[str, object] = {}
 
     monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=lambda *args, **kwargs: object()))
     monkeypatch.setitem(
         sys.modules,
         "uvicorn",
-        SimpleNamespace(run=lambda api, **kwargs: captured.update(kwargs)),
+        SimpleNamespace(run=lambda api, **kwargs: captured.update(uvicorn_api=api, **kwargs)),
     )
     monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
 
@@ -122,3 +253,59 @@ def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
     assert captured["ssl_certfile"] == str(certificate)
     assert captured["ssl_keyfile"] == str(key)
     assert captured["workers"] == 1
+    _, settings = captured["uvicorn_api"]
+    assert settings.bearer_token == "x" * 32
+
+
+def test_cli_rejects_insecure_or_symlinked_tls_private_keys(tmp_path: Path) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    certificate = tmp_path / "server.crt"
+    certificate.write_text("test certificate", encoding="utf-8")
+    key = tmp_path / "server.key"
+    key.write_text("test private key", encoding="utf-8")
+    key.chmod(0o644)
+
+    with pytest.raises(SystemExit) as insecure:
+        main(
+            [
+                str(config),
+                "--tls-cert-file",
+                str(certificate),
+                "--tls-key-file",
+                str(key),
+            ]
+        )
+    assert insecure.value.code == 2
+
+    key.chmod(0o600)
+    link = tmp_path / "server-link.key"
+    link.symlink_to(key)
+    with pytest.raises(SystemExit) as symlinked:
+        main(
+            [
+                str(config),
+                "--tls-cert-file",
+                str(certificate),
+                "--tls-key-file",
+                str(link),
+            ]
+        )
+    assert symlinked.value.code == 2
+
+
+def test_cli_handles_uvicorn_029_keyboard_interrupt_without_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+
+    def interrupted_run(_api: object, **_kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=lambda *args, **kwargs: object()))
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=interrupted_run))
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+
+    assert main([str(config)]) == 130

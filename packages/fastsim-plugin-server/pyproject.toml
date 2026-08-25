@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-server"
-version = "0.1.0"
+version = "0.2.0"
 description = "Optional HTTP v1 interface for FastSimApplication"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -14,7 +14,7 @@ dependencies = [
   "fastsim>=0.1.0a3,<0.2",
   "fastapi>=0.115,<1",
   "pydantic>=2.9,<3",
-  "uvicorn>=0.32,<1",
+  "uvicorn>=0.29,<1",
 ]
 
 [project.scripts]
