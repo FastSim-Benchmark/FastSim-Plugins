@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import pytest
-from tests.support.fakes import FakeSimulator
+from fastsim_plugin_mission_test_support.fakes import FakeSimulator
 
 from fastsim_plugin_mission.task import (
     ActionConfig,

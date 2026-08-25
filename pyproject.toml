@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
-addopts = "-ra --strict-config --strict-markers"
+addopts = "-ra --strict-config --strict-markers --import-mode=importlib"
 pythonpath = [
   "packages/fastsim-control-producer-kit/src",
   "packages/fastsim-plugin-model/src",
@@ -7,6 +7,7 @@ pythonpath = [
   "packages/fastsim-plugin-teleop/src",
   "packages/fastsim-control-source-conformance/src",
   "packages/fastsim-plugin-server/src",
+  "packages/fastsim-plugin-mission/test_support",
   "templates/minimal-control-plugin/src",
 ]
 testpaths = ["packages", "templates/minimal-control-plugin/tests", "tests"]

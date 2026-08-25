@@ -1,7 +1,7 @@
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
-from tests.support.fakes import FakeSimulator, FakeSolver
+from fastsim_plugin_mission_test_support.fakes import FakeSimulator, FakeSolver
 
 from fastsim_plugin_mission.task.motions import (
     JointMotion,

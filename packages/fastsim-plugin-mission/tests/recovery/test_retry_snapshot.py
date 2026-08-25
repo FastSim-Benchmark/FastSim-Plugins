@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tests.support.fakes import FakeSimulator, FakeSolver
+from fastsim_plugin_mission_test_support.fakes import FakeSimulator, FakeSolver
 
 from fastsim_plugin_mission.task import Ok
 from fastsim_plugin_mission.task.config import (

@@ -3,7 +3,7 @@ from __future__ import annotations
 from threading import Event
 
 import pytest
-from tests.support.fakes import FakeSimulator, FakeSolver
+from fastsim_plugin_mission_test_support.fakes import FakeSimulator, FakeSolver
 
 from fastsim_plugin_mission.task import Err, Ok
 from fastsim_plugin_mission.task.actions import validate_task

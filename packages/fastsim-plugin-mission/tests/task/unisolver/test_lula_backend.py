@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from tests.support.analytic_lula import analytic_lula_bindings
+from fastsim_plugin_mission_test_support.analytic_lula import analytic_lula_bindings
 
 from fastsim_plugin_mission.task.unisolver.arm import (
     ArmKinematics,

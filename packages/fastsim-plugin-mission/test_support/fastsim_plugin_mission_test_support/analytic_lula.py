@@ -1,3 +1,5 @@
+"""Analytic Lula bindings used only by Mission tests."""
+
 from __future__ import annotations
 
 import math
