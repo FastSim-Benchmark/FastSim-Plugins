@@ -1,10 +1,10 @@
 # FastSim deterministic remote-model reference
 
-This package is an installable conformance fixture, not a learned model. It publishes
-one semantic joint adapter, one bounded TCP transport, and an independently launched
-deterministic service. The service receives only versioned inference envelopes and
-returns 40-frame action payloads. It does not depend on FastSim Core and cannot create
-or submit a control chunk.
+Release `0.1.1` is an installable conformance fixture for Model Host `0.2.1`, not a
+learned model. It publishes one semantic joint adapter, one bounded TCP transport,
+and an independently launched deterministic service. The service receives only
+versioned inference envelopes and returns 40-frame action payloads. It does not
+depend on FastSim Core and cannot create or submit a control chunk.
 
 Start the independent service with:
 

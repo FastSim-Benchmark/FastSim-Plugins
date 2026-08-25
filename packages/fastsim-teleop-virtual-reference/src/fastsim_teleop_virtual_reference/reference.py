@@ -29,9 +29,9 @@ from fastsim_teleop_mapping_spi import (
 
 _DRIVER_DESCRIPTOR = TeleopDeviceDriverDescriptor(
     component_id="teleop-driver://fastsim/virtual",
-    component_version="0.1.0",
+    component_version="0.1.1",
     distribution="fastsim-teleop-virtual-reference",
-    distribution_version="0.1.0",
+    distribution_version="0.1.1",
     entry_point_name="fastsim.virtual",
     entry_point_value="fastsim_teleop_virtual_reference:driver_factory",
     capabilities=DriverCapabilities(
@@ -111,9 +111,9 @@ _OUTPUT = MappingOutputCapability(
 
 _MAPPING_DESCRIPTOR = TeleopMappingDescriptor(
     component_id="teleop-mapping://fastsim/joint-axes-pose",
-    component_version="0.1.0",
+    component_version="0.1.1",
     distribution="fastsim-teleop-virtual-reference",
-    distribution_version="0.1.0",
+    distribution_version="0.1.1",
     entry_point_name="fastsim.joint_axes_pose",
     entry_point_value="fastsim_teleop_virtual_reference:mapping_factory",
     required_axes=("axis.joint1",),

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-model-reference-remote"
-version = "0.1.0"
+version = "0.1.1"
 description = "Deterministic out-of-process reference model for FastSim conformance"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -51,6 +51,11 @@ pythonpath = [
 python_version = "3.11"
 strict = true
 files = ["src/fastsim_model_reference_remote"]
+mypy_path = [
+  "../fastsim-control-source-spi/src",
+  "../fastsim-model-adapter-spi/src",
+  "../fastsim-model-transport-spi/src",
+]
 
 [tool.ruff]
 target-version = "py311"

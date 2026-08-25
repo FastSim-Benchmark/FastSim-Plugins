@@ -21,7 +21,7 @@ Model service / Teleop device / Rule-based planner
              authority-free ControlIntentBatch
                          |
                          v
-        Host + FastSim Control Producer Kit 0.2.0
+        Host + FastSim Control Producer Kit 0.2.1
                          |
                          v
               canonical FastSim ControlChunk
@@ -39,18 +39,18 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 
 | Distribution | Version | Purpose |
 | --- | ---: | --- |
-| `fastsim-control-producer-kit` | `0.2.0` | Lifecycle, generation fences, heartbeat, bounded ownership, `ControlChunk` construction, and receding-horizon replacement |
+| `fastsim-control-producer-kit` | `0.2.1` | Lifecycle, generation fences, heartbeat, bounded ownership, `ControlChunk` construction, and receding-horizon replacement |
 | `fastsim-control-source-spi` | `0.1.0` | Dependency-light observation, intent, and inference envelope contracts |
 | `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
 | `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
-| `fastsim-model-reference-remote` | `0.1.0` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
-| `fastsim-plugin-model` | `0.2.0` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-model-reference-remote` | `0.1.1` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
+| `fastsim-plugin-model` | `0.2.1` | Model Host with sequential and receding-horizon scheduling |
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
-| `fastsim-teleop-virtual-reference` | `0.1.0` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
-| `fastsim-plugin-teleop` | `0.2.0` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
-| `fastsim-control-source-conformance` | `0.1.0` | Installed-distribution conformance helpers for the earlier `0.1` train |
-| `fastsim-plugin-mission` | `0.1.2` | Scenario `behavior.task` admission and ordered Mission execution |
+| `fastsim-teleop-virtual-reference` | `0.1.1` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
+| `fastsim-plugin-teleop` | `0.2.1` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
+| `fastsim-control-source-conformance` | `0.1.1` | Installed-distribution conformance helpers for the current Core contract |
+| `fastsim-plugin-mission` | `0.1.3` | Scenario `behavior.task` admission and ordered Mission execution |
 | `fastsim-recording-format` | `0.1.1` | Integrity-verifiable, backend-neutral `.fsr` container |
 | `fastsim-plugin-record` | `0.2.0` | Ordered capture and asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.0` | SDK-free offline reading and fresh-session command replay |
@@ -65,14 +65,14 @@ or central registration table is required.
 
 | Release train | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
-| Model Host `0.2.0` and Teleop Host `0.2.0` | `>=3.11,<3.13` | `0.1.0a4` | `0.2.0` |
+| Model Host `0.2.1` and Teleop Host `0.2.1` | `>=3.11,<3.13` | `0.1.0a5` | `0.2.1` |
 | Record `0.2.0` and managed Replay `0.2.0` | `>=3.11,<3.13` | `0.1.0a5` | not required |
-| Mission and installed conformance checkpoints | `>=3.11,<3.13` | `0.1.0a3` | package-specific |
+| Mission `0.1.3` and installed conformance `0.1.1` | `>=3.11,<3.13` | `0.1.0a5` | `0.2.1` for Mission |
 | Server `0.4.0` | `>=3.11,<3.13` | `>=0.1.0a3,<0.2` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
-into one environment. Model and Teleop `0.2.0` require the component-lock and
-configuration-preset support provided by FastSim Core `0.1.0a4`. Record and managed
+into one environment. Model and Teleop `0.2.1` use the component-lock and
+configuration-preset support provided by FastSim Core `0.1.0a5`. Record and managed
 Replay `0.2.0` use Core `0.1.0a5` for exact terminal lifecycle and portable simulation
 contract-digest semantics.
 
@@ -84,7 +84,7 @@ Start with a Python 3.11 or 3.12 environment and the matching Core wheel:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a4-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a5-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 cd FastSim-Plugins
@@ -121,7 +121,7 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a4` for the Model/Teleop `0.2`
+`fastsim --version` must report `fastsim 0.1.0a5` for the Model/Teleop `0.2.1`
 train. `doctor` is an installation diagnostic; it is not evidence that a simulator,
 physical device, or real learned model has passed an integration gate.
 
@@ -196,7 +196,7 @@ the exact selected implementation and its validated private `config`.
 
 ## FastSim CLI workflow
 
-FastSim Core `0.1.0a4` exposes four top-level command groups:
+FastSim Core `0.1.0a5` exposes four top-level command groups:
 
 ```text
 fastsim doctor
@@ -278,13 +278,13 @@ fields:
 ```yaml
 schema: fastsim-config-component-lock/1
 identity: model-adapter://fastsim/reference-joint
-version: 0.1.0
+version: 0.1.1
 variant: "*"
 manifest_sha256: <64 lowercase hexadecimal characters>
 api_version: fastsim-model-adapter/1
 capability_digest: sha256:<64 lowercase hexadecimal characters>
 distribution: fastsim-model-reference-remote
-distribution_version: 0.1.0
+distribution_version: 0.1.1
 entry_point_group: fastsim.model_adapters
 entry_point_name: model-adapter://fastsim/reference-joint
 entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory
@@ -377,8 +377,8 @@ use the same installed discovery and runtime contracts as official packages.
 - Model and Teleop source-state DROID gates use the canonical FastSim control path.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
-- Mission and conformance packages remain on their stated earlier release trains;
-  Record and managed Replay `0.2.0` are aligned with Core `0.1.0a5`.
+- Mission `0.1.3`, conformance `0.1.1`, Model/Teleop `0.2.1`, Record `0.2.0`,
+  and managed Replay `0.2.0` are aligned with Core `0.1.0a5`.
 - The quick-start robot is compile-time metadata, not a physical asset.
 - Support for a simulator, model runtime, physical device, planner, or asset is
   claimed only after its separate integration gate passes.

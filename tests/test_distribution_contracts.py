@@ -29,7 +29,7 @@ class RuntimePackage:
     entry_point_value: str
     factory: object
     version: str = "0.1.0"
-    fastsim_requirement: str = "fastsim==0.1.0a3"
+    fastsim_requirement: str = "fastsim==0.1.0a5"
     required_services: tuple[str, ...] = ("control", "control.targets")
     scenario_behavior: dict[str, object] | None = None
     expected_config: dict[str, object] | None = None
@@ -61,8 +61,8 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        "0.1.2",
-        "fastsim==0.1.0a3",
+        "0.1.3",
+        "fastsim==0.1.0a5",
         ("control", "control.targets", "event.publish", "planning.capture", "scenario.read"),
         {
             "task": [
@@ -97,8 +97,8 @@ RUNTIME_PACKAGES = (
         "fastsim.model",
         "fastsim_plugin_model.factory:plugin_factory",
         model_factory,
-        "0.2.0",
-        "fastsim==0.1.0a4",
+        "0.2.1",
+        "fastsim==0.1.0a5",
         configuration_catalog=("fastsim-model-reference-remote/src/fastsim_model_reference_remote/catalog/index.yaml"),
         configuration_preset="model-preset://fastsim/reference-droid",
         configuration_params={"endpoint": "tcp://127.0.0.1:9000"},
@@ -113,8 +113,8 @@ RUNTIME_PACKAGES = (
         "fastsim.teleop",
         "fastsim_plugin_teleop.factory:plugin_factory",
         teleop_factory,
-        "0.2.0",
-        "fastsim==0.1.0a4",
+        "0.2.1",
+        "fastsim==0.1.0a5",
         configuration_catalog=(
             "fastsim-teleop-virtual-reference/src/fastsim_teleop_virtual_reference/catalog/index.yaml"
         ),
@@ -395,12 +395,84 @@ def test_mission_manifest_compiles_inline_navigation_solver(tmp_path: Path) -> N
 
 def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
     expected = {
-        "fastsim-control-producer-kit": ["fastsim==0.1.0a4"],
-        "fastsim-control-source-conformance": ["fastsim==0.1.0a3"],
+        "fastsim-control-producer-kit": ["fastsim==0.1.0a5"],
+        "fastsim-control-source-conformance": ["fastsim==0.1.0a5"],
     }
     for directory, dependencies in expected.items():
         metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
         assert metadata["project"]["dependencies"] == dependencies
+
+
+def test_control_package_release_line_is_exact_and_internally_consistent() -> None:
+    expected = {
+        "fastsim-control-producer-kit": ("0.2.1", ["fastsim==0.1.0a5"]),
+        "fastsim-control-source-conformance": ("0.1.1", ["fastsim==0.1.0a5"]),
+        "fastsim-plugin-mission": (
+            "0.1.3",
+            ["fastsim==0.1.0a5", "fastsim-control-producer-kit==0.2.1", "PyYAML>=6.0,<7"],
+        ),
+        "fastsim-plugin-model": (
+            "0.2.1",
+            [
+                "fastsim==0.1.0a5",
+                "fastsim-control-producer-kit==0.2.1",
+                "fastsim-control-source-spi==0.1.0",
+                "fastsim-model-adapter-spi==0.1.0",
+                "fastsim-model-transport-spi==0.1.0",
+            ],
+        ),
+        "fastsim-plugin-teleop": (
+            "0.2.1",
+            [
+                "fastsim==0.1.0a5",
+                "fastsim-control-producer-kit==0.2.1",
+                "fastsim-control-source-spi==0.1.0",
+                "fastsim-teleop-driver-spi==0.1.0",
+                "fastsim-teleop-mapping-spi==0.1.0",
+            ],
+        ),
+        "fastsim-model-reference-remote": (
+            "0.1.1",
+            [
+                "fastsim-control-source-spi==0.1.0",
+                "fastsim-model-adapter-spi==0.1.0",
+                "fastsim-model-transport-spi==0.1.0",
+            ],
+        ),
+        "fastsim-teleop-virtual-reference": (
+            "0.1.1",
+            [
+                "fastsim-control-source-spi==0.1.0",
+                "fastsim-teleop-driver-spi==0.1.0",
+                "fastsim-teleop-mapping-spi==0.1.0",
+            ],
+        ),
+    }
+    for directory, (version, dependencies) in expected.items():
+        metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
+        assert metadata["project"]["version"] == version
+        assert metadata["project"]["dependencies"] == dependencies
+
+
+@pytest.mark.parametrize(
+    ("directory", "module", "stable", "history"),
+    (
+        ("fastsim-plugin-mission", "fastsim_plugin_mission", "0.1.3", ("0.1.2",)),
+        ("fastsim-plugin-model", "fastsim_plugin_model", "0.2.1", ("0.1.0", "0.2.0")),
+        ("fastsim-plugin-teleop", "fastsim_plugin_teleop", "0.2.1", ("0.1.0", "0.2.0")),
+    ),
+)
+def test_runtime_catalog_preserves_history(
+    directory: str,
+    module: str,
+    stable: str,
+    history: tuple[str, ...],
+) -> None:
+    index = ROOT / "packages" / directory / "src" / module / "catalog" / "index.yaml"
+    text = index.read_text(encoding="utf-8")
+    assert f"stable: {stable}" in text
+    for version in (*history, stable):
+        assert f"      {version}:" in text
 
 
 @pytest.mark.parametrize(

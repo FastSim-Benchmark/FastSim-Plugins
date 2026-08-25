@@ -1,9 +1,10 @@
 # FastSim deterministic virtual Teleop reference
 
-This test/reference distribution publishes an installable virtual Driver and a simple
-joint mapping through the production Teleop SPI entry-point groups. It is deterministic
-and dependency-light, so Host conformance can exercise axes, poses, deadman, watchdog,
-disconnect and reconnect without pretending that physical hardware was tested.
+Release `0.1.1` is the test/reference distribution for Teleop Host `0.2.1`. It
+publishes an installable virtual Driver and a simple joint mapping through the
+production Teleop SPI entry-point groups. It is deterministic and dependency-light,
+so Host conformance can exercise axes, poses, deadman, watchdog, disconnect and
+reconnect without pretending that physical hardware was tested.
 
 It is not a production hardware driver and is not installed as a dependency of the
 Teleop Host.
