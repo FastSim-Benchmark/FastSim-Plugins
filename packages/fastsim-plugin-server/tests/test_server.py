@@ -424,6 +424,8 @@ async def test_lifecycle_state_targets_and_run_info(api: Any, fake: FakeApplicat
         run = (await client.get("/api/v1/run")).json()
         assert run == {
             "api_version": "fastsim-http/1",
+            "present": True,
+            "slot_generation": 1,
             "lifecycle_state": "open",
             "ready": False,
             "application_opened": False,
@@ -674,6 +676,8 @@ async def test_control_plane_metadata_is_readable_without_opening_a_cold_run() -
         run = (await client.get("/api/v1/run")).json()
         assert run == {
             "api_version": "fastsim-http/1",
+            "present": True,
+            "slot_generation": 1,
             "lifecycle_state": "open",
             "ready": False,
             "application_opened": False,
@@ -3436,7 +3440,9 @@ async def test_cross_origin_preflight_is_exact_and_runs_before_auth_body_or_appl
     headers = {
         **_browser_headers(origin),
         "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "Authorization, Content-Type, Idempotency-Key",
+        "Access-Control-Request-Headers": (
+            "Authorization, Content-Type, Idempotency-Key, X-FastSim-Slot-Generation"
+        ),
     }
     async with await _client(api, base_url="http://127.0.0.1:8000") as client:
         response = await client.options("/api/v1/control/tracks", headers=headers)
@@ -3444,7 +3450,9 @@ async def test_cross_origin_preflight_is_exact_and_runs_before_auth_body_or_appl
     assert response.status_code == 204
     assert response.headers["access-control-allow-origin"] == origin
     assert response.headers["access-control-allow-methods"] == "POST"
-    assert response.headers["access-control-allow-headers"] == "authorization, content-type, idempotency-key"
+    assert response.headers["access-control-allow-headers"] == (
+        "authorization, content-type, idempotency-key, x-fastsim-slot-generation"
+    )
     assert response.headers["access-control-max-age"] == "600"
     assert "Origin" in response.headers["vary"]
     assert "Access-Control-Request-Method" in response.headers["vary"]

@@ -20,7 +20,15 @@ _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _CORS_METHODS = frozenset({"GET", "POST", "DELETE"})
 _CORS_REQUEST_HEADERS = frozenset(
-    {"accept", "authorization", "content-type", "idempotency-key", "range", "x-request-id"}
+    {
+        "accept",
+        "authorization",
+        "content-type",
+        "idempotency-key",
+        "range",
+        "x-fastsim-slot-generation",
+        "x-request-id",
+    }
 )
 _CORS_EXPOSE_HEADERS = (
     "Accept-Ranges, Content-Range, Location, Retry-After, WWW-Authenticate, X-Request-Id, "
@@ -29,7 +37,7 @@ _CORS_EXPOSE_HEADERS = (
     "X-FastSim-Geometry-Format, X-FastSim-Geometry-Id, X-FastSim-Geometry-Revision, "
     "X-FastSim-Height, X-FastSim-Layout, X-FastSim-Particle-Count, X-FastSim-Position-Unit, "
     "X-FastSim-Representation, X-FastSim-Resource-Id, X-FastSim-Run-Id, X-FastSim-Shape, "
-    "X-FastSim-Sim-Time-S, X-FastSim-Tick, X-FastSim-Total-Bytes, "
+    "X-FastSim-Sim-Time-S, X-FastSim-Slot-Generation, X-FastSim-Tick, X-FastSim-Total-Bytes, "
     "X-FastSim-Velocity-Unit, X-FastSim-Width"
 )
 

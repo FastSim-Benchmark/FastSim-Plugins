@@ -34,7 +34,7 @@ FastSim 通过这些已安装入口发现插件，不需要修改 FastSim 源码
 | FastSim | `0.1.0a3` |
 | Plugin Runtime API | `fastsim-plugin-runtime/1` |
 | Plugin Component Schema | `fastsim-component/2` |
-| 官方插件与辅助包 | `0.1.0`；Mission 为 `0.1.1` |
+| 官方插件与辅助包 | `0.1.0`；Mission 为 `0.1.2`；Server 为 `0.4.0` |
 
 五个控制插件/辅助发行包固定依赖 `fastsim==0.1.0a3`。Mission、Model 和 Teleop 还固定依赖
 `fastsim-control-producer-kit==0.1.0`。如果需要另一版 FastSim 契约，应使用独立
@@ -313,7 +313,9 @@ python -m ruff format --check .
 ```bash
 python -m build packages/fastsim-control-producer-kit
 python -m build packages/fastsim-control-source-conformance
+python -m build packages/fastsim-plugin-mission
 python -m build packages/fastsim-plugin-model
+python -m build packages/fastsim-plugin-server
 python -m build packages/fastsim-plugin-teleop
 ```
 

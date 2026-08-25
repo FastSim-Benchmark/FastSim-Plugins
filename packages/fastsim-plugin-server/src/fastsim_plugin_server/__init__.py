@@ -1,12 +1,14 @@
 """Optional HTTP v1 transport for :class:`fastsim.FastSimApplication`."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .application import create_http_app
 from .contract import (
     ApplicationControlOperationProtocol,
     ApplicationControlProtocol,
     FastSimApplicationProtocol,
+    LaunchMaterial,
+    LaunchRoot,
     ParticleFluidFrame,
     RgbFrame,
     ServerSettings,
@@ -18,6 +20,8 @@ __all__ = (
     "ApplicationControlOperationProtocol",
     "ApplicationControlProtocol",
     "FastSimApplicationProtocol",
+    "LaunchMaterial",
+    "LaunchRoot",
     "ParticleFluidFrame",
     "RgbFrame",
     "ServerSettings",

@@ -9,12 +9,14 @@ import pytest
 
 from fastsim_plugin_server import __version__
 from fastsim_plugin_server.cli import build_parser, main
-from fastsim_plugin_server.contract import read_token_file
+from fastsim_plugin_server.contract import LaunchMaterial, read_token_file
+from fastsim_plugin_server.launch import LaunchSourceStore
+from fastsim_plugin_server.models import ServerPathLaunchSource
 
 
 def test_public_version_matches_package_metadata() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == project["project"]["version"] == "0.3.0"
+    assert __version__ == project["project"]["version"] == "0.4.0"
 
 
 def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
@@ -34,6 +36,143 @@ def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
     assert "--body-read-timeout" in help_text
     assert "--max-buffered-body-bytes" in help_text
     assert "--max-binary-requests" in help_text
+    assert "--launch-root" in help_text
+
+
+def test_cli_can_start_an_idle_persistent_server_with_launch_roots(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, object] = {}
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=lambda *args, **kwargs: object()))
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        SimpleNamespace(run=lambda api, **kwargs: captured.update(api=api, uvicorn=kwargs)),
+    )
+
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
+        return object()
+
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+    assert main(["--launch-root", f"examples={tmp_path}"]) == 0
+    initial, settings, options = captured["http"]
+    assert initial is None
+    assert settings.launch_roots[0].alias == "examples"
+    assert settings.launch_roots[0].path == tmp_path.resolve()
+    assert callable(options["application_factory"])
+
+
+def test_cli_rejects_lock_without_positional_config() -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["--lock", "/tmp/run.lock.yaml"])
+    assert caught.value.code == 2
+
+
+def test_positional_run_becomes_replaceable_only_with_explicit_launch_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    captured: dict[str, object] = {}
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=lambda *args, **kwargs: object()))
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
+
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
+        return object()
+
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+    assert main([str(config), "--launch-root", f"examples={tmp_path}"]) == 0
+    _, _, options = captured["http"]
+    assert callable(options["application_factory"])
+
+
+def test_cli_factory_compiles_a_real_isolated_upload(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, object] = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
+
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
+        return object()
+
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+    assert main([]) == 0
+    _, _, options = captured["http"]
+    factory = options["application_factory"]
+    assert callable(factory)
+    staging = tmp_path / "upload"
+    staging.mkdir()
+    config = staging / "run.yaml"
+    config.write_text(
+        """schema: fastsim/2
+name: isolated-upload-test
+backend: pybullet
+runtime: {physics_hz: 60, control_hz: 60, seed: 1}
+scenario: {scene: {}}
+""",
+        encoding="utf-8",
+    )
+    application = factory(LaunchMaterial(config, staging_dir=staging, isolated_upload=True))
+    assert application.scenario is not None
+    assert callable(application.prepare)
+
+
+def test_cli_factory_compiles_a_real_server_path_project(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / ".fastsim"
+    project.mkdir()
+    (project / "project.yaml").write_text(
+        "schema: fastsim-project/1\ninstalled_packages: true\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "run.yaml"
+    config.write_text(
+        """schema: fastsim/2
+name: server-path-test
+backend: pybullet
+runtime: {physics_hz: 60, control_hz: 60, seed: 2}
+scenario: {scene: {}}
+""",
+        encoding="utf-8",
+    )
+    captured: dict[str, object] = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
+
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
+        return object()
+
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+    assert main(["--launch-root", f"project={tmp_path}"]) == 0
+    _, settings, options = captured["http"]
+    factory = options["application_factory"]
+    assert callable(factory)
+    store = LaunchSourceStore(settings)
+    material = store.prepare(
+        ServerPathLaunchSource(kind="server_path", root="project", config="run.yaml")
+    ).material
+    try:
+        application = factory(material)
+        assert application.scenario is not None
+        assert callable(application.prepare)
+    finally:
+        store.release(material)
+        store.close()
+
+
+@pytest.mark.parametrize("value", ("missing-separator", "demo=relative", "bad.alias=/tmp"))
+def test_cli_rejects_invalid_launch_roots(value: str) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["--launch-root", value])
+    assert caught.value.code == 2
 
 
 def test_token_file_must_be_private_and_bounded(tmp_path: Path) -> None:
@@ -95,7 +234,10 @@ def test_cli_forces_single_worker_and_safe_uvicorn_flags(monkeypatch: pytest.Mon
 
     monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=uvicorn_run))
-    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+    monkeypatch.setattr(
+        "fastsim_plugin_server.cli.create_http_app",
+        lambda app, settings, **kwargs: (app, settings, kwargs),
+    )
 
     assert main([str(config), "--timeout", "7.5"]) == 0
     served_api, kwargs = captured["uvicorn"]
@@ -110,7 +252,8 @@ def test_cli_forces_single_worker_and_safe_uvicorn_flags(monkeypatch: pytest.Mon
     assert application_kwargs["authority"] == "exclusive"
     assert application_kwargs["planning_reads"] is False
     assert application_kwargs["timeout"] == 7.5
-    _, settings = served_api
+    _, settings, server_options = served_api
+    assert server_options["application_factory"] is None
     assert settings.planning_reads_enabled is False
     assert settings.max_in_flight_requests == 256
     assert settings.application_open_timeout_s == 7.5
@@ -135,8 +278,8 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
         captured["application"] = (path, kwargs)
         return application
 
-    def create_api(app: object, settings: object) -> object:
-        captured["http"] = (app, settings)
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
         return object()
 
     monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
@@ -180,8 +323,9 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
     assert application_path == config
     assert application_kwargs["planning_reads"] is True
     assert application_kwargs["timeout"] == 2.0
-    http_application, settings = captured["http"]
+    http_application, settings, server_options = captured["http"]
     assert http_application is application
+    assert server_options["application_factory"] is None
     assert settings.planning_reads_enabled is True
     assert settings.max_in_flight_requests == 17
     assert settings.application_open_timeout_s == 2.0
@@ -218,7 +362,10 @@ def test_cli_always_passes_a_finite_facade_timeout_bounded_by_application_open(
 
     monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
-    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+    monkeypatch.setattr(
+        "fastsim_plugin_server.cli.create_http_app",
+        lambda app, settings, **kwargs: (app, settings, kwargs),
+    )
 
     assert main([str(config), *arguments]) == 0
     _, application_kwargs = captured["application"]
@@ -285,7 +432,10 @@ def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
         "uvicorn",
         SimpleNamespace(run=lambda api, **kwargs: captured.update(uvicorn_api=api, **kwargs)),
     )
-    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+    monkeypatch.setattr(
+        "fastsim_plugin_server.cli.create_http_app",
+        lambda app, settings, **kwargs: (app, settings, kwargs),
+    )
 
     assert (
         main(
@@ -307,8 +457,9 @@ def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
     assert captured["ssl_certfile"] == str(certificate)
     assert captured["ssl_keyfile"] == str(key)
     assert captured["workers"] == 1
-    _, settings = captured["uvicorn_api"]
+    _, settings, server_options = captured["uvicorn_api"]
     assert settings.bearer_token == "x" * 32
+    assert server_options["application_factory"] is None
 
 
 def test_cli_rejects_insecure_or_symlinked_tls_private_keys(tmp_path: Path) -> None:
@@ -360,6 +511,9 @@ def test_cli_handles_uvicorn_029_keyboard_interrupt_without_traceback(
 
     monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=lambda *args, **kwargs: object()))
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=interrupted_run))
-    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", lambda app, settings: (app, settings))
+    monkeypatch.setattr(
+        "fastsim_plugin_server.cli.create_http_app",
+        lambda app, settings, **kwargs: (app, settings, kwargs),
+    )
 
     assert main([str(config)]) == 130

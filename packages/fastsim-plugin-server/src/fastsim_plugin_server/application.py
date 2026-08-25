@@ -57,13 +57,23 @@ from .codecs import (
     normalize_rgb_frame,
     rgb24_to_png,
 )
-from .contract import FastSimApplicationProtocol, JsonValue, ParticleFluidFrame, RgbFrame, ServerSettings
+from .contract import (
+    FastSimApplicationProtocol,
+    JsonValue,
+    LaunchMaterial,
+    ParticleFluidFrame,
+    RgbFrame,
+    RunApplicationFactory,
+    ServerSettings,
+)
 from .gateway import HttpGateway
+from .launch import LaunchSourceError, LaunchSourceStore
 from .models import (
     ApiErrorResponse,
     EmptyRequest,
     JointPathRequest,
     PhysicalTracksRequest,
+    RunLaunchRequest,
     StepRequest,
     validate_idempotency_key,
 )
@@ -91,6 +101,10 @@ _EmptyBody = Annotated[EmptyRequest | None, Body()]
 _StepBody = Annotated[StepRequest | None, Body()]
 _IdempotencyHeader = Annotated[str | None, Header(alias="Idempotency-Key")]
 _RequiredIdempotencyHeader = Annotated[str, Header(alias="Idempotency-Key")]
+_SlotGenerationHeader = Annotated[
+    int | None,
+    Header(alias="X-FastSim-Slot-Generation", ge=1, le=2**63 - 1),
+]
 _QueryTimeout = Annotated[float | None, Query(gt=0.0, le=3600.0)]
 _RangeHeader = Annotated[str | None, Header(alias="Range", max_length=128)]
 _FilterValues = Annotated[list[str] | None, Query()]
@@ -199,12 +213,33 @@ class ApiError(RuntimeError):
         self.headers = dict(headers) if headers else {}
 
 
+class _LaunchOperationError(RuntimeError):
+    """Bounded launch failure retained by the public operation registry."""
+
+    def __init__(self, code: str, *, diagnostics: list[dict[str, object]] | None = None) -> None:
+        self.operation_error_code = code
+        if diagnostics:
+            self.operation_error_result = {"diagnostics": diagnostics}
+        super().__init__(code)
+
+
 class _ServerController:
     _DATA_PLANE_STATES = frozenset({"prepared", "running", "paused"})
 
-    def __init__(self, application: FastSimApplicationProtocol, settings: ServerSettings) -> None:
-        self.application = application
+    def __init__(
+        self,
+        application: FastSimApplicationProtocol | None,
+        settings: ServerSettings,
+        application_factory: RunApplicationFactory | None,
+    ) -> None:
+        if application is None and not settings.manage_application:
+            raise ValueError("an externally managed Server requires an initial application")
+        if not settings.manage_application and application_factory is not None:
+            raise ValueError("an externally managed Server cannot own a replaceable Run factory")
+        self._application = application
+        self._application_factory = application_factory
         self.settings = settings
+        self._launch_sources = LaunchSourceStore(settings)
         self.operations = OperationRegistry(
             capacity=settings.max_operations,
             terminal_ttl_s=settings.operation_ttl_s,
@@ -212,7 +247,15 @@ class _ServerController:
         )
         self.live = False
         self.ready = False
-        self.lifecycle_state = "open"
+        self.lifecycle_state = "open" if application is not None else "idle"
+        self._slot_generation = 1 if application is not None else 0
+        self._active_launch_material: LaunchMaterial | None = None
+        # An initial positional Run preserves the established cold-close path:
+        # it is entered and stopped before close.  A dynamically attached
+        # target_state=open Run is deliberately lazy and must be detachable
+        # without ever opening the simulator.
+        self._dynamic_lazy_attached = False
+        self._quarantined = False
         self._entered = False
         self._application_open_lock = asyncio.Lock()
         self._lifecycle_lock = asyncio.Lock()
@@ -224,6 +267,8 @@ class _ServerController:
         self._lifecycle_transition: str | None = None
         self._binary_lock = asyncio.Lock()
         self._binary_in_flight = 0
+        self._pending_compile_tasks: set[asyncio.Task[Any]] = set()
+        self._abandoned_cleanup_tasks: set[asyncio.Task[None]] = set()
         self._read_condition = asyncio.Condition()
         self._active_application_reads = 0
         self._read_barriers = 0
@@ -239,8 +284,23 @@ class _ServerController:
             self.ready = True
 
     @property
+    def application(self) -> FastSimApplicationProtocol:
+        application = self._application
+        if application is None:
+            raise ApiError(409, "run_not_configured", "no FastSim Run is configured in this Server")
+        return application
+
+    @property
+    def current_application(self) -> FastSimApplicationProtocol | None:
+        return self._application
+
+    @property
+    def run_present(self) -> bool:
+        return self._application is not None
+
+    @property
     def application_opened(self) -> bool:
-        return not self.settings.manage_application or self._entered
+        return self._application is not None and (not self.settings.manage_application or self._entered)
 
     @property
     def data_plane_lifecycle_stable(self) -> bool:
@@ -252,11 +312,42 @@ class _ServerController:
     def accepting_work(self) -> bool:
         return (
             self.live
-            and not self._application_closed
             and not self._draining
             and not self._open_failed
+            and not self._quarantined
             and self._lifecycle_transition is None
+            and (
+                self._application is None and self._application_factory is not None
+                or self._application is not None and not self._application_closed
+            )
         )
+
+    def launch_status(self) -> dict[str, object]:
+        if self._quarantined:
+            slot_state = "quarantined"
+        elif self._lifecycle_transition == "launch":
+            slot_state = "launching"
+        elif self._lifecycle_transition == "close":
+            slot_state = "closing"
+        elif self._application is not None:
+            slot_state = "active"
+        else:
+            slot_state = "idle"
+        roots = self._launch_sources.root_aliases
+        enabled = self._application_factory is not None
+        return {
+            "schema": "fastsim-launch-status/1",
+            "slot_state": slot_state,
+            "generation": self._slot_generation,
+            "sources": {
+                "server_path": {"enabled": enabled and bool(roots), "roots": list(roots)},
+                "upload": {
+                    "enabled": enabled and self._launch_sources.max_upload_bytes > 0,
+                    "formats": [".yaml", ".yml", ".json", ".toml"],
+                    "max_bytes": self._launch_sources.max_upload_bytes,
+                },
+            },
+        }
 
     async def try_enter_binary(self) -> bool:
         async with self._binary_lock:
@@ -292,6 +383,8 @@ class _ServerController:
     def require_data_plane_readable(self) -> None:
         """Reject provider reads unless the Run is stable and simulation-ready."""
 
+        if self._application is None:
+            raise ApiError(409, "run_not_configured", "no FastSim Run is configured in this Server")
         if (
             not self.data_plane_lifecycle_stable
             or self._lifecycle_transition is not None
@@ -353,6 +446,7 @@ class _ServerController:
     async def ensure_application_open(self, *, allow_draining: bool = False) -> None:
         if not self.live or self._draining and not allow_draining:
             raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
+        application = self.application
         if not self.settings.manage_application:
             return
         if self._entered:
@@ -366,10 +460,11 @@ class _ServerController:
                         if not self.ready and not allow_draining:
                             raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
                         return
-                    entered = await self.application.__aenter__()
+                    entered = await application.__aenter__()
                     if entered is not None:
-                        self.application = entered
+                        self._application = entered
                     self._entered = True
+                    self._dynamic_lazy_attached = False
                     self.ready = True
                     self._open_failed = False
         except TimeoutError:
@@ -402,8 +497,14 @@ class _ServerController:
             primary: BaseException | None = None
             try:
                 await self.operations.shutdown(timeout_s=self.settings.shutdown_timeout_s)
+                await self._wait_for_abandoned_compiles()
                 await self.wait_for_application_reads()
-                if self.settings.manage_application and self._entered and not self._application_closed:
+                if (
+                    self.settings.manage_application
+                    and self._application is not None
+                    and (self._entered or self._dynamic_lazy_attached)
+                    and not self._application_closed
+                ):
                     async with self._lifecycle_lock:
                         primary = await self._close_application()
             except OperationDrainTimeoutError:
@@ -414,6 +515,10 @@ class _ServerController:
                 raise OperationDrainTimeoutError("application reads did not drain during shutdown") from exc
             finally:
                 self.live = False
+                if self._pending_compile_tasks:
+                    self._quarantined = True
+                else:
+                    await asyncio.to_thread(self._launch_sources.close)
             if primary is not None:
                 raise primary
 
@@ -423,35 +528,369 @@ class _ServerController:
         if self._application_closed:
             self.lifecycle_state = "closed"
             return None
+        application = self.application
         primary: BaseException | None = None
-        try:
-            await _call_cleanup(self.application.stop, self.settings.shutdown_timeout_s)
-        except BaseException as error:
-            primary = error
-        close = getattr(self.application, "close", None)
+        if not self._dynamic_lazy_attached:
+            try:
+                await _call_cleanup(application.stop, self.settings.shutdown_timeout_s)
+            except BaseException as error:
+                primary = error
+        close = getattr(application, "close", None)
         try:
             if callable(close):
                 await _call_cleanup(close, self.settings.shutdown_timeout_s)
             else:
-                await self.application.__aexit__(None, None, None)
+                await application.__aexit__(None, None, None)
         except BaseException as error:
             if primary is None:
                 primary = error
             else:
                 with suppress(Exception):
                     primary.add_note(f"additional application cleanup failure: {type(error).__name__}")
-        finally:
-            # FastSimApplication.close is terminal even when cleanup reports a
-            # failure.  Never attempt to reopen or double-own the same Run.
-            self._application_closed = True
-            self.ready = False
+        # FastSimApplication.close is terminal even when cleanup reports a
+        # failure. Never attempt to reopen or double-own the same Run.
+        self._application_closed = True
+        self.ready = False
+        self.lifecycle_state = "closed"
+        if primary is None and self._application_factory is not None:
+            material = self._active_launch_material
+            try:
+                await asyncio.to_thread(self._launch_sources.release, material)
+            except BaseException as error:
+                primary = error
+            else:
+                self._active_launch_material = None
+                self._application = None
+                self._entered = False
+                self._dynamic_lazy_attached = False
+                self._application_closed = False
+                self._open_failed = False
+                self._draining = False
+                self.lifecycle_state = "idle"
+        if primary is not None:
             self._draining = True
-            self.lifecycle_state = "closed"
+            self._quarantined = True
         return primary
 
     def require_ready(self) -> None:
+        if self._application is None:
+            raise ApiError(409, "run_not_configured", "no FastSim Run is configured in this Server")
         if not self.ready:
             raise ApiError(503, "application_not_ready", "the FastSim application is not ready")
+
+    def require_slot_generation(self, expected_generation: int | None) -> None:
+        """Reject stale replaceable-slot writes before they touch an application."""
+
+        if self._application_factory is None:
+            return
+        if expected_generation is None:
+            raise ApiError(
+                409,
+                "slot_generation_required",
+                "replaceable Run mutations require X-FastSim-Slot-Generation",
+            )
+        if expected_generation != self._slot_generation:
+            raise ApiError(
+                409,
+                "stale_slot_generation",
+                "the request targets a stale Run-slot generation",
+            )
+
+    async def submit_launch(
+        self,
+        *,
+        payload: RunLaunchRequest,
+        idempotency_key: str,
+    ) -> tuple[dict[str, object], bool]:
+        body = payload.model_dump(mode="json", by_alias=True, exclude_none=True)
+        fingerprint = request_fingerprint("lifecycle.launch", body)
+        async with self._mutation_lock:
+            replay = await self.operations.replay_idempotent(
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
+            )
+            if replay is not None:
+                return replay, True
+            if self._application_factory is None:
+                raise ApiError(501, "dynamic_launch_unavailable", "dynamic Run launch is unavailable")
+            if self._quarantined:
+                raise ApiError(503, "run_slot_quarantined", "the Run slot requires process-owner recovery")
+            if self._lifecycle_transition is not None:
+                raise ApiError(
+                    409,
+                    "lifecycle_transition_in_progress",
+                    f"lifecycle transition '{self._lifecycle_transition}' is still running",
+                )
+            if self._application is not None:
+                raise ApiError(409, "run_slot_occupied", "terminally close the current Run before launching another")
+            self._slot_generation += 1
+            slot_generation = self._slot_generation
+            self._lifecycle_transition = "launch"
+            self.lifecycle_state = "launching"
+            self.ready = False
+            self._draining = False
+            self._open_failed = False
+            await self.begin_read_barrier()
+
+            async def run(_: OperationContext) -> dict[str, object]:
+                material: LaunchMaterial | None = None
+                ownership_abandoned = False
+                phase = "source"
+                try:
+                    source_task = asyncio.create_task(
+                        asyncio.to_thread(self._launch_sources.prepare, payload.source),
+                        name=f"fastsim-http:launch-source:{slot_generation}",
+                    )
+                    self._pending_compile_tasks.add(source_task)
+                    try:
+                        prepared = await asyncio.shield(source_task)
+                    except asyncio.CancelledError:
+                        ownership_abandoned = True
+                        self._quarantined = True
+                        self._draining = True
+                        self.lifecycle_state = "failed"
+                        cleanup = asyncio.create_task(
+                            self._dispose_abandoned_source(source_task),
+                            name=f"fastsim-http:abandoned-source:{slot_generation}",
+                        )
+                        self._abandoned_cleanup_tasks.add(cleanup)
+                        cleanup.add_done_callback(self._abandoned_cleanup_tasks.discard)
+                        raise
+                    finally:
+                        if source_task.done() and not ownership_abandoned:
+                            self._pending_compile_tasks.discard(source_task)
+                    material = prepared.material
+                    phase = "compile"
+                    factory = self._application_factory
+                    if factory is None:
+                        raise _LaunchOperationError("dynamic_launch_unavailable")
+                    factory_task = asyncio.create_task(
+                        asyncio.to_thread(factory, material),
+                        name=f"fastsim-http:compile:{slot_generation}",
+                    )
+                    self._pending_compile_tasks.add(factory_task)
+                    try:
+                        application = await asyncio.shield(factory_task)
+                    except asyncio.CancelledError:
+                        ownership_abandoned = True
+                        self._quarantined = True
+                        self._draining = True
+                        self.lifecycle_state = "failed"
+                        cleanup = asyncio.create_task(
+                            self._dispose_abandoned_compile(factory_task, material),
+                            name=f"fastsim-http:abandoned-compile:{slot_generation}",
+                        )
+                        self._abandoned_cleanup_tasks.add(cleanup)
+                        cleanup.add_done_callback(self._abandoned_cleanup_tasks.discard)
+                        material = None
+                        raise
+                    except LaunchSourceError:
+                        raise
+                    except Exception as error:
+                        raise _LaunchOperationError(
+                            "launch_configuration_invalid",
+                            diagnostics=_sanitized_launch_diagnostics(error, material),
+                        ) from None
+                    finally:
+                        if factory_task.done() and not ownership_abandoned:
+                            self._pending_compile_tasks.discard(factory_task)
+                    if not isinstance(application, FastSimApplicationProtocol):
+                        raise _LaunchOperationError("launch_application_invalid")
+                    self._application = application
+                    self._active_launch_material = material
+                    self._application_closed = False
+                    self._entered = False
+                    self._dynamic_lazy_attached = payload.target_state == "open"
+                    if payload.target_state in {"prepared", "running"}:
+                        phase = "open"
+                        await self.ensure_application_open()
+                        phase = "prepare"
+                        await _call_with_optional_timeout(application.prepare, self.settings.control_timeout_s)
+                        self.lifecycle_state = "prepared"
+                    if payload.target_state == "running":
+                        phase = "start"
+                        await _call_with_optional_timeout(application.start, self.settings.control_timeout_s)
+                        self.lifecycle_state = "running"
+                    elif payload.target_state == "open":
+                        self.lifecycle_state = "open"
+                    self.ready = payload.target_state != "open"
+                    run_id: object | None = None
+                    if self._entered:
+                        with suppress(Exception):
+                            run_id = getattr(application, "run_id", None)
+                    result: dict[str, object] = {
+                        "generation": slot_generation,
+                        "source_kind": prepared.source_kind,
+                        "target_state": payload.target_state,
+                        "lifecycle_state": self.lifecycle_state,
+                    }
+                    if type(run_id) is str and 1 <= len(run_id) <= 256:
+                        result["run_id"] = run_id
+                    return result
+                except BaseException as error:
+                    if ownership_abandoned:
+                        if isinstance(error, asyncio.CancelledError):
+                            raise
+                        raise _LaunchOperationError("launch_compile_abandoned") from None
+                    cleanup_error = await self._rollback_failed_launch(material)
+                    if cleanup_error is not None:
+                        raise _LaunchOperationError("launch_cleanup_failed") from None
+                    if isinstance(error, asyncio.CancelledError):
+                        raise
+                    if isinstance(error, LaunchSourceError):
+                        raise error
+                    if isinstance(error, _LaunchOperationError):
+                        raise error
+                    if isinstance(error, ApiError):
+                        raise _LaunchOperationError(f"launch_{phase}_failed") from None
+                    raise _LaunchOperationError(f"launch_{phase}_failed") from None
+                finally:
+                    async with self._mutation_lock:
+                        if self._lifecycle_transition == "launch":
+                            self._lifecycle_transition = None
+                    await self.end_read_barrier()
+
+            try:
+                return await self.operations.submit(
+                    kind="lifecycle.launch",
+                    runner=run,
+                    idempotency_key=idempotency_key,
+                    fingerprint=fingerprint,
+                    cancellable=False,
+                )
+            except BaseException:
+                self._lifecycle_transition = None
+                self.lifecycle_state = "idle"
+                await self.end_read_barrier()
+                raise
+
+    async def _dispose_abandoned_source(
+        self,
+        source_task: asyncio.Task[Any],
+    ) -> None:
+        """Finish an admitted source worker before releasing any resulting material."""
+
+        pending_cancellation = await _drain_owned_task(source_task, None)
+        try:
+            prepared = source_task.result()
+        except BaseException:
+            prepared = None
+        cleanup_failed = False
+        if prepared is not None:
+            material = getattr(prepared, "material", None)
+            release_task = asyncio.create_task(asyncio.to_thread(self._launch_sources.release, material))
+            pending_cancellation = await _drain_owned_task(release_task, pending_cancellation)
+            try:
+                release_task.result()
+            except BaseException:
+                cleanup_failed = True
+        self._pending_compile_tasks.discard(source_task)
+        if cleanup_failed:
+            self._quarantined = True
+            self.lifecycle_state = "failed"
+        if pending_cancellation is not None:
+            raise pending_cancellation
+
+    async def _dispose_abandoned_compile(
+        self,
+        factory_task: asyncio.Task[FastSimApplicationProtocol],
+        material: LaunchMaterial,
+    ) -> None:
+        """Own a non-cancellable worker result until it is safe to release its source."""
+
+        pending_cancellation: asyncio.CancelledError | None = None
+        try:
+            pending_cancellation = await _drain_owned_task(factory_task, pending_cancellation)
+            try:
+                application = factory_task.result()
+            except BaseException:
+                application = None
+
+            cleanup_failed = False
+            if application is not None:
+                close = getattr(application, "close", None)
+                try:
+                    cleanup_awaitable = (
+                        _call_cleanup(close, self.settings.shutdown_timeout_s)
+                        if callable(close)
+                        else application.__aexit__(None, None, None)
+                    )
+                    cleanup_task = asyncio.create_task(cleanup_awaitable)
+                    pending_cancellation = await _drain_owned_task(cleanup_task, pending_cancellation)
+                    cleanup_task.result()
+                except BaseException:
+                    cleanup_failed = True
+
+            if not cleanup_failed:
+                release_task = asyncio.create_task(asyncio.to_thread(self._launch_sources.release, material))
+                pending_cancellation = await _drain_owned_task(release_task, pending_cancellation)
+                try:
+                    release_task.result()
+                except BaseException:
+                    cleanup_failed = True
+            if cleanup_failed:
+                self._quarantined = True
+                self.lifecycle_state = "failed"
+        finally:
+            self._pending_compile_tasks.discard(factory_task)
+        if pending_cancellation is not None:
+            raise pending_cancellation
+
+    async def _wait_for_abandoned_compiles(self) -> None:
+        """Keep the event loop alive until every non-interruptible factory is owned."""
+
+        pending_cancellation: asyncio.CancelledError | None = None
+        while self._abandoned_cleanup_tasks:
+            tasks = tuple(self._abandoned_cleanup_tasks)
+            try:
+                await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+            except asyncio.CancelledError as error:
+                # Factory work already running in a thread cannot be killed.
+                # Delay propagation until its result has been closed and its
+                # private staging has been released.
+                pending_cancellation = error
+                await asyncio.gather(*tasks, return_exceptions=True)
+        if pending_cancellation is not None:
+            raise pending_cancellation
+
+    async def _rollback_failed_launch(self, material: LaunchMaterial | None) -> BaseException | None:
+        application = self._application
+        cleanup_error: BaseException | None = None
+        if application is not None:
+            if self._entered:
+                cleanup_error = await self._close_application()
+                material = None
+            else:
+                close = getattr(application, "close", None)
+                try:
+                    if callable(close):
+                        await _call_cleanup(close, self.settings.shutdown_timeout_s)
+                    else:
+                        await application.__aexit__(None, None, None)
+                except BaseException as error:
+                    cleanup_error = error
+        if cleanup_error is None and material is not None:
+            try:
+                await asyncio.to_thread(self._launch_sources.release, material)
+            except BaseException as error:
+                cleanup_error = error
+        if cleanup_error is None:
+            self._application = None
+            self._active_launch_material = None
+            self._entered = False
+            self._dynamic_lazy_attached = False
+            self._application_closed = False
+            self._open_failed = False
+            self._draining = False
+            self._quarantined = False
+            self.ready = False
+            self.lifecycle_state = "idle"
+        else:
+            self.ready = False
+            self._draining = True
+            self._quarantined = True
+            self.lifecycle_state = "failed"
+        return cleanup_error
 
     async def submit_lifecycle(
         self,
@@ -459,6 +898,7 @@ class _ServerController:
         action: str,
         count: int = 1,
         idempotency_key: str | None,
+        expected_generation: int | None,
     ) -> tuple[dict[str, object], bool]:
         prior_lifecycle_state = self.lifecycle_state
         prior_ready = self.ready
@@ -469,7 +909,8 @@ class _ServerController:
             quiescing_action = action in {"reset", "stop", "close"}
             lifecycle_invoked = False
             try:
-                await self.ensure_application_open(allow_draining=terminal_action)
+                if action != "close" or not self._dynamic_lazy_attached:
+                    await self.ensure_application_open(allow_draining=terminal_action)
                 if quiescing_action:
                     await self.operations.cancel_and_drain_kind(
                         "control.",
@@ -532,7 +973,10 @@ class _ServerController:
                         self._lifecycle_transition = None
                 await self.end_read_barrier()
 
-        body = f'{{"count":{count}}}'
+        fingerprint_generation = (
+            expected_generation if self._application_factory is not None else self._slot_generation
+        )
+        body = {"count": count, "slot_generation": fingerprint_generation}
         fingerprint = request_fingerprint(f"lifecycle.{action}", body)
         async with self._mutation_lock:
             terminal_action = action in {"stop", "close"}
@@ -549,9 +993,13 @@ class _ServerController:
                     "lifecycle_transition_in_progress",
                     f"lifecycle transition '{self._lifecycle_transition}' is still running",
                 )
-            await self.ensure_application_open(allow_draining=terminal_action)
+            if self._application is None:
+                raise ApiError(409, "run_not_configured", "no FastSim Run is configured in this Server")
+            self.require_slot_generation(expected_generation)
+            if action != "close" or not self._dynamic_lazy_attached:
+                await self.ensure_application_open(allow_draining=terminal_action)
             closing_terminal_run = action == "close" and (
-                self._application_closed or self.lifecycle_state in {"stopped", "failed"}
+                not self._entered or self._application_closed or self.lifecycle_state in {"stopped", "failed"}
             )
             if not closing_terminal_run:
                 self.require_ready()
@@ -586,34 +1034,52 @@ class _ServerController:
         runner: Callable[[OperationContext], Awaitable[dict[str, object] | None]],
         idempotency_key: str,
         fingerprint: str,
+        expected_generation: int | None,
     ) -> tuple[dict[str, object], bool]:
         async with self._mutation_lock:
+            fingerprint_generation = (
+                expected_generation if self._application_factory is not None else self._slot_generation
+            )
+            scoped_fingerprint = request_fingerprint(
+                kind,
+                {"slot_generation": fingerprint_generation, "request_fingerprint": fingerprint},
+            )
+            replay = await self.operations.replay_idempotent(
+                idempotency_key=idempotency_key,
+                fingerprint=scoped_fingerprint,
+            )
+            if replay is not None:
+                return replay, True
             if self._lifecycle_transition is not None:
                 raise ApiError(
                     409,
                     "lifecycle_transition_in_progress",
                     f"lifecycle transition '{self._lifecycle_transition}' is still running",
                 )
+            if self._application is None:
+                raise ApiError(409, "run_not_configured", "no FastSim Run is configured in this Server")
+            self.require_slot_generation(expected_generation)
             await self.ensure_application_open()
             self.require_ready()
             return await self.operations.submit(
                 kind=kind,
                 runner=runner,
                 idempotency_key=idempotency_key,
-                fingerprint=fingerprint,
+                fingerprint=scoped_fingerprint,
                 defer_cancel_until_attached=True,
             )
 
 
 def create_http_app(
-    application: FastSimApplicationProtocol,
+    application: FastSimApplicationProtocol | None = None,
     *,
     settings: ServerSettings | None = None,
+    application_factory: RunApplicationFactory | None = None,
 ) -> FastAPI:
-    """Create an HTTP v1 ASGI application owning exactly one FastSimApplication."""
+    """Create a persistent HTTP v1 Server with one replaceable Run slot."""
 
     actual_settings = settings or ServerSettings()
-    controller = _ServerController(application, actual_settings)
+    controller = _ServerController(application, actual_settings, application_factory)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -723,8 +1189,12 @@ def create_http_app(
                 "openapi": "/api/v1/openapi.json",
                 "docs": "/api/v1/docs",
                 "capabilities": "/api/v1/capabilities",
+                "launch": "/api/v1/launch",
                 "control_idempotency_key_required": True,
+                "launch_idempotency_key_required": True,
                 "lifecycle_idempotency_key_required": False,
+                "replaceable_mutation_generation_header": "X-FastSim-Slot-Generation",
+                "replaceable_mutation_generation_required": controller._application_factory is not None,
                 "browser_access": {
                     "cross_origin_enabled": bool(controller.settings.browser_origins),
                     "allowed_origin_count": len(controller.settings.browser_origins),
@@ -759,6 +1229,13 @@ def create_http_app(
     )
     async def capabilities() -> JSONResponse:
         return _json_response(_capability_document(controller))
+
+    @api.get(
+        "/api/v1/launch",
+        response_model=dict[str, object],
+    )
+    async def launch_status() -> JSONResponse:
+        return _json_response(controller.launch_status())
 
     @api.get(
         "/api/v1/run",
@@ -924,75 +1401,97 @@ def create_http_app(
             }
         )
 
+    @api.post("/api/v1/run/launch", status_code=202, response_model=dict[str, object])
+    async def run_launch(
+        payload: RunLaunchRequest,
+        idempotency_key: _RequiredIdempotencyHeader,
+    ) -> JSONResponse:
+        key = _idempotency_key(idempotency_key)
+        assert key is not None
+        try:
+            view, duplicate = await controller.submit_launch(payload=payload, idempotency_key=key)
+        except Exception as exc:
+            _raise_registry_error(exc)
+        return _operation_response(view, duplicate=duplicate)
+
     @api.post("/api/v1/run/prepare", status_code=202, response_model=dict[str, object])
     async def lifecycle_prepare(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         del payload
-        return await _lifecycle_response(controller, "prepare", 1, idempotency_key)
+        return await _lifecycle_response(controller, "prepare", 1, idempotency_key, slot_generation)
 
     @api.post("/api/v1/run/start", status_code=202, response_model=dict[str, object])
     async def lifecycle_start(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         del payload
-        return await _lifecycle_response(controller, "start", 1, idempotency_key)
+        return await _lifecycle_response(controller, "start", 1, idempotency_key, slot_generation)
 
     @api.post("/api/v1/run/pause", status_code=202, response_model=dict[str, object])
     async def lifecycle_pause(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         del payload
-        return await _lifecycle_response(controller, "pause", 1, idempotency_key)
+        return await _lifecycle_response(controller, "pause", 1, idempotency_key, slot_generation)
 
     @api.post("/api/v1/run/resume", status_code=202, response_model=dict[str, object])
     async def lifecycle_resume(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         del payload
-        return await _lifecycle_response(controller, "resume", 1, idempotency_key)
+        return await _lifecycle_response(controller, "resume", 1, idempotency_key, slot_generation)
 
     @api.post("/api/v1/run/step", status_code=202, response_model=dict[str, object])
     async def lifecycle_step(
         payload: _StepBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         return await _lifecycle_response(
             controller,
             "step",
             payload.count if payload is not None else 1,
             idempotency_key,
+            slot_generation,
         )
 
     @api.post("/api/v1/run/reset", status_code=202, response_model=dict[str, object])
     async def lifecycle_reset(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         del payload
-        return await _lifecycle_response(controller, "reset", 1, idempotency_key)
+        return await _lifecycle_response(controller, "reset", 1, idempotency_key, slot_generation)
 
     @api.post("/api/v1/run/stop", status_code=202, response_model=dict[str, object])
     async def lifecycle_stop(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         del payload
-        return await _lifecycle_response(controller, "stop", 1, idempotency_key)
+        return await _lifecycle_response(controller, "stop", 1, idempotency_key, slot_generation)
 
     @api.post("/api/v1/run/close", status_code=202, response_model=dict[str, object])
     async def lifecycle_close(
         payload: _EmptyBody = None,
         idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         """Terminally close the owned Run while preserving operation history."""
 
         del payload
-        return await _lifecycle_response(controller, "close", 1, idempotency_key)
+        return await _lifecycle_response(controller, "close", 1, idempotency_key, slot_generation)
 
     @api.get(
         "/api/v1/control/targets",
@@ -1033,6 +1532,7 @@ def create_http_app(
     async def submit_joint_path(
         payload: JointPathRequest,
         idempotency_key: _RequiredIdempotencyHeader,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         key = _idempotency_key(idempotency_key)
         assert key is not None
@@ -1057,6 +1557,7 @@ def create_http_app(
                 runner=run,
                 idempotency_key=key,
                 fingerprint=request_fingerprint("control.joint_path", canonical),
+                expected_generation=slot_generation,
             )
         except Exception as exc:
             _raise_registry_error(exc)
@@ -1066,6 +1567,7 @@ def create_http_app(
     async def submit_physical_tracks(
         payload: PhysicalTracksRequest,
         idempotency_key: _RequiredIdempotencyHeader,
+        slot_generation: _SlotGenerationHeader = None,
     ) -> JSONResponse:
         key = _idempotency_key(idempotency_key)
         assert key is not None
@@ -1087,6 +1589,7 @@ def create_http_app(
                 runner=run,
                 idempotency_key=key,
                 fingerprint=request_fingerprint("control.tracks", canonical),
+                expected_generation=slot_generation,
             )
         except Exception as exc:
             _raise_registry_error(exc)
@@ -1477,6 +1980,7 @@ async def _lifecycle_response(
     action: str,
     count: int,
     idempotency_key: str | None,
+    slot_generation: int | None,
 ) -> JSONResponse:
     key = _idempotency_key(idempotency_key)
     try:
@@ -1484,6 +1988,7 @@ async def _lifecycle_response(
             action=action,
             count=count,
             idempotency_key=key,
+            expected_generation=slot_generation,
         )
     except Exception as exc:
         _raise_registry_error(exc)
@@ -1493,8 +1998,8 @@ async def _lifecycle_response(
 def _capability_document(controller: _ServerController) -> dict[str, object]:
     """Return a side-effect-free, fail-closed feature declaration."""
 
-    application = controller.application
-    authority_value = getattr(application, "authority", "unknown")
+    application = controller.current_application
+    authority_value = getattr(application, "authority", "unknown") if application is not None else "unknown"
     authority = authority_value.value if isinstance(authority_value, Enum) else str(authority_value)
     control_writable = authority in {"exclusive", "operator", "background"}
     planning = controller.settings.planning_reads_enabled is not False
@@ -1529,7 +2034,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
         },
         "writes": {
             "control": control_writable,
-            "configuration": False,
+            "configuration": controller._application_factory is not None,
             "entity_mutation": False,
         },
         "features": {
@@ -1551,6 +2056,8 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
 def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
     info: dict[str, JsonValue] = {
         "api_version": API_VERSION,
+        "present": controller.run_present,
+        "slot_generation": controller._slot_generation,
         "lifecycle_state": controller.lifecycle_state,
         "ready": controller.ready,
         "application_opened": controller.application_opened,
@@ -1559,6 +2066,61 @@ def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
     if controller._lifecycle_transition is not None:
         info["lifecycle_transition"] = controller._lifecycle_transition
     return info
+
+
+def _sanitized_launch_diagnostics(error: Exception, material: LaunchMaterial) -> list[dict[str, object]]:
+    """Detach a small public subset of compiler diagnostics without host paths."""
+
+    raw = getattr(error, "diagnostics", None)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    result: list[dict[str, object]] = []
+    for value in raw[:20]:
+        code = _diagnostic_value(value, "code")
+        message = _diagnostic_value(value, "message")
+        path = _diagnostic_value(value, "path")
+        if type(code) is not str or re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", code) is None:
+            code = "CONFIG_INVALID"
+        if type(message) is not str or not message:
+            message = "configuration is invalid"
+        message = _bounded_utf8(_scrub_launch_path(message, material), 1024)
+        if type(path) is not str or not path:
+            path = "$"
+        path = _bounded_utf8(_scrub_launch_path(path, material), 512)
+        item: dict[str, object] = {"code": code, "message": message, "path": path}
+        location = _diagnostic_value(value, "location")
+        for field in ("line", "column"):
+            candidate = _diagnostic_value(location, field)
+            if type(candidate) is int and 1 <= candidate <= 10_000_000:
+                item[field] = candidate
+        result.append(item)
+    return result
+
+
+def _diagnostic_value(value: object, field: str) -> object:
+    if isinstance(value, Mapping):
+        return value.get(field)
+    return getattr(value, field, None)
+
+
+def _scrub_launch_path(value: str, material: LaunchMaterial, *, generic: bool = True) -> str:
+    replacements: tuple[tuple[str, str], ...] = ((str(material.config_path), "<configuration>"),)
+    if material.staging_dir is not None:
+        replacements += ((str(material.staging_dir), "<upload>"),)
+    for private, public in replacements:
+        value = value.replace(private, public)
+    if generic:
+        value = re.sub(r"file://(?:localhost)?/[^\s\[\](){}'\";,]+", "<server-path>", value)
+        value = re.sub(r"(?<![A-Za-z0-9_.-])/(?:[^\s\[\](){}'\";,]+)", "<server-path>", value)
+        value = re.sub(r"\b[A-Za-z]:[\\/][^\s\[\](){}'\";,]+", "<server-path>", value)
+    return value
+
+
+def _bounded_utf8(value: str, maximum: int) -> str:
+    payload = value.encode("utf-8", errors="replace")
+    if len(payload) <= maximum:
+        return value
+    return payload[:maximum].decode("utf-8", errors="ignore") or "invalid"
 
 
 async def _optional_application_call(
@@ -2003,6 +2565,22 @@ async def _maybe_await(value: object) -> object:
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+async def _drain_owned_task(
+    task: asyncio.Task[Any],
+    pending_cancellation: asyncio.CancelledError | None,
+) -> asyncio.CancelledError | None:
+    """Delay caller cancellation until non-interruptible owned work is terminal."""
+
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            pending_cancellation = error
+        except BaseException:
+            break
+    return pending_cancellation
 
 
 async def _call_cleanup(method: Callable[..., object], timeout_s: float) -> object:

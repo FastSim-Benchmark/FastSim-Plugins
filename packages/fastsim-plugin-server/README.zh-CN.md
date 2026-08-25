@@ -3,8 +3,9 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `fastsim-plugin-server` 是公开 `FastSimApplication` API 的可选 HTTP 传输层。
-一个服务进程只持有一个不可变 FastSim Run，并通过 `fastsim-http/1` 暴露生命周期、
-运行检查、控制、规划读取、相机帧和粒子流体状态。
+一个常驻服务进程持有一个可替换的 Run 槽位，并通过 `fastsim-http/1` 暴露启动、
+生命周期、运行检查、控制、规划读取、相机帧和粒子流体状态。同一时刻槽位中至多
+存在一个不可变 FastSim Run。
 
 HTTP 传输与 FastSim Core 分离。不开启该服务时，不会引入 HTTP、序列化、网络或
 逐物理帧开销。服务本身不实现仿真逻辑，也不直接导入任何仿真器后端。
@@ -18,7 +19,7 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-包版本 `0.3.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
+包版本 `0.4.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
 
 ## 启动一个 Run
 
@@ -29,6 +30,8 @@ fastsim-server run.yaml
 默认地址为 `http://127.0.0.1:8000`。进程固定使用一个 Uvicorn worker 和一个
 FastSim 应用事件循环，不提供 reload 和多 worker，避免多个进程同时占用同一个
 仿真 Run。
+未指定 `--launch-root` 时，这种 positional 形式保持原有的不可替换 Run 语义；显式
+添加 launch root 才会把初始 Run 放入可替换的常驻槽位。
 
 场景、坐标系和规划几何信息默认不发布，需要显式开启：
 
@@ -36,11 +39,63 @@ FastSim 应用事件循环，不提供 reload 和多 worker，避免多个进程
 fastsim-server run.yaml --planning-reads
 ```
 
+### 常驻启动服务
+
+独立部署的 Web Client 可以连接一个启动时没有初始 Run 的常驻服务。服务运维者只
+开放命名后的配置目录：
+
+```bash
+fastsim-server \
+  --launch-root examples=/srv/fastsim/runs \
+  --browser-origin http://127.0.0.1:8080
+```
+
+`GET /api/v1/launch` 返回槽位状态、generation、公开 root 别名、允许的格式和准确的
+上传字节上限。客户端可从白名单目录启动配置：
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/v1/run/launch \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: launch-demo-001' \
+  -d '{
+    "schema": "fastsim-run-launch/1",
+    "source": {
+      "kind": "server_path",
+      "root": "examples",
+      "config": "kitchen/run.yaml"
+    },
+    "target_state": "running"
+  }'
+```
+
+也可以上传一份独立的 YAML、JSON 或 TOML UTF-8 文本配置：
+
+```bash
+jq -n --rawfile content ./run.yaml '{
+  schema: "fastsim-run-launch/1",
+  source: {kind: "upload", filename: "run.yaml", content: $content},
+  target_state: "running"
+}' | curl -sS -X POST http://127.0.0.1:8000/api/v1/run/launch \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: launch-upload-001' \
+  --data-binary @-
+```
+
+Launch 是异步 operation，需要轮询返回的 operation URL。调用
+`POST /api/v1/run/close` 并完成应用与插件清理后，槽位回到 `idle`，可继续启动下一次
+Run。`target_state` 默认是 `running`；`prepared` 会进入并准备 FastSim，但不启动仿真；
+`open` 只编译并挂载延迟应用，不会打开仿真器。
+
+上传模式只接收一份隔离配置文档，可以使用已安装的组件包，但不会发现上级 Project，
+也不支持本地配套文件或上传 lock。动态 server-path 同样不接收 lock；原有的
+`fastsim-server run.yaml --lock run.lock.yaml` 固定启动方式继续保留。
+
 常用启动参数：
 
 | 参数 | 含义 |
 | --- | --- |
 | `--lock run.lock.yaml` | 使用已经解析并冻结的 Run lock |
+| `--launch-root ALIAS=/ABS/PATH` | 允许从一个命名服务端目录选择配置；可重复指定 |
 | `--authority exclusive\|operator\|background\|read_only` | 选择一种由 Core 定义的控制权限 |
 | `--planning-reads` | 要求 FastSim 发布场景、坐标系和几何服务 |
 | `--timeout SECONDS` | 设置 FastSim 超时，并在未覆盖时推导 HTTP 控制/查询超时 |
@@ -84,14 +139,21 @@ START_ID=$(curl -sS -X POST "$BASE/api/v1/run/start" | jq -r .operation_id)
 curl -sS "$BASE/api/v1/operations/$START_ID" | jq
 ```
 
-物理控制接口必须带 `Idempotency-Key`。同一个 key 和同一请求会返回原 operation；
-同一个 key 配合不同请求会返回 `409 Conflict`。生命周期接口也支持该请求头，但
-保持可选。
+Run launch 和物理控制接口必须带 `Idempotency-Key`。同一个 key 和同一请求会返回
+原 operation；同一个 key 配合不同请求会返回 `409 Conflict`。其他生命周期接口也
+支持该请求头，但保持可选。
+
+使用可替换槽位时，launch 之后的每个生命周期写入和控制写入还必须携带
+`X-FastSim-Slot-Generation`，其值取自 `GET /api/v1/launch` 或 `/api/v1/run` 返回的
+generation。服务会在槽位 mutation lock 内、接触 FastSim 之前检查该前置条件。旧客户端
+若仍指向 Run 1，而另一客户端已经启动 Run 2，会收到 `409 stale_slot_generation`，
+不会误关或误控新 Run。传统不可替换的 positional 或嵌入式 Server 不要求该请求头。
 
 ```bash
 CONTROL_ID=$(curl -sS -X POST "$BASE/api/v1/control/joint-paths" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: droid-arm-demo-001' \
+  -H 'X-FastSim-Slot-Generation: 1' \
   -d '{
     "actor": "robots.droid",
     "group": "arm",
@@ -117,6 +179,7 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 | `GET /health/ready` | HTTP 是否接收新任务及 `application_opened`；不会因此打开仿真器 |
 | `GET /api/v1` | API 版本、链接、硬限制和二进制媒体类型 |
 | `GET /api/v1/capabilities` | 结合 authority 与启动参数的能力声明 |
+| `GET /api/v1/launch` | Run 槽位状态、generation、来源目录、格式和上传上限 |
 | `GET /api/v1/openapi.json` | 受鉴权保护的 OpenAPI 文档 |
 | `GET /api/v1/docs` | 受鉴权保护的交互式接口文档 |
 
@@ -126,6 +189,7 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 | --- | --- |
 | `GET /api/v1/run` | 无副作用的 Run 元数据；仅在稳定 Run 中补充 provider 身份信息 |
 | `GET /api/v1/run/snapshot` | 公开 FastSim 应用快照 |
+| `POST /api/v1/run/launch` | 从白名单服务端配置或上传的独立配置启动 Run |
 | `POST /api/v1/run/prepare` | 准备 Run |
 | `POST /api/v1/run/start` | 启动仿真 |
 | `POST /api/v1/run/pause` | 暂停仿真 |
@@ -141,7 +205,8 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 | `GET /api/v1/scenario/evaluation` | 可选 evaluation 分区；不存在时返回 `404` |
 
 `run/close` 会先取消并排空正在执行的控制 operation，再执行 FastSim 插件和应用
-清理。随后 readiness 变为 false，生命周期变为 `closed`。HTTP operation 注册表
+清理。在常驻启动模式下，槽位随后回到 `idle`；不可替换的嵌入式应用则为保持兼容
+而停留在 `closed`。HTTP operation 注册表
 继续保留，客户端仍可查询 close operation。使用同一个幂等 key 重复 close 会返回
 原 operation；Run 已关闭后再结束服务进程也不会重复清理或报错。
 
@@ -157,6 +222,9 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 `503 data_plane_unavailable`。被拒绝的读取不会隐式打开 FastSim，也不会排入其
 `ApplicationEventLoop`。健康检查、operation 历史、`/api/v1/run` 元数据、能力声明
 和不可变 Scenario 接口在上述状态与转换期间仍保持可读。
+
+常驻槽位为空时，`/api/v1/run` 返回 `present: false`，依赖 Run 的读取和写入会立即
+返回 `409 run_not_configured`。
 
 使用 `manage_application=False` 嵌入 Python 时，调用方持有已经进入的应用，因此
 稳定的 `open` 状态允许数据面读取，但不会被伪装成 `running`；转换、排空、终态和
@@ -280,7 +348,8 @@ cookie credentials。
 
 合法的 `OPTIONS` 预检会在 bearer 鉴权、请求体接收和 FastAPI/应用分发之前完成。
 预检只接受真实 API 路由的方法，以及有上限的 `Accept`、`Authorization`、
-`Content-Type`、`Idempotency-Key`、`Range` 和 `X-Request-Id` 请求头。实际浏览器请求
+`Content-Type`、`Idempotency-Key`、`Range`、`X-FastSim-Slot-Generation` 和
+`X-Request-Id` 请求头。实际浏览器请求
 仍要经过 bearer 鉴权和全部常规 API 限制。允许的响应会暴露 `Location`、
 `Retry-After`、range 元数据、`X-Request-Id` 和完整的可移植 `X-FastSim-*` 元数据，
 并且永远不会返回 `Access-Control-Allow-Credentials`。
@@ -297,9 +366,24 @@ Origin 和浏览器 Fetch Metadata 的 SDK、命令行客户端保持兼容。
 通配监听地址不会被当作可信浏览器公开地址；当前版本也不会根据反向代理请求头推断
 公开 Origin。
 
+### Launch root 的信任边界
+
+server-path 请求只能选择公开 root 别名和严格的相对 POSIX 路径，客户端不能提交可被
+接受的主机绝对路径。空片段、`.`、`..`、盘符前缀、反斜杠、符号链接、非普通文件和
+越出 root 的路径都会被拒绝。服务通过 root 目录文件描述符逐段执行 no-follow 打开，
+并在编译期间固定源目录，因此替换路径不能把读取重定向到 root 之外。
+
+`--launch-root` 授权的是可信 FastSim Project 树中的配置选择，并不是对完整资产图的
+sandbox。配置仍可使用 Project 的 registry 和 `trusted_roots`、已安装组件包，以及
+带 digest 的 HTTPS 资源。因此 launch-root 目录及其 Project 元数据必须由服务运维者
+控制，不能允许不受信任用户写入。
+
 ## 数据边界与错误
 
 - 请求体默认最大 4 MiB，并在 FastAPI 解析前检查；GET 和 DELETE 禁止携带请求体。
+- 可用的上传内容上限由 `GET /api/v1/launch` 返回。该值小于请求体上限，因为准入会
+  同时计算 JSON 外层和最坏转义开销。请求体上限过小时，上传会关闭，但 server-path
+  仍可使用。
 - 请求体接收、公开查询、geometry lease 操作和控制分别有独立 deadline；查询超时
   返回 `504 query_timeout`。
 - FastSim 延迟启动默认独立限制为 120 秒；超时会取消打开尝试，并返回
@@ -311,6 +395,10 @@ Origin 和浏览器 Fetch Metadata 的 SDK、命令行客户端保持兼容。
 - 几何范围读取和粒子流体 payload 最大 64 MiB。
 - 全局 HTTP 并发有硬上限；饱和时返回 `429` 和
   `request_capacity_exhausted`。
+- 应用构建运行在 FastSim 进程中，其中可能包含后端不可中断的编译器。进程退出时，
+  Server 会等待已经启动的 factory 返回，关闭被放弃的应用，再释放上传临时目录。
+  这可以避免所有权泄漏；但有缺陷且永不返回的第三方 factory 可能拖延 SIGTERM，
+  部署时应使用带最终强制结束期限的外部进程守护器。
 
 所有错误均使用 `fastsim-http-error/1`，包含稳定错误码、有界消息、retryable 标记
 和 request ID。后端 traceback、失败原文、路径、插件私有配置、binding 与 provider
@@ -334,6 +422,6 @@ http_application = create_http_app(
 )
 ```
 
-HTTP 层不提供配置上传、任意 Python 执行、后端原生句柄、pick/place 等语义动作，
-也不提供无上限的持续订阅。这些能力应由 Run 配置、FastSim 插件或独立可信控制面
-负责。
+HTTP 层只支持上文定义的有界单文档启动，不提供任意文件系统访问、多文件资产上传、
+任意 Python 执行、后端原生句柄、pick/place 等语义动作，也不提供无上限的持续订阅。
+这些能力应由可信 Run 目录、FastSim 插件或独立可信控制面负责。

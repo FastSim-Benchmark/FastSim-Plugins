@@ -57,8 +57,8 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        "0.1.1",
-        ("control", "control.targets", "scenario.read"),
+        "0.1.2",
+        ("control", "control.targets", "event.publish", "planning.capture", "scenario.read"),
         {
             "task": [
                 {
@@ -75,7 +75,12 @@ RUNTIME_PACKAGES = (
                 }
             ]
         },
-        {"motion_duration_s": 0.1, "motion_timeout_s": 30.0, "solvers": {}},
+        {
+            "motion_duration_s": 0.1,
+            "motion_timeout_s": 30.0,
+            "solvers": {},
+            "world_capture": {"enabled": False, "geometry": False},
+        },
         False,
     ),
     RuntimePackage(

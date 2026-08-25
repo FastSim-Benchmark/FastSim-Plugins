@@ -38,7 +38,7 @@ This repository revision is validated against the following contract:
 | FastSim | `0.1.0a3` |
 | Plugin runtime API | `fastsim-plugin-runtime/1` |
 | Plugin component schema | `fastsim-component/2` |
-| Official plugin/helper packages | `0.1.0`; Mission `0.1.1` |
+| Official plugin/helper packages | `0.1.0`; Mission `0.1.2`; Server `0.4.0` |
 
 The five control plugin/helper distributions pin `fastsim==0.1.0a3`. Mission, Model, and Teleop also pin
 `fastsim-control-producer-kit==0.1.0`. Use a separate environment for another
@@ -343,7 +343,9 @@ Build every official distribution independently:
 ```bash
 python -m build packages/fastsim-control-producer-kit
 python -m build packages/fastsim-control-source-conformance
+python -m build packages/fastsim-plugin-mission
 python -m build packages/fastsim-plugin-model
+python -m build packages/fastsim-plugin-server
 python -m build packages/fastsim-plugin-teleop
 ```
 

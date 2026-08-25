@@ -37,6 +37,7 @@ UnitId = Annotated[
     str,
     StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9*/^_.-]*$"),
 ]
+MAX_UPLOAD_CONTENT_BYTES = (4 * 1024 * 1024 - 4096) // 6
 
 
 class StrictDto(BaseModel):
@@ -62,6 +63,33 @@ class EmptyRequest(StrictDto):
 
 class StepRequest(StrictDto):
     count: int = Field(default=1, ge=1, le=10_000, strict=True)
+
+
+class ServerPathLaunchSource(StrictDto):
+    """One operator-authorized configuration below a named launch root."""
+
+    kind: Literal["server_path"]
+    root: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
+    config: str = Field(min_length=1, max_length=4096)
+
+
+class UploadLaunchSource(StrictDto):
+    """One bounded standalone configuration uploaded as UTF-8 text."""
+
+    kind: Literal["upload"]
+    filename: str = Field(min_length=1, max_length=255)
+    content: str = Field(max_length=MAX_UPLOAD_CONTENT_BYTES)
+
+
+LaunchSource = Annotated[ServerPathLaunchSource | UploadLaunchSource, Field(discriminator="kind")]
+
+
+class RunLaunchRequest(StrictDto):
+    """Create and advance one Run in the persistent Server slot."""
+
+    schema_id: Literal["fastsim-run-launch/1"] = Field(alias="schema")
+    source: LaunchSource
+    target_state: Literal["open", "prepared", "running"] = "running"
 
 
 class JointPathRequest(StrictDto):
@@ -231,8 +259,12 @@ __all__ = (
     "FrameId",
     "GroupId",
     "JointPathRequest",
+    "MAX_UPLOAD_CONTENT_BYTES",
     "PhysicalTrackRequest",
     "PhysicalTracksRequest",
+    "RunLaunchRequest",
+    "ServerPathLaunchSource",
     "StepRequest",
+    "UploadLaunchSource",
     "validate_idempotency_key",
 )

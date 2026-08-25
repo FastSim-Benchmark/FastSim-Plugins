@@ -399,6 +399,7 @@ class OperationRegistry:
             raise
         except Exception as exc:
             entry.error_code = _safe_error_code(exc)
+            entry.result = _safe_error_result(exc)
             entry.state = OperationState.CANCELLED if entry.terminal_cancelled else OperationState.FAILED
         else:
             entry.state = OperationState.CANCELLED if entry.terminal_cancelled else OperationState.SUCCEEDED
@@ -539,12 +540,56 @@ def _consume_task(task: asyncio.Future[Any]) -> None:
 def _safe_error_code(exc: Exception) -> str:
     if type(exc) is TimeoutError:
         return "operation_timeout"
+    explicit_operation_code = getattr(exc, "operation_error_code", None)
+    if (
+        type(explicit_operation_code) is str
+        and 1 <= len(explicit_operation_code) <= 64
+        and explicit_operation_code[0].isalpha()
+        and all(character.isalnum() or character == "_" for character in explicit_operation_code)
+    ):
+        return explicit_operation_code
     if type(exc) is ApplicationControlError:
         explicit_value = getattr(exc, "code", None)
         explicit = explicit_value.lower() if type(explicit_value) is str else ""
         if explicit and explicit.replace("_", "").isalnum() and len(explicit) <= 64:
             return f"application_{explicit}"
     return "operation_failed"
+
+
+def _safe_error_result(exc: Exception) -> dict[str, object] | None:
+    """Copy only the bounded diagnostic envelope emitted by trusted operations."""
+
+    value = getattr(exc, "operation_error_result", None)
+    if type(value) is not dict or set(value) != {"diagnostics"}:
+        return None
+    diagnostics = value.get("diagnostics")
+    if type(diagnostics) is not list or len(diagnostics) > 20:
+        return None
+    copied: list[dict[str, object]] = []
+    for item in diagnostics:
+        if type(item) is not dict or not {"code", "message", "path"} <= set(item):
+            return None
+        if set(item) - {"code", "message", "path", "line", "column"}:
+            return None
+        code, message, path = item.get("code"), item.get("message"), item.get("path")
+        if (
+            type(code) is not str
+            or not 1 <= len(code) <= 64
+            or type(message) is not str
+            or not 1 <= len(message.encode("utf-8")) <= 1024
+            or type(path) is not str
+            or not 1 <= len(path.encode("utf-8")) <= 512
+        ):
+            return None
+        copied_item: dict[str, object] = {"code": code, "message": message, "path": path}
+        for field in ("line", "column"):
+            candidate = item.get(field)
+            if candidate is not None:
+                if type(candidate) is not int or not 1 <= candidate <= 10_000_000:
+                    return None
+                copied_item[field] = candidate
+        copied.append(copied_item)
+    return {"diagnostics": copied}
 
 
 __all__ = (

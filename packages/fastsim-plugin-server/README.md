@@ -3,9 +3,10 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `fastsim-plugin-server` is the optional HTTP transport for the public
-`FastSimApplication` API. One server process owns one immutable FastSim Run and
-exposes lifecycle, inspection, control, planning reads, camera frames, and
-particle-fluid state through `fastsim-http/1`.
+`FastSimApplication` API. One persistent server process owns one replaceable
+Run slot and exposes launch, lifecycle, inspection, control, planning reads,
+camera frames, and particle-fluid state through `fastsim-http/1`. The slot
+contains at most one immutable FastSim Run at a time.
 
 The transport is kept outside FastSim core. A FastSim installation that does
 not start this package pays no HTTP, serialization, network, or per-physics-tick
@@ -21,7 +22,7 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-Package version `0.3.0` extends the additive HTTP v1 surface; it does not imply
+Package version `0.4.0` extends the additive HTTP v1 surface; it does not imply
 that a package has been published to PyPI.
 
 ## Start one Run
@@ -33,6 +34,9 @@ fastsim-server run.yaml
 The default listener is `http://127.0.0.1:8000`. The process uses one Uvicorn
 worker and one FastSim application loop. Reload and multiple workers are not
 available because two processes must never claim the same simulator Run.
+Without `--launch-root`, this positional form preserves the established
+non-replaceable Run behavior. Adding an explicit launch root opts the initial
+Run into the replaceable persistent slot.
 
 Planning scene, frame, and geometry publication is opt-in:
 
@@ -40,11 +44,69 @@ Planning scene, frame, and geometry publication is opt-in:
 fastsim-server run.yaml --planning-reads
 ```
 
+### Persistent launch service
+
+An independently hosted Web Client can connect to a persistent server that
+starts without an initial Run. The operator exposes only named configuration
+roots:
+
+```bash
+fastsim-server \
+  --launch-root examples=/srv/fastsim/runs \
+  --browser-origin http://127.0.0.1:8080
+```
+
+`GET /api/v1/launch` reports the slot state, generation, public root aliases,
+accepted formats, and exact upload byte limit. Launch an allowlisted server
+configuration with:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/v1/run/launch \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: launch-demo-001' \
+  -d '{
+    "schema": "fastsim-run-launch/1",
+    "source": {
+      "kind": "server_path",
+      "root": "examples",
+      "config": "kitchen/run.yaml"
+    },
+    "target_state": "running"
+  }'
+```
+
+Or upload one standalone YAML, JSON, or TOML configuration as UTF-8 text:
+
+```bash
+jq -n --rawfile content ./run.yaml '{
+  schema: "fastsim-run-launch/1",
+  source: {kind: "upload", filename: "run.yaml", content: $content},
+  target_state: "running"
+}' | curl -sS -X POST http://127.0.0.1:8000/api/v1/run/launch \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: launch-upload-001' \
+  --data-binary @-
+```
+
+Launch is asynchronous. Poll the returned operation URL. After
+`POST /api/v1/run/close` completes application and plugin cleanup, the slot
+returns to `idle` and can accept another Run. `target_state` defaults to
+`running`; `prepared` enters and prepares FastSim without starting it, while
+`open` only compiles and attaches a lazy application and does not open the
+simulator.
+
+Uploaded input is one isolated configuration document. Installed component
+packages are available, but local companion files, ancestor project discovery,
+and uploaded lock files are intentionally unavailable. Dynamic server-path
+launch also does not accept a lock; the established positional
+`fastsim-server run.yaml --lock run.lock.yaml` form remains available.
+
 Useful launch options:
 
 | Option | Meaning |
 | --- | --- |
 | `--lock run.lock.yaml` | Use an immutable resolved Run lock |
+| `--launch-root ALIAS=/ABS/PATH` | Allow configuration selection below one named server directory; repeat as needed |
 | `--authority exclusive\|operator\|background\|read_only` | Select one Core-owned control authority |
 | `--planning-reads` | Ask FastSim to publish scene, frame, and geometry services |
 | `--timeout SECONDS` | Set the FastSim deadline and derive HTTP control/query deadlines unless overridden |
@@ -91,15 +153,24 @@ START_ID=$(curl -sS -X POST "$BASE/api/v1/run/start" | jq -r .operation_id)
 curl -sS "$BASE/api/v1/operations/$START_ID" | jq
 ```
 
-Physical control routes require `Idempotency-Key`. Replaying the same key with
+Run launch and physical control routes require `Idempotency-Key`. Replaying the same key with
 the same request returns the original operation; reusing it with a different
-request returns `409 Conflict`. Lifecycle routes accept the same header but keep
-it optional.
+request returns `409 Conflict`. Other lifecycle routes accept the same header
+but keep it optional.
+
+For a replaceable slot, every lifecycle mutation after launch and every control
+write must also send `X-FastSim-Slot-Generation` with the generation returned by
+`GET /api/v1/launch` or `/api/v1/run`. This precondition is checked under the
+slot mutation lock before FastSim is touched. A stale client receives
+`409 stale_slot_generation`, so a command prepared for Run 1 cannot close or
+control a subsequently launched Run 2. The header is not required by the
+legacy non-replaceable positional or embedded Server.
 
 ```bash
 CONTROL_ID=$(curl -sS -X POST "$BASE/api/v1/control/joint-paths" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: droid-arm-demo-001' \
+  -H 'X-FastSim-Slot-Generation: 1' \
   -d '{
     "actor": "robots.droid",
     "group": "arm",
@@ -126,6 +197,7 @@ client does not cancel it. Use
 | `GET /health/ready` | HTTP admission readiness plus `application_opened`; does not open the simulator |
 | `GET /api/v1` | API version, links, hard limits, and binary media types |
 | `GET /api/v1/capabilities` | Authority-aware and launch-aware feature declaration |
+| `GET /api/v1/launch` | Run-slot state, generation, source roots, formats, and upload limit |
 | `GET /api/v1/openapi.json` | Authenticated OpenAPI document |
 | `GET /api/v1/docs` | Authenticated interactive API reference |
 
@@ -135,6 +207,7 @@ client does not cancel it. Use
 | --- | --- |
 | `GET /api/v1/run` | Side-effect-free Run metadata; provider identity is added only in a stable Run |
 | `GET /api/v1/run/snapshot` | Public FastSim application snapshot |
+| `POST /api/v1/run/launch` | Launch an allowlisted server configuration or uploaded standalone configuration |
 | `POST /api/v1/run/prepare` | Prepare the Run |
 | `POST /api/v1/run/start` | Start simulation |
 | `POST /api/v1/run/pause` | Pause simulation |
@@ -150,8 +223,9 @@ client does not cancel it. Use
 | `GET /api/v1/scenario/evaluation` | Optional evaluation section; `404` when absent |
 
 `run/close` first cancels and drains active control operations, then performs
-FastSim plugin and application cleanup. Readiness becomes false and lifecycle
-state becomes `closed`. The HTTP operation registry remains available so the
+FastSim plugin and application cleanup. In persistent launch mode the slot
+returns to `idle`; a non-replaceable embedded application remains `closed` for
+backward compatibility. The HTTP operation registry remains available so the
 caller can poll the close operation. Repeating a close request with the same
 idempotency key returns the original operation. Process shutdown remains safe
 after a Run has already been closed.
@@ -172,6 +246,9 @@ transitioning, stopped, closed, or failed. A rejected read never lazily opens
 FastSim and is never queued on its `ApplicationEventLoop`. Health, operation
 history, `/api/v1/run` metadata, capabilities, and immutable Scenario routes
 remain readable across those states and transitions.
+
+When the persistent slot is empty, `/api/v1/run` returns `present: false` and
+Run-dependent reads and writes fail immediately with `409 run_not_configured`.
 
 For Python embedding with `manage_application=False`, the caller owns an
 already-entered application. Its stable `open` state is therefore data-plane
@@ -303,7 +380,8 @@ bounded to 64 entries. A browser uses `Authorization: Bearer ...` and
 The gateway answers a valid `OPTIONS` preflight before bearer authentication,
 body receipt, or FastAPI/application dispatch. It accepts only real API route
 methods and the bounded request-header set `Accept`, `Authorization`,
-`Content-Type`, `Idempotency-Key`, `Range`, and `X-Request-Id`. Actual browser
+`Content-Type`, `Idempotency-Key`, `Range`, `X-FastSim-Slot-Generation`, and
+`X-Request-Id`. Actual browser
 requests still pass bearer authentication and all normal API limits. Allowed
 responses expose `Location`, `Retry-After`, range metadata, `X-Request-Id`, and
 the complete portable `X-FastSim-*` metadata set; `Access-Control-Allow-Credentials`
@@ -324,10 +402,30 @@ Browser mode requires the API authority to match the exact configured
 browser authority; this release intentionally does not infer public origins
 from reverse-proxy headers.
 
+### Launch-root trust boundary
+
+A server-path request selects a public root alias plus a strict relative POSIX
+path; clients never submit an accepted absolute host path. Empty or dot
+segments, traversal, drive prefixes, backslashes, symbolic links, non-regular
+files, and root escapes are rejected. The configuration is read through root
+directory file descriptors with no-follow semantics, and its source directory
+remains pinned through compilation so path replacement cannot redirect it.
+
+`--launch-root` authorizes configuration selection within a trusted FastSim
+Project tree; it is not a sandbox for the complete asset graph. A selected
+configuration can use that Project's registries and `trusted_roots`, installed
+component packages, and digest-pinned HTTPS resources. The launch-root tree and
+its Project metadata must therefore be controlled by the Server operator and
+must not be writable by untrusted users.
+
 ## Bounds and errors
 
 - Request bodies: at most 4 MiB by default and checked before FastAPI parsing;
   GET and DELETE bodies are rejected.
+- The usable upload content limit is published by `GET /api/v1/launch`; it is
+  lower than the body limit because the JSON envelope and worst-case escaping
+  are included in admission. A small body limit may disable upload while
+  server-path launch remains available.
 - Body receipt, public queries, geometry lease operations, and control all have
   independent deadlines. Query deadline expiry returns `504 query_timeout`.
 - Lazy FastSim startup is independently bounded to 120 seconds by default;
@@ -340,6 +438,12 @@ from reverse-proxy headers.
 - Geometry byte reads and particle-fluid payloads: at most 64 MiB.
 - Concurrent HTTP requests: bounded globally; saturation returns `429` with
   `request_capacity_exhausted`.
+- Application construction runs in the FastSim process and may include a
+  backend's non-interruptible compiler. During process shutdown the Server
+  waits for an already-running factory to return, then closes any abandoned
+  application before releasing upload staging. This prevents ownership leaks,
+  but a faulty third-party factory that never returns can delay SIGTERM; use an
+  external process supervisor with a final kill deadline.
 
 Errors use `fastsim-http-error/1` with a stable code, bounded message, retryable
 flag, and request ID. Backend tracebacks, failure messages, paths, private plugin
@@ -365,7 +469,9 @@ http_application = create_http_app(
 )
 ```
 
-The HTTP layer deliberately excludes configuration upload, arbitrary Python
-execution, backend-native handles, semantic actions such as pick/place, and
-unbounded streaming subscriptions. Those responsibilities belong to Run
-configuration, FastSim plugins, or a separate trusted control plane.
+The HTTP layer supports only the bounded single-document launch described
+above. It deliberately excludes arbitrary filesystem access, multi-file asset
+upload, arbitrary Python execution, backend-native handles, semantic actions
+such as pick/place, and unbounded streaming subscriptions. Those
+responsibilities belong to trusted Run roots, FastSim plugins, or a separate
+trusted control plane.

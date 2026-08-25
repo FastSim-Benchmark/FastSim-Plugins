@@ -5,18 +5,34 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from .application import create_http_app
-from .contract import ServerSettings, is_loopback_host, read_token_file, validate_private_key_file
+from .contract import (
+    FastSimApplicationProtocol,
+    LaunchMaterial,
+    LaunchRoot,
+    ServerSettings,
+    is_loopback_host,
+    read_token_file,
+    validate_private_key_file,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fastsim-server",
-        description="Serve one immutable FastSim Run over fastsim-http/1.",
+        description="Serve one FastSim Run slot over fastsim-http/1.",
     )
-    parser.add_argument("config", type=Path, help="FastSim Run YAML, JSON, or TOML path")
+    parser.add_argument("config", nargs="?", type=Path, help="optional initial FastSim Run YAML, JSON, or TOML path")
     parser.add_argument("--lock", type=Path, default=None, help="optional immutable Run lock path")
+    parser.add_argument(
+        "--launch-root",
+        action="append",
+        default=[],
+        metavar="ALIAS=/ABS/PATH",
+        help="operator-authorized root for browser-selected Run paths; repeat for multiple roots",
+    )
     parser.add_argument("--host", default="127.0.0.1", help="listener address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="listener port (default: 8000)")
     parser.add_argument(
@@ -112,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.lock is not None and args.config is None:
+        parser.error("--lock requires the positional Run configuration")
+    try:
+        launch_roots = tuple(_parse_launch_root(value) for value in args.launch_root)
+    except (OSError, TypeError, ValueError) as exc:
+        parser.error(f"cannot use launch root: {exc}")
     token: str | None = None
     if args.token_file is not None:
         try:
@@ -166,6 +188,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             query_timeout_s=query_timeout,
             body_read_timeout_s=args.body_read_timeout,
             planning_reads_enabled=args.planning_reads,
+            launch_roots=launch_roots,
         )
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))
@@ -182,14 +205,69 @@ def main(argv: Sequence[str] | None = None) -> int:
     application_factory = getattr(fastsim, "app", None)
     if not callable(application_factory):
         parser.error("this FastSim installation does not provide fastsim.app")
-    application = application_factory(
-        args.config,
-        lock=args.lock,
-        timeout=facade_timeout,
-        authority=args.authority,
-        planning_reads=args.planning_reads,
-    )
-    api = create_http_app(application, settings=settings)
+
+    def build_application(material: LaunchMaterial) -> FastSimApplicationProtocol:
+        if material.isolated_upload:
+            from fastsim.assets import ResourceResolver
+            from fastsim.config import ComponentRegistry, ConfigCompiler
+
+            assert material.staging_dir is not None
+            resolver = ResourceResolver(
+                trusted_roots=[material.staging_dir],
+                cache_dir=material.staging_dir / ".fastsim-cache",
+            )
+            registry = ComponentRegistry()
+            registry.load_installed_packages(resolver=resolver)
+            compiled = ConfigCompiler(registry, resolver).compile_file(material.config_path)
+            return cast(
+                FastSimApplicationProtocol,
+                fastsim.application_plan(
+                    compiled.execution_plan,
+                    authority=args.authority,
+                    timeout=facade_timeout,
+                    planning_reads=args.planning_reads,
+                ),
+            )
+        if material.config_text is not None and material.lock_path is None:
+            from fastsim.config import infer_config_format, load_config_text, load_project
+
+            source_base = material.source_base or material.config_path.parent
+            context = load_project(source_base)
+            parsed = load_config_text(
+                material.config_text,
+                config_format=infer_config_format(material.config_path),
+                source=str(material.config_path),
+            )
+            compiled = context.compiler().compile_mapping(
+                parsed.data,
+                source=str(material.config_path),
+                source_base=source_base,
+            )
+            return cast(
+                FastSimApplicationProtocol,
+                fastsim.application_plan(
+                    compiled.execution_plan,
+                    authority=args.authority,
+                    timeout=facade_timeout,
+                    planning_reads=args.planning_reads,
+                ),
+            )
+        return cast(
+            FastSimApplicationProtocol,
+            application_factory(
+                material.config_path,
+                lock=material.lock_path,
+                timeout=facade_timeout,
+                authority=args.authority,
+                planning_reads=args.planning_reads,
+            ),
+        )
+
+    application = None
+    if args.config is not None:
+        application = build_application(LaunchMaterial(args.config, lock_path=args.lock))
+    replaceable_factory = build_application if args.config is None or launch_roots else None
+    api = create_http_app(application, settings=settings, application_factory=replaceable_factory)
     try:
         uvicorn.run(
             api,
@@ -209,6 +287,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         # misleading Python traceback.
         return 130
     return 0
+
+
+def _parse_launch_root(value: str) -> LaunchRoot:
+    if type(value) is not str or value.count("=") != 1:
+        raise ValueError("launch root must use ALIAS=/ABS/PATH")
+    alias, raw_path = value.split("=", 1)
+    candidate = Path(raw_path)
+    if not candidate.is_absolute():
+        raise ValueError("launch root path must be absolute")
+    resolved = candidate.resolve(strict=True)
+    if not resolved.is_dir():
+        raise ValueError("launch root path must be an existing directory")
+    return LaunchRoot(alias, resolved)
 
 
 if __name__ == "__main__":

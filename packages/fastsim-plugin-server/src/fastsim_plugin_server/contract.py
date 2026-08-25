@@ -6,8 +6,8 @@ import ipaddress
 import os
 import re
 import stat
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
@@ -108,6 +108,36 @@ class FastSimApplicationProtocol(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class LaunchRoot:
+    """One public alias bound to an operator-authorized canonical directory."""
+
+    alias: str
+    path: Path
+
+    def __post_init__(self) -> None:
+        if type(self.alias) is not str or re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", self.alias) is None:
+            raise ValueError("launch root alias must match [A-Za-z][A-Za-z0-9_-]{0,63}")
+        if not isinstance(self.path, Path) or not self.path.is_absolute() or not self.path.is_dir():
+            raise ValueError("launch root path must be an existing absolute directory")
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchMaterial:
+    """Private, validated filesystem input passed to the application factory."""
+
+    config_path: Path
+    lock_path: Path | None = None
+    staging_dir: Path | None = None
+    isolated_upload: bool = False
+    config_text: str | None = field(default=None, repr=False)
+    source_base: Path | None = None
+    source_dir_fd: int | None = None
+
+
+RunApplicationFactory = Callable[[LaunchMaterial], FastSimApplicationProtocol]
+
+
+@dataclass(frozen=True, slots=True)
 class RgbFrame:
     """Packed, row-major RGB24 camera frame."""
 
@@ -155,6 +185,8 @@ class ServerSettings:
     manage_application: bool = True
     planning_reads_enabled: bool | None = None
     application_open_timeout_s: float = 120.0
+    launch_roots: tuple[LaunchRoot, ...] = ()
+    upload_workspace: Path | None = None
 
     def __post_init__(self) -> None:
         if not self.host or len(self.host) > 253:
@@ -201,6 +233,25 @@ class ServerSettings:
             if canonical not in canonical_origins:
                 canonical_origins.append(canonical)
         object.__setattr__(self, "browser_origins", tuple(canonical_origins))
+        if type(self.launch_roots) is not tuple:
+            raise TypeError("launch_roots must be a tuple")
+        aliases: set[str] = set()
+        canonical_roots: list[LaunchRoot] = []
+        for root in self.launch_roots:
+            if type(root) is not LaunchRoot:
+                raise TypeError("launch_roots must contain exact LaunchRoot values")
+            if root.alias in aliases:
+                raise ValueError(f"duplicate launch root alias {root.alias!r}")
+            aliases.add(root.alias)
+            canonical_roots.append(LaunchRoot(root.alias, root.path.resolve(strict=True)))
+        object.__setattr__(self, "launch_roots", tuple(canonical_roots))
+        if self.upload_workspace is not None:
+            if not isinstance(self.upload_workspace, Path) or not self.upload_workspace.is_absolute():
+                raise ValueError("upload_workspace must be an absolute Path")
+            workspace = self.upload_workspace.resolve(strict=True)
+            if not workspace.is_dir():
+                raise ValueError("upload_workspace must be an existing directory")
+            object.__setattr__(self, "upload_workspace", workspace)
         if not is_loopback_host(self.host) and self.bearer_token is None:
             raise ValueError("a non-loopback bind requires a bearer token")
 
@@ -341,8 +392,11 @@ __all__ = (
     "FastSimApplicationProtocol",
     "JsonScalar",
     "JsonValue",
+    "LaunchMaterial",
+    "LaunchRoot",
     "ParticleFluidFrame",
     "RgbFrame",
+    "RunApplicationFactory",
     "ServerSettings",
     "is_loopback_host",
     "normalize_browser_origin",
