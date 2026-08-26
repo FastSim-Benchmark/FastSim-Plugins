@@ -106,6 +106,7 @@ def write_recording(
     applied_only: bool = False,
     chunks: tuple[ControlChunk, ...] | None = None,
     terminal_sim_time_s: float | None = None,
+    dynamic_calibration: bool = False,
 ) -> Path:
     with path.open("w+b") as port:
         writer = FSRWriter(port)
@@ -120,6 +121,14 @@ def write_recording(
         writer.define_schema("fastsim-plugin-event-envelope/1", {"schema": "fastsim-plugin-event-envelope/1"})
         writer.define_schema("sensor.camera.rgb/1", {"schema": "sensor.camera.rgb@1"})
         writer.define_schema("sensor.camera.intrinsics/1", {"schema": "sensor.camera.intrinsics@1"})
+        writer.define_schema(
+            "sensor.camera.extrinsics-translation/1",
+            {"schema": "sensor.camera.extrinsics-translation@1"},
+        )
+        writer.define_schema(
+            "sensor.camera.extrinsics-quaternion-xyzw/1",
+            {"schema": "sensor.camera.extrinsics-quaternion-xyzw@1"},
+        )
         writer.define_schema(APPLIED_SCHEMA_ID, {"schema": APPLIED_SCHEMA_ID})
         if terminal_sim_time_s is not None:
             writer.define_schema(LIFECYCLE_SCHEMA_ID, {"schema": LIFECYCLE_SCHEMA_ID})
@@ -160,6 +169,7 @@ def write_recording(
                 "kind": "media",
                 "layout": "HWC",
                 "shape": [2, 3, 3],
+                "calibration_digest": "c" * 64,
             },
         )
         writer.define_stream(
@@ -168,7 +178,41 @@ def write_recording(
             required=False,
             media_type="application/octet-stream",
             payload_codec="float64-le",
-            attributes={"dtype": "float64", "kind": "calibration", "shape": [3, 3]},
+            attributes={
+                "calibration_digest": "c" * 64,
+                "dtype": "float64",
+                "kind": "calibration",
+                "shape": [3, 3],
+            },
+        )
+        writer.define_stream(
+            "cameras.overview.extrinsics.translation",
+            "sensor.camera.extrinsics-translation/1",
+            required=False,
+            media_type="application/octet-stream",
+            payload_codec="float64-le",
+            attributes={
+                "calibration_digest": "c" * 64,
+                "dtype": "float64",
+                "kind": "calibration",
+                "shape": [3],
+                "transform": "T_world_from_camera_optical_cv",
+            },
+        )
+        writer.define_stream(
+            "cameras.overview.extrinsics.quaternion_xyzw",
+            "sensor.camera.extrinsics-quaternion-xyzw/1",
+            required=False,
+            media_type="application/octet-stream",
+            payload_codec="float64-le",
+            attributes={
+                "calibration_digest": "c" * 64,
+                "dtype": "float64",
+                "kind": "calibration",
+                "quaternion_order": "xyzw",
+                "shape": [4],
+                "transform": "T_world_from_camera_optical_cv",
+            },
         )
         if applied_only:
             writer.define_stream(
@@ -192,16 +236,25 @@ def write_recording(
         sequence = 1
         sources: dict[str, int] = {}
 
-        def record(stream: str, tick: int, sim_time: float, payload: bytes) -> None:
+        def record(
+            stream: str,
+            tick: int,
+            sim_time: float,
+            payload: bytes,
+            *,
+            attributes: dict[str, object] | None = None,
+            generation: int = 1,
+        ) -> None:
             nonlocal sequence
             sources[stream] = sources.get(stream, 0) + 1
             writer.write_record(
                 stream,
                 record_sequence=sequence,
                 source_sequence=sources[stream],
-                generation=1,
+                generation=generation,
                 tick=tick,
                 sim_time_s=sim_time,
+                attributes=attributes,
                 payload=payload,
             )
             sequence += 1
@@ -214,7 +267,36 @@ def write_recording(
         record("cameras.overview.rgb", 1, 0.1, bytes(range(18)))
         import struct
 
-        record("cameras.overview.intrinsics", 1, 0.1, struct.pack("<9d", *range(9)))
+        record(
+            "cameras.overview.intrinsics",
+            1,
+            0.1,
+            struct.pack("<9d", *range(9)),
+            attributes={
+                "calibration_declaration": True,
+                "calibration_digest": "c" * 64,
+                "calibration": {
+                    "calibration_digest": "c" * 64,
+                    "distortion_model": "none",
+                    "distortion_parameters": [],
+                    "far_plane_m": 20.0,
+                    "height_px": 2,
+                    "horizontal_fov_degrees": 58.0,
+                    "near_plane_m": 0.05,
+                    "optical_frame_convention": "opencv",
+                    "pixel_convention": "center",
+                    "projection_model": "pinhole",
+                    "width_px": 3,
+                },
+            },
+        )
+        record("cameras.overview.extrinsics.translation", 1, 0.1, struct.pack("<3d", 0.1, 0.2, 0.3))
+        record(
+            "cameras.overview.extrinsics.quaternion_xyzw",
+            1,
+            0.1,
+            struct.pack("<4d", 0.0, 0.0, 0.0, 1.0),
+        )
         if include_control:
             for offset, chunk in enumerate(authored[1:], 1):
                 record(AUTHORED_STREAM_ID, 10 * offset, float(offset), encode_chunk(chunk))
@@ -231,6 +313,41 @@ def write_recording(
                 max(1, round(terminal_sim_time_s * 10)),
                 terminal_sim_time_s,
                 json.dumps(terminal_payload, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+            )
+        if dynamic_calibration:
+            dynamic_digest = "d" * 64
+            dynamic_profile = {
+                "calibration_digest": dynamic_digest,
+                "distortion_model": "none",
+                "distortion_parameters": [],
+                "far_plane_m": 20.0,
+                "height_px": 2,
+                "horizontal_fov_degrees": 60.0,
+                "near_plane_m": 0.05,
+                "optical_frame_convention": "opencv",
+                "pixel_convention": "center",
+                "projection_model": "pinhole",
+                "width_px": 3,
+            }
+            record(
+                "cameras.overview.intrinsics",
+                0,
+                0.0,
+                struct.pack("<9d", *range(10, 19)),
+                attributes={
+                    "calibration_declaration": True,
+                    "calibration_digest": dynamic_digest,
+                    "calibration": dynamic_profile,
+                },
+                generation=2,
+            )
+            record(
+                "cameras.overview.rgb",
+                0,
+                0.0,
+                bytes(reversed(range(18))),
+                attributes={"calibration_digest": dynamic_digest},
+                generation=2,
             )
         writer.finalize(
             completion={"status": "succeeded"},

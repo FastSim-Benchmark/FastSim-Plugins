@@ -18,8 +18,10 @@ _JSON_CODECS = frozenset(
         "fastsim-json-v1",
         "utf8-json-v1",
         "fastsim-control-json-v1",
+        "fastsim-applied-control-frame-json-v1",
         "fastsim-applied-control-json-v1",
         "fastsim-control-result-json-v1",
+        "fastsim-observation-json-v1",
         "fastsim-portable-json-v1",
     }
 )

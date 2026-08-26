@@ -40,12 +40,13 @@ def test_wheel_offline_reader_installs_without_fastsim_or_backend_sdk(tmp_path: 
         assert "fastsim_plugin_replay/catalog/replay-0.2.3.yaml" in names
         assert "fastsim_plugin_replay/catalog/replay-0.2.4.yaml" in names
         assert "fastsim_plugin_replay/catalog/replay-0.2.5.yaml" in names
+        assert "fastsim_plugin_replay/catalog/replay-0.2.6.yaml" in names
         assert "fastsim_plugin_replay/catalog/index.yaml" in names
         assert "fastsim_plugin_replay/py.typed" in names
-        assert "Version: 0.2.6" in metadata
+        assert "Version: 0.2.7" in metadata
     runtime_requirements = [line for line in metadata.splitlines() if line.startswith("Requires-Dist:")]
     assert "Requires-Dist: fastsim-recording-format==0.1.1" in runtime_requirements
-    assert any("fastsim==0.1.0a8" in line and "managed" in line for line in runtime_requirements)
+    assert any("fastsim==0.1.0a10" in line and "managed" in line for line in runtime_requirements)
 
     environment = tmp_path / "isolated"
     subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True, capture_output=True, text=True)
@@ -64,7 +65,7 @@ from fastsim_plugin_replay import ReplayReader, __version__
 
 assert "fastsim" not in sys.modules
 assert "unirobosim" not in sys.modules
-assert __version__ == "0.2.6"
+assert __version__ == "0.2.7"
 path = Path("recording.fsr")
 with path.open("w+b") as port:
     writer = FSRWriter(port)

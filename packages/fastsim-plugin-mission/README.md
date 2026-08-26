@@ -119,7 +119,7 @@ provenance and authority guarantees. No FastSim source patch is used.
 Use Python 3.11 or 3.12 and the exact current FastSim contract:
 
 ```bash
-python -m pip install /path/to/fastsim-0.1.0a8-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a10-py3-none-any.whl
 python -m pip install .
 
 # Include the native navigation backend when it is configured.

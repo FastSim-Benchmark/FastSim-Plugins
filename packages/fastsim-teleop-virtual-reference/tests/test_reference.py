@@ -14,27 +14,31 @@ from fastsim_teleop_virtual_reference import driver_factory, mapping_factory
 from fastsim_teleop_virtual_reference.catalog import component_index
 
 
-def test_catalog_preserves_released_components_and_publishes_0_1_3() -> None:
+def test_catalog_preserves_released_components_and_publishes_a10_preset() -> None:
     catalog = component_index().parent
     expected = {
         "driver-0.1.0.yaml": "31ff796765600d35fc7aee01545c8773aa586dae4eee7148a0a1240ac3247c36",
         "driver-0.1.1.yaml": "5495524e03314cbd67760fee9a8c44ea3e42b504a41bc8b2e645e7e66f4c50c4",
         "driver-0.1.2.yaml": "f35c68c7c183be19e82ac811ae9e75ed059308c46566331578d8604448064df1",
-        "driver.yaml": "3f0c71af355be6ac72c3fa54805d828cf7e6ad4a3bf07e494fd4c8d24285add5",
+        "driver-0.1.3.yaml": "3f0c71af355be6ac72c3fa54805d828cf7e6ad4a3bf07e494fd4c8d24285add5",
+        "driver.yaml": "d574c992a8029451a342d35b227cb3872fa1311e36161a5cb6564d8bb7618f28",
         "mapping-0.1.0.yaml": "dba02334e8103818ffee73b43daf4e7fd1c7e05fdaf2c2f44c9343dcaccb0222",
         "mapping-0.1.1.yaml": "c0d2fc8b93c70d9f976e01883cb2af197bc2b56c600ef346739e864f392c6d6b",
         "mapping-0.1.2.yaml": "f4096cdda5e7479d85c959385ce1e1d7820ffb49f2c54813ce9d49e217a71625",
-        "mapping.yaml": "ffb33733bc1999870a93b270fe1f6737fc8d3c4a5c2407a93ca36be148abbea0",
+        "mapping-0.1.3.yaml": "ffb33733bc1999870a93b270fe1f6737fc8d3c4a5c2407a93ca36be148abbea0",
+        "mapping.yaml": "bbe956c9e5fdb76f21e7ded06e4b8c3ec184fd68582738c8375ea1698bf9f452",
         "preset-0.1.0.yaml": "1a362b568c7e5dcfe8e963dbcf94d9bc30e3c7127da46f2abc621144f281767d",
         "preset-0.1.1.yaml": "f73b6aca4ffa516131dbfd89397ed96a5ae8298cd388446b8b8c488f7eb0238e",
         "preset-0.1.2.yaml": "e92f721d2b01b5d4b9502b1809f9ff274b19964dcba3bfaabc1c02ca68cbad38",
-        "preset.yaml": "8e72916007a69b4c931964e73b96cb27226e586aab40da45c266db09228ac02c",
+        "preset-0.1.3.yaml": "8e72916007a69b4c931964e73b96cb27226e586aab40da45c266db09228ac02c",
+        "preset.yaml": "04704f75fb2209938f9906cf4b495dcb2993c52448b5aac0ec8068746e8ebef3",
     }
     index = component_index().read_text(encoding="utf-8")
     for name, digest in expected.items():
         assert hashlib.sha256((catalog / name).read_bytes()).hexdigest() == digest
         assert digest in index
-    assert index.count("stable: 0.1.3") == 3
+    assert index.count("stable: 0.1.3") == 0
+    assert index.count("stable: 0.1.4") == 3
 
 
 def _pose(x: float = 0.0) -> dict[str, object]:

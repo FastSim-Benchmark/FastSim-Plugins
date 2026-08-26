@@ -13,14 +13,16 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.6` aligns managed Replay with FastSim Core `0.1.0a8` and
-`fastsim-recording-format==0.1.1`; replay behavior is unchanged from `0.2.5`. In
+Version `0.2.7` aligns managed Replay with FastSim Core `0.1.0a10` and
+`fastsim-recording-format==0.1.1`; command-replay behavior is unchanged from `0.2.6`.
+The offline reader is verified against Record 0.3 camera streams, including RGB,
+intrinsics, world translation, world quaternion, and their shared calibration digest. In
 `recorded_sim_time` mode, Replay reads the formal `terminal_semantic_cut` from the
 recorded `run.lifecycle` stream and preserves the complete source simulation timeline
 after the final authored command. The final terminal policy therefore remains active
 for the same recorded tail instead of ending as soon as the last Chunk reports
 completion. Files created before terminal cuts were recorded retain the previous
-behavior. The catalog keeps the `0.2.5` Manifest for existing locks, and the FSR
+behavior. The catalog keeps the `0.2.6` Manifest for existing locks, and the FSR
 file-format version remains v1.
 
 ## Installation
@@ -30,7 +32,7 @@ Python 3.11 and 3.12 are supported.
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.6"
+  "fastsim-plugin-replay==0.2.7"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -38,7 +40,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 contract:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.6"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.7"
 ```
 
 For local source development:

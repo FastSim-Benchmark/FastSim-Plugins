@@ -1,7 +1,7 @@
 ADAPTER_ID = "model-adapter://fastsim/reference-joint"
-ADAPTER_VERSION = "0.1.3"
+ADAPTER_VERSION = "0.1.4"
 TRANSPORT_ID = "model-transport://fastsim/reference-tcp"
-TRANSPORT_VERSION = "0.1.3"
+TRANSPORT_VERSION = "0.1.4"
 REFERENCE_CODEC = "fastsim.reference-joint-json@1"
 
 __all__ = (

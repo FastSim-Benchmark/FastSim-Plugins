@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.2.3
+version: 0.3.0
 kind: plugin
 capabilities: []
 defaults:
@@ -30,7 +30,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.2.3
+      distribution_version: 0.3.0
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:
@@ -43,6 +43,7 @@ semantics:
       expansion:
         selector: streams.observations.mode
         values: {none: none, explicit: none, all_numeric: all_numeric_scene_channels}
+    recording_sources: [control.audit, event.subscribe, observations, run.lifecycle]
     services:
       required:
         - control.audit
@@ -76,7 +77,7 @@ config_schema:
                 properties:
                   channel: {type: string}
                   required: {type: boolean}
-                  every_n_samples: {type: integer, minimum: 1, maximum: 1000000}
+                  every_n_samples: {type: integer, minimum: 1, maximum: 1}
                 required: [channel, required, every_n_samples]
                 additionalProperties: false
           required: [mode, include]
@@ -91,7 +92,7 @@ config_schema:
               translation: {type: string}
               quaternion_xyzw: {type: string}
               required: {type: boolean}
-              every_n_samples: {type: integer, minimum: 1, maximum: 1000000}
+              every_n_samples: {type: integer, minimum: 1, maximum: 1}
             required: [rgb, intrinsics, translation, quaternion_xyzw, required, every_n_samples]
             additionalProperties: false
       required: [lifecycle, events, control, observations, cameras]

@@ -99,7 +99,7 @@ class RecordConfig:
                     selected["every_n_samples"],
                     f"observation selection {name}.every_n_samples",
                     1,
-                    1_000_000,
+                    1,
                 ),
             )
         if mode == "none" and observations:
@@ -125,13 +125,9 @@ class RecordConfig:
                 rgb=_string(selected["rgb"], f"camera selection {name}.rgb"),
                 intrinsics=_string(selected["intrinsics"], f"camera selection {name}.intrinsics"),
                 translation=_string(selected["translation"], f"camera selection {name}.translation"),
-                quaternion_xyzw=_string(
-                    selected["quaternion_xyzw"], f"camera selection {name}.quaternion_xyzw"
-                ),
+                quaternion_xyzw=_string(selected["quaternion_xyzw"], f"camera selection {name}.quaternion_xyzw"),
                 required=_bool(selected["required"], f"camera selection {name}.required"),
-                every_n_samples=_int(
-                    selected["every_n_samples"], f"camera selection {name}.every_n_samples", 1, 1_000_000
-                ),
+                every_n_samples=_int(selected["every_n_samples"], f"camera selection {name}.every_n_samples", 1, 1),
             )
         streams = StreamsConfig(
             lifecycle=_bool(stream_value["lifecycle"], "config.streams.lifecycle"),
@@ -156,9 +152,7 @@ class RecordConfig:
                 raise RecordConfigurationError("critical queue supports only fail_run")
             queues[lane] = QueueConfig(
                 max_items=_int(raw["max_items"], f"config.queues.{lane.value}.max_items", 1, 65_536),
-                max_bytes=_int(
-                    raw["max_bytes"], f"config.queues.{lane.value}.max_bytes", 1_048_576, 4_294_967_296
-                ),
+                max_bytes=_int(raw["max_bytes"], f"config.queues.{lane.value}.max_bytes", 1_048_576, 4_294_967_296),
                 overload=overload,
             )
 
@@ -166,9 +160,7 @@ class RecordConfig:
         _exact(batching_value, {"max_items", "max_bytes", "max_sim_duration_s"}, "config.batching")
         batching = BatchingConfig(
             max_items=_int(batching_value["max_items"], "config.batching.max_items", 1, 65_536),
-            max_bytes=_int(
-                batching_value["max_bytes"], "config.batching.max_bytes", 1_048_576, 67_108_864
-            ),
+            max_bytes=_int(batching_value["max_bytes"], "config.batching.max_bytes", 1_048_576, 67_108_864),
             max_sim_duration_s=_number(
                 batching_value["max_sim_duration_s"], "config.batching.max_sim_duration_s", 0.0, 3600.0
             ),
@@ -206,8 +198,10 @@ class RecordConfig:
         return result
 
     def validate_loss_policy(self) -> None:
-        numeric_required = self.streams.observation_mode == "all_numeric" or any(
-            selection.required for selection in self.streams.observations.values()
+        numeric_required = (
+            self.streams.observation_mode == "all_numeric"
+            or any(selection.required for selection in self.streams.observations.values())
+            or any(selection.required for selection in self.streams.cameras.values())
         )
         media_required = any(selection.required for selection in self.streams.cameras.values())
         for lane, required in ((LaneName.NUMERIC, numeric_required), (LaneName.MEDIA, media_required)):

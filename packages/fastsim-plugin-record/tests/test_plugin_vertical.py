@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import math
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -14,7 +15,16 @@ from fastsim.application.recording_services import RunLifecycleEnvelope
 from fastsim.application.terminal import RunTerminalCoordinator
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginRuntimeContext, PluginServices, PluginStopReason
-from fastsim.runtime import CommittedTickEnvelope
+from fastsim.runtime import (
+    CommittedTickEnvelope,
+    EntityId,
+    Freshness,
+    ObservationChannelEnvelope,
+    ObservationChannelGenerationBarrier,
+    ObservationKey,
+    ObservationSample,
+    SubscriptionOverflowPolicy,
+)
 from fastsim_recording_format import FSRReader
 
 from fastsim_plugin_record.model import CaptureItem, LaneName, StreamSpec
@@ -32,8 +42,140 @@ from fastsim_plugin_record.streams import (
     PLUGIN_EVENT_STREAM_ID,
 )
 
+_CAMERA_DIGEST = "c" * 64
+_CAMERA_RGB = "sensors.overview.camera.rgb"
+_CAMERA_K = "sensors.overview.camera.intrinsics"
+_CAMERA_T = "sensors.overview.camera.extrinsics.translation"
+_CAMERA_Q = "sensors.overview.camera.extrinsics.quaternion_xyzw"
 
-def runtime_config(*, observation_mode: str = "none") -> dict[str, object]:
+
+def camera_config(*, required: bool = True) -> dict[str, object]:
+    return {
+        "overview": {
+            "rgb": _CAMERA_RGB,
+            "intrinsics": _CAMERA_K,
+            "translation": _CAMERA_T,
+            "quaternion_xyzw": _CAMERA_Q,
+            "required": required,
+            "every_n_samples": 1,
+        }
+    }
+
+
+def camera_calibration() -> dict[str, object]:
+    return {
+        "calibration_digest": _CAMERA_DIGEST,
+        "distortion_model": "none",
+        "distortion_parameters": [],
+        "far_plane_m": 20.0,
+        "height_px": 2,
+        "horizontal_fov_degrees": 58.0,
+        "near_plane_m": 0.05,
+        "optical_frame_convention": "opencv",
+        "parent_entity_id": "robots.droid",
+        "parent_link_name": "camera_link",
+        "pixel_convention": "center",
+        "pose_orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "pose_position_m": [0.1, 0.0, 0.8],
+        "projection_model": "pinhole",
+        "width_px": 3,
+    }
+
+
+def camera_manifest() -> tuple[dict[str, object], ...]:
+    calibration = camera_calibration()
+
+    def descriptor(
+        key: str,
+        schema: str,
+        dtype: str,
+        shape: list[int],
+        unit: str,
+        frame: str,
+    ) -> dict[str, object]:
+        return {
+            "key": key,
+            "entity_id": "sensors.overview",
+            "schema": schema,
+            "dtype": dtype,
+            "shape": shape,
+            "unit": unit,
+            "frame": frame,
+            "provenance": calibration,
+        }
+
+    return (
+        descriptor(_CAMERA_RGB, "sensor.camera.rgb@1", "uint8", [2, 3, 3], "pixel", "sensor"),
+        descriptor(_CAMERA_K, "sensor.camera.intrinsics@1", "float64", [3, 3], "pixel", "sensor"),
+        descriptor(_CAMERA_T, "sensor.camera.extrinsics-translation@1", "float64", [3], "m", "world"),
+        descriptor(
+            _CAMERA_Q,
+            "sensor.camera.extrinsics-quaternion-xyzw@1",
+            "float64",
+            [4],
+            "dimensionless",
+            "world",
+        ),
+    )
+
+
+def camera_envelope(
+    channel: str,
+    *,
+    value: object | None,
+    schema: str,
+    dtype: str,
+    shape: tuple[int, ...],
+    unit: str,
+    frame: str,
+    record_sequence: int,
+    channel_sequence: int,
+    capture_sequence: int | None = None,
+    generation: int = 1,
+    tick: int = 0,
+    observation_sequence: int = 1,
+    calibration: dict[str, object] | None = None,
+) -> ObservationChannelEnvelope:
+    sample = ObservationSample(
+        key=ObservationKey(channel),
+        entity_id=EntityId("sensors.overview"),
+        value=value,
+        schema=schema,
+        schema_version="1",
+        shape=shape,
+        dtype=dtype,
+        frame=frame,
+        unit=unit,
+        provider="unirobosim.camera",
+        provider_version="1",
+        run_id="run-1",
+        generation=generation,
+        sim_tick=tick,
+        sim_time_s=tick / 60.0,
+        sequence=observation_sequence,
+        captured_monotonic_ns=1234 + channel_sequence,
+        provenance=camera_calibration() if calibration is None else calibration,
+        freshness=Freshness.MISSING if value is None else Freshness.FRESH,
+    )
+    return ObservationChannelEnvelope(
+        run_id="run-1",
+        generation=generation,
+        sim_tick=tick,
+        sim_time_s=tick / 60.0,
+        sequence=observation_sequence,
+        channel_sequence=channel_sequence,
+        captured_monotonic_ns=1234 + channel_sequence,
+        sample=sample,
+        record_sequence=record_sequence,
+        capture_sequence=channel_sequence if capture_sequence is None else capture_sequence,
+    )
+
+
+def runtime_config(
+    *,
+    observation_mode: str = "none",
+    cameras: dict[str, object] | None = None,
+) -> dict[str, object]:
     return {
         "output": {"name": "record.fsr"},
         "streams": {
@@ -41,7 +183,7 @@ def runtime_config(*, observation_mode: str = "none") -> dict[str, object]:
             "events": True,
             "control": True,
             "observations": {"mode": observation_mode, "include": {}},
-            "cameras": {},
+            "cameras": {} if cameras is None else cameras,
         },
         "queues": {
             "critical": {"max_items": 64, "max_bytes": 8_388_608, "overload": "fail_run"},
@@ -53,13 +195,17 @@ def runtime_config(*, observation_mode: str = "none") -> dict[str, object]:
     }
 
 
-def binding(*, observation_mode: str = "none") -> PluginBinding:
+def binding(
+    *,
+    observation_mode: str = "none",
+    cameras: dict[str, object] | None = None,
+) -> PluginBinding:
     return PluginBinding(
         instance="record",
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.2.3",
+                "version": "0.3.0",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -69,7 +215,7 @@ def binding(*, observation_mode: str = "none") -> PluginBinding:
         bindings=freeze({}),
         access=freeze({}),
         session=freeze({}),
-        config=freeze(runtime_config(observation_mode=observation_mode)),
+        config=freeze(runtime_config(observation_mode=observation_mode, cameras=cameras)),
     )
 
 
@@ -186,16 +332,30 @@ class CoordinatorLifecycleService:
 
 
 class FakeSourceService:
-    def __init__(self, service_id: str, *, fail_subscribe: bool = False) -> None:
+    def __init__(
+        self,
+        service_id: str,
+        *,
+        fail_subscribe: bool = False,
+        channels: tuple[str, ...] = (),
+    ) -> None:
         self.service_id = service_id
         self.subscription = FakeSubscription()
         self.fail_subscribe = fail_subscribe
+        self.channels = channels
         self.subscribe_kwargs: dict[str, object] | None = None
+        self.subscribe_channels_kwargs: dict[str, object] | None = None
 
     def subscribe(self, **kwargs: object) -> FakeSubscription:
         if self.fail_subscribe:
             raise RuntimeError(f"injected {self.service_id} subscribe failure")
         self.subscribe_kwargs = kwargs
+        return self.subscription
+
+    def subscribe_channels(self, **kwargs: object) -> FakeSubscription:
+        if self.fail_subscribe:
+            raise RuntimeError(f"injected {self.service_id} channel subscribe failure")
+        self.subscribe_channels_kwargs = kwargs
         return self.subscription
 
 
@@ -375,12 +535,13 @@ def capture(
     source_name: str,
     *,
     cut: TerminalSemanticCut | None = None,
+    generation: int = 1,
 ) -> PumpEmission:
     value = CaptureItem(
         stream_id=stream,
         record_sequence=record,
         source_sequence=source,
-        generation=1,
+        generation=generation,
         tick=record,
         sim_time_s=record / 60.0,
         payload=f"{source_name}-{source}".encode(),
@@ -488,6 +649,7 @@ def harness(
     corrupt_readback: bool = False,
     observation_mode: str = "none",
     observation_manifest: tuple[dict[str, object], ...] = (),
+    cameras: dict[str, object] | None = None,
 ) -> Harness:
     lifecycle = FakeLifecycleService(
         (capture(LIFECYCLE_STREAM_ID, 1, 1, SOURCE_LIFECYCLE),),
@@ -498,8 +660,15 @@ def harness(
     events = FakeSourceService("fastsim.event.subscribe@1", fail_subscribe=fail_events)
     manifest = FakeManifestService(fail_get=fail_manifest, observations=observation_manifest)
     output = FakeOutputService(fail_begin=fail_begin, fail_open=fail_open, corrupt_readback=corrupt_readback)
-    observations = FakeSourceService("fastsim.observations@1") if observation_manifest else None
-    plugin_binding = binding(observation_mode=observation_mode)
+    observations = (
+        FakeSourceService(
+            "fastsim.observations@1",
+            channels=tuple(str(descriptor["key"]) for descriptor in observation_manifest),
+        )
+        if observation_manifest
+        else None
+    )
+    plugin_binding = binding(observation_mode=observation_mode, cameras=cameras)
     service_values: dict[str, object] = {
         "control.audit": control,
         "event.subscribe": events,
@@ -553,12 +722,19 @@ def test_strict_fake_service_vertical_bootstrap_cut_readback_commit_and_idempote
     assert not target.output.transaction.aborts
     assert len(target.lifecycle.handle.results) == 1
     assert target.lifecycle.handle.results[0].status == "succeeded"
+    assert set(target.plugin._lanes) == {LaneName.CRITICAL}
+    summary = target.lifecycle.handle.results[0].summary
+    assert set(summary["lane_metrics"]) == {"critical"}
+    assert summary["lane_metrics"]["critical"]["depth_items"] == 0
+    assert summary["lane_metrics"]["critical"]["enqueued"] == summary["lane_metrics"]["critical"]["dequeued"]
+    assert all(math.isfinite(value) and value >= 0.0 for value in summary["timing"].values())
     validation = target.output.transaction.validation
     assert validation is not None
     assert validation.validated_bytes == len(target.output.transaction.lease.buffer.getvalue())
     assert validation.content_sha256 == hashlib.sha256(target.output.transaction.lease.buffer.getvalue()).hexdigest()
     reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
     assert [item.record_sequence for item in reader.records()] == [1, 2, 3, 4]
+    assert not any(stream_id.startswith("cameras.") for stream_id in reader.streams)
     assert reader.footer.last_record_sequence == 4
     asyncio.run(target.plugin.close())
     asyncio.run(target.plugin.close())
@@ -595,19 +771,369 @@ def test_all_numeric_with_no_declared_channels_requires_no_observation_grant() -
     asyncio.run(target.plugin.prepare(target.context))
     assert target.observations is None
     assert len(target.plugin._pumps) == 3
+    assert set(target.plugin._lanes) == {LaneName.CRITICAL}
     asyncio.run(target.plugin.close())
 
 
 def test_observation_subscription_requests_atomic_history_and_live_bootstrap() -> None:
     target = harness(
         observation_mode="all_numeric",
-        observation_manifest=({"key": "robot.joint_position", "schema": "robot.joint_position@1"},),
+        observation_manifest=(
+            {
+                "key": "robot.joint_position",
+                "entity_id": "robots.droid",
+                "schema": "robot.joint-position@1",
+                "shape": [7],
+                "dtype": "float64",
+                "frame": "base",
+                "unit": "rad",
+                "provenance": {},
+            },
+        ),
     )
     asyncio.run(target.plugin.prepare(target.context))
     assert target.observations is not None
-    assert target.observations.subscribe_kwargs is not None
-    assert target.observations.subscribe_kwargs["replay_history"] is True
-    assert target.observations.subscribe_kwargs["from_record_sequence"] == 1
+    assert target.observations.subscribe_kwargs is None
+    assert target.observations.subscribe_channels_kwargs is not None
+    assert target.observations.subscribe_channels_kwargs["replay_history"] is True
+    assert target.observations.subscribe_channels_kwargs["from_record_sequence"] == 1
+    assert target.observations.subscribe_channels_kwargs["overflow"] is SubscriptionOverflowPolicy.DISCONNECT
+    asyncio.run(target.plugin.close())
+
+
+def test_camera_vertical_writes_rgb_and_calibration_to_one_valid_fsr() -> None:
+    target = harness(
+        observation_manifest=camera_manifest(),
+        cameras=camera_config(),
+    )
+    asyncio.run(target.plugin.prepare(target.context))
+    assert target.observations is not None
+    assert set(target.plugin._lanes) == {LaneName.CRITICAL, LaneName.NUMERIC, LaneName.MEDIA}
+    assert target.observations.subscribe_channels_kwargs is not None
+    assert target.observations.subscribe_channels_kwargs["overflow"] is SubscriptionOverflowPolicy.DISCONNECT
+    asyncio.run(target.plugin.start())
+
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_K,
+            value=((1.0, 0.0, 1.5), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0)),
+            schema="sensor.camera.intrinsics@1",
+            dtype="float64",
+            shape=(3, 3),
+            unit="pixel",
+            frame="sensor",
+            record_sequence=2,
+            channel_sequence=101,
+            capture_sequence=1,
+        )
+    )
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_RGB,
+            value=bytes(range(18)),
+            schema="sensor.camera.rgb@1",
+            dtype="uint8",
+            shape=(2, 3, 3),
+            unit="pixel",
+            frame="sensor",
+            record_sequence=3,
+            channel_sequence=103,
+            capture_sequence=2,
+        )
+    )
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_T,
+            value=(0.1, 0.2, 0.3),
+            schema="sensor.camera.extrinsics-translation@1",
+            dtype="float64",
+            shape=(3,),
+            unit="m",
+            frame="world",
+            record_sequence=4,
+            channel_sequence=107,
+            capture_sequence=3,
+        )
+    )
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_Q,
+            value=(0.0, 0.0, 0.0, 1.0),
+            schema="sensor.camera.extrinsics-quaternion-xyzw@1",
+            dtype="float64",
+            shape=(4,),
+            unit="dimensionless",
+            frame="world",
+            record_sequence=5,
+            channel_sequence=109,
+            capture_sequence=4,
+        )
+    )
+    target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 6, 1, SOURCE_CONTROL))
+    target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 7, 1, SOURCE_EVENTS))
+    cut = TerminalSemanticCut("run-1", 8, 2, 1, 1, 4)
+    target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 8, 2, SOURCE_LIFECYCLE, cut=cut))
+    target.lifecycle.handle.activate()
+    asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
+
+    reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
+    assert [item.record_sequence for item in reader.records()] == list(range(1, 9))
+    streams = reader.streams
+    assert streams["cameras.overview.rgb"].payload_codec == "rgb24-srgb"
+    assert streams["cameras.overview.rgb"].attributes["calibration_digest"] == _CAMERA_DIGEST
+    rgb = reader.seek("cameras.overview.rgb", generation=1, tick=0)
+    assert rgb is not None and reader.read_payload(rgb) == bytes(range(18))
+    intrinsics = reader.seek("cameras.overview.intrinsics", generation=1, tick=0)
+    assert intrinsics is not None
+    assert len(reader.read_payload(intrinsics)) == 9 * 8
+    translation = reader.seek("cameras.overview.extrinsics.translation", generation=1, tick=0)
+    assert translation is not None and len(reader.read_payload(translation)) == 3 * 8
+    quaternion = reader.seek("cameras.overview.extrinsics.quaternion_xyzw", generation=1, tick=0)
+    assert quaternion is not None and len(reader.read_payload(quaternion)) == 4 * 8
+    intrinsics_metadata, _ = reader.read_record(intrinsics)
+    declared_profile = intrinsics_metadata["attributes"]["calibration"]
+    assert declared_profile["calibration_digest"] == _CAMERA_DIGEST
+    for reference in (rgb, translation, quaternion):
+        metadata, _ = reader.read_record(reference)
+        assert metadata["generation"] == intrinsics_metadata["generation"]
+        assert metadata["attributes"]["calibration_digest"] == declared_profile["calibration_digest"]
+    assert reader.footer.last_record_sequence == 8
+
+    result = target.lifecycle.handle.results[0]
+    lane_metrics = result.summary["lane_metrics"]
+    assert set(lane_metrics) == {"critical", "numeric", "media"}
+    assert lane_metrics["media"]["enqueued"] == 1
+    assert lane_metrics["media"]["lost_items"] == 0
+    assert result.summary["payload_bytes"] >= 18 + 16 * 8
+    assert set(result.summary["timing"]) == {
+        "batch_write_elapsed_s",
+        "finalize_write_elapsed_s",
+        "readback_validation_elapsed_s",
+    }
+    asyncio.run(target.plugin.close())
+
+
+def test_camera_prepare_rejects_a_scoped_observation_catalog_that_differs_from_the_plan() -> None:
+    extra = {
+        "key": "robot.joint_position",
+        "entity_id": "robots.droid",
+        "schema": "robot.joint-position@1",
+        "shape": [7],
+        "dtype": "float64",
+        "frame": "base",
+        "unit": "rad",
+        "provenance": {},
+    }
+    target = harness(
+        observation_manifest=(*camera_manifest(), extra),
+        cameras=camera_config(),
+    )
+    with pytest.raises(ValueError, match="differs from its locked observations service scope"):
+        asyncio.run(target.plugin.prepare(target.context))
+    assert target.output.transaction.aborts == []
+
+
+def test_camera_generation_barrier_preserves_global_and_per_stream_sequences() -> None:
+    target = harness(observation_manifest=camera_manifest(), cameras=camera_config())
+    asyncio.run(target.plugin.prepare(target.context))
+    assert target.observations is not None
+    asyncio.run(target.plugin.start())
+
+    channel_specs = (
+        (_CAMERA_RGB, bytes(range(18)), "sensor.camera.rgb@1", "uint8", (2, 3, 3), "pixel", "sensor"),
+        (
+            _CAMERA_K,
+            ((1.0, 0.0, 1.5), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0)),
+            "sensor.camera.intrinsics@1",
+            "float64",
+            (3, 3),
+            "pixel",
+            "sensor",
+        ),
+        (
+            _CAMERA_T,
+            (0.1, 0.2, 0.3),
+            "sensor.camera.extrinsics-translation@1",
+            "float64",
+            (3,),
+            "m",
+            "world",
+        ),
+        (
+            _CAMERA_Q,
+            (0.0, 0.0, 0.0, 1.0),
+            "sensor.camera.extrinsics-quaternion-xyzw@1",
+            "float64",
+            (4,),
+            "dimensionless",
+            "world",
+        ),
+    )
+    for index, (channel, value, schema, dtype, shape, unit, frame) in enumerate(channel_specs, 1):
+        target.observations.subscription.emit(
+            camera_envelope(
+                channel,
+                value=value,
+                schema=schema,
+                dtype=dtype,
+                shape=shape,
+                unit=unit,
+                frame=frame,
+                record_sequence=1 + index,
+                channel_sequence=100 + index,
+                capture_sequence=index,
+                observation_sequence=1,
+            )
+        )
+    target.observations.subscription.emit(
+        ObservationChannelGenerationBarrier(
+            run_id="run-1",
+            previous_generation=1,
+            generation=2,
+            channel_sequence=150,
+            captured_monotonic_ns=2000,
+            record_sequence=6,
+            capture_sequence=5,
+        )
+    )
+    generation_two_calibration = {
+        **camera_calibration(),
+        "calibration_digest": "d" * 64,
+        "horizontal_fov_degrees": 60.0,
+    }
+    for index, (channel, value, schema, dtype, shape, unit, frame) in enumerate(channel_specs, 6):
+        target.observations.subscription.emit(
+            camera_envelope(
+                channel,
+                value=value,
+                schema=schema,
+                dtype=dtype,
+                shape=shape,
+                unit=unit,
+                frame=frame,
+                record_sequence=1 + index,
+                channel_sequence=200 + index,
+                capture_sequence=index,
+                generation=2,
+                observation_sequence=2,
+                calibration=generation_two_calibration,
+            )
+        )
+    target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 11, 1, SOURCE_CONTROL, generation=2))
+    target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 12, 1, SOURCE_EVENTS, generation=2))
+    cut = TerminalSemanticCut("run-1", 13, 2, 1, 1, 9)
+    target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 13, 2, SOURCE_LIFECYCLE, cut=cut, generation=2))
+    target.lifecycle.handle.activate()
+    asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
+
+    reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
+    assert [record.record_sequence for record in reader.records()] == list(range(1, 14))
+    assert [record.source_sequence for record in reader.records("cameras.overview.rgb")] == [1, 2]
+    intrinsics_records = reader.records("cameras.overview.intrinsics")
+    assert [record.source_sequence for record in intrinsics_records] == [1, 2]
+    assert [record.source_sequence for record in reader.records("cameras.overview.extrinsics.translation")] == [
+        1,
+        2,
+    ]
+    assert [record.source_sequence for record in reader.records("cameras.overview.extrinsics.quaternion_xyzw")] == [
+        1,
+        2,
+    ]
+    barriers = reader.records("observations.numeric")
+    assert len(barriers) == 1 and barriers[0].record_sequence == 6 and barriers[0].generation == 2
+    assert reader.streams["cameras.overview.intrinsics"].attributes["calibration_digest"] == _CAMERA_DIGEST
+    generation_two_metadata, _ = reader.read_record(intrinsics_records[1])
+    attributes = generation_two_metadata["attributes"]
+    assert attributes["calibration_declaration"] is True
+    assert attributes["calibration"]["calibration_digest"] == "d" * 64
+    assert attributes["calibration"]["horizontal_fov_degrees"] == 60.0
+    for stream_id in (
+        "cameras.overview.rgb",
+        "cameras.overview.extrinsics.translation",
+        "cameras.overview.extrinsics.quaternion_xyzw",
+    ):
+        reference = reader.records(stream_id)[1]
+        metadata, _ = reader.read_record(reference)
+        assert metadata["generation"] == generation_two_metadata["generation"] == 2
+        assert metadata["attributes"]["calibration_digest"] == attributes["calibration"]["calibration_digest"]
+    assert reader.footer.last_record_sequence == cut.record_sequence
+    asyncio.run(target.plugin.close())
+
+
+def test_optional_missing_rgb_commits_gap_then_next_frame_and_degrades_summary() -> None:
+    target = harness(
+        observation_manifest=camera_manifest(),
+        cameras=camera_config(required=False),
+    )
+    asyncio.run(target.plugin.prepare(target.context))
+    assert target.observations is not None
+    asyncio.run(target.plugin.start())
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_K,
+            value=((1.0, 0.0, 1.5), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0)),
+            schema="sensor.camera.intrinsics@1",
+            dtype="float64",
+            shape=(3, 3),
+            unit="pixel",
+            frame="sensor",
+            record_sequence=2,
+            channel_sequence=1,
+            capture_sequence=1,
+        )
+    )
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_RGB,
+            value=None,
+            schema="sensor.camera.rgb@1",
+            dtype="uint8",
+            shape=(2, 3, 3),
+            unit="pixel",
+            frame="sensor",
+            record_sequence=3,
+            channel_sequence=2,
+            capture_sequence=2,
+        )
+    )
+    target.observations.subscription.emit(
+        camera_envelope(
+            _CAMERA_RGB,
+            value=bytes(range(18)),
+            schema="sensor.camera.rgb@1",
+            dtype="uint8",
+            shape=(2, 3, 3),
+            unit="pixel",
+            frame="sensor",
+            record_sequence=4,
+            channel_sequence=3,
+            capture_sequence=3,
+            tick=2,
+            observation_sequence=2,
+        )
+    )
+    target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 5, 1, SOURCE_CONTROL))
+    target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 6, 1, SOURCE_EVENTS))
+    cut = TerminalSemanticCut("run-1", 7, 2, 1, 1, 3)
+    target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 7, 2, SOURCE_LIFECYCLE, cut=cut))
+    target.lifecycle.handle.activate()
+    asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
+
+    reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
+    gap_ref = reader.gaps("cameras.overview.rgb")
+    assert len(gap_ref) == 1
+    gap = reader.read_gap(gap_ref[0])
+    assert gap.first_record_sequence == gap.last_record_sequence == 3
+    assert gap.first_source_sequence == gap.last_source_sequence == 1
+    frames = reader.records("cameras.overview.rgb")
+    assert len(frames) == 1 and frames[0].record_sequence == 4 and frames[0].source_sequence == 2
+    assert reader.read_payload(frames[0]) == bytes(range(18))
+    assert reader.footer.primary_integrity == "degraded"
+    result = target.lifecycle.handle.results[0]
+    assert result.status == "degraded"
+    assert result.summary["lane_metrics"]["media"]["lost_items"] == 1
+    assert result.summary["lane_metrics"]["media"]["enqueued"] == 1
+    assert result.summary["lane_metrics"]["media"]["dequeued"] == 1
     asyncio.run(target.plugin.close())
 
 

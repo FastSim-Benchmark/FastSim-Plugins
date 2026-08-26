@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-teleop"
-version = "0.2.3"
+version = "0.2.4"
 description = "FastSim Teleop Host with installable Driver and Mapping SPIs"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim==0.1.0a8",
-  "fastsim-control-producer-kit==0.2.3",
+  "fastsim==0.1.0a10",
+  "fastsim-control-producer-kit==0.2.4",
   "fastsim-control-source-spi==0.1.0",
   "fastsim-teleop-driver-spi==0.1.0",
   "fastsim-teleop-mapping-spi==0.1.0",

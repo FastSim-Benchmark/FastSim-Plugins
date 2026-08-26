@@ -1,5 +1,9 @@
 # Model Host conformance
 
+> Historical evidence: this report records the earlier a8 / Model Host 0.2.3
+> acceptance run. It is retained for provenance and is not the current a10 release
+> claim.
+
 Date: 2026-08-26
 
 This report covers the SDK-free Model control vertical. It uses the real FastSim

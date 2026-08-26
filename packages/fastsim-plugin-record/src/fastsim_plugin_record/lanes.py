@@ -92,9 +92,7 @@ class BoundedLane:
             if self._closed:
                 if self._degraded:
                     return (
-                        PublishStatus.DEGRADED
-                        if self._record_loss(item, "degrade_recording")
-                        else PublishStatus.FAILED
+                        PublishStatus.DEGRADED if self._record_loss(item, "degrade_recording") else PublishStatus.FAILED
                     )
                 return PublishStatus.CLOSED
             if item.estimated_size_bytes > self._max_bytes:
@@ -103,6 +101,49 @@ class BoundedLane:
                 self._append(item)
                 return PublishStatus.ACCEPTED
             return self._overload_item(item)
+
+    def try_publish_gap(self, gap: GapRecord) -> PublishStatus:
+        """Admit one already-declared optional source gap without payload work."""
+
+        if not isinstance(gap, GapRecord):
+            raise TypeError("gap must be a GapRecord")
+        with self._lock:
+            if self._failure is not None:
+                return PublishStatus.FAILED
+            if self._closed:
+                return PublishStatus.CLOSED
+            self._degraded = True
+            self._lost_items += gap.item_count
+            self._lost_bytes += gap.byte_count
+            previous = self._gaps[-1] if self._gaps else None
+            if (
+                previous is not None
+                and previous.stream_id == gap.stream_id
+                and previous.reason == gap.reason
+                and previous.generation == gap.generation
+                and previous.last_record_sequence + 1 == gap.first_record_sequence
+                and previous.last_source_sequence + 1 == gap.first_source_sequence
+            ):
+                self._gaps[-1] = GapRecord(
+                    stream_id=previous.stream_id,
+                    reason=previous.reason,
+                    first_record_sequence=previous.first_record_sequence,
+                    last_record_sequence=gap.last_record_sequence,
+                    first_source_sequence=previous.first_source_sequence,
+                    last_source_sequence=gap.last_source_sequence,
+                    generation=previous.generation,
+                    first_tick=previous.first_tick,
+                    last_tick=gap.last_tick,
+                    item_count=previous.item_count + gap.item_count,
+                    byte_count=previous.byte_count + gap.byte_count,
+                )
+                return PublishStatus.DEGRADED
+            if len(self._gaps) >= self._max_items:
+                self._failure = LossLedgerExhaustedError(f"{self._name.value} loss ledger exhausted")
+                self._closed = True
+                return PublishStatus.FAILED
+            self._gaps.append(gap)
+            return PublishStatus.DEGRADED
 
     def peek(self) -> CaptureItem | GapRecord | None:
         with self._lock:
@@ -127,6 +168,30 @@ class BoundedLane:
             self._bytes -= result.estimated_size_bytes
             self._dequeued += 1
             return result
+
+    def pop_record_sequence(self, record_sequence: int) -> CaptureItem | GapRecord | None:
+        """Recover one exact late-arriving record when the worker merge heap is full.
+
+        The normal producer and consumer paths remain O(1). This bounded scan runs
+        only while the writer is waiting on a global sequence hole.
+        """
+
+        if type(record_sequence) is not int or record_sequence < 1:
+            raise ValueError("record_sequence must be a positive exact integer")
+        with self._lock:
+            for index, item in enumerate(self._items):
+                if item.record_sequence != record_sequence:
+                    continue
+                del self._items[index]
+                self._bytes -= item.estimated_size_bytes
+                self._dequeued += 1
+                return item
+            for index, gap in enumerate(self._gaps):
+                if gap.first_record_sequence != record_sequence:
+                    continue
+                del self._gaps[index]
+                return gap
+            return None
 
     def close(self) -> None:
         with self._lock:
@@ -166,8 +231,7 @@ class BoundedLane:
             return PublishStatus.DEGRADED if self._record_loss(item, "degrade_recording") else PublishStatus.FAILED
         assert self._overload is OverloadPolicy.DROP_OLDEST
         while self._items and (
-            len(self._items) >= self._max_items
-            or self._bytes + item.estimated_size_bytes > self._max_bytes
+            len(self._items) >= self._max_items or self._bytes + item.estimated_size_bytes > self._max_bytes
         ):
             lost = self._items.popleft()
             self._bytes -= lost.estimated_size_bytes

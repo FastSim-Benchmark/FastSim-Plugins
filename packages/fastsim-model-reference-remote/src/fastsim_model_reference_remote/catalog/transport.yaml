@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: model-transport://fastsim/reference-tcp
-version: 0.1.3
+version: 0.1.4
 kind: config_component
 capabilities: []
 defaults:
@@ -11,10 +11,10 @@ semantics:
   config_component:
     schema: fastsim-config-component/1
     api_version: fastsim-model-transport/1
-    capability_digest: sha256:b5f871df9586e81acea947f1a6f581cd9e14e21f0fa41ee8890a59293893a62d
+    capability_digest: sha256:6ac37c56045687bead9eefcbb71ade992fed693becdd5d2ccbd4b2343b2d4e68
     runtime:
       distribution: fastsim-model-reference-remote
-      distribution_version: 0.1.3
+      distribution_version: 0.1.4
       entry_point_group: fastsim.model_transports
       entry_point_name: model-transport://fastsim/reference-tcp
       entry_point_value: fastsim_model_reference_remote.transport:transport_factory

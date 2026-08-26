@@ -17,6 +17,10 @@ StreamKind = Literal[
     "calibration",
     "control.authored",
     "control.applied",
+    "control.submitted",
+    "control.rejected",
+    "control.events",
+    "control.results",
     "control.result",
     "unknown",
 ]

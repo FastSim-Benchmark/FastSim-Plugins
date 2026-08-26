@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 import pytest
+from fastsim.assets import ResourceResolver
+from fastsim.config import ComponentRegistry, ConfigCompiler
+from fastsim.config.codecs import load_config_file
+from fastsim.config.registry import ComponentManifest
+from fastsim.plan import thaw
 
 from fastsim_plugin_record.catalog import component_index
 from fastsim_plugin_record.config import RecordConfig, RecordConfigurationError
@@ -61,7 +67,7 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
     assert isinstance(streams, dict)
     streams["observations"] = {
         "mode": "explicit",
-        "include": {"joints": {"channel": "robot.joints", "required": False, "every_n_samples": 2}},
+        "include": {"joints": {"channel": "robot.joints", "required": False, "every_n_samples": 1}},
     }
     streams["cameras"] = {
         "overview": {
@@ -86,17 +92,20 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
-    latest_archive_manifest_path = index_path.with_name("record-0.2.2.yaml")
+    latest_archive_manifest_path = index_path.with_name("record-0.2.3.yaml")
+    previous_archive_manifest_path = index_path.with_name("record-0.2.2.yaml")
     previous_manifest_path = index_path.with_name("record-0.2.1.yaml")
     earlier_manifest_path = index_path.with_name("record-0.2.0.yaml")
     legacy_manifest_path = index_path.with_name("record-0.1.0.yaml")
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     latest_archive_digest = hashlib.sha256(latest_archive_manifest_path.read_bytes()).hexdigest()
+    previous_archive_digest = hashlib.sha256(previous_archive_manifest_path.read_bytes()).hexdigest()
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "4acd1f606527f6636436221810846f77dba609cc95b5459660edd0ad49d04725"
-    assert latest_archive_digest == "6d51ea53fafd8aa729ae36cf264769f48e5436bf73d5d42920e4841421f4d2a7"
+    assert digest == "4b26942e3c7710584d19e9132ec2d9eb4d98574a3326d0d4e62e54e281080eb6"
+    assert latest_archive_digest == "4acd1f606527f6636436221810846f77dba609cc95b5459660edd0ad49d04725"
+    assert previous_archive_digest == "6d51ea53fafd8aa729ae36cf264769f48e5436bf73d5d42920e4841421f4d2a7"
     assert previous_digest == "ae7a54787f7174e59e62c6c4aeea7143ca2e2ea1db01d965863198c71f5023f7"
     assert earlier_digest == "9ec82b6987f4197b7f1c7b5d78ab87c1915578211bfbaf3311e1d9cbb8cd0ec9"
     assert legacy_digest == "d1e8bfc4fb876e5c3283bb8584e52b5d222371bbc1718b9f162dd58acc4367d9"
@@ -104,19 +113,150 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert "plugin://fastsim/record" in index_text
     assert digest in index_text
     assert latest_archive_digest in index_text
+    assert previous_archive_digest in index_text
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.2.3" in index_text
+    assert "stable: 0.3.0" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text
     assert "record-0.2.2.yaml" in index_text
+    assert "record-0.2.3.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
-    text = component_index().with_name("record.yaml").read_text(encoding="utf-8")
+    manifest_path = component_index().with_name("record.yaml").resolve()
+    text = manifest_path.read_text(encoding="utf-8")
     assert "role: data_consumer" in text
     for service in ("control.audit", "event.subscribe", "run.lifecycle", "run.manifest", "run.output"):
         assert f"- {service}" in text
     assert "optional: [observations]" in text
+    parsed = load_config_file(manifest_path)
+    manifest = ComponentManifest.from_mapping(
+        parsed.data,
+        source=manifest_path.as_uri(),
+        provider="fastsim-plugin-record",
+    )
+    plugin = manifest.semantics["plugin"]
+    assert plugin["recording_sources"] == (
+        "control.audit",
+        "event.subscribe",
+        "observations",
+        "run.lifecycle",
+    )
+
+
+def test_catalog_compiles_as_the_explicit_ordered_capture_owner(tmp_path: Path) -> None:
+    index = component_index().resolve()
+    cache = tmp_path.joinpath("cache")
+    resolver = ResourceResolver(
+        trusted_roots=(index.parent, tmp_path),
+        cache_dir=cache,
+        offline=True,
+    )
+    registry = ComponentRegistry()
+    registry.load_index(index, resolver=resolver, provider="fastsim-plugin-record")
+    registry.register(
+        {
+            "schema": "fastsim-component/1",
+            "id": "sensor://example/overview",
+            "version": "1.0.0",
+            "kind": "sensor",
+            "semantics": {
+                "channels": {
+                    "camera.extrinsics.quaternion_xyzw": {
+                        "dtype": "float64",
+                        "frame": "world",
+                        "schema": "sensor.camera.extrinsics-quaternion-xyzw@1",
+                        "shape": [4],
+                        "unit": "1",
+                    },
+                    "camera.extrinsics.translation": {
+                        "dtype": "float64",
+                        "frame": "world",
+                        "schema": "sensor.camera.extrinsics-translation@1",
+                        "shape": [3],
+                        "unit": "m",
+                    },
+                    "camera.intrinsics": {
+                        "dtype": "float64",
+                        "frame": "sensor",
+                        "schema": "sensor.camera.intrinsics@1",
+                        "shape": [3, 3],
+                        "unit": "pixel",
+                    },
+                    "camera.rgb": {
+                        "dtype": "uint8",
+                        "frame": "sensor",
+                        "media": True,
+                        "schema": "sensor.camera.rgb@1",
+                        "shape": [2, 3, 3],
+                        "unit": "pixel",
+                    },
+                }
+            },
+            "variants": {"*": {}},
+        },
+        stable=True,
+    )
+    compiled = ConfigCompiler(registry, resolver).compile_mapping(
+        {
+            "schema": "fastsim/2",
+            "name": "record-capture-owner",
+            "backend": "mujoco",
+            "scenario": {"scene": {"sensors": {"overview": {"use": "sensor://example/overview"}}}},
+            "plugins": {
+                "record": {
+                    "use": "plugin://fastsim/record",
+                    "config": {
+                        "streams": {
+                            "observations": {"mode": "none"},
+                            "cameras": {
+                                "overview": {
+                                    "rgb": "sensors.overview.camera.rgb",
+                                    "intrinsics": "sensors.overview.camera.intrinsics",
+                                    "translation": "sensors.overview.camera.extrinsics.translation",
+                                    "quaternion_xyzw": "sensors.overview.camera.extrinsics.quaternion_xyzw",
+                                    "required": True,
+                                    "every_n_samples": 1,
+                                }
+                            },
+                        }
+                    },
+                }
+            },
+        }
+    )
+    record = thaw(compiled.execution_plan.plugins)["record"]
+    assert record["requirements"]["recording_sources"] == [
+        "control.audit",
+        "event.subscribe",
+        "observations",
+        "run.lifecycle",
+    ]
+    without_observations = ConfigCompiler(registry, resolver).compile_mapping(
+        {
+            "schema": "fastsim/2",
+            "name": "record-capture-owner-without-observations",
+            "backend": "mujoco",
+            "scenario": {"scene": {"sensors": {"overview": {"use": "sensor://example/overview"}}}},
+            "plugins": {
+                "record": {
+                    "use": "plugin://fastsim/record",
+                    "config": {
+                        "streams": {
+                            "observations": {"mode": "none"},
+                            "cameras": {},
+                        }
+                    },
+                }
+            },
+        }
+    )
+    record_without_observations = thaw(without_observations.execution_plan.plugins)["record"]
+    assert record_without_observations["requirements"]["recording_sources"] == [
+        "control.audit",
+        "event.subscribe",
+        "run.lifecycle",
+    ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -35,6 +36,11 @@ class WriterSummary:
     record_count: int
     gap_count: int
     batch_count: int
+    payload_bytes: int
+    batch_write_elapsed_s: float
+    finalize_write_elapsed_s: float
+    readback_validation_elapsed_s: float
+    lane_metrics: Mapping[str, Mapping[str, object]]
 
 
 class RecordWorker:
@@ -82,6 +88,9 @@ class RecordWorker:
         self._record_count = 0
         self._gap_count = 0
         self._batch_count = 0
+        self._payload_bytes = 0
+        self._batch_write_elapsed_ns = 0
+        self._finalize_write_elapsed_s = 0.0
 
     @property
     def failure(self) -> WorkerFailure | None:
@@ -164,6 +173,7 @@ class RecordWorker:
             self._drain_until_cut(writer, port)
             cut, completion = self._terminal_values()
             degraded = self._gap_count > 0 or any(lane.metrics().degraded for lane in self._lanes)
+            finalize_started = time.monotonic_ns()
             writer.finalize(
                 completion=completion,
                 last_record_sequence=cut,
@@ -171,20 +181,18 @@ class RecordWorker:
                 command_replayable=self._critical_streams_complete(),
             )
             self._lease.close()
+            self._finalize_write_elapsed_s = (time.monotonic_ns() - finalize_started) / 1_000_000_000
             write_closed = True
             with self._lock:
-                self._summary = WriterSummary(
-                    last_record_sequence=cut,
-                    primary_integrity="degraded" if degraded else "complete",
-                    command_replayable=self._critical_streams_complete(),
-                    bytes_written=self._lease.bytes_written,
-                    record_count=self._record_count,
-                    gap_count=self._gap_count,
-                    batch_count=self._batch_count,
+                self._summary = self._build_summary(
+                    cut=cut,
+                    degraded=degraded,
+                    readback_validation_elapsed_s=0.0,
                 )
             self._written.set()
             readback = self._wait_for_readback()
             readback.handoff_to_worker(threading.get_ident())
+            validation_started = time.monotonic_ns()
             try:
                 readback_port = BoundedReadbackLeasePort(readback)
                 reader = FSRReader(readback_port)
@@ -193,6 +201,13 @@ class RecordWorker:
                     self._validation_receipt = receipt
             finally:
                 readback.close()
+            validation_elapsed_s = (time.monotonic_ns() - validation_started) / 1_000_000_000
+            with self._lock:
+                self._summary = self._build_summary(
+                    cut=cut,
+                    degraded=degraded,
+                    readback_validation_elapsed_s=validation_elapsed_s,
+                )
             self._validated.set()
         except BaseException as error:
             if not write_closed:
@@ -264,6 +279,17 @@ class RecordWorker:
                 pending_bytes += _candidate_bytes(popped)
 
             candidate = None if not pending else pending[0][2]
+            if candidate is None or _first_sequence(candidate) > expected:
+                recovered = None
+                for lane in self._lanes:
+                    recovered = lane.pop_record_sequence(expected)
+                    if recovered is not None:
+                        break
+                if recovered is not None:
+                    heapq.heappush(pending, (expected, ordinal, recovered))
+                    ordinal += 1
+                    pending_bytes += _candidate_bytes(recovered)
+                    continue
             if candidate is not None:
                 first = _first_sequence(candidate)
                 if first < expected:
@@ -324,11 +350,7 @@ class RecordWorker:
             and last_sim_time is not None
             and last_sim_time - first_sim_time >= self._batching.max_sim_duration_s
         )
-        return (
-            item_count >= self._batching.max_items
-            or byte_count >= self._batching.max_bytes
-            or duration_reached
-        )
+        return item_count >= self._batching.max_items or byte_count >= self._batching.max_bytes or duration_reached
 
     def _flush_batch(
         self,
@@ -338,9 +360,11 @@ class RecordWorker:
     ) -> None:
         if not batch:
             return
+        started = time.monotonic_ns()
         for candidate in batch:
             self._write_candidate(writer, candidate)
         port.flush()
+        self._batch_write_elapsed_ns += time.monotonic_ns() - started
         self._batch_count += 1
 
     def _write_candidate(self, writer: FSRWriter, candidate: CaptureItem | GapRecord) -> None:
@@ -354,9 +378,12 @@ class RecordWorker:
             raise RuntimeError(f"Record item references undeclared stream {candidate.stream_id!r}") from error
         source = candidate.payload.value if isinstance(candidate.payload, ImmutableEnvelope) else candidate.payload
         payload = spec.encoder(source)
-        if not isinstance(payload, bytes):
-            raise TypeError(f"encoder for {candidate.stream_id!r} must return exact bytes")
-        if len(payload) > candidate.estimated_size_bytes:
+        if not isinstance(payload, bytes | memoryview):
+            raise TypeError(f"encoder for {candidate.stream_id!r} must return immutable bytes-like data")
+        if isinstance(payload, memoryview) and not payload.readonly:
+            raise TypeError(f"encoder for {candidate.stream_id!r} returned a mutable memoryview")
+        payload_size = len(payload) if isinstance(payload, bytes) else payload.nbytes
+        if payload_size > candidate.estimated_size_bytes:
             raise RuntimeError(
                 f"encoded payload for {candidate.stream_id!r} exceeded its admitted conservative byte bound"
             )
@@ -367,10 +394,52 @@ class RecordWorker:
             generation=candidate.generation,
             tick=candidate.tick,
             sim_time_s=candidate.sim_time_s,
-            attributes=candidate.attributes,
+            attributes=_thaw_portable(candidate.attributes),
             payload=payload,
         )
         self._record_count += 1
+        self._payload_bytes += payload_size
+
+    def _build_summary(
+        self,
+        *,
+        cut: int,
+        degraded: bool,
+        readback_validation_elapsed_s: float,
+    ) -> WriterSummary:
+        lane_metrics: dict[str, Mapping[str, object]] = {}
+        for lane in self._lanes:
+            metrics = lane.metrics()
+            lane_metrics[lane.name.value] = MappingProxyType(
+                {
+                    "capacity_items": lane.max_items,
+                    "capacity_bytes": lane.max_bytes,
+                    "depth_items": metrics.depth_items,
+                    "depth_bytes": metrics.depth_bytes,
+                    "high_water_items": metrics.high_water_items,
+                    "high_water_bytes": metrics.high_water_bytes,
+                    "enqueued": metrics.enqueued,
+                    "dequeued": metrics.dequeued,
+                    "lost_items": metrics.lost_items,
+                    "lost_bytes": metrics.lost_bytes,
+                    "failed": metrics.failed,
+                    "degraded": metrics.degraded,
+                }
+            )
+        return WriterSummary(
+            last_record_sequence=cut,
+            primary_integrity="degraded" if degraded else "complete",
+            command_replayable=self._critical_streams_complete(),
+            bytes_written=self._lease.bytes_written,
+            record_count=self._record_count,
+            gap_count=self._gap_count,
+            batch_count=self._batch_count,
+            payload_bytes=self._payload_bytes,
+            batch_write_elapsed_s=self._batch_write_elapsed_ns / 1_000_000_000,
+            finalize_write_elapsed_s=self._finalize_write_elapsed_s,
+            readback_validation_elapsed_s=readback_validation_elapsed_s,
+            lane_metrics=MappingProxyType(lane_metrics),
+        )
 
     def _terminal_values(self) -> tuple[int, Mapping[str, Any]]:
         with self._lock:
@@ -507,7 +576,7 @@ def _thaw_portable(value: Mapping[str, Any]) -> dict[str, Any]:
             return {key: thaw(nested) for key, nested in item.items()}
         if isinstance(item, tuple):
             return [thaw(nested) for nested in item]
-        raise TypeError("frozen manifest contains a non-portable value")
+        raise TypeError("frozen portable metadata contains a non-portable value")
 
     return {key: thaw(item) for key, item in value.items()}
 

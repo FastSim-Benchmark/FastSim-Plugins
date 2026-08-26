@@ -186,6 +186,49 @@ def test_global_merge_writes_three_lanes_in_record_sequence_order() -> None:
     assert reader.footer.primary_integrity == "complete"
 
 
+def test_one_shared_lane_accepts_concurrent_source_arrival_out_of_global_order() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    assert critical.try_publish(item("control", 2, 2)) is PublishStatus.ACCEPTED
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-out-of-order-arrival"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=2)
+    assert [record.record_sequence for record in reader.records()] == [1, 2]
+
+
+def test_full_merge_heap_recovers_a_late_expected_sequence_from_a_lane() -> None:
+    critical = make_lane(LaneName.CRITICAL, items=2)
+    assert critical.try_publish(item("control", 2, 2)) is PublishStatus.ACCEPTED
+    assert critical.try_publish(item("control", 3, 3)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-full-merge-heap"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    for _ in range(100):
+        if critical.metrics().dequeued == 2:
+            break
+        time.sleep(0.001)
+    assert critical.metrics().dequeued == 2
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    worker.notify()
+    reader = finish(worker, lease, cut=3)
+    assert [record.record_sequence for record in reader.records()] == [1, 2, 3]
+
+
 def test_optional_drop_is_written_as_exact_gap_and_degrades_primary() -> None:
     critical = make_lane(LaneName.CRITICAL)
     numeric = make_lane(LaneName.NUMERIC, overload=OverloadPolicy.DROP_NEWEST, items=1)

@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum, StrEnum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, TypeAlias
 
 
 class LaneName(StrEnum):
@@ -30,7 +30,8 @@ class PublishStatus(StrEnum):
     CLOSED = "closed"
 
 
-PayloadEncoder = Callable[[object], bytes]
+EncodedPayload: TypeAlias = bytes | memoryview
+PayloadEncoder = Callable[[object], EncodedPayload]
 
 
 def _freeze_mapping(value: Mapping[str, Any], *, field_name: str) -> Mapping[str, Any]:
@@ -189,6 +190,7 @@ class WorkerFailure:
 
 __all__ = (
     "CaptureItem",
+    "EncodedPayload",
     "ImmutableEnvelope",
     "LaneMetrics",
     "LaneName",

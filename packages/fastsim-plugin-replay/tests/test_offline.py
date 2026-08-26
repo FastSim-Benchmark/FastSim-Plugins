@@ -19,7 +19,7 @@ def test_full_validation_then_seek_and_category_facades(tmp_path: Path) -> None:
         second = reader.seek("control.authored", generation=1, sim_time_s=0.5, mode="at_or_after")
         assert first is not None and first.ref.tick == 1
         assert second is not None and second.ref.tick == 10
-        assert len(tuple(reader.iter_observations())) == 2
+        assert len(tuple(reader.iter_observations())) == 4
         assert len(tuple(reader.iter_events())) == 1
         media = tuple(reader.iter_media())
         assert len(media) == 1
@@ -29,6 +29,39 @@ def test_full_validation_then_seek_and_category_facades(tmp_path: Path) -> None:
         assert calibration is not None and isinstance(calibration.decoded, NumericFrame)
         assert calibration.decoded.shape == (3, 3)
         assert calibration.decoded.values[-1] == 8.0
+        assert calibration.stream.attributes["calibration_digest"] == "c" * 64
+        assert calibration.metadata["attributes"]["calibration_declaration"] is True
+        profile = calibration.metadata["attributes"]["calibration"]
+        assert profile["calibration_digest"] == "c" * 64
+        assert profile["width_px"] == 3
+        assert profile["height_px"] == 2
+        translation = reader.seek("cameras.overview.extrinsics.translation", generation=1, tick=1)
+        assert translation is not None and isinstance(translation.decoded, NumericFrame)
+        assert translation.decoded.shape == (3,)
+        assert translation.decoded.values == pytest.approx((0.1, 0.2, 0.3))
+        quaternion = reader.seek("cameras.overview.extrinsics.quaternion_xyzw", generation=1, tick=1)
+        assert quaternion is not None and isinstance(quaternion.decoded, NumericFrame)
+        assert quaternion.decoded.shape == (4,)
+        assert quaternion.decoded.values == (0.0, 0.0, 0.0, 1.0)
+
+
+def test_dynamic_calibration_profile_is_read_from_record_metadata_not_stream_defaults(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "dynamic-calibration.fsr", dynamic_calibration=True)
+    with ReplayReader.open(path) as reader:
+        intrinsics = reader.seek("cameras.overview.intrinsics", generation=2, tick=0, mode="exact")
+        rgb = reader.seek("cameras.overview.rgb", generation=2, tick=0, mode="exact")
+        assert intrinsics is not None and rgb is not None
+        initial_digest = intrinsics.stream.attributes["calibration_digest"]
+        attributes = intrinsics.metadata["attributes"]
+        profile = attributes["calibration"]
+        assert initial_digest == "c" * 64
+        assert attributes["calibration_declaration"] is True
+        assert attributes["calibration_digest"] == profile["calibration_digest"] == "d" * 64
+        assert profile["horizontal_fov_degrees"] == 60.0
+        assert rgb.metadata["generation"] == intrinsics.metadata["generation"] == 2
+        assert rgb.metadata["attributes"]["calibration_digest"] == profile["calibration_digest"]
+        assert isinstance(intrinsics.decoded, NumericFrame)
+        assert intrinsics.decoded.values == tuple(float(value) for value in range(10, 19))
 
 
 def test_reader_close_is_idempotent_and_use_after_close_fails(tmp_path: Path) -> None:

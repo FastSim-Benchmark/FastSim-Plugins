@@ -224,10 +224,24 @@ def classify_stream(stream: StreamDefinition) -> StreamKind:
         "calibration",
         "control.authored",
         "control.applied",
+        "control.submitted",
+        "control.rejected",
+        "control.events",
+        "control.results",
         "control.result",
     }:
         return cast(StreamKind, raw_kind)
     schema = stream.record_schema_id
+    control_schema_kinds: dict[str, StreamKind] = {
+        "fastsim-control/1": "control.authored",
+        "fastsim-applied-control-frame/1": "control.applied",
+        "fastsim-control-submission-attempt/1": "control.submitted",
+        "fastsim-control-admission-failure/1": "control.rejected",
+        "fastsim-control-event/1": "control.events",
+        "fastsim-control-result/1": "control.results",
+    }
+    if schema in control_schema_kinds:
+        return control_schema_kinds[schema]
     if schema.startswith("sensor.camera.rgb"):
         return "media"
     if "intrinsics" in schema or "extrinsics" in schema:

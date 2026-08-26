@@ -17,27 +17,31 @@ from fastsim_model_reference_remote.transport import ReferenceTcpTransport
 from fastsim_model_reference_remote.wire import request_from_mapping, response_to_mapping
 
 
-def test_catalog_preserves_released_components_and_publishes_0_1_3() -> None:
+def test_catalog_preserves_released_components_and_publishes_a10_preset() -> None:
     catalog = component_index().parent
     expected = {
         "adapter-0.1.0.yaml": "a8d8a6611a281529094ed72d7edc66d80cf506f50eacd277b173fcaf5316985d",
         "adapter-0.1.1.yaml": "f3eb758a8058d6f3daf0a22020f6c474c24d9f57b6c5b9612b050140341528ea",
         "adapter-0.1.2.yaml": "609e544ae4421191ba09bdff705276c93ef1a82bc1cda0dbab1f92d40fbd15cd",
-        "adapter.yaml": "0f8cecef6ab9875d3284073a964d91739849f0180a05333334dc12f0e75381b7",
+        "adapter-0.1.3.yaml": "0f8cecef6ab9875d3284073a964d91739849f0180a05333334dc12f0e75381b7",
+        "adapter.yaml": "53230fac2ebe567bc5f08eed3e83d3b7ac0063d5892ff11bfcaa5051a5d921f1",
         "transport-0.1.0.yaml": "b773f4ec5aa26116090ff045b945d416b69396c64cf46a8cc46a2a3e87c4a0ce",
         "transport-0.1.1.yaml": "521f94cb9afc14099bf0def0ba6c028b5a4754e19a49af3283b7ea4b93d37d5f",
         "transport-0.1.2.yaml": "55f7a3490ac48505141b980c4d3295e1e88251a020e1cc80c0ccae5db9964cd4",
-        "transport.yaml": "21042289cfa7df587435b4cc90954a1c16b20b8a9cc705181107ce788145a7c3",
+        "transport-0.1.3.yaml": "21042289cfa7df587435b4cc90954a1c16b20b8a9cc705181107ce788145a7c3",
+        "transport.yaml": "4063f06b963423d84d27005fcdc94d8c93b74b4edb3a8392b75649bb4a968133",
         "preset-0.1.0.yaml": "247c75e0c5f0767c09f328f4eccb9f1d95db1e1d58cfcf01d13e29833ad3ee1a",
         "preset-0.1.1.yaml": "66493a5058e2429a44aa6f6c644599220d5e7a0368325b422170e1348d29952d",
         "preset-0.1.2.yaml": "b34579acccb26447f232064d861d3687d81d2cdd89d157197a9d13d97d68a5a4",
-        "preset.yaml": "e5c3a16e35ee6679c40051507f20e13d47ebd9cf68c148a294368961447ea7dc",
+        "preset-0.1.3.yaml": "e5c3a16e35ee6679c40051507f20e13d47ebd9cf68c148a294368961447ea7dc",
+        "preset.yaml": "eb27cc8bcbf9301e11d9fb433265c60d3ca582c680323d9613ddbe7e89d06f83",
     }
     index = component_index().read_text(encoding="utf-8")
     for name, digest in expected.items():
         assert hashlib.sha256((catalog / name).read_bytes()).hexdigest() == digest
         assert digest in index
-    assert index.count("stable: 0.1.3") == 3
+    assert index.count("stable: 0.1.3") == 0
+    assert index.count("stable: 0.1.4") == 3
 
 
 def _observation(sequence: int = 1) -> ObservationView:

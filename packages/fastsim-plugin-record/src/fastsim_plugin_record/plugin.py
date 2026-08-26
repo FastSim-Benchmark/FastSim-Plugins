@@ -10,12 +10,18 @@ from collections.abc import Mapping
 from contextlib import suppress
 from enum import Enum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from fastsim.api.recording import RunCompletionRequest
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
+from fastsim.runtime import SubscriptionOverflowPolicy
 
 from ._contract import PLUGIN_ID, PLUGIN_VERSION
+from .channels import (
+    ObservationCapturePlan,
+    ObservationChannelConfigurationError,
+    build_observation_capture_plan,
+)
 from .config import RecordConfig, RecordConfigurationError
 from .lanes import BoundedLane
 from .lifecycle import FinalizerRegistrationRequest, FinalizerResult
@@ -28,12 +34,12 @@ from .pumps import (
     CapturePump,
     ControlTranslator,
     FailureLatch,
-    ObservationTranslator,
+    ObservationChannelTranslator,
     TerminalCutTracker,
     translate_event,
     translate_lifecycle,
 )
-from .streams import control_streams, lifecycle_stream, numeric_observation_stream, plugin_event_stream
+from .streams import control_streams, lifecycle_stream, plugin_event_stream
 from .worker import RecordWorker, WriterSummary
 
 _SERVICE_IDS = {
@@ -61,6 +67,7 @@ class RecordPlugin:
         self._lanes: dict[LaneName, BoundedLane] = {}
         self._stream_lanes: dict[str, BoundedLane] = {}
         self._worker: RecordWorker | None = None
+        self._observation_translator: ObservationChannelTranslator | None = None
         self._pumps: list[CapturePump] = []
         self._subscriptions: list[Any] = []
         self._failures = FailureLatch()
@@ -98,14 +105,15 @@ class RecordPlugin:
             output = self._require_service(context, "run.output")
             manifest_value = manifest_service.get()
             manifest = _manifest_mapping(manifest_value)
-            selected_numeric = (
-                frozenset()
-                if config.streams.observation_mode == "none"
-                else _selected_numeric_channels(config, manifest)
+            capture_plan = build_observation_capture_plan(
+                config,
+                manifest,
+                locked_channels=_locked_observation_demand(self._binding),
             )
             observations = None
-            if selected_numeric:
+            if capture_plan.enabled:
                 observations = self._require_service(context, "observations")
+                _validate_observation_scope(observations, capture_plan)
 
             critical_config = config.queues[LaneName.CRITICAL]
             lifecycle_subscription = lifecycle.subscribe(
@@ -132,10 +140,9 @@ class RecordPlugin:
             self._subscriptions.append(event_subscription)
             observation_subscription = None
             if observations is not None:
-                numeric_config = config.queues[LaneName.NUMERIC]
-                observation_subscription = observations.subscribe(
-                    capacity=numeric_config.max_items,
-                    overflow="disconnect",
+                observation_subscription = observations.subscribe_channels(
+                    capacity=_channel_subscription_capacity(config, capture_plan),
+                    overflow=SubscriptionOverflowPolicy.DISCONNECT,
                     replay_history=True,
                     from_record_sequence=1,
                 )
@@ -150,7 +157,7 @@ class RecordPlugin:
             write_lease = transaction.open_stream()
             self._write_lease = write_lease
 
-            streams = self._build_streams(config, include_numeric=bool(selected_numeric))
+            streams = self._build_streams(capture_plan)
             lanes = self._build_lanes(config, streams)
             worker = RecordWorker(
                 lease=write_lease,
@@ -171,11 +178,13 @@ class RecordPlugin:
                 self._pump(SOURCE_EVENTS, event_subscription, translate_event),
             ]
             if observation_subscription is not None:
+                observation_translator = ObservationChannelTranslator(capture_plan)
+                self._observation_translator = observation_translator
                 pumps.append(
                     self._pump(
                         SOURCE_OBSERVATIONS,
                         observation_subscription,
-                        ObservationTranslator(selected_numeric),
+                        observation_translator,
                     )
                 )
             self._pumps = pumps
@@ -231,6 +240,8 @@ class RecordPlugin:
                 if cut is None:
                     raise RuntimeError("Record did not receive TerminalSemanticCut")
                 await self._close_pumps(deadline)
+                if self._observation_translator is not None:
+                    self._observation_translator.validate_terminal()
                 worker = self._require_worker()
                 worker.request_finalize(
                     last_record_sequence=cut.record_sequence,
@@ -372,14 +383,13 @@ class RecordPlugin:
             raise RecordConfigurationError(
                 "Record source masking is not yet config-derived; lifecycle/events/control must remain true"
             )
-        if config.streams.cameras:
+        non_unit_cadence = any(
+            selection.every_n_samples != 1 for selection in config.streams.observations.values()
+        ) or any(selection.every_n_samples != 1 for selection in config.streams.cameras.values())
+        if non_unit_cadence:
             raise RecordConfigurationError(
-                "camera recording requires Core per-channel stamped envelopes to preserve "
-                "numeric/media lane independence"
-            )
-        if any(selection.every_n_samples != 1 for selection in config.streams.observations.values()):
-            raise RecordConfigurationError(
-                "observation downsampling requires Core config-derived capture scheduling and is not yet connected"
+                "every_n_samples must be 1; capture cadence is locked by runtime.sensor_hz before "
+                "global observation sequence allocation"
             )
         if not config.finalize.preserve_incomplete:
             raise RecordConfigurationError(
@@ -397,18 +407,9 @@ class RecordPlugin:
             raise PluginContractError(f"Record service {name!r} has an incompatible service_id")
         return service
 
-    def _build_streams(
-        self,
-        config: RecordConfig,
-        *,
-        include_numeric: bool,
-    ) -> tuple[StreamSpec, ...]:
+    def _build_streams(self, capture_plan: ObservationCapturePlan) -> tuple[StreamSpec, ...]:
         streams: list[StreamSpec] = [lifecycle_stream(), plugin_event_stream(), *control_streams()]
-        if include_numeric:
-            required = config.streams.observation_mode == "all_numeric" or any(
-                selection.required for selection in config.streams.observations.values()
-            )
-            streams.append(numeric_observation_stream(required=required))
+        streams.extend(capture_plan.streams)
         return tuple(streams)
 
     @staticmethod
@@ -416,6 +417,8 @@ class RecordPlugin:
         result: dict[LaneName, BoundedLane] = {}
         for lane in LaneName:
             selected = tuple(stream for stream in streams if stream.lane is lane)
+            if not selected:
+                continue
             queue = config.queues[lane]
             result[lane] = BoundedLane(
                 lane,
@@ -550,8 +553,15 @@ def _summary_mapping(summary: WriterSummary) -> Mapping[str, Any]:
             "command_replayable": summary.command_replayable,
             "gap_count": summary.gap_count,
             "last_record_sequence": summary.last_record_sequence,
+            "lane_metrics": summary.lane_metrics,
+            "payload_bytes": summary.payload_bytes,
             "primary_integrity": summary.primary_integrity,
             "record_count": summary.record_count,
+            "timing": {
+                "batch_write_elapsed_s": summary.batch_write_elapsed_s,
+                "finalize_write_elapsed_s": summary.finalize_write_elapsed_s,
+                "readback_validation_elapsed_s": summary.readback_validation_elapsed_s,
+            },
         }
     )
 
@@ -576,21 +586,32 @@ def _manifest_mapping(value: object) -> Mapping[str, Any]:
     return projected
 
 
-def _selected_numeric_channels(config: RecordConfig, manifest: Mapping[str, Any]) -> frozenset[str]:
-    if config.streams.observation_mode == "explicit":
-        return frozenset(selection.channel for selection in config.streams.observations.values())
-    raw = manifest.get("observations", ())
-    if not isinstance(raw, tuple | list):
-        raise RuntimeError("Run manifest observations must be a sequence")
-    selected: set[str] = set()
-    for descriptor in raw:
-        if not isinstance(descriptor, Mapping):
-            raise RuntimeError("Run manifest observation descriptor must be a mapping")
-        key = descriptor.get("key")
-        schema = descriptor.get("schema")
-        if type(key) is str and type(schema) is str and not schema.startswith("sensor.camera."):
-            selected.add(key)
-    return frozenset(selected)
+def _channel_subscription_capacity(config: RecordConfig, plan: ObservationCapturePlan) -> int:
+    active_lanes = {route.lane for route in plan.routes.values()}
+    capacities = [config.queues[lane].max_items for lane in active_lanes]
+    if not capacities:
+        raise ObservationChannelConfigurationError("observation capture plan has no active lanes")
+    bootstrap_floor = min(65_536, len(plan.routes) + 1)
+    return max(bootstrap_floor, min(capacities))
+
+
+def _validate_observation_scope(observations: object, plan: ObservationCapturePlan) -> None:
+    channels = getattr(observations, "channels", None)
+    if not isinstance(channels, tuple | list) or any(type(channel) is not str for channel in channels):
+        raise ObservationChannelConfigurationError("observations service has no exact scoped channel catalog")
+    if len(channels) != len(set(channels)) or frozenset(channels) != plan.channels:
+        raise ObservationChannelConfigurationError(
+            "Record capture plan differs from its locked observations service scope"
+        )
+
+
+def _locked_observation_demand(binding: PluginBinding) -> tuple[str, ...] | None:
+    raw = binding.requirements.get("observation_demand")
+    if raw is None:
+        return None
+    if not isinstance(raw, tuple | list) or any(type(channel) is not str or not channel for channel in raw):
+        raise ObservationChannelConfigurationError("plugin binding has malformed locked observation demand")
+    return tuple(cast(str, channel) for channel in raw)
 
 
 __all__ = ("RecordPlugin",)

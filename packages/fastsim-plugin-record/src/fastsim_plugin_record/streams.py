@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import MappingProxyType
+from typing import Any
 
-from .codecs import encode_portable_json
+from .codecs import Float64LEEncoder, RGB24Encoder, encode_portable_json
 from .model import LaneName, StreamSpec
 
 CONTROL_AUTHORED_STREAM_ID = "control.authored"
@@ -24,6 +26,11 @@ CONTROL_SUBMITTED_STREAM_ID = "control.submitted"
 CONTROL_REJECTED_STREAM_ID = "control.rejected"
 CONTROL_EVENT_STREAM_ID = "control.events"
 CONTROL_RESULT_STREAM_ID = "control.results"
+
+CAMERA_RGB_SCHEMA_ID = "sensor.camera.rgb/1"
+CAMERA_INTRINSICS_SCHEMA_ID = "sensor.camera.intrinsics/1"
+CAMERA_TRANSLATION_SCHEMA_ID = "sensor.camera.extrinsics-translation/1"
+CAMERA_QUATERNION_XYZW_SCHEMA_ID = "sensor.camera.extrinsics-quaternion-xyzw/1"
 
 
 def _encode_chunk(value: object) -> bytes:
@@ -96,6 +103,137 @@ def numeric_observation_stream(*, required: bool) -> StreamSpec:
     )
 
 
+def camera_rgb_stream(
+    camera_name: str,
+    *,
+    channel: str,
+    shape: tuple[int, int, int],
+    required: bool,
+    calibration: Mapping[str, Any],
+) -> StreamSpec:
+    attributes = {
+        "calibration_digest": calibration["calibration_digest"],
+        "camera": camera_name,
+        "channel": channel,
+        "color_space": "srgb",
+        "dtype": "uint8",
+        "kind": "media",
+        "layout": "HWC",
+        "pixel_convention": calibration["pixel_convention"],
+        "shape": shape,
+    }
+    return StreamSpec(
+        stream_id=f"cameras.{camera_name}.rgb",
+        schema_id=CAMERA_RGB_SCHEMA_ID,
+        lane=LaneName.MEDIA,
+        required=required,
+        schema_document=MappingProxyType({"schema": "sensor.camera.rgb@1"}),
+        media_type="image/rgb",
+        payload_codec="rgb24-srgb",
+        attributes=attributes,
+        encoder=RGB24Encoder(shape),
+    )
+
+
+def camera_intrinsics_stream(
+    camera_name: str,
+    *,
+    channel: str,
+    required: bool,
+    calibration: Mapping[str, Any],
+) -> StreamSpec:
+    return _camera_float64_stream(
+        stream_id=f"cameras.{camera_name}.intrinsics",
+        schema_id=CAMERA_INTRINSICS_SCHEMA_ID,
+        schema="sensor.camera.intrinsics@1",
+        channel=channel,
+        camera_name=camera_name,
+        shape=(3, 3),
+        unit="pixel",
+        required=required,
+        calibration=calibration,
+    )
+
+
+def camera_translation_stream(
+    camera_name: str,
+    *,
+    channel: str,
+    required: bool,
+    calibration: Mapping[str, Any],
+) -> StreamSpec:
+    return _camera_float64_stream(
+        stream_id=f"cameras.{camera_name}.extrinsics.translation",
+        schema_id=CAMERA_TRANSLATION_SCHEMA_ID,
+        schema="sensor.camera.extrinsics-translation@1",
+        channel=channel,
+        camera_name=camera_name,
+        shape=(3,),
+        unit="m",
+        required=required,
+        calibration=calibration,
+        extra={"transform": "T_world_from_camera_optical_cv"},
+    )
+
+
+def camera_quaternion_xyzw_stream(
+    camera_name: str,
+    *,
+    channel: str,
+    required: bool,
+    calibration: Mapping[str, Any],
+) -> StreamSpec:
+    return _camera_float64_stream(
+        stream_id=f"cameras.{camera_name}.extrinsics.quaternion_xyzw",
+        schema_id=CAMERA_QUATERNION_XYZW_SCHEMA_ID,
+        schema="sensor.camera.extrinsics-quaternion-xyzw@1",
+        channel=channel,
+        camera_name=camera_name,
+        shape=(4,),
+        unit="dimensionless",
+        required=required,
+        calibration=calibration,
+        extra={"quaternion_order": "xyzw", "transform": "T_world_from_camera_optical_cv"},
+    )
+
+
+def _camera_float64_stream(
+    *,
+    stream_id: str,
+    schema_id: str,
+    schema: str,
+    channel: str,
+    camera_name: str,
+    shape: tuple[int, ...],
+    unit: str,
+    required: bool,
+    calibration: Mapping[str, Any],
+    extra: Mapping[str, Any] | None = None,
+) -> StreamSpec:
+    attributes: dict[str, Any] = {
+        "calibration_digest": calibration["calibration_digest"],
+        "camera": camera_name,
+        "channel": channel,
+        "dtype": "float64",
+        "kind": "calibration",
+        "shape": shape,
+        "unit": unit,
+    }
+    if extra is not None:
+        attributes.update(extra)
+    return StreamSpec(
+        stream_id=stream_id,
+        schema_id=schema_id,
+        lane=LaneName.NUMERIC,
+        required=required,
+        schema_document=MappingProxyType({"schema": schema}),
+        media_type="application/octet-stream",
+        payload_codec="float64-le",
+        attributes=attributes,
+        encoder=Float64LEEncoder(shape),
+    )
+
+
 def other_control_streams() -> tuple[StreamSpec, ...]:
     return (
         _critical_json_stream(
@@ -152,6 +290,10 @@ def _critical_json_stream(stream_id: str, schema_id: str, media_type: str) -> St
 
 
 __all__ = (
+    "CAMERA_INTRINSICS_SCHEMA_ID",
+    "CAMERA_QUATERNION_XYZW_SCHEMA_ID",
+    "CAMERA_RGB_SCHEMA_ID",
+    "CAMERA_TRANSLATION_SCHEMA_ID",
     "CONTROL_APPLIED_MEDIA_TYPE",
     "CONTROL_APPLIED_PAYLOAD_CODEC",
     "CONTROL_APPLIED_SCHEMA_ID",
@@ -167,6 +309,10 @@ __all__ = (
     "LIFECYCLE_STREAM_ID",
     "OBSERVATION_NUMERIC_STREAM_ID",
     "PLUGIN_EVENT_STREAM_ID",
+    "camera_intrinsics_stream",
+    "camera_quaternion_xyzw_stream",
+    "camera_rgb_stream",
+    "camera_translation_stream",
     "control_applied_stream",
     "control_authored_stream",
     "control_streams",

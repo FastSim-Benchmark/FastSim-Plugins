@@ -13,20 +13,27 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.2.3` aligns Record with FastSim Core `0.1.0a8` and
+Version `0.3.0` aligns Record with FastSim Core `0.1.0a10` and
 `fastsim-recording-format==0.1.1`. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. Real-backend DROID
 recording and cross-backend Replay are tracked by the separate integration gate.
 
-The `0.2.3` release changes package compatibility only; recording behavior is unchanged
-from `0.2.2`. The catalog retains the `0.1.0`, `0.2.0`, `0.2.1`, and `0.2.2`
-manifests for existing locks, while new compilation selects `0.2.3`.
+The `0.3.0` release adds ordered per-channel observation capture and native FSR camera
+streams. Within each calibration epoch, RGB, intrinsics, world translation, and world
+quaternion records share the corresponding calibration digest while retaining
+independent stream sequences. Descriptor drift, missing required samples, or an
+invalid calibration contract fails closed. The catalog retains
+all manifests through `0.2.3` for existing locks, while new compilation selects `0.3.0`.
 
-Camera capture is also intentionally rejected for now. It requires Core to publish
-individually stamped camera-channel envelopes so numeric and media lanes can remain
-independent without duplicating a global recording sequence.
+Calibration is tracked independently for every camera and Runtime generation. RGB and
+extrinsics may forward-reference a new digest only within the same committed tick; the
+matching intrinsics sample must declare it before the next tick, reset barrier, or
+terminal cut. Every intrinsics record carries the complete bounded calibration profile
+in record metadata, while its payload carries the actual K matrix. Offline Replay can
+therefore reconstruct generation-to-digest calibration without relying on the stream's
+initial attributes.
 
 ## Installation
 
@@ -34,9 +41,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a8" \
+python -m pip install "fastsim==0.1.0a10" \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.2.3"
+  "fastsim-plugin-record==0.3.0"
 ```
 
 For a source checkout:
@@ -109,7 +116,14 @@ plugins:
               channel: robot.joint_position
               required: true
               every_n_samples: 1
-        cameras: {}
+        cameras:
+          overview:
+            rgb: sensors.overview.camera.rgb
+            intrinsics: sensors.overview.camera.intrinsics
+            translation: sensors.overview.camera.extrinsics.translation
+            quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
       queues:
         critical:
           max_items: 4096
@@ -133,9 +147,15 @@ plugins:
         postprocessors: {}
 ```
 
+The camera alias creates `cameras.overview.rgb`, `cameras.overview.intrinsics`,
+`cameras.overview.extrinsics.translation`, and
+`cameras.overview.extrinsics.quaternion_xyzw` streams in the FSR file. Capture cadence
+is configured through Core `runtime.sensor_hz` and `rate_policy`, before a global
+record sequence is allocated. Consequently `every_n_samples` is fixed to `1` in this
+release; values above `1` fail validation rather than creating sequence holes.
+
 `lifecycle`, `events`, and `control` currently must remain `true`; the global capture
-source mask is compiled before plugin startup. Observation downsampling values other
-than `every_n_samples: 1`, camera entries, postprocessors, and
+source mask is compiled before plugin startup. Postprocessors and
 `preserve_incomplete: false` fail during `prepare` instead of being silently ignored.
 
 Lossy policies (`degrade_recording`, `drop_oldest`, and `drop_newest`) are valid only
@@ -150,17 +170,25 @@ Record uses three bounded lanes:
 | --- | --- | --- |
 | `critical` | lifecycle, control audit, control results, plugin events | `fail_run` only |
 | `numeric` | selected non-media observations | lossless or declared optional loss |
-| `media` | camera and other large media envelopes | reserved until stamped camera envelopes land |
+| `media` | selected RGB camera envelopes | lossless or declared optional loss |
 
-Each subscription has a dedicated pump. A pump validates an immutable, already
-stamped envelope and calls non-waiting `try_publish`; it performs no encoding,
+Each source has a dedicated pump. Selected observations share one ordered per-channel
+subscription. A pump validates an immutable, already stamped envelope and calls
+non-waiting `try_publish`; it performs no encoding,
 compression, hashing, file access, or worker join. Lifecycle, plugin events, and
 observations request atomic history-plus-live subscriptions from global recording
 sequence `1`, so activity published before Record's `prepare` boundary is not lost.
 Control subscribes before control producers start.
 
+The component Manifest declares Record as the sole ordered capture owner through
+`recording_sources`. Core assigns contiguous `capture_sequence` values only to the
+selected observation channels and generation barriers; Record uses that sequence for
+source continuity and the terminal fence. The independent live `channel_sequence` is
+retained only as diagnostic metadata and never determines persistence continuity.
+
 One worker thread owns the opaque write lease. It merges all lanes by global sequence,
-encodes payloads, and writes bounded batches. A batch is flushed when any configured
+encodes payloads, and writes bounded batches. Immutable packed RGB buffers are passed
+to FSR as read-only byte views without a second Record-side image copy. A batch is flushed when any configured
 limit is reached:
 
 - item count;
@@ -173,6 +201,12 @@ queue overflow is latched as a fatal recording error. An enabled-only monitor tu
 latched pump, lane, or worker error into one normal Core completion request. If another
 source already won completion, the required finalizer still reports the failure and
 prevents false success.
+
+The finalizer summary reports payload bytes, batch/finalize/readback elapsed time, and
+per-active-lane capacity, depth, high-water mark, enqueue/dequeue, loss, failure, and
+degradation counters. These values come from existing lane counters and batch
+boundaries; no per-tick timer is added. With no selected observations or cameras,
+Record creates neither a numeric nor a media lane and performs no observation polling.
 
 ## Output, validation, and failure behavior
 
@@ -225,7 +259,10 @@ python -m build
 ```
 
 The current package suite covers bounded overload and exact gaps, concurrent loss
-accounting, global ordered merge, reset-generation seek, all four batch-flush paths,
+accounting, out-of-order concurrent source arrival, global ordered merge,
+per-channel reset barriers, RGB no-copy worker encoding, exact RGB/K/translation/
+quaternion FSR output, zero media-lane allocation when cameras are disabled,
+reset-generation seek, all four batch-flush paths,
 slow and stalled writers, worker-only encoding, startup-history replay against real
 Core source objects, exact terminal cuts, normal/failed/cancelled/stopped completion,
 required-finalizer precedence, finalizer timeout, capture-failure propagation,

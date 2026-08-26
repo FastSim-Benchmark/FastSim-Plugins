@@ -1,5 +1,5 @@
 PLUGIN_ID = "plugin://fastsim/model"
-PLUGIN_VERSION = "0.2.3"
+PLUGIN_VERSION = "0.2.4"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 __all__ = ("PLUGIN_API_VERSION", "PLUGIN_ID", "PLUGIN_VERSION")

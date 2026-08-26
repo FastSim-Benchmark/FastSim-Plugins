@@ -6,9 +6,11 @@ import base64
 import dataclasses
 import json
 import math
+import struct
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 
 def encode_portable_json(value: object) -> bytes:
@@ -21,6 +23,105 @@ def encode_portable_json(value: object) -> bytes:
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class RGB24Encoder:
+    """Worker-side zero-copy projection of one immutable RGB observation."""
+
+    shape: tuple[int, int, int]
+
+    def __post_init__(self) -> None:
+        height, width, channels = self.shape
+        if height < 1 or width < 1 or channels != 3:
+            raise ValueError("RGB24Encoder shape must be [positive height, positive width, 3]")
+
+    def __call__(self, envelope: object) -> memoryview:
+        sample = _channel_sample(envelope)
+        _require_sample_contract(sample, dtype="uint8", shape=self.shape)
+        value = getattr(sample, "value", None)
+        try:
+            view = memoryview(cast(Any, value))
+        except TypeError as error:
+            raise TypeError("RGB observation value must expose an immutable buffer") from error
+        if not view.readonly:
+            raise TypeError("RGB observation buffer must be immutable")
+        if not view.c_contiguous:
+            raise TypeError("RGB observation buffer must be C-contiguous")
+        expected = _shape_product(self.shape)
+        if view.nbytes != expected:
+            raise ValueError(f"RGB observation contains {view.nbytes} bytes; expected {expected}")
+        try:
+            byte_view = (
+                view if view.ndim == 1 and view.itemsize == 1 and view.format in {"B", "b", "c"} else view.cast("B")
+            )
+        except (TypeError, ValueError) as error:
+            raise TypeError("RGB observation buffer cannot be viewed as packed bytes") from error
+        if not byte_view.readonly or byte_view.nbytes != expected:
+            raise TypeError("RGB observation byte view changed immutability or size")
+        return byte_view
+
+
+@dataclass(frozen=True, slots=True)
+class Float64LEEncoder:
+    """Worker-side deterministic little-endian encoding for calibration arrays."""
+
+    shape: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        if not self.shape or any(type(size) is not int or size < 1 for size in self.shape):
+            raise ValueError("Float64LEEncoder shape must contain positive exact integers")
+
+    def __call__(self, envelope: object) -> bytes:
+        sample = _channel_sample(envelope)
+        _require_sample_contract(sample, dtype="float64", shape=self.shape)
+        values = tuple(_flatten_finite_floats(getattr(sample, "value", None)))
+        expected = _shape_product(self.shape)
+        if len(values) != expected:
+            raise ValueError(f"float64 observation contains {len(values)} values; expected {expected}")
+        return struct.pack(f"<{expected}d", *values)
+
+
+def _channel_sample(envelope: object) -> object:
+    sample = getattr(envelope, "sample", None)
+    if sample is None:
+        raise TypeError("observation channel envelope has no sample")
+    return sample
+
+
+def _require_sample_contract(sample: object, *, dtype: str, shape: tuple[int, ...]) -> None:
+    observed_dtype = getattr(sample, "dtype", None)
+    observed_shape = getattr(sample, "shape", None)
+    if observed_dtype != dtype:
+        raise TypeError(f"observation dtype {observed_dtype!r} does not match {dtype!r}")
+    if not isinstance(observed_shape, tuple | list) or tuple(observed_shape) != shape:
+        raise TypeError(f"observation shape {observed_shape!r} does not match {shape!r}")
+
+
+def _shape_product(shape: tuple[int, ...]) -> int:
+    result = 1
+    for size in shape:
+        result *= size
+    return result
+
+
+def _flatten_finite_floats(value: object) -> list[float]:
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    pending = [value]
+    result: list[float] = []
+    while pending:
+        item = pending.pop()
+        if isinstance(item, tuple | list):
+            pending.extend(reversed(item))
+            continue
+        if not isinstance(item, int | float) or isinstance(item, bool):
+            raise TypeError("float64 observation values must be finite numbers")
+        number = float(item)
+        if not math.isfinite(number):
+            raise ValueError("float64 observation values must be finite")
+        result.append(number)
+    return result
 
 
 def _plain(value: object) -> Any:
@@ -53,4 +154,4 @@ def _plain(value: object) -> Any:
     raise TypeError(f"unsupported portable Record value type {type(value).__name__}")
 
 
-__all__ = ("encode_portable_json",)
+__all__ = ("Float64LEEncoder", "RGB24Encoder", "encode_portable_json")

@@ -44,7 +44,7 @@ packages/fastsim-plugin-example/
 name = "fastsim-plugin-example"
 version = "0.1.0"
 requires-python = ">=3.11,<3.13"
-dependencies = ["fastsim==0.1.0a8"]
+dependencies = ["fastsim==0.1.0a10"]
 
 [project.entry-points."fastsim.components"]
 "fastsim.example" = "fastsim_plugin_example.catalog:component_index"

@@ -11,6 +11,13 @@ from typing import Any, Protocol, cast
 from fastsim.api.recording import TerminalSemanticCut
 from fastsim_recording_format import GapRecord
 
+from .channels import (
+    CalibrationProfile,
+    ObservationCapturePlan,
+    ObservationChannelConfigurationError,
+    ObservationChannelRoute,
+    calibration_profile,
+)
 from .lanes import BoundedLane
 from .model import CaptureItem, ImmutableEnvelope, PublishStatus
 from .streams import (
@@ -29,6 +36,8 @@ SOURCE_LIFECYCLE = "lifecycle"
 SOURCE_CONTROL = "control"
 SOURCE_EVENTS = "events"
 SOURCE_OBSERVATIONS = "observations"
+OBSERVATION_CHANNEL_ENVELOPE_SCHEMA = "fastsim.observation-channel-envelope/v2"
+OBSERVATION_CHANNEL_BARRIER_SCHEMA = "fastsim.observation-channel-generation-barrier/v2"
 
 
 class Subscription(Protocol):
@@ -186,10 +195,12 @@ class CapturePump:
                 emission = self._translate(raw)
                 if emission.source != self._source:
                     raise RuntimeError("subscription translator changed its source identity")
-                if isinstance(emission.capture, GapRecord):
-                    raise RuntimeError(f"required {self._source} source exposed an upstream gap")
                 lane = self._lane_for(emission.capture.stream_id)
-                status = lane.try_publish(emission.capture)
+                status = (
+                    lane.try_publish_gap(emission.capture)
+                    if isinstance(emission.capture, GapRecord)
+                    else lane.try_publish(emission.capture)
+                )
                 if status not in {PublishStatus.ACCEPTED, PublishStatus.DROPPED, PublishStatus.DEGRADED}:
                     raise RuntimeError(f"Record {lane.name.value} lane rejected {self._source}: {status.value}")
                 self._tracker.report(self._source, emission.source_sequence)
@@ -265,6 +276,23 @@ class SelectedObservationEnvelope:
     barrier: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SelectedObservationChannelEnvelope:
+    run_id: str
+    generation: int
+    sim_tick: int
+    sim_time_s: float
+    observation_sequence: int | None
+    channel_sequence: int
+    capture_sequence: int
+    captured_monotonic_ns: int
+    schema_version: str
+    channel: str | None
+    values: tuple[tuple[str, object], ...]
+    barrier: bool
+    previous_generation: int | None = None
+
+
 class ObservationTranslator:
     def __init__(self, selected_channels: frozenset[str]) -> None:
         self._selected_channels = selected_channels
@@ -316,6 +344,297 @@ class ObservationTranslator:
             {"barrier": barrier},
         )
         return PumpEmission(capture, SOURCE_OBSERVATIONS, source_sequence)
+
+
+class ObservationChannelTranslator:
+    """Route one Core-stamped channel item without encoding or local downsampling."""
+
+    def __init__(self, plan: ObservationCapturePlan) -> None:
+        if not isinstance(plan, ObservationCapturePlan) or not plan.enabled:
+            raise ValueError("ObservationChannelTranslator requires a non-empty capture plan")
+        self._routes = plan.routes
+        self._stream_sequences: dict[str, int] = {}
+        self._generation: int | None = None
+        self._last_tick: int | None = None
+        self._generation_requires_manifest_calibration = True
+        self._camera_calibrations: dict[str, dict[str, _CameraCalibrationFact]] = {}
+        self._pending_camera_digests: dict[str, tuple[int, str]] = {}
+
+    def __call__(self, value: object) -> PumpEmission:
+        if isinstance(value, PumpEmission):
+            return value
+        if getattr(value, "sample", None) is None:
+            return self._barrier(value)
+        record_sequence = _positive(getattr(value, "record_sequence", None), "channel record_sequence")
+        channel_sequence = _positive(getattr(value, "channel_sequence", None), "channel sequence")
+        capture_sequence = _positive(getattr(value, "capture_sequence", None), "channel capture sequence")
+        schema_version = str(getattr(value, "schema_version", ""))
+        if schema_version != OBSERVATION_CHANNEL_ENVELOPE_SCHEMA:
+            raise RuntimeError(
+                f"channel envelope schema {schema_version!r} is not {OBSERVATION_CHANNEL_ENVELOPE_SCHEMA!r}"
+            )
+        generation = _positive(getattr(value, "generation", None), "channel generation")
+        self._accept_generation(generation)
+        tick = _nonnegative(getattr(value, "sim_tick", None), "channel tick")
+        self._accept_tick(tick)
+        sim_time = _optional_nonnegative_float(getattr(value, "sim_time_s", None))
+        if sim_time is None:
+            raise RuntimeError("channel simulation time is unavailable")
+        sample = cast(Any, value).sample
+        channel = _sample_channel(sample)
+        try:
+            route = self._routes[channel]
+        except KeyError as error:
+            raise RuntimeError(f"observation channel feed exposed unselected channel {channel!r}") from error
+        _validate_channel_sample(value, sample, route)
+        stream_sequence = self._next_stream_sequence(route.stream_id)
+        estimated = _channel_estimated_size(sample, route)
+        attributes: dict[str, object] = {
+            "captured_monotonic_ns": _positive(
+                getattr(value, "captured_monotonic_ns", None),
+                "channel captured_monotonic_ns",
+            ),
+            "channel": channel,
+            "channel_sequence": channel_sequence,
+            "capture_sequence": capture_sequence,
+            "observation_sequence": _positive(
+                getattr(value, "sequence", None),
+                "channel observation sequence",
+            ),
+            "source_schema_version": schema_version,
+        }
+        if route.camera_name is not None:
+            calibration_digest = _sample_calibration_digest(sample)
+            attributes["calibration_digest"] = calibration_digest
+            attributes["camera"] = route.camera_name
+            attributes["camera_role"] = str(route.camera_role)
+            if getattr(sample, "value", None) is None:
+                if route.required:
+                    raise RuntimeError(f"required camera channel {channel!r} has no value")
+                gap = GapRecord(
+                    stream_id=route.stream_id,
+                    reason="sample_unavailable",
+                    first_record_sequence=record_sequence,
+                    last_record_sequence=record_sequence,
+                    first_source_sequence=stream_sequence,
+                    last_source_sequence=stream_sequence,
+                    generation=generation,
+                    first_tick=tick,
+                    last_tick=tick,
+                    item_count=1,
+                    byte_count=estimated,
+                )
+                return PumpEmission(gap, SOURCE_OBSERVATIONS, capture_sequence)
+            if route.camera_role == "intrinsics":
+                profile = self._declare_camera_calibration(
+                    route,
+                    sample,
+                    calibration_digest,
+                    generation=generation,
+                    tick=tick,
+                )
+                attributes["calibration"] = dict(profile)
+                attributes["calibration_declaration"] = True
+            elif route.camera_role == "rgb":
+                self._reference_camera_calibration(route, calibration_digest, tick=tick)
+            else:
+                self._reference_camera_calibration(route, calibration_digest, tick=tick)
+            payload: bytes | ImmutableEnvelope = ImmutableEnvelope(value)
+        else:
+            envelope = SelectedObservationChannelEnvelope(
+                run_id=str(getattr(value, "run_id", "")),
+                generation=generation,
+                sim_tick=tick,
+                sim_time_s=sim_time,
+                observation_sequence=_positive(
+                    getattr(value, "sequence", None),
+                    "channel observation sequence",
+                ),
+                channel_sequence=channel_sequence,
+                capture_sequence=capture_sequence,
+                captured_monotonic_ns=_positive(
+                    getattr(value, "captured_monotonic_ns", None),
+                    "channel captured_monotonic_ns",
+                ),
+                schema_version=schema_version,
+                channel=channel,
+                values=((channel, sample),),
+                barrier=False,
+            )
+            payload = ImmutableEnvelope(envelope)
+        capture = CaptureItem(
+            stream_id=route.stream_id,
+            record_sequence=record_sequence,
+            source_sequence=stream_sequence,
+            generation=generation,
+            tick=tick,
+            sim_time_s=sim_time,
+            payload=payload,
+            estimated_size_bytes=estimated,
+            attributes=attributes,
+        )
+        return PumpEmission(capture, SOURCE_OBSERVATIONS, capture_sequence)
+
+    def _barrier(self, value: object) -> PumpEmission:
+        previous = _positive(getattr(value, "previous_generation", None), "channel barrier previous_generation")
+        generation = _positive(getattr(value, "generation", None), "channel barrier generation")
+        if generation != previous + 1:
+            raise RuntimeError("channel barrier generations are not consecutive")
+        if self._generation is not None and previous != self._generation:
+            raise RuntimeError("channel barrier previous_generation differs from the active generation")
+        self.validate_terminal()
+        self._generation = generation
+        self._last_tick = None
+        self._generation_requires_manifest_calibration = False
+        self._camera_calibrations.clear()
+        self._pending_camera_digests.clear()
+        record_sequence = _positive(
+            getattr(value, "record_sequence", None),
+            "channel barrier record_sequence",
+        )
+        channel_sequence = _positive(
+            getattr(value, "channel_sequence", None),
+            "channel barrier sequence",
+        )
+        capture_sequence = _positive(
+            getattr(value, "capture_sequence", None),
+            "channel barrier capture sequence",
+        )
+        schema_version = str(getattr(value, "schema_version", ""))
+        if schema_version != OBSERVATION_CHANNEL_BARRIER_SCHEMA:
+            raise RuntimeError(
+                f"channel barrier schema {schema_version!r} is not {OBSERVATION_CHANNEL_BARRIER_SCHEMA!r}"
+            )
+        stream_sequence = self._next_stream_sequence(OBSERVATION_NUMERIC_STREAM_ID)
+        envelope = SelectedObservationChannelEnvelope(
+            run_id=str(getattr(value, "run_id", "")),
+            generation=generation,
+            sim_tick=0,
+            sim_time_s=0.0,
+            observation_sequence=None,
+            channel_sequence=channel_sequence,
+            capture_sequence=capture_sequence,
+            captured_monotonic_ns=_positive(
+                getattr(value, "captured_monotonic_ns", None),
+                "channel barrier captured_monotonic_ns",
+            ),
+            schema_version=schema_version,
+            channel=None,
+            values=(),
+            barrier=True,
+            previous_generation=previous,
+        )
+        capture = CaptureItem(
+            stream_id=OBSERVATION_NUMERIC_STREAM_ID,
+            record_sequence=record_sequence,
+            source_sequence=stream_sequence,
+            generation=generation,
+            tick=0,
+            sim_time_s=0.0,
+            payload=ImmutableEnvelope(envelope),
+            estimated_size_bytes=4096,
+            attributes={
+                "barrier": True,
+                "channel_sequence": channel_sequence,
+                "capture_sequence": capture_sequence,
+                "previous_generation": previous,
+            },
+        )
+        return PumpEmission(capture, SOURCE_OBSERVATIONS, capture_sequence)
+
+    def _next_stream_sequence(self, stream_id: str) -> int:
+        sequence = self._stream_sequences.get(stream_id, 0) + 1
+        self._stream_sequences[stream_id] = sequence
+        return sequence
+
+    def validate_terminal(self) -> None:
+        unresolved = {
+            camera: {"tick": tick, "calibration_digest": digest}
+            for camera, (tick, digest) in sorted(self._pending_camera_digests.items())
+        }
+        if unresolved:
+            raise RuntimeError(f"camera calibration references were never declared by intrinsics: {unresolved!r}")
+
+    def _accept_generation(self, generation: int) -> None:
+        if self._generation is None:
+            self._generation = generation
+            return
+        if generation != self._generation:
+            raise RuntimeError("camera observation generation changed without a generation barrier")
+
+    def _accept_tick(self, tick: int) -> None:
+        if self._last_tick is not None and tick < self._last_tick:
+            raise RuntimeError("camera observation tick moved backwards within one generation")
+        expired = {
+            camera: digest
+            for camera, (pending_tick, digest) in self._pending_camera_digests.items()
+            if pending_tick < tick
+        }
+        if expired:
+            raise RuntimeError(
+                f"camera calibration references crossed a committed tick before intrinsics declared them: {expired!r}"
+            )
+        self._last_tick = tick
+
+    def _declare_camera_calibration(
+        self,
+        route: ObservationChannelRoute,
+        sample: object,
+        digest: str,
+        *,
+        generation: int,
+        tick: int,
+    ) -> CalibrationProfile:
+        camera = _camera_name(route)
+        profile = _sample_calibration_profile(sample, route)
+        intrinsics = _intrinsics_values(sample)
+        pending = self._pending_camera_digests.get(camera)
+        if pending is not None and pending != (tick, digest):
+            raise RuntimeError(
+                f"camera {camera!r} intrinsics calibration_digest {digest!r} differs from "
+                f"the same-tick pending digest {pending[1]!r}"
+            )
+        declared = self._camera_calibrations.setdefault(camera, {})
+        fact = _CameraCalibrationFact(profile=profile, intrinsics=intrinsics)
+        previous = declared.get(digest)
+        if previous is not None:
+            if previous != fact:
+                raise RuntimeError(
+                    f"camera {camera!r} calibration_digest {digest!r} identifies different calibration facts"
+                )
+            return profile
+        if not declared:
+            if tick != 0:
+                raise RuntimeError(f"camera {camera!r} initial intrinsics must be declared at generation tick 0")
+            if self._generation_requires_manifest_calibration and (
+                digest != route.initial_calibration_digest or profile != route.initial_calibration_profile
+            ):
+                raise RuntimeError(
+                    f"camera {camera!r} generation {generation} initial intrinsics differ from the Manifest descriptor"
+                )
+        declared[digest] = fact
+        self._pending_camera_digests.pop(camera, None)
+        return profile
+
+    def _reference_camera_calibration(self, route: ObservationChannelRoute, digest: str, *, tick: int) -> None:
+        camera = _camera_name(route)
+        if digest in self._camera_calibrations.get(camera, {}):
+            return
+        pending = self._pending_camera_digests.get(camera)
+        if pending is None:
+            self._pending_camera_digests[camera] = (tick, digest)
+            return
+        if pending != (tick, digest):
+            raise RuntimeError(
+                f"camera {camera!r} has conflicting unresolved calibration references "
+                f"{pending!r} and {(tick, digest)!r}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class _CameraCalibrationFact:
+    profile: CalibrationProfile
+    intrinsics: tuple[float, ...]
 
 
 def translate_lifecycle(value: object) -> PumpEmission:
@@ -390,12 +709,13 @@ def _clock(committed: object) -> tuple[int, int, float]:
 
 
 def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
-    return {
+    targets: Mapping[str, int] = {
         SOURCE_LIFECYCLE: cut.lifecycle_sequence,
         SOURCE_CONTROL: cut.control_audit_sequence,
         SOURCE_EVENTS: cut.plugin_event_sequence,
         SOURCE_OBSERVATIONS: cut.observation_sequence,
-    }[source]
+    }
+    return targets[source]
 
 
 def _observation_value_bound(sample: object) -> int:
@@ -408,6 +728,162 @@ def _observation_value_bound(sample: object) -> int:
     if isinstance(value, bytes):
         return 2048 + ((len(value) + 2) // 3) * 4
     return 8192
+
+
+def _sample_channel(sample: object) -> str:
+    key = getattr(sample, "key", None)
+    channel = getattr(key, "value", key)
+    if type(channel) is not str or not channel:
+        raise RuntimeError("observation channel sample has no exact channel key")
+    return channel
+
+
+def _validate_channel_sample(
+    envelope: object,
+    sample: object,
+    route: ObservationChannelRoute,
+) -> None:
+    expected = {
+        "dtype": route.dtype,
+        "frame": route.frame,
+        "schema": route.schema,
+        "shape": route.shape,
+        "unit": route.unit,
+    }
+    for field, required in expected.items():
+        observed = getattr(sample, field, None)
+        if field == "shape" and isinstance(observed, tuple | list):
+            observed = tuple(observed)
+        if observed != required:
+            raise RuntimeError(
+                f"observation channel {route.channel!r} sample {field} {observed!r} differs from {required!r}"
+            )
+    entity = getattr(getattr(sample, "entity_id", None), "value", getattr(sample, "entity_id", None))
+    if entity != route.entity_id:
+        raise RuntimeError(
+            f"observation channel {route.channel!r} sample entity_id {entity!r} differs from {route.entity_id!r}"
+        )
+    envelope_values = (
+        getattr(envelope, "run_id", None),
+        getattr(envelope, "generation", None),
+        getattr(envelope, "sim_tick", None),
+        getattr(envelope, "sim_time_s", None),
+        getattr(envelope, "sequence", None),
+        getattr(envelope, "captured_monotonic_ns", None),
+    )
+    sample_values = (
+        getattr(sample, "run_id", None),
+        getattr(sample, "generation", None),
+        getattr(sample, "sim_tick", None),
+        getattr(sample, "sim_time_s", None),
+        getattr(sample, "sequence", None),
+        getattr(sample, "captured_monotonic_ns", None),
+    )
+    if envelope_values != sample_values:
+        raise RuntimeError(f"observation channel {route.channel!r} sample has a cross-envelope stamp")
+
+
+def _channel_estimated_size(sample: object, route: ObservationChannelRoute) -> int:
+    if route.camera_role == "rgb":
+        value = getattr(sample, "value", None)
+        size = getattr(value, "nbytes", None)
+        if type(size) is not int:
+            try:
+                size = memoryview(cast(Any, value)).nbytes
+            except TypeError:
+                size = _shape_byte_count(route.shape, route.dtype)
+        expected = _shape_byte_count(route.shape, route.dtype)
+        if value is not None and size != expected:
+            raise RuntimeError(f"camera channel {route.channel!r} buffer contains {size} bytes; expected {expected}")
+        if size > 67_108_864:
+            raise RuntimeError(f"camera channel {route.channel!r} exceeds the 64 MiB item cap")
+        return size
+    if route.camera_name is not None:
+        return _shape_byte_count(route.shape, route.dtype)
+    return min(67_108_864, max(4096, 4096 + _observation_value_bound(sample)))
+
+
+def _shape_byte_count(shape: tuple[int, ...], dtype: str) -> int:
+    item_size = {"uint8": 1, "float64": 8}.get(dtype)
+    if item_size is None:
+        raise RuntimeError(f"observation dtype {dtype!r} has no bounded Record item size")
+    result = item_size
+    for dimension in shape:
+        result *= dimension
+    return result
+
+
+def _sample_calibration_digest(sample: object) -> str:
+    provenance = getattr(sample, "provenance", None)
+    if not isinstance(provenance, Mapping):
+        raise RuntimeError("camera observation sample has no calibration provenance")
+    digest = provenance.get("calibration_digest")
+    if type(digest) is not str or len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+        raise RuntimeError("camera observation sample calibration_digest is invalid")
+    return digest
+
+
+def _sample_calibration_profile(sample: object, route: ObservationChannelRoute) -> CalibrationProfile:
+    provenance = getattr(sample, "provenance", None)
+    if not isinstance(provenance, Mapping):
+        raise RuntimeError("camera observation sample has no calibration provenance")
+    try:
+        profile = calibration_profile(provenance)
+    except ObservationChannelConfigurationError as error:
+        raise RuntimeError(str(error)) from error
+    width = provenance.get("width_px")
+    height = provenance.get("height_px")
+    initial = dict(route.initial_calibration_profile or ())
+    if width != initial.get("width_px") or height != initial.get("height_px"):
+        raise RuntimeError("camera runtime calibration dimensions differ from the locked stream shape")
+    near = provenance.get("near_plane_m")
+    far = provenance.get("far_plane_m")
+    fov = provenance.get("horizontal_fov_degrees")
+    if not _finite_number(near) or not _finite_number(far) or not 0.0 < float(cast(Any, near)) < float(cast(Any, far)):
+        raise RuntimeError("camera runtime calibration near/far planes are invalid")
+    if not _finite_number(fov) or not 0.0 < float(cast(Any, fov)) < 180.0:
+        raise RuntimeError("camera runtime calibration horizontal_fov_degrees is invalid")
+    expected = {
+        "distortion_model": "none",
+        "optical_frame_convention": "opencv",
+        "pixel_convention": "center",
+        "projection_model": "pinhole",
+    }
+    if any(provenance.get(field) != value for field, value in expected.items()):
+        raise RuntimeError("camera runtime calibration conventions differ from the portable camera contract")
+    if provenance.get("distortion_parameters") not in ((), []):
+        raise RuntimeError("camera runtime pinhole calibration distortion_parameters must be empty")
+    return profile
+
+
+def _intrinsics_values(sample: object) -> tuple[float, ...]:
+    value = getattr(sample, "value", None)
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        value = to_list()
+    pending = [value]
+    result: list[float] = []
+    while pending:
+        item = pending.pop()
+        if isinstance(item, tuple | list):
+            pending.extend(reversed(item))
+            continue
+        if not _finite_number(item):
+            raise RuntimeError("camera intrinsics must contain finite numbers")
+        result.append(float(cast(Any, item)))
+    if len(result) != 9:
+        raise RuntimeError("camera intrinsics must contain exactly 9 values")
+    return tuple(result)
+
+
+def _finite_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _camera_name(route: ObservationChannelRoute) -> str:
+    if route.camera_name is None:
+        raise RuntimeError("camera route has no camera name")
+    return route.camera_name
 
 
 def _positive(value: object, label: str) -> int:
@@ -449,6 +925,7 @@ __all__ = (
     "CapturePump",
     "ControlTranslator",
     "FailureLatch",
+    "ObservationChannelTranslator",
     "ObservationTranslator",
     "PumpEmission",
     "Subscription",

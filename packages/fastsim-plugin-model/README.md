@@ -1,7 +1,7 @@
 # FastSim Model Host
 
-`fastsim-plugin-model` `0.2.3` is the simulator-facing Host for model control
-sources on FastSim Core `0.1.0a8`. It separates model semantics and communication
+`fastsim-plugin-model` `0.2.4` is the simulator-facing Host for model control
+sources on FastSim Core `0.1.0a10`. It separates model semantics and communication
 from simulation authority:
 
 ```text
@@ -13,7 +13,7 @@ FastSim ObservationView
   -> InferenceResponse
   -> installed Model Adapter
   -> ControlIntentBatch
-  -> Model Host + Control Producer Kit 0.2.3
+  -> Model Host + Control Producer Kit 0.2.4
   -> canonical FastSim ControlChunk
 ```
 
@@ -30,7 +30,7 @@ belongs in an independently installable Transport distribution.
 ## Install the reference vertical
 
 Install the Host, shared contracts, and deterministic remote reference into an
-environment containing `fastsim==0.1.0a8`:
+environment containing `fastsim==0.1.0a10`:
 
 ```bash
 python -m pip install \
@@ -118,13 +118,13 @@ provenance. Compilation produces the exact component lock consumed by the Host:
 ```yaml
 schema: fastsim-config-component-lock/1
 identity: model-adapter://fastsim/reference-joint
-version: 0.1.3
+version: 0.1.4
 variant: "*"
 manifest_sha256: <64 lowercase hexadecimal characters>
 api_version: fastsim-model-adapter/1
 capability_digest: sha256:<64 lowercase hexadecimal characters>
 distribution: fastsim-model-reference-remote
-distribution_version: 0.1.3
+distribution_version: 0.1.4
 entry_point_group: fastsim.model_adapters
 entry_point_name: model-adapter://fastsim/reference-joint
 entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory

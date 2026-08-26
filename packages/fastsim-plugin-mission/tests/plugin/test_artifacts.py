@@ -16,7 +16,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
     assert manifest["schema"] == "fastsim-component/2"
     assert manifest["id"] == "plugin://fastsim/mission"
-    assert manifest["version"] == "0.1.5"
+    assert manifest["version"] == "0.1.6"
     assert manifest["semantics"]["plugin"]["role"] == "control_producer"
     runtime = manifest["semantics"]["plugin"]["runtime"]
     assert runtime["distribution"] == "fastsim-plugin-mission"
@@ -26,7 +26,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
 def test_distribution_publishes_navigation_extra_and_only_core_entry_points() -> None:
     project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.1.5"
+    assert project["project"]["version"] == "0.1.6"
     assert project["project"]["optional-dependencies"]["navigation"] == ["fastsim-navigation>=0.1.2,<0.2"]
     assert set(project["project"]["entry-points"]) == {
         "fastsim.components",
@@ -34,21 +34,23 @@ def test_distribution_publishes_navigation_extra_and_only_core_entry_points() ->
     }
 
 
-def test_catalog_preserves_released_manifests_and_publishes_0_1_5() -> None:
+def test_catalog_preserves_released_manifests_and_publishes_0_1_6() -> None:
     catalog = PROJECT_ROOT / "src" / "fastsim_plugin_mission" / "catalog"
     legacy_digest = hashlib.sha256((catalog / "mission-0.1.2.yaml").read_bytes()).hexdigest()
     previous_digest = hashlib.sha256((catalog / "mission-0.1.3.yaml").read_bytes()).hexdigest()
-    latest_archive_digest = hashlib.sha256((catalog / "mission-0.1.4.yaml").read_bytes()).hexdigest()
+    prior_archive_digest = hashlib.sha256((catalog / "mission-0.1.4.yaml").read_bytes()).hexdigest()
+    latest_archive_digest = hashlib.sha256((catalog / "mission-0.1.5.yaml").read_bytes()).hexdigest()
     current_digest = hashlib.sha256((catalog / "mission.yaml").read_bytes()).hexdigest()
     assert legacy_digest == "8b09e8b5458ecaa4bd0e3f18a290d3efb229bf34fab12ed1cced2198d355f673"
     assert previous_digest == "c3c895ca1a40c32d1a51dc0f634262254316e3cb77d2a1d40283ee5b8c5f0902"
-    assert latest_archive_digest == "82501a10e1ac115954a3e6fc0181ce3d997d3092ac113cb2a0d1c84743cd534b"
-    assert current_digest == "c43f9f58cf21eb9db49cab8ac0775bbc3606684f0e3491f17695f6ae11d164d0"
+    assert prior_archive_digest == "82501a10e1ac115954a3e6fc0181ce3d997d3092ac113cb2a0d1c84743cd534b"
+    assert latest_archive_digest == "c43f9f58cf21eb9db49cab8ac0775bbc3606684f0e3491f17695f6ae11d164d0"
+    assert current_digest == "d8934d12593db74e84ceeee6753a858b263f908571c2bdc0338cc1ab3362ef00"
     index = (catalog / "index.yaml").read_text(encoding="utf-8")
-    assert "stable: 0.1.5" in index
+    assert "stable: 0.1.6" in index
     assert all(
         digest in index
-        for digest in (legacy_digest, previous_digest, latest_archive_digest, current_digest)
+        for digest in (legacy_digest, previous_digest, prior_archive_digest, latest_archive_digest, current_digest)
     )
 
 

@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   plugin://fastsim/replay:
-    stable: 0.2.6
+    stable: 0.2.7
     releases:
       0.1.0:
         manifest: replay-0.1.0.yaml
@@ -25,5 +25,8 @@ components:
         manifest: replay-0.2.5.yaml
         sha256: 44500d36cbd847d34ff0391ce272495d6bdcce888d6133260127c93747113187
       0.2.6:
-        manifest: replay.yaml
+        manifest: replay-0.2.6.yaml
         sha256: 8fa2637d7755fc20e63c63c866760740f185d0552042f755f3b17695d93b69ca
+      0.2.7:
+        manifest: replay.yaml
+        sha256: 96c95c745caecbade92214a012dddf42bfaa0730ae6fa54dcf154c52fb2b3082

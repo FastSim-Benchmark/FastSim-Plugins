@@ -12,28 +12,32 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.2.3` 将 Record 对齐到 FastSim Core `0.1.0a8` 和
+`0.3.0` 将 Record 对齐到 FastSim Core `0.1.0a10` 和
 `fastsim-recording-format==0.1.1`。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
 由独立集成门禁继续跟踪。
 
-`0.2.3` 只更新包兼容关系，录制行为与 `0.2.2` 一致。组件目录仍保留 `0.1.0`、
-`0.2.0`、`0.2.1` 和 `0.2.2` Manifest，以便旧 Lock 能够定位原版本；新编译默认选择
-`0.2.3`。
+`0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
+内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
+描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.2.3`
+的所有历史 Manifest，供旧 Lock 定位；新编译默认选择 `0.3.0`。
 
-相机录制当前也会被明确拒绝。该功能依赖 Core 发布逐通道、带统一序号和时钟戳的相机
-信封，才能在不复制全局录制序号的前提下保持 numeric 与 media lane 相互独立。
+标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
+内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
+完成声明。每条内参记录都会在 record metadata 中保存完整且有界的标定 profile，实际 K
+矩阵仍由 payload 保存，因此离线 Replay 无需依赖 stream 的初始 attributes，就能重建
+generation 到标定摘要和 profile 的对应关系。
 
 ## 安装
 
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a8" \
+python -m pip install "fastsim==0.1.0a10" \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.2.3"
+  "fastsim-plugin-record==0.3.0"
 ```
 
 从源码安装：
@@ -104,7 +108,14 @@ plugins:
               channel: robot.joint_position
               required: true
               every_n_samples: 1
-        cameras: {}
+        cameras:
+          overview:
+            rgb: sensors.overview.camera.rgb
+            intrinsics: sensors.overview.camera.intrinsics
+            translation: sensors.overview.camera.extrinsics.translation
+            quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
       queues:
         critical:
           max_items: 4096
@@ -128,9 +139,15 @@ plugins:
         postprocessors: {}
 ```
 
+相机别名会在 FSR 中创建 `cameras.overview.rgb`、`cameras.overview.intrinsics`、
+`cameras.overview.extrinsics.translation` 和
+`cameras.overview.extrinsics.quaternion_xyzw` 四条流。采样频率通过 Core 的
+`runtime.sensor_hz` 和 `rate_policy` 配置，并在分配全局记录序号之前生效。因此本版本将
+`every_n_samples` 固定为 `1`；大于 `1` 的值会在校验阶段失败，不会制造序号空洞。
+
 当前 `lifecycle`、`events` 和 `control` 必须保持为 `true`，因为全局捕获 source mask 会在
-插件启动前编译。Observation 的 `every_n_samples` 目前必须为 `1`。相机条目、
-postprocessor 和 `preserve_incomplete: false` 会在 `prepare` 阶段明确失败，不会被静默忽略。
+插件启动前编译。postprocessor 和 `preserve_incomplete: false` 会在 `prepare` 阶段明确
+失败，不会被静默忽略。
 
 只有 numeric 或 media lane 中的所有流均为 optional 时，才允许使用
 `degrade_recording`、`drop_oldest` 或 `drop_newest`。critical lane 以及包含任意 required
@@ -144,15 +161,22 @@ Record 使用三个有界 lane：
 | --- | --- | --- |
 | `critical` | 生命周期、控制审计、控制结果、插件事件 | 仅 `fail_run` |
 | `numeric` | 选中的非媒体 Observation | 无损，或明确声明的 optional 丢弃 |
-| `media` | 相机和其他大型媒体信封 | 等待带戳相机信封接通 |
+| `media` | 已选 RGB 相机信封 | 无损，或明确声明的 optional 丢弃 |
 
-每个订阅都有独立 pump。pump 只校验已带统一序号与时钟戳的不可变信封，并调用非等待的
+每类数据源都有独立 pump，已选 Observation 共用一条有序的逐通道订阅。pump 只校验已带
+统一序号与时钟戳的不可变信封，并调用非等待的
 `try_publish`；它不会编码、压缩、哈希、访问文件或等待 worker。生命周期、插件事件和
 Observation 均从全局录制序号 `1` 申请原子的“历史 + 实时”订阅，因此 Record 的
 `prepare` 之前已经发布的数据不会丢失。Control 会在控制源插件启动前订阅。
 
+组件 Manifest 通过 `recording_sources` 将 Record 声明为唯一的有序捕获 owner。Core 只为
+选中的 Observation channel 和 generation barrier 分配连续的 `capture_sequence`；Record
+使用它校验数据源连续性和 terminal fence。独立的实时 `channel_sequence` 仅保留为诊断
+元数据，不参与持久化连续性判断。
+
 唯一的 worker 线程持有不透明写 lease，按照全局序号合并三个 lane，在 worker 内编码并
-执行有界批写。以下任意阈值达到时都会 flush：
+执行有界批写。不可变的紧凑 RGB 缓冲区通过只读字节视图交给 FSR，Record 不会再复制一份
+整帧图像。以下任意阈值达到时都会 flush：
 
 - item 数量；
 - 入队时采用的保守字节数；
@@ -162,6 +186,11 @@ generation 变化会结束当前 batch，finalize 会强制 flush 尚未达到�
 慢盘或停滞的输出不能阻塞仿真发布路径；required 队列过载会被锁存为致命录制错误。仅在
 启用 Record 时存在的轻量 monitor 会把 pump、lane 或 worker 的锁存故障转换成一次普通 Core
 结束请求。如果已有其他控制源先请求结束，required finalizer 仍会报告故障，避免错误成功。
+
+finalizer 摘要会报告 payload 字节数、批写/收尾/回读耗时，以及每个实际启用 lane 的容量、
+当前深度、高水位、入队/出队、丢失、失败和降级计数。这些值来自已有 lane 计数器和 batch
+边界，不会增加逐 tick 计时。未选择 Observation 和相机时，Record 不创建 numeric/media
+lane，也不会轮询 Observation。
 
 ## 输出、校验与失败处理
 
@@ -209,8 +238,10 @@ python -m mypy --config-file pyproject.toml
 python -m build
 ```
 
-当前测试覆盖有界过载与精确 gap、并发丢失记账、全局有序合并、reset generation 定位、
-四类 batch flush、慢盘和停滞写入、仅 worker 编码、真实 Core source 的启动历史回放、精确
+当前测试覆盖有界过载与精确 gap、并发丢失记账、并发 source 乱序到达、全局有序合并、
+逐通道 reset barrier、RGB 无二次复制的 worker 编码、RGB/内参/平移/四元数完整 FSR 输出、
+关闭相机时零 media lane、reset generation 定位、四类 batch flush、慢盘和停滞写入、仅
+worker 编码、真实 Core source 的启动历史回放、精确
 终止切面、正常/失败/取消/停止四类结束、required finalizer 优先级、finalizer 超时、捕获故障
 传播、prepare 全阶段故障清理、损坏回读、精确 lease 身份、stop/close 幂等、双 Python 源码
 测试、隔离 Wheel 依赖解析、`pip check`、安装态 entry point 发现和源码隔离。真实仿真器

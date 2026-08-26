@@ -111,7 +111,7 @@ provenance/authority 保证闭环后才能启用。本仓库没有修改 FastSim
 使用 Python 3.11 或 3.12，并安装精确匹配的 FastSim：
 
 ```bash
-python -m pip install /path/to/fastsim-0.1.0a8-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a10-py3-none-any.whl
 python -m pip install .
 
 # 配置原生导航 backend 时一并安装。
