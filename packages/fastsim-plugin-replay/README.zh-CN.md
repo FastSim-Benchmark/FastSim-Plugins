@@ -11,11 +11,11 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.5` 将托管 Replay 对齐到 FastSim Core `0.1.0a7` 和
-`fastsim-recording-format==0.1.1`。在 `recorded_sim_time` 模式下，Replay 会从正式
+`0.2.6` 将托管 Replay 对齐到 FastSim Core `0.1.0a8` 和
+`fastsim-recording-format==0.1.1`，回放行为与 `0.2.5` 一致。在 `recorded_sim_time` 模式下，Replay 会从正式
 `run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
 源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
-就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留 `0.2.4` Manifest 供既有
+就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留 `0.2.5` Manifest 供既有
 Lock 使用，FSR 文件格式仍为 v1。
 
 ## 安装
@@ -25,14 +25,14 @@ Lock 使用，FSR 文件格式仍为 v1。
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.5"
+  "fastsim-plugin-replay==0.2.6"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.5"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.6"
 ```
 
 从源码安装：

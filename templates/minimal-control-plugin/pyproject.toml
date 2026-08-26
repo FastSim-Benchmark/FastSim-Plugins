@@ -11,8 +11,8 @@ requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim==0.1.0a7",
-  "fastsim-control-producer-kit==0.2.2",
+  "fastsim==0.1.0a8",
+  "fastsim-control-producer-kit==0.2.3",
 ]
 
 [project.entry-points."fastsim.components"]

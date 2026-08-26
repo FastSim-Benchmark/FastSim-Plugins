@@ -8,9 +8,9 @@ canonical control admission path. The backend is a deterministic DROID-shaped te
 backend with a 13-joint observation; this report does not claim an Isaac Lab DROID
 rendering or physics-backend pass.
 
-The coordinated package line is FastSim Core `0.1.0a7`, Control Producer Kit
-`0.2.2`, and Model Host `0.2.2`. The Adapter, Transport, and deterministic remote
-reference distribution use release `0.1.2`; shared SPI packages remain at `0.1.0`.
+The coordinated package line is FastSim Core `0.1.0a8`, Control Producer Kit
+`0.2.3`, and Model Host `0.2.3`. The Adapter, Transport, and deterministic remote
+reference distribution use release `0.1.3`; shared SPI packages remain at `0.1.0`.
 
 ## Contract boundary
 
@@ -122,11 +122,12 @@ distributions, adapter factory, transport factory, and service process all resol
 from that environment's `site-packages`; `PYTHONPATH` was unset and the default
 installed-component loader was used. Result: `2 passed` with no source-tree import.
 
-The source metadata is aligned on Control Producer Kit `0.2.2` and Model Host
-`0.2.2`. The coordinated a7 package set is resolver-installed from Wheels in
-clean Python 3.11 and 3.12 environments. Both environments passed `pip check`,
-installed-catalog discovery, source-isolation checks, and the same 47 Model/Teleop
-Host plus fake remote/virtual-input behavior tests.
+The source metadata is aligned on Control Producer Kit `0.2.3` and Model Host
+`0.2.3`. The coordinated a8 package set was resolver-installed from Wheels in clean
+Python 3.11 and 3.12 environments. Both environments passed `pip check`, exact-version
+assertions, and installed plugin entry-point discovery. The complete source suite
+against a8 passed `1063` tests with one inapplicable empty-parameter skip in each
+Python version.
 
 ## Failure containment and deadline gates
 

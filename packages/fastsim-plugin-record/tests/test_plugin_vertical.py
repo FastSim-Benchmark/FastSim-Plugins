@@ -59,7 +59,7 @@ def binding(*, observation_mode: str = "none") -> PluginBinding:
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.2.2",
+                "version": "0.2.3",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
