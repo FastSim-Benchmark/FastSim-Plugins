@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: model-adapter://fastsim/reference-joint
-version: 0.1.1
+version: 0.1.2
 kind: config_component
 capabilities: []
 defaults:
@@ -15,10 +15,10 @@ semantics:
   config_component:
     schema: fastsim-config-component/1
     api_version: fastsim-model-adapter/1
-    capability_digest: sha256:0785121d0573ebeb4803cecf9b84b429c20c9acc02edc92db09a9e52b8483185
+    capability_digest: sha256:db25c4555aafd4d170b0b15f5e3fc1b62efa2bcbf04934c8cd46536ab063180f
     runtime:
       distribution: fastsim-model-reference-remote
-      distribution_version: 0.1.1
+      distribution_version: 0.1.2
       entry_point_group: fastsim.model_adapters
       entry_point_name: model-adapter://fastsim/reference-joint
       entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory

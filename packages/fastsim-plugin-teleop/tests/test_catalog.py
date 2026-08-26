@@ -13,17 +13,20 @@ from fastsim_plugin_teleop.factory import plugin_factory
 def test_catalog_preserves_released_shell_and_publishes_host_as_new_version() -> None:
     index = component_index()
     shell_manifest = index.with_name("teleop-0.1.0.yaml")
-    previous_host_manifest = index.with_name("teleop-0.2.0.yaml")
+    earlier_host_manifest = index.with_name("teleop-0.2.0.yaml")
+    previous_host_manifest = index.with_name("teleop-0.2.1.yaml")
     host_manifest = index.with_name("teleop.yaml")
     shell_digest = hashlib.sha256(shell_manifest.read_bytes()).hexdigest()
+    earlier_host_digest = hashlib.sha256(earlier_host_manifest.read_bytes()).hexdigest()
     previous_host_digest = hashlib.sha256(previous_host_manifest.read_bytes()).hexdigest()
     host_digest = hashlib.sha256(host_manifest.read_bytes()).hexdigest()
     assert shell_digest == "89448ce18e9f060fbf9e60e3187b2262ea99d547f0ccdc3ad21d1fb34af26ac5"
-    assert previous_host_digest == "d586057598f5424e1463f0c78750f422145ab6f85b3c692d1f0a943bffe25d6d"
-    assert host_digest == "b5588916b05d7cf2c181176ffc60f51c3cb151861e615b84bbf384575cd7d65f"
+    assert earlier_host_digest == "d586057598f5424e1463f0c78750f422145ab6f85b3c692d1f0a943bffe25d6d"
+    assert previous_host_digest == "b5588916b05d7cf2c181176ffc60f51c3cb151861e615b84bbf384575cd7d65f"
+    assert host_digest == "9d6af38c058d99442041a2534da38b3e5db2c3fd6368b004ebaf294cd1d3ed8e"
     text = index.read_text(encoding="utf-8")
-    assert "stable: 0.2.1" in text
-    assert shell_digest in text and previous_host_digest in text and host_digest in text
+    assert "stable: 0.2.2" in text
+    assert shell_digest in text and earlier_host_digest in text and previous_host_digest in text and host_digest in text
     manifest = host_manifest.read_text(encoding="utf-8")
     assert "selectors: [observations.channels.*]" in manifest
     assert "required: [control, control.targets]" in manifest
@@ -33,7 +36,7 @@ def test_factory_descriptor_matches_the_host_component() -> None:
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/teleop"
-    assert descriptor.plugin_version == "0.2.1"
+    assert descriptor.plugin_version == "0.2.2"
 
 
 def test_host_manifest_satisfies_the_current_core_plugin_contract() -> None:

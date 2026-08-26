@@ -7,8 +7,8 @@
 控制准入路径；后端是提供 13 维关节观测的确定性 DROID 形态测试后端。本报告
 不代表 Isaac Lab DROID 渲染或物理后端已经通过。
 
-本次协同版本线为 FastSim Core `0.1.0a5`、Control Producer Kit `0.2.1` 和
-Model Host `0.2.1`。Adapter、Transport 与确定性远端参考实现使用 `0.1.1`；共享
+本次协同版本线为 FastSim Core `0.1.0a7`、Control Producer Kit `0.2.2` 和
+Model Host `0.2.2`。Adapter、Transport 与确定性远端参考实现使用 `0.1.2`；共享
 SPI 发行包仍为 `0.1.0`。
 
 ## 契约边界
@@ -114,7 +114,7 @@ Host、Producer Kit、四个 SPI/参考发行包、Adapter factory、Transport f
 服务进程全部来自该环境的 `site-packages`；测试显式清空 `PYTHONPATH`，Host 使用
 默认 installed-component loader。结果为 `2 passed`，没有源码树导入泄漏。
 
-源码元数据已经统一到 Control Producer Kit `0.2.1` 和 Model Host `0.2.1`。
+源码元数据已经统一到 Control Producer Kit `0.2.2` 和 Model Host `0.2.2`。
 a5 协同包还分别在全新的 Python 3.11 和 3.12 环境中通过 Wheel resolver 安装，
 两套环境均通过 `pip check`、安装态 catalog 发现、源码隔离，以及同一组 47 条
 Model/Teleop Host、假远端模型和虚拟输入行为测试。

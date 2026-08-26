@@ -1,7 +1,7 @@
 """Frozen public identities and stream contracts for official Replay 0.2."""
 
 PLUGIN_ID = "plugin://fastsim/replay"
-PLUGIN_VERSION = "0.2.3"
+PLUGIN_VERSION = "0.2.4"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 ARTIFACT_ID = "recording"

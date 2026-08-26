@@ -8,9 +8,9 @@ canonical control admission path. The backend is a deterministic DROID-shaped te
 backend with a 13-joint observation; this report does not claim an Isaac Lab DROID
 rendering or physics-backend pass.
 
-The coordinated package line is FastSim Core `0.1.0a5`, Control Producer Kit
-`0.2.1`, and Model Host `0.2.1`. The Adapter, Transport, and deterministic remote
-reference distribution use release `0.1.1`; shared SPI packages remain at `0.1.0`.
+The coordinated package line is FastSim Core `0.1.0a7`, Control Producer Kit
+`0.2.2`, and Model Host `0.2.2`. The Adapter, Transport, and deterministic remote
+reference distribution use release `0.1.2`; shared SPI packages remain at `0.1.0`.
 
 ## Contract boundary
 
@@ -122,8 +122,8 @@ distributions, adapter factory, transport factory, and service process all resol
 from that environment's `site-packages`; `PYTHONPATH` was unset and the default
 installed-component loader was used. Result: `2 passed` with no source-tree import.
 
-The source metadata is aligned on Control Producer Kit `0.2.1` and Model Host
-`0.2.1`. The coordinated a5 package set was also resolver-installed from Wheels in
+The source metadata is aligned on Control Producer Kit `0.2.2` and Model Host
+`0.2.2`. The coordinated a7 package set is resolver-installed from Wheels in
 clean Python 3.11 and 3.12 environments. Both environments passed `pip check`,
 installed-catalog discovery, source-isolation checks, and the same 47 Model/Teleop
 Host plus fake remote/virtual-input behavior tests.

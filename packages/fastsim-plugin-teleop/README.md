@@ -1,21 +1,21 @@
 # FastSim Teleop Host
 
-`fastsim-plugin-teleop` `0.2.1` is the stable Teleop Host for FastSim Core
-`0.1.0a5`. It composes two independently installable interfaces:
+`fastsim-plugin-teleop` `0.2.2` is the stable Teleop Host for FastSim Core
+`0.1.0a7`. It composes two independently installable interfaces:
 
 - a Device Driver emits immutable `DeviceFrame@1` values;
 - a Mapping converts device frames and authorized observations into an
   authority-free `ControlIntentBatch@1`.
 
 Only the Host projects canonical observations, validates declared output
-capabilities, lowers intents with Control Producer Kit `0.2.1`, and submits or
+capabilities, lowers intents with Control Producer Kit `0.2.2`, and submits or
 cancels canonical FastSim `ControlChunk` execution. A Driver or Mapping cannot
 access a FastSim control session or simulator-native handle.
 
 ## Install the virtual reference
 
 Install the Host, SPI packages, and virtual reference into an environment containing
-`fastsim==0.1.0a5`:
+`fastsim==0.1.0a7`:
 
 ```bash
 python -m pip install \
@@ -55,13 +55,13 @@ generated lock for each selected subcomponent has this shape:
 ```yaml
 schema: fastsim-config-component-lock/1
 identity: teleop-driver://fastsim/virtual
-version: 0.1.1
+version: 0.1.2
 variant: "*"
 manifest_sha256: <64 lowercase hexadecimal characters>
 api_version: fastsim-teleop-driver/1
 capability_digest: sha256:<64 lowercase hexadecimal characters>
 distribution: fastsim-teleop-virtual-reference
-distribution_version: 0.1.1
+distribution_version: 0.1.2
 entry_point_group: fastsim.teleop_drivers
 entry_point_name: fastsim.virtual
 entry_point_value: fastsim_teleop_virtual_reference:driver_factory

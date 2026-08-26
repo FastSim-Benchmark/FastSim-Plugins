@@ -16,7 +16,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
     assert manifest["schema"] == "fastsim-component/2"
     assert manifest["id"] == "plugin://fastsim/mission"
-    assert manifest["version"] == "0.1.3"
+    assert manifest["version"] == "0.1.4"
     assert manifest["semantics"]["plugin"]["role"] == "control_producer"
     runtime = manifest["semantics"]["plugin"]["runtime"]
     assert runtime["distribution"] == "fastsim-plugin-mission"
@@ -26,7 +26,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
 def test_distribution_publishes_navigation_extra_and_only_core_entry_points() -> None:
     project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.1.3"
+    assert project["project"]["version"] == "0.1.4"
     assert project["project"]["optional-dependencies"]["navigation"] == ["fastsim-navigation>=0.1.2,<0.2"]
     assert set(project["project"]["entry-points"]) == {
         "fastsim.components",
@@ -34,15 +34,17 @@ def test_distribution_publishes_navigation_extra_and_only_core_entry_points() ->
     }
 
 
-def test_catalog_preserves_0_1_2_and_publishes_0_1_3() -> None:
+def test_catalog_preserves_released_manifests_and_publishes_0_1_4() -> None:
     catalog = PROJECT_ROOT / "src" / "fastsim_plugin_mission" / "catalog"
-    previous_digest = hashlib.sha256((catalog / "mission-0.1.2.yaml").read_bytes()).hexdigest()
+    legacy_digest = hashlib.sha256((catalog / "mission-0.1.2.yaml").read_bytes()).hexdigest()
+    previous_digest = hashlib.sha256((catalog / "mission-0.1.3.yaml").read_bytes()).hexdigest()
     current_digest = hashlib.sha256((catalog / "mission.yaml").read_bytes()).hexdigest()
-    assert previous_digest == "8b09e8b5458ecaa4bd0e3f18a290d3efb229bf34fab12ed1cced2198d355f673"
-    assert current_digest == "c3c895ca1a40c32d1a51dc0f634262254316e3cb77d2a1d40283ee5b8c5f0902"
+    assert legacy_digest == "8b09e8b5458ecaa4bd0e3f18a290d3efb229bf34fab12ed1cced2198d355f673"
+    assert previous_digest == "c3c895ca1a40c32d1a51dc0f634262254316e3cb77d2a1d40283ee5b8c5f0902"
+    assert current_digest == "82501a10e1ac115954a3e6fc0181ce3d997d3092ac113cb2a0d1c84743cd534b"
     index = (catalog / "index.yaml").read_text(encoding="utf-8")
-    assert "stable: 0.1.3" in index
-    assert previous_digest in index and current_digest in index
+    assert "stable: 0.1.4" in index
+    assert legacy_digest in index and previous_digest in index and current_digest in index
 
 
 def test_legacy_distribution_artifacts_are_absent() -> None:

@@ -12,15 +12,15 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.2.1` 将 Record 对齐到 FastSim Core `0.1.0a6` 和
+`0.2.2` 将 Record 对齐到 FastSim Core `0.1.0a7` 和
 `fastsim-recording-format==0.1.1`。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
 由独立集成门禁继续跟踪。
 
-`0.2.1` 只更新包兼容关系，录制行为与 `0.2.0` 一致。组件目录仍保留 `0.1.0` 和
-`0.2.0` Manifest，以便旧 Lock 能够定位原版本；新编译默认选择 `0.2.1`。
+`0.2.2` 只更新包兼容关系，录制行为与 `0.2.1` 一致。组件目录仍保留 `0.1.0`、
+`0.2.0` 和 `0.2.1` Manifest，以便旧 Lock 能够定位原版本；新编译默认选择 `0.2.2`。
 
 相机录制当前也会被明确拒绝。该功能依赖 Core 发布逐通道、带统一序号和时钟戳的相机
 信封，才能在不复制全局录制序号的前提下保持 numeric 与 media lane 相互独立。
@@ -30,9 +30,9 @@ finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a6" \
+python -m pip install "fastsim==0.1.0a7" \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.2.1"
+  "fastsim-plugin-record==0.2.2"
 ```
 
 从源码安装：

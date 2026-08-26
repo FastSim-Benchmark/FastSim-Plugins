@@ -1,7 +1,7 @@
 # FastSim Control Producer Kit
 
-Version `0.2.1` provides optional helpers for implementing asynchronous FastSim
-Core `0.1.0a5` control producers. The package uses only public FastSim APIs,
+Version `0.2.2` provides optional helpers for implementing asynchronous FastSim
+Core `0.1.0a7` control producers. The package uses only public FastSim APIs,
 defines no new plugin SPI, and publishes no FastSim entry point.
 
 The package provides strict lifecycle state, generation fencing, heartbeat

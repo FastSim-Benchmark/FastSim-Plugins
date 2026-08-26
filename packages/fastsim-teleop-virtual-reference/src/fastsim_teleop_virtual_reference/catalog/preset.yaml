@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: teleop-preset://fastsim/reference-droid
-version: 0.1.1
+version: 0.1.2
 kind: config_preset
 capabilities: []
 defaults:
@@ -185,7 +185,7 @@ semantics:
     schema: fastsim-config-preset/1
     host:
       identity: plugin://fastsim/teleop
-      version: 0.2.1
+      version: 0.2.2
     parameters: {}
 config_schema:
   type: object

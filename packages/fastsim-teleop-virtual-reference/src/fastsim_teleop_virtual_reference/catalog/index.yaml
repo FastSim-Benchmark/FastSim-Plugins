@@ -1,29 +1,38 @@
 schema: fastsim-registry-index/1
 components:
   teleop-driver://fastsim/virtual:
-    stable: 0.1.1
+    stable: 0.1.2
     releases:
       0.1.0:
         manifest: driver-0.1.0.yaml
         sha256: 31ff796765600d35fc7aee01545c8773aa586dae4eee7148a0a1240ac3247c36
       0.1.1:
-        manifest: driver.yaml
+        manifest: driver-0.1.1.yaml
         sha256: 5495524e03314cbd67760fee9a8c44ea3e42b504a41bc8b2e645e7e66f4c50c4
+      0.1.2:
+        manifest: driver.yaml
+        sha256: f35c68c7c183be19e82ac811ae9e75ed059308c46566331578d8604448064df1
   teleop-mapping://fastsim/joint-axes-pose:
-    stable: 0.1.1
+    stable: 0.1.2
     releases:
       0.1.0:
         manifest: mapping-0.1.0.yaml
         sha256: dba02334e8103818ffee73b43daf4e7fd1c7e05fdaf2c2f44c9343dcaccb0222
       0.1.1:
-        manifest: mapping.yaml
+        manifest: mapping-0.1.1.yaml
         sha256: c0d2fc8b93c70d9f976e01883cb2af197bc2b56c600ef346739e864f392c6d6b
+      0.1.2:
+        manifest: mapping.yaml
+        sha256: f4096cdda5e7479d85c959385ce1e1d7820ffb49f2c54813ce9d49e217a71625
   teleop-preset://fastsim/reference-droid:
-    stable: 0.1.1
+    stable: 0.1.2
     releases:
       0.1.0:
         manifest: preset-0.1.0.yaml
         sha256: 1a362b568c7e5dcfe8e963dbcf94d9bc30e3c7127da46f2abc621144f281767d
       0.1.1:
-        manifest: preset.yaml
+        manifest: preset-0.1.1.yaml
         sha256: f73b6aca4ffa516131dbfd89397ed96a5ae8298cd388446b8b8c488f7eb0238e
+      0.1.2:
+        manifest: preset.yaml
+        sha256: e92f721d2b01b5d4b9502b1809f9ff274b19964dcba3bfaabc1c02ca68cbad38

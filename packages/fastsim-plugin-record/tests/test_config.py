@@ -86,22 +86,27 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
-    previous_manifest_path = index_path.with_name("record-0.2.0.yaml")
+    previous_manifest_path = index_path.with_name("record-0.2.1.yaml")
+    earlier_manifest_path = index_path.with_name("record-0.2.0.yaml")
     legacy_manifest_path = index_path.with_name("record-0.1.0.yaml")
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
+    earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "ae7a54787f7174e59e62c6c4aeea7143ca2e2ea1db01d965863198c71f5023f7"
-    assert previous_digest == "9ec82b6987f4197b7f1c7b5d78ab87c1915578211bfbaf3311e1d9cbb8cd0ec9"
+    assert digest == "6d51ea53fafd8aa729ae36cf264769f48e5436bf73d5d42920e4841421f4d2a7"
+    assert previous_digest == "ae7a54787f7174e59e62c6c4aeea7143ca2e2ea1db01d965863198c71f5023f7"
+    assert earlier_digest == "9ec82b6987f4197b7f1c7b5d78ab87c1915578211bfbaf3311e1d9cbb8cd0ec9"
     assert legacy_digest == "d1e8bfc4fb876e5c3283bb8584e52b5d222371bbc1718b9f162dd58acc4367d9"
     index_text = index_path.read_text(encoding="utf-8")
     assert "plugin://fastsim/record" in index_text
     assert digest in index_text
     assert previous_digest in index_text
+    assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.2.1" in index_text
+    assert "stable: 0.2.2" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
+    assert "record-0.2.1.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
