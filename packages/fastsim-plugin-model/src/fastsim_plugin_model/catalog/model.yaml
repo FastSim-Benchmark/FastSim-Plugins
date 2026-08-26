@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/model
-version: 0.2.5
+version: 0.2.6
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -17,7 +17,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-model
-      distribution_version: 0.2.5
+      distribution_version: 0.2.6
       entry_point: fastsim.model
       value: fastsim_plugin_model.factory:plugin_factory
     bindings:

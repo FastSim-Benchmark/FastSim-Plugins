@@ -52,7 +52,7 @@ base pose 伪装成关节。
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.7'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.8'
 python -m pip install -e '.[navigation]'
 ```
 

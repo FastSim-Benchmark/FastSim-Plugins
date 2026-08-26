@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-model"
-version = "0.2.5"
+version = "0.2.6"
 description = "FastSim Model control-producer lifecycle package"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim==0.1.0a11",
-  "fastsim-control-producer-kit==0.2.5",
+  "fastsim==0.1.0a12",
+  "fastsim-control-producer-kit==0.2.6",
   "fastsim-control-source-spi==0.1.0",
   "fastsim-model-adapter-spi==0.1.0",
   "fastsim-model-transport-spi==0.1.0",
