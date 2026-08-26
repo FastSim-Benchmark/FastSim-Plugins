@@ -22,3 +22,6 @@ class FSRIntegrityError(FSRError):
 class FSRLimitError(FSRError):
     """A configured safety bound was exceeded."""
 
+
+class FSRCodecError(FSRError):
+    """A validated stream declares an unsupported or inconsistent payload codec."""

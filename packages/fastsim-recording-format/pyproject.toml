@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-recording-format"
-version = "0.2.0"
+version = "0.2.2"
 description = "Dependency-free single-file recording container for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -13,8 +13,10 @@ authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = []
 
 [project.optional-dependencies]
+images = ["Pillow>=10,<13"]
 test = [
   "build>=1.2,<2",
+  "Pillow>=10,<13",
   "pytest>=8.3,<9",
 ]
 

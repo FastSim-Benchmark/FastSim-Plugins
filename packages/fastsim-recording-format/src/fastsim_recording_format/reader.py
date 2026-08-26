@@ -191,6 +191,13 @@ class FSRReader:
         self._ensure_validated()
         return self._file_sha256
 
+    @property
+    def limits(self) -> FSRLimits:
+        """Immutable safety limits used for this validated reader."""
+
+        self._ensure_validated()
+        return self._limits
+
     def records(self, stream_id: str | None = None, *, include_gaps: bool = False) -> tuple[RecordRef, ...]:
         self._ensure_validated()
         if stream_id is None:

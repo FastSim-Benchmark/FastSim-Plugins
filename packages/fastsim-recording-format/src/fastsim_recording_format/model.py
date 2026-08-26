@@ -132,3 +132,51 @@ class Footer:
 
 
 SeekMode = Literal["exact", "at_or_after", "at_or_before"]
+
+StreamKind = Literal[
+    "observation",
+    "event",
+    "lifecycle",
+    "media",
+    "calibration",
+    "control.authored",
+    "control.applied",
+    "control.submitted",
+    "control.rejected",
+    "control.events",
+    "control.results",
+    "control.result",
+    "unknown",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class RGBFrame:
+    """One decoded row-major RGB24 image."""
+
+    width: int
+    height: int
+    pixels_rgb24: bytes
+    color_space: str = "srgb"
+    layout: str = "HWC"
+
+
+@dataclass(frozen=True, slots=True)
+class NumericFrame:
+    """One finite little-endian float64 tensor with its declared shape."""
+
+    shape: tuple[int, ...]
+    dtype: str
+    values: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedRecord:
+    """A validated FSR record together with its safely decoded typed payload."""
+
+    stream: StreamDefinition
+    kind: StreamKind
+    ref: RecordRef
+    metadata: Mapping[str, Any]
+    payload: bytes
+    decoded: object

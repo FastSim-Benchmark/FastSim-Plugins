@@ -4,15 +4,16 @@
 
 `fastsim-recording-format` is the dependency-free implementation of the
 `fastsim-recording/1` single-file container. It is intentionally independent of the
-FastSim SDK and simulator adapters so recording files can be inspected and replayed
-in small offline environments.
+FastSim SDK and simulator adapters so recording files can be inspected and decoded
+in small offline environments. Its typed reader is an offline data reader; it does not
+launch a simulator or perform trajectory replay.
 
 The writer appends canonical records to any seekable binary port. Finalization writes
 a canonical index, integrity inventory, a completion footer, and a fixed-size trailer.
 The reader validates the complete container before exposing records and supports
 offline lookup by stream, generation, tick, or simulation time.
 
-Distribution version `0.2.0` writes FSR binary `1.1` with the online
+Distribution version `0.2.2` writes FSR binary `1.1` with the online
 `fast-frame-sha256` profile by default. Each frame is covered by one SHA-256 over its
 prefix, canonical metadata, and payload; the index, footer, sequence coverage, stream
 digests, fixed trailer, and atomic output transaction remain fail-closed. This removes
@@ -50,6 +51,36 @@ assert reader.read_payload(record) == b"binary sample"
 print(reader.file_sha256)
 ```
 
+## Typed offline reads
+
+`FSRTypedReader` adds simulator-free decoding for the portable JSON, raw RGB24, and
+little-endian float64 codecs emitted by the official recorder. With the optional
+`images` extra it also validates and decodes JPEG/PNG RGB payloads to the same
+`RGBFrame` type. It borrows a fully
+validated `FSRReader`: construction does not read the file again, create a second
+reader, or take ownership of the caller's binary port.
+
+```python
+from fastsim_recording_format import FSRReader, FSRTypedReader
+
+reader = FSRReader(port)  # complete container and integrity validation happens once
+typed = FSRTypedReader.from_validated_reader(reader)
+
+record = typed.seek("robot.joints", generation=0, tick=0, mode="exact")
+assert record is not None and record.decoded == b"binary sample"
+
+# A validated reference can be decoded directly, which is useful for bounded caches.
+reference = reader.records("robot.joints")[0]
+decoded = typed.read(reference)
+```
+
+The public typed surface also includes `DecodedRecord`, `StreamKind`,
+`classify_stream`, `decode_payload`, and `FSRCodecError`. JSON decoding rejects
+duplicate keys and non-finite numbers and enforces node/depth limits. RGB24 and
+float64 payloads must match their declared shape, dtype, layout, color space, and
+finite-value requirements. Unknown codecs fail closed; opaque `raw` payloads remain
+bytes unless the stream claims to be RGB or calibration data.
+
 The package never extracts files, follows embedded paths, or inventories directories.
 Artifact selection, path policy, and output transactions belong to FastSim Core and
 the Record/Replay plugins.
@@ -68,12 +99,16 @@ profile requires a new FSR format version; it cannot silently change v1 bytes.
 
 ## Installation and verification
 
-Python 3.11 and 3.12 are supported. The package has no runtime dependency on
-FastSim, UniRoboSim, a simulator SDK, or NumPy.
+Python 3.11 and 3.12 are supported. The base package has no runtime dependency on
+FastSim, UniRoboSim, a simulator SDK, NumPy, or an image library. Install the image
+extra when decoding compressed RGB streams:
 
 ```bash
-python -m pip install "fastsim-recording-format==0.2.0"
+python -m pip install "fastsim-recording-format[images]==0.2.2"
 ```
+
+Without that extra, container validation and raw/JSON/numeric access remain available;
+attempting typed JPEG/PNG decode fails with an actionable `FSRCodecError`.
 
 From this repository:
 

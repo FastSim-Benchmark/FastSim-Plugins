@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .errors import FSRError, FSRFormatError, FSRIntegrityError, FSRLimitError, FSRStateError
+from .errors import FSRCodecError, FSRError, FSRFormatError, FSRIntegrityError, FSRLimitError, FSRStateError
 from .model import (
     CANONICAL_PROFILE,
     FAST_INTEGRITY_PROFILE,
@@ -11,14 +11,19 @@ from .model import (
     STRONG_INTEGRITY_PROFILE,
     BinaryReadPort,
     BinaryWritePort,
+    DecodedRecord,
     Footer,
     FSRLimits,
     GapRecord,
+    NumericFrame,
     RecordRef,
+    RGBFrame,
     SeekMode,
     StreamDefinition,
+    StreamKind,
 )
 from .reader import FSRReader
+from .typed import FSRTypedReader, classify_stream, decode_payload
 from .writer import FSRWriter
 
 __all__ = [
@@ -29,19 +34,27 @@ __all__ = [
     "STRONG_INTEGRITY_PROFILE",
     "BinaryReadPort",
     "BinaryWritePort",
+    "DecodedRecord",
+    "FSRCodecError",
     "FSRError",
     "FSRFormatError",
     "FSRIntegrityError",
     "FSRLimitError",
     "FSRReader",
+    "FSRTypedReader",
     "FSRStateError",
     "FSRWriter",
     "FSRLimits",
     "Footer",
     "GapRecord",
+    "NumericFrame",
+    "RGBFrame",
     "RecordRef",
     "SeekMode",
+    "StreamKind",
     "StreamDefinition",
+    "classify_stream",
+    "decode_payload",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.2.2"

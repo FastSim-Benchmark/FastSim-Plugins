@@ -30,11 +30,16 @@ def test_wheel_is_sdk_free_and_imports_in_an_isolated_environment(tmp_path: Path
         metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = archive.read(metadata_name).decode()
         assert "fastsim_recording_format/py.typed" in names
-    assert "Version: 0.2.0" in metadata
+    assert "Version: 0.2.2" in metadata
     runtime_requirements = [
         line for line in metadata.splitlines() if line.startswith("Requires-Dist:") and "extra ==" not in line
     ]
     assert runtime_requirements == []
+    assert "Provides-Extra: images" in metadata
+    assert any(
+        line.startswith("requires-dist: pillow") and "extra == 'images'" in line
+        for line in metadata.lower().splitlines()
+    )
 
     environment = tmp_path / "isolated"
     subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True, capture_output=True, text=True)
@@ -48,16 +53,20 @@ def test_wheel_is_sdk_free_and_imports_in_an_isolated_environment(tmp_path: Path
     script = """
 from io import BytesIO
 import sys
-from fastsim_recording_format import FSRReader, FSRWriter
+from fastsim_recording_format import FSRReader, FSRTypedReader, FSRWriter
 from fastsim_recording_format import __version__
 
 assert "fastsim" not in sys.modules
 assert "unirobosim" not in sys.modules
-assert __version__ == "0.2.0"
+assert __version__ == "0.2.2"
 port = BytesIO()
 writer = FSRWriter(port)
 writer.write_manifest({"run_id": "wheel"})
 writer.finalize(completion={"status": "succeeded"}, last_record_sequence=0)
-assert FSRReader(port).manifest == {"run_id": "wheel"}
+reader = FSRReader(port)
+assert reader.manifest == {"run_id": "wheel"}
+typed = FSRTypedReader.from_validated_reader(reader)
+assert typed.file_sha256 == reader.file_sha256
+assert "fastsim_plugin_replay" not in sys.modules
 """
     subprocess.run([str(python), "-I", "-c", script], check=True, capture_output=True, text=True)
