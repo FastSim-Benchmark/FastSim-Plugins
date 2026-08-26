@@ -201,12 +201,7 @@ def _relative_path_parts(relative: str, *, label: str) -> tuple[str, ...]:
     raw_parts = tuple(relative.split("/"))
     posix = PurePosixPath(relative)
     parts = posix.parts
-    if (
-        not parts
-        or any(part in {"", ".", ".."} for part in raw_parts)
-        or parts != raw_parts
-        or posix.is_absolute()
-    ):
+    if not parts or any(part in {"", ".", ".."} for part in raw_parts) or parts != raw_parts or posix.is_absolute():
         raise LaunchSourceError("launch_path_invalid", f"the {label} path must not traverse directories")
     return parts
 

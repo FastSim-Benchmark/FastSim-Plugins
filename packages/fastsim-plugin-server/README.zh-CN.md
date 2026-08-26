@@ -19,7 +19,7 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-包版本 `0.4.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
+包版本 `0.5.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
 
 ## 启动一个 Run
 
@@ -96,6 +96,7 @@ Run。`target_state` 默认是 `running`；`prepared` 会进入并准备 FastSim
 | --- | --- |
 | `--lock run.lock.yaml` | 使用已经解析并冻结的 Run lock |
 | `--launch-root ALIAS=/ABS/PATH` | 允许从一个命名服务端目录选择配置；可重复指定 |
+| `--output-root /ABS/PATH` | 为每个 Run 代次创建独立私有输出目录，并启用产物 API |
 | `--authority exclusive\|operator\|background\|read_only` | 选择一种由 Core 定义的控制权限 |
 | `--planning-reads` | 要求 FastSim 发布场景、坐标系和几何服务 |
 | `--timeout SECONDS` | 设置 FastSim 超时，并在未覆盖时推导 HTTP 控制/查询超时 |
@@ -105,7 +106,7 @@ Run。`target_state` 默认是 `running`；`prepared` 会进入并准备 FastSim
 | `--body-read-timeout SECONDS` | 限制接收单个请求体的时间；默认 `10` 秒 |
 | `--max-in-flight-requests N` | 限制并发 HTTP 请求数；默认 `256`，最大 `10000` |
 | `--max-buffered-body-bytes N` | 限制所有客户端累计缓冲的请求体；默认 `32 MiB` |
-| `--max-binary-requests N` | 限制相机、流体和几何二进制并发；默认 `4` |
+| `--max-binary-requests N` | 限制相机、流体、几何和产物二进制并发；默认 `4` |
 | `--host` / `--port` | 设置监听地址；默认 `127.0.0.1:8000` |
 | `--browser-origin ORIGIN` | 允许一个独立 Web Client 的精确源；可重复指定；默认关闭 |
 
@@ -189,6 +190,8 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 | --- | --- |
 | `GET /api/v1/run` | 无副作用的 Run 元数据；仅在稳定 Run 中补充 provider 身份信息 |
 | `GET /api/v1/run/snapshot` | 公开 FastSim 应用快照 |
+| `GET /api/v1/run/artifacts` | 列出指定槽位代次已提交、在白名单内的输出 |
+| `GET /api/v1/run/artifacts/{path}` | 完整下载一个输出，或读取单段 byte Range |
 | `POST /api/v1/run/launch` | 从白名单服务端配置或上传的独立配置启动 Run |
 | `POST /api/v1/run/prepare` | 准备 Run |
 | `POST /api/v1/run/start` | 启动仿真 |
@@ -203,6 +206,34 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 | `GET /api/v1/scenario/scene` | 冻结后的 scene 分区 |
 | `GET /api/v1/scenario/behavior` | 可选 behavior 分区；不存在时返回 `404` |
 | `GET /api/v1/scenario/evaluation` | 可选 evaluation 分区；不存在时返回 `404` |
+
+Run 产物默认关闭。先创建一个由运维者持有的目录，再通过
+`--output-root /绝对/输出/目录` 启动 Server。每个被接纳的 launch generation 都会获得
+不同的私有子目录；FastSim 可信的 `run.output@1` policy 会把 Recorder FSR 写入这里。
+其他生产者应通过原子 rename 提交最终文件名，并把临时文件保持为隐藏状态。Server
+不会安装 watcher 或仿真 callback，只有显式调用列表接口时才扫描当前私有代次目录。
+
+两个产物接口始终要求携带 `GET /api/v1/launch` 返回的精确
+`X-FastSim-Slot-Generation`；terminal close 后槽位已回到 idle 时也一样。下一次 launch
+会立即隔离上一代。白名单包含 FSR、MP4/WebM、JSON/JSONL、CSV、PNG/JPEG、文本、
+日志和 Markdown。空文件、隐藏文件、临时文件、未知格式、符号链接、FIFO 及其他特殊
+文件均不会暴露。
+
+```bash
+GENERATION=1
+curl -sS "$BASE/api/v1/run/artifacts" \
+  -H "X-FastSim-Slot-Generation: $GENERATION" | jq
+
+curl -sS "$BASE/api/v1/run/artifacts/episode.fsr" \
+  -H "X-FastSim-Slot-Generation: $GENERATION" \
+  -H 'Range: bytes=0-16777215' \
+  -o episode.part
+```
+
+列表和下载均受 discovery 公布的上限约束；路径在已固定的目录 descriptor 下解析，
+全程不跟随符号链接。应先 terminal `run/close`，再把插件输出视为最终结果：close 会
+排空控制，让 Recorder 等插件完成 finalize；随后该代次仍保持可读，直到启动新 Run。
+Server 不会删除已完成的代次目录；运维者需要自行负责输出根目录的保留、归档与清理。
 
 `run/close` 会先取消并排空正在执行的控制 operation，再执行 FastSim 插件和应用
 清理。在常驻启动模式下，槽位随后回到 `idle`；不可替换的嵌入式应用则为保持兼容

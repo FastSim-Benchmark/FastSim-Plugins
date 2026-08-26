@@ -7,7 +7,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
+from fastsim.plan import ExecutionPlan
+
 from .application import create_http_app
+from .artifacts import prepare_generation_directory
 from .contract import (
     FastSimApplicationProtocol,
     LaunchMaterial,
@@ -32,6 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="ALIAS=/ABS/PATH",
         help="operator-authorized root for browser-selected Run paths; repeat for multiple roots",
+    )
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        default=None,
+        help="trusted absolute directory for generation-isolated Run artifacts",
     )
     parser.add_argument("--host", default="127.0.0.1", help="listener address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="listener port (default: 8000)")
@@ -189,6 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             body_read_timeout_s=args.body_read_timeout,
             planning_reads_enabled=args.planning_reads,
             launch_roots=launch_roots,
+            run_output_root=args.output_root,
         )
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))
@@ -207,6 +217,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("this FastSim installation does not provide fastsim.app")
 
     def build_application(material: LaunchMaterial) -> FastSimApplicationProtocol:
+        def from_plan(plan: ExecutionPlan) -> FastSimApplicationProtocol:
+            output_policy = material.output_policy
+            if output_policy is None:
+                return cast(
+                    FastSimApplicationProtocol,
+                    fastsim.application_plan(
+                        plan,
+                        authority=args.authority,
+                        timeout=facade_timeout,
+                        planning_reads=args.planning_reads,
+                    ),
+                )
+            application_type = getattr(fastsim, "FastSimApplication", None)
+            if not callable(application_type):
+                raise RuntimeError("this FastSim installation does not provide FastSimApplication")
+            return cast(
+                FastSimApplicationProtocol,
+                application_type(
+                    plan,
+                    authority=args.authority,
+                    timeout=facade_timeout,
+                    planning_reads=args.planning_reads,
+                    output_policy=output_policy,
+                ),
+            )
+
         if material.isolated_upload:
             from fastsim.assets import ResourceResolver
             from fastsim.config import ComponentRegistry, ConfigCompiler
@@ -219,15 +255,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             registry = ComponentRegistry()
             registry.load_installed_packages(resolver=resolver)
             compiled = ConfigCompiler(registry, resolver).compile_file(material.config_path)
-            return cast(
-                FastSimApplicationProtocol,
-                fastsim.application_plan(
-                    compiled.execution_plan,
-                    authority=args.authority,
-                    timeout=facade_timeout,
-                    planning_reads=args.planning_reads,
-                ),
-            )
+            return from_plan(compiled.execution_plan)
         if material.config_text is not None and material.lock_path is None:
             from fastsim.config import infer_config_format, load_config_text, load_project
 
@@ -243,15 +271,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 source=str(material.config_path),
                 source_base=source_base,
             )
-            return cast(
-                FastSimApplicationProtocol,
-                fastsim.application_plan(
-                    compiled.execution_plan,
-                    authority=args.authority,
-                    timeout=facade_timeout,
-                    planning_reads=args.planning_reads,
-                ),
+            return from_plan(compiled.execution_plan)
+        if material.output_policy is not None:
+            from fastsim.config import load_project
+
+            context = load_project(material.config_path)
+            compiler = context.compiler()
+            compiled = (
+                compiler.compile_file(material.config_path)
+                if material.lock_path is None
+                else compiler.compile_locked(material.config_path, material.lock_path)
             )
+            return from_plan(compiled.execution_plan)
         return cast(
             FastSimApplicationProtocol,
             application_factory(
@@ -264,10 +295,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     application = None
+    initial_output_policy = None
     if args.config is not None:
-        application = build_application(LaunchMaterial(args.config, lock_path=args.lock))
+        material = LaunchMaterial(args.config, lock_path=args.lock)
+        if settings.run_output_root is not None:
+            output_directory = prepare_generation_directory(settings, 1)
+            assert output_directory is not None
+            from fastsim.api.output import RunOutputPolicy
+
+            artifact_limit = settings.max_run_artifact_bytes
+            initial_output_policy = RunOutputPolicy(
+                output_directory,
+                max_primary_bytes=artifact_limit,
+                max_derived_bytes=artifact_limit,
+                max_total_bytes=artifact_limit,
+            )
+            material = LaunchMaterial(
+                args.config,
+                lock_path=args.lock,
+                run_output_root=output_directory,
+                output_policy=initial_output_policy,
+            )
+        try:
+            application = build_application(material)
+        except BaseException:
+            if initial_output_policy is not None:
+                initial_output_policy.close()
+            raise
     replaceable_factory = build_application if args.config is None or launch_roots else None
-    api = create_http_app(application, settings=settings, application_factory=replaceable_factory)
+    api = create_http_app(
+        application,
+        settings=settings,
+        application_factory=replaceable_factory,
+        initial_output_policy=initial_output_policy,
+    )
     try:
         uvicorn.run(
             api,
@@ -286,6 +347,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         # completing ASGI lifespan cleanup.  Exit conventionally without a
         # misleading Python traceback.
         return 130
+    finally:
+        if initial_output_policy is not None:
+            initial_output_policy.close()
     return 0
 
 

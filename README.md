@@ -54,7 +54,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-recording-format` | `0.2.0` | Fast online frame integrity plus legacy-strong, backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.3` | Ordered numeric and calibrated RGB-camera capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.10` | SDK-free offline camera/data reading and fresh-session command replay |
-| `fastsim-plugin-server` | `0.4.0` | Asynchronous `fastsim-http/1` application and service interface |
+| `fastsim-plugin-server` | `0.5.0` | Asynchronous `fastsim-http/1` application and service interface |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
 `fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
@@ -68,7 +68,7 @@ or central registration table is required.
 | Model Host `0.2.5` and Teleop Host `0.2.5` | `>=3.11,<3.13` | `0.1.0a11` | `0.2.5` |
 | Record `0.3.3` and managed Replay `0.2.10` | `>=3.11,<3.13` | `0.1.0a12` | not required |
 | Mission `0.1.7` and installed conformance `0.1.5` | `>=3.11,<3.13` | `0.1.0a11` | `0.2.5` for Mission |
-| Server `0.4.0` | `>=3.11,<3.13` | `>=0.1.0a3,<0.2` | not required |
+| Server `0.5.0` | `>=3.11,<3.13` | `0.1.0a12` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
 into one environment. Record `0.3.3` and managed Replay `0.2.10` form the FastSim Core

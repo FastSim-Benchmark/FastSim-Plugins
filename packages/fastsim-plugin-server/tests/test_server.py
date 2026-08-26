@@ -3440,9 +3440,7 @@ async def test_cross_origin_preflight_is_exact_and_runs_before_auth_body_or_appl
     headers = {
         **_browser_headers(origin),
         "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": (
-            "Authorization, Content-Type, Idempotency-Key, X-FastSim-Slot-Generation"
-        ),
+        "Access-Control-Request-Headers": ("Authorization, Content-Type, Idempotency-Key, X-FastSim-Slot-Generation"),
     }
     async with await _client(api, base_url="http://127.0.0.1:8000") as client:
         response = await client.options("/api/v1/control/tracks", headers=headers)

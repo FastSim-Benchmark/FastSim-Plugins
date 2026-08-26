@@ -9,7 +9,7 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from starlette.routing import Match
@@ -31,8 +31,8 @@ _CORS_REQUEST_HEADERS = frozenset(
     }
 )
 _CORS_EXPOSE_HEADERS = (
-    "Accept-Ranges, Content-Range, Location, Retry-After, WWW-Authenticate, X-Request-Id, "
-    "X-FastSim-Byte-Order, X-FastSim-Catalog-Revision, X-FastSim-Content-SHA256, "
+    "Accept-Ranges, Content-Disposition, Content-Range, Location, Retry-After, WWW-Authenticate, X-Request-Id, "
+    "X-FastSim-Artifact-Name, X-FastSim-Byte-Order, X-FastSim-Catalog-Revision, X-FastSim-Content-SHA256, "
     "X-FastSim-DType, X-FastSim-Encoding, X-FastSim-Entity-Id, X-FastSim-Generation, "
     "X-FastSim-Geometry-Format, X-FastSim-Geometry-Id, X-FastSim-Geometry-Revision, "
     "X-FastSim-Height, X-FastSim-Layout, X-FastSim-Particle-Count, X-FastSim-Position-Unit, "
@@ -327,7 +327,11 @@ class HttpGateway:
             async def replay_receive() -> dict[str, Any]:
                 nonlocal replayed
                 if replayed:
-                    return {"type": "http.request", "body": b"", "more_body": False}
+                    # A downstream StreamingResponse listens for disconnect in
+                    # parallel with its sender.  The bounded request body has
+                    # already been replayed exactly once; further receives are
+                    # the original transport's disconnect channel.
+                    return cast(dict[str, Any], await receive())
                 replayed = True
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
 

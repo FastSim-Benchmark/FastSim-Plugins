@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import secrets
 import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -132,6 +133,8 @@ class LaunchMaterial:
     config_text: str | None = field(default=None, repr=False)
     source_base: Path | None = None
     source_dir_fd: int | None = None
+    run_output_root: Path | None = field(default=None, repr=False)
+    output_policy: object | None = field(default=None, repr=False)
 
 
 RunApplicationFactory = Callable[[LaunchMaterial], FastSimApplicationProtocol]
@@ -187,6 +190,11 @@ class ServerSettings:
     application_open_timeout_s: float = 120.0
     launch_roots: tuple[LaunchRoot, ...] = ()
     upload_workspace: Path | None = None
+    run_output_root: Path | None = None
+    max_run_artifacts: int = 256
+    max_run_artifact_bytes: int = 8 * 1024 * 1024 * 1024
+    max_run_artifact_preview_bytes: int = 64 * 1024 * 1024
+    run_output_session: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.host or len(self.host) > 253:
@@ -252,6 +260,28 @@ class ServerSettings:
             if not workspace.is_dir():
                 raise ValueError("upload_workspace must be an existing directory")
             object.__setattr__(self, "upload_workspace", workspace)
+        if self.run_output_root is not None:
+            if not isinstance(self.run_output_root, Path) or not self.run_output_root.is_absolute():
+                raise ValueError("run_output_root must be an absolute Path")
+            output_root = self.run_output_root.resolve(strict=True)
+            if not output_root.is_dir():
+                raise ValueError("run_output_root must be an existing directory")
+            object.__setattr__(self, "run_output_root", output_root)
+            object.__setattr__(self, "run_output_session", secrets.token_hex(16))
+        if type(self.max_run_artifacts) is not int or not 1 <= self.max_run_artifacts <= 4096:
+            raise ValueError("max_run_artifacts must be between 1 and 4096")
+        if (
+            type(self.max_run_artifact_bytes) is not int
+            or not 1 <= self.max_run_artifact_bytes <= 1024 * 1024 * 1024 * 1024
+        ):
+            raise ValueError("max_run_artifact_bytes must be between 1 byte and 1 TiB")
+        if (
+            type(self.max_run_artifact_preview_bytes) is not int
+            or not 1 <= self.max_run_artifact_preview_bytes <= 256 * 1024 * 1024
+        ):
+            raise ValueError("max_run_artifact_preview_bytes must be between 1 byte and 256 MiB")
+        if self.max_run_artifact_preview_bytes > self.max_run_artifact_bytes:
+            raise ValueError("max_run_artifact_preview_bytes cannot exceed max_run_artifact_bytes")
         if not is_loopback_host(self.host) and self.bearer_token is None:
             raise ValueError("a non-loopback bind requires a bearer token")
 

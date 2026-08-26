@@ -22,7 +22,7 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-Package version `0.4.0` extends the additive HTTP v1 surface; it does not imply
+Package version `0.5.0` extends the additive HTTP v1 surface; it does not imply
 that a package has been published to PyPI.
 
 ## Start one Run
@@ -107,6 +107,7 @@ Useful launch options:
 | --- | --- |
 | `--lock run.lock.yaml` | Use an immutable resolved Run lock |
 | `--launch-root ALIAS=/ABS/PATH` | Allow configuration selection below one named server directory; repeat as needed |
+| `--output-root /ABS/PATH` | Enable one private, generation-scoped Run output directory and artifact API |
 | `--authority exclusive\|operator\|background\|read_only` | Select one Core-owned control authority |
 | `--planning-reads` | Ask FastSim to publish scene, frame, and geometry services |
 | `--timeout SECONDS` | Set the FastSim deadline and derive HTTP control/query deadlines unless overridden |
@@ -116,7 +117,7 @@ Useful launch options:
 | `--body-read-timeout SECONDS` | Bound receipt of one request body; default `10` |
 | `--max-in-flight-requests N` | Bound concurrent HTTP requests; default `256`, maximum `10000` |
 | `--max-buffered-body-bytes N` | Bound request bodies buffered across all clients; default `32 MiB` |
-| `--max-binary-requests N` | Bound concurrent camera, fluid, and geometry responses; default `4` |
+| `--max-binary-requests N` | Bound concurrent camera, fluid, geometry, and artifact responses; default `4` |
 | `--host` / `--port` | Select the listener; default `127.0.0.1:8000` |
 | `--browser-origin ORIGIN` | Allow one exact independent Web Client origin; repeat as needed; disabled by default |
 
@@ -207,6 +208,8 @@ client does not cancel it. Use
 | --- | --- |
 | `GET /api/v1/run` | Side-effect-free Run metadata; provider identity is added only in a stable Run |
 | `GET /api/v1/run/snapshot` | Public FastSim application snapshot |
+| `GET /api/v1/run/artifacts` | List committed, allowlisted outputs for one exact slot generation |
+| `GET /api/v1/run/artifacts/{path}` | Download one output completely or with a single byte Range |
 | `POST /api/v1/run/launch` | Launch an allowlisted server configuration or uploaded standalone configuration |
 | `POST /api/v1/run/prepare` | Prepare the Run |
 | `POST /api/v1/run/start` | Start simulation |
@@ -221,6 +224,39 @@ client does not cancel it. Use
 | `GET /api/v1/scenario/scene` | Frozen scene section |
 | `GET /api/v1/scenario/behavior` | Optional behavior section; `404` when absent |
 | `GET /api/v1/scenario/evaluation` | Optional evaluation section; `404` when absent |
+
+Run artifacts are opt-in. Create an operator-owned directory and start the Server
+with `--output-root /absolute/output/root`. Each accepted launch generation receives
+a distinct private child directory; FastSim's trusted `run.output@1` policy writes
+Recorder FSR output there. Other producers must commit their final filename by atomic
+rename and keep temporary files hidden. The Server installs no watcher or simulation
+callback and scans only the current private generation when the list endpoint is
+explicitly called.
+
+Both artifact routes require the exact `X-FastSim-Slot-Generation` returned by
+`GET /api/v1/launch`, including while the slot is idle after terminal close. The next
+launch immediately fences the previous generation. The allowlist contains FSR,
+MP4/WebM, JSON/JSONL, CSV, PNG/JPEG, text, log, and Markdown files. Empty, hidden,
+temporary, unknown, symbolic-link, FIFO, and other special files are not exposed.
+
+```bash
+GENERATION=1
+curl -sS "$BASE/api/v1/run/artifacts" \
+  -H "X-FastSim-Slot-Generation: $GENERATION" | jq
+
+curl -sS "$BASE/api/v1/run/artifacts/episode.fsr" \
+  -H "X-FastSim-Slot-Generation: $GENERATION" \
+  -H 'Range: bytes=0-16777215' \
+  -o episode.part
+```
+
+Listings and downloads are bounded by the advertised discovery limits. Paths are
+resolved beneath pinned directory descriptors with no symlink following. Use terminal
+`run/close` before treating plugin output as final: close drains control, lets Recorder
+and other plugins finalize, and then leaves the completed generation readable until a
+new Run is launched.
+The Server never deletes completed generation directories; retention and archival of
+the operator-owned output root remain deployment responsibilities.
 
 `run/close` first cancels and drains active control operations, then performs
 FastSim plugin and application cleanup. In persistent launch mode the slot

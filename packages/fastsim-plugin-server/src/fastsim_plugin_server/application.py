@@ -6,16 +6,18 @@ import asyncio
 import inspect
 import json
 import math
+import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from enum import Enum
 from typing import Annotated, Any, Literal, NoReturn, TypeVar
 
 from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastsim.api import (
     FrameKind,
     FrameQuery,
@@ -29,6 +31,7 @@ from fastsim.api import (
     SceneQueryError,
     SimulationQueryError,
 )
+from fastsim.api.output import RunOutputPolicy
 from fastsim.control import (
     ActuatorResource,
     CommandSpaceId,
@@ -41,6 +44,7 @@ from fastsim.control import (
 from fastsim.runtime import EntityId
 from starlette.exceptions import HTTPException as StarletteHttpException
 
+from .artifacts import ArtifactStore, ArtifactStoreError, OpenArtifact
 from .codecs import (
     MAX_PNG_BYTES,
     MAX_PORTABLE_JSON_BYTES,
@@ -193,6 +197,31 @@ _GEOMETRY_RESOURCE_RESPONSES: dict[int | str, dict[str, Any]] = {
         },
     },
 }
+_ARTIFACT_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Complete committed Run artifact",
+        "content": {"application/octet-stream": _BINARY_SCHEMA},
+        "headers": {
+            "Accept-Ranges": {"schema": {"type": "string"}},
+            "Content-Disposition": {"schema": {"type": "string"}},
+            "X-FastSim-Slot-Generation": {"schema": {"type": "integer"}},
+            "X-FastSim-Artifact-Name": {"schema": {"type": "string"}},
+            "X-FastSim-Total-Bytes": {"schema": {"type": "integer"}},
+        },
+    },
+    206: {
+        "description": "Bounded committed Run artifact byte range",
+        "content": {"application/octet-stream": _BINARY_SCHEMA},
+        "headers": {
+            "Accept-Ranges": {"schema": {"type": "string"}},
+            "Content-Range": {"schema": {"type": "string"}},
+            "Content-Disposition": {"schema": {"type": "string"}},
+            "X-FastSim-Slot-Generation": {"schema": {"type": "integer"}},
+            "X-FastSim-Artifact-Name": {"schema": {"type": "string"}},
+            "X-FastSim-Total-Bytes": {"schema": {"type": "integer"}},
+        },
+    },
+}
 
 
 class ApiError(RuntimeError):
@@ -231,6 +260,7 @@ class _ServerController:
         application: FastSimApplicationProtocol | None,
         settings: ServerSettings,
         application_factory: RunApplicationFactory | None,
+        initial_output_policy: RunOutputPolicy | None,
     ) -> None:
         if application is None and not settings.manage_application:
             raise ValueError("an externally managed Server requires an initial application")
@@ -238,8 +268,10 @@ class _ServerController:
             raise ValueError("an externally managed Server cannot own a replaceable Run factory")
         self._application = application
         self._application_factory = application_factory
+        self._active_output_policy = initial_output_policy
         self.settings = settings
         self._launch_sources = LaunchSourceStore(settings)
+        self.artifacts = ArtifactStore(settings, initial_generation=1 if application is not None else None)
         self.operations = OperationRegistry(
             capacity=settings.max_operations,
             terminal_ttl_s=settings.operation_ttl_s,
@@ -317,8 +349,10 @@ class _ServerController:
             and not self._quarantined
             and self._lifecycle_transition is None
             and (
-                self._application is None and self._application_factory is not None
-                or self._application is not None and not self._application_closed
+                self._application is None
+                and self._application_factory is not None
+                or self._application is not None
+                and not self._application_closed
             )
         )
 
@@ -519,6 +553,11 @@ class _ServerController:
                     self._quarantined = True
                 else:
                     await asyncio.to_thread(self._launch_sources.close)
+                await asyncio.to_thread(self.artifacts.close)
+                output_policy = self._active_output_policy
+                self._active_output_policy = None
+                if output_policy is not None:
+                    await asyncio.to_thread(output_policy.close)
             if primary is not None:
                 raise primary
 
@@ -550,6 +589,11 @@ class _ServerController:
         # FastSimApplication.close is terminal even when cleanup reports a
         # failure. Never attempt to reopen or double-own the same Run.
         self._application_closed = True
+        output_policy = self._active_output_policy
+        self._active_output_policy = None
+        if output_policy is not None:
+            with suppress(Exception):
+                output_policy.close()
         self.ready = False
         self.lifecycle_state = "closed"
         if primary is None and self._application_factory is not None:
@@ -623,8 +667,20 @@ class _ServerController:
                 )
             if self._application is not None:
                 raise ApiError(409, "run_slot_occupied", "terminally close the current Run before launching another")
-            self._slot_generation += 1
-            slot_generation = self._slot_generation
+            slot_generation = self._slot_generation + 1
+            output_root = None
+            if self.artifacts.enabled:
+                try:
+                    output_root = await asyncio.to_thread(self.artifacts.begin_generation, slot_generation)
+                except ArtifactStoreError as error:
+                    _raise_artifact_error(error)
+                except OSError:
+                    raise ApiError(
+                        503,
+                        "artifact_generation_failed",
+                        "the next Run artifact generation could not be created",
+                    ) from None
+            self._slot_generation = slot_generation
             self._lifecycle_transition = "launch"
             self.lifecycle_state = "launching"
             self.ready = False
@@ -660,6 +716,19 @@ class _ServerController:
                         if source_task.done() and not ownership_abandoned:
                             self._pending_compile_tasks.discard(source_task)
                     material = prepared.material
+                    if output_root is not None:
+                        artifact_limit = self.settings.max_run_artifact_bytes
+                        output_policy = RunOutputPolicy(
+                            output_root,
+                            max_primary_bytes=artifact_limit,
+                            max_derived_bytes=artifact_limit,
+                            max_total_bytes=artifact_limit,
+                        )
+                        material = replace(
+                            material,
+                            run_output_root=output_root,
+                            output_policy=output_policy,
+                        )
                     phase = "compile"
                     factory = self._application_factory
                     if factory is None:
@@ -698,6 +767,9 @@ class _ServerController:
                         raise _LaunchOperationError("launch_application_invalid")
                     self._application = application
                     self._active_launch_material = material
+                    self._active_output_policy = (
+                        material.output_policy if isinstance(material.output_policy, RunOutputPolicy) else None
+                    )
                     self._application_closed = False
                     self._entered = False
                     self._dynamic_lazy_attached = payload.target_state == "open"
@@ -828,6 +900,7 @@ class _ServerController:
                     release_task.result()
                 except BaseException:
                     cleanup_failed = True
+            _close_material_output_policy(material)
             if cleanup_failed:
                 self._quarantined = True
                 self.lifecycle_state = "failed"
@@ -874,9 +947,12 @@ class _ServerController:
                 await asyncio.to_thread(self._launch_sources.release, material)
             except BaseException as error:
                 cleanup_error = error
+        if material is not None:
+            _close_material_output_policy(material)
         if cleanup_error is None:
             self._application = None
             self._active_launch_material = None
+            self._active_output_policy = None
             self._entered = False
             self._dynamic_lazy_attached = False
             self._application_closed = False
@@ -973,9 +1049,7 @@ class _ServerController:
                         self._lifecycle_transition = None
                 await self.end_read_barrier()
 
-        fingerprint_generation = (
-            expected_generation if self._application_factory is not None else self._slot_generation
-        )
+        fingerprint_generation = expected_generation if self._application_factory is not None else self._slot_generation
         body = {"count": count, "slot_generation": fingerprint_generation}
         fingerprint = request_fingerprint(f"lifecycle.{action}", body)
         async with self._mutation_lock:
@@ -1075,11 +1149,12 @@ def create_http_app(
     *,
     settings: ServerSettings | None = None,
     application_factory: RunApplicationFactory | None = None,
+    initial_output_policy: RunOutputPolicy | None = None,
 ) -> FastAPI:
     """Create a persistent HTTP v1 Server with one replaceable Run slot."""
 
     actual_settings = settings or ServerSettings()
-    controller = _ServerController(application, actual_settings, application_factory)
+    controller = _ServerController(application, actual_settings, application_factory, initial_output_policy)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -1190,6 +1265,7 @@ def create_http_app(
                 "docs": "/api/v1/docs",
                 "capabilities": "/api/v1/capabilities",
                 "launch": "/api/v1/launch",
+                "run_artifacts": "/api/v1/run/artifacts",
                 "control_idempotency_key_required": True,
                 "launch_idempotency_key_required": True,
                 "lifecycle_idempotency_key_required": False,
@@ -1206,6 +1282,7 @@ def create_http_app(
                     "camera_png": "image/png",
                     "particle_fluid": "application/vnd.fastsim.particle-fluid-f64",
                     "geometry_resource": "application/octet-stream",
+                    "run_artifact": "allowlisted artifact media type",
                 },
                 "limits": {
                     "request_body_bytes": controller.settings.max_body_bytes,
@@ -1218,6 +1295,9 @@ def create_http_app(
                     "operation_page_size": 200,
                     "query_items_per_field": _QUERY_ITEM_LIMIT,
                     "geometry_range_bytes": _GEOMETRY_RANGE_LIMIT_BYTES,
+                    "run_artifacts": controller.settings.max_run_artifacts,
+                    "run_artifact_bytes": controller.settings.max_run_artifact_bytes,
+                    "run_artifact_preview_bytes": controller.settings.max_run_artifact_preview_bytes,
                     "application_open_timeout_seconds": controller.settings.application_open_timeout_s,
                 },
             }
@@ -1275,6 +1355,79 @@ def create_http_app(
             # side-effect-free answer and must never wait for the provider.
             info = _run_metadata(controller)
         return _json_response(info)
+
+    @api.get(
+        "/api/v1/run/artifacts",
+        response_model=dict[str, object],
+    )
+    async def run_artifacts(
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        generation = _required_artifact_generation(slot_generation)
+        try:
+            value = await asyncio.to_thread(controller.artifacts.list_artifacts, generation)
+        except ArtifactStoreError as error:
+            _raise_artifact_error(error)
+        return _json_response(value)
+
+    @api.get(
+        "/api/v1/run/artifacts/{artifact_path:path}",
+        responses=_ARTIFACT_RESPONSES,
+        response_class=Response,
+    )
+    async def run_artifact(
+        artifact_path: str = Path(min_length=1, max_length=4096),
+        slot_generation: _SlotGenerationHeader = None,
+        range_header: _RangeHeader = None,
+    ) -> Response:
+        generation = _required_artifact_generation(slot_generation)
+        try:
+            artifact = await asyncio.to_thread(controller.artifacts.open, generation, artifact_path)
+        except ArtifactStoreError as error:
+            _raise_artifact_error(error)
+        if not await controller.try_enter_binary():
+            artifact.close()
+            raise ApiError(429, "binary_capacity_exhausted", "binary read capacity is exhausted")
+        try:
+            offset, length, partial = _artifact_span(
+                artifact.descriptor.size_bytes,
+                range_header=range_header,
+                max_bytes=controller.settings.max_run_artifact_bytes,
+            )
+        except BaseException:
+            artifact.close()
+            await controller.leave_binary()
+            raise
+        headers = _artifact_headers(artifact, generation, response_length=length)
+        if partial:
+            headers["Content-Range"] = f"bytes {offset}-{offset + length - 1}/{artifact.descriptor.size_bytes}"
+
+        async def stream() -> AsyncIterator[bytes]:
+            position = offset
+            remaining = length
+            try:
+                while remaining:
+                    chunk = await asyncio.to_thread(
+                        os.pread,
+                        artifact.descriptor_fd,
+                        min(1024 * 1024, remaining),
+                        position,
+                    )
+                    if not chunk:
+                        raise RuntimeError("artifact changed while it was being streamed")
+                    yield chunk
+                    position += len(chunk)
+                    remaining -= len(chunk)
+            finally:
+                artifact.close()
+                await controller.leave_binary()
+
+        return StreamingResponse(
+            stream(),
+            status_code=206 if partial else 200,
+            media_type=artifact.descriptor.media_type,
+            headers=headers,
+        )
 
     @api.get(
         "/api/v1/run/snapshot",
@@ -2021,6 +2174,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "scenario": getattr(application, "scenario", None) is not None,
             "plugin_status": callable(getattr(application, "plugin_status", None)),
             "plugin_events": callable(getattr(application, "plugin_events", None)),
+            "run_artifacts": controller.artifacts.enabled,
             "state": callable(getattr(application, "state", None)),
             "control_state": callable(getattr(getattr(application, "control", None), "state", None)),
             "scene": planning and getattr(application, "scene", None) is not None,
@@ -2066,6 +2220,13 @@ def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
     if controller._lifecycle_transition is not None:
         info["lifecycle_transition"] = controller._lifecycle_transition
     return info
+
+
+def _close_material_output_policy(material: LaunchMaterial) -> None:
+    policy = material.output_policy
+    if isinstance(policy, RunOutputPolicy):
+        with suppress(Exception):
+            policy.close()
 
 
 def _sanitized_launch_diagnostics(error: Exception, material: LaunchMaterial) -> list[dict[str, object]]:
@@ -2463,6 +2624,76 @@ def _resource_span(
     if span_length > _GEOMETRY_RANGE_LIMIT_BYTES:
         invalid()
     return start, span_length, True
+
+
+def _required_artifact_generation(value: int | None) -> int:
+    if value is None:
+        raise ApiError(
+            409,
+            "slot_generation_required",
+            "Run artifact reads require X-FastSim-Slot-Generation",
+        )
+    return value
+
+
+def _raise_artifact_error(error: ArtifactStoreError) -> NoReturn:
+    raise ApiError(error.status_code, error.code, error.message) from None
+
+
+def _artifact_span(total: int, *, range_header: str | None, max_bytes: int) -> tuple[int, int, bool]:
+    invalid_headers = {"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"}
+
+    def invalid() -> NoReturn:
+        raise ApiError(
+            416,
+            "invalid_artifact_range",
+            "the requested artifact byte range is unavailable",
+            headers=invalid_headers,
+        )
+
+    if total <= 0 or total > max_bytes:
+        raise ApiError(413, "artifact_too_large", "the requested Run artifact exceeds the byte limit")
+    if range_header is None:
+        return 0, total, False
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+    if match is None or "," in range_header:
+        invalid()
+    raw_start, raw_end = match.groups()
+    if not raw_start and not raw_end:
+        invalid()
+    if raw_start:
+        start = int(raw_start)
+        if start >= total:
+            invalid()
+        end = total - 1 if not raw_end else int(raw_end)
+        if end < start or end >= total:
+            invalid()
+    else:
+        suffix = int(raw_end)
+        if suffix <= 0:
+            invalid()
+        span = min(suffix, total)
+        start = total - span
+        end = total - 1
+    length = end - start + 1
+    if length > max_bytes:
+        invalid()
+    return start, length, True
+
+
+def _artifact_headers(artifact: OpenArtifact, generation: int, *, response_length: int) -> dict[str, str]:
+    descriptor = artifact.descriptor
+    basename = descriptor.name.rsplit("/", 1)[-1]
+    return {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "Content-Disposition": f'attachment; filename="{basename}"',
+        "Content-Length": str(response_length),
+        "X-Content-Type-Options": "nosniff",
+        "X-FastSim-Artifact-Name": descriptor.name,
+        "X-FastSim-Slot-Generation": str(generation),
+        "X-FastSim-Total-Bytes": str(descriptor.size_bytes),
+    }
 
 
 def _metadata_integer(metadata: Mapping[str, JsonValue], field_name: str) -> int:

@@ -16,7 +16,8 @@ from fastsim_plugin_server.models import ServerPathLaunchSource
 
 def test_public_version_matches_package_metadata() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == project["project"]["version"] == "0.4.0"
+    assert __version__ == project["project"]["version"] == "0.5.0"
+    assert "fastsim==0.1.0a12" in project["project"]["dependencies"]
 
 
 def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
@@ -37,6 +38,48 @@ def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
     assert "--max-buffered-body-bytes" in help_text
     assert "--max-binary-requests" in help_text
     assert "--launch-root" in help_text
+    assert "--output-root" in help_text
+
+
+def test_cli_output_root_builds_one_generation_scoped_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / ".fastsim"
+    project.mkdir()
+    (project / "project.yaml").write_text(
+        "schema: fastsim-project/1\ninstalled_packages: true\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "run.yaml"
+    config.write_text(
+        """schema: fastsim/2
+name: server-output-test
+backend: pybullet
+runtime: {physics_hz: 60, control_hz: 60, seed: 1}
+scenario: {scene: {}}
+""",
+        encoding="utf-8",
+    )
+    output_root = tmp_path / "outputs"
+    output_root.mkdir()
+    captured: dict[str, object] = {}
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
+
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
+        return object()
+
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+    assert main([str(config), "--output-root", str(output_root)]) == 0
+    application, settings, options = captured["http"]
+    assert application is not None
+    assert settings.run_output_root == output_root.resolve()
+    policy = options["initial_output_policy"]
+    assert policy is not None
+    assert policy.closed is True
+    generation_directories = list(output_root.glob(".fastsim-server-*/generation-1"))
+    assert len(generation_directories) == 1
 
 
 def test_cli_can_start_an_idle_persistent_server_with_launch_roots(
@@ -156,9 +199,7 @@ scenario: {scene: {}}
     factory = options["application_factory"]
     assert callable(factory)
     store = LaunchSourceStore(settings)
-    material = store.prepare(
-        ServerPathLaunchSource(kind="server_path", root="project", config="run.yaml")
-    ).material
+    material = store.prepare(ServerPathLaunchSource(kind="server_path", root="project", config="run.yaml")).material
     try:
         application = factory(material)
         assert application.scenario is not None
