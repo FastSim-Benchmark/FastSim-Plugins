@@ -49,10 +49,10 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-plugin-teleop` | `0.2.6` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.6` | 面向当前 Core 契约的安装态一致性工具 |
 | `fastsim-plugin-mission` | `0.1.8` | Scenario `behavior.task` 接纳与有序 Mission 执行 |
-| `fastsim-recording-format` | `0.2.0` | 在线快速逐帧完整性、兼容旧 strong profile 的后端无关 `.fsr` 容器 |
-| `fastsim-plugin-record` | `0.3.3` | 有序数值/相机 RGB 与标定采集和异步 `.fsr` 持久化 |
-| `fastsim-plugin-replay` | `0.2.10` | 无 SDK 离线相机/数据读取和新 Session 命令回放 |
-| `fastsim-plugin-server` | `0.5.0` | 异步 `fastsim-http/1` 应用与服务接口 |
+| `fastsim-recording-format` | `0.2.2` | 支持 raw/JPEG/PNG 类型化读取与快速完整性的后端无关 `.fsr` 容器 |
+| `fastsim-plugin-record` | `0.3.4` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
+| `fastsim-plugin-replay` | `0.2.11` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
+| `fastsim-plugin-server` | `0.6.0` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
 
 运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
 运行时工厂。Adapter、Transport、Driver 和 Mapping 使用各自的 SPI entry-point
@@ -63,9 +63,9 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | 版本线 | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
 | Model Host `0.2.6` 与 Teleop Host `0.2.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
-| Record `0.3.3` 与托管 Replay `0.2.10` | `>=3.11,<3.13` | `0.1.0a12` | 不需要 |
+| Record `0.3.4` 与托管 Replay `0.2.11` | `>=3.11,<3.13` | `0.1.0a12` | 不需要 |
 | Mission `0.1.8` 与安装态一致性检查 `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | Mission 使用 `0.2.6` |
-| Server `0.5.0` | `>=3.11,<3.13` | `0.1.0a12` | 不需要 |
+| Server `0.6.0` | `>=3.11,<3.13` | `0.1.0a12` | 不需要 |
 
 精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。表中包共同组成
 FastSim Core `0.1.0a12` 发布列。Record 使用 Core 分配的采集顺序和终止围栏，保证
@@ -356,7 +356,7 @@ python -m ruff format --check .
   验证物理遥操作硬件；
 - Model 与 Teleop 的源码态 DROID 门禁使用标准 FastSim 控制链路。正式发布声明仍
   取决于发布流程记录的 resolver 安装 Wheel 和后端证据；
-- Record `0.3.3`、托管 Replay `0.2.10`、Mission `0.1.8`、conformance `0.1.6`
+- Record `0.3.4`、托管 Replay `0.2.11`、Mission `0.1.8`、conformance `0.1.6`
   与 Model/Teleop `0.2.6` 均已对齐 Core `0.1.0a12`；
 - 快速示例机器人是编译期元数据，不是物理资产；
 - 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。
