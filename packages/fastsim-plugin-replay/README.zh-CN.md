@@ -11,8 +11,11 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.10` 将托管 Replay 对齐到 FastSim Core `0.1.0a12` 和
-`fastsim-recording-format==0.2.0`，命令回放行为与 `0.2.9` 一致。它同时读取既有
+`0.2.11` 将 Replay 对齐到 Record `0.3.4` 和
+`fastsim-recording-format[images]==0.2.2`；托管命令回放行为与 `0.2.10` 一致。
+离线 API 现在直接借用 format 包的 typed reader，不再维护第二套 decoder。既有
+`rgb24-srgb` 以及新的 `jpeg-rgb24-srgb`、`png-rgb24-srgb` 相机流都会透明解码为同一种
+不可变 `RGBFrame`。它同时读取既有
 FSR binary `1.0` strong inventory 与新的 binary `1.1` `fast-frame-sha256` profile。
 `ReplayReader.file_sha256` 会暴露完整 FSR 验证得到的精确摘要；pinned
 `expected_sha256` 也直接与该独立验证摘要比较，调用方不再需要预先全文件哈希。
@@ -23,7 +26,7 @@ Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标�
 `run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
 源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
 就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留截至 `0.2.7` 的全部
-Manifest 供既有 Lock 使用；目录还保留 `0.2.9`，新编译默认选择 `0.2.10`，两种
+Manifest 供既有 Lock 使用；目录还保留 `0.2.10`，新编译默认选择 `0.2.11`，两种
 binary minor 都属于 FSR v1。
 
 ## 安装
@@ -32,15 +35,15 @@ binary minor 都属于 FSR v1。
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format==0.2.0" \
-  "fastsim-plugin-replay==0.2.10"
+  "fastsim-recording-format[images]==0.2.2" \
+  "fastsim-plugin-replay==0.2.11"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.10"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.11"
 ```
 
 从源码安装：
@@ -79,9 +82,10 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
         print(frame.ref.sim_time_s, frame.decoded)
 ```
 
-读取器支持按 generation、仿真 tick 或仿真时间定位。RGB 和标定数据只有在流定义声明了
-已知、自描述 codec 时才会解码。未知 codec、不一致的 shape/dtype、非有限数值、重复 JSON
-键、过深 JSON 和超限数据都会显式失败。
+读取器支持按 generation、仿真 tick 或仿真时间定位。旧版原始 RGB24 与 Record 0.3.4 的
+JPEG/PNG 相机数据只有在流定义声明了已知、自描述 codec 时才会解码，三者均返回规范的
+`fastsim_recording_format.RGBFrame`。未知 codec、不一致的 shape/dtype、非有限数值、重复
+JSON 键、过深 JSON 和超限数据都会显式失败。
 
 路径入口使用不跟随符号链接、非阻塞的 POSIX open，只接受普通文件，并固定文件描述符。
 如果提供编译期 SHA-256，读取器会将其与完整 FSR 验证过程中得到的整文件摘要直接比较。

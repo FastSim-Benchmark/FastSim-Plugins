@@ -7,23 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
 
-from fastsim_recording_format import RecordRef, StreamDefinition
-
-StreamKind = Literal[
-    "observation",
-    "event",
-    "lifecycle",
-    "media",
-    "calibration",
-    "control.authored",
-    "control.applied",
-    "control.submitted",
-    "control.rejected",
-    "control.events",
-    "control.results",
-    "control.result",
-    "unknown",
-]
+from fastsim_recording_format import NumericFrame, RecordRef, RGBFrame, StreamDefinition, StreamKind
 
 
 def freeze_portable(value: object) -> Any:
@@ -41,22 +25,6 @@ def freeze_portable(value: object) -> Any:
     if isinstance(value, (list, tuple)):
         return tuple(freeze_portable(item) for item in value)
     raise TypeError("portable metadata contains an unsupported value")
-
-
-@dataclass(frozen=True, slots=True)
-class RGBFrame:
-    width: int
-    height: int
-    pixels_rgb24: bytes
-    color_space: str = "srgb"
-    layout: str = "HWC"
-
-
-@dataclass(frozen=True, slots=True)
-class NumericFrame:
-    shape: tuple[int, ...]
-    dtype: str
-    values: tuple[float, ...]
 
 
 @dataclass(frozen=True, slots=True)

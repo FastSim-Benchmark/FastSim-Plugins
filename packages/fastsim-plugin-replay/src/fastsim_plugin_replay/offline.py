@@ -9,12 +9,23 @@ from pathlib import Path
 from threading import Event, Lock
 from typing import Any, BinaryIO, cast
 
-from fastsim_recording_format import Footer, FSRError, FSRLimits, FSRReader, RecordRef, SeekMode, StreamDefinition
+from fastsim_recording_format import (
+    DecodedRecord,
+    Footer,
+    FSRCodecError,
+    FSRError,
+    FSRLimits,
+    FSRReader,
+    FSRTypedReader,
+    RecordRef,
+    SeekMode,
+    StreamDefinition,
+)
+from fastsim_recording_format import classify_stream as classify_fsr_stream
 
 from ._contract import MAX_INPUT_BYTES_HARD
-from .codecs import decode_payload
-from .errors import ReplayCancelled, ReplayInputError
-from .model import OfflineRecord, StreamKind, freeze_portable
+from .errors import ReplayCancelled, ReplayCodecError, ReplayInputError
+from .model import OfflineRecord, StreamKind
 
 
 class ReplayReader:
@@ -26,6 +37,7 @@ class ReplayReader:
         self._closed = False
         try:
             self._reader = FSRReader(port, limits=limits)
+            self._typed_reader = FSRTypedReader.from_validated_reader(self._reader)
         except FSRError as error:
             if owns_port:
                 port.close()
@@ -100,35 +112,28 @@ class ReplayReader:
     @property
     def manifest(self) -> Mapping[str, Any]:
         self._require_open()
-        value = freeze_portable(self._reader.manifest)
-        if not isinstance(value, Mapping):
-            raise ReplayInputError("validated FSR manifest is not a portable mapping")
-        return value
+        return self._typed_reader.manifest
 
     @property
     def footer(self) -> Footer:
         self._require_open()
-        return self._reader.footer
+        return self._typed_reader.footer
 
     @property
     def file_sha256(self) -> str:
         """Digest of the exact FSR bytes covered by full reader validation."""
 
         self._require_open()
-        return self._reader.file_sha256
+        return self._typed_reader.file_sha256
 
     @property
     def streams(self) -> tuple[StreamDefinition, ...]:
         self._require_open()
-        return tuple(self._reader.streams[key] for key in sorted(self._reader.streams))
+        return self._typed_reader.streams
 
     def stream_kind(self, stream_id: str) -> StreamKind:
         self._require_open()
-        try:
-            stream = self._reader.streams[stream_id]
-        except KeyError:
-            raise KeyError(stream_id) from None
-        return classify_stream(stream)
+        return self._typed_reader.stream_kind(stream_id)
 
     def iter_records(
         self,
@@ -177,19 +182,10 @@ class ReplayReader:
 
     def read(self, ref: RecordRef) -> OfflineRecord:
         self._require_open()
-        metadata, payload = self._reader.read_record(ref)
         try:
-            stream = self._reader.streams[ref.stream_id]
-        except KeyError:
-            raise ReplayInputError(f"record references undefined stream {ref.stream_id!r}") from None
-        return OfflineRecord(
-            stream=stream,
-            kind=classify_stream(stream),
-            ref=ref,
-            metadata=freeze_portable(metadata),
-            payload=payload,
-            decoded=decode_payload(stream, payload),
-        )
+            return _offline_record(self._typed_reader.read(ref))
+        except FSRCodecError as error:
+            raise ReplayCodecError(str(error)) from error
 
     def close(self) -> None:
         if self._closed:
@@ -220,44 +216,20 @@ class ReplayReader:
 
 
 def classify_stream(stream: StreamDefinition) -> StreamKind:
-    raw_kind = stream.attributes.get("kind")
-    if raw_kind in {
-        "observation",
-        "event",
-        "lifecycle",
-        "media",
-        "calibration",
-        "control.authored",
-        "control.applied",
-        "control.submitted",
-        "control.rejected",
-        "control.events",
-        "control.results",
-        "control.result",
-    }:
-        return cast(StreamKind, raw_kind)
-    schema = stream.record_schema_id
-    control_schema_kinds: dict[str, StreamKind] = {
-        "fastsim-control/1": "control.authored",
-        "fastsim-applied-control-frame/1": "control.applied",
-        "fastsim-control-submission-attempt/1": "control.submitted",
-        "fastsim-control-admission-failure/1": "control.rejected",
-        "fastsim-control-event/1": "control.events",
-        "fastsim-control-result/1": "control.results",
-    }
-    if schema in control_schema_kinds:
-        return control_schema_kinds[schema]
-    if schema.startswith("sensor.camera.rgb"):
-        return "media"
-    if "intrinsics" in schema or "extrinsics" in schema:
-        return "calibration"
-    if schema.startswith("fastsim-plugin-event"):
-        return "event"
-    if schema.startswith("fastsim-run-lifecycle"):
-        return "lifecycle"
-    if schema.startswith("fastsim-observation") or schema.startswith("sensor."):
-        return "observation"
-    return "unknown"
+    """Classify through the recording-format typed contract."""
+
+    return classify_fsr_stream(stream)
+
+
+def _offline_record(record: DecodedRecord) -> OfflineRecord:
+    return OfflineRecord(
+        stream=record.stream,
+        kind=record.kind,
+        ref=record.ref,
+        metadata=record.metadata,
+        payload=record.payload,
+        decoded=record.decoded,
+    )
 
 
 def _limits_with_file_cap(limits: FSRLimits, cap: int) -> FSRLimits:

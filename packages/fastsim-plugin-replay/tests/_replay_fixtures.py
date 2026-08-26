@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,7 +108,9 @@ def write_recording(
     chunks: tuple[ControlChunk, ...] | None = None,
     terminal_sim_time_s: float | None = None,
     dynamic_calibration: bool = False,
+    camera_codec: str = "rgb24-srgb",
 ) -> Path:
+    media_type, camera_attributes = _camera_contract(camera_codec)
     with path.open("w+b") as port:
         writer = FSRWriter(port)
         writer.write_manifest(
@@ -161,8 +164,8 @@ def write_recording(
             "cameras.overview.rgb",
             "sensor.camera.rgb/1",
             required=False,
-            media_type="image/rgb",
-            payload_codec="rgb24-srgb",
+            media_type=media_type,
+            payload_codec=camera_codec,
             attributes={
                 "color_space": "srgb",
                 "dtype": "uint8",
@@ -170,6 +173,7 @@ def write_recording(
                 "layout": "HWC",
                 "shape": [2, 3, 3],
                 "calibration_digest": "c" * 64,
+                **camera_attributes,
             },
         )
         writer.define_stream(
@@ -264,7 +268,7 @@ def write_recording(
             record(AUTHORED_STREAM_ID, 1, 0.1, encode_chunk(authored[0]))
         record("observations.joints", 1, 0.1, b'{"positions":[0.1,0.2]}')
         record("events.plugins", 1, 0.1, b'{"topic":"ready"}')
-        record("cameras.overview.rgb", 1, 0.1, bytes(range(18)))
+        record("cameras.overview.rgb", 1, 0.1, _camera_payload(camera_codec, bytes(range(18))))
         import struct
 
         record(
@@ -345,7 +349,7 @@ def write_recording(
                 "cameras.overview.rgb",
                 0,
                 0.0,
-                bytes(reversed(range(18))),
+                _camera_payload(camera_codec, bytes(reversed(range(18)))),
                 attributes={"calibration_digest": dynamic_digest},
                 generation=2,
             )
@@ -355,6 +359,43 @@ def write_recording(
             command_replayable=True,
         )
     return path
+
+
+def _camera_contract(codec: str) -> tuple[str, dict[str, object]]:
+    if codec == "rgb24-srgb":
+        return "image/rgb", {}
+    if codec == "jpeg-rgb24-srgb":
+        return "image/jpeg", {
+            "chroma_subsampling": "4:4:4",
+            "encoding": "jpeg",
+            "lossy": True,
+            "quality": 92,
+        }
+    if codec == "png-rgb24-srgb":
+        return "image/png", {
+            "compression_level": 1,
+            "encoding": "png",
+            "lossy": False,
+        }
+    raise ValueError(f"unsupported camera fixture codec {codec!r}")
+
+
+def _camera_payload(codec: str, pixels: bytes) -> bytes:
+    if codec == "rgb24-srgb":
+        return pixels
+    from PIL import Image
+
+    image_format = "JPEG" if codec == "jpeg-rgb24-srgb" else "PNG"
+    output = BytesIO()
+    image = Image.frombytes("RGB", (3, 2), pixels)
+    try:
+        if image_format == "JPEG":
+            image.save(output, format=image_format, quality=92, optimize=False, progressive=False, subsampling=0)
+        else:
+            image.save(output, format=image_format, compress_level=1, optimize=False)
+    finally:
+        image.close()
+    return output.getvalue()
 
 
 def sha256(path: Path) -> str:

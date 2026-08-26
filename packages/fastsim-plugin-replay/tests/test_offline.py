@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from _replay_fixtures import write_recording
 from fastsim_recording_format import FSRReader
+from fastsim_recording_format import RGBFrame as FSRRGBFrame
 
 from fastsim_plugin_replay import NumericFrame, ReplayCodecError, ReplayInputError, ReplayReader, RGBFrame
 from fastsim_plugin_replay.codecs import decode_payload
@@ -64,6 +65,24 @@ def test_dynamic_calibration_profile_is_read_from_record_metadata_not_stream_def
         assert rgb.metadata["attributes"]["calibration_digest"] == profile["calibration_digest"]
         assert isinstance(intrinsics.decoded, NumericFrame)
         assert intrinsics.decoded.values == tuple(float(value) for value in range(10, 19))
+
+
+@pytest.mark.parametrize("codec", ["rgb24-srgb", "jpeg-rgb24-srgb", "png-rgb24-srgb"])
+def test_legacy_and_record_034_camera_codecs_share_the_canonical_rgb_frame(tmp_path: Path, codec: str) -> None:
+    path = write_recording(tmp_path / f"{codec}.fsr", camera_codec=codec)
+
+    with ReplayReader.open(path) as reader:
+        records = tuple(reader.iter_media())
+
+    assert len(records) == 1
+    frame = records[0].decoded
+    assert RGBFrame is FSRRGBFrame
+    assert isinstance(frame, RGBFrame)
+    assert (frame.width, frame.height, len(frame.pixels_rgb24)) == (3, 2, 18)
+    if codec == "jpeg-rgb24-srgb":
+        assert records[0].payload.startswith(b"\xff\xd8\xff")
+    else:
+        assert frame.pixels_rgb24 == bytes(range(18))
 
 
 def test_reader_close_is_idempotent_and_use_after_close_fails(tmp_path: Path) -> None:
