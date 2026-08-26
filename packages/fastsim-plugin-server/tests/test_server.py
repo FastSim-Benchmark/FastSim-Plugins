@@ -232,6 +232,7 @@ class FakeApplication:
         self.state_value: object | None = None
         self.run_info_value: object | None = None
         self.snapshot_value: object = {"run_id": "demo", "state": "ready"}
+        self.snapshot_calls = 0
         self.plugin_status_value: object = {"state": "started", "instances": []}
         self.plugin_events_value: object = ()
         self.scenario: object = {
@@ -316,6 +317,7 @@ class FakeApplication:
         return {"run_id": "demo", "plan_digest": "sha256:abc", "private": "not exposed"}
 
     async def snapshot(self) -> object:
+        self.snapshot_calls += 1
         return self.snapshot_value
 
     async def plugin_status(self) -> object:
@@ -831,6 +833,147 @@ async def test_failed_run_rejects_data_plane_without_calling_the_provider() -> N
         run = await client.get("/api/v1/run")
         assert run.status_code == 200
         assert run.json()["lifecycle_state"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_run_query_reconciles_async_application_failure_once_without_background_polling() -> None:
+    from fastsim.api import ApplicationFailureRecord, ApplicationSnapshot, ApplicationState
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    fake = FakeApplication()
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _start_run(client)
+        assert fake.snapshot_calls == 0
+
+        fake.snapshot_value = ApplicationSnapshot(
+            run_id="demo",
+            plan_digest="a" * 64,
+            state=ApplicationState.FAILED,
+            runtime=RuntimeSnapshot(
+                run_id="demo",
+                state=RuntimeState.CLOSED,
+                tick=19,
+                sim_time_seconds=0.31,
+                wall_time_seconds=1.0,
+                generation=1,
+            ),
+            plugins=None,
+            failures=(
+                ApplicationFailureRecord(
+                    operation="runtime.step",
+                    error_type="BackendStepError",
+                    message="secret at /srv/private/scene.usd?token=do-not-log",
+                    fatal=True,
+                ),
+            ),
+            application_thread_id=123,
+        )
+
+        run = (await client.get("/api/v1/run")).json()
+        assert run["lifecycle_state"] == "failed"
+        assert run["ready"] is False
+        assert run["accepting_work"] is False
+        assert run["allowed_lifecycle_actions"] == ["close"]
+        assert fake.snapshot_calls == 1
+
+        repeated = (await client.get("/api/v1/run")).json()
+        assert repeated["lifecycle_state"] == "failed"
+        assert fake.snapshot_calls == 1
+
+        entries = (await client.get("/api/v1/logs", params={"limit": 500})).json()["entries"]
+        failures = [entry for entry in entries if entry["event"] == "runtime.failed"]
+        assert len(failures) == 1
+        assert failures[0]["source"] == "fastsim.runtime"
+        assert failures[0]["message"] == "FastSim application failed during 'runtime.step' (BackendStepError)."
+        assert "/srv/private" not in repr(failures)
+        assert "do-not-log" not in repr(failures)
+
+        close = await client.post("/api/v1/run/close")
+        assert close.status_code == 202
+        assert (await _poll_terminal(client, close.json()["operation_id"]))["state"] == "succeeded"
+        closed = (await client.get("/api/v1/run")).json()
+        assert closed["lifecycle_state"] == "closed"
+        assert closed["allowed_lifecycle_actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_snapshot_query_reconciles_the_same_async_failure_for_followup_run_reads() -> None:
+    from fastsim.api import ApplicationSnapshot, ApplicationState
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    fake = FakeApplication()
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _start_run(client)
+        capabilities = (await client.get("/api/v1/capabilities")).json()
+        assert capabilities["reads"]["application_snapshot"] is True
+        assert fake.snapshot_calls == 0
+        fake.snapshot_value = ApplicationSnapshot(
+            run_id="demo",
+            plan_digest="a" * 64,
+            state=ApplicationState.FAILED,
+            runtime=RuntimeSnapshot(
+                run_id="demo",
+                state=RuntimeState.CLOSED,
+                tick=20,
+                sim_time_seconds=0.32,
+                wall_time_seconds=1.1,
+                generation=1,
+            ),
+            plugins=None,
+            failures=(),
+            application_thread_id=123,
+        )
+
+        snapshot = await client.get("/api/v1/run/snapshot")
+        assert snapshot.status_code == 200
+        assert snapshot.json()["snapshot"]["state"] == "failed"
+        run = (await client.get("/api/v1/run")).json()
+        assert run["lifecycle_state"] == "failed"
+        assert run["allowed_lifecycle_actions"] == ["close"]
+        assert fake.snapshot_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_property_snapshot_contract_also_reconciles_async_failure() -> None:
+    from fastsim.api import ApplicationSnapshot, ApplicationState
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    class PropertySnapshotApplication(FakeApplication):
+        @property
+        def snapshot(self) -> object:  # type: ignore[override]
+            self.snapshot_calls += 1
+            return self.snapshot_value
+
+    fake = PropertySnapshotApplication()
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _start_run(client)
+        capabilities = (await client.get("/api/v1/capabilities")).json()
+        assert capabilities["reads"]["application_snapshot"] is True
+        assert fake.snapshot_calls == 0
+        fake.snapshot_value = ApplicationSnapshot(
+            run_id="demo",
+            plan_digest="a" * 64,
+            state=ApplicationState.FAILED,
+            runtime=RuntimeSnapshot(
+                run_id="demo",
+                state=RuntimeState.CLOSED,
+                tick=22,
+                sim_time_seconds=0.34,
+                wall_time_seconds=1.3,
+                generation=1,
+            ),
+            plugins=None,
+            failures=(),
+            application_thread_id=123,
+        )
+
+        run = (await client.get("/api/v1/run")).json()
+        assert run["lifecycle_state"] == "failed"
+        assert run["allowed_lifecycle_actions"] == ["close"]
+        assert fake.snapshot_calls == 1
 
 
 @pytest.mark.asyncio
@@ -3283,8 +3426,8 @@ async def test_snapshot_and_plugin_failure_diagnostics_are_redacted(fake: FakeAp
     api = create_http_app(fake)
     async with api.router.lifespan_context(api), await _client(api) as client:
         await _prepare_run(client)
-        snapshot = (await client.get("/api/v1/run/snapshot")).json()["snapshot"]
         plugin_status = (await client.get("/api/v1/plugins/status")).json()["status"]
+        snapshot = (await client.get("/api/v1/run/snapshot")).json()["snapshot"]
 
     assert snapshot["failures"][0] == {
         "operation": "prepare",

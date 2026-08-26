@@ -788,6 +788,92 @@ class _ServerController:
             await self._publish_plugin_events(events)
         await self._publish_plugin_status(status)
 
+    async def refresh_application_terminal_state(self) -> object | None:
+        """Reconcile an asynchronously failed Application on explicit demand.
+
+        The simulation hot path never polls Application state.  Run-document
+        readers call this method, which obtains one public immutable snapshot
+        under the ordinary data-plane read lease and then coordinates only a
+        newly observed terminal failure into the Server slot.
+        """
+
+        application = self._application
+        generation = self._slot_generation
+        if (
+            application is None
+            or not self.data_plane_lifecycle_stable
+            or self._lifecycle_transition is not None
+            or not self.application_opened
+            or not self.ready
+            or self._draining
+            or self._application_closed
+            or self._open_failed
+        ):
+            return None
+        try:
+            async with self.data_plane_read():
+                snapshot = await _application_snapshot(self)
+        except Exception:
+            # Run metadata must remain available even when an optional status
+            # refresh races a transition or its provider is unavailable.
+            return None
+        await self.reconcile_application_snapshot(
+            snapshot,
+            application=application,
+            generation=generation,
+        )
+        return snapshot
+
+    async def reconcile_application_snapshot(
+        self,
+        snapshot: object,
+        *,
+        application: FastSimApplicationProtocol,
+        generation: int,
+    ) -> None:
+        """Coordinate one already-read public snapshot into slot metadata."""
+
+        if _application_snapshot_state(snapshot) != "failed":
+            return
+        transitioned = False
+        async with self._mutation_lock:
+            if (
+                self._application is application
+                and self._slot_generation == generation
+                and self.data_plane_lifecycle_stable
+                and self._lifecycle_transition is None
+                and not self._application_closed
+            ):
+                self.lifecycle_state = "failed"
+                self.ready = False
+                self._draining = True
+                transitioned = True
+        if not transitioned:
+            return
+
+        await self.realtime.end_run_scoped(reason="run_failed")
+        operation, error_type = _application_failure_identity(snapshot)
+        source = (
+            "fastsim.runtime"
+            if operation is not None and operation.startswith("runtime.")
+            else "fastsim.application"
+        )
+        event = "runtime.failed" if source == "fastsim.runtime" else "application.failed"
+        if operation is not None and error_type is not None:
+            message = f"FastSim application failed during '{operation}' ({error_type})."
+        elif operation is not None:
+            message = f"FastSim application failed during '{operation}'."
+        else:
+            message = "FastSim application entered the failed state."
+        await self.emit_log(
+            level="error",
+            source=source,
+            event=event,
+            message=message,
+            run_id=_safe_run_id(application),
+            generation=generation,
+        )
+
     async def _publish_plugin_events(self, events: Sequence[object]) -> None:
         for value in events:
             sequence = _diagnostic_value(value, "sequence")
@@ -2064,6 +2150,7 @@ def create_http_app(
         response_model=dict[str, object],
     )
     async def run_info() -> JSONResponse:
+        await controller.refresh_application_terminal_state()
         info = _run_metadata(controller)
         if (
             not controller.data_plane_lifecycle_stable
@@ -2177,7 +2264,14 @@ def create_http_app(
         dependencies=[Depends(data_plane_read_lease)],
     )
     async def run_snapshot() -> JSONResponse:
-        value = await _optional_application_call(controller, "snapshot")
+        application = controller.application
+        generation = controller._slot_generation
+        value = await _application_snapshot(controller)
+        await controller.reconcile_application_snapshot(
+            value,
+            application=application,
+            generation=generation,
+        )
         return _json_response({"snapshot": _portable_json(value)})
 
     @api.get(
@@ -2973,7 +3067,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "close": callable(getattr(application, "close", None)),
         },
         "reads": {
-            "application_snapshot": callable(getattr(application, "snapshot", None)),
+            "application_snapshot": _application_snapshot_available(application),
             "scenario": getattr(application, "scenario", None) is not None,
             "plugin_status": callable(getattr(application, "plugin_status", None)),
             "plugin_events": callable(getattr(application, "plugin_events", None)),
@@ -3071,6 +3165,7 @@ def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
 async def _realtime_run_document(controller: _ServerController) -> dict[str, JsonValue]:
     """Use the exact portable fields exposed by ``GET /api/v1/run``."""
 
+    await controller.refresh_application_terminal_state()
     info = _run_metadata(controller)
     if (
         not controller.data_plane_lifecycle_stable
@@ -3237,6 +3332,43 @@ def _safe_plan_digest(application: object) -> str | None:
     return value if type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None else None
 
 
+def _application_snapshot_state(snapshot: object) -> str | None:
+    value = _diagnostic_value(snapshot, "state")
+    if isinstance(value, Enum):
+        value = value.value
+    return value if type(value) is str else None
+
+
+def _application_snapshot_available(application: object | None) -> bool:
+    if application is None:
+        return False
+    try:
+        return inspect.getattr_static(application, "snapshot", None) is not None
+    except (AttributeError, TypeError):
+        return False
+
+
+def _application_failure_identity(snapshot: object) -> tuple[str | None, str | None]:
+    failures = _diagnostic_value(snapshot, "failures")
+    if not isinstance(failures, (list, tuple)) or not failures:
+        return None, None
+    failure = next(
+        (item for item in failures if _diagnostic_value(item, "fatal") is True),
+        failures[0],
+    )
+    operation = _safe_launch_identifier(
+        _diagnostic_value(failure, "operation"),
+        maximum=128,
+        allow_colon=True,
+    )
+    error_type = _safe_launch_identifier(
+        _diagnostic_value(failure, "error_type"),
+        maximum=128,
+        allow_colon=True,
+    )
+    return operation, error_type
+
+
 def _safe_run_id(application: object | None) -> str | None:
     if application is None:
         return None
@@ -3305,6 +3437,18 @@ async def _optional_application_call(
     if not callable(method):
         raise ApiError(501, "capability_unavailable", f"application.{method_name} is unavailable in this Run")
     return await _invoke_query(controller, method)
+
+
+async def _application_snapshot(controller: _ServerController) -> object:
+    """Read either facade-method or immutable property snapshot contracts."""
+
+    await _ensure_query_open(controller)
+    provider = getattr(controller.application, "snapshot", None)
+    if provider is None:
+        raise ApiError(501, "capability_unavailable", "application.snapshot is unavailable in this Run")
+    if callable(provider):
+        return await _invoke_query(controller, provider)
+    return provider
 
 
 async def _scenario(controller: _ServerController) -> object:

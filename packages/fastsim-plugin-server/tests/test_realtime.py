@@ -238,6 +238,61 @@ def test_run_state_scene_and_log_snapshots_match_rest_codecs_and_are_pay_for_pla
     assert controller.realtime.sampler_tasks == 0
 
 
+def test_realtime_run_document_reconciles_async_application_failure() -> None:
+    from fastsim.api import ApplicationFailureRecord, ApplicationSnapshot, ApplicationState
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    fake = FakeApplication()
+    api = create_http_app(fake)
+    with TestClient(api, base_url=_ORIGIN) as client:
+        _prepare(client)
+        fake.snapshot_value = ApplicationSnapshot(
+            run_id="demo",
+            plan_digest="a" * 64,
+            state=ApplicationState.FAILED,
+            runtime=RuntimeSnapshot(
+                run_id="demo",
+                state=RuntimeState.CLOSED,
+                tick=21,
+                sim_time_seconds=0.33,
+                wall_time_seconds=1.2,
+                generation=1,
+            ),
+            plugins=None,
+            failures=(
+                ApplicationFailureRecord(
+                    operation="runtime.step",
+                    error_type="RuntimeStepError",
+                    message="private failure detail",
+                    fatal=True,
+                ),
+            ),
+            application_thread_id=123,
+        )
+        with _session(client, ticket=_ticket(client)) as websocket:
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "subscription.open",
+                    "request_id": "sub-run-failure",
+                    "channel": "run",
+                    "options": {"delta": True},
+                }
+            )
+            assert websocket.receive_json()["type"] == "subscription.accepted"
+            snapshot = _receive_until(
+                websocket,
+                lambda value: value.get("type") == "stream.snapshot" and value.get("stream") == "run",
+            )
+
+        run = snapshot["payload"]["value"]["run"]
+        assert run["lifecycle_state"] == "failed"
+        assert run["ready"] is False
+        assert run["accepting_work"] is False
+        assert run["allowed_lifecycle_actions"] == ["close"]
+        assert fake.snapshot_calls == 1
+
+
 def test_metrics_realtime_subscription_is_inactive_until_requested_and_bounded() -> None:
     class StubMetrics:
         def __init__(self) -> None:
