@@ -38,33 +38,40 @@ CHANNEL_STREAMS: dict[str, tuple[str, ...]] = {
     "state": ("state",),
     "scene": ("scene/scenario", "scene/catalog", "scene/state"),
     "control_state": ("control_state",),
+    "control_applied": ("control_applied",),
     "plugin": ("plugin/status", "plugin/event"),
     "operation": ("operation",),
     "log": ("log",),
+    "metrics": ("metrics",),
 }
-RUN_SCOPED_CHANNELS = frozenset({"state", "scene", "control_state", "plugin"})
-LATEST_STREAMS = frozenset({"state", "scene/state", "control_state", "plugin/status", "run"})
+RUN_SCOPED_CHANNELS = frozenset({"state", "scene", "control_state", "control_applied", "plugin"})
+LATEST_STREAMS = frozenset({"state", "scene/state", "control_state", "plugin/status", "run", "metrics"})
 ONCE_STREAMS = frozenset({"scene/scenario", "scene/catalog"})
-RELIABLE_STREAMS = frozenset({"plugin/event", "operation", "log"})
+RELIABLE_STREAMS = frozenset({"control_applied", "plugin/event", "operation", "log"})
+HISTORY_FREE_STREAMS = frozenset({"control_applied"})
 DEFAULT_HZ = {
     "run": 2.0,
     "state": 10.0,
     "scene/state": 10.0,
     "control_state": 20.0,
+    "control_applied": 30.0,
     "plugin/status": 2.0,
     "plugin/event": 4.0,
     "operation": 4.0,
     "log": 4.0,
+    "metrics": 1.0,
 }
 MAX_HZ = {
     "run": 10.0,
     "state": 60.0,
     "scene/state": 30.0,
     "control_state": 60.0,
+    "control_applied": 30.0,
     "plugin/status": 10.0,
     "plugin/event": 20.0,
     "operation": 20.0,
     "log": 20.0,
+    "metrics": 5.0,
 }
 
 
@@ -77,8 +84,9 @@ class Sample:
     sim_time_s: float | None = None
 
 
-SampleSource = Callable[[str, Mapping[str, object]], Awaitable[Sample]]
+SampleSource = Callable[[str, Mapping[str, object]], Awaitable[Sample | tuple[Sample, ...]]]
 GenerationSource = Callable[[], tuple[int, str | None]]
+ChannelDemandSource = Callable[[str, int], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -184,6 +192,8 @@ class RealtimeHub:
         sample_source: SampleSource,
         generation_source: GenerationSource,
         broker_pool: CameraBrokerPool,
+        channel_activate: ChannelDemandSource | None = None,
+        channel_deactivate: ChannelDemandSource | None = None,
     ) -> None:
         self.settings = settings
         self.media = media
@@ -191,10 +201,14 @@ class RealtimeHub:
         self.server_epoch = uuid.uuid4().hex
         self._sample_source = sample_source
         self._generation_source = generation_source
+        self._channel_activate = channel_activate
+        self._channel_deactivate = channel_deactivate
         self._brokers = broker_pool
         self._sessions: set[_RealtimeSession] = set()
         self._session_lock = asyncio.Lock()
+        self._subscription_lock = asyncio.Lock()
         self._subscribers: dict[str, set[tuple[_RealtimeSession, str]]] = defaultdict(set)
+        self._channel_demands: dict[str, int] = defaultdict(int)
         self._samplers: dict[str, asyncio.Task[None]] = {}
         self._sample_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._stream_states: dict[str, _StreamState] = defaultdict(_StreamState)
@@ -273,9 +287,30 @@ class RealtimeHub:
             options=options,
             generation=generation if channel in RUN_SCOPED_CHANNELS else 0,
         )
-        session.subscriptions[subscription.subscription_id] = subscription
-        for stream in subscription.streams:
-            self._subscribers[stream].add((session, subscription.subscription_id))
+        async with self._subscription_lock:
+            first_demand = self._channel_demands.get(channel, 0) == 0
+            if first_demand and self._channel_activate is not None:
+                try:
+                    await self._channel_activate(channel, subscription.generation)
+                except BaseException:
+                    self._channel_demands.pop(channel, None)
+                    if self._channel_deactivate is not None:
+                        with suppress(BaseException):
+                            await self._channel_deactivate(channel, subscription.generation)
+                    raise
+            try:
+                session.subscriptions[subscription.subscription_id] = subscription
+                for stream in subscription.streams:
+                    self._subscribers[stream].add((session, subscription.subscription_id))
+                self._channel_demands[channel] += 1
+            except BaseException:
+                session.subscriptions.pop(subscription.subscription_id, None)
+                for stream in subscription.streams:
+                    self._subscribers[stream].discard((session, subscription.subscription_id))
+                self._channel_demands.pop(channel, None)
+                if first_demand and self._channel_deactivate is not None:
+                    await self._channel_deactivate(channel, subscription.generation)
+                raise
         accepted: dict[str, object] = {
             "schema": REALTIME_SCHEMA,
             "type": "subscription.accepted",
@@ -290,16 +325,19 @@ class RealtimeHub:
     async def start_subscription(self, session: _RealtimeSession, subscription: _Subscription) -> None:
         for stream in subscription.streams:
             replayed = await self._replay(session, subscription, stream)
-            if not replayed:
-                await self._sample_once(stream)
+            if not replayed and stream not in HISTORY_FREE_STREAMS:
                 await self._send_current(session, subscription, stream)
-            if stream not in ONCE_STREAMS and stream not in self._samplers:
+            if not (replayed and stream in ONCE_STREAMS) and stream not in self._samplers:
                 self._samplers[stream] = asyncio.create_task(
                     self._sampler(stream),
                     name=f"fastsim-realtime:sampler:{stream}",
                 )
 
     async def close_subscription(self, session: _RealtimeSession, subscription_id: str) -> None:
+        async with self._subscription_lock:
+            await self._close_subscription_locked(session, subscription_id)
+
+    async def _close_subscription_locked(self, session: _RealtimeSession, subscription_id: str) -> None:
         subscription = session.subscriptions.pop(subscription_id, None)
         if subscription is None:
             return
@@ -307,8 +345,46 @@ class RealtimeHub:
             self._subscribers[stream].discard((session, subscription_id))
             if not self._subscribers[stream]:
                 task = self._samplers.pop(stream, None)
-                if task is not None:
+                if task is not None and task is not asyncio.current_task():
                     task.cancel()
+        self._channel_demands[subscription.channel] -= 1
+        if self._channel_demands[subscription.channel] <= 0:
+            self._channel_demands.pop(subscription.channel, None)
+            if self._channel_deactivate is not None:
+                await self._channel_deactivate(subscription.channel, subscription.generation)
+
+    async def end_channel(
+        self,
+        channel: str,
+        *,
+        reason: str,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """End every subscriber to one channel and release its demand."""
+
+        targets = [
+            (session, subscription)
+            for session in tuple(self._sessions)
+            for subscription in tuple(session.subscriptions.values())
+            if subscription.channel == channel
+        ]
+        for session, subscription in targets:
+            ended: dict[str, object] = {
+                "schema": REALTIME_SCHEMA,
+                "type": "subscription.ended",
+                "subscription_id": subscription.subscription_id,
+                "channel": subscription.channel,
+                "reason": reason,
+            }
+            if error_code is not None and error_message is not None:
+                ended["error"] = {"code": error_code, "message": error_message}
+            await session.enqueue(ended, reliable=True)
+            await self.close_subscription(session, subscription.subscription_id)
+
+    async def end_run_scoped(self, *, reason: str) -> None:
+        for channel in sorted(RUN_SCOPED_CHANNELS):
+            await self.end_channel(channel, reason=reason)
 
     async def resync(self, session: _RealtimeSession, stream: str) -> None:
         for subscription in session.subscriptions.values():
@@ -354,20 +430,52 @@ class RealtimeHub:
     async def _sampler(self, stream: str) -> None:
         try:
             while self._subscribers[stream]:
-                await self._sample_once(stream)
+                try:
+                    await self._sample_once(stream)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    code, message, permanent = _sample_error(error)
+                    if permanent:
+                        await self._end_stream_subscriptions(
+                            stream,
+                            reason=code,
+                            error_code=code,
+                            error_message=message,
+                        )
+                        return
+                    await asyncio.sleep(min(1.0, 1.0 / max(1.0, DEFAULT_HZ.get(stream, 1.0))))
+                    continue
+                if stream in ONCE_STREAMS:
+                    return
                 await asyncio.sleep(1.0 / self._negotiated_hz(stream))
         except asyncio.CancelledError:
             raise
-        except Exception:
-            # A transient cold/lifecycle boundary is retried while demand
-            # remains; one failed read never creates a busy loop.
-            if self._subscribers[stream]:
-                await asyncio.sleep(min(1.0, 1.0 / max(1.0, DEFAULT_HZ.get(stream, 1.0))))
-                self._samplers[stream] = asyncio.create_task(self._sampler(stream))
         finally:
             current = self._samplers.get(stream)
             if current is asyncio.current_task():
                 self._samplers.pop(stream, None)
+
+    async def _end_stream_subscriptions(
+        self,
+        stream: str,
+        *,
+        reason: str,
+        error_code: str,
+        error_message: str,
+    ) -> None:
+        channels = {
+            subscription.channel
+            for session, subscription_id in tuple(self._subscribers[stream])
+            if (subscription := session.subscriptions.get(subscription_id)) is not None
+        }
+        for channel in channels:
+            await self.end_channel(
+                channel,
+                reason=reason,
+                error_code=error_code,
+                error_message=error_message,
+            )
 
     def _negotiated_hz(self, stream: str) -> float:
         requested: list[float] = []
@@ -385,13 +493,20 @@ class RealtimeHub:
 
     async def _sample_once_locked(self, stream: str) -> bool:
         options = self._aggregate_options(stream)
-        sample = await self._sample_source(stream, options)
-        collection_key = "events" if stream == "plugin/event" else "entries" if stream == "log" else None
-        if collection_key is not None and isinstance(sample.value, Mapping):
-            values = sample.value.get(collection_key)
-            if isinstance(values, list):
-                return await self._publish_ordered_events(stream, sample, values)
-        return await self._publish_sample_value(stream, sample)
+        result = await self._sample_source(stream, options)
+        samples = result if isinstance(result, tuple) else (result,)
+        published = False
+        for sample in samples:
+            collection_key = "events" if stream == "plugin/event" else "entries" if stream == "log" else None
+            if collection_key is not None and isinstance(sample.value, Mapping):
+                values = sample.value.get(collection_key)
+                if isinstance(values, list):
+                    published = await self._publish_ordered_events(stream, sample, values) or published
+                    continue
+            published = await self._publish_sample_value(stream, sample) or published
+            if len(samples) > 1:
+                await asyncio.sleep(0)
+        return published
 
     async def _publish_ordered_events(self, stream: str, sample: Sample, values: list[object]) -> bool:
         identity = sample.run_id if stream == "plugin/event" else None
@@ -432,7 +547,14 @@ class RealtimeHub:
     async def _publish_sample_value(self, stream: str, sample: Sample) -> bool:
         canonical = json.dumps(sample.value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
         state = self._stream_states[stream]
-        if canonical == state.canonical:
+        if (
+            canonical == state.canonical
+            and state.sample is not None
+            and sample.generation == state.sample.generation
+            and sample.run_id == state.sample.run_id
+            and sample.tick == state.sample.tick
+            and sample.sim_time_s == state.sample.sim_time_s
+        ):
             return False
         state.revision += 1
         state.sequence += 1
@@ -463,6 +585,8 @@ class RealtimeHub:
     ) -> None:
         state = self._stream_states[stream]
         if state.sample is None:
+            return
+        if subscription.generation and state.sample.generation != subscription.generation:
             return
         if not force and subscription.last_revisions.get(stream) == state.revision:
             return
@@ -556,6 +680,8 @@ class RealtimeHub:
         return options
 
     def _retain(self, stream: str, message: dict[str, object]) -> None:
+        if stream in HISTORY_FREE_STREAMS:
+            return
         encoded = encode_message(message)
         size = len(encoded.encode("utf-8"))
         sequence = message["sequence"]
@@ -587,6 +713,23 @@ class RealtimeHub:
         cursor = session.resume_cursors.get(stream)
         if cursor is None:
             return False
+        if stream in HISTORY_FREE_STREAMS:
+            self.resets += 1
+            state = self._stream_states[stream]
+            await session.enqueue(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "stream.reset",
+                    "stream": stream,
+                    "server_epoch": self.server_epoch,
+                    "sequence": state.sequence,
+                    "generation": subscription.generation,
+                    "produced_at": _produced_at(),
+                    "payload": {"reason": "history_unavailable"},
+                },
+                reliable=True,
+            )
+            return False
         ring = self._history.get(stream)
         state = self._stream_states[stream]
         if not ring or cursor > state.sequence or cursor < ring[0].sequence - 1:
@@ -605,10 +748,26 @@ class RealtimeHub:
                 reliable=True,
             )
             return False
-        replay = [item for item in ring if item.sequence > cursor]
+        replay = [
+            item
+            for item in ring
+            if item.sequence > cursor
+            and (
+                not subscription.generation
+                or item.message.get("generation") == subscription.generation
+            )
+        ]
         for item in replay:
             await session.enqueue(item.message, reliable=True)
-        if replay and state.value is not None:
+        if (
+            replay
+            and state.value is not None
+            and state.sample is not None
+            and (
+                not subscription.generation
+                or state.sample.generation == subscription.generation
+            )
+        ):
             subscription.last_values[stream] = state.value
             subscription.last_revisions[stream] = state.revision
         return bool(replay)
@@ -1021,6 +1180,23 @@ def _subscription_options(channel: str, value: object) -> dict[str, object]:
                 raise ProtocolError("malformed_message", f"{key} filter is invalid")
             result[key] = item
     return result
+
+
+def _sample_error(error: Exception) -> tuple[str, str, bool]:
+    code = getattr(error, "code", None)
+    message = getattr(error, "message", None)
+    public_code = code if type(code) is str and 1 <= len(code) <= 128 else "data_plane_unavailable"
+    public_message = (
+        message
+        if type(message) is str and 1 <= len(message) <= 512
+        else "the realtime data provider is temporarily unavailable"
+    )
+    permanent = public_code in {
+        "capability_unavailable",
+        "control_applied_overflow",
+        "portable_codec_unavailable",
+    }
+    return public_code, public_message, permanent
 
 
 def _camera_requests(value: object, *, maximum: int) -> tuple[CameraTrackRequest, ...]:

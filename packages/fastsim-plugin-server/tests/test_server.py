@@ -1955,6 +1955,7 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["reads"]["camera_rgb24"] is True
         assert capabilities["reads"]["camera_jpeg"] is True
         assert capabilities["reads"]["particle_fluid"] is True
+        assert capabilities["reads"]["control_applied"] is False
         assert capabilities["reads"]["scene"] is True
         assert capabilities["reads"]["frames"] is True
         assert capabilities["reads"]["geometry"] is True
@@ -1977,7 +1978,8 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "continuous_subscriptions": False,
             "logs": True,
             "log_capacity": 2048,
-            "metrics": False,
+            "metrics": capabilities["features"]["metrics"],
+            "control_applied": capabilities["features"]["control_applied"],
             "realtime": capabilities["features"]["realtime"],
             "media": capabilities["features"]["media"],
         }
@@ -1986,7 +1988,17 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "protocol": "fastsim-realtime/1",
             "ticket_endpoint": "/api/v1/realtime/tickets",
             "websocket_endpoint": "/api/v1/realtime",
-            "channels": ["run", "state", "scene", "control_state", "plugin", "operation", "log"],
+            "channels": [
+                "run",
+                "state",
+                "scene",
+                "control_state",
+                "control_applied",
+                "plugin",
+                "operation",
+                "log",
+                "metrics",
+            ],
             "heartbeat_interval_s": 15.0,
         }
         assert capabilities["features"]["media"]["requested_mode"] == "auto"
@@ -1994,6 +2006,29 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["features"]["media"]["fallback_reason"] is None or isinstance(
             capabilities["features"]["media"]["fallback_reason"], dict
         )
+        assert capabilities["features"]["metrics"] == {
+            "enabled": True,
+            "schema": "fastsim-process-metrics/1",
+            "scope": "server_process",
+            "endpoint": "/api/v1/metrics/process",
+            "realtime_channel": "metrics",
+            "default_hz": 1.0,
+            "max_hz": 5.0,
+            "demand_driven": True,
+            "gpu_memory_provider": "optional_nvml",
+        }
+        assert capabilities["features"]["control_applied"] == {
+            "enabled": False,
+            "schema": "fastsim-control-applied-batch/1",
+            "realtime_channel": "control_applied",
+            "default_hz": 30.0,
+            "max_hz": 30.0,
+            "demand_driven": True,
+            "subscription_capacity": 64,
+            "max_item_bytes": 1_048_576,
+            "overload": "drop_oldest",
+            "gap_preserving": True,
+        }
 
     planning_api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
     async with planning_api.router.lifespan_context(planning_api), await _client(planning_api) as client:

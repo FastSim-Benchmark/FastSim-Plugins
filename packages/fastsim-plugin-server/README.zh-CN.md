@@ -29,7 +29,7 @@ python -m pip install './packages/fastsim-plugin-server[webrtc]'
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.6.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
+包版本 `0.7.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
 
 ## 启动一个 Run
 
@@ -192,9 +192,89 @@ curl -sS "$BASE/api/v1/operations/$CONTROL_ID" | jq
 | `GET /health/ready` | HTTP 是否接收新任务及 `application_opened`；不会因此打开仿真器 |
 | `GET /api/v1` | API 版本、链接、硬限制和二进制媒体类型 |
 | `GET /api/v1/capabilities` | 结合 authority 与启动参数的能力声明 |
+| `GET /api/v1/metrics/process` | 按需采样当前 Server 进程的 CPU、RSS 和可选 NVML 显存 |
 | `GET /api/v1/launch` | Run 槽位状态、generation、来源目录、格式和上传上限 |
 | `GET /api/v1/openapi.json` | 受鉴权保护的 OpenAPI 文档 |
 | `GET /api/v1/docs` | 受鉴权保护的交互式接口文档 |
+
+### 按需进程指标
+
+`GET /api/v1/metrics/process` 返回当前 Server PID 的一份
+`fastsim-process-metrics/1` 文档；可替换 Run 槽位处于 idle 时也可以读取：
+
+```json
+{
+  "schema": "fastsim-process-metrics/1",
+  "sampled_at": "2026-08-27T00:00:00Z",
+  "pid": 12345,
+  "cpu_percent": 17.5,
+  "rss_bytes": 536870912,
+  "gpu_memory_bytes": null,
+  "gpu_memory_available": false,
+  "gpu_memory_unavailable_reason": "pynvml_not_installed",
+  "gpu_device_count": null
+}
+```
+
+`cpu_percent` 是相邻按需采样之间，当前 Server 进程消耗的 CPU 时间除以墙钟时间；
+首个样本为 `0.0`，多线程进程可能超过 100%。`rss_bytes` 是当前进程驻留内存。
+GPU 显存是 NVML 在所有设备上归因到当前 PID 的总和；同一设备在 compute/graphics
+视图中的重复记录不会重复计数。可选 `pynvml`/NVML 缺失或无法完成进程查询时，
+GPU 显存为 `null`，`gpu_memory_unavailable_reason` 给出稳定原因码。Server 绝不会
+启动 `nvidia-smi`。
+
+实时通道 `metrics` 通过 `fastsim-realtime/1` 发布同一文档，默认 1 Hz，可请求的
+`max_hz` 不得超过 5。采样严格按需：既没有读取端点、也没有活动 `metrics` 订阅时，
+Server 不创建指标任务、不读取进程文件系统计数器，也不导入或初始化 NVML；最后一个
+订阅关闭后，其 sampler 会被取消。
+
+### 实际控制帧实时流
+
+Run 级实时通道 `control_applied` 暴露后端实际接纳的控制帧。该通道严格按需工作：
+仅当至少存在一个 WebSocket 订阅者时，Server 才打开一个共享的 Core
+`subscribe_applied_frames` handle，参数固定为 `capacity=64`、
+`max_item_bytes=1048576`、`overload=drop_oldest`。最后一个订阅关闭、slot generation
+改变、launch 失败或 Run 被 terminal stop/close 时，Core handle 与 sampler 都会释放。
+worker 每次采样最多投影一个按序且有大小上限的可靠批次，频率不超过 30 Hz；超出部分
+留在有界 Core 队列中，其 `drop_oldest` 丢失账本会作为显式 gap 发布。Server transport
+不为实际控制帧保留历史：重连 resume 会收到带 `history_unavailable` 的 `stream.reset`，
+而不会触发可能达到数 MiB 的可靠 replay 洪峰。
+
+`stream.snapshot` 内的 value 具有以下稳定形状：
+
+```json
+{
+  "schema": "fastsim-control-applied-batch/1",
+  "items": [
+    {
+      "schema": "fastsim-control-audit/1",
+      "kind": "applied_frame",
+      "sequence": 7,
+      "record_sequence": 11,
+      "generation": 2,
+      "sim_tick": 17,
+      "sim_time_s": 0.2833333333333333,
+      "received_monotonic_ns": 123456,
+      "estimated_size_bytes": 512,
+      "payload": {"schema_version": "fastsim-applied-control-frame/1", "apply_tick": 17}
+    }
+  ],
+  "first_source_sequence": 7,
+  "last_source_sequence": 7,
+  "item_count": 1
+}
+```
+
+上例为简洁省略了字段；`payload` 实际是完整的 canonical
+`applied_frame_to_dict` mapping。Core 过载造成的丢失不会被隐藏：`kind: "gap"`
+的 item 会保留 `reason`、source/record sequence 范围、tick 范围、`item_count` 与
+`byte_count`。WebSocket envelope 顶层 `generation` 是用于隔离的 Server Run slot
+generation；每个 item 的 `generation` 则是独立的 Core runtime generation，reset 时
+可以变化，也不要求与 slot generation 相等。
+
+动态 launch 期间已接纳的 Run 级订阅会跨越暂时的 cold/launch 边界，以有界频率重试；
+一次性的 scene scenario/catalog 读取只有在成功采样后才停止。resume replay 会按
+generation 过滤，上一 Run 的历史不会再压制新 Run 中内容相同的 scene 快照。
 
 ### Run 与 Scenario
 

@@ -33,7 +33,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.6.0` extends the additive HTTP v1 surface; it does not imply
+Package version `0.7.0` extends the additive HTTP v1 surface; it does not imply
 that a package has been published to PyPI.
 
 ## Start one Run
@@ -211,9 +211,100 @@ client does not cancel it. Use
 | `GET /health/ready` | HTTP admission readiness plus `application_opened`; does not open the simulator |
 | `GET /api/v1` | API version, links, hard limits, and binary media types |
 | `GET /api/v1/capabilities` | Authority-aware and launch-aware feature declaration |
+| `GET /api/v1/metrics/process` | Demand-sampled CPU, RSS, and optional NVML memory for this Server process |
 | `GET /api/v1/launch` | Run-slot state, generation, source roots, formats, and upload limit |
 | `GET /api/v1/openapi.json` | Authenticated OpenAPI document |
 | `GET /api/v1/docs` | Authenticated interactive API reference |
+
+### Demand-driven process metrics
+
+`GET /api/v1/metrics/process` returns one `fastsim-process-metrics/1` document for
+the current Server PID. It remains available when the replaceable Run slot is idle:
+
+```json
+{
+  "schema": "fastsim-process-metrics/1",
+  "sampled_at": "2026-08-27T00:00:00Z",
+  "pid": 12345,
+  "cpu_percent": 17.5,
+  "rss_bytes": 536870912,
+  "gpu_memory_bytes": null,
+  "gpu_memory_available": false,
+  "gpu_memory_unavailable_reason": "pynvml_not_installed",
+  "gpu_device_count": null
+}
+```
+
+`cpu_percent` is the current Server process CPU time consumed between demand
+samples divided by elapsed wall time; the first sample is `0.0`, and a
+multithreaded process may exceed 100 percent. `rss_bytes` is the current process
+resident set. GPU memory is the sum attributed to the current PID across NVML
+devices; duplicate compute/graphics views of the same device allocation are not
+double-counted. If optional `pynvml`/NVML support is missing or cannot answer the
+process query, GPU memory is `null` and
+`gpu_memory_unavailable_reason` contains a stable reason code. The Server never
+launches `nvidia-smi`.
+
+Realtime channel `metrics` publishes the same document through
+`fastsim-realtime/1`, at 1 Hz by default and at a requested `max_hz` no greater
+than 5. Sampling is strictly demand-driven: with no endpoint read and no active
+`metrics` subscription, the Server creates no metrics task, reads no process
+filesystem counters, and does not import or initialize NVML. Closing the last
+subscription cancels its sampler.
+
+### Applied-control realtime stream
+
+Run-scoped realtime channel `control_applied` exposes the actual frames accepted
+by the backend. It is strictly demand-driven: the Server opens one shared Core
+`subscribe_applied_frames` handle only while at least one WebSocket subscriber
+exists, with `capacity=64`, `max_item_bytes=1048576`, and
+`overload=drop_oldest`. Closing the last subscriber, changing the slot
+generation, a failed launch, or terminal Run stop/close releases the Core handle
+and sampler. A worker projects at most one ordered, size-bounded reliable batch
+per sample at no more than 30 Hz; excess stays in the bounded Core queue, whose
+`drop_oldest` loss ledger is emitted as explicit gaps. Applied-control batches
+are history-free at the Server transport: reconnect resume receives
+`stream.reset` with `history_unavailable` instead of a potentially multi-megabyte
+reliable replay burst.
+
+The value inside a `stream.snapshot` has this stable shape:
+
+```json
+{
+  "schema": "fastsim-control-applied-batch/1",
+  "items": [
+    {
+      "schema": "fastsim-control-audit/1",
+      "kind": "applied_frame",
+      "sequence": 7,
+      "record_sequence": 11,
+      "generation": 2,
+      "sim_tick": 17,
+      "sim_time_s": 0.2833333333333333,
+      "received_monotonic_ns": 123456,
+      "estimated_size_bytes": 512,
+      "payload": {"schema_version": "fastsim-applied-control-frame/1", "apply_tick": 17}
+    }
+  ],
+  "first_source_sequence": 7,
+  "last_source_sequence": 7,
+  "item_count": 1
+}
+```
+
+`payload` is the complete canonical `applied_frame_to_dict` mapping; it is
+abbreviated above. Core overload loss is never hidden: an item with `kind: "gap"`
+retains `reason`, source/record sequence bounds, tick bounds, `item_count`, and
+`byte_count`. The WebSocket envelope's top-level `generation` is the Server Run
+slot generation used for fencing. Each item's `generation` is the independent
+Core runtime generation, which can change on reset and need not equal the slot
+generation.
+
+Run-scoped subscriptions accepted during dynamic launch stay alive across the
+temporary cold/launch boundary and retry with a bounded cadence. One-shot scene
+scenario/catalog reads stop only after a successful sample. Resume replay is
+generation-aware, so history from a previous Run can never suppress a fresh
+same-content scene snapshot.
 
 ### Run and Scenario
 

@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from enum import Enum
-from typing import Annotated, Any, Literal, NoReturn, TypeVar
+from typing import Annotated, Any, Literal, NoReturn, TypeVar, cast
 
 from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
@@ -30,12 +30,15 @@ from fastsim.api import (
     SceneGeometryError,
     SceneQuery,
     SceneQueryError,
+    ScopedControlAuditSubscription,
     SimulationQueryError,
 )
 from fastsim.api.output import RunOutputPolicy
 from fastsim.control import (
     ActuatorResource,
     CommandSpaceId,
+    ControlAuditOverflowError,
+    ControlAuditOverloadPolicy,
     ControlFrame,
     ControllerId,
     ControlTrack,
@@ -73,11 +76,19 @@ from .contract import (
     ServerSettings,
     normalize_browser_origin,
 )
+from .control_applied import (
+    CONTROL_APPLIED_BATCH_SCHEMA,
+    CONTROL_APPLIED_CAPACITY,
+    CONTROL_APPLIED_MAX_ITEM_BYTES,
+    PreparedControlAppliedItem,
+    drain_control_applied_batch,
+)
 from .gateway import HttpGateway
 from .launch import LaunchSourceError, LaunchSourceStore
 from .logs import ServerLogBuffer
 from .media import select_media_transport
 from .media_broker import CameraBrokerPool
+from .metrics import PROCESS_METRICS_SCHEMA, ProcessMetricsSampler
 from .models import (
     ApiErrorResponse,
     EmptyRequest,
@@ -100,7 +111,7 @@ from .operations import (
     request_fingerprint,
 )
 from .realtime import CHANNEL_STREAMS, RealtimeHub, Sample
-from .realtime_protocol import REALTIME_SCHEMA, TICKET_SCHEMA
+from .realtime_protocol import REALTIME_SCHEMA, TICKET_SCHEMA, ProtocolError
 from .tickets import TicketPrincipal
 
 API_VERSION = "fastsim-http/1"
@@ -323,6 +334,7 @@ class _ServerController:
             cancel_timeout_s=settings.shutdown_timeout_s,
         )
         self.logs = ServerLogBuffer(capacity=settings.max_log_entries)
+        self.process_metrics = ProcessMetricsSampler()
         self.live = False
         self.ready = False
         self.lifecycle_state = "open" if application is not None else "idle"
@@ -354,6 +366,10 @@ class _ServerController:
         self._plugin_log_run_id: str | None = None
         self._plugin_host_log_state: str | None = None
         self._plugin_failure_log_keys: set[tuple[str, str, str]] = set()
+        self._control_applied_lock = asyncio.Lock()
+        self._control_applied_subscription: ScopedControlAuditSubscription | None = None
+        self._control_applied_generation = 0
+        self._control_applied_pending: PreparedControlAppliedItem | None = None
         self.media = select_media_transport(settings.media_mode)
         self.camera_brokers = CameraBrokerPool(
             application_getter=lambda: self.application,
@@ -366,6 +382,8 @@ class _ServerController:
             sample_source=self._realtime_sample,
             generation_source=self._realtime_generation,
             broker_pool=self.camera_brokers,
+            channel_activate=self._realtime_channel_activate,
+            channel_deactivate=self._realtime_channel_deactivate,
         )
 
     async def open(self) -> None:
@@ -450,7 +468,149 @@ class _ServerController:
             _require_frame_entity(frame.entity_id, entity_id, "camera")
             return frame
 
-    async def _realtime_sample(self, stream: str, options: Mapping[str, object]) -> Sample:
+    async def _realtime_channel_activate(self, channel: str, generation: int) -> None:
+        if channel == "control_applied":
+            await self._ensure_control_applied_subscription(generation)
+
+    async def _realtime_channel_deactivate(self, channel: str, generation: int) -> None:
+        if channel == "control_applied":
+            await self._close_control_applied_subscription(generation)
+
+    async def _ensure_control_applied_subscription(
+        self,
+        generation: int,
+    ) -> ScopedControlAuditSubscription | None:
+        async with self._control_applied_lock:
+            existing = self._control_applied_subscription
+            if (
+                existing is not None
+                and self._control_applied_generation == generation
+                and not existing.closed
+            ):
+                return existing
+            if existing is not None:
+                self._control_applied_subscription = None
+                self._control_applied_generation = 0
+                self._control_applied_pending = None
+                await asyncio.to_thread(existing.close)
+            if generation <= 0 or generation != self._slot_generation:
+                raise ProtocolError("stale_slot_generation", "Read the current Run and resubscribe.")
+            try:
+                async with self.data_plane_read():
+                    await _ensure_query_open(self)
+                    provider = getattr(getattr(self.application, "control", None), "subscribe_applied_frames", None)
+                    if not callable(provider):
+                        raise ApiError(
+                            501,
+                            "capability_unavailable",
+                            "applied control frames are unavailable in this Run",
+                        )
+                    subscription = await provider(
+                        capacity=CONTROL_APPLIED_CAPACITY,
+                        max_item_bytes=CONTROL_APPLIED_MAX_ITEM_BYTES,
+                        overload=ControlAuditOverloadPolicy.DROP_OLDEST,
+                    )
+            except ApiError as error:
+                if error.code in {
+                    "application_not_ready",
+                    "application_reads_quiescing",
+                    "data_plane_unavailable",
+                    "lifecycle_transition_in_progress",
+                    "run_not_configured",
+                }:
+                    return None
+                raise ProtocolError(error.code, error.message) from None
+            except ProtocolError:
+                raise
+            except Exception:
+                raise ProtocolError(
+                    "data_plane_unavailable",
+                    "the applied-control stream is temporarily unavailable",
+                ) from None
+            if (
+                not callable(getattr(subscription, "get", None))
+                or not callable(getattr(subscription, "close", None))
+            ):
+                close = getattr(subscription, "close", None)
+                if callable(close):
+                    await asyncio.to_thread(close)
+                raise ProtocolError(
+                    "capability_unavailable",
+                    "the applied-control subscription is not portable",
+                )
+            if generation != self._slot_generation:
+                await asyncio.to_thread(subscription.close)
+                raise ProtocolError("stale_slot_generation", "Read the current Run and resubscribe.")
+            portable_subscription = cast(ScopedControlAuditSubscription, subscription)
+            self._control_applied_subscription = portable_subscription
+            self._control_applied_generation = generation
+            return portable_subscription
+
+    async def _close_control_applied_subscription(self, generation: int | None = None) -> None:
+        async with self._control_applied_lock:
+            if generation is not None and self._control_applied_generation not in {0, generation}:
+                return
+            subscription = self._control_applied_subscription
+            self._control_applied_subscription = None
+            self._control_applied_generation = 0
+            self._control_applied_pending = None
+            if subscription is not None:
+                await asyncio.to_thread(subscription.close)
+
+    async def _realtime_control_applied_sample(self) -> tuple[Sample, ...]:
+        generation = self._slot_generation
+        subscription = await self._ensure_control_applied_subscription(generation)
+        if subscription is None:
+            return ()
+        try:
+            drained = await asyncio.to_thread(
+                drain_control_applied_batch,
+                subscription,
+                self._control_applied_pending,
+            )
+        except ControlAuditOverflowError:
+            raise ProtocolError(
+                "control_applied_overflow",
+                "the applied-control loss ledger overflowed",
+            ) from None
+        except ValueError:
+            raise ProtocolError(
+                "portable_codec_unavailable",
+                "an applied-control item exceeds the realtime codec limit",
+            ) from None
+        async with self._control_applied_lock:
+            if self._control_applied_subscription is not subscription:
+                return ()
+            self._control_applied_pending = drained.pending
+            if drained.closed:
+                self._control_applied_subscription = None
+                self._control_applied_generation = 0
+        batch = drained.batch
+        if batch is None:
+            return ()
+        run_id = _safe_run_id(self._application)
+        batch_items = batch["items"]
+        assert isinstance(batch_items, list) and batch_items
+        last = batch_items[-1]
+        assert isinstance(last, dict)
+        is_gap = last.get("kind") == "gap"
+        tick = last.get("last_tick" if is_gap else "sim_tick")
+        sim_time_s = None if is_gap else last.get("sim_time_s")
+        return (
+            Sample(
+                value=batch,
+                generation=generation,
+                run_id=run_id,
+                tick=tick if type(tick) is int and tick >= 0 else None,
+                sim_time_s=(
+                    sim_time_s
+                    if isinstance(sim_time_s, float) and not isinstance(sim_time_s, bool) and sim_time_s >= 0.0
+                    else None
+                ),
+            ),
+        )
+
+    async def _realtime_sample(self, stream: str, options: Mapping[str, object]) -> Sample | tuple[Sample, ...]:
         generation = self._slot_generation
         if stream == "run":
             value = {"launch": self.launch_status(), "run": await _realtime_run_document(self)}
@@ -462,6 +622,10 @@ class _ServerController:
             await self.refresh_plugin_logs()
             value = await self.logs.page(after_sequence=0, limit=500, wait_s=0.0)
             return Sample(value=value, generation=0)
+        if stream == "metrics":
+            return Sample(value=await self.process_metrics.sample(), generation=0)
+        if stream == "control_applied":
+            return await self._realtime_control_applied_sample()
         if stream == "scene/scenario":
             scenario = await _scenario(self)
             value = {"scene": _portable_json(_scenario_value(scenario, "scene")), "digest": _scenario_digest(scenario)}
@@ -842,6 +1006,7 @@ class _ServerController:
             if not self.live:
                 return
             await self.realtime.close()
+            await self.process_metrics.close()
             await self.begin_read_barrier()
             async with self._mutation_lock:
                 self.ready = False
@@ -1238,6 +1403,7 @@ class _ServerController:
                             generation=slot_generation,
                         )
                     cleanup_error = await self._rollback_failed_launch(material)
+                    await self.realtime.end_run_scoped(reason="launch_failed")
                     if cleanup_error is not None:
                         if isinstance(cleanup_error, Exception):
                             cleanup_message, cleanup_details = _sanitized_launch_failure(
@@ -1455,6 +1621,7 @@ class _ServerController:
                         self.require_ready()
                     if action == "close":
                         lifecycle_invoked = True
+                        await self.realtime.end_run_scoped(reason="run_terminal")
                         error = await self._close_application()
                         if error is not None:
                             raise error
@@ -1476,6 +1643,8 @@ class _ServerController:
                     for _index in range(count):
                         lifecycle_invoked = True
                         await _call_with_optional_timeout(method, self.settings.control_timeout_s)
+                    if action == "stop":
+                        await self.realtime.end_run_scoped(reason="run_terminal")
                     self.lifecycle_state = {
                         "prepare": "prepared",
                         "start": "running",
@@ -1779,6 +1948,7 @@ def create_http_app(
                 "openapi": "/api/v1/openapi.json",
                 "docs": "/api/v1/docs",
                 "capabilities": "/api/v1/capabilities",
+                "process_metrics": "/api/v1/metrics/process",
                 "realtime_ticket": "/api/v1/realtime/tickets",
                 "realtime_websocket": "/api/v1/realtime",
                 "launch": "/api/v1/launch",
@@ -1826,6 +1996,13 @@ def create_http_app(
     )
     async def capabilities() -> JSONResponse:
         return _json_response(_capability_document(controller))
+
+    @api.get(
+        "/api/v1/metrics/process",
+        response_model=dict[str, object],
+    )
+    async def process_metrics() -> JSONResponse:
+        return _json_response(await controller.process_metrics.sample())
 
     @api.post("/api/v1/realtime/tickets", status_code=201, response_model=dict[str, object])
     async def realtime_ticket(
@@ -2804,6 +2981,9 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "run_artifacts": controller.artifacts.enabled,
             "state": callable(getattr(application, "state", None)),
             "control_state": callable(getattr(getattr(application, "control", None), "state", None)),
+            "control_applied": callable(
+                getattr(getattr(application, "control", None), "subscribe_applied_frames", None)
+            ),
             "scene": planning and getattr(application, "scene", None) is not None,
             "frames": planning and getattr(application, "frames", None) is not None,
             "geometry": planning and getattr(application, "geometry", None) is not None,
@@ -2813,6 +2993,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "camera_png": callable(getattr(application, "camera_rgb", None)),
             "camera_jpeg": callable(getattr(application, "camera_rgb", None)),
             "particle_fluid": callable(getattr(application, "particle_fluid", None)),
+            "process_metrics": True,
         },
         "writes": {
             "control": control_writable,
@@ -2842,7 +3023,31 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             ),
             "logs": True,
             "log_capacity": controller.settings.max_log_entries,
-            "metrics": False,
+            "metrics": {
+                "enabled": True,
+                "schema": PROCESS_METRICS_SCHEMA,
+                "scope": "server_process",
+                "endpoint": "/api/v1/metrics/process",
+                "realtime_channel": "metrics",
+                "default_hz": 1.0,
+                "max_hz": 5.0,
+                "demand_driven": True,
+                "gpu_memory_provider": "optional_nvml",
+            },
+            "control_applied": {
+                "enabled": callable(
+                    getattr(getattr(application, "control", None), "subscribe_applied_frames", None)
+                ),
+                "schema": CONTROL_APPLIED_BATCH_SCHEMA,
+                "realtime_channel": "control_applied",
+                "default_hz": 30.0,
+                "max_hz": 30.0,
+                "demand_driven": True,
+                "subscription_capacity": CONTROL_APPLIED_CAPACITY,
+                "max_item_bytes": CONTROL_APPLIED_MAX_ITEM_BYTES,
+                "overload": ControlAuditOverloadPolicy.DROP_OLDEST.value,
+                "gap_preserving": True,
+            },
         },
     }
 

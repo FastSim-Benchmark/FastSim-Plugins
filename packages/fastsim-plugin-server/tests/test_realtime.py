@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from starlette.websockets import WebSocketDisconnect
 from test_server import FakeApplication
 
 from fastsim_plugin_server import ServerSettings, create_http_app
+from fastsim_plugin_server.realtime import Sample
 from fastsim_plugin_server.realtime_protocol import REALTIME_SCHEMA, TICKET_SCHEMA, WEBSOCKET_SUBPROTOCOL
 
 _ORIGIN = "http://127.0.0.1:8000"
@@ -60,6 +62,34 @@ def _session(client: TestClient, *, ticket: str, client_id: str = "web-test", or
         yield websocket
 
 
+@contextmanager
+def _resumed_session(
+    client: TestClient,
+    *,
+    ticket: str,
+    server_epoch: str,
+    cursors: dict[str, int],
+) -> Iterator[tuple[Any, dict[str, Any]]]:
+    with client.websocket_connect(
+        _WS_URL,
+        subprotocols=[WEBSOCKET_SUBPROTOCOL],
+        headers={"Origin": _ORIGIN},
+    ) as websocket:
+        websocket.send_json(
+            {
+                "schema": REALTIME_SCHEMA,
+                "type": "session.open",
+                "request_id": "session-resume",
+                "ticket": ticket,
+                "client": {"id": "web-test"},
+                "resume": {"server_epoch": server_epoch, "cursors": cursors},
+            }
+        )
+        accepted = websocket.receive_json()
+        assert accepted["type"] == "session.accepted"
+        yield websocket, accepted
+
+
 def _prepare(client: TestClient) -> None:
     operation_id = client.post("/api/v1/run/prepare").json()["operation_id"]
     for _ in range(100):
@@ -67,6 +97,14 @@ def _prepare(client: TestClient) -> None:
             return
         time.sleep(0.005)
     raise AssertionError("prepare did not complete")
+
+
+def _receive_until(websocket: Any, predicate: Any, *, limit: int = 100) -> dict[str, Any]:
+    for _index in range(limit):
+        message = websocket.receive_json()
+        if predicate(message):
+            return message
+    raise AssertionError("expected realtime message did not arrive")
 
 
 def test_ticket_is_digest_only_single_use_and_exact_origin_bound() -> None:
@@ -198,6 +236,438 @@ def test_run_state_scene_and_log_snapshots_match_rest_codecs_and_are_pay_for_pla
             assert set(snapshots["log"]["payload"]["value"]) == {"entry"}
             assert controller.realtime.sampler_tasks >= 3
     assert controller.realtime.sampler_tasks == 0
+
+
+def test_metrics_realtime_subscription_is_inactive_until_requested_and_bounded() -> None:
+    class StubMetrics:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def sample(self) -> dict[str, object]:
+            self.calls += 1
+            return {
+                "schema": "fastsim-process-metrics/1",
+                "sampled_at": f"2026-08-27T00:00:0{self.calls}Z",
+                "pid": 42,
+                "cpu_percent": float(self.calls),
+                "rss_bytes": 4096,
+                "gpu_memory_bytes": None,
+                "gpu_memory_available": False,
+                "gpu_memory_unavailable_reason": "pynvml_not_installed",
+                "gpu_device_count": None,
+            }
+
+        async def close(self) -> None:
+            return None
+
+    api = create_http_app(FakeApplication())
+    controller = api.state.fastsim_controller
+    metrics = StubMetrics()
+    controller.process_metrics = metrics
+    assert metrics.calls == 0
+    assert controller.realtime.sampler_tasks == 0
+
+    with TestClient(api, base_url=_ORIGIN) as client, _session(client, ticket=_ticket(client)) as websocket:
+        assert metrics.calls == 0
+        assert controller.realtime.sampler_tasks == 0
+
+        websocket.send_json(
+            {
+                "schema": REALTIME_SCHEMA,
+                "type": "subscription.open",
+                "request_id": "metrics-too-fast",
+                "channel": "metrics",
+                "options": {"max_hz": 5.1},
+            }
+        )
+        assert websocket.receive_json()["error"]["code"] == "malformed_message"
+        assert metrics.calls == 0
+
+        websocket.send_json(
+            {
+                "schema": REALTIME_SCHEMA,
+                "type": "subscription.open",
+                "request_id": "metrics-default",
+                "channel": "metrics",
+                "options": {},
+            }
+        )
+        accepted = websocket.receive_json()
+        assert accepted["type"] == "subscription.accepted"
+        assert accepted["channel"] == "metrics"
+        assert accepted["streams"] == ["metrics"]
+        assert accepted["options"] == {"max_hz": 1.0, "delta": False}
+        snapshot = websocket.receive_json()
+        assert snapshot["stream"] == "metrics"
+        assert snapshot["generation"] == 0
+        assert snapshot["payload"]["value"]["schema"] == "fastsim-process-metrics/1"
+        assert metrics.calls >= 1
+        assert controller.realtime.sampler_tasks == 1
+
+        websocket.send_json(
+            {
+                "schema": REALTIME_SCHEMA,
+                "type": "subscription.close",
+                "request_id": "metrics-close",
+                "subscription_id": accepted["subscription_id"],
+            }
+        )
+        assert websocket.receive_json()["type"] == "subscription.closed"
+
+    assert controller.realtime.sampler_tasks == 0
+
+
+def test_idle_realtime_session_survives_dynamic_launch_and_retries_run_scoped_snapshots() -> None:
+    class DynamicFakeApplication(FakeApplication):
+        async def close(self, timeout: float | None = None) -> None:
+            del timeout
+            self.exited += 1
+
+    compile_started = threading.Event()
+    release_compile = threading.Event()
+    fake = DynamicFakeApplication()
+
+    def factory(_: object) -> FakeApplication:
+        compile_started.set()
+        assert release_compile.wait(2.0)
+        return fake
+
+    api = create_http_app(None, application_factory=factory)
+    with TestClient(api, base_url=_ORIGIN) as client, _session(client, ticket=_ticket(client)) as websocket:
+        websocket.send_json(
+            {
+                "schema": REALTIME_SCHEMA,
+                "type": "subscription.open",
+                "request_id": "run-before-launch",
+                "channel": "run",
+                "options": {},
+            }
+        )
+        _receive_until(
+            websocket,
+            lambda value: value.get("type") == "subscription.accepted"
+            and value.get("request_id") == "run-before-launch",
+        )
+
+        launched = client.post(
+            "/api/v1/run/launch",
+            headers={"Idempotency-Key": "realtime-launch-race"},
+            json={
+                "schema": "fastsim-run-launch/1",
+                "source": {
+                    "kind": "upload",
+                    "filename": "run.yaml",
+                    "content": "schema: fastsim/2\n",
+                },
+                "target_state": "running",
+            },
+        )
+        assert launched.status_code == 202
+        assert compile_started.wait(1.0)
+        changed = _receive_until(websocket, lambda value: value.get("type") == "generation.changed")
+        generation = changed["payload"]["generation"]
+        assert generation == 1
+
+        for channel in ("state", "scene"):
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "subscription.open",
+                    "request_id": f"launch-{channel}",
+                    "channel": channel,
+                    "expected_generation": generation,
+                    "options": {},
+                }
+            )
+            accepted = _receive_until(
+                websocket,
+                lambda value, channel=channel: value.get("type") == "subscription.accepted"
+                and value.get("request_id") == f"launch-{channel}",
+            )
+            assert accepted["channel"] == channel
+
+        release_compile.set()
+        operation_id = launched.json()["operation_id"]
+        for _index in range(200):
+            operation = client.get(f"/api/v1/operations/{operation_id}").json()
+            if operation["state"] == "succeeded":
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("dynamic launch did not complete")
+
+        expected = {"state", "scene/scenario", "scene/catalog", "scene/state"}
+        observed: dict[str, dict[str, Any]] = {}
+        while expected - observed.keys():
+            message = websocket.receive_json()
+            stream = message.get("stream")
+            if message.get("type") == "stream.snapshot" and stream in expected:
+                observed[stream] = message
+        assert set(observed) == expected
+        assert all(value["generation"] == generation for value in observed.values())
+        assert observed["scene/catalog"]["payload"]["value"]["entities"][0]["entity_id"] == "objects.block"
+
+
+@pytest.mark.asyncio
+async def test_identical_scene_state_is_republished_across_generations() -> None:
+    api = create_http_app(FakeApplication())
+    controller = api.state.fastsim_controller
+    await controller.open()
+    try:
+        value = {"state": {"tick": 4, "objects.block.pose": [0.0, 0.0, 0.5]}}
+        assert await controller.realtime._publish_sample_value(
+            "scene/state",
+            Sample(value=value, generation=1, run_id="run-1", tick=4),
+        )
+        assert await controller.realtime._publish_sample_value(
+            "scene/state",
+            Sample(value=value, generation=2, run_id="run-2", tick=4),
+        )
+        state = controller.realtime._stream_states["scene/state"]
+        assert state.sequence == 2
+        assert state.sample is not None
+        assert state.sample.generation == 2
+    finally:
+        await controller.close()
+
+
+def test_scene_resume_never_replays_previous_generation_and_refreshes_identical_once_streams() -> None:
+    class DynamicFakeApplication(FakeApplication):
+        async def close(self, timeout: float | None = None) -> None:
+            del timeout
+            self.exited += 1
+
+    applications: list[DynamicFakeApplication] = []
+
+    def factory(_: object) -> DynamicFakeApplication:
+        application = DynamicFakeApplication()
+        applications.append(application)
+        return application
+
+    def launch(client: TestClient, key: str) -> dict[str, Any]:
+        response = client.post(
+            "/api/v1/run/launch",
+            headers={"Idempotency-Key": key},
+            json={
+                "schema": "fastsim-run-launch/1",
+                "source": {
+                    "kind": "upload",
+                    "filename": "run.yaml",
+                    "content": "schema: fastsim/2\n",
+                },
+                "target_state": "running",
+            },
+        )
+        assert response.status_code == 202
+        operation_id = response.json()["operation_id"]
+        for _index in range(200):
+            operation = client.get(f"/api/v1/operations/{operation_id}").json()
+            if operation["state"] in {"succeeded", "failed"}:
+                assert operation["state"] == "succeeded", operation
+                return operation
+            time.sleep(0.005)
+        raise AssertionError("launch did not complete")
+
+    api = create_http_app(None, application_factory=factory)
+    with TestClient(api, base_url=_ORIGIN) as client:
+        with _session(client, ticket=_ticket(client)) as websocket:
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "subscription.open",
+                    "request_id": "run-idle",
+                    "channel": "run",
+                    "options": {},
+                }
+            )
+            run_accepted = _receive_until(
+                websocket,
+                lambda value: value.get("type") == "subscription.accepted"
+                and value.get("request_id") == "run-idle",
+            )
+            del run_accepted
+            launch(client, "resume-launch-1")
+            changed = _receive_until(websocket, lambda value: value.get("type") == "generation.changed")
+            assert changed["payload"]["generation"] == 1
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "subscription.open",
+                    "request_id": "scene-generation-1",
+                    "channel": "scene",
+                    "expected_generation": 1,
+                    "options": {},
+                }
+            )
+            _receive_until(
+                websocket,
+                lambda value: value.get("type") == "subscription.accepted"
+                and value.get("request_id") == "scene-generation-1",
+            )
+            first_generation: dict[str, dict[str, Any]] = {}
+            while {"scene/scenario", "scene/catalog", "scene/state"} - first_generation.keys():
+                message = websocket.receive_json()
+                stream = message.get("stream")
+                if message.get("type") == "stream.snapshot" and stream in {
+                    "scene/scenario",
+                    "scene/catalog",
+                    "scene/state",
+                }:
+                    first_generation[stream] = message
+            server_epoch = first_generation["scene/scenario"]["server_epoch"]
+            assert all(message["generation"] == 1 for message in first_generation.values())
+
+        closed = client.post(
+            "/api/v1/run/close",
+            headers={
+                "Idempotency-Key": "resume-close-1",
+                "X-FastSim-Slot-Generation": "1",
+            },
+        )
+        close_id = closed.json()["operation_id"]
+        for _index in range(200):
+            if client.get(f"/api/v1/operations/{close_id}").json()["state"] == "succeeded":
+                break
+            time.sleep(0.005)
+        else:
+            raise AssertionError("close did not complete")
+        launch(client, "resume-launch-2")
+        assert len(applications) == 2
+
+        cursors = {stream: 0 for stream in ("scene/scenario", "scene/catalog", "scene/state")}
+        with _resumed_session(
+            client,
+            ticket=_ticket(client),
+            server_epoch=server_epoch,
+            cursors=cursors,
+        ) as (websocket, accepted):
+            assert accepted["slot_generation"] == 2
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "subscription.open",
+                    "request_id": "scene-generation-2",
+                    "channel": "scene",
+                    "expected_generation": 2,
+                    "options": {},
+                }
+            )
+            _receive_until(
+                websocket,
+                lambda value: value.get("type") == "subscription.accepted"
+                and value.get("request_id") == "scene-generation-2",
+            )
+            second_generation: dict[str, dict[str, Any]] = {}
+            while {"scene/scenario", "scene/catalog", "scene/state"} - second_generation.keys():
+                message = websocket.receive_json()
+                stream = message.get("stream")
+                if message.get("type") == "stream.snapshot" and stream in {
+                    "scene/scenario",
+                    "scene/catalog",
+                    "scene/state",
+                }:
+                    assert message["generation"] == 2
+                    second_generation[stream] = message
+            assert set(second_generation) == {"scene/scenario", "scene/catalog", "scene/state"}
+
+
+def test_failed_launch_ends_every_run_scoped_subscription_and_sampler() -> None:
+    compile_started = threading.Event()
+    release_compile = threading.Event()
+
+    def factory(_: object) -> FakeApplication:
+        compile_started.set()
+        assert release_compile.wait(2.0)
+        raise RuntimeError("private compile failure")
+
+    api = create_http_app(None, application_factory=factory)
+    controller = api.state.fastsim_controller
+    with TestClient(api, base_url=_ORIGIN) as client, _session(client, ticket=_ticket(client)) as websocket:
+        websocket.send_json(
+            {
+                "schema": REALTIME_SCHEMA,
+                "type": "subscription.open",
+                "request_id": "run-launch-failure",
+                "channel": "run",
+                "options": {},
+            }
+        )
+        _receive_until(
+            websocket,
+            lambda value: value.get("type") == "subscription.accepted"
+            and value.get("request_id") == "run-launch-failure",
+        )
+        response = client.post(
+            "/api/v1/run/launch",
+            headers={"Idempotency-Key": "realtime-failed-launch"},
+            json={
+                "schema": "fastsim-run-launch/1",
+                "source": {
+                    "kind": "upload",
+                    "filename": "run.yaml",
+                    "content": "schema: fastsim/2\n",
+                },
+                "target_state": "running",
+            },
+        )
+        assert response.status_code == 202
+        assert compile_started.wait(1.0)
+        changed = _receive_until(websocket, lambda value: value.get("type") == "generation.changed")
+        generation = changed["payload"]["generation"]
+        subscription_ids: set[str] = set()
+        for channel in ("state", "scene", "control_state", "control_applied", "plugin"):
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "subscription.open",
+                    "request_id": f"failed-{channel}",
+                    "channel": channel,
+                    "expected_generation": generation,
+                    "options": {},
+                }
+            )
+            accepted = _receive_until(
+                websocket,
+                lambda value, channel=channel: value.get("type") == "subscription.accepted"
+                and value.get("request_id") == f"failed-{channel}",
+            )
+            subscription_ids.add(accepted["subscription_id"])
+
+        release_compile.set()
+        operation_id = response.json()["operation_id"]
+        for _index in range(200):
+            operation = client.get(f"/api/v1/operations/{operation_id}").json()
+            if operation["state"] in {"failed", "succeeded"}:
+                assert operation["state"] == "failed"
+                break
+            time.sleep(0.005)
+        else:
+            raise AssertionError("failed launch did not become terminal")
+
+        ended: set[str] = set()
+        while subscription_ids - ended:
+            message = websocket.receive_json()
+            if message.get("type") == "subscription.ended" and message.get("subscription_id") in subscription_ids:
+                assert message["reason"] == "launch_failed"
+                ended.add(message["subscription_id"])
+        assert ended == subscription_ids
+        assert not set(controller.realtime._channel_demands) & {
+            "state",
+            "scene",
+            "control_state",
+            "control_applied",
+            "plugin",
+        }
+        assert not set(controller.realtime._samplers) & {
+            "state",
+            "scene/scenario",
+            "scene/catalog",
+            "scene/state",
+            "control_state",
+            "control_applied",
+            "plugin/status",
+            "plugin/event",
+        }
 
 
 def test_subscription_idempotency_stale_generation_and_duplicate_json_are_bounded() -> None:
