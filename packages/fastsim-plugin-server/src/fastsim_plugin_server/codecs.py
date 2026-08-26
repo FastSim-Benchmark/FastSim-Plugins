@@ -8,6 +8,7 @@ import struct
 import zlib
 from collections.abc import Mapping
 from functools import lru_cache
+from io import BytesIO
 from typing import Any, Final, cast
 
 from .contract import JsonValue, ParticleFluidFrame, RgbFrame
@@ -17,6 +18,7 @@ _INLINE_ARRAY_VALUES = 16_384
 MAX_PORTABLE_JSON_BYTES: Final = 16 * 1024 * 1024
 MAX_PORTABLE_STRING_BYTES: Final = 1024 * 1024
 MAX_PNG_BYTES: Final = 64 * 1024 * 1024
+MAX_JPEG_BYTES: Final = 64 * 1024 * 1024
 
 
 class PublicCodecError(ValueError):
@@ -360,6 +362,29 @@ def rgb24_to_png(frame: RgbFrame) -> bytes:
     )
     if len(payload) > MAX_PNG_BYTES:
         raise PublicPayloadTooLargeError("encoded PNG exceeds the response size limit")
+    return payload
+
+
+def rgb24_to_jpeg(frame: RgbFrame, quality: int) -> bytes:
+    """Encode packed RGB24 as a low-latency baseline JPEG for live monitoring."""
+
+    if type(quality) is not int or not 40 <= quality <= 95:
+        raise PublicCodecError("JPEG quality must be between 40 and 95")
+    from PIL import Image
+
+    image = Image.frombytes("RGB", (frame.width, frame.height), frame.data)
+    output = BytesIO()
+    image.save(
+        output,
+        format="JPEG",
+        quality=quality,
+        optimize=False,
+        progressive=False,
+        subsampling=2,
+    )
+    payload = output.getvalue()
+    if len(payload) > MAX_JPEG_BYTES:
+        raise PublicPayloadTooLargeError("encoded JPEG exceeds the response size limit")
     return payload
 
 
@@ -1046,4 +1071,5 @@ __all__ = (
     "normalize_particle_fluid",
     "normalize_rgb_frame",
     "rgb24_to_png",
+    "rgb24_to_jpeg",
 )

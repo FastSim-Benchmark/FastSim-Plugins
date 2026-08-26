@@ -59,6 +59,7 @@ from .codecs import (
     geometry_resource_metadata,
     normalize_particle_fluid,
     normalize_rgb_frame,
+    rgb24_to_jpeg,
     rgb24_to_png,
 )
 from .contract import (
@@ -72,6 +73,7 @@ from .contract import (
 )
 from .gateway import HttpGateway
 from .launch import LaunchSourceError, LaunchSourceStore
+from .logs import ServerLogBuffer
 from .models import (
     ApiErrorResponse,
     EmptyRequest,
@@ -160,6 +162,13 @@ _PNG_RESPONSES: dict[int | str, dict[str, Any]] = {
         "headers": _FRAME_HEADERS,
     }
 }
+_JPEG_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Low-latency baseline JPEG frame for live monitoring",
+        "content": {"image/jpeg": _BINARY_SCHEMA},
+        "headers": _FRAME_HEADERS,
+    }
+}
 _PARTICLE_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
         "description": "Little-endian float64 positions followed by velocities",
@@ -232,6 +241,7 @@ class ApiError(RuntimeError):
         message: str,
         *,
         choices: Sequence[str] | None = None,
+        details: Mapping[str, JsonValue] | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(message)
@@ -239,21 +249,47 @@ class ApiError(RuntimeError):
         self.code = code
         self.message = message
         self.choices = tuple(choices) if choices else ()
+        self.details = dict(details) if details else {}
         self.headers = dict(headers) if headers else {}
+        self.operation_error_result: dict[str, object] | None = None
 
 
 class _LaunchOperationError(RuntimeError):
     """Bounded launch failure retained by the public operation registry."""
 
-    def __init__(self, code: str, *, diagnostics: list[dict[str, object]] | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        message: str | None = None,
+        details: dict[str, object] | None = None,
+        diagnostics: list[dict[str, object]] | None = None,
+    ) -> None:
         self.operation_error_code = code
+        result: dict[str, object] = {}
+        if message is not None:
+            result["message"] = message
+        if details is not None:
+            result["details"] = details
         if diagnostics:
-            self.operation_error_result = {"diagnostics": diagnostics}
+            result["diagnostics"] = diagnostics
+        if result:
+            self.operation_error_result = result
         super().__init__(code)
 
 
 class _ServerController:
     _DATA_PLANE_STATES = frozenset({"prepared", "running", "paused"})
+    _LIFECYCLE_ACTIONS: dict[str, tuple[str, ...]] = {
+        "idle": (),
+        "open": ("prepare", "close"),
+        "prepared": ("start", "reset", "close"),
+        "running": ("pause", "reset", "stop", "close"),
+        "paused": ("resume", "step", "reset", "stop", "close"),
+        "stopped": ("close",),
+        "failed": ("close",),
+        "closed": (),
+    }
 
     def __init__(
         self,
@@ -277,6 +313,7 @@ class _ServerController:
             terminal_ttl_s=settings.operation_ttl_s,
             cancel_timeout_s=settings.shutdown_timeout_s,
         )
+        self.logs = ServerLogBuffer(capacity=settings.max_log_entries)
         self.live = False
         self.ready = False
         self.lifecycle_state = "open" if application is not None else "idle"
@@ -304,12 +341,22 @@ class _ServerController:
         self._read_condition = asyncio.Condition()
         self._active_application_reads = 0
         self._read_barriers = 0
+        self._plugin_log_cursor = 0
+        self._plugin_log_run_id: str | None = None
+        self._plugin_host_log_state: str | None = None
+        self._plugin_failure_log_keys: set[tuple[str, str, str]] = set()
 
     async def open(self) -> None:
         # Listening and health checks do not create an application loop or open
         # a simulator.  The first Run/read/control operation enters the public
         # facade under one lock.
         self.live = True
+        await self.emit_log(
+            level="info",
+            source="server",
+            event="server.ready",
+            message="FastSim Server is ready to accept a Run.",
+        )
         if not self.settings.manage_application:
             # With external ownership, the caller is responsible for entering
             # the application before serving this ASGI app.
@@ -393,6 +440,163 @@ class _ServerController:
     async def leave_binary(self) -> None:
         async with self._binary_lock:
             self._binary_in_flight -= 1
+
+    async def emit_log(
+        self,
+        *,
+        level: str,
+        source: str,
+        event: str,
+        message: str,
+        run_id: str | None = None,
+        generation: int | None = None,
+    ) -> None:
+        """Publish an operator event without letting observability affect simulation."""
+
+        with suppress(Exception):
+            await self.logs.publish(
+                level=level,
+                source=source,
+                event=event,
+                message=message,
+                run_id=run_id,
+                generation=self._slot_generation if generation is None and self._slot_generation > 0 else generation,
+            )
+
+    async def _emit_run_identity(self, application: FastSimApplicationProtocol, generation: int) -> None:
+        provider = getattr(application, "run_info", None)
+        if not callable(provider):
+            return
+        try:
+            value = await _call_with_query_timeout(self, provider, min(self.settings.query_timeout_s, 5.0))
+        except Exception:
+            return
+        name = _diagnostic_value(value, "name")
+        backend = _diagnostic_value(value, "backend")
+        digest = _diagnostic_value(value, "plan_digest")
+        run_id = _diagnostic_value(value, "run_id")
+        if not all(type(item) is str and item for item in (name, backend, digest)):
+            return
+        await self.emit_log(
+            level="info",
+            source="fastsim.application",
+            event="run.identity",
+            message=f"Run '{name}' uses backend '{backend}' with plan digest {digest}.",
+            run_id=run_id if type(run_id) is str else None,
+            generation=generation,
+        )
+
+    async def refresh_plugin_logs(self) -> None:
+        """Project new public plugin events/status into the operator log ring."""
+
+        application = self._application
+        if (
+            application is None
+            or not self.data_plane_lifecycle_stable
+            or not self.ready
+            or self._draining
+            or self._application_closed
+        ):
+            return
+        events_method = getattr(application, "plugin_events", None)
+        status_method = getattr(application, "plugin_status", None)
+        try:
+            async with self.data_plane_read():
+                events = (
+                    await _call_with_query_timeout(self, events_method, min(self.settings.query_timeout_s, 2.0))
+                    if callable(events_method)
+                    else ()
+                )
+                status = (
+                    await _call_with_query_timeout(self, status_method, min(self.settings.query_timeout_s, 2.0))
+                    if callable(status_method)
+                    else None
+                )
+        except Exception:
+            return
+        if isinstance(events, (list, tuple)) and len(events) <= _PLUGIN_EVENT_HISTORY_LIMIT:
+            await self._publish_plugin_events(events)
+        await self._publish_plugin_status(status)
+
+    async def _publish_plugin_events(self, events: Sequence[object]) -> None:
+        for value in events:
+            sequence = _diagnostic_value(value, "sequence")
+            run_id = _diagnostic_value(value, "run_id")
+            if type(sequence) is not int or sequence <= 0 or type(run_id) is not str or not run_id:
+                continue
+            if self._plugin_log_run_id != run_id:
+                self._plugin_log_run_id = run_id
+                self._plugin_log_cursor = 0
+            if sequence <= self._plugin_log_cursor:
+                continue
+            self._plugin_log_cursor = sequence
+            instance = _diagnostic_value(value, "instance")
+            topic = _diagnostic_value(value, "topic")
+            if type(instance) is not str or not instance or type(topic) is not str or not topic:
+                continue
+            payload = _diagnostic_value(value, "payload")
+            payload_message = payload.get("message") if isinstance(payload, Mapping) else None
+            payload_level = payload.get("level") if isinstance(payload, Mapping) else None
+            level = (
+                payload_level
+                if type(payload_level) is str and payload_level in {"debug", "info", "warning", "error"}
+                else "info"
+            )
+            if level == "info" and any(marker in topic.lower() for marker in ("fail", "error")):
+                level = "error"
+            message = (
+                payload_message
+                if type(payload_message) is str and payload_message
+                else f"Plugin '{instance}' published event '{topic}'."
+            )
+            source = f"plugin.{instance}" if _safe_log_name(instance) else "plugin"
+            event = f"plugin.{topic}" if _safe_log_name(topic) else "plugin.event"
+            await self.emit_log(
+                level=level,
+                source=source,
+                event=event,
+                message=message,
+                run_id=run_id,
+            )
+
+    async def _publish_plugin_status(self, status: object) -> None:
+        state = _diagnostic_value(status, "state")
+        state_text = state.value if isinstance(state, Enum) else state
+        status_run_id = _diagnostic_value(status, "run_id")
+        public_run_id = status_run_id if type(status_run_id) is str else None
+        if type(state_text) is str and state_text and state_text != self._plugin_host_log_state:
+            self._plugin_host_log_state = state_text
+            await self.emit_log(
+                level="error" if state_text == "failed" else "warning" if state_text == "degraded" else "info",
+                source="plugin_host",
+                event="plugin_host.state",
+                message=f"Plugin host state changed to '{state_text}'.",
+                run_id=public_run_id,
+            )
+        failures = _diagnostic_value(status, "failures")
+        if not isinstance(failures, (list, tuple)):
+            return
+        for failure in failures[:128]:
+            instance = _diagnostic_value(failure, "instance")
+            phase = _diagnostic_value(failure, "phase")
+            phase_text = phase.value if isinstance(phase, Enum) else phase
+            error_type = _diagnostic_value(failure, "error_type")
+            message = _diagnostic_value(failure, "message")
+            key = (
+                instance if type(instance) is str else "plugin_host",
+                phase_text if type(phase_text) is str else "unknown",
+                error_type if type(error_type) is str else "Exception",
+            )
+            if key in self._plugin_failure_log_keys:
+                continue
+            self._plugin_failure_log_keys.add(key)
+            await self.emit_log(
+                level="error" if _diagnostic_value(failure, "fatal") is True else "warning",
+                source=f"plugin.{instance}" if type(instance) is str and _safe_log_name(instance) else "plugin_host",
+                event="plugin.failure",
+                message=message if type(message) is str and message else f"Plugin failure during {key[1]}.",
+                run_id=public_run_id,
+            )
 
     @asynccontextmanager
     async def application_read(self) -> AsyncIterator[None]:
@@ -511,14 +715,21 @@ class _ServerController:
             ) from None
         except ApiError:
             raise
-        except Exception:
+        except Exception as error:
             self.ready = False
             self._open_failed = True
-            raise ApiError(
+            message, details = _sanitized_launch_failure(
+                error,
+                phase="open",
+                material=self._active_launch_material,
+            )
+            public_error = ApiError(
                 503,
                 "application_not_ready",
                 "the FastSim application could not be opened",
-            ) from None
+            )
+            public_error.operation_error_result = {"message": message, "details": details}
+            raise public_error from None
 
     async def close(self) -> None:
         async with self._shutdown_lock:
@@ -558,6 +769,7 @@ class _ServerController:
                 self._active_output_policy = None
                 if output_policy is not None:
                     await asyncio.to_thread(output_policy.close)
+                await self.logs.close()
             if primary is not None:
                 raise primary
 
@@ -693,6 +905,17 @@ class _ServerController:
                 ownership_abandoned = False
                 phase = "source"
                 try:
+                    self._plugin_log_cursor = 0
+                    self._plugin_log_run_id = None
+                    self._plugin_host_log_state = None
+                    self._plugin_failure_log_keys.clear()
+                    await self.emit_log(
+                        level="info",
+                        source="launch",
+                        event="launch.source.started",
+                        message=f"Reading {payload.source.kind} Run configuration.",
+                        generation=slot_generation,
+                    )
                     source_task = asyncio.create_task(
                         asyncio.to_thread(self._launch_sources.prepare, payload.source),
                         name=f"fastsim-http:launch-source:{slot_generation}",
@@ -716,6 +939,13 @@ class _ServerController:
                         if source_task.done() and not ownership_abandoned:
                             self._pending_compile_tasks.discard(source_task)
                     material = prepared.material
+                    await self.emit_log(
+                        level="info",
+                        source="launch",
+                        event="launch.source.completed",
+                        message="Run configuration source was admitted.",
+                        generation=slot_generation,
+                    )
                     if output_root is not None:
                         artifact_limit = self.settings.max_run_artifact_bytes
                         output_policy = RunOutputPolicy(
@@ -730,9 +960,20 @@ class _ServerController:
                             output_policy=output_policy,
                         )
                     phase = "compile"
+                    await self.emit_log(
+                        level="info",
+                        source="fastsim.config",
+                        event="launch.compile.started",
+                        message="Compiling the FastSim Run configuration.",
+                        generation=slot_generation,
+                    )
                     factory = self._application_factory
                     if factory is None:
-                        raise _LaunchOperationError("dynamic_launch_unavailable")
+                        raise _LaunchOperationError(
+                            "dynamic_launch_unavailable",
+                            message="Dynamic Run launch is unavailable.",
+                            details={"phase": "compile"},
+                        )
                     factory_task = asyncio.create_task(
                         asyncio.to_thread(factory, material),
                         name=f"fastsim-http:compile:{slot_generation}",
@@ -756,15 +997,36 @@ class _ServerController:
                     except LaunchSourceError:
                         raise
                     except Exception as error:
+                        diagnostics = _sanitized_launch_diagnostics(error, material)
+                        message, details = _sanitized_launch_failure(error, phase="compile", material=material)
+                        if diagnostics:
+                            message = str(diagnostics[0]["message"])
                         raise _LaunchOperationError(
                             "launch_configuration_invalid",
-                            diagnostics=_sanitized_launch_diagnostics(error, material),
+                            message=message,
+                            details=details,
+                            diagnostics=diagnostics,
                         ) from None
                     finally:
                         if factory_task.done() and not ownership_abandoned:
                             self._pending_compile_tasks.discard(factory_task)
                     if not isinstance(application, FastSimApplicationProtocol):
-                        raise _LaunchOperationError("launch_application_invalid")
+                        raise _LaunchOperationError(
+                            "launch_application_invalid",
+                            message="The Run factory returned an invalid FastSim application.",
+                            details={"phase": "compile"},
+                        )
+                    plan_digest = _safe_plan_digest(application)
+                    compile_message = "FastSim Run configuration compiled successfully."
+                    if plan_digest is not None:
+                        compile_message = f"FastSim Run configuration compiled; plan digest {plan_digest}."
+                    await self.emit_log(
+                        level="info",
+                        source="fastsim.config",
+                        event="launch.compile.completed",
+                        message=compile_message,
+                        generation=slot_generation,
+                    )
                     self._application = application
                     self._active_launch_material = material
                     self._active_output_policy = (
@@ -775,14 +1037,62 @@ class _ServerController:
                     self._dynamic_lazy_attached = payload.target_state == "open"
                     if payload.target_state in {"prepared", "running"}:
                         phase = "open"
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.application",
+                            event="launch.open.started",
+                            message="Opening the FastSim application and simulator backend.",
+                            generation=slot_generation,
+                        )
                         await self.ensure_application_open()
+                        await self._emit_run_identity(application, slot_generation)
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.application",
+                            event="launch.open.completed",
+                            message="FastSim application opened successfully.",
+                            run_id=_safe_run_id(application),
+                            generation=slot_generation,
+                        )
                         phase = "prepare"
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.application",
+                            event="launch.prepare.started",
+                            message="Preparing the FastSim Run.",
+                            run_id=_safe_run_id(application),
+                            generation=slot_generation,
+                        )
                         await _call_with_optional_timeout(application.prepare, self.settings.control_timeout_s)
                         self.lifecycle_state = "prepared"
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.application",
+                            event="launch.prepare.completed",
+                            message="FastSim Run prepared successfully.",
+                            run_id=_safe_run_id(application),
+                            generation=slot_generation,
+                        )
                     if payload.target_state == "running":
                         phase = "start"
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.application",
+                            event="launch.start.started",
+                            message="Starting the FastSim Run.",
+                            run_id=_safe_run_id(application),
+                            generation=slot_generation,
+                        )
                         await _call_with_optional_timeout(application.start, self.settings.control_timeout_s)
                         self.lifecycle_state = "running"
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.application",
+                            event="launch.start.completed",
+                            message="FastSim Run is running.",
+                            run_id=_safe_run_id(application),
+                            generation=slot_generation,
+                        )
                     elif payload.target_state == "open":
                         self.lifecycle_state = "open"
                     self.ready = payload.target_state != "open"
@@ -803,19 +1113,51 @@ class _ServerController:
                     if ownership_abandoned:
                         if isinstance(error, asyncio.CancelledError):
                             raise
-                        raise _LaunchOperationError("launch_compile_abandoned") from None
+                        raise _LaunchOperationError(
+                            "launch_compile_abandoned",
+                            message="Run compilation was abandoned during Server shutdown.",
+                            details={"phase": "compile"},
+                        ) from None
+                    public_failure: tuple[str, dict[str, object]] | None = None
+                    if isinstance(error, Exception):
+                        public_failure = _sanitized_launch_failure(error, phase=phase, material=material)
+                        await self.emit_log(
+                            level="error",
+                            source="launch",
+                            event=f"launch.{phase}.failed",
+                            message=public_failure[0],
+                            run_id=_safe_run_id(self._application),
+                            generation=slot_generation,
+                        )
                     cleanup_error = await self._rollback_failed_launch(material)
                     if cleanup_error is not None:
-                        raise _LaunchOperationError("launch_cleanup_failed") from None
+                        if isinstance(cleanup_error, Exception):
+                            cleanup_message, cleanup_details = _sanitized_launch_failure(
+                                cleanup_error,
+                                phase="cleanup",
+                                material=material,
+                            )
+                        else:
+                            cleanup_message = "Run launch rollback failed."
+                            cleanup_details = {"phase": "cleanup"}
+                        raise _LaunchOperationError(
+                            "launch_cleanup_failed",
+                            message=cleanup_message,
+                            details=cleanup_details,
+                        ) from None
                     if isinstance(error, asyncio.CancelledError):
                         raise
                     if isinstance(error, LaunchSourceError):
                         raise error
                     if isinstance(error, _LaunchOperationError):
                         raise error
-                    if isinstance(error, ApiError):
-                        raise _LaunchOperationError(f"launch_{phase}_failed") from None
-                    raise _LaunchOperationError(f"launch_{phase}_failed") from None
+                    if public_failure is None:
+                        public_failure = ("Run launch failed.", {"phase": phase})
+                    raise _LaunchOperationError(
+                        f"launch_{phase}_failed",
+                        message=public_failure[0],
+                        details=public_failure[1],
+                    ) from None
                 finally:
                     async with self._mutation_lock:
                         if self._lifecycle_transition == "launch":
@@ -985,6 +1327,13 @@ class _ServerController:
             quiescing_action = action in {"reset", "stop", "close"}
             lifecycle_invoked = False
             try:
+                await self.emit_log(
+                    level="info",
+                    source="fastsim.lifecycle",
+                    event=f"lifecycle.{action}.started",
+                    message=f"FastSim lifecycle action '{action}' started.",
+                    run_id=_safe_run_id(self._application),
+                )
                 if action != "close" or not self._dynamic_lazy_attached:
                     await self.ensure_application_open(allow_draining=terminal_action)
                 if quiescing_action:
@@ -1001,6 +1350,12 @@ class _ServerController:
                         error = await self._close_application()
                         if error is not None:
                             raise error
+                        await self.emit_log(
+                            level="info",
+                            source="fastsim.lifecycle",
+                            event="lifecycle.close.completed",
+                            message="FastSim Run closed successfully.",
+                        )
                         return {"action": action, "count": 1}
                     method_name = "single_step" if action == "step" else action
                     method = getattr(self.application, method_name, None)
@@ -1028,8 +1383,30 @@ class _ServerController:
                         self._draining = True
                     else:
                         self.ready = True
+                await self.emit_log(
+                    level="info",
+                    source="fastsim.lifecycle",
+                    event=f"lifecycle.{action}.completed",
+                    message=f"FastSim lifecycle action '{action}' completed.",
+                    run_id=_safe_run_id(self._application),
+                )
                 return {"action": action, "count": count}
-            except BaseException:
+            except BaseException as error:
+                if isinstance(error, Exception):
+                    failure_message, _ = _sanitized_launch_failure(
+                        error,
+                        phase="cleanup" if action == "close" else "open",
+                        material=self._active_launch_material,
+                    )
+                else:
+                    failure_message = f"FastSim lifecycle action '{action}' failed."
+                await self.emit_log(
+                    level="error",
+                    source="fastsim.lifecycle",
+                    event=f"lifecycle.{action}.failed",
+                    message=failure_message,
+                    run_id=_safe_run_id(self._application),
+                )
                 if action == "stop" or not lifecycle_invoked:
                     # Stop remains retryable on failure. A quiescence failure
                     # before any lifecycle method also has not touched the
@@ -1062,14 +1439,36 @@ class _ServerController:
                 if replay is not None:
                     return replay, True
             if self._lifecycle_transition is not None:
+                allowed = self._LIFECYCLE_ACTIONS.get(self.lifecycle_state, ())
                 raise ApiError(
                     409,
                     "lifecycle_transition_in_progress",
-                    f"lifecycle transition '{self._lifecycle_transition}' is still running",
+                    (
+                        f"lifecycle transition '{self._lifecycle_transition}' is still running while "
+                        f"the Run state is '{self.lifecycle_state}'"
+                    ),
+                    choices=allowed,
+                    details={
+                        "current_state": self.lifecycle_state,
+                        "allowed_actions": list(allowed),
+                        "transition": self._lifecycle_transition,
+                    },
                 )
             if self._application is None:
                 raise ApiError(409, "run_not_configured", "no FastSim Run is configured in this Server")
             self.require_slot_generation(expected_generation)
+            allowed = self._LIFECYCLE_ACTIONS.get(self.lifecycle_state, ())
+            if action not in allowed:
+                raise ApiError(
+                    409,
+                    "lifecycle_action_invalid",
+                    f"lifecycle action '{action}' is not allowed while the Run state is '{self.lifecycle_state}'",
+                    choices=allowed,
+                    details={
+                        "current_state": self.lifecycle_state,
+                        "allowed_actions": list(allowed),
+                    },
+                )
             if action != "close" or not self._dynamic_lazy_attached:
                 await self.ensure_application_open(allow_draining=terminal_action)
             closing_terminal_run = action == "close" and (
@@ -1135,6 +1534,13 @@ class _ServerController:
             self.require_slot_generation(expected_generation)
             await self.ensure_application_open()
             self.require_ready()
+            await self.emit_log(
+                level="info",
+                source="control",
+                event=f"{kind}.accepted",
+                message=f"FastSim accepted a {kind} request.",
+                run_id=_safe_run_id(self._application),
+            )
             return await self.operations.submit(
                 kind=kind,
                 runner=runner,
@@ -1189,6 +1595,7 @@ def create_http_app(
             exc.code,
             exc.message,
             choices=exc.choices,
+            details=exc.details,
             headers=exc.headers,
         )
 
@@ -1554,6 +1961,22 @@ def create_http_app(
             }
         )
 
+    @api.get("/api/v1/logs", response_model=dict[str, object])
+    async def server_logs(
+        after_sequence: int = Query(default=0, ge=0, le=2**63 - 1),
+        limit: int = Query(default=200, ge=1, le=500),
+        wait_s: float = Query(default=0.0, ge=0.0, le=30.0),
+    ) -> JSONResponse:
+        """Return bounded, redacted operator events without opening a cold Run."""
+
+        await controller.refresh_plugin_logs()
+        value = await controller.logs.page(
+            after_sequence=after_sequence,
+            limit=limit,
+            wait_s=wait_s,
+        )
+        return _json_response(value)
+
     @api.post("/api/v1/run/launch", status_code=202, response_model=dict[str, object])
     async def run_launch(
         payload: RunLaunchRequest,
@@ -1701,7 +2124,13 @@ def create_http_app(
                 preempt=payload.preempt,
                 timeout=effective_timeout,
             )
-            return await _run_control_operation(controller, context, operation, effective_timeout)
+            return await _run_control_operation(
+                controller,
+                context,
+                operation,
+                effective_timeout,
+                kind="control.joint_path",
+            )
 
         canonical = payload.model_dump(mode="json", exclude_none=False)
         try:
@@ -1733,7 +2162,13 @@ def create_http_app(
                 preempt=payload.preempt,
                 timeout=effective_timeout,
             )
-            return await _run_control_operation(controller, context, operation, effective_timeout)
+            return await _run_control_operation(
+                controller,
+                context,
+                operation,
+                effective_timeout,
+                kind="control.tracks",
+            )
 
         canonical = payload.model_dump(mode="json", exclude_none=False)
         try:
@@ -1835,6 +2270,39 @@ def create_http_app(
                 status_code=200,
                 media_type="image/png",
                 headers=_camera_headers(frame, entity_id),
+            )
+
+    @api.get(
+        "/api/v1/cameras/{entity_id}/jpeg",
+        response_class=Response,
+        responses=_JPEG_RESPONSES,
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def camera_jpeg(
+        entity_id: str = Path(min_length=1, max_length=136, pattern=_CAMERA_ENTITY_PATTERN),
+        quality: int = Query(default=85, ge=40, le=95),
+        timeout_s: _QueryTimeout = None,
+    ) -> Response:
+        async with _binary_slot(controller):
+            await _ensure_query_open(controller)
+            provider = getattr(controller.application, "camera_rgb", None)
+            if not callable(provider):
+                raise ApiError(501, "capability_unavailable", "camera RGB is unavailable in this Run")
+            frame = _rgb_frame(await _call_entity_query(controller, provider, entity_id, timeout_s))
+            _require_frame_entity(frame.entity_id, entity_id, "camera")
+            try:
+                async with asyncio.timeout(controller.settings.query_timeout_s):
+                    payload = await asyncio.to_thread(rgb24_to_jpeg, frame, quality)
+            except PublicPayloadTooLargeError:
+                raise ApiError(413, "payload_too_large", "the encoded JPEG exceeds the response size limit") from None
+            headers = _camera_headers(frame, entity_id)
+            headers["X-FastSim-Encoding"] = "jpeg"
+            headers["X-FastSim-JPEG-Quality"] = str(quality)
+            return Response(
+                content=payload,
+                status_code=200,
+                media_type="image/jpeg",
+                headers=headers,
             )
 
     @api.get(
@@ -2174,6 +2642,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "scenario": getattr(application, "scenario", None) is not None,
             "plugin_status": callable(getattr(application, "plugin_status", None)),
             "plugin_events": callable(getattr(application, "plugin_events", None)),
+            "logs": True,
             "run_artifacts": controller.artifacts.enabled,
             "state": callable(getattr(application, "state", None)),
             "control_state": callable(getattr(getattr(application, "control", None), "state", None)),
@@ -2184,6 +2653,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             and callable(getattr(getattr(application, "geometry", None), "resolve", None)),
             "camera_rgb24": callable(getattr(application, "camera_rgb", None)),
             "camera_png": callable(getattr(application, "camera_rgb", None)),
+            "camera_jpeg": callable(getattr(application, "camera_rgb", None)),
             "particle_fluid": callable(getattr(application, "particle_fluid", None)),
         },
         "writes": {
@@ -2201,7 +2671,8 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "deformable_state": False,
             "entity_mutation": False,
             "continuous_subscriptions": False,
-            "logs": False,
+            "logs": True,
+            "log_capacity": controller.settings.max_log_entries,
             "metrics": False,
         },
     }
@@ -2216,6 +2687,7 @@ def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
         "ready": controller.ready,
         "application_opened": controller.application_opened,
         "accepting_work": controller.accepting_work,
+        "allowed_lifecycle_actions": list(controller._LIFECYCLE_ACTIONS.get(controller.lifecycle_state, ())),
     }
     if controller._lifecycle_transition is not None:
         info["lifecycle_transition"] = controller._lifecycle_transition
@@ -2258,23 +2730,136 @@ def _sanitized_launch_diagnostics(error: Exception, material: LaunchMaterial) ->
     return result
 
 
+def _sanitized_launch_failure(
+    error: Exception,
+    *,
+    phase: str,
+    material: LaunchMaterial | None,
+) -> tuple[str, dict[str, object]]:
+    """Extract one actionable primary failure without retaining the exception."""
+
+    propagated = _exception_attribute(error, "operation_error_result")
+    if type(propagated) is dict:
+        propagated_message = propagated.get("message")
+        propagated_details = propagated.get("details")
+        if type(propagated_message) is str and type(propagated_details) is dict:
+            copied_details = dict(propagated_details)
+            copied_details["phase"] = phase
+            return _bounded_utf8(_scrub_launch_path(propagated_message, material), 1024), copied_details
+
+    failures = _exception_attribute(error, "failures")
+    primary: object | None = None
+    failure_count = 1
+    if isinstance(failures, (list, tuple)) and failures:
+        primary = failures[0]
+        failure_count = min(len(failures), 128)
+
+    raw_message: object
+    raw_operation: object | None = None
+    raw_cause_type: object
+    if primary is not None:
+        raw_message = _diagnostic_value(primary, "message")
+        raw_operation = _diagnostic_value(primary, "operation")
+        raw_cause_type = _diagnostic_value(primary, "error_type")
+    else:
+        raw_message = _safe_exception_message(error)
+        raw_cause_type = _safe_exception_type(error)
+
+    message = raw_message if type(raw_message) is str and raw_message else "Run launch failed."
+    message = _bounded_utf8(_scrub_launch_path(message, material), 1024)
+    details: dict[str, object] = {"phase": phase, "failure_count": failure_count}
+    cause_type = _safe_launch_identifier(raw_cause_type, maximum=128)
+    if cause_type is not None:
+        details["cause_type"] = cause_type
+    operation = _safe_launch_identifier(raw_operation, maximum=128, allow_colon=True)
+    if operation is not None:
+        details["operation"] = operation
+    if primary is not None:
+        details["cleanup_failure_count"] = max(0, failure_count - 1)
+    return message, details
+
+
+def _exception_attribute(error: Exception, field: str) -> object:
+    try:
+        return getattr(error, field, None)
+    except BaseException:
+        return None
+
+
+def _safe_exception_message(error: Exception) -> str:
+    try:
+        rendered = str(error)
+        return str.__str__(rendered) if isinstance(rendered, str) else "Run launch failed."
+    except BaseException:
+        return "Run launch failed."
+
+
+def _safe_exception_type(error: Exception) -> str:
+    try:
+        value = type.__getattribute__(type(error), "__name__")
+        return str.__str__(value) if isinstance(value, str) else "Exception"
+    except BaseException:
+        return "Exception"
+
+
+def _safe_plan_digest(application: object) -> str | None:
+    try:
+        value = getattr(application, "plan_digest", None)
+    except BaseException:
+        return None
+    return value if type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None else None
+
+
+def _safe_run_id(application: object | None) -> str | None:
+    if application is None:
+        return None
+    try:
+        value = getattr(application, "run_id", None)
+    except BaseException:
+        return None
+    return value if type(value) is str and 1 <= len(value) <= 256 else None
+
+
+def _safe_launch_identifier(value: object, *, maximum: int, allow_colon: bool = False) -> str | None:
+    if type(value) is not str or not 1 <= len(value) <= maximum:
+        return None
+    pattern = r"[A-Za-z][A-Za-z0-9_.:-]*" if allow_colon else r"[A-Za-z][A-Za-z0-9_.]*"
+    return value if re.fullmatch(pattern, value) is not None else None
+
+
+def _safe_log_name(value: str) -> bool:
+    return 1 <= len(value) <= 96 and value[0].isalnum() and all(
+        character.isalnum() or character in "_.:-" for character in value
+    )
+
+
 def _diagnostic_value(value: object, field: str) -> object:
     if isinstance(value, Mapping):
         return value.get(field)
     return getattr(value, field, None)
 
 
-def _scrub_launch_path(value: str, material: LaunchMaterial, *, generic: bool = True) -> str:
-    replacements: tuple[tuple[str, str], ...] = ((str(material.config_path), "<configuration>"),)
-    if material.staging_dir is not None:
+def _scrub_launch_path(value: str, material: LaunchMaterial | None, *, generic: bool = True) -> str:
+    replacements: tuple[tuple[str, str], ...] = ()
+    if material is not None:
+        replacements = ((str(material.config_path), "<configuration>"),)
+    if material is not None and material.staging_dir is not None:
         replacements += ((str(material.staging_dir), "<upload>"),)
     for private, public in replacements:
         value = value.replace(private, public)
+    value = re.sub(
+        r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|credential|signature)"
+        r"\b\s*(?:=|:)\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;&]+)",
+        r"\1<redacted>",
+        value,
+    )
+    value = re.sub(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", r"\1 <redacted>", value)
+    value = re.sub(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1<redacted>@", value)
     if generic:
         value = re.sub(r"file://(?:localhost)?/[^\s\[\](){}'\";,]+", "<server-path>", value)
         value = re.sub(r"(?<![A-Za-z0-9_.-])/(?:[^\s\[\](){}'\";,]+)", "<server-path>", value)
         value = re.sub(r"\b[A-Za-z]:[\\/][^\s\[\](){}'\";,]+", "<server-path>", value)
-    return value
+    return " ".join(value.split()) or "Run launch failed."
 
 
 def _bounded_utf8(value: str, maximum: int) -> str:
@@ -2841,6 +3426,8 @@ async def _run_control_operation(
     context: OperationContext,
     operation: object,
     timeout_s: float,
+    *,
+    kind: str,
 ) -> dict[str, object]:
     cancel = getattr(operation, "cancel", None)
     result = getattr(operation, "result", None)
@@ -2881,7 +3468,31 @@ async def _run_control_operation(
         summary = chunk_result_summary(terminal_result)
         if context.cancellation_requested and (context.cancellation_succeeded or summary.get("status") == "cancelled"):
             context.mark_cancelled()
+        await controller.emit_log(
+            level="info",
+            source="control",
+            event=f"{kind}.completed",
+            message=f"FastSim {kind} operation completed with status '{summary.get('status', 'completed')}'.",
+            run_id=_safe_run_id(controller.current_application),
+        )
         return {"application_operation_id": application_operation_id, **summary}
+    except BaseException as error:
+        if isinstance(error, Exception):
+            failure_message, _ = _sanitized_launch_failure(
+                error,
+                phase="open",
+                material=controller._active_launch_material,
+            )
+        else:
+            failure_message = f"FastSim {kind} operation failed."
+        await controller.emit_log(
+            level="error",
+            source="control",
+            event=f"{kind}.failed",
+            message=failure_message,
+            run_id=_safe_run_id(controller.current_application),
+        )
+        raise
     finally:
         if callable(release):
             async with asyncio.timeout(controller.settings.shutdown_timeout_s):
@@ -3237,6 +3848,7 @@ def _error_response(
     message: str,
     *,
     choices: Sequence[str] = (),
+    details: Mapping[str, JsonValue] | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unknown")
@@ -3247,6 +3859,8 @@ def _error_response(
     }
     if choices:
         error["choices"] = list(choices)
+    if details:
+        error["details"] = dict(details)
     return _json_response(
         {
             "schema": "fastsim-http-error/1",

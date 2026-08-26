@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -560,9 +561,25 @@ def _safe_error_result(exc: Exception) -> dict[str, object] | None:
     """Copy only the bounded diagnostic envelope emitted by trusted operations."""
 
     value = getattr(exc, "operation_error_result", None)
-    if type(value) is not dict or set(value) != {"diagnostics"}:
+    if type(value) is not dict or not value or set(value) - {"message", "details", "diagnostics"}:
         return None
+    result: dict[str, object] = {}
+    message = value.get("message")
+    if message is not None:
+        if type(message) is not str or not 1 <= len(message.encode("utf-8")) <= 1024:
+            return None
+        result["message"] = _redact_operation_error_text(message, maximum=1024)
+
+    details = value.get("details")
+    if details is not None:
+        copied_details = _safe_error_details(details)
+        if copied_details is None:
+            return None
+        result["details"] = copied_details
+
     diagnostics = value.get("diagnostics")
+    if diagnostics is None:
+        return result or None
     if type(diagnostics) is not list or len(diagnostics) > 20:
         return None
     copied: list[dict[str, object]] = []
@@ -581,7 +598,11 @@ def _safe_error_result(exc: Exception) -> dict[str, object] | None:
             or not 1 <= len(path.encode("utf-8")) <= 512
         ):
             return None
-        copied_item: dict[str, object] = {"code": code, "message": message, "path": path}
+        copied_item: dict[str, object] = {
+            "code": code,
+            "message": _redact_operation_error_text(message, maximum=1024),
+            "path": _redact_operation_error_text(path, maximum=512),
+        }
         for field in ("line", "column"):
             candidate = item.get(field)
             if candidate is not None:
@@ -589,7 +610,65 @@ def _safe_error_result(exc: Exception) -> dict[str, object] | None:
                     return None
                 copied_item[field] = candidate
         copied.append(copied_item)
-    return {"diagnostics": copied}
+    result["diagnostics"] = copied
+    return result
+
+
+def _safe_error_details(value: object) -> dict[str, object] | None:
+    if type(value) is not dict or not value:
+        return None
+    allowed = {"phase", "operation", "cause_type", "failure_count", "cleanup_failure_count"}
+    if set(value) - allowed:
+        return None
+    phase = value.get("phase")
+    if type(phase) is not str or phase not in {"source", "compile", "open", "prepare", "start", "cleanup"}:
+        return None
+    result: dict[str, object] = {"phase": phase}
+    for field, pattern, maximum in (
+        ("operation", r"[A-Za-z][A-Za-z0-9_.:-]*", 128),
+        ("cause_type", r"[A-Za-z][A-Za-z0-9_.]*", 128),
+    ):
+        candidate = value.get(field)
+        if candidate is not None:
+            if type(candidate) is not str or len(candidate) > maximum or re.fullmatch(pattern, candidate) is None:
+                return None
+            result[field] = candidate
+    for field, lower, upper in (
+        ("failure_count", 1, 128),
+        ("cleanup_failure_count", 0, 127),
+    ):
+        candidate = value.get(field)
+        if candidate is not None:
+            if type(candidate) is not int or not lower <= candidate <= upper:
+                return None
+            result[field] = candidate
+    return result
+
+
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|credential|signature)"
+    r"\b\s*(?:=|:)\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
+)
+_AUTHORIZATION_VALUE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
+_URI_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+
+
+def _redact_operation_error_text(value: str, *, maximum: int) -> str:
+    """Bound one trusted diagnostic string and remove common host/secret locators."""
+
+    value = "".join(character if character >= " " and character != "\x7f" else " " for character in value)
+    value = _URI_USERINFO.sub(r"\1<redacted>@", value)
+    value = _AUTHORIZATION_VALUE.sub(r"\1 <redacted>", value)
+    value = _SECRET_ASSIGNMENT.sub(r"\1<redacted>", value)
+    value = re.sub(r"file://(?:localhost)?/[^\s\[\](){}'\";,]+", "<server-path>", value)
+    value = re.sub(r"(?<![A-Za-z0-9_.-])/(?:[^\s\[\](){}'\";,]+)", "<server-path>", value)
+    value = re.sub(r"\b[A-Za-z]:[\\/][^\s\[\](){}'\";,]+", "<server-path>", value)
+    value = " ".join(value.split())
+    payload = value.encode("utf-8", errors="replace")
+    if len(payload) <= maximum:
+        return value or "operation failed"
+    bounded = payload[:maximum].decode("utf-8", errors="ignore").rstrip()
+    return bounded or "operation failed"
 
 
 __all__ = (

@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 import pytest
+from fastsim.api import ApplicationFailureRecord
+from fastsim.application.ownership import ApplicationLifecycleError
 
 from fastsim_plugin_server import LaunchRoot, ServerSettings, create_http_app
 from fastsim_plugin_server import launch as launch_module
@@ -149,6 +151,7 @@ async def test_idle_server_advertises_launch_and_rejects_run_dependent_calls() -
             "ready": False,
             "application_opened": False,
             "accepting_work": True,
+            "allowed_lifecycle_actions": [],
         }
         for method, route in (
             ("GET", "/api/v1/state"),
@@ -253,6 +256,14 @@ async def test_running_launch_enters_prepares_starts_then_can_close_and_relaunch
         assert first_terminal["result"]["generation"] == 1
         assert applications[0].enter_count == 1
         assert applications[0].calls == ["prepare", "start"]
+        logs = (await client.get("/api/v1/logs", params={"limit": 100})).json()
+        events = [entry["event"] for entry in logs["entries"]]
+        assert events[:3] == ["server.ready", "launch.source.started", "launch.source.completed"]
+        assert "launch.compile.completed" in events
+        assert "launch.open.completed" in events
+        assert "launch.prepare.completed" in events
+        assert "launch.start.completed" in events
+        assert "plugin_host.state" in events
 
         occupied = await client.post(
             "/api/v1/run/launch",
@@ -486,6 +497,12 @@ async def test_failed_compile_returns_sanitized_diagnostics_and_slot_is_retryabl
         assert terminal["state"] == "failed"
         assert terminal["error_code"] == "launch_configuration_invalid"
         assert terminal["result"] == {
+            "message": "bad field in <configuration>",
+            "details": {
+                "phase": "compile",
+                "cause_type": "ValueError",
+                "failure_count": 1,
+            },
             "diagnostics": [
                 {
                     "code": "UNKNOWN_FIELD",
@@ -507,6 +524,99 @@ async def test_failed_compile_returns_sanitized_diagnostics_and_slot_is_retryabl
         retried = await _terminal(client, retry.json()["operation_id"])
         assert retried["state"] == "succeeded"
         assert retried["result"]["generation"] == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_open_returns_primary_lifecycle_failure_without_private_data(tmp_path: Path) -> None:
+    private_path = tmp_path / "private" / "scene.usd"
+
+    class OpenFailureApplication(_Application):
+        async def __aenter__(self) -> _Application:
+            raise ApplicationLifecycleError(
+                "open_plan",
+                (
+                    ApplicationFailureRecord(
+                        operation="compose.runtime_bundle",
+                        error_type="RuntimeInvariantError",
+                        message=(
+                            "unirobosim.plan_lowering: entity 'fluids.water' capabilities are not mapped "
+                            f"by the procedural projection in {private_path}?token=top-secret"
+                        ),
+                        fatal=True,
+                    ),
+                    ApplicationFailureRecord(
+                        operation="runtime_bundle.close",
+                        error_type="RuntimeError",
+                        message="cleanup password=hunter2",
+                        fatal=True,
+                    ),
+                ),
+            )
+
+    api = create_http_app(None, application_factory=lambda material: OpenFailureApplication())
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post(
+            "/api/v1/run/launch",
+            json=_upload_request(),
+            headers={"Idempotency-Key": "open-failure-details"},
+        )
+        terminal = await _terminal(client, response.json()["operation_id"])
+
+        logs = (await client.get("/api/v1/logs", params={"limit": 100})).json()
+
+    assert terminal["state"] == "failed"
+    assert terminal["error_code"] == "launch_open_failed"
+    assert terminal["result"] == {
+        "message": (
+            "unirobosim.plan_lowering: entity 'fluids.water' capabilities are not mapped "
+            "by the procedural projection in <server-path>"
+        ),
+        "details": {
+            "phase": "open",
+            "operation": "compose.runtime_bundle",
+            "cause_type": "RuntimeInvariantError",
+            "failure_count": 2,
+            "cleanup_failure_count": 1,
+        },
+    }
+    serialized = json.dumps(terminal)
+    assert str(tmp_path) not in serialized
+    assert "top-secret" not in serialized
+    assert "hunter2" not in serialized
+    assert "traceback" not in serialized.lower()
+    failure_logs = [entry for entry in logs["entries"] if entry["event"] == "launch.open.failed"]
+    assert len(failure_logs) == 1
+    assert failure_logs[0]["message"].startswith("unirobosim.plan_lowering")
+    assert str(tmp_path) not in json.dumps(logs)
+    assert "top-secret" not in json.dumps(logs)
+
+
+@pytest.mark.asyncio
+async def test_failed_start_returns_sanitized_generic_cause() -> None:
+    class StartFailureApplication(_Application):
+        async def start(self, timeout: float | None = None) -> None:
+            del timeout
+            raise RuntimeError("actuator provider rejected group 'arm'; api_key=private-key")
+
+    api = create_http_app(None, application_factory=lambda material: StartFailureApplication())
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post(
+            "/api/v1/run/launch",
+            json=_upload_request(),
+            headers={"Idempotency-Key": "start-failure-details"},
+        )
+        terminal = await _terminal(client, response.json()["operation_id"])
+
+    assert terminal["state"] == "failed"
+    assert terminal["error_code"] == "launch_start_failed"
+    assert terminal["result"] == {
+        "message": "actuator provider rejected group 'arm'; api_key=<redacted>",
+        "details": {
+            "phase": "start",
+            "cause_type": "RuntimeError",
+            "failure_count": 1,
+        },
+    }
 
 
 @pytest.mark.asyncio

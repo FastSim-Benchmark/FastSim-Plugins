@@ -27,6 +27,10 @@ class LaunchSourceError(RuntimeError):
         self.message = message
         self.status_code = status_code
         self.operation_error_code = code
+        self.operation_error_result = {
+            "message": message,
+            "details": {"phase": "source", "cause_type": "LaunchSourceError", "failure_count": 1},
+        }
         super().__init__(message)
 
 

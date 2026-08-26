@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import re
 import struct
 import zlib
@@ -391,6 +392,14 @@ async def _prepare_run(client: httpx.AsyncClient) -> None:
     assert terminal["state"] == "succeeded"
 
 
+async def _start_run(client: httpx.AsyncClient) -> None:
+    await _prepare_run(client)
+    response = await client.post("/api/v1/run/start")
+    assert response.status_code == 202
+    terminal = await _poll_terminal(client, response.json()["operation_id"])
+    assert terminal["state"] == "succeeded"
+
+
 def _joint_request(*, timeout_s: float = 5.0) -> dict[str, object]:
     return {
         "actor": "robots.droid",
@@ -430,6 +439,7 @@ async def test_lifecycle_state_targets_and_run_info(api: Any, fake: FakeApplicat
             "ready": False,
             "application_opened": False,
             "accepting_work": True,
+            "allowed_lifecycle_actions": ["prepare", "close"],
         }
         assert "private" not in run
         assert (await client.get("/health/ready")).json() == {
@@ -448,6 +458,10 @@ async def test_lifecycle_state_targets_and_run_info(api: Any, fake: FakeApplicat
         assert run["run_id"] == "demo"
         assert run["plan_digest"] == "sha256:abc"
 
+        response = await client.post("/api/v1/run/start")
+        await _poll_terminal(client, response.json()["operation_id"])
+        response = await client.post("/api/v1/run/pause")
+        await _poll_terminal(client, response.json()["operation_id"])
         response = await client.post("/api/v1/run/step", json={"count": 3})
         await _poll_terminal(client, response.json()["operation_id"])
         assert fake.calls.count("single_step") == 3
@@ -459,6 +473,45 @@ async def test_lifecycle_state_targets_and_run_info(api: Any, fake: FakeApplicat
     assert fake.entered == 1
     assert fake.exited == 1
     assert fake.calls[-1] == "stop"
+
+
+@pytest.mark.asyncio
+async def test_invalid_lifecycle_transitions_fail_fast_with_current_allowed_actions(
+    fake: FakeApplication,
+) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        started = await client.post("/api/v1/run/start")
+        assert (await _poll_terminal(client, started.json()["operation_id"]))["state"] == "succeeded"
+        running = (await client.get("/api/v1/run")).json()
+        assert running["allowed_lifecycle_actions"] == ["pause", "reset", "stop", "close"]
+
+        before = (await client.get("/api/v1/operations")).json()["total"]
+        began = asyncio.get_running_loop().time()
+        invalid_step = await client.post("/api/v1/run/step")
+        assert asyncio.get_running_loop().time() - began < 0.2
+        assert invalid_step.status_code == 409
+        assert invalid_step.json()["error"] == {
+            "code": "lifecycle_action_invalid",
+            "message": "lifecycle action 'step' is not allowed while the Run state is 'running'",
+            "retryable": False,
+            "choices": ["pause", "reset", "stop", "close"],
+            "details": {
+                "current_state": "running",
+                "allowed_actions": ["pause", "reset", "stop", "close"],
+            },
+        }
+        assert (await client.get("/api/v1/operations")).json()["total"] == before
+
+        paused = await client.post("/api/v1/run/pause")
+        assert (await _poll_terminal(client, paused.json()["operation_id"]))["state"] == "succeeded"
+        invalid_pause = await client.post("/api/v1/run/pause")
+        assert invalid_pause.status_code == 409
+        assert invalid_pause.json()["error"]["details"] == {
+            "current_state": "paused",
+            "allowed_actions": ["resume", "step", "reset", "stop", "close"],
+        }
 
 
 @pytest.mark.asyncio
@@ -609,6 +662,7 @@ async def test_application_open_timeout_can_be_retried_successfully() -> None:
         "/api/v1/plugins/events",
         "/api/v1/cameras/sensors.front/rgb",
         "/api/v1/cameras/sensors.front/png",
+        "/api/v1/cameras/sensors.front/jpeg",
         "/api/v1/fluids/fluids.water/particles",
         "/api/v1/scene/catalog",
         "/api/v1/scene/state",
@@ -682,6 +736,7 @@ async def test_control_plane_metadata_is_readable_without_opening_a_cold_run() -
             "ready": False,
             "application_opened": False,
             "accepting_work": True,
+            "allowed_lifecycle_actions": ["prepare", "close"],
         }
         assert fake.entered == 0
         assert fake.calls == []
@@ -1018,9 +1073,10 @@ async def test_control_timeout_cancels_drains_and_releases_the_public_operation(
 
 @pytest.mark.asyncio
 async def test_lifecycle_operations_are_not_delete_cancellable(fake: FakeApplication) -> None:
-    fake.lifecycle_hold = asyncio.Event()
     api = create_http_app(fake)
     async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        fake.lifecycle_hold = asyncio.Event()
         response = await client.post("/api/v1/run/start")
         operation_id = response.json()["operation_id"]
         await asyncio.sleep(0)
@@ -1038,9 +1094,10 @@ async def test_lifecycle_operations_are_not_delete_cancellable(fake: FakeApplica
 
 @pytest.mark.asyncio
 async def test_stop_idempotency_replays_after_the_server_enters_draining(fake: FakeApplication) -> None:
-    fake.lifecycle_hold = asyncio.Event()
     api = create_http_app(fake)
     async with api.router.lifespan_context(api), await _client(api) as client:
+        await _start_run(client)
+        fake.lifecycle_hold = asyncio.Event()
         first = await client.post("/api/v1/run/stop", headers={"Idempotency-Key": "stop-once"})
         try:
             second = await asyncio.wait_for(
@@ -1063,6 +1120,7 @@ async def test_stop_cancels_active_control_before_stopping_the_public_applicatio
     fake.control.hold = True
     api = create_http_app(fake)
     async with api.router.lifespan_context(api), await _client(api) as client:
+        await _start_run(client)
         control = await client.post(
             "/api/v1/control/joint-paths",
             json={
@@ -1893,7 +1951,9 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["lifecycle"]["close"] is False
         assert capabilities["reads"]["application_snapshot"] is True
         assert capabilities["reads"]["scenario"] is True
+        assert capabilities["reads"]["logs"] is True
         assert capabilities["reads"]["camera_rgb24"] is True
+        assert capabilities["reads"]["camera_jpeg"] is True
         assert capabilities["reads"]["particle_fluid"] is True
         assert capabilities["reads"]["scene"] is True
         assert capabilities["reads"]["frames"] is True
@@ -1913,7 +1973,8 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "deformable_state": False,
             "entity_mutation": False,
             "continuous_subscriptions": False,
-            "logs": False,
+            "logs": True,
+            "log_capacity": 2048,
             "metrics": False,
         }
 
@@ -2190,14 +2251,15 @@ async def test_control_state_forwards_the_public_deadline(fake: FakeApplication)
 async def test_operation_collection_is_bounded_pageable_and_filterable(fake: FakeApplication) -> None:
     api = create_http_app(fake)
     async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
         for index in range(3):
             response = await client.post(
                 "/api/v1/run/start",
                 headers={"Idempotency-Key": f"start-page-{index}"},
             )
             assert (await _poll_terminal(client, response.json()["operation_id"]))["state"] == "succeeded"
-        reset = await client.post("/api/v1/run/reset")
-        await _poll_terminal(client, reset.json()["operation_id"])
+            reset = await client.post("/api/v1/run/reset")
+            await _poll_terminal(client, reset.json()["operation_id"])
 
         first = (
             await client.get(
@@ -2469,7 +2531,25 @@ async def test_raw_rgb_png_exact_pixels_metadata_timeouts_and_openapi(fake: Fake
         assert png.headers["content-type"] == "image/png"
         assert png.headers["x-fastsim-generation"] == raw.headers["x-fastsim-generation"]
         assert _decode_rgb_png(png.content) == (2, 2, bytes(range(12)))
-        assert fake.camera_timeouts == [1.25, 2.5]
+
+        jpeg = await client.get(
+            "/api/v1/cameras/sensors.front/jpeg",
+            params={"quality": 85, "timeout_s": 0.75},
+        )
+        assert jpeg.status_code == 200
+        assert jpeg.headers["content-type"] == "image/jpeg"
+        assert jpeg.headers["x-fastsim-encoding"] == "jpeg"
+        assert jpeg.headers["x-fastsim-jpeg-quality"] == "85"
+        assert jpeg.headers["x-fastsim-generation"] == raw.headers["x-fastsim-generation"]
+        assert jpeg.content.startswith(b"\xff\xd8") and jpeg.content.endswith(b"\xff\xd9")
+        from PIL import Image
+
+        with Image.open(io.BytesIO(jpeg.content)) as decoded:
+            assert decoded.mode == "RGB"
+            assert decoded.size == (2, 2)
+        assert fake.camera_timeouts == [1.25, 2.5, 0.75]
+        assert (await client.get("/api/v1/cameras/sensors.front/jpeg", params={"quality": 39})).status_code == 422
+        assert (await client.get("/api/v1/cameras/sensors.front/jpeg", params={"quality": 96})).status_code == 422
 
         openapi = (await client.get("/api/v1/openapi.json")).json()
         paths = openapi["paths"]
@@ -2478,6 +2558,7 @@ async def test_raw_rgb_png_exact_pixels_metadata_timeouts_and_openapi(fake: Fake
             in paths["/api/v1/cameras/{entity_id}/rgb"]["get"]["responses"]["200"]["content"]
         )
         assert "image/png" in paths["/api/v1/cameras/{entity_id}/png"]["get"]["responses"]["200"]["content"]
+        assert "image/jpeg" in paths["/api/v1/cameras/{entity_id}/jpeg"]["get"]["responses"]["200"]["content"]
         assert (
             "application/vnd.fastsim.particle-fluid-f64"
             in paths["/api/v1/fluids/{entity_id}/particles"]["get"]["responses"]["200"]["content"]
@@ -2656,6 +2737,8 @@ async def test_terminal_lifecycle_drains_control_through_release_before_stopping
     api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=1.0))
 
     async with api.router.lifespan_context(api), await _client(api) as client:
+        if action == "stop":
+            await _start_run(client)
         submitted = await client.post(
             "/api/v1/control/joint-paths",
             json=_joint_request(),
@@ -2729,6 +2812,12 @@ async def test_terminal_lifecycle_waits_for_admitted_application_reads(
         await _client(api) as control_client,
     ):
         await _prepare_run(control_client)
+        if action == "stop":
+            started = await control_client.post("/api/v1/run/start")
+            assert started.status_code == 202
+            assert (await _poll_terminal(control_client, started.json()["operation_id"]))[
+                "state"
+            ] == "succeeded"
         fake.lifecycle_started.clear()
         held_read = asyncio.create_task(read_client.get(held_endpoint))
         await asyncio.wait_for(read_started.wait(), 0.5)
@@ -2776,6 +2865,12 @@ async def test_terminal_read_drain_timeout_fails_without_touching_the_applicatio
     )
     async with api.router.lifespan_context(api), await _client(api) as client:
         await _prepare_run(client)
+        if action == "stop":
+            started = await client.post("/api/v1/run/start")
+            assert started.status_code == 202
+            assert (await _poll_terminal(client, started.json()["operation_id"]))[
+                "state"
+            ] == "succeeded"
         fake.lifecycle_started.clear()
         held_read = asyncio.create_task(client.get("/api/v1/state"))
         await asyncio.wait_for(fake.state_started.wait(), 0.5)
@@ -2813,6 +2908,7 @@ async def test_reset_drains_active_control_before_resetting_the_simulator(fake: 
     api = create_http_app(fake, settings=ServerSettings(shutdown_timeout_s=1.0))
 
     async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
         submitted = await client.post(
             "/api/v1/control/joint-paths",
             json=_joint_request(),
@@ -2844,6 +2940,9 @@ async def test_failed_stop_restores_admission_and_still_allows_terminal_close(fa
 
     async with api.router.lifespan_context(api), await _client(api) as client:
         await _prepare_run(client)
+        started = await client.post("/api/v1/run/start")
+        assert started.status_code == 202
+        assert (await _poll_terminal(client, started.json()["operation_id"]))["state"] == "succeeded"
         failed_stop = await client.post(
             "/api/v1/run/stop",
             headers={"Idempotency-Key": "recoverable-stop-failure"},
@@ -3011,6 +3110,7 @@ async def test_openapi_declares_bearer_security_and_binary_metadata_headers(fake
     for path in (
         "/api/v1/cameras/{entity_id}/rgb",
         "/api/v1/cameras/{entity_id}/png",
+        "/api/v1/cameras/{entity_id}/jpeg",
         "/api/v1/fluids/{entity_id}/particles",
     ):
         headers = document["paths"][path]["get"]["responses"]["200"]["headers"]
@@ -3063,12 +3163,13 @@ async def test_binary_frames_preserve_run_entity_and_simulation_time(fake: FakeA
         responses = (
             await client.get("/api/v1/cameras/sensors.front/rgb"),
             await client.get("/api/v1/cameras/sensors.front/png"),
+            await client.get("/api/v1/cameras/sensors.front/jpeg"),
             await client.get("/api/v1/fluids/fluids.water/particles"),
         )
 
     for response, entity_id in zip(
         responses,
-        ("sensors.front", "sensors.front", "fluids.water"),
+        ("sensors.front", "sensors.front", "sensors.front", "fluids.water"),
         strict=True,
     ):
         assert response.status_code == 200

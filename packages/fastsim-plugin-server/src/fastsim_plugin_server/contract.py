@@ -181,6 +181,7 @@ class ServerSettings:
     max_binary_requests: int = 4
     max_operations: int = 1024
     operation_ttl_s: float = 300.0
+    max_log_entries: int = 2048
     control_timeout_s: float = 3600.0
     query_timeout_s: float = 30.0
     body_read_timeout_s: float = 10.0
@@ -213,6 +214,8 @@ class ServerSettings:
             raise ValueError("max_operations must be between 1 and 100000")
         if not 1.0 <= self.operation_ttl_s <= 86_400.0:
             raise ValueError("operation_ttl_s must be between 1 and 86400 seconds")
+        if type(self.max_log_entries) is not int or not 16 <= self.max_log_entries <= 100_000:
+            raise ValueError("max_log_entries must be between 16 and 100000")
         if not 0.1 <= self.application_open_timeout_s <= 3600.0:
             raise ValueError("application_open_timeout_s must be between 0.1 and 3600 seconds")
         if not 0.1 <= self.control_timeout_s <= 86_400.0:

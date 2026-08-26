@@ -49,6 +49,7 @@ class ApiErrorDetail(StrictDto):
     message: str
     retryable: bool
     choices: list[str] | None = None
+    details: dict[str, JsonValue] | None = None
 
 
 class ApiErrorResponse(StrictDto):
