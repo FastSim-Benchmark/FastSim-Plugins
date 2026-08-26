@@ -20,6 +20,7 @@ _JSON_CODECS = frozenset(
         "fastsim-control-json-v1",
         "fastsim-applied-control-json-v1",
         "fastsim-control-result-json-v1",
+        "fastsim-portable-json-v1",
     }
 )
 _RGB_CODECS = frozenset({"rgb24-srgb", "raw-rgb24-srgb"})

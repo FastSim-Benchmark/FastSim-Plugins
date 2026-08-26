@@ -20,6 +20,7 @@ from .command import (
     ReplayExecutionConfig,
     TargetDescriptorPort,
     load_authored_commands,
+    load_source_terminal_sim_time,
     validate_target_contract,
     verify_simulation_contract,
 )
@@ -126,7 +127,7 @@ class ReplayPlugin:
         )
         self._loader = loader
         try:
-            commands, source_manifest = await loader.load()
+            commands, source_manifest, source_terminal_sim_time_s = await loader.load()
         finally:
             if not loader.worker_alive:
                 self._loader = None
@@ -139,6 +140,7 @@ class ReplayPlugin:
             target_descriptors=descriptors,
             commands=commands,
             config=config[0],
+            source_terminal_sim_time_s=source_terminal_sim_time_s,
         )
         self._lifecycle = lifecycle
         self._events = events
@@ -260,14 +262,16 @@ def _load_verified_source(
     max_bytes: int,
     expected_sha256: str,
     cancel_event: threading.Event,
-) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any]]:
+) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None]:
     with ReplayReader.open(
         local_path,
         max_bytes=max_bytes,
         expected_sha256=expected_sha256,
         _cancel_event=cancel_event,
     ) as reader:
-        return load_authored_commands(reader), reader.manifest
+        commands = load_authored_commands(reader)
+        terminal_sim_time_s = load_source_terminal_sim_time(reader, commands)
+        return commands, reader.manifest, terminal_sim_time_s
 
 
 class _ReplaySourceLoader:
@@ -282,7 +286,7 @@ class _ReplaySourceLoader:
         self._expected_sha256 = expected_sha256
         self._cancel_event = threading.Event()
         self._done_event = threading.Event()
-        self._result: tuple[tuple[AuthoredCommand, ...], Mapping[str, Any]] | None = None
+        self._result: tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None] | None = None
         self._error: BaseException | None = None
         self._started = False
         self._thread = threading.Thread(
@@ -299,7 +303,7 @@ class _ReplaySourceLoader:
     def worker_name(self) -> str:
         return self._thread.name
 
-    async def load(self) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any]]:
+    async def load(self) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None]:
         if self._started:
             raise RuntimeError("Replay source loader may run exactly once")
         self._started = True

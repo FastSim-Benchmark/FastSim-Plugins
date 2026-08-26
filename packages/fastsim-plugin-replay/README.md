@@ -13,13 +13,14 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.4` aligns managed Replay with FastSim Core `0.1.0a7` and
-`fastsim-recording-format==0.1.1`. Managed Replay keeps its control session alive while
-it waits for long-running Chunks, so normal execution cannot be cancelled by the
-session heartbeat timeout. User cancellation remains a cancellation even when a
-Chunk cancel acknowledgement is delayed, and heartbeat operations use a short bounded
-timeout. Replay behavior is unchanged from `0.2.3`; the catalog retains that Manifest
-for existing locks. The FSR file-format version remains v1.
+Version `0.2.5` aligns managed Replay with FastSim Core `0.1.0a7` and
+`fastsim-recording-format==0.1.1`. In `recorded_sim_time` mode, Replay now reads the
+formal `terminal_semantic_cut` from the recorded `run.lifecycle` stream and preserves
+the complete source simulation timeline after the final authored command. The final
+terminal policy therefore remains active for the same recorded tail instead of ending
+as soon as the last Chunk reports completion. Files created before terminal cuts were
+recorded retain the previous behavior. The catalog keeps the `0.2.4` Manifest for
+existing locks, and the FSR file-format version remains v1.
 
 ## Installation
 
@@ -28,7 +29,7 @@ Python 3.11 and 3.12 are supported.
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.4"
+  "fastsim-plugin-replay==0.2.5"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -36,7 +37,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 contract:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.4"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.5"
 ```
 
 For local source development:
@@ -141,6 +142,15 @@ retains their relative simulation-time starts, allowing a later command to preem
 earlier one. `timing.mode: as_fast_as_valid` removes source-time waiting while retaining
 admission order.
 
+With `timing.mode: recorded_sim_time`, Replay also maps the source
+`run.lifecycle` / `terminal_semantic_cut` timestamp onto the target clock. The scoped
+control session and its heartbeat stay active until that mapped time, so `hold`, `zero`,
+or controller-default terminal behavior continues through the recorded tail. This wait
+is cancellable and is bounded by `execution.chunk_timeout_s`; if an operator pauses the
+simulation, Replay waits without advancing the source clock and either resumes normally
+or fails at that configured bound. An older valid FSR without the lifecycle cut skips
+this step rather than being rejected.
+
 ### Authored commands are not applied evidence
 
 Command Replay accepts exactly this required stream contract:
@@ -179,7 +189,8 @@ fresh control session is closed during teardown.
 Phase 03A includes package tests for offline seek and decoding, full integrity failure,
 size limits, FIFO/device/symlink/path-substitution attacks, JSON bounds, applied-frame
 rejection, target preflight, fresh authority rebinding, sequential execution,
-recorded preemption, terminal results, cancellation, exact Core completion requests,
+recorded preemption, terminal-tail timing, paused-clock timeout, heartbeat continuity,
+cancellation, exact Core completion requests,
 exactly-once completion, Wheel contents, SDK-free isolated installation on Python 3.11
 and 3.12, installed-Wheel managed discovery against the current Core Wheel, and
 absolute-time preemption against the real Core `ControlChunkExecutor`.

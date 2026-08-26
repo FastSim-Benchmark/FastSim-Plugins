@@ -11,11 +11,12 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.4` 将托管 Replay 对齐到 FastSim Core `0.1.0a7` 和
-`fastsim-recording-format==0.1.1`。托管 Replay 在等待长 Chunk 执行时会持续维护控制会话心跳，正常回放不会再被
-会话心跳超时取消。即使底层 Chunk 的取消确认稍有延迟，用户取消仍会保持为取消终态；
-心跳操作本身也使用独立的短超时。回放行为与 `0.2.3` 一致，组件目录保留其 Manifest
-供既有 Lock 使用。FSR 文件格式仍为 v1。
+`0.2.5` 将托管 Replay 对齐到 FastSim Core `0.1.0a7` 和
+`fastsim-recording-format==0.1.1`。在 `recorded_sim_time` 模式下，Replay 会从正式
+`run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
+源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
+就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留 `0.2.4` Manifest 供既有
+Lock 使用，FSR 文件格式仍为 v1。
 
 ## 安装
 
@@ -24,14 +25,14 @@
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.4"
+  "fastsim-plugin-replay==0.2.5"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.4"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.5"
 ```
 
 从源码安装：
@@ -126,6 +127,12 @@ session ID、generation、world dependency、observation reference、目标 enti
 `recorded_preemption` 按源顺序接受命令，并保留相对仿真开始时间，因此后续命令可以抢占前一条。
 `timing.mode: as_fast_as_valid` 不等待源时间，但仍保留接受顺序。
 
+使用 `timing.mode: recorded_sim_time` 时，Replay 还会把源文件
+`run.lifecycle` / `terminal_semantic_cut` 的时间映射到目标仿真时钟。scoped control session 和
+心跳会保持到该时刻，因此 `hold`、`zero` 或 controller-default 会覆盖完整录制尾段。该等待可取消，
+并受 `execution.chunk_timeout_s` 的墙钟上限约束；操作员暂停仿真时不会推进源时钟，恢复后可继续，
+超过上限则明确失败。缺少 lifecycle cut 的旧版合法 FSR 会跳过尾段等待，不会被拒绝。
+
 ### 原始命令不等于实际施加记录
 
 命令回放只接受以下必需流：
@@ -158,7 +165,8 @@ Replay 只会在所有新的终态结果明确之后请求一次结束：
 
 Phase 03A 已覆盖：离线 seek 与解码、完整性失败、大小限制、FIFO/设备/符号链接/路径替换攻击、
 JSON 边界、applied frame 禁入、目标预检、新 authority 重绑定、顺序执行、录制时序抢占、终态结果、
-取消、精确 Core 结束请求、只请求一次结束、Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装、
+终止尾段时序、暂停时钟超时、心跳连续性、取消、精确 Core 结束请求、只请求一次结束、
+Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装、
 针对当前 Core Wheel 的已安装 Wheel 托管发现，以及真实 Core `ControlChunkExecutor` 的绝对时刻抢占。
 
 剩余的集成发布门禁不属于本包当前阶段：

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,8 +35,14 @@ from fastsim_plugin_replay._contract import (
     AUTHORED_PAYLOAD_CODEC,
     AUTHORED_SCHEMA_ID,
     AUTHORED_STREAM_ID,
+    LIFECYCLE_KIND,
+    LIFECYCLE_MEDIA_TYPE,
+    LIFECYCLE_PAYLOAD_CODEC,
+    LIFECYCLE_SCHEMA_ID,
+    LIFECYCLE_STREAM_ID,
     PLUGIN_ID,
     PLUGIN_VERSION,
+    TERMINAL_SEMANTIC_CUT,
 )
 
 CONTRACT_DIGEST = "a" * 64
@@ -98,6 +105,7 @@ def write_recording(
     include_control: bool = True,
     applied_only: bool = False,
     chunks: tuple[ControlChunk, ...] | None = None,
+    terminal_sim_time_s: float | None = None,
 ) -> Path:
     with path.open("w+b") as port:
         writer = FSRWriter(port)
@@ -113,6 +121,8 @@ def write_recording(
         writer.define_schema("sensor.camera.rgb/1", {"schema": "sensor.camera.rgb@1"})
         writer.define_schema("sensor.camera.intrinsics/1", {"schema": "sensor.camera.intrinsics@1"})
         writer.define_schema(APPLIED_SCHEMA_ID, {"schema": APPLIED_SCHEMA_ID})
+        if terminal_sim_time_s is not None:
+            writer.define_schema(LIFECYCLE_SCHEMA_ID, {"schema": LIFECYCLE_SCHEMA_ID})
         if include_control:
             writer.define_stream(
                 AUTHORED_STREAM_ID,
@@ -169,6 +179,15 @@ def write_recording(
                 payload_codec="fastsim-applied-control-json-v1",
                 attributes={"kind": APPLIED_KIND},
             )
+        if terminal_sim_time_s is not None:
+            writer.define_stream(
+                LIFECYCLE_STREAM_ID,
+                LIFECYCLE_SCHEMA_ID,
+                required=True,
+                media_type=LIFECYCLE_MEDIA_TYPE,
+                payload_codec=LIFECYCLE_PAYLOAD_CODEC,
+                attributes={"kind": LIFECYCLE_KIND},
+            )
 
         sequence = 1
         sources: dict[str, int] = {}
@@ -201,6 +220,18 @@ def write_recording(
                 record(AUTHORED_STREAM_ID, 10 * offset, float(offset), encode_chunk(chunk))
         if applied_only:
             record(APPLIED_STREAM_ID, 2, 0.2, b'{"schema_version":"fastsim-applied-control-frame/1"}')
+        if terminal_sim_time_s is not None:
+            terminal_payload = {
+                "committed": {"sim_time_s": terminal_sim_time_s},
+                "event_kind": TERMINAL_SEMANTIC_CUT,
+                "schema": LIFECYCLE_SCHEMA_ID,
+            }
+            record(
+                LIFECYCLE_STREAM_ID,
+                max(1, round(terminal_sim_time_s * 10)),
+                terminal_sim_time_s,
+                json.dumps(terminal_payload, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+            )
         writer.finalize(
             completion={"status": "succeeded"},
             last_record_sequence=sequence - 1,

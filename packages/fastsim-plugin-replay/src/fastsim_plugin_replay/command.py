@@ -32,7 +32,13 @@ from ._contract import (
     AUTHORED_PAYLOAD_CODEC,
     AUTHORED_SCHEMA_ID,
     AUTHORED_STREAM_ID,
+    LIFECYCLE_KIND,
+    LIFECYCLE_MEDIA_TYPE,
+    LIFECYCLE_PAYLOAD_CODEC,
+    LIFECYCLE_SCHEMA_ID,
+    LIFECYCLE_STREAM_ID,
     PLUGIN_VERSION,
+    TERMINAL_SEMANTIC_CUT,
 )
 from .errors import ReplayCancelled, ReplayCompatibilityError, ReplayControlError, ReplayInputError
 from .offline import ReplayReader
@@ -205,6 +211,60 @@ def load_authored_commands(reader: ReplayReader) -> tuple[AuthoredCommand, ...]:
     return tuple(commands)
 
 
+def load_source_terminal_sim_time(
+    reader: ReplayReader,
+    commands: Sequence[AuthoredCommand],
+) -> float | None:
+    """Read the authoritative terminal cut without requiring it from older FSR files."""
+
+    if not commands:
+        raise ReplayInputError("source terminal lookup requires authored commands")
+    stream = next((item for item in reader.streams if item.stream_id == LIFECYCLE_STREAM_ID), None)
+    if stream is None:
+        return None
+    contract = (
+        stream.record_schema_id,
+        stream.media_type,
+        stream.payload_codec,
+        stream.attributes.get("kind"),
+        stream.required,
+    )
+    expected = (
+        LIFECYCLE_SCHEMA_ID,
+        LIFECYCLE_MEDIA_TYPE,
+        LIFECYCLE_PAYLOAD_CODEC,
+        LIFECYCLE_KIND,
+        True,
+    )
+    if contract != expected:
+        return None
+
+    terminal_times: list[float] = []
+    for record in reader.iter_records(LIFECYCLE_STREAM_ID):
+        payload = record.decoded
+        if not isinstance(payload, Mapping) or payload.get("event_kind") != TERMINAL_SEMANTIC_CUT:
+            continue
+        if payload.get("schema") != LIFECYCLE_SCHEMA_ID:
+            raise ReplayInputError("terminal lifecycle record has an incompatible schema")
+        committed = payload.get("committed")
+        if not isinstance(committed, Mapping):
+            raise ReplayInputError("terminal lifecycle record has no committed simulation stamp")
+        ref_time = _source_sim_time(record.ref.sim_time_s, "terminal lifecycle record")
+        committed_time = _source_sim_time(committed.get("sim_time_s"), "terminal committed stamp")
+        if not math.isclose(ref_time, committed_time, rel_tol=1e-12, abs_tol=1e-12):
+            raise ReplayInputError("terminal lifecycle record and committed stamp disagree")
+        terminal_times.append(ref_time)
+
+    if not terminal_times:
+        return None
+    if len(terminal_times) != 1:
+        raise ReplayInputError("source FSR contains multiple terminal semantic cuts")
+    terminal_time = terminal_times[0]
+    if terminal_time < commands[-1].source_sim_time_s:
+        raise ReplayInputError("source terminal semantic cut precedes the final authored command")
+    return terminal_time
+
+
 def verify_simulation_contract(source_manifest: Mapping[str, Any], target_manifest: object) -> None:
     source_digest = source_manifest.get("simulation_contract_digest")
     if not _is_lowercase_sha256(source_digest):
@@ -251,6 +311,7 @@ class CommandReplayRunner:
         target_descriptors: Sequence[TargetDescriptorPort],
         commands: Sequence[AuthoredCommand],
         config: ReplayExecutionConfig,
+        source_terminal_sim_time_s: float | None = None,
     ) -> None:
         if not commands:
             raise ReplayInputError("CommandReplayRunner requires authored commands")
@@ -260,6 +321,13 @@ class CommandReplayRunner:
             raise ReplayCompatibilityError("target control grant exposes no bound resources")
         self._commands = tuple(commands)
         self._config = config
+        if source_terminal_sim_time_s is not None:
+            terminal_time = _source_sim_time(source_terminal_sim_time_s, "source terminal semantic cut")
+            if terminal_time < self._commands[-1].source_sim_time_s:
+                raise ReplayInputError("source terminal semantic cut precedes the final authored command")
+            self._source_terminal_sim_time_s: float | None = terminal_time
+        else:
+            self._source_terminal_sim_time_s = None
         self._session: ControlSessionPort | None = None
         self._submitted: dict[str, object] = {}
         self._cancelled = asyncio.Event()
@@ -318,8 +386,11 @@ class CommandReplayRunner:
 
     async def _run_commands(self, session: ControlSessionPort) -> int:
         if self._config.execution_mode == "sequential":
-            return await self._run_sequential(session)
-        return await self._run_recorded_preemption(session)
+            terminal, target_start_time = await self._run_sequential(session)
+        else:
+            terminal, target_start_time = await self._run_recorded_preemption(session)
+        await self._wait_for_source_terminal(session, target_start_time)
+        return terminal
 
     async def _keep_session_alive(self, session: ControlSessionPort) -> None:
         try:
@@ -347,16 +418,14 @@ class CommandReplayRunner:
         with suppress(asyncio.CancelledError):
             await task
 
-    async def _run_sequential(self, session: ControlSessionPort) -> int:
+    async def _run_sequential(self, session: ControlSessionPort) -> tuple[int, float]:
         first_source_time = self._commands[0].source_sim_time_s
-        target_start_time: float | None = None
+        initial_context = await session.observe(self._config.chunk_timeout_s)
+        target_start_time = _context_sim_time(initial_context)
         terminal = 0
         for ordinal, command in enumerate(self._commands, 1):
             self._raise_if_cancelled()
-            context = await session.observe(self._config.chunk_timeout_s)
-            current_time = _context_sim_time(context)
-            if target_start_time is None:
-                target_start_time = current_time
+            context = initial_context if ordinal == 1 else await session.observe(self._config.chunk_timeout_s)
             if self._config.timing_mode == "recorded_sim_time":
                 due = target_start_time + (command.source_sim_time_s - first_source_time) / self._config.speed
                 context = await self._wait_until_sim_time(session, due)
@@ -371,9 +440,9 @@ class CommandReplayRunner:
             result = await self._submit_and_wait(session, fresh)
             _require_terminal_success(result, allow_preempted=False, final=True)
             terminal += 1
-        return terminal
+        return terminal, target_start_time
 
-    async def _run_recorded_preemption(self, session: ControlSessionPort) -> int:
+    async def _run_recorded_preemption(self, session: ControlSessionPort) -> tuple[int, float]:
         submissions: list[ControlSubmission] = []
         first_source_time = self._commands[0].source_sim_time_s
         initial_context = await session.observe(self._config.chunk_timeout_s)
@@ -409,7 +478,15 @@ class CommandReplayRunner:
                 final=index == len(submissions) - 1,
             )
             terminal += 1
-        return terminal
+        return terminal, target_start_time
+
+    async def _wait_for_source_terminal(self, session: ControlSessionPort, target_start_time: float) -> None:
+        source_terminal_time = self._source_terminal_sim_time_s
+        if self._config.timing_mode != "recorded_sim_time" or source_terminal_time is None:
+            return
+        first_source_time = self._commands[0].source_sim_time_s
+        target_terminal_time = target_start_time + (source_terminal_time - first_source_time) / self._config.speed
+        await self._wait_until_sim_time(session, target_terminal_time)
 
     async def _submit_and_wait(self, session: ControlSessionPort, chunk: ControlChunk) -> ChunkResult:
         submission = await session.submit(chunk)
@@ -669,6 +746,18 @@ def _context_sim_time(context: ControlContextPort) -> float:
     return float(value)
 
 
+def _source_sim_time(value: object, label: str) -> float:
+    if type(value) is int:
+        numeric = float(value)
+    elif type(value) is float:
+        numeric = value
+    else:
+        raise ReplayInputError(f"{label} has no finite nonnegative simulation timestamp")
+    if not math.isfinite(numeric) or numeric < 0.0:
+        raise ReplayInputError(f"{label} has no finite nonnegative simulation timestamp")
+    return numeric
+
+
 def source_manifest_digest(manifest: Mapping[str, Any]) -> str:
     """Small diagnostic helper used without importing FastSim Core."""
 
@@ -682,6 +771,7 @@ __all__ = (
     "ReplayExecutionConfig",
     "ReplayRunSummary",
     "load_authored_commands",
+    "load_source_terminal_sim_time",
     "rebind_chunk",
     "validate_target_contract",
     "verify_simulation_contract",

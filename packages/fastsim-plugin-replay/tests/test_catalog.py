@@ -11,21 +11,24 @@ from fastsim_plugin_replay.factory import plugin_factory
 def test_catalog_digest_and_frozen_runtime_contract() -> None:
     index = component_index()
     manifest = index.with_name("replay.yaml")
-    previous_manifest = index.with_name("replay-0.2.3.yaml")
-    earlier_manifest = index.with_name("replay-0.2.2.yaml")
-    old_manifest = index.with_name("replay-0.2.1.yaml")
+    previous_manifest = index.with_name("replay-0.2.4.yaml")
+    earlier_manifest = index.with_name("replay-0.2.3.yaml")
+    old_manifest = index.with_name("replay-0.2.2.yaml")
+    older_manifest = index.with_name("replay-0.2.1.yaml")
     first_managed_manifest = index.with_name("replay-0.2.0.yaml")
     legacy_manifest = index.with_name("replay-0.1.0.yaml")
     digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
     previous_digest = hashlib.sha256(previous_manifest.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest.read_bytes()).hexdigest()
     old_digest = hashlib.sha256(old_manifest.read_bytes()).hexdigest()
+    older_digest = hashlib.sha256(older_manifest.read_bytes()).hexdigest()
     first_managed_digest = hashlib.sha256(first_managed_manifest.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest.read_bytes()).hexdigest()
-    assert digest == "ba28621262b521657408bb33eb7efc45ac8af1ca332a66f5168e6251f7332723"
-    assert previous_digest == "1320f02a7d471af5952137aad7f4a5781abc4d6f27aab3c92f27eca615969622"
-    assert earlier_digest == "667f627a7672fe165315a9752b7f9c7d0d5c68c82badac591770022fd3d848fc"
-    assert old_digest == "1a3706471d5a6f00372dc5326b455cee18798c3e5f4f1329d51395d7d0f4f120"
+    assert digest == "44500d36cbd847d34ff0391ce272495d6bdcce888d6133260127c93747113187"
+    assert previous_digest == "ba28621262b521657408bb33eb7efc45ac8af1ca332a66f5168e6251f7332723"
+    assert earlier_digest == "1320f02a7d471af5952137aad7f4a5781abc4d6f27aab3c92f27eca615969622"
+    assert old_digest == "667f627a7672fe165315a9752b7f9c7d0d5c68c82badac591770022fd3d848fc"
+    assert older_digest == "1a3706471d5a6f00372dc5326b455cee18798c3e5f4f1329d51395d7d0f4f120"
     assert first_managed_digest == "0a483eb765ce6d09c88f929a46a31266bca373e0d076f42cc91bee1e2dd01698"
     assert legacy_digest == "327eda9b41a4f49a35ef7e6e23b39f2fffa39ab95919aa938ea19d4fd24e2cf8"
     index_text = index.read_text(encoding="utf-8")
@@ -34,14 +37,16 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert old_digest in index_text
+    assert older_digest in index_text
     assert first_managed_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.2.4" in index_text
+    assert "stable: 0.2.5" in index_text
     assert "replay-0.1.0.yaml" in index_text
     assert "replay-0.2.0.yaml" in index_text
     assert "replay-0.2.1.yaml" in index_text
     assert "replay-0.2.2.yaml" in index_text
     assert "replay-0.2.3.yaml" in index_text
+    assert "replay-0.2.4.yaml" in index_text
     assert "id: plugin://fastsim/replay" in manifest_text
     assert "role: control_producer" in manifest_text
     assert "recording:" in manifest_text
@@ -60,5 +65,5 @@ def test_factory_descriptor_is_the_exact_core_spi_value() -> None:
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/replay"
-    assert descriptor.plugin_version == "0.2.4"
+    assert descriptor.plugin_version == "0.2.5"
     assert descriptor.api_version == "fastsim-plugin-runtime/1"
