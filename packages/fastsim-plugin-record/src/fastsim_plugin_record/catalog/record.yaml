@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.2.0
+version: 0.2.1
 kind: plugin
 capabilities: []
 defaults:
@@ -30,7 +30,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.2.0
+      distribution_version: 0.2.1
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:

@@ -13,17 +13,16 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.2.0` is the first Record distribution aligned with FastSim Core
-`0.1.0a5` and `fastsim-recording-format==0.1.1`. It uses Core's exact
+Version `0.2.1` aligns Record with FastSim Core `0.1.0a6` and
+`fastsim-recording-format==0.1.1`. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
-required finalizer result back to the Core terminal coordinator. The remaining release
-gate is real-backend DROID recording and cross-backend Replay evidence.
+required finalizer result back to the Core terminal coordinator. Real-backend DROID
+recording and cross-backend Replay are tracked by the separate integration gate.
 
-The `0.2.0` identity is intentional: terminal coordination, capture-failure
-propagation, and reset-generation handling changed after the earlier `0.1.0`
-checkpoint. The catalog retains that old manifest for existing locks; new compilation
-selects `0.2.0`.
+The `0.2.1` release changes package compatibility only; recording behavior is unchanged
+from `0.2.0`. The catalog retains both `0.1.0` and `0.2.0` manifests for existing
+locks, while new compilation selects `0.2.1`.
 
 Camera capture is also intentionally rejected for now. It requires Core to publish
 individually stamped camera-channel envelopes so numeric and media lanes can remain
@@ -35,9 +34,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a5" \
+python -m pip install "fastsim==0.1.0a6" \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.2.0"
+  "fastsim-plugin-record==0.2.1"
 ```
 
 For a source checkout:

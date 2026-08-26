@@ -14,7 +14,7 @@ def test_factory_descriptor_matches_release_identity() -> None:
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/record"
-    assert descriptor.plugin_version == "0.2.0"
+    assert descriptor.plugin_version == "0.2.1"
     assert descriptor.api_version == "fastsim-plugin-runtime/1"
 
 
@@ -44,14 +44,15 @@ def test_wheel_contains_versioned_catalog_and_exact_dependencies(tmp_path: Path)
     assert "fastsim_plugin_record/catalog/index.yaml" in names
     assert "fastsim_plugin_record/catalog/record.yaml" in names
     assert "fastsim_plugin_record/catalog/record-0.1.0.yaml" in names
+    assert "fastsim_plugin_record/catalog/record-0.2.0.yaml" in names
     assert "fastsim_plugin_record/py.typed" in names
-    assert "Version: 0.2.0" in metadata
+    assert "Version: 0.2.1" in metadata
     requirements = [
         line
         for line in metadata.splitlines()
         if line.startswith("Requires-Dist:") and "extra ==" not in line
     ]
     assert set(requirements) == {
-        "Requires-Dist: fastsim==0.1.0a5",
+        "Requires-Dist: fastsim==0.1.0a6",
         "Requires-Dist: fastsim-recording-format==0.1.1",
     }

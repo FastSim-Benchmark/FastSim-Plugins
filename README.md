@@ -52,8 +52,8 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-control-source-conformance` | `0.1.1` | Installed-distribution conformance helpers for the current Core contract |
 | `fastsim-plugin-mission` | `0.1.3` | Scenario `behavior.task` admission and ordered Mission execution |
 | `fastsim-recording-format` | `0.1.1` | Integrity-verifiable, backend-neutral `.fsr` container |
-| `fastsim-plugin-record` | `0.2.0` | Ordered capture and asynchronous `.fsr` persistence |
-| `fastsim-plugin-replay` | `0.2.0` | SDK-free offline reading and fresh-session command replay |
+| `fastsim-plugin-record` | `0.2.1` | Ordered capture and asynchronous `.fsr` persistence |
+| `fastsim-plugin-replay` | `0.2.3` | SDK-free offline reading and fresh-session command replay |
 | `fastsim-plugin-server` | `0.4.0` | Asynchronous `fastsim-http/1` application and service interface |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
@@ -66,15 +66,15 @@ or central registration table is required.
 | Release train | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
 | Model Host `0.2.1` and Teleop Host `0.2.1` | `>=3.11,<3.13` | `0.1.0a5` | `0.2.1` |
-| Record `0.2.0` and managed Replay `0.2.0` | `>=3.11,<3.13` | `0.1.0a5` | not required |
+| Record `0.2.1` and managed Replay `0.2.3` | `>=3.11,<3.13` | `0.1.0a6` | not required |
 | Mission `0.1.3` and installed conformance `0.1.1` | `>=3.11,<3.13` | `0.1.0a5` | `0.2.1` for Mission |
 | Server `0.4.0` | `>=3.11,<3.13` | `>=0.1.0a3,<0.2` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
 into one environment. Model and Teleop `0.2.1` use the component-lock and
-configuration-preset support provided by FastSim Core `0.1.0a5`. Record and managed
-Replay `0.2.0` use Core `0.1.0a5` for exact terminal lifecycle and portable simulation
-contract-digest semantics.
+configuration-preset support provided by FastSim Core `0.1.0a5`. Record `0.2.1` and
+managed Replay `0.2.3` use Core `0.1.0a6` for exact terminal lifecycle and portable
+simulation contract-digest semantics.
 
 ## Install Model or Teleop
 
@@ -377,8 +377,8 @@ use the same installed discovery and runtime contracts as official packages.
 - Model and Teleop source-state DROID gates use the canonical FastSim control path.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
-- Mission `0.1.3`, conformance `0.1.1`, Model/Teleop `0.2.1`, Record `0.2.0`,
-  and managed Replay `0.2.0` are aligned with Core `0.1.0a5`.
+- Record `0.2.1` and managed Replay `0.2.3` are aligned with Core `0.1.0a6`; Mission
+  `0.1.3`, conformance `0.1.1`, and Model/Teleop `0.2.1` remain on Core `0.1.0a5`.
 - The quick-start robot is compile-time metadata, not a physical asset.
 - Support for a simulator, model runtime, physical device, planner, or asset is
   claimed only after its separate integration gate passes.

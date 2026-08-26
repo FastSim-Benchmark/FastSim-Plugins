@@ -11,10 +11,11 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.2` 与 FastSim Core `0.1.0a5` 和 `fastsim-recording-format==0.1.1`
-对齐。托管 Replay 在等待长 Chunk 执行时会持续维护控制会话心跳，正常回放不会再被
+`0.2.3` 将托管 Replay 对齐到 FastSim Core `0.1.0a6` 和
+`fastsim-recording-format==0.1.1`。托管 Replay 在等待长 Chunk 执行时会持续维护控制会话心跳，正常回放不会再被
 会话心跳超时取消。即使底层 Chunk 的取消确认稍有延迟，用户取消仍会保持为取消终态；
-心跳操作本身也使用独立的短超时。FSR 文件格式仍为 v1。
+心跳操作本身也使用独立的短超时。回放行为与 `0.2.2` 一致，组件目录保留其 Manifest
+供既有 Lock 使用。FSR 文件格式仍为 v1。
 
 ## 安装
 
@@ -23,14 +24,14 @@
 ```bash
 python -m pip install \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.2"
+  "fastsim-plugin-replay==0.2.3"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.2"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.3"
 ```
 
 从源码安装：
