@@ -6,7 +6,8 @@ import threading
 import time
 
 import pytest
-from fastsim_recording_format import FSRReader
+from fastsim_recording_format import FAST_INTEGRITY_PROFILE, FSRReader
+from fastsim_recording_format._binary import FRAME_STRUCT
 
 from fastsim_plugin_record.config import BatchingConfig
 from fastsim_plugin_record.lanes import BoundedLane
@@ -63,6 +64,7 @@ class FakeReadbackLease:
         self._max_read_chunk = max_read_chunk
         self.worker: int | None = None
         self.closed = False
+        self.read_ranges: list[tuple[int, int]] = []
 
     @property
     def size_bytes(self) -> int:
@@ -78,7 +80,10 @@ class FakeReadbackLease:
         selected = buffer
         if self._max_read_chunk is not None:
             selected = buffer[: self._max_read_chunk]
-        return self._buffer.readinto(selected)
+        start = self._buffer.tell()
+        count = self._buffer.readinto(selected)
+        self.read_ranges.append((start, start + count))
+        return count
 
     def seek(self, offset: int, whence: int = 0) -> int:
         assert threading.get_ident() == self.worker
@@ -384,7 +389,7 @@ def test_payload_encoder_runs_only_on_dedicated_writer_thread() -> None:
     worker.start()
     assert worker.wait_ready(2.0)
     finish(worker, lease, cut=1)
-    assert encoder_threads and set(encoder_threads) == {lease.worker}
+    assert encoder_threads == [lease.worker]
     assert lease.worker != authority_thread
 
 
@@ -457,6 +462,39 @@ def test_readback_receipt_covers_exact_sealed_bytes_and_footer_identity() -> Non
     assert len(receipt.footer_identity) == len("sha256:") + 64
 
 
+def test_record_readback_receipt_reuses_the_single_pass_reader_digest() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1, b"payload-read-once"))
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-single-readback-pass"},
+        batching=batching(),
+    )
+    worker.start()
+    worker.request_finalize(last_record_sequence=1, completion={"status": "complete"})
+    assert worker.wait_written(2.0)
+    data = lease.buffer.getvalue()
+    record = FSRReader(io.BytesIO(data)).records()[0]
+    readback = FakeReadbackLease(data)
+
+    worker.provide_readback(readback)
+    assert worker.wait_validated(2.0)
+    worker.join(2.0)
+
+    payload_start = record.offset + FRAME_STRUCT.size + record.metadata_length
+    payload_end = payload_start + record.payload_length
+    payload_bytes_read = sum(
+        max(0, min(end, payload_end) - max(start, payload_start)) for start, end in readback.read_ranges
+    )
+    assert worker.failure is None
+    assert payload_bytes_read == record.payload_length
+    assert worker.validation_receipt is not None
+    assert worker.validation_receipt.content_sha256 == hashlib.sha256(data).hexdigest()
+
+
 def test_readback_port_supports_partial_readinto_and_rejects_unbounded_reads() -> None:
     lease = FakeReadbackLease(b"abcdef", max_read_chunk=2)
     lease.handoff_to_worker(threading.get_ident())
@@ -525,6 +563,54 @@ def test_finalize_forces_a_partial_batch_flush() -> None:
     assert lease.flush_calls == 2  # one forced data-batch flush plus FSR footer flush
     assert worker.summary is not None
     assert worker.summary.batch_count == 1
+
+
+def test_batch_byte_threshold_uses_encoded_payload_not_conservative_admission_estimate() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-exact-batch-bytes"},
+        batching=batching(max_items=100, max_bytes=3, max_sim_duration_s=10.0),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    for sequence in (1, 2):
+        assert critical.try_publish(item("control", sequence, sequence, estimate=1000)) is PublishStatus.ACCEPTED
+        worker.notify()
+    time.sleep(0.02)
+    assert lease.flush_calls == 0
+
+    reader = finish(worker, lease, cut=2)
+    assert worker.summary is not None
+    assert worker.summary.batch_count == 1
+    assert worker.summary.integrity_profile == FAST_INTEGRITY_PROFILE
+    assert reader.footer.integrity_profile == FAST_INTEGRITY_PROFILE
+
+
+def test_conservative_estimates_do_not_change_fsr_bytes() -> None:
+    def capture(estimates: tuple[int, int]) -> bytes:
+        critical = make_lane(LaneName.CRITICAL)
+        for sequence, estimate in enumerate(estimates, start=1):
+            assert (
+                critical.try_publish(item("control", sequence, sequence, estimate=estimate)) is PublishStatus.ACCEPTED
+            )
+        lease = FakeWriteLease()
+        worker = RecordWorker(
+            lease=lease,
+            lanes=(critical,),
+            streams=(spec("control", LaneName.CRITICAL, required=True),),
+            manifest={"run_id": "run-estimate-independent-bytes"},
+            batching=batching(max_items=100, max_bytes=3, max_sim_duration_s=10.0),
+        )
+        worker.start()
+        assert worker.wait_ready(2.0)
+        finish(worker, lease, cut=2)
+        return lease.buffer.getvalue()
+
+    assert capture((1, 1)) == capture((1000, 1000))
 
 
 def test_reset_generation_is_preserved_and_offline_seek_is_unambiguous() -> None:

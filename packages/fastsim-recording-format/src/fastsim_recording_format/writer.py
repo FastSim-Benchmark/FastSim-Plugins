@@ -11,6 +11,7 @@ from typing import Any
 from ._binary import (
     FRAME_STRUCT,
     HEADER_BYTES,
+    LEGACY_HEADER_BYTES,
     TRAILER_MAGIC,
     TRAILER_RESERVED,
     TRAILER_STRUCT,
@@ -28,7 +29,16 @@ from ._validation import (
     require_string,
 )
 from .errors import FSRFormatError, FSRIntegrityError, FSRLimitError, FSRStateError
-from .model import CANONICAL_PROFILE, FORMAT_SCHEMA, GAP_SCHEMA, BinaryWritePort, FSRLimits, GapRecord
+from .model import (
+    CANONICAL_PROFILE,
+    FAST_INTEGRITY_PROFILE,
+    FORMAT_SCHEMA,
+    GAP_SCHEMA,
+    STRONG_INTEGRITY_PROFILE,
+    BinaryWritePort,
+    FSRLimits,
+    GapRecord,
+)
 
 _STREAM_SCHEMA = "fastsim-stream-definition/1"
 _SCHEMA_SCHEMA = "fastsim-schema-definition/1"
@@ -60,9 +70,18 @@ class FSRWriter:
     from one writer thread; synchronization belongs to the Record plugin.
     """
 
-    def __init__(self, port: BinaryWritePort, *, limits: FSRLimits | None = None) -> None:
+    def __init__(
+        self,
+        port: BinaryWritePort,
+        *,
+        limits: FSRLimits | None = None,
+        integrity: str = "fast",
+    ) -> None:
+        if integrity not in {"fast", "strong"}:
+            raise ValueError("integrity must be 'fast' or 'strong'")
         self._port = port
         self._limits = limits or FSRLimits()
+        self._integrity_profile = FAST_INTEGRITY_PROFILE if integrity == "fast" else STRONG_INTEGRITY_PROFILE
         self._finalized = False
         self._failed = False
         self._manifest: dict[str, Any] | None = None
@@ -73,7 +92,7 @@ class FSRWriter:
         self._current_generation: int | None = None
         self._record_count = 0
         self._gap_count = 0
-        self._content_digest = hashlib.sha256()
+        self._content_digest = hashlib.sha256() if integrity == "strong" else None
 
         try:
             original = port.tell()
@@ -85,7 +104,7 @@ class FSRWriter:
             raise FSRFormatError("FSR output must be an empty, seekable binary port") from exc
         if original != 0 or end != 0:
             raise FSRStateError("FSRWriter requires an empty port positioned at offset 0")
-        self._write_content(HEADER_BYTES)
+        self._write_content(HEADER_BYTES if integrity == "fast" else LEGACY_HEADER_BYTES)
 
     @property
     def finalized(self) -> bool:
@@ -98,6 +117,10 @@ class FSRWriter:
     @property
     def next_record_sequence(self) -> int:
         return self._next_record_sequence
+
+    @property
+    def integrity_profile(self) -> str:
+        return self._integrity_profile
 
     def write_manifest(self, manifest: Mapping[str, Any]) -> None:
         self._ensure_open()
@@ -193,9 +216,7 @@ class FSRWriter:
             raise FSRFormatError("payload must be bytes-like")
         payload_view = _as_byte_view(payload)
         if payload_view.nbytes > self._limits.max_payload_bytes:
-            raise FSRLimitError(
-                f"payload is {payload_view.nbytes} bytes; limit is {self._limits.max_payload_bytes}"
-            )
+            raise FSRLimitError(f"payload is {payload_view.nbytes} bytes; limit is {self._limits.max_payload_bytes}")
         attributes_value = dict(require_mapping(attributes or {}, field="attributes"))
         metadata = {
             "attributes": attributes_value,
@@ -234,9 +255,7 @@ class FSRWriter:
         item_count = require_int(gap.item_count, field="item_count", minimum=1)
         byte_count = require_int(gap.byte_count, field="byte_count")
         if first != self._next_record_sequence:
-            raise FSRIntegrityError(
-                f"gap starts at record_sequence {first}; expected {self._next_record_sequence}"
-            )
+            raise FSRIntegrityError(f"gap starts at record_sequence {first}; expected {self._next_record_sequence}")
         if last - first + 1 != item_count:
             raise FSRIntegrityError("gap item_count does not equal its global sequence range")
         if last_source - first_source + 1 != item_count:
@@ -304,16 +323,11 @@ class FSRWriter:
         if len(index_frame) > self._limits.max_index_bytes:
             raise FSRLimitError(f"index frame exceeds {self._limits.max_index_bytes} bytes")
         index_sha256 = hashlib.sha256(index_frame).hexdigest()
-        prospective_content = self._content_digest.copy()
-        prospective_content.update(index_frame)
-        content_sha256 = prospective_content.hexdigest()
-
         footer_metadata = {
             "canonical_profile": CANONICAL_PROFILE,
             "command_replayable": command_replayable,
             "completion": completion_value,
             "content_end_offset": index_offset + len(index_frame),
-            "content_sha256": content_sha256,
             "data_record_count": self._record_count,
             "format": FORMAT_SCHEMA,
             "frame_count": len(self._inventory),
@@ -327,6 +341,12 @@ class FSRWriter:
             "semantic_cut": {"last_record_sequence": last_record_sequence},
             "stream_count": len(self._streams),
         }
+        if self._content_digest is not None:
+            prospective_content = self._content_digest.copy()
+            prospective_content.update(index_frame)
+            footer_metadata["content_sha256"] = prospective_content.hexdigest()
+        else:
+            footer_metadata["integrity_profile"] = self._integrity_profile
         footer_bytes = encode_canonical(
             footer_metadata,
             limits=self._limits,
@@ -374,13 +394,16 @@ class FSRWriter:
                     "total_payload_bytes": state.total_payload_bytes,
                 }
             )
-        return {
+        result = {
             "canonical_profile": CANONICAL_PROFILE,
             "format": FORMAT_SCHEMA,
             "frames": self._inventory,
             "schema": _INDEX_SCHEMA,
             "streams": streams,
         }
+        if self._content_digest is None:
+            result["integrity_profile"] = self._integrity_profile
+        return result
 
     def _write_inventory_frame(
         self,
@@ -408,8 +431,6 @@ class FSRWriter:
             self._failed = True
             raise
         frame_sha256 = digest.hexdigest()
-        metadata_sha256 = hashlib.sha256(metadata_bytes).hexdigest()
-        payload_sha256 = hashlib.sha256(payload_view).hexdigest()
         record_sequence: int | None = None
         source_sequence: int | None = None
         generation: int | None = None
@@ -434,11 +455,9 @@ class FSRWriter:
             "generation": generation,
             "kind": kind.name.lower(),
             "metadata_length": len(metadata_bytes),
-            "metadata_sha256": metadata_sha256,
             "offset": offset,
             "ordinal": len(self._inventory),
             "payload_length": payload_view.nbytes,
-            "payload_sha256": payload_sha256,
             "record_sequence": record_sequence,
             "sim_time_s": sim_time_s,
             "size_bytes": FRAME_STRUCT.size + len(metadata_bytes) + payload_view.nbytes,
@@ -446,6 +465,9 @@ class FSRWriter:
             "stream_id": stream_id,
             "tick": tick,
         }
+        if self._content_digest is not None:
+            entry["metadata_sha256"] = hashlib.sha256(metadata_bytes).hexdigest()
+            entry["payload_sha256"] = hashlib.sha256(payload_view).hexdigest()
         self._inventory.append(entry)
         if stream_state is not None:
             stream_state.digest.update(bytes.fromhex(frame_sha256))
@@ -465,7 +487,8 @@ class FSRWriter:
         view = _as_byte_view(data)
         start = self._tell()
         self._ensure_capacity(view.nbytes)
-        self._content_digest.update(view)
+        if self._content_digest is not None:
+            self._content_digest.update(view)
         write_all(self._port, view)
         if self._tell() != start + view.nbytes:
             raise OSError("binary port position does not match the completed write")
@@ -489,9 +512,7 @@ class FSRWriter:
 
     def _validate_generation(self, generation: int) -> None:
         if self._current_generation is not None and generation < self._current_generation:
-            raise FSRIntegrityError(
-                f"generation moved backwards from {self._current_generation} to {generation}"
-            )
+            raise FSRIntegrityError(f"generation moved backwards from {self._current_generation} to {generation}")
 
     @staticmethod
     def _validate_stream_record_clock(

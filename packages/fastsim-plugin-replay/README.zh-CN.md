@@ -11,15 +11,20 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.8` 将托管 Replay 对齐到 FastSim Core `0.1.0a11` 和
-`fastsim-recording-format==0.1.1`，命令回放行为与 `0.2.7` 一致。`0.2.7` 新增了录制终止
+`0.2.10` 将托管 Replay 对齐到 FastSim Core `0.1.0a12` 和
+`fastsim-recording-format==0.2.0`，命令回放行为与 `0.2.9` 一致。它同时读取既有
+FSR binary `1.0` strong inventory 与新的 binary `1.1` `fast-frame-sha256` profile。
+`ReplayReader.file_sha256` 会暴露完整 FSR 验证得到的精确摘要；pinned
+`expected_sha256` 也直接与该独立验证摘要比较，调用方不再需要预先全文件哈希。
+`0.2.7` 新增了录制终止
 时间轴保留能力。离线 Reader 已针对
 Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标定摘要完成验证。在
 `recorded_sim_time` 模式下，Replay 会从正式
 `run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
 源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
 就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留截至 `0.2.7` 的全部
-Manifest 供既有 Lock 使用；新编译默认选择 `0.2.8`，FSR 文件格式仍为 v1。
+Manifest 供既有 Lock 使用；目录还保留 `0.2.9`，新编译默认选择 `0.2.10`，两种
+binary minor 都属于 FSR v1。
 
 ## 安装
 
@@ -27,15 +32,15 @@ Manifest 供既有 Lock 使用；新编译默认选择 `0.2.8`，FSR 文件格�
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.8"
+  "fastsim-recording-format==0.2.0" \
+  "fastsim-plugin-replay==0.2.10"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.8"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.10"
 ```
 
 从源码安装：
@@ -59,6 +64,7 @@ from fastsim_plugin_replay import ReplayReader
 
 with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
     print(replay.footer.primary_integrity)
+    print(replay.file_sha256)
 
     sample = replay.seek(
         "observations.robot.joints",
@@ -78,7 +84,7 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
 键、过深 JSON 和超限数据都会显式失败。
 
 路径入口使用不跟随符号链接、非阻塞的 POSIX open，只接受普通文件，并固定文件描述符。
-如果提供编译期 SHA-256，读取器会在同一个文件描述符上再次计算摘要，再 rewind 并验证 FSR。
+如果提供编译期 SHA-256，读取器会将其与完整 FSR 验证过程中得到的整文件摘要直接比较。
 FIFO、设备、末级符号链接以及 artifact resolve 后的路径替换都会被拒绝。高级调用方也可以传入
 已经打开的二进制端口，并继续持有该端口的所有权。托管 prepare 使用 Replay 实例独占的加载
 线程；每次有限长度的 read 和 seek 前都会检查取消令牌，取消返回前会回收线程并关闭固定的文件

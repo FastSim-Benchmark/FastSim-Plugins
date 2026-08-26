@@ -1,0 +1,18 @@
+# Merge this Record instance into the functional acceptance Run. This is deliberately
+# separate from the position-only performance A/B configuration.
+plugins:
+  record:
+    use: plugin://fastsim/record
+    config:
+      streams:
+        observations:
+          mode: explicit
+          include:
+            joint_position:
+              channel: robot.joint_position
+              required: true
+              every_n_samples: 1
+            joint_velocity:
+              channel: robot.joint_velocity
+              required: true
+              every_n_samples: 1

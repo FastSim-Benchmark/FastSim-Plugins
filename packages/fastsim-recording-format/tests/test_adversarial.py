@@ -60,7 +60,8 @@ def _rebuild(
     footer["index_size_bytes"] = len(index_frame)
     footer["index_sha256"] = hashlib.sha256(index_frame).hexdigest()
     footer["content_end_offset"] = len(prefix) + len(index_frame)
-    footer["content_sha256"] = hashlib.sha256(prefix + index_frame).hexdigest()
+    if "content_sha256" in footer:
+        footer["content_sha256"] = hashlib.sha256(prefix + index_frame).hexdigest()
     encode_footer = footer_encoder or (
         lambda value: encode_canonical(value, limits=FSRLimits(), limit=FSRLimits().max_footer_bytes)
     )

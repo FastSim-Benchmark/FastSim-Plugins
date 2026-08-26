@@ -13,14 +13,16 @@ from typing import Any, cast
 from ._binary import (
     FRAME_NAMES,
     FRAME_STRUCT,
+    HEADER_MAJOR,
+    HEADER_MINOR,
     HEADER_STRUCT,
+    LEGACY_HEADER_MINOR,
     TRAILER_MAGIC,
     TRAILER_RESERVED,
     TRAILER_STRUCT,
     FrameKind,
     checked_add,
     decode_frame_prefix,
-    hash_range,
     port_size,
     read_exact,
     require_range,
@@ -40,8 +42,10 @@ from ._validation import (
 from .errors import FSRFormatError, FSRIntegrityError, FSRLimitError, FSRStateError
 from .model import (
     CANONICAL_PROFILE,
+    FAST_INTEGRITY_PROFILE,
     FORMAT_SCHEMA,
     GAP_SCHEMA,
+    STRONG_INTEGRITY_PROFILE,
     BinaryReadPort,
     Footer,
     FSRLimits,
@@ -59,8 +63,9 @@ from .writer import (
     _STREAM_SCHEMA,
 )
 
-_INDEX_KEYS = {"canonical_profile", "format", "frames", "schema", "streams"}
-_INDEX_FRAME_KEYS = {
+_INDEX_KEYS_STRONG = {"canonical_profile", "format", "frames", "schema", "streams"}
+_INDEX_KEYS_FAST = _INDEX_KEYS_STRONG | {"integrity_profile"}
+_INDEX_FRAME_KEYS_STRONG = {
     "frame_sha256",
     "generation",
     "kind",
@@ -77,6 +82,7 @@ _INDEX_FRAME_KEYS = {
     "stream_id",
     "tick",
 }
+_INDEX_FRAME_KEYS_FAST = _INDEX_FRAME_KEYS_STRONG - {"metadata_sha256", "payload_sha256"}
 _INDEX_STREAM_KEYS = {
     "first_record_sequence",
     "frame_count",
@@ -87,7 +93,7 @@ _INDEX_STREAM_KEYS = {
     "stream_id",
     "total_payload_bytes",
 }
-_FOOTER_KEYS = {
+_FOOTER_KEYS_STRONG = {
     "canonical_profile",
     "command_replayable",
     "completion",
@@ -106,6 +112,7 @@ _FOOTER_KEYS = {
     "semantic_cut",
     "stream_count",
 }
+_FOOTER_KEYS_FAST = (_FOOTER_KEYS_STRONG - {"content_sha256"}) | {"integrity_profile"}
 
 
 @dataclass(slots=True)
@@ -145,6 +152,9 @@ class FSRReader:
         self._tick_keys: dict[str, tuple[tuple[int, int, int], ...]] = {}
         self._time_keys: dict[str, tuple[tuple[int, float, int], ...]] = {}
         self._footer: Footer | None = None
+        self._file_sha256 = ""
+        self._binary_version = (0, 0)
+        self._integrity_profile = STRONG_INTEGRITY_PROFILE
         self._validate()
         self._validated = True
 
@@ -173,6 +183,13 @@ class FSRReader:
     def file_size(self) -> int:
         self._ensure_validated()
         return self._file_size
+
+    @property
+    def file_sha256(self) -> str:
+        """SHA-256 of the exact file bytes covered by this validated reader."""
+
+        self._ensure_validated()
+        return self._file_sha256
 
     def records(self, stream_id: str | None = None, *, include_gaps: bool = False) -> tuple[RecordRef, ...]:
         self._ensure_validated()
@@ -305,7 +322,14 @@ class FSRReader:
         if self._file_size > self._limits.max_file_bytes:
             raise FSRLimitError(f"input is {self._file_size} bytes; limit is {self._limits.max_file_bytes}")
         self._port.seek(0, io.SEEK_SET)
-        validate_header(read_exact(self._port, HEADER_STRUCT.size))
+        header = read_exact(self._port, HEADER_STRUCT.size)
+        self._binary_version = validate_header(header)
+        if self._binary_version == (HEADER_MAJOR, LEGACY_HEADER_MINOR):
+            self._integrity_profile = STRONG_INTEGRITY_PROFILE
+        elif self._binary_version == (HEADER_MAJOR, HEADER_MINOR):
+            self._integrity_profile = FAST_INTEGRITY_PROFILE
+        else:  # validate_header is the single source of supported binary versions.
+            raise FSRFormatError(f"unsupported FSR binary version {self._binary_version}")
 
         trailer_offset = self._file_size - TRAILER_STRUCT.size
         self._port.seek(trailer_offset, io.SEEK_SET)
@@ -334,7 +358,11 @@ class FSRReader:
         )
         if not hashlib.sha256(footer_frame).digest() == footer_digest:
             raise FSRIntegrityError("footer SHA-256 does not match the fixed trailer")
-        footer_values = self._validate_footer(footer_metadata, footer_offset)
+        footer_values = self._validate_footer(
+            footer_metadata,
+            footer_offset,
+            integrity_profile=self._integrity_profile,
+        )
 
         index_offset = footer_values["index_offset"]
         index_size = footer_values["index_size_bytes"]
@@ -346,15 +374,25 @@ class FSRReader:
         )
         if hashlib.sha256(index_frame).hexdigest() != footer_values["index_sha256"]:
             raise FSRIntegrityError("index SHA-256 does not match the footer inventory")
-        if hash_range(self._port, 0, footer_offset, limits=self._limits) != footer_values["content_sha256"]:
-            raise FSRIntegrityError("recording content SHA-256 does not match the footer")
 
         semantic_last = cast(int, footer_values["semantic_cut"]["last_record_sequence"])
+        file_digest = hashlib.sha256(header)
         refs, gaps, observed_streams = self._validate_index_and_frames(
             index_metadata,
             index_offset,
             semantic_last=semantic_last,
+            integrity_profile=self._integrity_profile,
+            file_digest=file_digest,
         )
+        file_digest.update(index_frame)
+        if (
+            self._integrity_profile == STRONG_INTEGRITY_PROFILE
+            and file_digest.hexdigest() != footer_values["content_sha256"]
+        ):
+            raise FSRIntegrityError("recording content SHA-256 does not match the footer")
+        file_digest.update(footer_frame)
+        file_digest.update(trailer)
+        self._file_sha256 = file_digest.hexdigest()
         self._validate_footer_counts(footer_values, index_metadata, refs, gaps)
         self._validate_stream_inventory(index_metadata, observed_streams)
         by_stream: dict[str, list[RecordRef]] = {stream_id: [] for stream_id in self._streams}
@@ -374,6 +412,8 @@ class FSRReader:
         self._footer = Footer(
             format=FORMAT_SCHEMA,
             canonical_profile=CANONICAL_PROFILE,
+            binary_version=self._binary_version,
+            integrity_profile=cast(Any, self._integrity_profile),
             primary_integrity=cast(Any, footer_values["primary_integrity"]),
             command_replayable=footer_values["command_replayable"],
             completion=copy.deepcopy(footer_values["completion"]),
@@ -383,12 +423,19 @@ class FSRReader:
             gap_count=footer_values["gap_count"],
             stream_count=footer_values["stream_count"],
             schema_count=footer_values["schema_count"],
-            content_sha256=footer_values["content_sha256"],
+            content_sha256=cast(str | None, footer_values.get("content_sha256")),
             index_sha256=footer_values["index_sha256"],
         )
 
-    def _validate_footer(self, metadata: dict[str, Any], footer_offset: int) -> dict[str, Any]:
-        require_exact_keys(metadata, _FOOTER_KEYS, field="footer")
+    def _validate_footer(
+        self,
+        metadata: dict[str, Any],
+        footer_offset: int,
+        *,
+        integrity_profile: str,
+    ) -> dict[str, Any]:
+        expected_keys = _FOOTER_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _FOOTER_KEYS_FAST
+        require_exact_keys(metadata, expected_keys, field="footer")
         if (
             metadata["schema"] != _FOOTER_SCHEMA
             or metadata["format"] != FORMAT_SCHEMA
@@ -412,7 +459,10 @@ class FSRReader:
         if content_end != footer_offset:
             raise FSRIntegrityError("footer content_end_offset does not equal the footer offset")
         require_sha256(metadata["index_sha256"], field="footer.index_sha256")
-        require_sha256(metadata["content_sha256"], field="footer.content_sha256")
+        if integrity_profile == STRONG_INTEGRITY_PROFILE:
+            require_sha256(metadata["content_sha256"], field="footer.content_sha256")
+        elif metadata["integrity_profile"] != FAST_INTEGRITY_PROFILE:
+            raise FSRFormatError("footer integrity profile does not match the FSR binary version")
         completion = require_mapping(metadata["completion"], field="footer.completion")
         require_string(completion.get("status"), field="footer.completion.status", max_length=64)
         if metadata["primary_integrity"] not in {"complete", "degraded"}:
@@ -431,14 +481,19 @@ class FSRReader:
         index_offset: int,
         *,
         semantic_last: int,
+        integrity_profile: str,
+        file_digest: Any,
     ) -> tuple[list[RecordRef], list[RecordRef], dict[str, _ObservedStream]]:
-        require_exact_keys(index, _INDEX_KEYS, field="index")
+        expected_index_keys = _INDEX_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _INDEX_KEYS_FAST
+        require_exact_keys(index, expected_index_keys, field="index")
         if (
             index["schema"] != _INDEX_SCHEMA
             or index["format"] != FORMAT_SCHEMA
             or index["canonical_profile"] != CANONICAL_PROFILE
         ):
             raise FSRFormatError("index schema or recording format is unsupported")
+        if integrity_profile == FAST_INTEGRITY_PROFILE and index["integrity_profile"] != FAST_INTEGRITY_PROFILE:
+            raise FSRFormatError("index integrity profile does not match the FSR binary version")
         raw_frames = index["frames"]
         raw_stream_inventory = index["streams"]
         if not isinstance(raw_frames, list) or not isinstance(raw_stream_inventory, list):
@@ -458,7 +513,10 @@ class FSRReader:
 
         for ordinal, raw_entry in enumerate(raw_frames):
             entry = require_mapping(raw_entry, field=f"index.frames[{ordinal}]")
-            require_exact_keys(entry, _INDEX_FRAME_KEYS, field=f"index.frames[{ordinal}]")
+            expected_frame_keys = (
+                _INDEX_FRAME_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _INDEX_FRAME_KEYS_FAST
+            )
+            require_exact_keys(entry, expected_frame_keys, field=f"index.frames[{ordinal}]")
             if require_int(entry["ordinal"], field="index frame ordinal") != ordinal:
                 raise FSRIntegrityError("index frame ordinals are not contiguous")
             kind_name = require_string(entry["kind"], field="index frame kind", max_length=16)
@@ -491,8 +549,15 @@ class FSRReader:
                 expected_kind=kind,
                 expected_metadata_length=metadata_length,
                 expected_payload_length=payload_length,
+                integrity_profile=integrity_profile,
+                file_digest=file_digest,
             )
-            for key in ("frame_sha256", "metadata_sha256", "payload_sha256"):
+            digest_keys = (
+                ("frame_sha256", "metadata_sha256", "payload_sha256")
+                if integrity_profile == STRONG_INTEGRITY_PROFILE
+                else ("frame_sha256",)
+            )
+            for key in digest_keys:
                 expected_digest = require_sha256(entry[key], field=f"index frame {key}")
                 if actual_digests[key] != expected_digest:
                     raise FSRIntegrityError(f"{key} mismatch for frame ordinal {ordinal}")
@@ -590,9 +655,7 @@ class FSRReader:
             raise FSRIntegrityError("recording does not contain a Run manifest")
         actual_last = expected_record_sequence - 1
         if semantic_last != actual_last:
-            raise FSRIntegrityError(
-                f"semantic cut is {semantic_last}, but ordered data ends at {actual_last}"
-            )
+            raise FSRIntegrityError(f"semantic cut is {semantic_last}, but ordered data ends at {actual_last}")
         return records, gaps, observed_streams
 
     def _validate_primary_metadata(
@@ -730,6 +793,8 @@ class FSRReader:
         expected_kind: FrameKind,
         expected_metadata_length: int,
         expected_payload_length: int,
+        integrity_profile: str,
+        file_digest: Any,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         self._port.seek(offset, io.SEEK_SET)
         prefix = read_exact(self._port, FRAME_STRUCT.size)
@@ -742,9 +807,11 @@ class FSRReader:
             raise FSRIntegrityError("frame size disagrees with the index")
         metadata_bytes = read_exact(self._port, header.metadata_length)
         metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
+        file_digest.update(prefix)
+        file_digest.update(metadata_bytes)
         frame_digest = hashlib.sha256(prefix)
         frame_digest.update(metadata_bytes)
-        payload_digest = hashlib.sha256()
+        payload_digest = hashlib.sha256() if integrity_profile == STRONG_INTEGRITY_PROFILE else None
         remaining = header.payload_length
         while remaining:
             chunk = self._port.read(min(remaining, self._limits.io_chunk_bytes))
@@ -752,14 +819,16 @@ class FSRReader:
                 raise FSRFormatError("truncated frame payload")
             if len(chunk) > remaining:
                 raise FSRFormatError("binary port returned more bytes than requested")
-            payload_digest.update(chunk)
+            if payload_digest is not None:
+                payload_digest.update(chunk)
             frame_digest.update(chunk)
+            file_digest.update(chunk)
             remaining -= len(chunk)
-        return metadata, {
-            "frame_sha256": frame_digest.hexdigest(),
-            "metadata_sha256": hashlib.sha256(metadata_bytes).hexdigest(),
-            "payload_sha256": payload_digest.hexdigest(),
-        }
+        digests = {"frame_sha256": frame_digest.hexdigest()}
+        if payload_digest is not None:
+            digests["metadata_sha256"] = hashlib.sha256(metadata_bytes).hexdigest()
+            digests["payload_sha256"] = payload_digest.hexdigest()
+        return metadata, digests
 
     def _validate_stream_inventory(
         self,
@@ -892,8 +961,8 @@ class FSRReader:
             metadata_length=metadata_length,
             payload_length=payload_length,
             frame_sha256=cast(str, entry["frame_sha256"]),
-            metadata_sha256=cast(str, entry["metadata_sha256"]),
-            payload_sha256=cast(str, entry["payload_sha256"]),
+            metadata_sha256=cast(str | None, entry.get("metadata_sha256")),
+            payload_sha256=cast(str | None, entry.get("payload_sha256")),
             record_sequence=cast(int, entry["record_sequence"]),
             source_sequence=cast(int, entry["source_sequence"]),
             generation=cast(int, entry["generation"]),
@@ -947,12 +1016,12 @@ class FSRReader:
         ):
             raise FSRIntegrityError("record frame changed after validation")
         metadata_bytes = read_exact(self._port, header.metadata_length)
-        if hashlib.sha256(metadata_bytes).hexdigest() != record.metadata_sha256:
+        if record.metadata_sha256 is not None and hashlib.sha256(metadata_bytes).hexdigest() != record.metadata_sha256:
             raise FSRIntegrityError("record metadata changed after validation")
         metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
         frame_digest = hashlib.sha256(prefix)
         frame_digest.update(metadata_bytes)
-        payload_digest = hashlib.sha256()
+        payload_digest = hashlib.sha256() if record.payload_sha256 is not None else None
         payload_chunks: list[bytes] = []
         remaining = header.payload_length
         while remaining:
@@ -962,17 +1031,21 @@ class FSRReader:
             if len(chunk) > remaining:
                 raise FSRFormatError("binary port returned more bytes than requested")
             frame_digest.update(chunk)
-            payload_digest.update(chunk)
+            if payload_digest is not None:
+                payload_digest.update(chunk)
             if include_payload:
                 payload_chunks.append(chunk)
             remaining -= len(chunk)
-        if payload_digest.hexdigest() != record.payload_sha256 or frame_digest.hexdigest() != record.frame_sha256:
+        if (
+            payload_digest is not None and payload_digest.hexdigest() != record.payload_sha256
+        ) or frame_digest.hexdigest() != record.frame_sha256:
             raise FSRIntegrityError("record payload or frame changed after validation")
         return metadata, b"".join(payload_chunks)
 
     def _ensure_validated(self) -> None:
         if not self._validated:
             raise FSRStateError("FSRReader has not completed validation")
+
 
 def _select_bisected(
     records: tuple[RecordRef, ...],

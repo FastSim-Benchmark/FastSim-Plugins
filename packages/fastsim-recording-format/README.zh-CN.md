@@ -7,12 +7,16 @@
 回放录制文件。
 
 Writer 把规范化记录追加到可 seek 的二进制端口。finalize 会写入规范化索引、
-SHA-256 清单、completion footer 和定长 trailer。Reader 只有在验证完整容器后才
+完整性清单、completion footer 和定长 trailer。Reader 只有在验证完整容器后才
 暴露记录，并支持按 stream、generation、tick 或仿真时间离线定位。
 
-发行版 `0.1.1` 新增了 typed Python 消费者需要的 PEP 561 标记。它没有改变
-`fastsim-recording/1` 字节、`fastsim-fsr-cjson/1` 规范化 profile 或 FSR v1
-兼容性。Python 发行包版本与录制文件格式版本是两个有意区分的身份。
+发行版 `0.2.0` 默认写入 FSR binary `1.1`，在线 profile 为
+`fast-frame-sha256`。每个 frame 只用一次 SHA-256 覆盖 prefix、规范化 metadata 和
+payload；index、footer、序列覆盖、stream 摘要、定长 trailer 与原子输出事务仍然
+fail-closed，从录制热路径中移除了两次重复的完整 payload 扫描。显式指定
+`integrity="strong"` 可在停机后离线生成与既有发行版逐字节兼容的 binary `1.0`
+`strong-sha256-inventory` 文件。Reader 同时读取两种版本，并继续通过
+`FSRReader.file_sha256` 暴露封存后的精确整文件摘要。
 
 ```python
 from io import BytesIO
@@ -40,6 +44,7 @@ reader = FSRReader(port)
 record = reader.seek("robot.joints", generation=0, tick=0, mode="exact")
 assert record is not None
 assert reader.read_payload(record) == b"binary sample"
+print(reader.file_sha256)
 ```
 
 该包不会解压文件、跟随容器内路径或遍历目录。Artifact 选择、路径策略和输出事务
@@ -61,7 +66,7 @@ Python 3.11/3.12 `json` 的最短 round-trip 形式。因此 `1.0` 和 `-0.0` �
 支持 Python 3.11 和 3.12。运行时不依赖 FastSim、UniRoboSim、仿真器 SDK 或 NumPy。
 
 ```bash
-python -m pip install "fastsim-recording-format==0.1.1"
+python -m pip install "fastsim-recording-format==0.2.0"
 ```
 
 在本仓库中验证：
@@ -72,7 +77,7 @@ python -m ruff check \
   packages/fastsim-recording-format/src \
   packages/fastsim-recording-format/tests
 cd packages/fastsim-recording-format
-python -m mypy --config-file pyproject.toml
+python -m mypy --config-file pyproject.toml src/fastsim_recording_format
 python -m build
 ```
 

@@ -9,6 +9,8 @@ from typing import Any, Literal, Protocol, runtime_checkable
 FORMAT_SCHEMA = "fastsim-recording/1"
 GAP_SCHEMA = "fastsim-recording-gap/1"
 CANONICAL_PROFILE = "fastsim-fsr-cjson/1"
+FAST_INTEGRITY_PROFILE = "fast-frame-sha256"
+STRONG_INTEGRITY_PROFILE = "strong-sha256-inventory"
 
 
 @runtime_checkable
@@ -59,6 +61,8 @@ class FSRLimits:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+
+
 @dataclass(frozen=True, slots=True)
 class GapRecord:
     """An explicit globally ordered range that was not retained."""
@@ -98,8 +102,8 @@ class RecordRef:
     metadata_length: int
     payload_length: int
     frame_sha256: str
-    metadata_sha256: str
-    payload_sha256: str
+    metadata_sha256: str | None
+    payload_sha256: str | None
     record_sequence: int
     source_sequence: int
     generation: int
@@ -112,6 +116,8 @@ class RecordRef:
 class Footer:
     format: str
     canonical_profile: str
+    binary_version: tuple[int, int]
+    integrity_profile: Literal["fast-frame-sha256", "strong-sha256-inventory"]
     primary_integrity: Literal["complete", "degraded"]
     command_replayable: bool
     completion: Mapping[str, Any]
@@ -121,7 +127,7 @@ class Footer:
     gap_count: int
     stream_count: int
     schema_count: int
-    content_sha256: str
+    content_sha256: str | None
     index_sha256: str
 
 

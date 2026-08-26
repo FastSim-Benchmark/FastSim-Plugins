@@ -13,9 +13,17 @@ from .model import BinaryReadPort, BinaryWritePort, FSRLimits
 
 HEADER_MAGIC = b"FSIMFSR\x00"
 HEADER_MAJOR = 1
-HEADER_MINOR = 0
+HEADER_MINOR = 1
+LEGACY_HEADER_MINOR = 0
 HEADER_STRUCT = struct.Struct("<8sHHI16s")
 HEADER_BYTES = HEADER_STRUCT.pack(HEADER_MAGIC, HEADER_MAJOR, HEADER_MINOR, HEADER_STRUCT.size, bytes(16))
+LEGACY_HEADER_BYTES = HEADER_STRUCT.pack(
+    HEADER_MAGIC,
+    HEADER_MAJOR,
+    LEGACY_HEADER_MINOR,
+    HEADER_STRUCT.size,
+    bytes(16),
+)
 
 FRAME_MAGIC = b"FSRF"
 FRAME_STRUCT = struct.Struct("<4sBBHIQ")
@@ -93,16 +101,17 @@ def decode_frame_prefix(data: bytes) -> FrameHeader:
     return FrameHeader(kind=kind, metadata_length=metadata_length, payload_length=payload_length)
 
 
-def validate_header(data: bytes) -> None:
+def validate_header(data: bytes) -> tuple[int, int]:
     if len(data) != HEADER_STRUCT.size:
         raise FSRFormatError("truncated FSR header")
     magic, major, minor, header_size, reserved = HEADER_STRUCT.unpack(data)
     if magic != HEADER_MAGIC:
         raise FSRFormatError("invalid FSR magic")
-    if major != HEADER_MAJOR or minor != HEADER_MINOR:
+    if major != HEADER_MAJOR or minor not in {LEGACY_HEADER_MINOR, HEADER_MINOR}:
         raise FSRFormatError(f"unsupported FSR binary version {major}.{minor}")
     if header_size != HEADER_STRUCT.size or reserved != bytes(16):
         raise FSRFormatError("invalid FSR header size or reserved bytes")
+    return major, minor
 
 
 def write_all(port: BinaryWritePort, data: bytes | bytearray | memoryview) -> None:

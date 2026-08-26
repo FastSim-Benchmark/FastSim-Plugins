@@ -18,6 +18,7 @@ from .channels import (
     ObservationChannelRoute,
     calibration_profile,
 )
+from .diagnostics import FailureDiagnostic, exception_mapping, portable_diagnostic
 from .lanes import BoundedLane
 from .model import CaptureItem, ImmutableEnvelope, PublishStatus
 from .streams import (
@@ -66,6 +67,7 @@ class PumpEmission:
 class FailureLatch:
     def __init__(self) -> None:
         self._error: BaseException | None = None
+        self._diagnostic: FailureDiagnostic | None = None
         self._event = threading.Event()
         self._lock = threading.Lock()
 
@@ -74,10 +76,28 @@ class FailureLatch:
         with self._lock:
             return self._error
 
-    def fail(self, error: BaseException) -> None:
+    @property
+    def diagnostic(self) -> FailureDiagnostic | None:
+        with self._lock:
+            return self._diagnostic
+
+    def fail(
+        self,
+        error: BaseException,
+        *,
+        stage: str = "unknown",
+        source: str | None = None,
+        lane: str | None = None,
+    ) -> None:
         with self._lock:
             if self._error is None:
                 self._error = error
+                self._diagnostic = FailureDiagnostic.from_error(
+                    error,
+                    stage=stage,
+                    source=source,
+                    lane=lane,
+                )
         self._event.set()
 
 
@@ -128,6 +148,26 @@ class TerminalCutTracker:
     def wait_ready(self, timeout: float) -> bool:
         return self._ready.wait(timeout)
 
+    def diagnostics(self) -> Mapping[str, object]:
+        with self._lock:
+            cut = self._cut
+            return {
+                "latest_source_sequences": dict(self._latest),
+                "ready": self._ready.is_set(),
+                "terminal_cut": (
+                    None
+                    if cut is None
+                    else {
+                        "run_id": cut.run_id,
+                        "record_sequence": cut.record_sequence,
+                        "lifecycle_sequence": cut.lifecycle_sequence,
+                        "control_audit_sequence": cut.control_audit_sequence,
+                        "plugin_event_sequence": cut.plugin_event_sequence,
+                        "observation_sequence": cut.observation_sequence,
+                    }
+                ),
+            }
+
     def _update_ready_locked(self) -> None:
         if self._cut is not None and all(
             self._latest[source] == _cut_source_target(self._cut, source) for source in self._latest
@@ -149,6 +189,8 @@ class CapturePump:
         tracker: TerminalCutTracker,
         failures: FailureLatch,
         notify_writer: Callable[[], None],
+        capacity_items: int | None = None,
+        max_item_bytes: int | None = None,
     ) -> None:
         self._source = source
         self._subscription = subscription
@@ -157,11 +199,18 @@ class CapturePump:
         self._tracker = tracker
         self._failures = failures
         self._notify_writer = notify_writer
+        self._capacity_items = capacity_items
+        self._max_item_bytes = max_item_bytes
         self._closed = threading.Event()
         self._started = False
+        self._state_lock = threading.Lock()
+        self._exit_reason = "not_started"
+        self._exit_failure: FailureDiagnostic | None = None
         self._thread = threading.Thread(target=self._run, name=name, daemon=False)
 
     def start(self) -> None:
+        with self._state_lock:
+            self._exit_reason = "running"
         self._thread.start()
         self._started = True
 
@@ -169,6 +218,9 @@ class CapturePump:
         if self._closed.is_set():
             return
         self._closed.set()
+        with self._state_lock:
+            if self._exit_reason == "not_started":
+                self._exit_reason = "closed_before_start"
         self._subscription.close()
 
     def join(self, timeout: float | None = None) -> None:
@@ -183,38 +235,102 @@ class CapturePump:
     def thread_identity(self) -> int | None:
         return self._thread.ident
 
+    def diagnostics(self) -> Mapping[str, object]:
+        with self._state_lock:
+            exit_reason = self._exit_reason
+            exit_failure = self._exit_failure
+        subscription = self._subscription
+        closed = _subscription_attribute(subscription, "closed", coerce_bool=True)
+        dropped = _subscription_attribute(subscription, "dropped")
+        dropped_items = _subscription_attribute(subscription, "dropped_items")
+        dropped_bytes = _subscription_attribute(subscription, "dropped_bytes")
+        if dropped is None:
+            dropped = dropped_items
+        return {
+            "source": self._source,
+            "thread_alive": self.is_alive,
+            "thread_identity": self.thread_identity,
+            "exit_reason": exit_reason,
+            "exit_failure": None if exit_failure is None else exit_failure.to_mapping(),
+            "subscription": {
+                "capacity_items": self._capacity_items,
+                "max_item_bytes": self._max_item_bytes,
+                "closed": closed,
+                "dropped": dropped,
+                "dropped_items": dropped_items,
+                "dropped_bytes": dropped_bytes,
+            },
+        }
+
     def _run(self) -> None:
+        lane_name: str | None = None
+        stage = "tracker.source_complete"
         try:
             if self._tracker.source_complete(self._source):
+                self._set_exit("terminal_cut_complete")
                 return
             while not self._closed.is_set():
+                lane_name = None
+                stage = "subscription.get"
                 try:
                     raw = self._subscription.get(0.05)
                 except TimeoutError:
                     continue
+                stage = "translate"
                 emission = self._translate(raw)
                 if emission.source != self._source:
                     raise RuntimeError("subscription translator changed its source identity")
+                stage = "lane.resolve"
                 lane = self._lane_for(emission.capture.stream_id)
+                lane_name = lane.name.value
+                stage = "lane.publish"
                 status = (
                     lane.try_publish_gap(emission.capture)
                     if isinstance(emission.capture, GapRecord)
                     else lane.try_publish(emission.capture)
                 )
                 if status not in {PublishStatus.ACCEPTED, PublishStatus.DROPPED, PublishStatus.DEGRADED}:
+                    lane_failure = lane.failure
+                    if lane_failure is not None:
+                        raise lane_failure
                     raise RuntimeError(f"Record {lane.name.value} lane rejected {self._source}: {status.value}")
+                stage = "tracker.report"
                 self._tracker.report(self._source, emission.source_sequence)
                 if emission.terminal_cut is not None:
+                    stage = "tracker.publish_cut"
                     if self._source != SOURCE_LIFECYCLE:
                         raise RuntimeError("TerminalSemanticCut may appear only in run.lifecycle")
                     self._tracker.publish_cut(emission.terminal_cut)
+                stage = "writer.notify"
                 self._notify_writer()
+                stage = "tracker.source_complete"
                 if self._tracker.source_complete(self._source):
+                    self._set_exit("terminal_cut_complete")
                     return
+            self._set_exit("closed_by_owner")
         except BaseException as error:
-            if not self._closed.is_set():
-                self._failures.fail(error)
-                self._notify_writer()
+            if self._closed.is_set():
+                self._set_exit("closed_by_owner")
+                return
+            diagnostic = FailureDiagnostic.from_error(
+                error,
+                stage=stage,
+                source=self._source,
+                lane=lane_name,
+            )
+            self._set_exit("failed", diagnostic)
+            self._failures.fail(
+                error,
+                stage=stage,
+                source=self._source,
+                lane=lane_name,
+            )
+            self._notify_writer()
+
+    def _set_exit(self, reason: str, failure: FailureDiagnostic | None = None) -> None:
+        with self._state_lock:
+            self._exit_reason = reason
+            self._exit_failure = failure
 
 
 class ControlTranslator:
@@ -716,6 +832,14 @@ def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
         SOURCE_OBSERVATIONS: cut.observation_sequence,
     }
     return targets[source]
+
+
+def _subscription_attribute(subscription: object, name: str, *, coerce_bool: bool = False) -> object:
+    try:
+        value = getattr(subscription, name, None)
+        return bool(value) if coerce_bool else portable_diagnostic(value)
+    except BaseException as error:
+        return {"unavailable": exception_mapping(error)}
 
 
 def _observation_value_bound(sample: object) -> int:

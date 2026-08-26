@@ -23,6 +23,7 @@ from .channels import (
     build_observation_capture_plan,
 )
 from .config import RecordConfig, RecordConfigurationError
+from .diagnostics import exception_mapping, portable_diagnostic
 from .lanes import BoundedLane
 from .lifecycle import FinalizerRegistrationRequest, FinalizerResult
 from .model import LaneName, StreamSpec, WorkerFailure
@@ -78,17 +79,28 @@ class RecordPlugin:
         self._lifecycle: Any | None = None
         self._failure_monitor: asyncio.Task[None] | None = None
         self._failure_completion_requested = False
+        self._failure_completion_request: Mapping[str, object] | None = None
+        self._failure_completion_receipt: object | None = None
+        self._failure_completion_error: Mapping[str, str] | None = None
+        self._lifecycle_completion_snapshot: Mapping[str, object] | None = None
         self._commit_receipt: object | None = None
         self._prepared = False
         self._started = False
         self._stopped = False
         self._closed = False
+        self._stop_stage = "not_started"
         self._stop_lock = asyncio.Lock()
 
     @property
     def worker_failure(self) -> WorkerFailure | None:
         worker = self._worker
         return None if worker is None else worker.failure
+
+    @property
+    def diagnostics(self) -> Mapping[str, object]:
+        """Return a bounded cold-path snapshot; no tick callback calls this property."""
+
+        return MappingProxyType(self._diagnostics_snapshot())
 
     async def prepare(self, context: PluginRuntimeContext) -> None:
         if self._prepared:
@@ -173,18 +185,39 @@ class RecordPlugin:
             self._worker = worker
 
             pumps = [
-                self._pump(SOURCE_LIFECYCLE, lifecycle_subscription, translate_lifecycle),
-                self._pump(SOURCE_CONTROL, control_subscription, ControlTranslator()),
-                self._pump(SOURCE_EVENTS, event_subscription, translate_event),
+                self._pump(
+                    SOURCE_LIFECYCLE,
+                    lifecycle_subscription,
+                    translate_lifecycle,
+                    capacity_items=critical_config.max_items,
+                    max_item_bytes=1_048_576,
+                ),
+                self._pump(
+                    SOURCE_CONTROL,
+                    control_subscription,
+                    ControlTranslator(),
+                    capacity_items=critical_config.max_items,
+                    max_item_bytes=min(16_777_216, critical_config.max_bytes),
+                ),
+                self._pump(
+                    SOURCE_EVENTS,
+                    event_subscription,
+                    translate_event,
+                    capacity_items=critical_config.max_items,
+                    max_item_bytes=1_048_576,
+                ),
             ]
             if observation_subscription is not None:
                 observation_translator = ObservationChannelTranslator(capture_plan)
                 self._observation_translator = observation_translator
+                observation_capacity = _channel_subscription_capacity(config, capture_plan)
                 pumps.append(
                     self._pump(
                         SOURCE_OBSERVATIONS,
                         observation_subscription,
                         observation_translator,
+                        capacity_items=observation_capacity,
+                        max_item_bytes=None,
                     )
                 )
             self._pumps = pumps
@@ -208,7 +241,9 @@ class RecordPlugin:
             self._finalizer = finalizer
             self._lifecycle = lifecycle
             self._prepared = True
-        except BaseException:
+        except BaseException as error:
+            if self._capture_failure() is None:
+                self._failures.fail(error, stage="plugin.prepare")
             await self._cleanup_prepare_failure()
             raise
 
@@ -235,33 +270,43 @@ class RecordPlugin:
             timeout = _effective_timeout(finalizer)
             deadline = time.monotonic() + timeout
             try:
+                self._stop_stage = "await_capture_cut"
                 await self._await_capture_cut(deadline)
                 cut = self._tracker.cut
                 if cut is None:
                     raise RuntimeError("Record did not receive TerminalSemanticCut")
+                self._stop_stage = "close_pumps"
                 await self._close_pumps(deadline)
                 if self._observation_translator is not None:
+                    self._stop_stage = "observation_terminal_validate"
                     self._observation_translator.validate_terminal()
                 worker = self._require_worker()
+                self._stop_stage = "worker_finalize_request"
                 worker.request_finalize(
                     last_record_sequence=cut.record_sequence,
                     completion={"status": _completion_status(reason), "stop_reason": reason.value},
                 )
+                self._stop_stage = "wait_written"
                 if not await _wait_predicate(lambda: worker.wait_written(0.0), _remaining(deadline)):
                     raise TimeoutError("Record writer finalize timed out")
                 if worker.failure is not None:
                     raise RuntimeError(worker.failure.message)
                 transaction = self._require_transaction()
+                self._stop_stage = "transaction_seal"
                 transaction.seal(self._write_lease)
                 try:
+                    self._stop_stage = "open_readback"
                     open_readback = transaction.open_readback
                     confirm_validation = transaction.confirm_validation
                 except AttributeError as error:
                     raise RuntimeError("run.output lacks the required opaque readback validation capability") from error
                 readback = open_readback()
+                self._stop_stage = "provide_readback"
                 worker.provide_readback(readback)
+                self._stop_stage = "wait_validated"
                 if not await _wait_predicate(lambda: worker.wait_validated(0.0), _remaining(deadline)):
                     raise TimeoutError("Record readback validation timed out")
+                self._stop_stage = "join_worker"
                 worker.join(_remaining(deadline))
                 if worker.is_alive:
                     raise TimeoutError("Record writer did not stop after readback")
@@ -273,10 +318,13 @@ class RecordPlugin:
                 validation_receipt = worker.validation_receipt
                 if validation_receipt is None:
                     raise RuntimeError("Record readback validation receipt is unavailable")
+                self._stop_stage = "confirm_validation"
                 confirm_validation(readback, validation_receipt)
+                self._stop_stage = "transaction_commit"
                 receipt = transaction.commit()
                 self._commit_receipt = receipt
                 status = "degraded" if summary.primary_integrity == "degraded" else "succeeded"
+                self._stop_stage = "finalizer_complete"
                 finalizer.complete(
                     FinalizerResult(
                         finalizer_id=f"{self._binding.instance}:record-finalizer:1",
@@ -286,6 +334,7 @@ class RecordPlugin:
                         output_commit_receipts=(receipt,),
                     )
                 )
+                self._stop_stage = "complete"
             except asyncio.CancelledError:
                 self._cancel_pipeline()
                 raise
@@ -328,6 +377,8 @@ class RecordPlugin:
             lifecycle = self._lifecycle
             if lifecycle is None:
                 return
+            self._capture_lifecycle_completion_snapshot()
+            first_failure = self._failures.diagnostic
             request = RunCompletionRequest(
                 request_id=f"{self._binding.instance}:record-capture-failed",
                 outcome="failed",
@@ -335,13 +386,20 @@ class RecordPlugin:
                 summary={
                     "error_type": type(failure).__name__,
                     "message": (str(failure) or type(failure).__name__)[:1024],
+                    "first_failure": None if first_failure is None else first_failure.to_mapping(),
+                    "record_diagnostics": self._diagnostics_snapshot(),
                 },
             )
+            self._failure_completion_request = _completion_request_mapping(request)
             try:
                 receipt = lifecycle.request_completion(request)
                 if inspect.isawaitable(receipt):
-                    await receipt
-            except Exception:
+                    receipt = await receipt
+                self._failure_completion_receipt = receipt
+                self._capture_lifecycle_completion_snapshot()
+            except Exception as error:
+                self._failure_completion_error = exception_mapping(error)
+                self._capture_lifecycle_completion_snapshot()
                 # A concurrent completion may already have closed admission.  The
                 # required finalizer still reports this latched failure, so Core
                 # cannot publish a false successful outcome.
@@ -355,10 +413,21 @@ class RecordPlugin:
         for lane in self._lanes.values():
             lane_failure = lane.failure
             if lane_failure is not None:
-                return lane_failure
+                self._failures.fail(
+                    lane_failure,
+                    stage="lane.failure",
+                    lane=lane.name.value,
+                )
+                return self._failures.error
         worker = self._worker
         if worker is not None and worker.failure is not None:
-            return RuntimeError(worker.failure.message)
+            failure = RuntimeError(worker.failure.message)
+            stage = worker.failure_stage
+            self._failures.fail(
+                failure,
+                stage="worker" if stage is None else f"worker.{stage}",
+            )
+            return self._failures.error
         return None
 
     async def _stop_failure_monitor(self) -> None:
@@ -429,7 +498,15 @@ class RecordPlugin:
             )
         return result
 
-    def _pump(self, source: str, subscription: Any, translate: Any) -> CapturePump:
+    def _pump(
+        self,
+        source: str,
+        subscription: Any,
+        translate: Any,
+        *,
+        capacity_items: int,
+        max_item_bytes: int | None,
+    ) -> CapturePump:
         return CapturePump(
             name=f"fastsim-record-{source}-{self._binding.instance}",
             source=source,
@@ -439,6 +516,8 @@ class RecordPlugin:
             tracker=self._tracker,
             failures=self._failures,
             notify_writer=lambda: self._require_worker().notify(),
+            capacity_items=capacity_items,
+            max_item_bytes=max_item_bytes,
         )
 
     def _lane_for(self, stream_id: str) -> BoundedLane:
@@ -468,6 +547,8 @@ class RecordPlugin:
                 raise TimeoutError("Record source pump did not stop within finalizer budget")
 
     async def _finalize_failed(self, finalizer: Any, error: BaseException, deadline: float) -> None:
+        if self._capture_failure() is None:
+            self._failures.fail(error, stage=f"plugin.stop.{self._stop_stage}")
         for pump in self._pumps:
             pump.close()
         worker = self._worker
@@ -478,15 +559,69 @@ class RecordPlugin:
         if transaction is not None and (worker is None or not worker.is_alive):
             with suppress(BaseException):
                 transaction.abort("RECORD_FINALIZE_FAILED")
+        self._capture_lifecycle_completion_snapshot()
         finalizer.complete(
             FinalizerResult(
                 finalizer_id=f"{self._binding.instance}:record-finalizer:1",
                 status="failed",
                 reason_code="RECORD_FINALIZE_FAILED",
-                summary={"error_type": type(error).__name__, "message": (str(error) or type(error).__name__)[:1024]},
+                summary={
+                    "error_type": type(error).__name__,
+                    "message": (str(error) or type(error).__name__)[:1024],
+                    "record_diagnostics": self._diagnostics_snapshot(),
+                },
                 output_commit_receipts=(),
             )
         )
+
+    def _capture_lifecycle_completion_snapshot(self) -> None:
+        lifecycle = self._lifecycle
+        if lifecycle is None:
+            return
+        try:
+            snapshot = lifecycle.snapshot
+            if callable(snapshot):
+                snapshot = snapshot()
+            self._lifecycle_completion_snapshot = _lifecycle_completion_mapping(snapshot)
+        except BaseException as error:
+            self._lifecycle_completion_snapshot = {"unavailable": exception_mapping(error)}
+
+    def _diagnostics_snapshot(self) -> dict[str, object]:
+        first_failure = self._failures.diagnostic
+        worker = self._worker
+        lanes = {
+            name.value: portable_diagnostic(lane.metrics())
+            for name, lane in sorted(self._lanes.items(), key=lambda item: item[0].value)
+        }
+        lifecycle_snapshot = self._lifecycle_completion_snapshot
+        winner = None if lifecycle_snapshot is None else lifecycle_snapshot.get("winning_request")
+        return {
+            "schema": "fastsim-record-diagnostics/1",
+            "state": {
+                "prepared": self._prepared,
+                "started": self._started,
+                "stopped": self._stopped,
+                "closed": self._closed,
+                "stop_stage": self._stop_stage,
+            },
+            "first_failure": None if first_failure is None else first_failure.to_mapping(),
+            "pumps": [portable_diagnostic(pump.diagnostics()) for pump in self._pumps],
+            "subscriptions": {
+                "configured": len(self._subscriptions),
+                "pump_count": len(self._pumps),
+            },
+            "tracker": portable_diagnostic(self._tracker.diagnostics()),
+            "lanes": lanes,
+            "worker": None if worker is None else portable_diagnostic(worker.diagnostics()),
+            "completion": {
+                "requested": self._failure_completion_requested,
+                "request": portable_diagnostic(self._failure_completion_request),
+                "receipt": portable_diagnostic(self._failure_completion_receipt),
+                "request_error": portable_diagnostic(self._failure_completion_error),
+                "winner": portable_diagnostic(winner),
+                "lifecycle_snapshot": portable_diagnostic(lifecycle_snapshot),
+            },
+        }
 
     async def _cleanup_prepare_failure(self) -> None:
         for pump in self._pumps:
@@ -545,6 +680,35 @@ def _completion_status(reason: PluginStopReason) -> str:
     }[reason]
 
 
+def _completion_request_mapping(request: RunCompletionRequest) -> Mapping[str, object]:
+    outcome = getattr(request.outcome, "value", request.outcome)
+    return {
+        "request_id": request.request_id,
+        "outcome": str(outcome),
+        "reason_code": request.reason_code,
+    }
+
+
+def _lifecycle_completion_mapping(snapshot: object) -> Mapping[str, object]:
+    raw_winner = getattr(snapshot, "winning_request", None)
+    if raw_winner is None:
+        raw_winner = getattr(snapshot, "winner", None)
+    projected_winner = portable_diagnostic(raw_winner)
+    if isinstance(projected_winner, dict):
+        projected_winner.pop("summary", None)
+    final_outcome = portable_diagnostic(getattr(snapshot, "final_outcome", None))
+    return {
+        "schema": str(getattr(snapshot, "schema", "unavailable")),
+        "completion_state": str(
+            getattr(snapshot, "completion_state", getattr(snapshot, "state", "unavailable"))
+        ),
+        "runtime_state": portable_diagnostic(getattr(snapshot, "runtime_state", None)),
+        "application_state": portable_diagnostic(getattr(snapshot, "application_state", None)),
+        "winning_request": projected_winner,
+        "final_outcome": final_outcome,
+    }
+
+
 def _summary_mapping(summary: WriterSummary) -> Mapping[str, Any]:
     return MappingProxyType(
         {
@@ -552,6 +716,7 @@ def _summary_mapping(summary: WriterSummary) -> Mapping[str, Any]:
             "batch_count": summary.batch_count,
             "command_replayable": summary.command_replayable,
             "gap_count": summary.gap_count,
+            "integrity_profile": summary.integrity_profile,
             "last_record_sequence": summary.last_record_sequence,
             "lane_metrics": summary.lane_metrics,
             "payload_bytes": summary.payload_bytes,

@@ -13,8 +13,13 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.8` aligns managed Replay with FastSim Core `0.1.0a11` and
-`fastsim-recording-format==0.1.1`; command-replay behavior is unchanged from `0.2.7`.
+Version `0.2.10` aligns managed Replay with FastSim Core `0.1.0a12` and
+`fastsim-recording-format==0.2.0`; command-replay behavior is unchanged from `0.2.9`.
+It reads both legacy FSR binary `1.0` strong inventories and the new binary `1.1`
+`fast-frame-sha256` profile.
+`ReplayReader.file_sha256` exposes the exact digest produced by full FSR validation.
+Pinned `expected_sha256` inputs compare against that same independently validated digest,
+so callers do not need a preliminary whole-file hash pass.
 Release `0.2.7` added preservation of the recorded terminal timeline. The offline
 reader is verified against Record 0.3 camera streams, including RGB,
 intrinsics, world translation, world quaternion, and their shared calibration digest. In
@@ -23,8 +28,8 @@ recorded `run.lifecycle` stream and preserves the complete source simulation tim
 after the final authored command. The final terminal policy therefore remains active
 for the same recorded tail instead of ending as soon as the last Chunk reports
 completion. Files created before terminal cuts were recorded retain the previous
-behavior. The catalog keeps all manifests through `0.2.7` for existing locks, while
-new compilation selects `0.2.8`; the FSR file-format version remains v1.
+behavior. The catalog keeps all manifests through `0.2.9` for existing locks, while
+new compilation selects `0.2.10`; both supported binary minors remain under FSR v1.
 
 ## Installation
 
@@ -32,8 +37,8 @@ Python 3.11 and 3.12 are supported.
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-replay==0.2.8"
+  "fastsim-recording-format==0.2.0" \
+  "fastsim-plugin-replay==0.2.10"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -41,7 +46,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 contract:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.8"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.10"
 ```
 
 For local source development:
@@ -66,6 +71,7 @@ from fastsim_plugin_replay import ReplayReader
 
 with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
     print(replay.footer.primary_integrity)
+    print(replay.file_sha256)
 
     sample = replay.seek(
         "observations.robot.joints",
@@ -87,8 +93,8 @@ numeric data, duplicate JSON keys, excessive JSON nesting, and oversized values 
 closed.
 
 Path-based opening uses a non-following, nonblocking POSIX open, accepts only regular
-files, pins the file descriptor, optionally verifies a compiled SHA-256 digest on that
-same descriptor, and then rewinds it for FSR validation. FIFO, device, final-component
+files, pins the file descriptor, and optionally compares a compiled SHA-256 digest with
+the exact digest produced during full FSR validation. FIFO, device, final-component
 symlink, and post-resolution pathname-substitution inputs are rejected. Callers may
 also construct `ReplayReader` from an already opened binary port and retain ownership
 of that port. Managed preparation performs this work on one Replay-instance-owned

@@ -8,14 +8,18 @@ FastSim SDK and simulator adapters so recording files can be inspected and repla
 in small offline environments.
 
 The writer appends canonical records to any seekable binary port. Finalization writes
-a canonical index, SHA-256 inventories, a completion footer, and a fixed-size trailer.
+a canonical index, integrity inventory, a completion footer, and a fixed-size trailer.
 The reader validates the complete container before exposing records and supports
 offline lookup by stream, generation, tick, or simulation time.
 
-Distribution version `0.1.1` adds the PEP 561 marker required by typed Python
-consumers. It does not change the `fastsim-recording/1` bytes, the
-`fastsim-fsr-cjson/1` canonical profile, or FSR v1 compatibility. A distribution
-version and a recording-format version are intentionally separate identities.
+Distribution version `0.2.0` writes FSR binary `1.1` with the online
+`fast-frame-sha256` profile by default. Each frame is covered by one SHA-256 over its
+prefix, canonical metadata, and payload; the index, footer, sequence coverage, stream
+digests, fixed trailer, and atomic output transaction remain fail-closed. This removes
+two redundant full-payload scans from the recording hot path. `integrity="strong"`
+remains an explicit offline option and emits byte-compatible binary `1.0` files with
+the released `strong-sha256-inventory` layout. The reader accepts both versions and
+still exposes an exact post-seal whole-file digest as `FSRReader.file_sha256`.
 
 ```python
 from io import BytesIO
@@ -43,6 +47,7 @@ reader = FSRReader(port)
 record = reader.seek("robot.joints", generation=0, tick=0, mode="exact")
 assert record is not None
 assert reader.read_payload(record) == b"binary sample"
+print(reader.file_sha256)
 ```
 
 The package never extracts files, follows embedded paths, or inventories directories.
@@ -67,7 +72,7 @@ Python 3.11 and 3.12 are supported. The package has no runtime dependency on
 FastSim, UniRoboSim, a simulator SDK, or NumPy.
 
 ```bash
-python -m pip install "fastsim-recording-format==0.1.1"
+python -m pip install "fastsim-recording-format==0.2.0"
 ```
 
 From this repository:
@@ -78,7 +83,7 @@ python -m ruff check \
   packages/fastsim-recording-format/src \
   packages/fastsim-recording-format/tests
 cd packages/fastsim-recording-format
-python -m mypy --config-file pyproject.toml
+python -m mypy --config-file pyproject.toml src/fastsim_recording_format
 python -m build
 ```
 

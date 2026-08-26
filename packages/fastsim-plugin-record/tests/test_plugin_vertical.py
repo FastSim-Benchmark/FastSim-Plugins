@@ -205,7 +205,7 @@ def binding(
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.1",
+                "version": "0.3.3",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -224,11 +224,17 @@ class FakeSubscription:
         self._items = deque(bootstrap)
         self._condition = threading.Condition()
         self._closed = False
+        self._dropped = 0
 
     @property
     def closed(self) -> bool:
         with self._condition:
             return self._closed
+
+    @property
+    def dropped(self) -> int:
+        with self._condition:
+            return self._dropped
 
     def emit(self, value: object) -> None:
         with self._condition:
@@ -329,6 +335,10 @@ class CoordinatorLifecycleService:
 
     def request_completion(self, request: RunCompletionRequest) -> object:
         return self.coordinator.request_completion("record", request)
+
+    @property
+    def snapshot(self) -> object:
+        return self.coordinator.snapshot()
 
 
 class FakeSourceService:
@@ -752,6 +762,19 @@ def test_corrupt_readback_aborts_incomplete_and_completes_failed_finalizer() -> 
     assert target.output.transaction.commits == 0
     assert target.output.transaction.aborts == ["RECORD_FINALIZE_FAILED"]
     assert target.lifecycle.handle.results[0].status == "failed"
+    diagnostics = target.lifecycle.handle.results[0].summary["record_diagnostics"]
+    assert diagnostics["first_failure"]["stage"] == "worker.readback_validation"
+    assert diagnostics["worker"]["failure_stage"] == "readback_validation"
+    assert diagnostics["worker"]["failure"] is not None
+    assert {pump["exit_reason"] for pump in diagnostics["pumps"]} <= {
+        "terminal_cut_complete",
+        "closed_by_owner",
+    }
+    assert next(pump for pump in diagnostics["pumps"] if pump["source"] == SOURCE_LIFECYCLE)[
+        "exit_reason"
+    ] == "terminal_cut_complete"
+    assert all(pump["subscription"]["closed"] is True for pump in diagnostics["pumps"])
+    assert all(pump["subscription"]["dropped"] == 0 for pump in diagnostics["pumps"])
     asyncio.run(target.plugin.close())
 
 
@@ -1254,6 +1277,10 @@ def test_real_core_required_record_failure_overrides_success() -> None:
         result = coordinator.snapshot().finalizers[0].result
         assert result is not None and result.status == "failed"
         assert result.reason_code == "RECORD_FINALIZE_FAILED"
+        diagnostics = result.summary["record_diagnostics"]
+        assert diagnostics["completion"]["winner"]["requester_instance"] == "mission"
+        assert diagnostics["completion"]["winner"]["reason_code"] == "MISSION_COMPLETED"
+        assert diagnostics["worker"]["failure_stage"] == "readback_validation"
         outcome = coordinator.finalize_outcome()
         assert outcome.outcome == "failed"
         assert outcome.source == "required_finalizer"
@@ -1326,6 +1353,23 @@ def test_capture_pump_failure_requests_core_completion_without_waiting_for_stop(
         assert winner.requester_instance == "record"
         assert winner.outcome == "failed"
         assert winner.reason_code == "RECORD_CAPTURE_FAILED"
+        assert winner.summary["first_failure"]["stage"] == "translate"
+        assert winner.summary["first_failure"]["source"] == SOURCE_CONTROL
+        assert winner.summary["first_failure"]["lane"] is None
+        assert winner.summary["first_failure"]["exception"]["type"] == "RuntimeError"
+        diagnostics = target.plugin.diagnostics
+        control_pump = next(pump for pump in diagnostics["pumps"] if pump["source"] == SOURCE_CONTROL)
+        assert control_pump["exit_reason"] == "failed"
+        assert control_pump["subscription"] == {
+            "capacity_items": 64,
+            "max_item_bytes": 8_388_608,
+            "closed": False,
+            "dropped": 0,
+            "dropped_items": None,
+            "dropped_bytes": None,
+        }
+        assert diagnostics["completion"]["receipt"]["won"] is True
+        assert diagnostics["completion"]["winner"]["requester_instance"] == "record"
         await target.plugin.close()
 
     asyncio.run(scenario())

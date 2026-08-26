@@ -5,8 +5,10 @@ from __future__ import annotations
 from .errors import FSRError, FSRFormatError, FSRIntegrityError, FSRLimitError, FSRStateError
 from .model import (
     CANONICAL_PROFILE,
+    FAST_INTEGRITY_PROFILE,
     FORMAT_SCHEMA,
     GAP_SCHEMA,
+    STRONG_INTEGRITY_PROFILE,
     BinaryReadPort,
     BinaryWritePort,
     Footer,
@@ -21,8 +23,10 @@ from .writer import FSRWriter
 
 __all__ = [
     "CANONICAL_PROFILE",
+    "FAST_INTEGRITY_PROFILE",
     "FORMAT_SCHEMA",
     "GAP_SCHEMA",
+    "STRONG_INTEGRITY_PROFILE",
     "BinaryReadPort",
     "BinaryWritePort",
     "FSRError",
@@ -40,4 +44,4 @@ __all__ = [
     "StreamDefinition",
 ]
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"

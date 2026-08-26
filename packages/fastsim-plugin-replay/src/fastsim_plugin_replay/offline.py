@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import stat
 from collections.abc import Iterator, Mapping
@@ -90,11 +89,10 @@ class ReplayReader:
             size = metadata.st_size
             if size > max_bytes:
                 raise ReplayInputError(f"FSR input is {size} bytes; configured maximum is {max_bytes}")
-            if expected_sha256 is not None:
-                observed = _hash_port(port)
-                if observed != expected_sha256:
-                    raise ReplayInputError("pinned FSR input digest differs from the compiled artifact digest")
-            return cls(port, limits=effective, owns_port=True)
+            reader = cls(port, limits=effective, owns_port=True)
+            if expected_sha256 is not None and reader.file_sha256 != expected_sha256:
+                raise ReplayInputError("pinned FSR input digest differs from the compiled artifact digest")
+            return reader
         except BaseException:
             port.close()
             raise
@@ -111,6 +109,13 @@ class ReplayReader:
     def footer(self) -> Footer:
         self._require_open()
         return self._reader.footer
+
+    @property
+    def file_sha256(self) -> str:
+        """Digest of the exact FSR bytes covered by full reader validation."""
+
+        self._require_open()
+        return self._reader.file_sha256
 
     @property
     def streams(self) -> tuple[StreamDefinition, ...]:
@@ -259,20 +264,6 @@ def _limits_with_file_cap(limits: FSRLimits, cap: int) -> FSRLimits:
     values = {name: getattr(limits, name) for name in limits.__dataclass_fields__}
     values["max_file_bytes"] = cap
     return FSRLimits(**values)
-
-
-def _hash_port(port: BinaryIO) -> str:
-    digest = hashlib.sha256()
-    port.seek(0)
-    while True:
-        chunk = port.read(1 << 20)
-        if not isinstance(chunk, bytes):
-            raise ReplayInputError("FSR input returned a non-bytes read")
-        if not chunk:
-            break
-        digest.update(chunk)
-    port.seek(0)
-    return digest.hexdigest()
 
 
 class _CancellableBinaryPort:

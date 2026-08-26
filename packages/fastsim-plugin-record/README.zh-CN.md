@@ -12,19 +12,26 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.1` 将 Record 对齐到 FastSim Core `0.1.0a11` 和
-`fastsim-recording-format==0.1.1`。
+`0.3.3` 将 Record 对齐到 FastSim Core `0.1.0a12` 和
+`fastsim-recording-format==0.2.0`。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
 由独立集成门禁继续跟踪。
 
-`0.3.1` 只更新包兼容关系；录制热路径和持久化契约与 `0.3.0` 完全一致。
+`0.3.3` 对每个全局有序 item 只编码一次，并按实际编码 payload 大小触发 batch 字节
+阈值，不再使用用于队列准入的保守估算。这样小型 lifecycle 事件不会制造数百次无效
+`fdatasync`。在线输出使用 FSR binary `1.1`，并在 index/footer 中明确标记
+`fast-frame-sha256`：FSR 内部对 RGB payload 的完整扫描从三次降为一次，同时保留
+frame 损坏、截断、序列、gap、index、footer 与原子提交检查；整文件 SHA 验证放在封存
+之后。Record 仍只产生 primary FSR，视频、评测和上传不进入仿真与 Record 热线程。
+
+`0.3.1` 只更新了包兼容关系；其录制热路径和持久化契约与 `0.3.0` 完全一致。
 
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
 描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
-的所有历史 Manifest，供旧 Lock 定位；新编译默认选择 `0.3.1`。
+的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.2`，新编译默认选择 `0.3.3`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -37,9 +44,9 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a11" \
-  "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.3.1"
+python -m pip install "fastsim==0.1.0a12" \
+  "fastsim-recording-format==0.2.0" \
+  "fastsim-plugin-record==0.3.3"
 ```
 
 从源码安装：
@@ -176,12 +183,12 @@ Observation 均从全局录制序号 `1` 申请原子的“历史 + 实时”订
 使用它校验数据源连续性和 terminal fence。独立的实时 `channel_sequence` 仅保留为诊断
 元数据，不参与持久化连续性判断。
 
-唯一的 worker 线程持有不透明写 lease，按照全局序号合并三个 lane，在 worker 内编码并
+唯一的 worker 线程持有不透明写 lease，按照全局序号合并三个 lane，在 worker 内只编码一次并
 执行有界批写。不可变的紧凑 RGB 缓冲区通过只读字节视图交给 FSR，Record 不会再复制一份
 整帧图像。以下任意阈值达到时都会 flush：
 
 - item 数量；
-- 入队时采用的保守字节数；
+- 实际编码后的 payload 字节数；
 - 同一 generation 内，已排序记录的仿真时间跨度。
 
 generation 变化会结束当前 batch，finalize 会强制 flush 尚未达到阈值的尾部 batch。
@@ -239,6 +246,22 @@ PYTHONPATH=/path/to/fastsim-next/src:../fastsim-recording-format/src:src \
 python -m mypy --config-file pyproject.toml
 python -m build
 ```
+
+DROID 关节状态功能门禁必须使用独立的短录制，不能复用只采 position 的性能 A/B。源 Run
+配置必须像 `acceptance/configs/record-droid-joint-state-explicit.yaml` 一样显式选择两个
+channel：
+
+```bash
+PYTHONPATH=packages/fastsim-recording-format/src \
+python acceptance/scripts/validate_record_joint_state.py \
+  --config /path/to/exact-functional-run.yaml \
+  --fsr /path/to/committed-functional-run.fsr \
+  --report /path/to/joint-state-acceptance.json
+```
+
+该门禁不会把 manifest descriptor 当成样本证据：position 与 velocity 的真实 record count
+都必须大于零，而且每条解码样本都必须满足锁定的 DROID entity、float64 dtype、13 维
+shape、单位、字节长度和有限值契约。
 
 当前测试覆盖有界过载与精确 gap、并发丢失记账、并发 source 乱序到达、全局有序合并、
 逐通道 reset barrier、RGB 无二次复制的 worker 编码、RGB/内参/平移/四元数完整 FSR 输出、

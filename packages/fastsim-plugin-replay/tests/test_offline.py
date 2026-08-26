@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from fastsim_plugin_replay.codecs import decode_payload
 def test_full_validation_then_seek_and_category_facades(tmp_path: Path) -> None:
     path = write_recording(tmp_path / "source.fsr")
     with ReplayReader.open(path) as reader:
+        assert reader.file_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
         assert reader.footer.command_replayable is True
         first = reader.seek("control.authored", generation=1, tick=1, mode="exact")
         second = reader.seek("control.authored", generation=1, sim_time_s=0.5, mode="at_or_after")
@@ -70,6 +72,19 @@ def test_reader_close_is_idempotent_and_use_after_close_fails(tmp_path: Path) ->
     reader.close()
     with pytest.raises(ReplayInputError, match="closed"):
         _ = reader.streams
+    with pytest.raises(ReplayInputError, match="closed"):
+        _ = reader.file_sha256
+
+
+def test_pinned_open_reuses_the_fully_validated_file_digest(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "pinned.fsr")
+    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    with ReplayReader.open(path, expected_sha256=expected) as reader:
+        assert reader.file_sha256 == expected
+
+    with pytest.raises(ReplayInputError, match="compiled artifact digest"):
+        ReplayReader.open(path, expected_sha256="0" * 64)
 
 
 def test_corrupt_input_fails_before_any_record_is_exposed(tmp_path: Path) -> None:

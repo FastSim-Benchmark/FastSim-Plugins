@@ -5,9 +5,9 @@ from io import BytesIO
 from fastsim_recording_format import FSRReader, FSRWriter, GapRecord
 
 
-def build_sample() -> bytes:
+def build_sample(*, integrity: str = "fast") -> bytes:
     port = BytesIO()
-    writer = FSRWriter(port)
+    writer = FSRWriter(port, integrity=integrity)
     writer.write_manifest(
         {
             "backend": "isaaclab",
@@ -117,6 +117,5 @@ def build_sample() -> bytes:
     return port.getvalue()
 
 
-def read_sample(data: bytes | None = None) -> FSRReader:
-    return FSRReader(BytesIO(build_sample() if data is None else data))
-
+def read_sample(data: bytes | None = None, *, integrity: str = "fast") -> FSRReader:
+    return FSRReader(BytesIO(build_sample(integrity=integrity) if data is None else data))

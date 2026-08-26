@@ -13,22 +13,32 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.1` aligns Record with FastSim Core `0.1.0a11` and
-`fastsim-recording-format==0.1.1`. It uses Core's exact
+Version `0.3.3` aligns Record with FastSim Core `0.1.0a12` and
+`fastsim-recording-format==0.2.0`. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. Real-backend DROID
 recording and cross-backend Replay are tracked by the separate integration gate.
 
-The `0.3.1` release changes package compatibility only; the recording hot path and
-persistence contract are unchanged from `0.3.0`.
+The `0.3.3` writer encodes each globally ordered item exactly once and applies the batch
+byte threshold to the resulting payload size, rather than its conservative queue-
+admission estimate. This prevents small lifecycle events from forcing hundreds of
+unnecessary `fdatasync` calls. Online output uses FSR binary `1.1` and explicitly marks
+`fast-frame-sha256` in the index and footer, reducing FSR's RGB payload scans from three
+to one while retaining frame corruption, truncation, sequence, gap, index, footer, and
+atomic-commit checks. Full-file SHA validation remains post-seal. Record produces only
+the primary FSR artifact; derived video, evaluation, and upload workers consume the
+committed artifact outside simulation and Record threads.
+
+The `0.3.1` release changed package compatibility only; its recording hot path and
+persistence contract remained unchanged from `0.3.0`.
 
 The `0.3.0` release adds ordered per-channel observation capture and native FSR camera
 streams. Within each calibration epoch, RGB, intrinsics, world translation, and world
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.0` for existing locks, while new compilation selects `0.3.1`.
+all manifests through `0.3.2` for existing locks, while new compilation selects `0.3.3`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -44,9 +54,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a11" \
-  "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.3.1"
+python -m pip install "fastsim==0.1.0a12" \
+  "fastsim-recording-format==0.2.0" \
+  "fastsim-plugin-record==0.3.3"
 ```
 
 For a source checkout:
@@ -190,12 +200,12 @@ source continuity and the terminal fence. The independent live `channel_sequence
 retained only as diagnostic metadata and never determines persistence continuity.
 
 One worker thread owns the opaque write lease. It merges all lanes by global sequence,
-encodes payloads, and writes bounded batches. Immutable packed RGB buffers are passed
-to FSR as read-only byte views without a second Record-side image copy. A batch is flushed when any configured
-limit is reached:
+encodes payloads exactly once, and writes bounded batches. Immutable packed RGB buffers
+are passed to FSR as read-only byte views without a second Record-side image copy. A
+batch is flushed when any configured limit is reached:
 
 - item count;
-- conservative admitted byte count; or
+- exact encoded payload byte count; or
 - simulation-time span across sorted records in one generation.
 
 Generation changes close the current batch. Finalization always flushes the remaining
@@ -260,6 +270,24 @@ PYTHONPATH=/path/to/fastsim-next/src:../fastsim-recording-format/src:src \
 python -m mypy --config-file pyproject.toml
 python -m build
 ```
+
+Run the DROID joint-state functional gate on a separate short recording; do not reuse
+the position-only performance A/B. The source Run configuration must explicitly
+select both channels as shown in
+`acceptance/configs/record-droid-joint-state-explicit.yaml`:
+
+```bash
+PYTHONPATH=packages/fastsim-recording-format/src \
+python acceptance/scripts/validate_record_joint_state.py \
+  --config /path/to/exact-functional-run.yaml \
+  --fsr /path/to/committed-functional-run.fsr \
+  --report /path/to/joint-state-acceptance.json
+```
+
+This gate distinguishes manifest declarations from evidence: both position and
+velocity must have nonzero real record counts, and every decoded sample must match the
+locked DROID entity, float64 dtype, 13-element shape, units, byte length, and finite-
+value contract.
 
 The current package suite covers bounded overload and exact gaps, concurrent loss
 accounting, out-of-order concurrent source arrival, global ordered merge,

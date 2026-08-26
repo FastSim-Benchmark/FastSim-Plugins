@@ -135,9 +135,119 @@ class AppendOnlyLeasePort:
         self._lease.flush()
 
 
+class CoalescingAppendOnlyLeasePort:
+    """Bound and coalesce small writes while preserving direct payload writes.
+
+    FSR emits a prefix, canonical metadata, and payload as separate writes.  Small
+    byte-owned parts are copied into one bounded worker-local buffer.  Large parts
+    and views owned by an external immutable buffer (for example Core's RGB numpy
+    array) first drain that buffer and then pass through to the lease unchanged.
+
+    ``tell`` reports the logical accepted position, including buffered bytes.  A
+    drain or flush failure permanently fails the adapter so a partial append can
+    never be retried and duplicated.
+    """
+
+    __slots__ = ("_buffer", "_failed", "_max_buffer_bytes", "_port", "_position", "_started")
+
+    def __init__(self, lease: WorkerWriteLease, *, max_buffer_bytes: int = 1 << 20) -> None:
+        if type(max_buffer_bytes) is not int or max_buffer_bytes <= 0:
+            raise ValueError("max_buffer_bytes must be a positive exact integer")
+        self._port = AppendOnlyLeasePort(lease)
+        self._max_buffer_bytes = max_buffer_bytes
+        self._buffer = bytearray()
+        self._position = 0
+        self._started = False
+        self._failed = False
+
+    def write(self, data: bytes | bytearray | memoryview, /) -> int:
+        self._require_healthy()
+        view = memoryview(data)
+        if not view.c_contiguous:
+            raise ValueError("record output must be contiguous")
+        payload = view.cast("B")
+        amount = payload.nbytes
+        if amount == 0:
+            return 0
+
+        owner = payload.obj
+        write_direct = amount >= self._max_buffer_bytes or not isinstance(owner, bytes | bytearray)
+        if write_direct:
+            self._drain_buffer()
+            try:
+                count = self._port.write(payload)
+                if count == 0:
+                    raise OSError("output lease made no progress while writing")
+            except BaseException:
+                self._failed = True
+                raise
+            self._position += count
+            self._started = True
+            return count
+
+        if len(self._buffer) + amount > self._max_buffer_bytes:
+            self._drain_buffer()
+        self._buffer.extend(payload)
+        self._position += amount
+        self._started = True
+        return amount
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        self._require_healthy()
+        if self._started:
+            if whence == io.SEEK_CUR and offset == 0:
+                return self._position
+            if whence == io.SEEK_END and offset == 0:
+                return self._position
+            if whence == io.SEEK_SET and offset == self._position:
+                return self._position
+            raise OSError("append-only output cannot seek after the first write")
+        if (whence, offset) not in {
+            (io.SEEK_SET, 0),
+            (io.SEEK_CUR, 0),
+            (io.SEEK_END, 0),
+        }:
+            raise OSError("empty append-only output supports only offset zero")
+        return 0
+
+    def tell(self) -> int:
+        return self._position
+
+    def flush(self) -> None:
+        self._require_healthy()
+        self._drain_buffer()
+        try:
+            self._port.flush()
+        except BaseException:
+            self._failed = True
+            raise
+
+    def _drain_buffer(self) -> None:
+        if not self._buffer:
+            return
+        pending = self._buffer
+        self._buffer = bytearray()
+        view = memoryview(pending)
+        written = 0
+        try:
+            while written < view.nbytes:
+                count = self._port.write(view[written:])
+                if count == 0:
+                    raise OSError("output lease made no progress while draining coalesced writes")
+                written += count
+        except BaseException:
+            self._failed = True
+            raise
+
+    def _require_healthy(self) -> None:
+        if self._failed:
+            raise OSError("coalescing output is failed after an incomplete append")
+
+
 __all__ = (
     "AppendOnlyLeasePort",
     "BoundedReadbackLeasePort",
+    "CoalescingAppendOnlyLeasePort",
     "WorkerReadbackLease",
     "WorkerWriteLease",
 )

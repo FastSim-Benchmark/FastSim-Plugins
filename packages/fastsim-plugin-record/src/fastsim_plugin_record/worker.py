@@ -13,15 +13,16 @@ from types import MappingProxyType
 from typing import Any
 
 from fastsim.api.output import RunOutputValidationReceipt
-from fastsim_recording_format import FSRReader, FSRWriter, GapRecord
+from fastsim_recording_format import FAST_INTEGRITY_PROFILE, FSRReader, FSRWriter, GapRecord
 
 from .codecs import encode_portable_json
 from .config import BatchingConfig
+from .diagnostics import worker_failure_mapping
 from .lanes import BoundedLane
 from .model import CaptureItem, ImmutableEnvelope, StreamSpec, WorkerFailure
 from .ports import (
-    AppendOnlyLeasePort,
     BoundedReadbackLeasePort,
+    CoalescingAppendOnlyLeasePort,
     WorkerReadbackLease,
     WorkerWriteLease,
 )
@@ -31,6 +32,7 @@ from .ports import (
 class WriterSummary:
     last_record_sequence: int
     primary_integrity: str
+    integrity_profile: str
     command_replayable: bool
     bytes_written: int
     record_count: int
@@ -41,6 +43,13 @@ class WriterSummary:
     finalize_write_elapsed_s: float
     readback_validation_elapsed_s: float
     lane_metrics: Mapping[str, Mapping[str, object]]
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedCandidate:
+    candidate: CaptureItem | GapRecord
+    payload: bytes | memoryview | None
+    payload_size: int
 
 
 class RecordWorker:
@@ -82,6 +91,8 @@ class RecordWorker:
         self._completion: Mapping[str, Any] | None = None
         self._readback: WorkerReadbackLease | None = None
         self._cancelled = False
+        self._stage = "not_started"
+        self._failure_stage: str | None = None
         self._failure: WorkerFailure | None = None
         self._summary: WriterSummary | None = None
         self._validation_receipt: RunOutputValidationReceipt | None = None
@@ -98,6 +109,11 @@ class RecordWorker:
             return self._failure
 
     @property
+    def failure_stage(self) -> str | None:
+        with self._lock:
+            return self._failure_stage
+
+    @property
     def summary(self) -> WriterSummary | None:
         with self._lock:
             return self._summary
@@ -110,6 +126,21 @@ class RecordWorker:
     @property
     def is_alive(self) -> bool:
         return self._thread.is_alive()
+
+    def diagnostics(self) -> Mapping[str, object]:
+        with self._lock:
+            return {
+                "stage": self._stage,
+                "failure_stage": self._failure_stage,
+                "failure": worker_failure_mapping(self._failure),
+                "cancelled": self._cancelled,
+                "ready": self._ready.is_set(),
+                "written": self._written.is_set(),
+                "validated": self._validated.is_set(),
+                "thread_alive": self._thread.is_alive(),
+                "summary_available": self._summary is not None,
+                "validation_receipt_available": self._validation_receipt is not None,
+            }
 
     def start(self) -> None:
         self._thread.start()
@@ -165,14 +196,18 @@ class RecordWorker:
     def _run(self) -> None:
         write_closed = False
         try:
+            self._set_stage("lease_handoff")
             self._lease.handoff_to_worker(threading.get_ident())
-            port = AppendOnlyLeasePort(self._lease)
-            writer = FSRWriter(port)
+            port = CoalescingAppendOnlyLeasePort(self._lease)
+            writer = FSRWriter(port, integrity="fast")
+            self._set_stage("writer_initialize")
             self._initialize_writer(writer)
             self._ready.set()
+            self._set_stage("drain")
             self._drain_until_cut(writer, port)
             cut, completion = self._terminal_values()
             degraded = self._gap_count > 0 or any(lane.metrics().degraded for lane in self._lanes)
+            self._set_stage("finalize_write")
             finalize_started = time.monotonic_ns()
             writer.finalize(
                 completion=completion,
@@ -190,13 +225,16 @@ class RecordWorker:
                     readback_validation_elapsed_s=0.0,
                 )
             self._written.set()
+            self._set_stage("wait_readback")
             readback = self._wait_for_readback()
+            self._set_stage("readback_handoff")
             readback.handoff_to_worker(threading.get_ident())
+            self._set_stage("readback_validation")
             validation_started = time.monotonic_ns()
             try:
                 readback_port = BoundedReadbackLeasePort(readback)
                 reader = FSRReader(readback_port)
-                receipt = self._verify_readback(reader, readback_port)
+                receipt = self._verify_readback(reader)
                 with self._lock:
                     self._validation_receipt = receipt
             finally:
@@ -208,12 +246,15 @@ class RecordWorker:
                     degraded=degraded,
                     readback_validation_elapsed_s=validation_elapsed_s,
                 )
+            self._set_stage("complete")
             self._validated.set()
         except BaseException as error:
+            with self._lock:
+                failure_stage = self._stage
             if not write_closed:
                 with suppress(BaseException):
                     self._lease.close()
-            self._latch_failure(error)
+            self._latch_failure(error, stage=failure_stage)
             self._ready.set()
             self._written.set()
             self._validated.set()
@@ -237,13 +278,13 @@ class RecordWorker:
                 attributes=spec.attributes,
             )
 
-    def _drain_until_cut(self, writer: FSRWriter, port: AppendOnlyLeasePort) -> None:
+    def _drain_until_cut(self, writer: FSRWriter, port: CoalescingAppendOnlyLeasePort) -> None:
         pending: list[tuple[int, int, CaptureItem | GapRecord]] = []
         pending_bytes = 0
         ordinal = 0
         max_pending_items = sum(lane.max_items for lane in self._lanes)
         max_pending_bytes = sum(lane.max_bytes for lane in self._lanes)
-        batch: list[CaptureItem | GapRecord] = []
+        batch: list[_PreparedCandidate] = []
         batch_bytes = 0
         batch_generation: int | None = None
         batch_first_sim_time: float | None = None
@@ -306,8 +347,9 @@ class RecordWorker:
                         batch_last_sim_time = None
                     if not batch:
                         batch_generation = candidate_generation
-                    batch.append(candidate)
-                    batch_bytes += _candidate_bytes(candidate)
+                    prepared = self._prepare_candidate(candidate)
+                    batch.append(prepared)
+                    batch_bytes += prepared.payload_size
                     if candidate_sim_time is not None:
                         if batch_first_sim_time is None:
                             batch_first_sim_time = candidate_sim_time
@@ -355,23 +397,21 @@ class RecordWorker:
     def _flush_batch(
         self,
         writer: FSRWriter,
-        port: AppendOnlyLeasePort,
-        batch: Sequence[CaptureItem | GapRecord],
+        port: CoalescingAppendOnlyLeasePort,
+        batch: Sequence[_PreparedCandidate],
     ) -> None:
         if not batch:
             return
         started = time.monotonic_ns()
-        for candidate in batch:
-            self._write_candidate(writer, candidate)
+        for prepared in batch:
+            self._write_prepared(writer, prepared)
         port.flush()
         self._batch_write_elapsed_ns += time.monotonic_ns() - started
         self._batch_count += 1
 
-    def _write_candidate(self, writer: FSRWriter, candidate: CaptureItem | GapRecord) -> None:
+    def _prepare_candidate(self, candidate: CaptureItem | GapRecord) -> _PreparedCandidate:
         if isinstance(candidate, GapRecord):
-            writer.write_gap(candidate)
-            self._gap_count += 1
-            return
+            return _PreparedCandidate(candidate=candidate, payload=None, payload_size=0)
         try:
             spec = self._streams[candidate.stream_id]
         except KeyError as error:
@@ -387,6 +427,16 @@ class RecordWorker:
             raise RuntimeError(
                 f"encoded payload for {candidate.stream_id!r} exceeded its admitted conservative byte bound"
             )
+        return _PreparedCandidate(candidate=candidate, payload=payload, payload_size=payload_size)
+
+    def _write_prepared(self, writer: FSRWriter, prepared: _PreparedCandidate) -> None:
+        candidate = prepared.candidate
+        if isinstance(candidate, GapRecord):
+            writer.write_gap(candidate)
+            self._gap_count += 1
+            return
+        payload = prepared.payload
+        assert payload is not None
         writer.write_record(
             candidate.stream_id,
             record_sequence=candidate.record_sequence,
@@ -398,7 +448,7 @@ class RecordWorker:
             payload=payload,
         )
         self._record_count += 1
-        self._payload_bytes += payload_size
+        self._payload_bytes += prepared.payload_size
 
     def _build_summary(
         self,
@@ -429,6 +479,7 @@ class RecordWorker:
         return WriterSummary(
             last_record_sequence=cut,
             primary_integrity="degraded" if degraded else "complete",
+            integrity_profile=FAST_INTEGRITY_PROFILE,
             command_replayable=self._critical_streams_complete(),
             bytes_written=self._lease.bytes_written,
             record_count=self._record_count,
@@ -459,7 +510,6 @@ class RecordWorker:
     def _verify_readback(
         self,
         reader: FSRReader,
-        port: BoundedReadbackLeasePort,
     ) -> RunOutputValidationReceipt:
         summary = self.summary
         if summary is None:
@@ -475,7 +525,6 @@ class RecordWorker:
             or footer.gap_count != summary.gap_count
         ):
             raise RuntimeError("Record readback footer differs from the writer summary")
-        content_sha256 = _hash_complete_readback(port, reader.file_size)
         footer_identity = encode_portable_json(
             {
                 "canonical_profile": footer.canonical_profile,
@@ -484,6 +533,7 @@ class RecordWorker:
                 "content_sha256": footer.content_sha256,
                 "format": footer.format,
                 "index_sha256": footer.index_sha256,
+                "integrity_profile": footer.integrity_profile,
                 "last_record_sequence": footer.last_record_sequence,
                 "primary_integrity": footer.primary_integrity,
             }
@@ -492,7 +542,7 @@ class RecordWorker:
             validator_schema="fastsim-fsr-validation/1",
             validation_profile="full-file-and-inventory",
             validated_bytes=reader.file_size,
-            content_sha256=content_sha256,
+            content_sha256=reader.file_sha256,
             footer_identity=f"sha256:{hashlib.sha256(footer_identity).hexdigest()}",
         )
 
@@ -506,11 +556,17 @@ class RecordWorker:
             if failure is not None:
                 raise failure
 
-    def _latch_failure(self, error: BaseException) -> None:
+    def _set_stage(self, stage: str) -> None:
+        with self._lock:
+            self._stage = stage
+
+    def _latch_failure(self, error: BaseException, *, stage: str) -> None:
         message = str(error).strip() or type(error).__name__
         with self._lock:
             if self._failure is None:
                 self._failure = WorkerFailure(type(error).__name__.upper(), message[:4096])
+                self._failure_stage = stage
+                self._stage = "failed"
 
 
 def _first_sequence(value: CaptureItem | GapRecord) -> int:
@@ -529,21 +585,6 @@ def _candidate_clock(value: CaptureItem | GapRecord) -> tuple[int, float | None]
     if isinstance(value, CaptureItem):
         return value.generation, value.sim_time_s
     return value.generation, None
-
-
-def _hash_complete_readback(port: BoundedReadbackLeasePort, size_bytes: int) -> str:
-    digest = hashlib.sha256()
-    port.seek(0)
-    remaining = size_bytes
-    while remaining:
-        chunk = port.read(min(1 << 20, remaining))
-        if not chunk:
-            raise OSError("sealed readback ended before its declared size")
-        digest.update(chunk)
-        remaining -= len(chunk)
-    if port.tell() != size_bytes:
-        raise OSError("sealed readback validation consumed an unexpected byte count")
-    return digest.hexdigest()
 
 
 def _freeze_manifest(value: Mapping[str, Any]) -> Mapping[str, Any]:
