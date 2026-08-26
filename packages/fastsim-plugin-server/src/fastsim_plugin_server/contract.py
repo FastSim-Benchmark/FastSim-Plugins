@@ -10,7 +10,7 @@ import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 JsonScalar = str | int | float | bool | None
@@ -195,6 +195,14 @@ class ServerSettings:
     max_run_artifacts: int = 256
     max_run_artifact_bytes: int = 8 * 1024 * 1024 * 1024
     max_run_artifact_preview_bytes: int = 64 * 1024 * 1024
+    media_mode: Literal["webrtc", "snapshot", "auto"] = "auto"
+    quiet_access_log: bool = False
+    max_realtime_sessions: int = 32
+    max_realtime_tickets: int = 1024
+    max_cameras_per_session: int = 8
+    realtime_heartbeat_interval_s: float = 15.0
+    realtime_heartbeat_ack_timeout_s: float = 10.0
+    realtime_heartbeat_miss_limit: int = 2
     run_output_session: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -285,6 +293,25 @@ class ServerSettings:
             raise ValueError("max_run_artifact_preview_bytes must be between 1 byte and 256 MiB")
         if self.max_run_artifact_preview_bytes > self.max_run_artifact_bytes:
             raise ValueError("max_run_artifact_preview_bytes cannot exceed max_run_artifact_bytes")
+        if self.media_mode not in {"webrtc", "snapshot", "auto"}:
+            raise ValueError("media_mode must be 'webrtc', 'snapshot', or 'auto'")
+        if type(self.quiet_access_log) is not bool:
+            raise TypeError("quiet_access_log must be boolean")
+        if type(self.max_realtime_sessions) is not int or not 1 <= self.max_realtime_sessions <= 1024:
+            raise ValueError("max_realtime_sessions must be between 1 and 1024")
+        if type(self.max_realtime_tickets) is not int or not 16 <= self.max_realtime_tickets <= 100_000:
+            raise ValueError("max_realtime_tickets must be between 16 and 100000")
+        if type(self.max_cameras_per_session) is not int or not 1 <= self.max_cameras_per_session <= 8:
+            raise ValueError("max_cameras_per_session must be between 1 and 8")
+        if not 1.0 <= self.realtime_heartbeat_interval_s <= 60.0:
+            raise ValueError("realtime_heartbeat_interval_s must be between 1 and 60 seconds")
+        if not 0.5 <= self.realtime_heartbeat_ack_timeout_s <= 30.0:
+            raise ValueError("realtime_heartbeat_ack_timeout_s must be between 0.5 and 30 seconds")
+        if (
+            type(self.realtime_heartbeat_miss_limit) is not int
+            or not 1 <= self.realtime_heartbeat_miss_limit <= 10
+        ):
+            raise ValueError("realtime_heartbeat_miss_limit must be between 1 and 10")
         if not is_loopback_host(self.host) and self.bearer_token is None:
             raise ValueError("a non-loopback bind requires a bearer token")
 

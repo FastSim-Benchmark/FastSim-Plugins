@@ -19,7 +19,17 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-包版本 `0.5.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
+使用浏览器工作台的实时相机画面时，请安装可选 WebRTC 依赖：
+
+```bash
+python -m pip install './packages/fastsim-plugin-server[webrtc]'
+```
+
+`--media-mode webrtc` 会强制要求该依赖；缺少时会返回准确的安装命令，而不是静默
+降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
+告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
+
+包版本 `0.6.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
 
 ## 启动一个 Run
 
@@ -109,6 +119,8 @@ Run。`target_state` 默认是 `running`；`prepared` 会进入并准备 FastSim
 | `--max-binary-requests N` | 限制相机、流体、几何和产物二进制并发；默认 `4` |
 | `--host` / `--port` | 设置监听地址；默认 `127.0.0.1:8000` |
 | `--browser-origin ORIGIN` | 允许一个独立 Web Client 的精确源；可重复指定；默认关闭 |
+| `--media-mode webrtc\|snapshot\|auto` | 强制 WebRTC、显式 JPEG 快照，或允许带告警的兼容回退 |
+| `--quiet-access-log` | 关闭重复 HTTP access log，同时保留 FastSim 诊断信息 |
 
 第一个负责启动 Run 的生命周期或控制请求会延迟打开 FastSim；只读数据接口绝不会
 触发启动。即使 FastSim 本身未显式指定 `--timeout`，这一步仍有独立硬截止时间。启动器同时会给

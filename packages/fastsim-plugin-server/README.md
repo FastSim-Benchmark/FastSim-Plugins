@@ -22,7 +22,18 @@ python -m pip install ./packages/fastsim-plugin-server
 fastsim-server --help
 ```
 
-Package version `0.5.0` extends the additive HTTP v1 surface; it does not imply
+Install the optional real-time camera transport when using the browser workbench:
+
+```bash
+python -m pip install './packages/fastsim-plugin-server[webrtc]'
+```
+
+`--media-mode webrtc` requires that extra and fails with the exact installation
+command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG frame
+requests. `--media-mode auto` advertises and warns about any compatibility fallback.
+Run state still uses the persistent WebSocket session in every media mode.
+
+Package version `0.6.0` extends the additive HTTP v1 surface; it does not imply
 that a package has been published to PyPI.
 
 ## Start one Run
@@ -120,6 +131,8 @@ Useful launch options:
 | `--max-binary-requests N` | Bound concurrent camera, fluid, geometry, and artifact responses; default `4` |
 | `--host` / `--port` | Select the listener; default `127.0.0.1:8000` |
 | `--browser-origin ORIGIN` | Allow one exact independent Web Client origin; repeat as needed; disabled by default |
+| `--media-mode webrtc\|snapshot\|auto` | Require WebRTC, request explicit JPEG snapshots, or allow a warned compatibility fallback |
+| `--quiet-access-log` | Suppress repetitive HTTP access lines while retaining FastSim diagnostics |
 
 The first lifecycle or control request that owns Run startup opens FastSim
 lazily; read-only data routes never trigger startup. This step always has an

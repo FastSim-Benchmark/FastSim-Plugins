@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import math
 import os
 import re
@@ -14,7 +15,7 @@ from dataclasses import replace
 from enum import Enum
 from typing import Annotated, Any, Literal, NoReturn, TypeVar
 
-from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -70,10 +71,13 @@ from .contract import (
     RgbFrame,
     RunApplicationFactory,
     ServerSettings,
+    normalize_browser_origin,
 )
 from .gateway import HttpGateway
 from .launch import LaunchSourceError, LaunchSourceStore
 from .logs import ServerLogBuffer
+from .media import select_media_transport
+from .media_broker import CameraBrokerPool
 from .models import (
     ApiErrorResponse,
     EmptyRequest,
@@ -95,6 +99,9 @@ from .operations import (
     RegistryFullError,
     request_fingerprint,
 )
+from .realtime import CHANNEL_STREAMS, RealtimeHub, Sample
+from .realtime_protocol import REALTIME_SCHEMA, TICKET_SCHEMA
+from .tickets import TicketPrincipal
 
 API_VERSION = "fastsim-http/1"
 _ENTITY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$"
@@ -103,7 +110,9 @@ _FLUID_ENTITY_PATTERN = r"^fluids\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
 _QUERY_ITEM_LIMIT = 256
 _PLUGIN_EVENT_HISTORY_LIMIT = 10_000
 _GEOMETRY_RANGE_LIMIT_BYTES = 64 * 1024 * 1024
+_LOGGER = logging.getLogger("fastsim.server")
 _EmptyBody = Annotated[EmptyRequest | None, Body()]
+_RealtimeTicketBody = Annotated[dict[str, Any], Body()]
 _StepBody = Annotated[StepRequest | None, Body()]
 _IdempotencyHeader = Annotated[str | None, Header(alias="Idempotency-Key")]
 _RequiredIdempotencyHeader = Annotated[str, Header(alias="Idempotency-Key")]
@@ -345,12 +354,37 @@ class _ServerController:
         self._plugin_log_run_id: str | None = None
         self._plugin_host_log_state: str | None = None
         self._plugin_failure_log_keys: set[tuple[str, str, str]] = set()
+        self.media = select_media_transport(settings.media_mode)
+        self.camera_brokers = CameraBrokerPool(
+            application_getter=lambda: self.application,
+            one_shot_reader=self._realtime_camera_read,
+            normalizer=_rgb_frame,
+        )
+        self.realtime = RealtimeHub(
+            settings=settings,
+            media=self.media,
+            sample_source=self._realtime_sample,
+            generation_source=self._realtime_generation,
+            broker_pool=self.camera_brokers,
+        )
 
     async def open(self) -> None:
         # Listening and health checks do not create an application loop or open
         # a simulator.  The first Run/read/control operation enters the public
         # facade under one lock.
         self.live = True
+        if self.media.fallback_reason is not None:
+            warning = (
+                "FastSim Server is using snapshot compatibility media; "
+                f"{self.media.fallback_reason['message']}"
+            )
+            _LOGGER.warning(warning)
+            await self.emit_log(
+                level="warning",
+                source="server.media",
+                event="media.compatibility_mode",
+                message=warning,
+            )
         await self.emit_log(
             level="info",
             source="server",
@@ -402,6 +436,78 @@ class _ServerController:
                 and not self._application_closed
             )
         )
+
+    def _realtime_generation(self) -> tuple[int, str | None]:
+        return self._slot_generation, _safe_run_id(self._application)
+
+    async def _realtime_camera_read(self, entity_id: str, timeout: float | None) -> RgbFrame:
+        async with self.data_plane_read():
+            await _ensure_query_open(self)
+            provider = getattr(self.application, "camera_rgb", None)
+            if not callable(provider):
+                raise ApiError(501, "capability_unavailable", "camera RGB is unavailable in this Run")
+            frame = _rgb_frame(await _call_entity_query(self, provider, entity_id, timeout))
+            _require_frame_entity(frame.entity_id, entity_id, "camera")
+            return frame
+
+    async def _realtime_sample(self, stream: str, options: Mapping[str, object]) -> Sample:
+        generation = self._slot_generation
+        if stream == "run":
+            value = {"launch": self.launch_status(), "run": await _realtime_run_document(self)}
+            return Sample(value=value, generation=0)
+        if stream == "operation":
+            value = await self.operations.list_operations(offset=0, limit=200)
+            return Sample(value=value, generation=0)
+        if stream == "log":
+            await self.refresh_plugin_logs()
+            value = await self.logs.page(after_sequence=0, limit=500, wait_s=0.0)
+            return Sample(value=value, generation=0)
+        if stream == "scene/scenario":
+            scenario = await _scenario(self)
+            value = {"scene": _portable_json(_scenario_value(scenario, "scene")), "digest": _scenario_digest(scenario)}
+            return Sample(value=value, generation=generation, run_id=_safe_run_id(self._application))
+        async with self.data_plane_read():
+            if stream == "state":
+                await _ensure_query_open(self)
+                value = {"state": _portable_json(await _invoke_query(self, self.application.state))}
+            elif stream == "control_state":
+                await _ensure_query_open(self)
+                method = getattr(self.application.control, "state", None)
+                if not callable(method):
+                    raise ApiError(501, "capability_unavailable", "control state is unavailable in this Run")
+                value = {"state": _portable_json(await _call_with_query_timeout(self, method, None))}
+            elif stream == "scene/catalog":
+                entity_ids = options.get("entity_ids")
+                query = _scene_query(
+                    entity_id=list(entity_ids) if isinstance(entity_ids, list) else None,
+                    link_id=None,
+                    kind=None,
+                    enabled=None,
+                )
+                raw = await _optional_read(self, "scene", "catalog", query)
+                response = _catalog_response(raw, "entities", offset=0, limit=100)
+                value = json.loads(bytes(response.body))
+            elif stream == "scene/state":
+                entity_ids = options.get("entity_ids")
+                query = _scene_query(
+                    entity_id=list(entity_ids) if isinstance(entity_ids, list) else None,
+                    link_id=None,
+                    kind=None,
+                    enabled=None,
+                )
+                raw = await _optional_read(self, "scene", "state", query)
+                value = {"state": _portable_json(raw)}
+            elif stream == "plugin/status":
+                value = {"status": _portable_json(await _optional_application_call(self, "plugin_status"))}
+            elif stream == "plugin/event":
+                raw = await _optional_application_call(self, "plugin_events")
+                if not isinstance(raw, (list, tuple)):
+                    raise ApiError(501, "portable_codec_unavailable", "plugin events are not a bounded sequence")
+                value = {"events": [_portable_json(item) for item in raw[-200:]]}
+            else:
+                raise ApiError(501, "capability_unavailable", f"realtime stream '{stream}' is unavailable")
+        metadata = _realtime_metadata(value, generation, _safe_run_id(self._application))
+        return Sample(value=value, **metadata)
 
     def launch_status(self) -> dict[str, object]:
         if self._quarantined:
@@ -735,6 +841,7 @@ class _ServerController:
         async with self._shutdown_lock:
             if not self.live:
                 return
+            await self.realtime.close()
             await self.begin_read_barrier()
             async with self._mutation_lock:
                 self.ready = False
@@ -893,6 +1000,7 @@ class _ServerController:
                         "the next Run artifact generation could not be created",
                     ) from None
             self._slot_generation = slot_generation
+            await self.realtime.generation_changed(slot_generation)
             self._lifecycle_transition = "launch"
             self.lifecycle_state = "launching"
             self.ready = False
@@ -1322,7 +1430,7 @@ class _ServerController:
         prior_ready = self.ready
         prior_draining = self._draining
 
-        async def run(_: OperationContext) -> dict[str, object]:
+        async def run(_context: OperationContext) -> dict[str, object]:
             terminal_action = action in {"stop", "close"}
             quiescing_action = action in {"reset", "stop", "close"}
             lifecycle_invoked = False
@@ -1581,7 +1689,7 @@ def create_http_app(
         responses=_COMMON_ERROR_RESPONSES,
     )
     api.state.fastsim_controller = controller
-    api.add_middleware(HttpGateway, settings=actual_settings)
+    api.add_middleware(HttpGateway, settings=actual_settings, realtime=controller.realtime)
 
     async def data_plane_read_lease() -> AsyncIterator[None]:
         async with controller.data_plane_read():
@@ -1671,6 +1779,8 @@ def create_http_app(
                 "openapi": "/api/v1/openapi.json",
                 "docs": "/api/v1/docs",
                 "capabilities": "/api/v1/capabilities",
+                "realtime_ticket": "/api/v1/realtime/tickets",
+                "realtime_websocket": "/api/v1/realtime",
                 "launch": "/api/v1/launch",
                 "run_artifacts": "/api/v1/run/artifacts",
                 "control_idempotency_key_required": True,
@@ -1716,6 +1826,54 @@ def create_http_app(
     )
     async def capabilities() -> JSONResponse:
         return _json_response(_capability_document(controller))
+
+    @api.post("/api/v1/realtime/tickets", status_code=201, response_model=dict[str, object])
+    async def realtime_ticket(
+        request: Request,
+        payload: _RealtimeTicketBody,
+        origin: str | None = Header(default=None, alias="Origin"),
+    ) -> JSONResponse:
+        if origin is None:
+            raise ApiError(403, "browser_origin_forbidden", "realtime tickets require one exact allowed Origin")
+        try:
+            normalized_origin = normalize_browser_origin(origin)
+        except (TypeError, ValueError):
+            raise ApiError(
+                403,
+                "browser_origin_forbidden",
+                "realtime tickets require one exact allowed Origin",
+            ) from None
+        if payload.get("schema") != TICKET_SCHEMA or payload.get("protocol") != REALTIME_SCHEMA:
+            raise ApiError(422, "invalid_request", "the request does not match fastsim-realtime-ticket/1")
+        client_id = payload.get("client_id")
+        if type(client_id) is not str or not 1 <= len(client_id.encode("utf-8")) <= 256:
+            raise ApiError(422, "invalid_request", "client_id must contain 1 to 256 UTF-8 bytes")
+        principal = getattr(request.state, "auth_principal", "loopback")
+        ticket = await controller.realtime.tickets.mint(
+            TicketPrincipal(
+                client_id=client_id,
+                origin=normalized_origin,
+                protocol=REALTIME_SCHEMA,
+                principal=principal,
+            )
+        )
+        return _json_response(
+            {
+                "schema": TICKET_SCHEMA,
+                "ticket": ticket,
+                "expires_in_s": int(controller.realtime.tickets.ttl_s),
+                "websocket_endpoint": "/api/v1/realtime",
+            },
+            status=201,
+        )
+
+    @api.websocket("/api/v1/realtime")
+    async def realtime_session(websocket: WebSocket) -> None:
+        origin = websocket.scope.get("state", {}).get("fastsim_realtime_origin")
+        if type(origin) is not str:
+            await websocket.close(code=4403, reason="forbidden Origin")
+            return
+        await controller.realtime.serve(websocket, origin=origin)
 
     @api.get(
         "/api/v1/launch",
@@ -2670,7 +2828,18 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "contacts": False,
             "deformable_state": False,
             "entity_mutation": False,
-            "continuous_subscriptions": False,
+            "continuous_subscriptions": True,
+            "realtime": {
+                "enabled": True,
+                "protocol": REALTIME_SCHEMA,
+                "ticket_endpoint": "/api/v1/realtime/tickets",
+                "websocket_endpoint": "/api/v1/realtime",
+                "channels": list(CHANNEL_STREAMS),
+                "heartbeat_interval_s": controller.settings.realtime_heartbeat_interval_s,
+            },
+            "media": controller.media.capability_document(
+                max_cameras=controller.settings.max_cameras_per_session,
+            ),
             "logs": True,
             "log_capacity": controller.settings.max_log_entries,
             "metrics": False,
@@ -2692,6 +2861,59 @@ def _run_metadata(controller: _ServerController) -> dict[str, JsonValue]:
     if controller._lifecycle_transition is not None:
         info["lifecycle_transition"] = controller._lifecycle_transition
     return info
+
+
+async def _realtime_run_document(controller: _ServerController) -> dict[str, JsonValue]:
+    """Use the exact portable fields exposed by ``GET /api/v1/run``."""
+
+    info = _run_metadata(controller)
+    if (
+        not controller.data_plane_lifecycle_stable
+        or controller._lifecycle_transition is not None
+        or not controller.application_opened
+        or not controller.ready
+    ):
+        return info
+    try:
+        async with controller.data_plane_read():
+            provider = getattr(controller.application, "run_info", None)
+            if callable(provider):
+                portable = _portable_json(await _await_query(controller, provider()))
+                if isinstance(portable, dict):
+                    for key in ("run_id", "plan_digest", "name", "backend", "generation", "tick"):
+                        if key in portable:
+                            info[key] = portable[key]
+            else:
+                run_id = getattr(controller.application, "run_id", None)
+                plan_digest = getattr(controller.application, "plan_digest", None)
+                if isinstance(run_id, str):
+                    info["run_id"] = run_id
+                if isinstance(plan_digest, str):
+                    info["plan_digest"] = plan_digest
+    except ApiError as exc:
+        if exc.code != "data_plane_unavailable":
+            raise
+    return info
+
+
+def _realtime_metadata(value: object, generation: int, run_id: str | None) -> dict[str, Any]:
+    candidates: list[Mapping[str, object]] = []
+    if isinstance(value, Mapping):
+        candidates.append(value)
+        candidates.extend(item for item in value.values() if isinstance(item, Mapping))
+
+    def first(name: str) -> object | None:
+        return next((candidate[name] for candidate in candidates if name in candidate), None)
+
+    tick = first("tick")
+    sim_time = first("sim_time_s")
+    exact_run_id = first("run_id")
+    return {
+        "generation": generation,
+        "run_id": exact_run_id if type(exact_run_id) is str else run_id,
+        "tick": tick if type(tick) is int and tick >= 0 else None,
+        "sim_time_s": sim_time if type(sim_time) is float and math.isfinite(sim_time) and sim_time >= 0.0 else None,
+    }
 
 
 def _close_material_output_policy(material: LaunchMaterial) -> None:

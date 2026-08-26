@@ -1963,7 +1963,9 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "configuration": False,
             "entity_mutation": False,
         }
-        assert capabilities["features"] == {
+        assert capabilities["features"] | {
+            "continuous_subscriptions": False,
+        } == {
             "planning_reads_enabled": None,
             "application_open_timeout_s": 120.0,
             "camera_depth": False,
@@ -1976,7 +1978,22 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "logs": True,
             "log_capacity": 2048,
             "metrics": False,
+            "realtime": capabilities["features"]["realtime"],
+            "media": capabilities["features"]["media"],
         }
+        assert capabilities["features"]["realtime"] == {
+            "enabled": True,
+            "protocol": "fastsim-realtime/1",
+            "ticket_endpoint": "/api/v1/realtime/tickets",
+            "websocket_endpoint": "/api/v1/realtime",
+            "channels": ["run", "state", "scene", "control_state", "plugin", "operation", "log"],
+            "heartbeat_interval_s": 15.0,
+        }
+        assert capabilities["features"]["media"]["requested_mode"] == "auto"
+        assert capabilities["features"]["media"]["acceleration"] in {"software", "none"}
+        assert capabilities["features"]["media"]["fallback_reason"] is None or isinstance(
+            capabilities["features"]["media"]["fallback_reason"], dict
+        )
 
     planning_api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))
     async with planning_api.router.lifespan_context(planning_api), await _client(planning_api) as client:

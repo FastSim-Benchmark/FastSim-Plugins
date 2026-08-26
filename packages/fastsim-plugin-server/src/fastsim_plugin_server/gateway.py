@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -15,6 +16,7 @@ from urllib.parse import urlsplit
 from starlette.routing import Match
 
 from .contract import ServerSettings, is_loopback_host, normalize_browser_origin
+from .realtime_protocol import WEBSOCKET_SUBPROTOCOL
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -45,15 +47,19 @@ _CORS_EXPOSE_HEADERS = (
 class HttpGateway:
     """Small ASGI gateway that runs before FastAPI parses request bodies."""
 
-    def __init__(self, app: Any, settings: ServerSettings) -> None:
+    def __init__(self, app: Any, settings: ServerSettings, realtime: Any | None = None) -> None:
         self._app = app
         self._settings = settings
+        self._realtime = realtime
         self._capacity_lock = asyncio.Lock()
         self._in_flight = 0
         self._body_bytes_lock = asyncio.Lock()
         self._buffered_body_bytes = 0
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "websocket":
+            await self._websocket(scope, receive, send)
+            return
         if scope.get("type") != "http":
             await self._app(scope, receive, send)
             return
@@ -121,6 +127,12 @@ class HttpGateway:
                 authenticate=True,
             )
             return
+        principal = (
+            "bearer:" + hashlib.sha256(self._settings.bearer_token.encode("utf-8")).hexdigest()
+            if self._settings.bearer_token is not None
+            else "loopback"
+        )
+        scope.setdefault("state", {})["auth_principal"] = principal
 
         if not await self._try_enter():
             await _send_error(
@@ -135,6 +147,57 @@ class HttpGateway:
             await self._dispatch(scope, receive, response_send, headers, request_id)
         finally:
             await self._leave()
+
+    async def _websocket(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("path") != "/api/v1/realtime":
+            await self._app(scope, receive, send)
+            return
+        if self._realtime is None:
+            await _close_websocket(send, 4408, "realtime_unavailable")
+            return
+        converted = {
+            **scope,
+            "scheme": "https" if scope.get("scheme") == "wss" else "http",
+        }
+        if not _browser_request_host_is_trusted(converted, self._settings):
+            await _close_websocket(send, 4403, "forbidden Host authority")
+            return
+        exposed = not is_loopback_host(self._settings.host) or not _scope_server_is_loopback(scope)
+        if exposed and scope.get("scheme") != "wss":
+            await _close_websocket(send, 4403, "non-loopback WebSocket access requires WSS")
+            return
+        origins = _header_values(scope, b"origin")
+        if len(origins) != 1:
+            await _close_websocket(send, 4403, "one exact Origin is required")
+            return
+        try:
+            origin = normalize_browser_origin(origins[0])
+        except (TypeError, ValueError):
+            await _close_websocket(send, 4403, "the WebSocket Origin is invalid")
+            return
+        if not _origin_matches_request(converted, origin) and origin not in self._settings.browser_origins:
+            await _close_websocket(send, 4403, "the WebSocket Origin is not allowed")
+            return
+        fetch_sites = _header_values(scope, b"sec-fetch-site")
+        if fetch_sites:
+            self_origin = _origin_matches_request(converted, origin)
+            allowed = {"none", "same-origin"} if self_origin else {"cross-site", "same-site"}
+            if len(fetch_sites) != 1 or fetch_sites[0].strip().lower() not in allowed:
+                await _close_websocket(send, 4403, "inconsistent WebSocket Fetch Metadata")
+                return
+        fetch_modes = _header_values(scope, b"sec-fetch-mode")
+        if fetch_modes and (len(fetch_modes) != 1 or fetch_modes[0].strip().lower() != "websocket"):
+            await _close_websocket(send, 4403, "inconsistent WebSocket Fetch Metadata")
+            return
+        protocols = tuple(scope.get("subprotocols", ()))
+        if protocols != (WEBSOCKET_SUBPROTOCOL,):
+            await _close_websocket(send, 4400, "the sole subprotocol must be fastsim.realtime.v1")
+            return
+        if not await self._realtime.has_capacity():
+            await _close_websocket(send, 1013, "realtime session capacity exhausted")
+            return
+        scope.setdefault("state", {})["fastsim_realtime_origin"] = origin
+        await self._app(scope, receive, send)
 
     async def _preflight(
         self,
@@ -700,6 +763,10 @@ async def _send_error(
         }
     )
     await send({"type": "http.response.body", "body": payload})
+
+
+async def _close_websocket(send: Callable[[dict[str, Any]], Awaitable[None]], code: int, reason: str) -> None:
+    await send({"type": "websocket.close", "code": code, "reason": reason[:123]})
 
 
 __all__ = ("HttpGateway",)

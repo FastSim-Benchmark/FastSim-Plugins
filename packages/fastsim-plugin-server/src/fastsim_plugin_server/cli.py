@@ -131,6 +131,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=4,
         help="concurrent camera, fluid, or geometry byte reads (default: 4)",
     )
+    parser.add_argument(
+        "--media-mode",
+        choices=("webrtc", "snapshot", "auto"),
+        default="auto",
+        help="camera transport: require WebRTC, explicit snapshots, or warned automatic fallback (default: auto)",
+    )
+    parser.add_argument(
+        "--quiet-access-log",
+        action="store_true",
+        help="disable Uvicorn's per-request access log; structured Server logs remain available",
+    )
     return parser
 
 
@@ -199,8 +210,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             planning_reads_enabled=args.planning_reads,
             launch_roots=launch_roots,
             run_output_root=args.output_root,
+            media_mode=args.media_mode,
+            quiet_access_log=args.quiet_access_log,
         )
     except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
+
+    try:
+        from .media import MediaDependencyError, select_media_transport
+
+        select_media_transport(settings.media_mode)
+    except MediaDependencyError as exc:
         parser.error(str(exc))
 
     try:
@@ -338,7 +358,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             reload=False,
             proxy_headers=False,
             server_header=False,
-            access_log=True,
+            access_log=not settings.quiet_access_log,
             ssl_certfile=None if args.tls_cert_file is None else str(args.tls_cert_file),
             ssl_keyfile=None if args.tls_key_file is None else str(args.tls_key_file),
         )

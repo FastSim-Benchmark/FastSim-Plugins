@@ -16,7 +16,7 @@ from fastsim_plugin_server.models import ServerPathLaunchSource
 
 def test_public_version_matches_package_metadata() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == project["project"]["version"] == "0.5.0"
+    assert __version__ == project["project"]["version"] == "0.6.0"
     assert "fastsim==0.1.0a12" in project["project"]["dependencies"]
 
 
