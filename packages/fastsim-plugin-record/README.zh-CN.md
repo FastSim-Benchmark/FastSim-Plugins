@@ -12,12 +12,17 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.3` 将 Record 对齐到 FastSim Core `0.1.0a12` 和
-`fastsim-recording-format==0.2.0`。
+`0.3.4` 将 Record 对齐到 FastSim Core `0.1.0a12` 和
+`fastsim-recording-format[images]==0.2.2`。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
 由独立集成门禁继续跟踪。
+
+相机 RGB 现在默认使用 JPEG quality 92 和 4:4:4 色度采样，以显著降低普通仿真数据的
+体积，同时保留高质量 RGB 信号。需要逐像素一致时，只需增加一行 `encoding: png` 即可
+选择无损 PNG。两种编码都只在 Record worker 内执行，采集回调和物理线程不会编码图像。
+深度、分割、法线及其他数值传感器通道不会进入 RGB JPEG 编码器。
 
 `0.3.3` 对每个全局有序 item 只编码一次，并按实际编码 payload 大小触发 batch 字节
 阈值，不再使用用于队列准入的保守估算。这样小型 lifecycle 事件不会制造数百次无效
@@ -31,7 +36,7 @@ frame 损坏、截断、序列、gap、index、footer 与原子提交检查；�
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
 描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
-的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.2`，新编译默认选择 `0.3.3`。
+的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.3`，新编译默认选择 `0.3.4`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -45,8 +50,8 @@ generation 到标定摘要和 profile 的对应关系。
 
 ```bash
 python -m pip install "fastsim==0.1.0a12" \
-  "fastsim-recording-format==0.2.0" \
-  "fastsim-plugin-record==0.3.3"
+  "fastsim-recording-format[images]==0.2.2" \
+  "fastsim-plugin-record==0.3.4"
 ```
 
 从源码安装：
@@ -125,6 +130,7 @@ plugins:
             quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
             required: true
             every_n_samples: 1
+            # 不写 encoding 和 quality 时，默认使用 JPEG quality 92。
       queues:
         critical:
           max_items: 4096
@@ -153,6 +159,26 @@ plugins:
 `cameras.overview.extrinsics.quaternion_xyzw` 四条流。采样频率通过 Core 的
 `runtime.sensor_hz` 和 `rate_policy` 配置，并在分配全局记录序号之前生效。因此本版本将
 `every_n_samples` 固定为 `1`；大于 `1` 的值会在校验阶段失败，不会制造序号空洞。
+
+省略 `encoding` 时默认就是 JPEG。只有需要 RGB 像素逐点无损时才配置 PNG：
+
+```yaml
+cameras:
+  overview:
+    # 通道与标定字段保持不变。
+    rgb: sensors.overview.camera.rgb
+    intrinsics: sensors.overview.camera.intrinsics
+    translation: sensors.overview.camera.extrinsics.translation
+    quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+    required: true
+    every_n_samples: 1
+    encoding: png
+```
+
+JPEG 的 `quality` 可选，必须是 1 到 100 的整数，默认值为 92。PNG 始终无损，因此出现
+`quality` 会直接报配置错误。FSR 流会明确记录 media type、payload codec、图像尺寸、
+色彩空间、是否有损、quality、JPEG 色度策略和 PNG 无损压缩级别，离线读取器无需猜测
+实际表示。PNG 使用无损 level 1，优先保证持续录制吞吐。
 
 当前 `lifecycle`、`events` 和 `control` 必须保持为 `true`，因为全局捕获 source mask 会在
 插件启动前编译。postprocessor 和 `preserve_incomplete: false` 会在 `prepare` 阶段明确
@@ -184,8 +210,8 @@ Observation 均从全局录制序号 `1` 申请原子的“历史 + 实时”订
 元数据，不参与持久化连续性判断。
 
 唯一的 worker 线程持有不透明写 lease，按照全局序号合并三个 lane，在 worker 内只编码一次并
-执行有界批写。不可变的紧凑 RGB 缓冲区通过只读字节视图交给 FSR，Record 不会再复制一份
-整帧图像。以下任意阈值达到时都会 flush：
+执行有界批写。采集路径只传递不可变紧凑 RGB 缓冲区；JPEG/PNG 转换及其所需的 worker 侧
+缓冲分配只会在队列准入之后发生。以下任意阈值达到时都会 flush：
 
 - item 数量；
 - 实际编码后的 payload 字节数；
@@ -264,7 +290,8 @@ python acceptance/scripts/validate_record_joint_state.py \
 shape、单位、字节长度和有限值契约。
 
 当前测试覆盖有界过载与精确 gap、并发丢失记账、并发 source 乱序到达、全局有序合并、
-逐通道 reset barrier、RGB 无二次复制的 worker 编码、RGB/内参/平移/四元数完整 FSR 输出、
+逐通道 reset barrier、默认 JPEG 与显式 PNG 的 worker 编码、旧 raw-RGB 解码兼容、
+RGB/内参/平移/四元数完整 FSR 输出、
 关闭相机时零 media lane、reset generation 定位、四类 batch flush、慢盘和停滞写入、仅
 worker 编码、真实 Core source 的启动历史回放、精确
 终止切面、正常/失败/取消/停止四类结束、required finalizer 优先级、finalizer 超时、捕获故障

@@ -13,12 +13,19 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.3` aligns Record with FastSim Core `0.1.0a12` and
-`fastsim-recording-format==0.2.0`. It uses Core's exact
+Version `0.3.4` aligns Record with FastSim Core `0.1.0a12` and
+`fastsim-recording-format[images]==0.2.2`. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. Real-backend DROID
 recording and cross-backend Replay are tracked by the separate integration gate.
+
+Camera RGB now defaults to JPEG quality 92 with 4:4:4 chroma sampling. This keeps
+ordinary simulation datasets substantially smaller while preserving a high-quality
+RGB signal. Pixel-exact users can select lossless PNG with one `encoding: png` field.
+Both codecs run only in the Record worker; capture callbacks and the physics loop do
+not encode images. Depth, segmentation, normals, and other numeric sensor channels
+are not routed through the RGB JPEG encoder.
 
 The `0.3.3` writer encodes each globally ordered item exactly once and applies the batch
 byte threshold to the resulting payload size, rather than its conservative queue-
@@ -38,7 +45,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.2` for existing locks, while new compilation selects `0.3.3`.
+all manifests through `0.3.3` for existing locks, while new compilation selects `0.3.4`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -55,8 +62,8 @@ before the plugin:
 
 ```bash
 python -m pip install "fastsim==0.1.0a12" \
-  "fastsim-recording-format==0.2.0" \
-  "fastsim-plugin-record==0.3.3"
+  "fastsim-recording-format[images]==0.2.2" \
+  "fastsim-plugin-record==0.3.4"
 ```
 
 For a source checkout:
@@ -137,6 +144,7 @@ plugins:
             quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
             required: true
             every_n_samples: 1
+            # Omit encoding and quality for the JPEG quality-92 default.
       queues:
         critical:
           max_items: 4096
@@ -166,6 +174,28 @@ The camera alias creates `cameras.overview.rgb`, `cameras.overview.intrinsics`,
 is configured through Core `runtime.sensor_hz` and `rate_policy`, before a global
 record sequence is allocated. Consequently `every_n_samples` is fixed to `1` in this
 release; values above `1` fail validation rather than creating sequence holes.
+
+JPEG is the default even when the `encoding` field is omitted. Use lossless PNG only
+when exact RGB pixels are required:
+
+```yaml
+cameras:
+  overview:
+    # The channel and calibration fields are unchanged.
+    rgb: sensors.overview.camera.rgb
+    intrinsics: sensors.overview.camera.intrinsics
+    translation: sensors.overview.camera.extrinsics.translation
+    quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+    required: true
+    every_n_samples: 1
+    encoding: png
+```
+
+For JPEG, `quality` is an optional exact integer from 1 through 100 and defaults to
+92. PNG rejects `quality` because it is always lossless. The FSR stream records its
+media type, payload codec, dimensions, color space, lossy flag, quality, JPEG chroma
+policy, and the PNG lossless compression level, so offline readers do not infer the
+representation. PNG uses lossless level 1 to favor sustained recording throughput.
 
 `lifecycle`, `events`, and `control` currently must remain `true`; the global capture
 source mask is compiled before plugin startup. Postprocessors and
@@ -201,7 +231,8 @@ retained only as diagnostic metadata and never determines persistence continuity
 
 One worker thread owns the opaque write lease. It merges all lanes by global sequence,
 encodes payloads exactly once, and writes bounded batches. Immutable packed RGB buffers
-are passed to FSR as read-only byte views without a second Record-side image copy. A
+remain untouched on the capture path; any JPEG/PNG conversion and its required worker-
+side buffer allocation happen only after queue admission. A
 batch is flushed when any configured limit is reached:
 
 - item count;
@@ -291,7 +322,8 @@ value contract.
 
 The current package suite covers bounded overload and exact gaps, concurrent loss
 accounting, out-of-order concurrent source arrival, global ordered merge,
-per-channel reset barriers, RGB no-copy worker encoding, exact RGB/K/translation/
+per-channel reset barriers, default JPEG and explicit PNG worker encoding, legacy
+raw-RGB decoding, exact RGB/K/translation/
 quaternion FSR output, zero media-lane allocation when cameras are disabled,
 reset-generation seek, all four batch-flush paths,
 slow and stalled writers, worker-only encoding, startup-history replay against real

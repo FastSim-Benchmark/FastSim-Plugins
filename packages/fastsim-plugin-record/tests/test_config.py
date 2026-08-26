@@ -43,6 +43,50 @@ def test_frozen_manifest_defaults_project_to_runtime_config() -> None:
     assert config.finalize.requested_timeout_s == 60.0
 
 
+def test_camera_encoding_defaults_to_jpeg_quality_92_and_png_rejects_quality() -> None:
+    value = defaults()
+    streams = value["streams"]
+    assert isinstance(streams, dict)
+    camera = {
+        "rgb": "sensors.overview.camera.rgb",
+        "intrinsics": "sensors.overview.camera.intrinsics",
+        "translation": "sensors.overview.camera.extrinsics.translation",
+        "quaternion_xyzw": "sensors.overview.camera.extrinsics.quaternion_xyzw",
+        "required": True,
+        "every_n_samples": 1,
+    }
+    streams["cameras"] = {"overview": camera}
+    config = RecordConfig.from_mapping(value)
+    assert config.streams.cameras["overview"].encoding == "jpeg"
+    assert config.streams.cameras["overview"].quality == 92
+
+    camera["encoding"] = "png"
+    camera["quality"] = 92
+    with pytest.raises(RecordConfigurationError, match="valid only for jpeg"):
+        RecordConfig.from_mapping(value)
+
+
+@pytest.mark.parametrize(("encoding", "quality"), [("webp", None), ("jpeg", 0), ("jpeg", 101)])
+def test_camera_encoding_rejects_unknown_codec_or_invalid_quality(encoding: str, quality: int | None) -> None:
+    value = defaults()
+    streams = value["streams"]
+    assert isinstance(streams, dict)
+    camera: dict[str, object] = {
+        "rgb": "sensors.overview.camera.rgb",
+        "intrinsics": "sensors.overview.camera.intrinsics",
+        "translation": "sensors.overview.camera.extrinsics.translation",
+        "quaternion_xyzw": "sensors.overview.camera.extrinsics.quaternion_xyzw",
+        "required": True,
+        "every_n_samples": 1,
+        "encoding": encoding,
+    }
+    if quality is not None:
+        camera["quality"] = quality
+    streams["cameras"] = {"overview": camera}
+    with pytest.raises(RecordConfigurationError):
+        RecordConfig.from_mapping(value)
+
+
 def test_runtime_config_rejects_unknown_or_missing_fields() -> None:
     value = defaults()
     value["unknown"] = True
@@ -92,6 +136,7 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
+    a13_archive_manifest_path = index_path.with_name("record-0.3.3.yaml")
     a12_archive_manifest_path = index_path.with_name("record-0.3.2.yaml")
     a11_archive_manifest_path = index_path.with_name("record-0.3.1.yaml")
     a10_archive_manifest_path = index_path.with_name("record-0.3.0.yaml")
@@ -101,6 +146,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     earlier_manifest_path = index_path.with_name("record-0.2.0.yaml")
     legacy_manifest_path = index_path.with_name("record-0.1.0.yaml")
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    a13_archive_digest = hashlib.sha256(a13_archive_manifest_path.read_bytes()).hexdigest()
     a12_archive_digest = hashlib.sha256(a12_archive_manifest_path.read_bytes()).hexdigest()
     a11_archive_digest = hashlib.sha256(a11_archive_manifest_path.read_bytes()).hexdigest()
     a10_archive_digest = hashlib.sha256(a10_archive_manifest_path.read_bytes()).hexdigest()
@@ -109,7 +155,8 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "542ee1236cd6310653ce612415713b96901252d3534b2fd981447e6475853ea1"
+    assert digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
+    assert a13_archive_digest == "542ee1236cd6310653ce612415713b96901252d3534b2fd981447e6475853ea1"
     assert a12_archive_digest == "3003a04101f7939d65c0ad23ee98170f9142279c3393dcaa79575d7419f13a0f"
     assert a11_archive_digest == "f45db3018b1be5e2aff0bac4a8a35028622ecdd6b167bc2973f5e38d7bddddca"
     assert a10_archive_digest == "4b26942e3c7710584d19e9132ec2d9eb4d98574a3326d0d4e62e54e281080eb6"
@@ -121,6 +168,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     index_text = index_path.read_text(encoding="utf-8")
     assert "plugin://fastsim/record" in index_text
     assert digest in index_text
+    assert a13_archive_digest in index_text
     assert a12_archive_digest in index_text
     assert a11_archive_digest in index_text
     assert a10_archive_digest in index_text
@@ -129,7 +177,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.3.3" in index_text
+    assert "stable: 0.3.4" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text
@@ -138,6 +186,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert "record-0.3.0.yaml" in index_text
     assert "record-0.3.1.yaml" in index_text
     assert "record-0.3.2.yaml" in index_text
+    assert "record-0.3.3.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:

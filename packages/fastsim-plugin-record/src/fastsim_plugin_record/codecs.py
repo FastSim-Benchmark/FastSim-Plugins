@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import io
 import json
 import math
 import struct
@@ -37,29 +38,85 @@ class RGB24Encoder:
             raise ValueError("RGB24Encoder shape must be [positive height, positive width, 3]")
 
     def __call__(self, envelope: object) -> memoryview:
-        sample = _channel_sample(envelope)
-        _require_sample_contract(sample, dtype="uint8", shape=self.shape)
-        value = getattr(sample, "value", None)
+        return _rgb24_view(envelope, self.shape)
+
+
+@dataclass(frozen=True, slots=True)
+class RGBImageEncoder:
+    """Worker-only JPEG/PNG encoding of one immutable RGB observation."""
+
+    shape: tuple[int, int, int]
+    codec: str = "jpeg"
+    quality: int | None = 92
+
+    def __post_init__(self) -> None:
+        height, width, channels = self.shape
+        if height < 1 or width < 1 or channels != 3:
+            raise ValueError("RGBImageEncoder shape must be [positive height, positive width, 3]")
+        if self.codec not in {"jpeg", "png"}:
+            raise ValueError("RGBImageEncoder codec must be 'jpeg' or 'png'")
+        if self.codec == "jpeg":
+            if type(self.quality) is not int or not 1 <= self.quality <= 100:
+                raise ValueError("JPEG quality must be an exact integer in [1, 100]")
+        elif self.quality is not None:
+            raise ValueError("PNG encoding does not accept JPEG quality")
+
+    def __call__(self, envelope: object) -> bytes:
+        view = _rgb24_view(envelope, self.shape)
         try:
-            view = memoryview(cast(Any, value))
-        except TypeError as error:
-            raise TypeError("RGB observation value must expose an immutable buffer") from error
-        if not view.readonly:
-            raise TypeError("RGB observation buffer must be immutable")
-        if not view.c_contiguous:
-            raise TypeError("RGB observation buffer must be C-contiguous")
-        expected = _shape_product(self.shape)
-        if view.nbytes != expected:
-            raise ValueError(f"RGB observation contains {view.nbytes} bytes; expected {expected}")
+            from PIL import Image
+        except ImportError as error:  # pragma: no cover - wheel dependency contract
+            raise RuntimeError("RGB image encoding requires Pillow") from error
+
+        height, width, _ = self.shape
+        output = io.BytesIO()
         try:
-            byte_view = (
-                view if view.ndim == 1 and view.itemsize == 1 and view.format in {"B", "b", "c"} else view.cast("B")
-            )
-        except (TypeError, ValueError) as error:
-            raise TypeError("RGB observation buffer cannot be viewed as packed bytes") from error
-        if not byte_view.readonly or byte_view.nbytes != expected:
-            raise TypeError("RGB observation byte view changed immutability or size")
-        return byte_view
+            image = Image.frombuffer("RGB", (width, height), view, "raw", "RGB", 0, 1)
+            try:
+                if self.codec == "jpeg":
+                    image.save(
+                        output,
+                        format="JPEG",
+                        quality=self.quality,
+                        optimize=False,
+                        progressive=False,
+                        subsampling=0,
+                    )
+                else:
+                    image.save(output, format="PNG", compress_level=1, optimize=False)
+            finally:
+                image.close()
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"{self.codec.upper()} RGB encoding failed") from error
+        return output.getvalue()
+
+
+def _rgb24_view(envelope: object, shape: tuple[int, int, int]) -> memoryview:
+    sample = _channel_sample(envelope)
+    _require_sample_contract(sample, dtype="uint8", shape=shape)
+    value = getattr(sample, "value", None)
+    try:
+        view = memoryview(cast(Any, value))
+    except TypeError as error:
+        raise TypeError("RGB observation value must expose an immutable buffer") from error
+    if not view.readonly:
+        raise TypeError("RGB observation buffer must be immutable")
+    if not view.c_contiguous:
+        raise TypeError("RGB observation buffer must be C-contiguous")
+    expected = _shape_product(shape)
+    if view.nbytes != expected:
+        raise ValueError(f"RGB observation contains {view.nbytes} bytes; expected {expected}")
+    try:
+        byte_view = (
+            view
+            if view.ndim == 1 and view.itemsize == 1 and view.format in {"B", "b", "c"}
+            else view.cast("B")
+        )
+    except (TypeError, ValueError) as error:
+        raise TypeError("RGB observation buffer cannot be viewed as packed bytes") from error
+    if not byte_view.readonly or byte_view.nbytes != expected:
+        raise TypeError("RGB observation byte view changed immutability or size")
+    return byte_view
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,4 +211,4 @@ def _plain(value: object) -> Any:
     raise TypeError(f"unsupported portable Record value type {type(value).__name__}")
 
 
-__all__ = ("Float64LEEncoder", "RGB24Encoder", "encode_portable_json")
+__all__ = ("Float64LEEncoder", "RGB24Encoder", "RGBImageEncoder", "encode_portable_json")

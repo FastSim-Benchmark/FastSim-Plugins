@@ -232,6 +232,8 @@ def _camera_capture(
             shape=(rgb_shape[0], rgb_shape[1], rgb_shape[2]),
             required=selection.required,
             calibration=calibration,
+            codec=selection.encoding,
+            quality=selection.quality,
         ),
         camera_intrinsics_stream(
             camera_name,

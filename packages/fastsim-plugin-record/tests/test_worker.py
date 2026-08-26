@@ -281,6 +281,70 @@ def test_encoded_size_exceeding_admitted_upper_bound_fails_closed() -> None:
     assert "conservative byte bound" in worker.failure.message
 
 
+def test_separate_encoded_limit_allows_worker_output_larger_than_queue_source_estimate() -> None:
+    media = make_lane(LaneName.MEDIA)
+    publisher_identity = threading.get_ident()
+    encoded_on: list[int] = []
+
+    def encode(_: object) -> bytes:
+        encoded_on.append(threading.get_ident())
+        return b"encoded-payload"
+
+    stream = StreamSpec(
+        stream_id="camera",
+        schema_id="camera.schema/1",
+        lane=LaneName.MEDIA,
+        required=False,
+        encoder=encode,
+        max_encoded_size_bytes=64,
+    )
+    assert media.try_publish(item("camera", 1, 1, b"x", estimate=1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(media,),
+        streams=(stream,),
+        manifest={"run_id": "run-encoded-bound"},
+        batching=batching(),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=1)
+    assert reader.read_payload(reader.records()[0]) == b"encoded-payload"
+    assert encoded_on == [lease.worker]
+    assert lease.worker != publisher_identity
+    assert lease.closed is True
+
+
+def test_encoded_limit_failure_closes_worker_lease_and_latches_error() -> None:
+    media = make_lane(LaneName.MEDIA)
+    stream = StreamSpec(
+        stream_id="camera",
+        schema_id="camera.schema/1",
+        lane=LaneName.MEDIA,
+        required=False,
+        encoder=lambda _: b"too-large",
+        max_encoded_size_bytes=4,
+    )
+    assert media.try_publish(item("camera", 1, 1, b"x", estimate=1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(media,),
+        streams=(stream,),
+        manifest={"run_id": "run-encoded-limit-failure"},
+        batching=batching(),
+    )
+    worker.start()
+    worker.request_finalize(last_record_sequence=1, completion={"status": "complete"})
+    assert worker.wait_written(2.0)
+    worker.join(2.0)
+    assert worker.is_alive is False
+    assert worker.failure is not None
+    assert "declared encoded byte limit" in worker.failure.message
+    assert lease.closed is True
+
+
 def test_missing_bootstrap_prefix_is_fatal_not_synthesized_as_gap() -> None:
     critical = make_lane(LaneName.CRITICAL)
     assert critical.try_publish(item("control", 2, 1)) is PublishStatus.ACCEPTED

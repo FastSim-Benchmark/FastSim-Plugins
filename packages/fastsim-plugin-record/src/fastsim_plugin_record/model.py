@@ -120,12 +120,18 @@ class StreamSpec:
     payload_codec: str = "raw"
     attributes: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     encoder: PayloadEncoder = _raw_encoder
+    max_encoded_size_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if not self.stream_id or not self.schema_id:
             raise ValueError("stream_id and schema_id must be non-empty")
         if self.lane is LaneName.CRITICAL and not self.required:
             raise ValueError("critical streams must be required")
+        if self.max_encoded_size_bytes is not None and (
+            type(self.max_encoded_size_bytes) is not int
+            or not 1 <= self.max_encoded_size_bytes <= 67_108_864
+        ):
+            raise ValueError("max_encoded_size_bytes must be an exact integer in [1, 67108864]")
         object.__setattr__(
             self,
             "schema_document",

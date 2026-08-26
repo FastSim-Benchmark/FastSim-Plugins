@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-record"
-version = "0.3.3"
+version = "0.3.4"
 description = "Demand-activated asynchronous recording for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -12,7 +12,7 @@ license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
   "fastsim==0.1.0a12",
-  "fastsim-recording-format==0.2.0",
+  "fastsim-recording-format[images]==0.2.2",
 ]
 
 [project.optional-dependencies]

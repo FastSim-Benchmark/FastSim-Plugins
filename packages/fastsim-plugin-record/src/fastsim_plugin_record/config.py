@@ -37,6 +37,8 @@ class CameraSelection:
     quaternion_xyzw: str
     required: bool
     every_n_samples: int
+    encoding: str
+    quality: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +111,7 @@ class RecordConfig:
 
         cameras_value = _mapping(stream_value["cameras"], "config.streams.cameras")
         cameras: dict[str, CameraSelection] = {}
-        camera_fields = {
+        camera_required_fields = {
             "rgb",
             "intrinsics",
             "translation",
@@ -117,10 +119,25 @@ class RecordConfig:
             "required",
             "every_n_samples",
         }
+        camera_optional_fields = {"encoding", "quality"}
         for name, raw in cameras_value.items():
             name = _string(name, "camera selection name")
             selected = _mapping(raw, f"config.streams.cameras.{name}")
-            _exact(selected, camera_fields, f"camera selection {name}")
+            _required_and_optional(
+                selected,
+                camera_required_fields,
+                camera_optional_fields,
+                f"camera selection {name}",
+            )
+            encoding = _string(selected.get("encoding", "jpeg"), f"camera selection {name}.encoding")
+            if encoding not in {"jpeg", "png"}:
+                raise RecordConfigurationError(f"camera selection {name}.encoding must be 'jpeg' or 'png'")
+            if encoding == "png":
+                if "quality" in selected:
+                    raise RecordConfigurationError(f"camera selection {name}.quality is valid only for jpeg")
+                quality = None
+            else:
+                quality = _int(selected.get("quality", 92), f"camera selection {name}.quality", 1, 100)
             cameras[name] = CameraSelection(
                 rgb=_string(selected["rgb"], f"camera selection {name}.rgb"),
                 intrinsics=_string(selected["intrinsics"], f"camera selection {name}.intrinsics"),
@@ -128,6 +145,8 @@ class RecordConfig:
                 quaternion_xyzw=_string(selected["quaternion_xyzw"], f"camera selection {name}.quaternion_xyzw"),
                 required=_bool(selected["required"], f"camera selection {name}.required"),
                 every_n_samples=_int(selected["every_n_samples"], f"camera selection {name}.every_n_samples", 1, 1),
+                encoding=encoding,
+                quality=quality,
             )
         streams = StreamsConfig(
             lifecycle=_bool(stream_value["lifecycle"], "config.streams.lifecycle"),
@@ -223,6 +242,19 @@ def _exact(value: Mapping[str, Any], expected: set[str], label: str) -> None:
         raise RecordConfigurationError(
             f"{label} has invalid fields; missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
         )
+
+
+def _required_and_optional(
+    value: Mapping[str, Any],
+    required: set[str],
+    optional: set[str],
+    label: str,
+) -> None:
+    actual = set(value)
+    missing = required - actual
+    extra = actual - required - optional
+    if missing or extra:
+        raise RecordConfigurationError(f"{label} has invalid fields; missing={sorted(missing)}, extra={sorted(extra)}")
 
 
 def _string(value: object, label: str) -> str:

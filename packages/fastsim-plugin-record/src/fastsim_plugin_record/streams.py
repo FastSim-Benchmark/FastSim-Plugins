@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
-from .codecs import Float64LEEncoder, RGB24Encoder, encode_portable_json
+from .codecs import Float64LEEncoder, RGBImageEncoder, encode_portable_json
 from .model import LaneName, StreamSpec
 
 CONTROL_AUTHORED_STREAM_ID = "control.authored"
@@ -31,6 +31,9 @@ CAMERA_RGB_SCHEMA_ID = "sensor.camera.rgb/1"
 CAMERA_INTRINSICS_SCHEMA_ID = "sensor.camera.intrinsics/1"
 CAMERA_TRANSLATION_SCHEMA_ID = "sensor.camera.extrinsics-translation/1"
 CAMERA_QUATERNION_XYZW_SCHEMA_ID = "sensor.camera.extrinsics-quaternion-xyzw/1"
+JPEG_RGB_PAYLOAD_CODEC = "jpeg-rgb24-srgb"
+PNG_RGB_PAYLOAD_CODEC = "png-rgb24-srgb"
+_MAX_FSR_PAYLOAD_BYTES = 64 << 20
 
 
 def _encode_chunk(value: object) -> bytes:
@@ -110,6 +113,8 @@ def camera_rgb_stream(
     shape: tuple[int, int, int],
     required: bool,
     calibration: Mapping[str, Any],
+    codec: str = "jpeg",
+    quality: int | None = 92,
 ) -> StreamSpec:
     attributes = {
         "calibration_digest": calibration["calibration_digest"],
@@ -121,17 +126,36 @@ def camera_rgb_stream(
         "layout": "HWC",
         "pixel_convention": calibration["pixel_convention"],
         "shape": shape,
+        "encoding": codec,
     }
+    if codec == "jpeg":
+        if type(quality) is not int or not 1 <= quality <= 100:
+            raise ValueError("JPEG camera stream quality must be an exact integer in [1, 100]")
+        attributes["quality"] = quality
+        attributes["chroma_subsampling"] = "4:4:4"
+        attributes["lossy"] = True
+        media_type = "image/jpeg"
+        payload_codec = JPEG_RGB_PAYLOAD_CODEC
+    elif codec == "png":
+        if quality is not None:
+            raise ValueError("PNG camera stream does not accept JPEG quality")
+        attributes["compression_level"] = 1
+        attributes["lossy"] = False
+        media_type = "image/png"
+        payload_codec = PNG_RGB_PAYLOAD_CODEC
+    else:
+        raise ValueError("camera stream codec must be 'jpeg' or 'png'")
     return StreamSpec(
         stream_id=f"cameras.{camera_name}.rgb",
         schema_id=CAMERA_RGB_SCHEMA_ID,
         lane=LaneName.MEDIA,
         required=required,
         schema_document=MappingProxyType({"schema": "sensor.camera.rgb@1"}),
-        media_type="image/rgb",
-        payload_codec="rgb24-srgb",
+        media_type=media_type,
+        payload_codec=payload_codec,
         attributes=attributes,
-        encoder=RGB24Encoder(shape),
+        encoder=RGBImageEncoder(shape, codec=codec, quality=quality),
+        max_encoded_size_bytes=_MAX_FSR_PAYLOAD_BYTES,
     )
 
 
@@ -306,9 +330,11 @@ __all__ = (
     "CONTROL_REJECTED_STREAM_ID",
     "CONTROL_RESULT_STREAM_ID",
     "CONTROL_SUBMITTED_STREAM_ID",
+    "JPEG_RGB_PAYLOAD_CODEC",
     "LIFECYCLE_STREAM_ID",
     "OBSERVATION_NUMERIC_STREAM_ID",
     "PLUGIN_EVENT_STREAM_ID",
+    "PNG_RGB_PAYLOAD_CODEC",
     "camera_intrinsics_stream",
     "camera_quaternion_xyzw_stream",
     "camera_rgb_stream",

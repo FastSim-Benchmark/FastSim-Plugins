@@ -25,7 +25,7 @@ from fastsim.runtime import (
     ObservationSample,
     SubscriptionOverflowPolicy,
 )
-from fastsim_recording_format import FSRReader
+from fastsim_recording_format import FSRReader, FSRTypedReader, RGBFrame
 
 from fastsim_plugin_record.model import CaptureItem, LaneName, StreamSpec
 from fastsim_plugin_record.plugin import RecordPlugin
@@ -205,7 +205,7 @@ def binding(
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.3",
+                "version": "0.3.4",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -902,10 +902,23 @@ def test_camera_vertical_writes_rgb_and_calibration_to_one_valid_fsr() -> None:
     reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
     assert [item.record_sequence for item in reader.records()] == list(range(1, 9))
     streams = reader.streams
-    assert streams["cameras.overview.rgb"].payload_codec == "rgb24-srgb"
+    assert streams["cameras.overview.rgb"].media_type == "image/jpeg"
+    assert streams["cameras.overview.rgb"].payload_codec == "jpeg-rgb24-srgb"
+    assert streams["cameras.overview.rgb"].attributes["encoding"] == "jpeg"
+    assert streams["cameras.overview.rgb"].attributes["quality"] == 92
+    assert streams["cameras.overview.rgb"].attributes["chroma_subsampling"] == "4:4:4"
+    assert streams["cameras.overview.rgb"].attributes["lossy"] is True
     assert streams["cameras.overview.rgb"].attributes["calibration_digest"] == _CAMERA_DIGEST
     rgb = reader.seek("cameras.overview.rgb", generation=1, tick=0)
-    assert rgb is not None and reader.read_payload(rgb) == bytes(range(18))
+    assert rgb is not None
+    encoded_rgb = reader.read_payload(rgb)
+    assert encoded_rgb.startswith(b"\xff\xd8\xff")
+    assert len(encoded_rgb) > 18  # queue admission is raw bytes; encoded output has its own bound
+    decoded_rgb = FSRTypedReader.from_validated_reader(reader).read(rgb).decoded
+    assert isinstance(decoded_rgb, RGBFrame)
+    assert (decoded_rgb.width, decoded_rgb.height, len(decoded_rgb.pixels_rgb24)) == (3, 2, 18)
+    rgb_metadata, _ = reader.read_record(rgb)
+    assert (rgb_metadata["generation"], rgb_metadata["tick"], rgb_metadata["sim_time_s"]) == (1, 0, 0.0)
     intrinsics = reader.seek("cameras.overview.intrinsics", generation=1, tick=0)
     assert intrinsics is not None
     assert len(reader.read_payload(intrinsics)) == 9 * 8
@@ -1150,7 +1163,10 @@ def test_optional_missing_rgb_commits_gap_then_next_frame_and_degrades_summary()
     assert gap.first_source_sequence == gap.last_source_sequence == 1
     frames = reader.records("cameras.overview.rgb")
     assert len(frames) == 1 and frames[0].record_sequence == 4 and frames[0].source_sequence == 2
-    assert reader.read_payload(frames[0]) == bytes(range(18))
+    assert reader.read_payload(frames[0]).startswith(b"\xff\xd8\xff")
+    decoded_rgb = FSRTypedReader.from_validated_reader(reader).read(frames[0]).decoded
+    assert isinstance(decoded_rgb, RGBFrame)
+    assert (decoded_rgb.width, decoded_rgb.height, len(decoded_rgb.pixels_rgb24)) == (3, 2, 18)
     assert reader.footer.primary_integrity == "degraded"
     result = target.lifecycle.handle.results[0]
     assert result.status == "degraded"

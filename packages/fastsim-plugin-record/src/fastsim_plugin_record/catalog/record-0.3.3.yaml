@@ -1,0 +1,158 @@
+schema: fastsim-component/2
+id: plugin://fastsim/record
+version: 0.3.3
+kind: plugin
+capabilities: []
+defaults:
+  output: {name: auto}
+  streams:
+    lifecycle: true
+    events: true
+    control: true
+    observations: {mode: all_numeric, include: {}}
+    cameras: {}
+  queues:
+    critical: {max_items: 4096, max_bytes: 67108864, overload: fail_run}
+    numeric: {max_items: 2048, max_bytes: 268435456, overload: fail_run}
+    media: {max_items: 64, max_bytes: 536870912, overload: fail_run}
+  batching: {max_items: 256, max_bytes: 16777216, max_sim_duration_s: 1.0}
+  finalize:
+    requested_timeout_s: 60
+    preserve_incomplete: true
+    postprocessors: {}
+semantics:
+  plugin:
+    role: data_consumer
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-record
+      distribution_version: 0.3.3
+      entry_point: fastsim.record
+      value: fastsim_plugin_record.factory:plugin_factory
+    observation_demand:
+      selectors:
+        - streams.observations.include.*.channel
+        - streams.cameras.*.rgb
+        - streams.cameras.*.intrinsics
+        - streams.cameras.*.translation
+        - streams.cameras.*.quaternion_xyzw
+      expansion:
+        selector: streams.observations.mode
+        values: {none: none, explicit: none, all_numeric: all_numeric_scene_channels}
+    recording_sources: [control.audit, event.subscribe, observations, run.lifecycle]
+    services:
+      required:
+        - control.audit
+        - event.subscribe
+        - run.lifecycle
+        - run.manifest
+        - run.output
+      optional: [observations]
+config_schema:
+  type: object
+  properties:
+    output:
+      type: object
+      properties: {name: {type: string}}
+      required: [name]
+      additionalProperties: false
+    streams:
+      type: object
+      properties:
+        lifecycle: {type: boolean}
+        events: {type: boolean}
+        control: {type: boolean}
+        observations:
+          type: object
+          properties:
+            mode: {type: string, enum: [none, all_numeric, explicit]}
+            include:
+              type: object
+              additionalProperties:
+                type: object
+                properties:
+                  channel: {type: string}
+                  required: {type: boolean}
+                  every_n_samples: {type: integer, minimum: 1, maximum: 1}
+                required: [channel, required, every_n_samples]
+                additionalProperties: false
+          required: [mode, include]
+          additionalProperties: false
+        cameras:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              rgb: {type: string}
+              intrinsics: {type: string}
+              translation: {type: string}
+              quaternion_xyzw: {type: string}
+              required: {type: boolean}
+              every_n_samples: {type: integer, minimum: 1, maximum: 1}
+            required: [rgb, intrinsics, translation, quaternion_xyzw, required, every_n_samples]
+            additionalProperties: false
+      required: [lifecycle, events, control, observations, cameras]
+      additionalProperties: false
+    queues:
+      type: object
+      properties:
+        critical:
+          type: object
+          properties:
+            max_items: {type: integer, minimum: 1, maximum: 65536}
+            max_bytes: {type: integer, minimum: 1048576, maximum: 4294967296}
+            overload: {type: string, enum: [fail_run]}
+          required: [max_items, max_bytes, overload]
+          additionalProperties: false
+        numeric:
+          type: object
+          properties:
+            max_items: {type: integer, minimum: 1, maximum: 65536}
+            max_bytes: {type: integer, minimum: 1048576, maximum: 4294967296}
+            overload: {type: string, enum: [fail_run, degrade_recording, drop_oldest, drop_newest]}
+          required: [max_items, max_bytes, overload]
+          additionalProperties: false
+        media:
+          type: object
+          properties:
+            max_items: {type: integer, minimum: 1, maximum: 65536}
+            max_bytes: {type: integer, minimum: 1048576, maximum: 4294967296}
+            overload: {type: string, enum: [fail_run, degrade_recording, drop_oldest, drop_newest]}
+          required: [max_items, max_bytes, overload]
+          additionalProperties: false
+      required: [critical, numeric, media]
+      additionalProperties: false
+    batching:
+      type: object
+      properties:
+        max_items: {type: integer, minimum: 1, maximum: 65536}
+        max_bytes: {type: integer, minimum: 1048576, maximum: 67108864}
+        max_sim_duration_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
+      required: [max_items, max_bytes, max_sim_duration_s]
+      additionalProperties: false
+    finalize:
+      type: object
+      properties:
+        requested_timeout_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
+        preserve_incomplete: {type: boolean}
+        postprocessors:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              kind: {type: string}
+              required: {type: boolean}
+              timeout_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
+              config: {type: object, additionalProperties: true}
+            required: [kind, required, timeout_s, config]
+            additionalProperties: false
+      required: [requested_timeout_s, preserve_incomplete, postprocessors]
+      additionalProperties: false
+  required: [output, streams, queues, batching, finalize]
+  additionalProperties: false
+variants:
+  "*": {}

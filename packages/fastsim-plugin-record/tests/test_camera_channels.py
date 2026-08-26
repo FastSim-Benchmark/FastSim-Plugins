@@ -13,13 +13,13 @@ from fastsim.runtime import (
     ObservationKey,
     ObservationSample,
 )
-from fastsim_recording_format import GapRecord
+from fastsim_recording_format import GapRecord, RGBFrame, StreamDefinition, decode_payload
 
 from fastsim_plugin_record.channels import (
     ObservationChannelConfigurationError,
     build_observation_capture_plan,
 )
-from fastsim_plugin_record.codecs import Float64LEEncoder, RGB24Encoder
+from fastsim_plugin_record.codecs import Float64LEEncoder, RGB24Encoder, RGBImageEncoder
 from fastsim_plugin_record.config import RecordConfig
 from fastsim_plugin_record.model import ImmutableEnvelope, LaneName
 from fastsim_plugin_record.pumps import ObservationChannelTranslator
@@ -62,17 +62,26 @@ def _config(
     )
 
 
-def _camera_selection(*, required: bool = True, every_n_samples: int = 1) -> dict[str, object]:
-    return {
-        "overview": {
-            "rgb": _RGB,
-            "intrinsics": _K,
-            "translation": _T,
-            "quaternion_xyzw": _Q,
-            "required": required,
-            "every_n_samples": every_n_samples,
-        }
+def _camera_selection(
+    *,
+    required: bool = True,
+    every_n_samples: int = 1,
+    encoding: str | None = None,
+    quality: int | None = None,
+) -> dict[str, object]:
+    selection: dict[str, object] = {
+        "rgb": _RGB,
+        "intrinsics": _K,
+        "translation": _T,
+        "quaternion_xyzw": _Q,
+        "required": required,
+        "every_n_samples": every_n_samples,
     }
+    if encoding is not None:
+        selection["encoding"] = encoding
+    if quality is not None:
+        selection["quality"] = quality
+    return {"overview": selection}
 
 
 def _calibration(*, digest: str = _DIGEST) -> dict[str, object]:
@@ -269,10 +278,42 @@ def test_camera_plan_defines_exact_rgb_and_calibration_streams() -> None:
         ("cameras.overview.extrinsics.quaternion_xyzw", LaneName.NUMERIC),
     ]
     rgb = plan.streams[1]
-    assert rgb.media_type == "image/rgb"
-    assert rgb.payload_codec == "rgb24-srgb"
+    assert rgb.media_type == "image/jpeg"
+    assert rgb.payload_codec == "jpeg-rgb24-srgb"
     assert rgb.attributes["shape"] == (2, 3, 3)
     assert rgb.attributes["calibration_digest"] == _DIGEST
+    assert rgb.attributes["encoding"] == "jpeg"
+    assert rgb.attributes["quality"] == 92
+    assert rgb.attributes["chroma_subsampling"] == "4:4:4"
+    assert rgb.attributes["lossy"] is True
+    assert isinstance(rgb.encoder, RGBImageEncoder)
+    assert rgb.max_encoded_size_bytes == 64 << 20
+
+
+def test_png_opt_in_is_lossless_and_has_no_jpeg_quality_metadata() -> None:
+    plan = build_observation_capture_plan(
+        _config(cameras=_camera_selection(encoding="png")),
+        _manifest(_camera_descriptors()),
+    )
+    stream = plan.streams[1]
+    payload = stream.encoder(_envelope(_rgb_sample(), record_sequence=1, channel_sequence=1))
+    assert isinstance(payload, bytes) and payload.startswith(b"\x89PNG\r\n\x1a\n")
+    assert stream.media_type == "image/png"
+    assert stream.payload_codec == "png-rgb24-srgb"
+    assert stream.attributes["encoding"] == "png"
+    assert stream.attributes["compression_level"] == 1
+    assert stream.attributes["lossy"] is False
+    assert "chroma_subsampling" not in stream.attributes
+    assert "quality" not in stream.attributes
+    definition = StreamDefinition(
+        stream_id=stream.stream_id,
+        record_schema_id=stream.schema_id,
+        required=stream.required,
+        media_type=stream.media_type,
+        payload_codec=stream.payload_codec,
+        attributes=stream.attributes,
+    )
+    assert decode_payload(definition, payload) == RGBFrame(width=3, height=2, pixels_rgb24=bytes(range(18)))
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.3.3
+version: 0.3.4
 kind: plugin
 capabilities: []
 defaults:
@@ -30,7 +30,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.3.3
+      distribution_version: 0.3.4
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:
@@ -93,6 +93,8 @@ config_schema:
               quaternion_xyzw: {type: string}
               required: {type: boolean}
               every_n_samples: {type: integer, minimum: 1, maximum: 1}
+              encoding: {type: string, enum: [jpeg, png]}
+              quality: {type: integer, minimum: 1, maximum: 100}
             required: [rgb, intrinsics, translation, quaternion_xyzw, required, every_n_samples]
             additionalProperties: false
       required: [lifecycle, events, control, observations, cameras]

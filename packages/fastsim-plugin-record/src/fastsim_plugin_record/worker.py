@@ -423,9 +423,18 @@ class RecordWorker:
         if isinstance(payload, memoryview) and not payload.readonly:
             raise TypeError(f"encoder for {candidate.stream_id!r} returned a mutable memoryview")
         payload_size = len(payload) if isinstance(payload, bytes) else payload.nbytes
-        if payload_size > candidate.estimated_size_bytes:
+        encoded_limit = (
+            candidate.estimated_size_bytes
+            if spec.max_encoded_size_bytes is None
+            else spec.max_encoded_size_bytes
+        )
+        if payload_size > encoded_limit:
+            if spec.max_encoded_size_bytes is None:
+                raise RuntimeError(
+                    f"encoded payload for {candidate.stream_id!r} exceeded its admitted conservative byte bound"
+                )
             raise RuntimeError(
-                f"encoded payload for {candidate.stream_id!r} exceeded its admitted conservative byte bound"
+                f"encoded payload for {candidate.stream_id!r} exceeded its declared encoded byte limit"
             )
         return _PreparedCandidate(candidate=candidate, payload=payload, payload_size=payload_size)
 
