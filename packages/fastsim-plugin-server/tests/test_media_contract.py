@@ -19,7 +19,7 @@ from fastsim_plugin_server.realtime_protocol import MEDIA_SCHEMA
 
 def test_distribution_has_exact_webrtc_isaac_compatible_constraints() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "websockets>=12,<16" in project["project"]["dependencies"]
+    assert "websockets>=12,<17" in project["project"]["dependencies"]
     assert project["project"]["optional-dependencies"]["webrtc"] == [
         "aiortc>=1.15,<2",
         "av>=17.1,<18",

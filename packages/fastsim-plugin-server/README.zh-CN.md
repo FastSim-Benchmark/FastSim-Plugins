@@ -29,7 +29,7 @@ python -m pip install './packages/fastsim-plugin-server[webrtc]'
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.7.0` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
+包版本 `0.7.1` 扩充的是兼容增加的 HTTP v1 接口；这不表示该包已经发布到 PyPI。
 
 ## 启动一个 Run
 
