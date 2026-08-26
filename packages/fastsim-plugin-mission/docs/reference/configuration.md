@@ -21,7 +21,7 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.6` executes direct `kind: joints` and `kind: navigation` Motions.
+Version `0.1.7` executes direct `kind: joints` and `kind: navigation` Motions.
 Joint values are absolute. The Action `robot` selects a compiled FastSim binding
 role; Motion `arm` selects a granted resource group. Every authored joint must
 exist in the target's `joint.position@1` command space. Omitted joints retain
@@ -114,6 +114,6 @@ config:
 ```
 
 Mission rejects unknown solver fields, unknown built-in backend IDs, and role
-mismatches. Declaring a solver does not select it for a Motion. Version `0.1.6`
+mismatches. Declaring a solver does not select it for a Motion. Version `0.1.7`
 still rejects planned navigation and `solver_profile` execution at the public
 FastSim boundary until the navigation command path is available.

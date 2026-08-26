@@ -13,19 +13,22 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.0` aligns Record with FastSim Core `0.1.0a10` and
+Version `0.3.1` aligns Record with FastSim Core `0.1.0a11` and
 `fastsim-recording-format==0.1.1`. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. Real-backend DROID
 recording and cross-backend Replay are tracked by the separate integration gate.
 
+The `0.3.1` release changes package compatibility only; the recording hot path and
+persistence contract are unchanged from `0.3.0`.
+
 The `0.3.0` release adds ordered per-channel observation capture and native FSR camera
 streams. Within each calibration epoch, RGB, intrinsics, world translation, and world
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.2.3` for existing locks, while new compilation selects `0.3.0`.
+all manifests through `0.3.0` for existing locks, while new compilation selects `0.3.1`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -41,9 +44,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a10" \
+python -m pip install "fastsim==0.1.0a11" \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.3.0"
+  "fastsim-plugin-record==0.3.1"
 ```
 
 For a source checkout:

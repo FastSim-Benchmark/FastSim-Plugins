@@ -1,0 +1,195 @@
+schema: fastsim-component/1
+id: teleop-preset://fastsim/reference-droid
+version: 0.1.4
+kind: config_preset
+capabilities: []
+defaults:
+  device:
+    use: teleop-driver://fastsim/virtual
+    config:
+      device_id: virtual.droid.reference
+      queue_capacity: 19
+      frames:
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 1
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 2
+        - axes: {axis.joint1: 0.5}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 3
+        - axes: {axis.joint1: -0.25}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.2, 0.0, 0.0]}}
+          sequence: 4
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 5
+        - axes: {axis.joint1: -0.2}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 6
+        - axes: {axis.joint1: 0.3}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.3
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 7
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 8
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 1
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [-0.1, 0.0, 0.0]}}
+          sequence: 9
+        - axes: {}
+          buttons: {}
+          connected: false
+          connection_epoch: 1
+          connection_quality: 0.0
+          delay_s: 0.08
+          poses: {}
+          sequence: 10
+        - axes: {axis.joint1: 0.5}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 2
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 1
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 2
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 2
+        - axes: {axis.joint1: 0.1}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 2
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 3
+        - axes: {axis.joint1: 0.1}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 2
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 2
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 2
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 4
+        - axes: {axis.joint1: 0.7}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 3
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 1
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 3
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 2
+        - axes: {axis.joint1: -0.4}
+          buttons: {button.deadman: true}
+          connected: true
+          connection_epoch: 3
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 3
+        - axes: {axis.joint1: 0.0}
+          buttons: {button.deadman: false}
+          connected: true
+          connection_epoch: 3
+          connection_quality: 1.0
+          delay_s: 0.08
+          poses: {pose.hand: {frame: device, orientation_xyzw: [0.0, 0.0, 0.0, 1.0], position_xyz_m: [0.0, 0.0, 0.0]}}
+          sequence: 4
+  mapping:
+    use: teleop-mapping://fastsim/joint-axes-pose
+    config: {}
+  deadman:
+    signal: button.deadman
+    watchdog_ms: 200.0
+    neutral_epsilon: 0.001
+  observations:
+    mode: explicit
+    channels:
+      joints: robot.joint_position
+  queues:
+    device_frames: 64
+  runtime:
+    operation_timeout_s: 5.0
+    cleanup_timeout_s: 5.0
+    heartbeat_interval_s: 0.1
+    task_shutdown_timeout_s: 5.0
+semantics:
+  config_preset:
+    schema: fastsim-config-preset/1
+    host:
+      identity: plugin://fastsim/teleop
+      version: 0.2.4
+    parameters: {}
+config_schema:
+  type: object
+  properties: {}
+  additionalProperties: false
+variants:
+  "*": {}

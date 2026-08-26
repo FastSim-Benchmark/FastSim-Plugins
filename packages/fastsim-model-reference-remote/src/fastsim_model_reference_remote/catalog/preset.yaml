@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: model-preset://fastsim/reference-droid
-version: 0.1.4
+version: 0.1.5
 kind: config_preset
 capabilities: []
 defaults:
@@ -26,7 +26,7 @@ semantics:
     schema: fastsim-config-preset/1
     host:
       identity: plugin://fastsim/model
-      version: 0.2.4
+      version: 0.2.5
     parameters:
       endpoint: transport.config.endpoint
       max_requests: scheduling.max_requests

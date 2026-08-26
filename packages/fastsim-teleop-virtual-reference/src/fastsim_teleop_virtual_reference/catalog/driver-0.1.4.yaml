@@ -1,0 +1,83 @@
+schema: fastsim-component/1
+id: teleop-driver://fastsim/virtual
+version: 0.1.4
+kind: config_component
+capabilities: []
+defaults:
+  device_id: virtual.droid.reference
+  queue_capacity: 1
+  frames:
+    - axes: {axis.joint1: 0.0}
+      buttons: {button.deadman: false}
+      connected: true
+      connection_epoch: 1
+      connection_quality: 1.0
+      delay_s: 0.0
+      poses:
+        pose.hand:
+          frame: device
+          orientation_xyzw: [0.0, 0.0, 0.0, 1.0]
+          position_xyz_m: [0.0, 0.0, 0.0]
+      sequence: 1
+semantics:
+  config_component:
+    schema: fastsim-config-component/1
+    api_version: fastsim-teleop-driver/1
+    capability_digest: sha256:124d2c7549e1c31ef00eb54831c9cb72dd3cc4f969248c3e2d636c6c5e105139
+    runtime:
+      distribution: fastsim-teleop-virtual-reference
+      distribution_version: 0.1.4
+      entry_point_group: fastsim.teleop_drivers
+      entry_point_name: fastsim.virtual
+      entry_point_value: fastsim_teleop_virtual_reference:driver_factory
+config_schema:
+  type: object
+  properties:
+    device_id: {type: string}
+    frames:
+      type: array
+      minItems: 1
+      maxItems: 4096
+      items:
+        type: object
+        properties:
+          axes: {type: object, additionalProperties: {type: number}}
+          buttons: {type: object, additionalProperties: {type: boolean}}
+          connected: {type: boolean}
+          connection_epoch: {type: integer, minimum: 1}
+          connection_quality: {type: number, minimum: 0.0, maximum: 1.0}
+          delay_s: {type: number, minimum: 0.0}
+          poses:
+            type: object
+            additionalProperties:
+              type: object
+              properties:
+                frame: {type: string}
+                orientation_xyzw:
+                  type: array
+                  items: {type: number}
+                  minItems: 4
+                  maxItems: 4
+                position_xyz_m:
+                  type: array
+                  items: {type: number}
+                  minItems: 3
+                  maxItems: 3
+              required: [frame, orientation_xyzw, position_xyz_m]
+              additionalProperties: false
+          sequence: {type: integer, minimum: 1}
+        required:
+          - axes
+          - buttons
+          - connected
+          - connection_epoch
+          - connection_quality
+          - delay_s
+          - poses
+          - sequence
+        additionalProperties: false
+    queue_capacity: {type: integer, minimum: 1, maximum: 4096}
+  required: [device_id, frames, queue_capacity]
+  additionalProperties: false
+variants:
+  "*": {}

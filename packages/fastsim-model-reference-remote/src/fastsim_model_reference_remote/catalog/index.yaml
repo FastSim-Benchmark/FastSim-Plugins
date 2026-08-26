@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   model-adapter://fastsim/reference-joint:
-    stable: 0.1.4
+    stable: 0.1.5
     releases:
       0.1.0:
         manifest: adapter-0.1.0.yaml
@@ -16,10 +16,13 @@ components:
         manifest: adapter-0.1.3.yaml
         sha256: 0f8cecef6ab9875d3284073a964d91739849f0180a05333334dc12f0e75381b7
       0.1.4:
-        manifest: adapter.yaml
+        manifest: adapter-0.1.4.yaml
         sha256: 53230fac2ebe567bc5f08eed3e83d3b7ac0063d5892ff11bfcaa5051a5d921f1
+      0.1.5:
+        manifest: adapter.yaml
+        sha256: 1e66225827b87bfcb0c5494792a6213bcc9f7af993dd7e015fafc557bdf5546c
   model-transport://fastsim/reference-tcp:
-    stable: 0.1.4
+    stable: 0.1.5
     releases:
       0.1.0:
         manifest: transport-0.1.0.yaml
@@ -34,10 +37,13 @@ components:
         manifest: transport-0.1.3.yaml
         sha256: 21042289cfa7df587435b4cc90954a1c16b20b8a9cc705181107ce788145a7c3
       0.1.4:
-        manifest: transport.yaml
+        manifest: transport-0.1.4.yaml
         sha256: 4063f06b963423d84d27005fcdc94d8c93b74b4edb3a8392b75649bb4a968133
+      0.1.5:
+        manifest: transport.yaml
+        sha256: 0f44bbaa31ae82a6d8a3c81fd585d6c6eb7ce274f37a0461b176c52c98a3a03f
   model-preset://fastsim/reference-droid:
-    stable: 0.1.4
+    stable: 0.1.5
     releases:
       0.1.0:
         manifest: preset-0.1.0.yaml
@@ -52,5 +58,8 @@ components:
         manifest: preset-0.1.3.yaml
         sha256: e5c3a16e35ee6679c40051507f20e13d47ebd9cf68c148a294368961447ea7dc
       0.1.4:
-        manifest: preset.yaml
+        manifest: preset-0.1.4.yaml
         sha256: eb27cc8bcbf9301e11d9fb433265c60d3ca582c680323d9613ddbe7e89d06f83
+      0.1.5:
+        manifest: preset.yaml
+        sha256: 2fad036c51a669f22107cb146567224386d340f98368e19adcc2f8cb4ea60ce5

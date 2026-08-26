@@ -12,17 +12,19 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.0` 将 Record 对齐到 FastSim Core `0.1.0a10` 和
+`0.3.1` 将 Record 对齐到 FastSim Core `0.1.0a11` 和
 `fastsim-recording-format==0.1.1`。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
 由独立集成门禁继续跟踪。
 
+`0.3.1` 只更新包兼容关系；录制热路径和持久化契约与 `0.3.0` 完全一致。
+
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
-描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.2.3`
-的所有历史 Manifest，供旧 Lock 定位；新编译默认选择 `0.3.0`。
+描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
+的所有历史 Manifest，供旧 Lock 定位；新编译默认选择 `0.3.1`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -35,9 +37,9 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a10" \
+python -m pip install "fastsim==0.1.0a11" \
   "fastsim-recording-format==0.1.1" \
-  "fastsim-plugin-record==0.3.0"
+  "fastsim-plugin-record==0.3.1"
 ```
 
 从源码安装：

@@ -1,6 +1,6 @@
 # FastSim deterministic remote-model reference
 
-Release `0.1.4` is an installable conformance fixture for Model Host `0.2.4`, not a
+Release `0.1.5` is an installable conformance fixture for Model Host `0.2.5`, not a
 learned model. It publishes one semantic joint adapter, one bounded TCP transport,
 and an independently launched deterministic service. The service receives only
 versioned inference envelopes and returns 40-frame action payloads. It does not

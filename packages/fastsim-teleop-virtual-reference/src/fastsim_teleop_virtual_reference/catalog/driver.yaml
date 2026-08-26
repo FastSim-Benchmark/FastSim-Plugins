@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: teleop-driver://fastsim/virtual
-version: 0.1.4
+version: 0.1.5
 kind: config_component
 capabilities: []
 defaults:
@@ -23,10 +23,10 @@ semantics:
   config_component:
     schema: fastsim-config-component/1
     api_version: fastsim-teleop-driver/1
-    capability_digest: sha256:124d2c7549e1c31ef00eb54831c9cb72dd3cc4f969248c3e2d636c6c5e105139
+    capability_digest: sha256:a6e7c7e452872dd0970a6369901c0d5a7237beb483b1dd5f0163ea74b65c1fc1
     runtime:
       distribution: fastsim-teleop-virtual-reference
-      distribution_version: 0.1.4
+      distribution_version: 0.1.5
       entry_point_group: fastsim.teleop_drivers
       entry_point_name: fastsim.virtual
       entry_point_value: fastsim_teleop_virtual_reference:driver_factory
