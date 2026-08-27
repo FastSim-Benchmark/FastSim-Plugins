@@ -24,7 +24,13 @@ from ._contract import PLUGIN_ID, PLUGIN_VERSION
 from .config import InteractiveDebugConfig, parse_config
 from .errors import DebugActionRejectedError, DebugCapabilityUnavailableError, InteractiveDebugError
 from .expressions import breakpoint_matches, evaluate_watches, freeze_debug_value, missing_sentinel
-from .inspection import entity_inspection, scene_document, scene_query_for_entity
+from .inspection import (
+    entity_inspection,
+    scene_document,
+    scene_metadata_document,
+    scene_query_for_entity,
+    scene_watch_plan,
+)
 from .model import (
     BreakpointAction,
     BreakpointHit,
@@ -72,6 +78,11 @@ class InteractiveDebugPlugin:
         self._run_info: Mapping[str, object] | None = None
         self._last_scene: Mapping[str, object] | None = None
         self._last_lifecycle: Mapping[str, object] | None = None
+        self._scene_query: SceneQuery | None = None
+        self._scene_metadata_only = False
+        self._scene_subscription: Any | None = None
+        self._scene_catalog: object | None = None
+        self._scene_catalog_stamp: tuple[int, int, str, SceneQuery | None] | None = None
         self._application_state: str | None = None
         self._runtime_state: str | None = None
         self._lifecycle = DebugLifecycle.CREATED
@@ -186,12 +197,17 @@ class InteractiveDebugPlugin:
             self._subscriptions.append(subscription)
         if self._config.breakpoints:
             self._require("event.publish")
-        if streams.scene or self._config.watches:
+        watch_plan = scene_watch_plan(self._config.watches, full_scene=streams.scene)
+        if watch_plan.required:
             scene = self._require("scene.query")
-            if streams.scene:
-                subscription = scene.subscribe(capacity=streams.queue_capacity)
-                self._subscriptions.append(subscription)
+            self._scene_query = watch_plan.query
+            self._scene_metadata_only = watch_plan.metadata_only
+            subscription = scene.subscribe(query=self._scene_query, capacity=streams.queue_capacity)
+            self._scene_subscription = subscription
+            self._subscriptions.append(subscription)
             self._capture_scene("prepare")
+        elif self._config.watches:
+            self._evaluate_breakpoints(MappingProxyType({"run": self._run_info, "scene": None}))
         self._lifecycle = DebugLifecycle.PREPARED
 
     async def start(self) -> None:
@@ -207,8 +223,8 @@ class InteractiveDebugPlugin:
                 consumer = self._consume_events(self._subscriptions[subscription_index], "plugin")
                 self._tasks.append(self._task(consumer, "events"))
                 subscription_index += 1
-            if self._config.streams.scene:
-                self._tasks.append(self._task(self._consume_scene(self._subscriptions[subscription_index]), "scene"))
+            if self._scene_subscription is not None:
+                self._tasks.append(self._task(self._consume_scene(self._scene_subscription), "scene"))
         self._lifecycle = DebugLifecycle.STARTED
 
     async def stop(self, reason: PluginStopReason) -> None:
@@ -223,6 +239,7 @@ class InteractiveDebugPlugin:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             subscriptions, self._subscriptions = self._subscriptions, []
+            self._scene_subscription = None
             for subscription in subscriptions:
                 with suppress(Exception):
                     subscription.close()
@@ -234,6 +251,8 @@ class InteractiveDebugPlugin:
         if self._lifecycle not in {DebugLifecycle.STOPPED, DebugLifecycle.CREATED}:
             await self.stop(PluginStopReason.RUNTIME_STOPPED)
         self._services.clear()
+        self._scene_catalog = None
+        self._scene_catalog_stamp = None
         self._context = None
         self._lifecycle = DebugLifecycle.CLOSED
 
@@ -329,11 +348,14 @@ class InteractiveDebugPlugin:
         self._services[name] = service
         return service
 
-    def _capture_scene(self, source: str) -> None:
+    def _capture_scene(self, source: str, envelope: Mapping[str, object] | None = None) -> None:
         scene = self._services["scene.query"]
-        catalog = scene.catalog(SceneQuery())
-        state = scene.state(SceneQuery())
-        document = scene_document(catalog, state)
+        if self._scene_metadata_only:
+            state_or_delta = envelope if envelope is not None else scene.state(self._scene_query)
+            document = scene_metadata_document(state_or_delta)
+        else:
+            catalog, state = self._coherent_scene_values(scene)
+            document = scene_document(catalog, state)
         self._last_scene = document
         self._sequence += 1
         self._states.append(
@@ -347,6 +369,24 @@ class InteractiveDebugPlugin:
             )
         )
         self._evaluate_breakpoints(MappingProxyType({"run": self._run_info, "scene": document}))
+
+    def _coherent_scene_values(self, scene: Any) -> tuple[object, object]:
+        for _ in range(2):
+            state = scene.state(self._scene_query)
+            stamp = _scene_state_catalog_stamp(state, self._scene_query)
+            if self._scene_catalog is not None and self._scene_catalog_stamp == stamp:
+                return self._scene_catalog, state
+            catalog = scene.catalog(self._scene_query)
+            if _scene_catalog_stamp(catalog, self._scene_query) == stamp:
+                self._scene_catalog = catalog
+                self._scene_catalog_stamp = stamp
+                return catalog, state
+            self._scene_catalog = None
+            self._scene_catalog_stamp = None
+        raise InteractiveDebugError(
+            "SCENE_SNAPSHOT_RACE",
+            "scene catalog changed repeatedly while the debugger captured committed state",
+        )
 
     def _evaluate_breakpoints(self, document: Mapping[str, object]) -> None:
         self._watch_results = evaluate_watches(self._config.watches, document)
@@ -424,7 +464,7 @@ class InteractiveDebugPlugin:
                     payload = MappingProxyType({"value": payload})
                 generation, tick = _event_stamp(payload)
                 self._append_event("scene", payload, generation=generation, tick=tick)
-                self._capture_scene("scene")
+                self._capture_scene("scene", payload)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -487,6 +527,35 @@ def _event_stamp(value: Mapping[str, object]) -> tuple[int | None, int | None]:
         generation = generation if generation is not None else _optional_int(committed.get("generation"))
         tick = tick if tick is not None else _first_int(committed.get("sim_tick"), committed.get("tick"))
     return generation, tick
+
+
+def _scene_state_catalog_stamp(value: object, query: SceneQuery | None) -> tuple[int, int, str, SceneQuery | None]:
+    return _catalog_stamp_values(
+        getattr(value, "generation", None),
+        getattr(value, "catalog_revision", None),
+        getattr(value, "catalog_content_sha256", None),
+        query,
+    )
+
+
+def _scene_catalog_stamp(value: object, query: SceneQuery | None) -> tuple[int, int, str, SceneQuery | None]:
+    return _catalog_stamp_values(
+        getattr(value, "generation", None),
+        getattr(value, "catalog_revision", None),
+        getattr(value, "content_sha256", None),
+        query,
+    )
+
+
+def _catalog_stamp_values(
+    generation: object,
+    revision: object,
+    digest: object,
+    query: SceneQuery | None,
+) -> tuple[int, int, str, SceneQuery | None]:
+    if type(generation) is not int or type(revision) is not int or type(digest) is not str:
+        raise InteractiveDebugError("SCENE_CONTRACT_INVALID", "scene catalog stamp is invalid")
+    return generation, revision, digest, query
 
 
 def _optional_string(value: object) -> str | None:

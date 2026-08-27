@@ -71,9 +71,10 @@ def test_config_rejects_noncanonical_values(mutation, error: str) -> None:
         parse_config(value)
 
 
-def test_watch_configuration_requires_live_scene_stream() -> None:
-    with pytest.raises(ValueError, match=r"streams\.scene must be true"):
-        parse_config(config(scene=False, watches={"tick": {"path": "/scene/tick"}}))
+def test_watch_configuration_activates_its_own_selective_scene_demand() -> None:
+    parsed = parse_config(config(scene=False, watches={"tick": {"path": "/scene/tick"}}))
+    assert parsed.streams.scene is False
+    assert parsed.watches[0].path == "/scene/tick"
 
 
 def test_json_pointer_is_non_executable_and_supports_escaping_and_indexes() -> None:

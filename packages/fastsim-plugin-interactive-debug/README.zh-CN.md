@@ -1,6 +1,6 @@
 # FastSim Interactive Debug
 
-`fastsim-plugin-interactive-debug` 是面向 FastSim 0.1.0a13 的官方本地交互调试包，
+`fastsim-plugin-interactive-debug` 是面向 FastSim 0.1.0a15 的官方本地交互调试包，
 包含两个刻意分开的公开接口：
 
 - 默认禁用的托管 `interface` 插件：只观察有界的 Run、插件事件和场景历史，不持有仿真权限；
@@ -16,8 +16,8 @@
 支持 Python 3.11 和 3.12：
 
 ```bash
-python -m pip install "fastsim==0.1.0a13" \
-  "fastsim-plugin-interactive-debug==0.1.0"
+python -m pip install "fastsim==0.1.0a15" \
+  "fastsim-plugin-interactive-debug==0.1.1"
 ```
 
 源码安装：
@@ -114,6 +114,12 @@ plugin.request_run_stop(confirm=True)
 唯一可用的终止动作。`pause()`、`resume()`、`single_step()`、`reset()` 和
 `request_screenshot()` 都会抛出稳定的 `DebugCapabilityUnavailableError`。
 
+watch 会自动建立最小场景需求：`/scene/entities/<id>/...` 只读取对应实体；多个实体 watch
+会合并成一次查询；`/scene/tick` 等时间戳 watch 直接使用 delta envelope，不重建 catalog。
+使用 watch 不需要开启 `streams.scene: true`。该开关只用于明确要求每个保留的场景历史样本
+都包含完整场景文档的情况，因此其成本会随场景规模增长。静态 catalog 会持续复用，只有
+generation、catalog revision 或 catalog digest 变化时才重新读取。
+
 ## 应用所有者交互会话
 
 当操作者拥有公开异步 `FastSimApplication` 时，使用 `InteractiveDebugSession`：
@@ -159,6 +165,9 @@ asyncio.run(main())
 
 FastSim 的应用 scene client 要求 `planning_reads=True`。会话仅调用 `snapshot()`、
 `scene.catalog/state`、`plugin_events()`、公开生命周期方法和 `camera_rgb()`。
+
+应用会话在没有 scene watch 时不会读取场景；实体 watch 使用选择性查询并缓存静态 catalog。
+只有确实需要每个调试历史样本都包含完整场景时，才传入 `full_scene_history=True`。
 
 `reset()` 与 `stop()` 必须传入 `confirm=True`：重置会替换仿真 generation，停止会拆除 Run。
 `close()` 只停止调试监控，不会关闭或停止传入的应用。暂停断点采用边沿触发，并在公开快照边界求值。

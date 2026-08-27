@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from fastsim.api.scene import SceneQuery
 from fastsim.plugins import PluginRuntimeContext, PluginServices, PluginStopReason
 
 from _fixtures import binding, config, service_catalog
@@ -165,5 +166,90 @@ def test_missing_optional_service_is_a_stable_capability_error() -> None:
             await plugin.prepare(PluginRuntimeContext("run-1", "b" * 64, plugin_binding, PluginServices()))
         assert caught.value.code == "CAPABILITY_UNAVAILABLE"
         assert caught.value.capability == "run.info"
+
+    asyncio.run(exercise())
+
+
+def test_entity_watch_uses_selective_query_and_reuses_generation_catalog() -> None:
+    async def exercise() -> None:
+        value = config(
+            enabled=True,
+            scene=False,
+            lifecycle=False,
+            plugin_events=False,
+            watches={"joint": {"path": "/scene/entities/robot/articulation/state/positions/0"}},
+        )
+        plugin_binding = binding(value)
+        services, *_, scene = service_catalog()
+        plugin = InteractiveDebugPlugin(plugin_binding)
+        await plugin.prepare(PluginRuntimeContext("run-1", "b" * 64, plugin_binding, services))
+
+        query = scene.subscription_query
+        assert type(query) is SceneQuery
+        assert query.entity_ids == ("robot",)
+        assert scene.catalog_calls == 1
+        assert scene.state_calls == 1
+
+        await plugin.start()
+        scene.tick = 1
+        scene.position = 0.5
+        await scene.subscription.queue.put(
+            {"run_id": "run-1", "generation": 1, "sim_tick": 1, "sim_time_s": 0.01, "kind": "state"}
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        assert scene.catalog_calls == 1
+        assert scene.state_calls == 2
+        assert plugin.status.watches[0].value == 0.5
+
+        scene.catalog_revision = 2
+        scene.catalog_digest = "d" * 64
+        scene.tick = 2
+        await scene.subscription.queue.put(
+            {"run_id": "run-1", "generation": 1, "sim_tick": 2, "sim_time_s": 0.02, "kind": "structural"}
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert scene.catalog_calls == 2
+        assert scene.state_calls == 3
+        await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
+        await plugin.close()
+
+    asyncio.run(exercise())
+
+
+def test_stamp_only_watch_uses_delta_envelope_without_catalog_or_repeat_query() -> None:
+    async def exercise() -> None:
+        value = config(
+            enabled=True,
+            scene=False,
+            lifecycle=False,
+            plugin_events=False,
+            watches={"tick": {"path": "/scene/tick"}},
+        )
+        plugin_binding = binding(value)
+        services, *_, scene = service_catalog()
+        plugin = InteractiveDebugPlugin(plugin_binding)
+        await plugin.prepare(PluginRuntimeContext("run-1", "b" * 64, plugin_binding, services))
+
+        query = scene.subscription_query
+        assert type(query) is SceneQuery
+        assert query.kinds == ("fastsim_debug_metadata_only",)
+        assert scene.catalog_calls == 0
+        assert scene.state_calls == 1
+
+        await plugin.start()
+        await scene.subscription.queue.put(
+            {"run_id": "run-1", "generation": 1, "sim_tick": 7, "sim_time_s": 0.07, "kind": "state"}
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        assert scene.catalog_calls == 0
+        assert scene.state_calls == 1
+        assert plugin.status.watches[0].value == 7
+        await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
+        await plugin.close()
 
     asyncio.run(exercise())

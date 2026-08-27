@@ -1,7 +1,7 @@
 # FastSim Interactive Debug
 
 `fastsim-plugin-interactive-debug` is the official, local interactive-debugging
-package for FastSim 0.1.0a13. It provides two deliberately separate public
+package for FastSim 0.1.0a15. It provides two deliberately separate public
 surfaces:
 
 - a disabled-by-default managed `interface` plugin that observes bounded Run,
@@ -23,8 +23,8 @@ other task semantics.
 Python 3.11 and 3.12 are supported:
 
 ```bash
-python -m pip install "fastsim==0.1.0a13" \
-  "fastsim-plugin-interactive-debug==0.1.0"
+python -m pip install "fastsim==0.1.0a15" \
+  "fastsim-plugin-interactive-debug==0.1.1"
 ```
 
 From source:
@@ -131,6 +131,15 @@ The final call uses `RunCompletionRequest(outcome="cancelled")` and the public
 `resume()`, `single_step()`, `reset()`, and `request_screenshot()` all raise a
 stable `DebugCapabilityUnavailableError`.
 
+Watches create their own smallest scene demand. A watch below
+`/scene/entities/<id>/...` reads only that entity, multiple entity watches are
+combined into one query, and stamp-only watches such as `/scene/tick` consume
+the delta envelope without rebuilding a catalog. You do not need to set
+`streams.scene: true` to use watches. That switch is reserved for users who
+explicitly want a complete scene document in every retained scene-history
+sample, so its cost intentionally scales with scene size. The static catalog
+is reused until generation, catalog revision, or catalog digest changes.
+
 ## Application-owned interactive session
 
 Use `InteractiveDebugSession` when the operator owns a public asynchronous
@@ -178,6 +187,11 @@ asyncio.run(main())
 `planning_reads=True` is required by FastSim for the application scene client.
 The session uses only `snapshot()`, `scene.catalog/state`, `plugin_events()`,
 the public lifecycle methods, and `camera_rgb()`.
+
+The application session reads no scene data when it has no scene watches.
+Entity watches use selective queries and cache the static catalog. Pass
+`full_scene_history=True` only when complete scene documents are needed in
+every retained debug sample.
 
 `reset()` and `stop()` require `confirm=True`. Reset replaces the simulation
 generation; stop tears down the Run. `close()` stops only the debugger's monitor

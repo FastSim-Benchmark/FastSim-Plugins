@@ -94,15 +94,11 @@ def evaluate_watches(
 
 
 def resolve_pointer(document: object, pointer: str) -> object:
-    if type(pointer) is not str or len(pointer) > 2048 or (pointer and not pointer.startswith("/")):
-        raise DebugExpressionError("INVALID_POINTER", "watch path must be an RFC 6901 JSON Pointer")
-    if pointer == "":
+    segments = pointer_segments(pointer)
+    if not segments:
         return document
     current = document
-    for raw_segment in pointer[1:].split("/"):
-        segment = raw_segment.replace("~1", "/").replace("~0", "~")
-        if "~" in raw_segment.replace("~0", "").replace("~1", ""):
-            raise DebugExpressionError("INVALID_POINTER", f"watch path {pointer!r} contains an invalid escape")
+    for segment in segments:
         if isinstance(current, Mapping):
             if segment not in current:
                 raise DebugExpressionError("WATCH_VALUE_UNAVAILABLE", f"watch path {pointer!r} is not available")
@@ -118,6 +114,22 @@ def resolve_pointer(document: object, pointer: str) -> object:
             continue
         raise DebugExpressionError("WATCH_VALUE_UNAVAILABLE", f"watch path {pointer!r} is not available")
     return current
+
+
+def pointer_segments(pointer: str) -> tuple[str, ...]:
+    """Decode one bounded RFC 6901 pointer without evaluating data access."""
+
+    if type(pointer) is not str or len(pointer) > 2048 or (pointer and not pointer.startswith("/")):
+        raise DebugExpressionError("INVALID_POINTER", "watch path must be an RFC 6901 JSON Pointer")
+    if pointer == "":
+        return ()
+    result: list[str] = []
+    for raw_segment in pointer[1:].split("/"):
+        segment = raw_segment.replace("~1", "/").replace("~0", "~")
+        if "~" in raw_segment.replace("~0", "").replace("~1", ""):
+            raise DebugExpressionError("INVALID_POINTER", f"watch path {pointer!r} contains an invalid escape")
+        result.append(segment)
+    return tuple(result)
 
 
 def breakpoint_matches(
@@ -180,5 +192,6 @@ __all__ = (
     "evaluate_watches",
     "freeze_debug_value",
     "missing_sentinel",
+    "pointer_segments",
     "resolve_pointer",
 )

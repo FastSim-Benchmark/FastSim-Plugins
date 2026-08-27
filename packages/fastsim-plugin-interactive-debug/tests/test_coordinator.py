@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 
 import pytest
+from fastsim.api.scene import SceneQuery
 
 from _fixtures import scene_values
 from fastsim_plugin_interactive_debug import (
@@ -55,19 +56,27 @@ class CameraFrame:
 class ApplicationScene:
     def __init__(self, application: FakeApplication) -> None:
         self.application = application
+        self.catalog_calls = 0
+        self.state_calls = 0
+        self.catalog_queries: list[object] = []
+        self.state_queries: list[object] = []
 
-    async def catalog(self, _query: object = None) -> object:
+    async def catalog(self, query: object = None) -> object:
         if self.application.state == "stopped":
             raise AssertionError("scene reads are revoked after stop")
+        self.catalog_calls += 1
+        self.catalog_queries.append(query)
         return scene_values(
             position=self.application.position,
             tick=self.application.tick,
             generation=self.application.generation,
         )[0]
 
-    async def state(self, _query: object = None) -> object:
+    async def state(self, query: object = None) -> object:
         if self.application.state == "stopped":
             raise AssertionError("scene reads are revoked after stop")
+        self.state_calls += 1
+        self.state_queries.append(query)
         return scene_values(
             position=self.application.position,
             tick=self.application.tick,
@@ -153,11 +162,18 @@ def test_session_coordinates_lifecycle_breakpoints_inspection_and_screenshot() -
         assert attached.application_state == "ready"
         assert attached.tick == 0
         assert session.event_history[0].source == "plugin"
+        assert application.scene.catalog_calls == 1
+        assert application.scene.state_calls == 1
+        query = application.scene.state_queries[0]
+        assert type(query) is SceneQuery
+        assert query.entity_ids == ("robot",)
 
         application.state = "running"
         application.position = 0.5
         application.tick = 1
         status = await session.refresh()
+        assert application.scene.catalog_calls == 1
+        assert application.scene.state_calls == 2
         assert application.state == "paused"
         assert application.pause_count == 1
         assert status.breakpoint_hits[-1].name == "joint_limit"
@@ -201,9 +217,28 @@ def test_monitor_is_bounded_idempotent_and_does_not_own_application() -> None:
         second = await session.start_monitoring()
         assert first.monitoring and second.monitoring
         await asyncio.sleep(0.03)
+        assert application.scene.catalog_calls == 0
+        assert application.scene.state_calls == 0
         closed = await session.close()
         assert not closed.monitoring
         assert application.close_count == 0
+
+    asyncio.run(exercise())
+
+
+def test_full_scene_history_is_explicit_and_caches_static_catalog() -> None:
+    async def exercise() -> None:
+        application = FakeApplication()
+        session = InteractiveDebugSession(application, full_scene_history=True)
+        await session.attach()
+        await session.refresh()
+        assert application.scene.catalog_calls == 1
+        assert application.scene.state_calls == 2
+        query = application.scene.state_queries[0]
+        assert type(query) is SceneQuery
+        assert query.entity_ids == ()
+        assert session.state_history[-1].payload["scene"] is not None
+        await session.close()
 
     asyncio.run(exercise())
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from fastsim.api.scene import (
@@ -52,7 +52,7 @@ def binding(config_value: dict[str, object]) -> PluginBinding:
     component = freeze(
         {
             "identity": "plugin://fastsim/interactive-debug",
-            "version": "0.1.0",
+            "version": "0.1.1",
             "variant": "*",
             "manifest_sha256": "a" * 64,
         }
@@ -280,16 +280,38 @@ class SceneService:
     def __init__(self) -> None:
         self.position = 0.0
         self.tick = 0
+        self.catalog_revision = 1
+        self.catalog_digest = "c" * 64
         self.subscription = QueueSubscription()
+        self.catalog_calls = 0
+        self.state_calls = 0
+        self.catalog_queries: list[object] = []
+        self.state_queries: list[object] = []
+        self.subscription_query: object = None
 
-    def catalog(self, _query: object = None) -> object:
-        return scene_values(position=self.position, tick=self.tick)[0]
+    def catalog(self, query: object = None) -> object:
+        self.catalog_calls += 1
+        self.catalog_queries.append(query)
+        catalog = scene_values(position=self.position, tick=self.tick)[0]
+        return replace(
+            catalog,
+            catalog_revision=self.catalog_revision,
+            content_sha256=self.catalog_digest,
+        )
 
-    def state(self, _query: object = None) -> object:
-        return scene_values(position=self.position, tick=self.tick)[1]
+    def state(self, query: object = None) -> object:
+        self.state_calls += 1
+        self.state_queries.append(query)
+        state = scene_values(position=self.position, tick=self.tick)[1]
+        return replace(
+            state,
+            catalog_revision=self.catalog_revision,
+            catalog_content_sha256=self.catalog_digest,
+        )
 
-    def subscribe(self, _query: object = None, capacity: int = 16) -> QueueSubscription:
+    def subscribe(self, query: object = None, capacity: int = 16) -> QueueSubscription:
         del capacity
+        self.subscription_query = query
         return self.subscription
 
 

@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, cast
 
 from fastsim.api.scene import SceneCatalogSnapshot, SceneQuery, SceneStateSnapshot
 
 from .errors import InteractiveDebugError
-from .expressions import freeze_debug_value
-from .model import EntityInspection
+from .expressions import freeze_debug_value, pointer_segments
+from .model import EntityInspection, WatchDefinition
+
+
+@dataclass(frozen=True, slots=True)
+class SceneWatchPlan:
+    """Smallest correct public scene query needed by a watch set."""
+
+    required: bool
+    metadata_only: bool
+    query: SceneQuery | None
+
+
+_SCENE_METADATA_FIELDS = frozenset({"generation", "run_id", "sim_time_s", "tick"})
 
 
 def scene_query_for_entity(entity_id: str) -> SceneQuery:
@@ -20,6 +33,82 @@ def scene_query_for_entity(entity_id: str) -> SceneQuery:
         return SceneQuery(entity_ids=(entity_id,))
     except (TypeError, ValueError) as error:
         raise InteractiveDebugError("INVALID_ENTITY_ID", str(error)[:1024]) from None
+
+
+def scene_watch_plan(watches: tuple[WatchDefinition, ...], *, full_scene: bool = False) -> SceneWatchPlan:
+    """Compile watch paths into a selective query.
+
+    Global scene roots and attachment reads require the full scene. Entity-rooted
+    pointers are intersected into one entity query. Stamp-only watches consume the
+    scene delta envelope and do not require catalog reconstruction.
+    """
+
+    if full_scene:
+        return SceneWatchPlan(required=True, metadata_only=False, query=SceneQuery())
+    required = False
+    full = False
+    entity_ids: set[str] = set()
+    for watch in watches:
+        segments = pointer_segments(watch.path)
+        if not segments or segments[0] != "scene":
+            continue
+        required = True
+        if len(segments) == 2 and segments[1] in _SCENE_METADATA_FIELDS:
+            continue
+        if len(segments) >= 3 and segments[1] == "entities" and segments[2]:
+            entity_ids.add(segments[2])
+            continue
+        full = True
+    if not required:
+        return SceneWatchPlan(required=False, metadata_only=False, query=None)
+    if full:
+        return SceneWatchPlan(required=True, metadata_only=False, query=SceneQuery())
+    if entity_ids:
+        return SceneWatchPlan(
+            required=True,
+            metadata_only=False,
+            query=SceneQuery(entity_ids=tuple(sorted(entity_ids, key=str.encode))),
+        )
+    # SceneQuery has no metadata-only flag. An intentionally reserved kind keeps
+    # delta/state payloads empty while preserving their committed stamp envelope.
+    # A provider that happens to expose this kind remains correct; it only sends
+    # extra ignored entity data.
+    return SceneWatchPlan(
+        required=True,
+        metadata_only=True,
+        query=SceneQuery(kinds=("fastsim_debug_metadata_only",)),
+    )
+
+
+def scene_metadata_document(value: object) -> Mapping[str, object]:
+    """Build the watch document from a state snapshot or delta envelope only."""
+
+    run_id = _field(value, "run_id")
+    generation = _field(value, "generation")
+    tick = _field(value, "sim_tick", fallback="tick")
+    sim_time_s = _field(value, "sim_time_s")
+    if type(run_id) is not str or type(generation) is not int or type(tick) is not int:
+        raise InteractiveDebugError("SCENE_CONTRACT_INVALID", "scene stamp envelope is invalid")
+    if type(sim_time_s) not in {int, float}:
+        raise InteractiveDebugError("SCENE_CONTRACT_INVALID", "scene time envelope is invalid")
+    return MappingProxyType(
+        {
+            "run_id": run_id,
+            "generation": generation,
+            "tick": tick,
+            "sim_time_s": float(cast(int | float, sim_time_s)),
+            "entities": MappingProxyType({}),
+            "attachments": (),
+        }
+    )
+
+
+def _field(value: object, name: str, *, fallback: str | None = None) -> object:
+    if isinstance(value, Mapping):
+        result = value.get(name)
+        return value.get(fallback) if result is None and fallback is not None else result
+    result = getattr(value, name, None)
+    return getattr(value, fallback, None) if result is None and fallback is not None else result
 
 
 def scene_document(catalog: object, state: object) -> Mapping[str, object]:
@@ -155,4 +244,11 @@ def entity_inspection(
     )
 
 
-__all__ = ("entity_inspection", "scene_document", "scene_query_for_entity")
+__all__ = (
+    "SceneWatchPlan",
+    "entity_inspection",
+    "scene_document",
+    "scene_metadata_document",
+    "scene_query_for_entity",
+    "scene_watch_plan",
+)

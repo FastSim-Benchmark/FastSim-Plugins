@@ -20,7 +20,14 @@ from .errors import (
     InteractiveDebugError,
 )
 from .expressions import breakpoint_matches, evaluate_watches, freeze_debug_value, missing_sentinel
-from .inspection import entity_inspection, scene_document, scene_query_for_entity
+from .inspection import (
+    SceneWatchPlan,
+    entity_inspection,
+    scene_document,
+    scene_metadata_document,
+    scene_query_for_entity,
+    scene_watch_plan,
+)
 from .model import (
     BreakpointAction,
     BreakpointDefinition,
@@ -54,6 +61,7 @@ class InteractiveDebugSession:
         state_history: int = 128,
         breakpoint_history: int = 128,
         monitor_interval_s: float = 0.1,
+        full_scene_history: bool = False,
     ) -> None:
         if application is None:
             raise TypeError("interactive debug session requires a public FastSim application")
@@ -62,6 +70,9 @@ class InteractiveDebugSession:
         self._states: deque[DebugHistoryRecord] = deque(maxlen=_capacity(state_history, "state_history", 16_384))
         self._hits: deque[BreakpointHit] = deque(maxlen=_capacity(breakpoint_history, "breakpoint_history", 16_384))
         self._monitor_interval_s = _interval(monitor_interval_s)
+        if type(full_scene_history) is not bool:
+            raise TypeError("full_scene_history must be boolean")
+        self._full_scene_history = full_scene_history
         self._watches: dict[str, WatchDefinition] = {}
         self._breakpoints: dict[str, BreakpointDefinition] = {}
         self._watch_results: tuple[WatchResult, ...] = ()
@@ -69,6 +80,8 @@ class InteractiveDebugSession:
         self._active_breakpoints: dict[str, bool] = {}
         self._last_document: Mapping[str, object] | None = None
         self._last_snapshot: Mapping[str, object] | None = None
+        self._scene_catalog: object | None = None
+        self._scene_catalog_stamp: tuple[int, int, str, object] | None = None
         self._seen_plugin_events: set[tuple[str, int]] = set()
         self._sequence = 0
         self._lifecycle = DebugLifecycle.CREATED
@@ -220,6 +233,8 @@ class InteractiveDebugSession:
             )
         self._active_breakpoints.clear()
         self._previous_values.clear()
+        self._scene_catalog = None
+        self._scene_catalog_stamp = None
         return await self._lifecycle_action("reset", timeout=timeout)
 
     async def stop(self, *, confirm: bool = False, timeout: float | None = None) -> DebugStatus:
@@ -328,6 +343,8 @@ class InteractiveDebugSession:
         if self._lifecycle is DebugLifecycle.CLOSED:
             return self.status
         await self.stop_monitoring()
+        self._scene_catalog = None
+        self._scene_catalog_stamp = None
         self._lifecycle = DebugLifecycle.CLOSED
         return self.status
 
@@ -371,13 +388,14 @@ class InteractiveDebugSession:
 
         scene_value: object = None
         scene_client = _safe_attribute(self._application, "scene")
-        if scene_client is not None and _callable(scene_client, "catalog") and _callable(scene_client, "state"):
-            catalog_method = _safe_attribute(scene_client, "catalog")
-            state_method = _safe_attribute(scene_client, "state")
-            assert callable(catalog_method) and callable(state_method)
-            catalog = await _maybe_await(catalog_method())
-            state = await _maybe_await(state_method())
-            scene_value = scene_document(catalog, state)
+        watch_plan = scene_watch_plan(tuple(self._watches.values()), full_scene=self._full_scene_history)
+        if (
+            watch_plan.required
+            and scene_client is not None
+            and _callable(scene_client, "catalog")
+            and _callable(scene_client, "state")
+        ):
+            scene_value = await self._capture_scene(scene_client, watch_plan)
         document = MappingProxyType({"application": frozen_snapshot, "scene": scene_value})
         self._last_document = document
         generation, tick = _document_stamp(document)
@@ -386,6 +404,31 @@ class InteractiveDebugSession:
         hit = await self._evaluate_breakpoints(document, allow_pause=allow_breakpoint_pause)
         self._last_error = None
         return hit
+
+    async def _capture_scene(self, scene_client: object, plan: SceneWatchPlan) -> Mapping[str, object]:
+        state_method = _safe_attribute(scene_client, "state")
+        assert callable(state_method)
+        if plan.metadata_only:
+            state = await _maybe_await(state_method(plan.query))
+            return scene_metadata_document(state)
+        catalog_method = _safe_attribute(scene_client, "catalog")
+        assert callable(catalog_method)
+        for _ in range(2):
+            state = await _maybe_await(state_method(plan.query))
+            stamp = _scene_state_catalog_stamp(state, plan.query)
+            if self._scene_catalog is not None and self._scene_catalog_stamp == stamp:
+                return scene_document(self._scene_catalog, state)
+            catalog = await _maybe_await(catalog_method(plan.query))
+            if _scene_catalog_stamp(catalog, plan.query) == stamp:
+                self._scene_catalog = catalog
+                self._scene_catalog_stamp = stamp
+                return scene_document(catalog, state)
+            self._scene_catalog = None
+            self._scene_catalog_stamp = None
+        raise InteractiveDebugError(
+            "SCENE_SNAPSHOT_RACE",
+            "scene catalog changed repeatedly while the debugger captured committed state",
+        )
 
     async def _evaluate_breakpoints(self, document: Mapping[str, object], *, allow_pause: bool) -> bool:
         self._watch_results = evaluate_watches(tuple(self._watches.values()), document)
@@ -615,6 +658,35 @@ def _document_stamp(document: Mapping[str, object]) -> tuple[int | None, int | N
     if not isinstance(runtime, Mapping):
         return None, None
     return _optional_int(runtime.get("generation")), _optional_int(runtime.get("tick"))
+
+
+def _scene_state_catalog_stamp(value: object, query: object) -> tuple[int, int, str, object]:
+    return _catalog_stamp_values(
+        _safe_attribute(value, "generation"),
+        _safe_attribute(value, "catalog_revision"),
+        _safe_attribute(value, "catalog_content_sha256"),
+        query,
+    )
+
+
+def _scene_catalog_stamp(value: object, query: object) -> tuple[int, int, str, object]:
+    return _catalog_stamp_values(
+        _safe_attribute(value, "generation"),
+        _safe_attribute(value, "catalog_revision"),
+        _safe_attribute(value, "content_sha256"),
+        query,
+    )
+
+
+def _catalog_stamp_values(
+    generation: object,
+    revision: object,
+    digest: object,
+    query: object,
+) -> tuple[int, int, str, object]:
+    if type(generation) is not int or type(revision) is not int or type(digest) is not str:
+        raise InteractiveDebugError("SCENE_CONTRACT_INVALID", "scene catalog stamp is invalid")
+    return generation, revision, digest, query
 
 
 def _error_text(error: BaseException) -> str:

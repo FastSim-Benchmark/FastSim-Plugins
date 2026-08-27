@@ -77,9 +77,6 @@ def parse_config(value: Mapping[str, object]) -> InteractiveDebugConfig:
         watch = _mapping(raw_watch, f"watches.{name}")
         _exact_fields(watch, {"path"}, f"watches.{name}")
         watches.append(WatchDefinition(name=name, path=_string(watch["path"], f"watches.{name}.path")))
-    if watches and not stream_config.scene:
-        raise ValueError("streams.scene must be true when watches are configured")
-
     watch_names = {watch.name for watch in watches}
     breakpoints_mapping = _mapping(root["breakpoints"], "breakpoints")
     breakpoints: list[BreakpointDefinition] = []
