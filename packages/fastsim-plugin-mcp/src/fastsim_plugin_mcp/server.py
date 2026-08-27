@@ -20,6 +20,7 @@ from .models import (
     CameraScreenshotRequest,
     CancelOperationRequest,
     ControlStateRequest,
+    DebugBundleRequest,
     EmptyRequest,
     EntityRequest,
     FrameTransformRequest,
@@ -41,7 +42,7 @@ from .models import (
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.1.0"
+SERVER_VERSION: Final = "0.1.1"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -105,6 +106,15 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         "Read the bounded public FastSim application snapshot for a data-plane-ready Run.",
         EmptyRequest,
         "run_snapshot",
+    ),
+    ToolBinding(
+        "fastsim_debug_bundle",
+        (
+            "Collect one bounded, concurrent Agent-ready diagnostic bundle with Run, scene, control, plugin, "
+            "operation, log, metric, optional geometry, and optional camera evidence."
+        ),
+        DebugBundleRequest,
+        "debug_bundle",
     ),
     ToolBinding(
         "fastsim_scenario",
@@ -410,6 +420,131 @@ class FastSimMcpGateway:
     async def run_snapshot(self, _: EmptyRequest) -> ToolPayload:
         await self._require_capability("reads", "application_snapshot")
         return ToolPayload(await self.client.request_json("GET", "/api/v1/run/snapshot"))
+
+    async def debug_bundle(self, request: DebugBundleRequest) -> ToolPayload:
+        """Collect one best-effort public diagnostic snapshot without serial request chaining."""
+
+        capabilities, live, run, launch = await asyncio.gather(
+            self.client.capabilities(),
+            self.client.request_json("GET", "/health/live"),
+            self.client.request_json("GET", "/api/v1/run"),
+            self.client.request_json("GET", "/api/v1/launch"),
+        )
+        data: dict[str, object] = {
+            "live": live,
+            "capabilities": capabilities,
+            "run": run,
+            "launch": launch,
+            "sections": {},
+            "errors": {},
+        }
+        if run.get("present") is not True:
+            return ToolPayload(data)
+
+        entity_params = [("entity_id", entity_id) for entity_id in request.entity_ids]
+        calls: list[tuple[str, Awaitable[object]]] = []
+        if _capability_enabled(capabilities, "reads", "application_snapshot"):
+            calls.append(("application", self.client.request_json("GET", "/api/v1/run/snapshot")))
+        if _capability_enabled(capabilities, "reads", "scenario"):
+            calls.append(("scenario", self.client.request_json("GET", "/api/v1/scenario")))
+        if _capability_enabled(capabilities, "reads", "plugin_status"):
+            calls.append(("plugins", self.client.request_json("GET", "/api/v1/plugins/status")))
+        if _capability_enabled(capabilities, "reads", "plugin_events"):
+            calls.append(
+                (
+                    "plugin_events",
+                    self.client.request_json(
+                        "GET",
+                        "/api/v1/plugins/events",
+                        params=[("after_sequence", "0"), ("limit", str(request.event_limit))],
+                    ),
+                )
+            )
+        if _capability_enabled(capabilities, "reads", "logs"):
+            calls.append(
+                (
+                    "logs",
+                    self.client.request_json(
+                        "GET",
+                        "/api/v1/logs",
+                        params=[("after_sequence", "0"), ("limit", str(request.log_limit)), ("wait_s", "0")],
+                    ),
+                )
+            )
+        if _capability_enabled(capabilities, "reads", "process_metrics"):
+            calls.append(("metrics", self.client.request_json("GET", "/api/v1/metrics/process")))
+        if _capability_enabled(capabilities, "reads", "scene"):
+            calls.extend(
+                (
+                    (
+                        "scene_catalog",
+                        self.client.request_json(
+                            "GET",
+                            "/api/v1/scene/catalog",
+                            params=[*entity_params, ("offset", "0"), ("limit", "200")],
+                        ),
+                    ),
+                    (
+                        "scene_state",
+                        self.client.request_json("GET", "/api/v1/scene/state", params=entity_params),
+                    ),
+                )
+            )
+        if _capability_enabled(capabilities, "reads", "control_state"):
+            calls.append(("control_state", self.client.request_json("GET", "/api/v1/control/state")))
+        if _capability_enabled(capabilities, "writes", "control"):
+            calls.append(("control_targets", self.client.request_json("GET", "/api/v1/control/targets")))
+        calls.append(
+            (
+                "operations",
+                self.client.request_json(
+                    "GET",
+                    "/api/v1/operations",
+                    params=[("offset", "0"), ("limit", str(request.operation_limit))],
+                ),
+            )
+        )
+        if request.include_geometry and _capability_enabled(capabilities, "reads", "geometry"):
+            calls.append(("geometry", self._debug_geometry(entity_params)))
+        if request.camera_entity_id is not None and _capability_enabled(capabilities, "reads", "camera_png"):
+            calls.append(
+                (
+                    "camera",
+                    self.client.request_binary(
+                        f"/api/v1/cameras/{quote(request.camera_entity_id, safe='')}/png",
+                        expected_media_type="image/png",
+                    ),
+                )
+            )
+
+        results = await asyncio.gather(*(_capture_debug_section(name, call) for name, call in calls))
+        sections = cast(dict[str, object], data["sections"])
+        errors = cast(dict[str, object], data["errors"])
+        image: BinaryResponse | None = None
+        for name, value, error in results:
+            if error is not None:
+                errors[name] = error
+            elif isinstance(value, BinaryResponse):
+                image = value
+                sections[name] = {
+                    **value.metadata,
+                    "media_type": value.media_type,
+                    "byte_size": len(value.data),
+                }
+            else:
+                sections[name] = value
+        return ToolPayload(data, image=image)
+
+    async def _debug_geometry(self, entity_params: list[tuple[str, str]]) -> dict[str, object]:
+        catalog, transforms = await asyncio.gather(
+            self.client.request_json(
+                "GET",
+                "/api/v1/geometry/catalog",
+                params=[*entity_params, ("offset", "0"), ("limit", "200")],
+            ),
+            self.client.request_json("GET", "/api/v1/geometry/transforms", params=entity_params),
+        )
+        return {"catalog": catalog, "transforms": transforms}
 
     async def scenario(self, request: ScenarioRequest) -> ToolPayload:
         await self._require_capability("reads", "scenario")
@@ -758,6 +893,8 @@ def create_mcp_server(
         description="Bounded MCP stdio gateway for fastsim-http/1",
         instructions=(
             "Operate FastSim on the user's behalf without asking the user for protocol metadata. "
+            "When diagnosing an unfamiliar or failed Run, call fastsim_debug_bundle first instead of making a long "
+            "serial chain of status requests. "
             "Read capabilities, current generation, and control targets yourself before using optional services. "
             "For an authorized mutation, derive a concise reason from the user's request, generate a fresh idempotency "
             "key, and use the latest generation; ask the user only when the intended simulation change is ambiguous. "
@@ -900,6 +1037,27 @@ def _contains_control_target(value: object, entity_id: str, resource_group: str)
     if isinstance(value, list):
         return any(_contains_control_target(item, entity_id, resource_group) for item in value)
     return False
+
+
+def _capability_enabled(document: dict[str, object], category: str, capability: str) -> bool:
+    group = document.get(category)
+    return type(group) is dict and group.get(capability) is True
+
+
+async def _capture_debug_section(
+    name: str,
+    call: Awaitable[object],
+) -> tuple[str, object | None, dict[str, object] | None]:
+    try:
+        return name, await call, None
+    except FastSimClientError as error:
+        return name, None, error.as_dict()
+    except Exception:
+        return name, None, {
+            "code": "debug_section_failed",
+            "message": "the diagnostic section could not be collected",
+            "retryable": True,
+        }
 
 
 __all__ = (

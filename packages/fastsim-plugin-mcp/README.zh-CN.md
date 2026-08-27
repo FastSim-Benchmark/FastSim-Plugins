@@ -53,6 +53,10 @@ fastsim-mcp doctor
 当前 Run。用户不需要填写 Server URL、generation、幂等键、reason 或 MCP JSON。
 Agent 会先读取必要的协议状态并自行生成内部字段。
 
+需要诊断时，直接要求 Agent 检查当前 Run 即可。`fastsim_debug_bundle` 会并发收集有界的
+Run、场景、控制、插件、操作、日志、性能指标以及可选 Geometry 和相机证据；Agent
+不再需要串行调用一长串底层工具。
+
 已经自行安装过本包时，可以只执行：
 
 ```bash
@@ -118,6 +122,7 @@ schema 来源。
 | `fastsim_capabilities` | 无 | 感知权限的 `fastsim-http/1` 能力声明 |
 | `fastsim_run_status` | 无 | 当前 Run 元数据与持久启动槽位 generation |
 | `fastsim_run_snapshot` | 无 | 有界的公开 `FastSimApplication` 快照 |
+| `fastsim_debug_bundle` | 可选实体 ID、相机 ID、Geometry 开关和有界分页数量 | 并发收集 Agent 可直接分析的 Run、场景、控制、插件、操作、日志、指标、Geometry 与相机证据，并逐项返回错误 |
 | `fastsim_scenario` | `section`：默认 `summary`、`source`、`scene`、`behavior` 或 `evaluation` | 不可变 Scenario 投影 |
 | `fastsim_plugin_status` | 可选 `instance` | 有界 plugin host 快照或一个公开插件实例 |
 | `fastsim_plugin_events` | `after_sequence` `0..2^63-1`（默认 `0`）、`limit` `1..100`（默认 `50`），可选 `instance`、`topic` | 有序、有界的公开插件事件 |

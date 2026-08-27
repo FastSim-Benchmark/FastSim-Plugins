@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Optional MCP stdio gateway for the public FastSim HTTP API"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

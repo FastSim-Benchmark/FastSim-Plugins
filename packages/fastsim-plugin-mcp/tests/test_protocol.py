@@ -32,11 +32,12 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 25
+    assert len(names) == len(set(names)) == 26
     assert {
         "fastsim_health",
         "fastsim_capabilities",
         "fastsim_run_lifecycle",
+        "fastsim_debug_bundle",
         "fastsim_plugin_status",
         "fastsim_list_entities",
         "fastsim_inspect_entity",
@@ -168,6 +169,59 @@ async def test_camera_tool_returns_png_content_and_bounded_metadata() -> None:
         "sim_time_s": 0.7,
         "media_type": "image/png",
         "byte_size": len(PNG),
+    }
+
+
+@pytest.mark.asyncio
+async def test_debug_bundle_collects_concurrent_agent_evidence_and_one_camera() -> None:
+    fake = FakeFastSimServer()
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool(
+            "fastsim_debug_bundle",
+            {
+                "entity_ids": ["robots.droid"],
+                "camera_entity_id": "sensors.overview",
+                "include_geometry": True,
+                "log_limit": 20,
+                "event_limit": 10,
+                "operation_limit": 10,
+            },
+        )
+
+    data = _data(result)
+    assert data["run"]["slot_generation"] == 7
+    assert data["errors"] == {}
+    assert data["sections"]["scene_state"]["state"]["sim_tick"] == 42
+    assert data["sections"]["control_targets"]["targets"][0]["group"] == "arm"
+    assert data["sections"]["geometry"]["catalog"]["entries"][0]["geometry_id"].endswith("collision")
+    assert data["sections"]["camera"]["tick"] == 42
+    images = [block for block in result.content if isinstance(block, types.ImageContent)]
+    assert len(images) == 1
+    assert [request.path for request in fake.requests].count("/api/v1/capabilities") == 1
+
+
+@pytest.mark.asyncio
+async def test_debug_bundle_keeps_other_evidence_when_one_optional_section_fails() -> None:
+    fake = FakeFastSimServer(
+        path_errors={
+            "/api/v1/metrics/process": (503, "metrics_unavailable", "metrics are temporarily unavailable", True)
+        }
+    )
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool("fastsim_debug_bundle", {})
+
+    data = _data(result)
+    assert data["sections"]["application"]["snapshot"]["run_id"] == "run-1"
+    assert data["errors"]["metrics"] == {
+        "code": "metrics_unavailable",
+        "message": "metrics are temporarily unavailable",
+        "retryable": True,
+        "http_status": 503,
+        "request_id": "request-fake-1",
     }
 
 

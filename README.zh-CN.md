@@ -54,7 +54,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-plugin-replay` | `0.2.12` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
 | `fastsim-plugin-server` | `0.7.5` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.0` | 按需启用的 watch、断点、实体检查、生命周期控制和场景相机截图 |
-| `fastsim-plugin-mcp` | `0.1.0` | 可选 MCP stdio 网关，提供一键 Codex 配置、诊断、检查、截图与控制 |
+| `fastsim-plugin-mcp` | `0.1.1` | 可选 MCP stdio 网关，提供一键 Codex 配置、Agent 调试包、检查、截图与控制 |
 
 运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
 运行时工厂。Adapter、Transport、Driver 和 Mapping 使用各自的 SPI entry-point
@@ -69,7 +69,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | Mission `0.1.8` 与安装态一致性检查 `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | Mission 使用 `0.2.6` |
 | Server `0.7.5` | `>=3.11,<3.13` | `0.1.0a15` | 不需要 |
 | Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
-| MCP Gateway `0.1.0` | `>=3.11,<3.13` | 通过 Server `0.7.5` 对接 `0.1.0a15` | 不需要 |
+| MCP Gateway `0.1.1` | `>=3.11,<3.13` | 通过 Server `0.7.5` 对接 `0.1.0a15` | 不需要 |
 
 精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。Server `0.7.5`
 已对齐 FastSim Core `0.1.0a15`；Record `0.3.5`、托管 Replay `0.2.12` 与

@@ -388,7 +388,7 @@ async def test_every_tool_over_server_075_http_and_real_mcp_stdio(tmp_path: Path
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 25
+                    assert len(names) == 26
 
                     called: set[str] = set()
 
@@ -425,6 +425,18 @@ async def test_every_tool_over_server_075_http_and_real_mcp_stdio(tmp_path: Path
                     assert applications and applications[0].calls[:3] == ["open", "prepare", "start"]
 
                     assert _tool_data(await invoke("fastsim_run_snapshot", {}))["snapshot"]["run_id"] == "reference-run"
+                    debug_bundle = _tool_data(
+                        await invoke(
+                            "fastsim_debug_bundle",
+                            {
+                                "entity_ids": ["objects.block"],
+                                "camera_entity_id": "sensors.overview",
+                                "include_geometry": True,
+                            },
+                        )
+                    )
+                    assert debug_bundle["errors"] == {}
+                    assert debug_bundle["sections"]["scene_state"]["state"]["sim_tick"] == 42
                     assert _tool_data(await invoke("fastsim_scenario", {"section": "scene"}))["scene"]["objects"]
                     assert _tool_data(await invoke("fastsim_plugin_status", {}))["status"]["state"] == "started"
                     events = _tool_data(

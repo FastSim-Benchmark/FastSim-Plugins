@@ -23,6 +23,7 @@ class FakeFastSimServer:
     requests: list[RecordedRequest] = field(default_factory=list)
     operation_state: str = "succeeded"
     force_error: tuple[int, str, str, bool] | None = None
+    path_errors: dict[str, tuple[int, str, str, bool]] = field(default_factory=dict)
     capabilities: dict[str, object] = field(default_factory=lambda: _capabilities())
 
     @property
@@ -42,11 +43,12 @@ class FakeFastSimServer:
                 json=body,
             )
         )
-        if self.force_error is not None:
-            status, code, message, retryable = self.force_error
-            return self.error(status, code, message, retryable)
         path = request.url.path
         method = request.method
+        selected_error = self.path_errors.get(path, self.force_error)
+        if selected_error is not None:
+            status, code, message, retryable = selected_error
+            return self.error(status, code, message, retryable)
         if method == "GET" and path == "/health/live":
             return self.json({"status": "live"})
         if method == "GET" and path == "/health/ready":

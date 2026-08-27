@@ -192,6 +192,32 @@ class ControlStateRequest(StrictRequest):
         return _finite(value, "timeout_s")
 
 
+class DebugBundleRequest(StrictRequest):
+    entity_ids: list[Identifier] = Field(
+        default_factory=list,
+        max_length=8,
+        description="Optional entities to focus in scene, state, and geometry sections.",
+    )
+    camera_entity_id: CameraId | None = Field(
+        default=None,
+        description="Optional scene camera to attach as one MCP image.",
+    )
+    include_geometry: bool = Field(
+        default=False,
+        description="Include bounded collision/planning geometry and current transforms.",
+    )
+    log_limit: int = Field(default=100, ge=1, le=200)
+    event_limit: int = Field(default=50, ge=1, le=100)
+    operation_limit: int = Field(default=50, ge=1, le=100)
+
+    @field_validator("entity_ids")
+    @classmethod
+    def unique_entities(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("entity_ids must be unique")
+        return value
+
+
 OperationState = Literal["queued", "running", "cancellation_requested", "succeeded", "failed", "cancelled"]
 
 

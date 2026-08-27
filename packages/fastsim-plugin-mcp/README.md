@@ -58,6 +58,11 @@ state, capture a camera, pause, or control the current Run. Users do not supply 
 Server URL, generation, idempotency key, reason, or MCP JSON in the default local
 workflow. The Agent reads and creates the required protocol metadata itself.
 
+For diagnosis, simply ask the Agent to investigate the current Run. The
+`fastsim_debug_bundle` tool collects the bounded Run, scene, control, plugin,
+operation, log, metric, optional geometry, and optional camera evidence concurrently,
+so the Agent does not need a slow serial chain of low-level calls.
+
 If the package is already installed, registration alone is:
 
 ```bash
@@ -128,6 +133,7 @@ directly from the validation models.
 | `fastsim_capabilities` | none | Authority-aware `fastsim-http/1` capability declaration |
 | `fastsim_run_status` | none | Current Run metadata and persistent launch-slot generation |
 | `fastsim_run_snapshot` | none | Bounded public `FastSimApplication` snapshot |
+| `fastsim_debug_bundle` | optional entity IDs, camera ID, geometry switch, and bounded page limits | Concurrent Agent-ready Run, scene, control, plugin, operation, log, metric, geometry, and camera evidence with per-section errors |
 | `fastsim_scenario` | `section`: `summary` (default), `source`, `scene`, `behavior`, or `evaluation` | Immutable Scenario projection |
 | `fastsim_plugin_status` | optional `instance` | Bounded plugin-host snapshot or one public plugin instance |
 | `fastsim_plugin_events` | `after_sequence` `0..2^63-1` (default `0`), `limit` `1..100` (default `50`), optional `instance`, `topic` | Ordered, bounded public plugin events |

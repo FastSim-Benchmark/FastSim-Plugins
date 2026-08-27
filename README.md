@@ -56,7 +56,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-plugin-replay` | `0.2.12` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
 | `fastsim-plugin-server` | `0.7.5` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
 | `fastsim-plugin-interactive-debug` | `0.1.0` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
-| `fastsim-plugin-mcp` | `0.1.0` | Optional MCP stdio gateway with one-command Codex setup, diagnostics, inspection, screenshots, and control |
+| `fastsim-plugin-mcp` | `0.1.1` | Optional MCP stdio gateway with one-command Codex setup, Agent-ready debug bundles, inspection, screenshots, and control |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
 `fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
@@ -72,7 +72,7 @@ or central registration table is required.
 | Mission `0.1.8` and installed conformance `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` for Mission |
 | Server `0.7.5` | `>=3.11,<3.13` | `0.1.0a15` | not required |
 | Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | not required |
-| MCP Gateway `0.1.0` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.5` | not required |
+| MCP Gateway `0.1.1` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.5` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
 into one environment. Server `0.7.5` is aligned with FastSim Core `0.1.0a15`;
