@@ -136,7 +136,9 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
         "fastsim-plugin-record",
         "fastsim-plugin-replay",
         "fastsim-plugin-interactive-debug",
+        "fastsim-plugin-mcp",
         "fastsim-plugin-server",
+        "fastsim-plugin-tui",
         "fastsim-teleop-driver-spi",
         "fastsim-teleop-mapping-spi",
         "fastsim-teleop-virtual-reference",
@@ -200,6 +202,10 @@ def test_repository_has_no_cli_distribution_or_aggregate_cli_entry_point() -> No
             assert scripts == {"fastsim-server": "fastsim_plugin_server.cli:main"}
         elif pyproject.parent.name == "fastsim-model-reference-remote":
             assert scripts == {"fastsim-reference-model-service": "fastsim_model_reference_remote.service:main"}
+        elif pyproject.parent.name == "fastsim-plugin-mcp":
+            assert scripts == {"fastsim-mcp": "fastsim_plugin_mcp.cli:main"}
+        elif pyproject.parent.name == "fastsim-plugin-tui":
+            assert scripts == {"fastsim-tui": "fastsim_plugin_tui.cli:main"}
         else:
             assert scripts == {}
         assert "fastsim-plugin-cli" not in pyproject.read_text(encoding="utf-8")
@@ -241,9 +247,25 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-server"
-    assert metadata["version"] == "0.7.2"
-    assert "fastsim==0.1.0a13" in metadata["dependencies"]
+    assert metadata["version"] == "0.7.5"
+    assert "fastsim==0.1.0a15" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
+
+
+def test_companion_interface_distributions_track_the_current_server_contract() -> None:
+    mcp = tomllib.loads(
+        (ROOT / "packages" / "fastsim-plugin-mcp" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert mcp["version"] == "0.1.2"
+    assert mcp["scripts"] == {"fastsim-mcp": "fastsim_plugin_mcp.cli:main"}
+    assert not any(requirement.startswith("fastsim") for requirement in mcp["dependencies"])
+
+    tui = tomllib.loads(
+        (ROOT / "packages" / "fastsim-plugin-tui" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert tui["version"] == "0.1.0"
+    assert tui["scripts"] == {"fastsim-tui": "fastsim_plugin_tui.cli:main"}
+    assert not any(requirement.startswith("fastsim") for requirement in tui["dependencies"])
 
 
 def test_interactive_debug_distribution_tracks_the_public_application_contract() -> None:

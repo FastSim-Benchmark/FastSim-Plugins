@@ -56,7 +56,8 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-plugin-replay` | `0.2.12` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
 | `fastsim-plugin-server` | `0.7.5` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
 | `fastsim-plugin-interactive-debug` | `0.1.0` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
-| `fastsim-plugin-mcp` | `0.1.1` | Optional MCP stdio gateway with one-command Codex setup, Agent-ready debug bundles, inspection, screenshots, and control |
+| `fastsim-plugin-mcp` | `0.1.2` | Optional MCP stdio gateway with one-command setup, direct configuration launch, Agent-ready debug bundles, inspection, screenshots, and control |
+| `fastsim-plugin-tui` | `0.1.0` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
 `fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
@@ -72,7 +73,8 @@ or central registration table is required.
 | Mission `0.1.8` and installed conformance `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` for Mission |
 | Server `0.7.5` | `>=3.11,<3.13` | `0.1.0a15` | not required |
 | Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | not required |
-| MCP Gateway `0.1.1` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.5` | not required |
+| MCP Gateway `0.1.2` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.5` | not required |
+| TUI Workstation `0.1.0` | `>=3.11,<3.13` | Server `0.7.5` public HTTP/WebSocket contract | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
 into one environment. Server `0.7.5` is aligned with FastSim Core `0.1.0a15`;
@@ -140,6 +142,18 @@ The installer uses a standalone system Python 3.11/3.12 when available; otherwis
 Conda creates a dedicated MCP environment. It never reuses the Isaac environment and
 registers Codex when available. Start FastSim normally with `fastsim-server run.yaml`;
 use `fastsim-mcp doctor` only when connection diagnostics are needed.
+
+Install the independent terminal workstation in any lightweight Python 3.11 or
+3.12 environment that can reach FastSim Server:
+
+```bash
+python -m pip install ./packages/fastsim-plugin-tui
+fastsim-tui --url http://127.0.0.1:8000 --connect
+```
+
+The TUI is a separate Server client and does not import FastSim Core or a simulator
+SDK. Leaving it stopped adds no callback, polling, serialization, or per-tick work to
+the simulation.
 
 Confirm the active installation before compiling a Run:
 

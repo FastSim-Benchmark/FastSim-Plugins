@@ -20,6 +20,8 @@ pythonpath = [
   "packages/fastsim-plugin-teleop/src",
   "packages/fastsim-control-source-conformance/src",
   "packages/fastsim-plugin-server/src",
+  "packages/fastsim-plugin-mcp/src",
+  "packages/fastsim-plugin-tui/src",
   "packages/fastsim-plugin-mission/test_support",
   "templates/minimal-control-plugin/src",
 ]
