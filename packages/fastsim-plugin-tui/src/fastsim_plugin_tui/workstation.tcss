@@ -1,0 +1,584 @@
+/* FastSim's terminal workstation: restrained, dense, and readable. */
+
+Screen {
+    background: #090d12;
+    color: #d7dee7;
+    scrollbar-color: #415467;
+    scrollbar-color-hover: #60758a;
+    scrollbar-background: #0d131b;
+    scrollbar-corner-color: #0d131b;
+}
+
+#title-bar {
+    height: 3;
+    padding: 0 1;
+    background: #0d141d;
+    border-bottom: solid #273442;
+    align-vertical: middle;
+}
+
+#brand {
+    width: auto;
+    color: #f3f7fb;
+    text-style: bold;
+    margin-right: 2;
+}
+
+#product-name {
+    width: 1fr;
+    color: #8493a3;
+}
+
+#connection-status {
+    width: auto;
+    min-width: 22;
+    height: 1;
+    padding: 0 1;
+    content-align: center middle;
+    background: #202a35;
+    color: #aeb9c5;
+    text-style: bold;
+}
+
+#connection-status.-online {
+    background: #18352d;
+    color: #79d6b2;
+}
+
+#connection-status.-attention {
+    background: #3a2e18;
+    color: #edc675;
+}
+
+#connection-status.-offline {
+    background: #252d37;
+    color: #9aa7b5;
+}
+
+#connection {
+    height: 3;
+    padding: 0 1;
+    background: #0d141d;
+}
+
+#connection Input {
+    margin-right: 1;
+}
+
+#url {
+    width: 1fr;
+}
+
+#token {
+    width: 30;
+}
+
+#connect {
+    min-width: 14;
+}
+
+#activity-message {
+    height: 2;
+    padding: 0 2;
+    background: #0d141d;
+    color: #8291a1;
+    border-bottom: solid #202c38;
+}
+
+#activity-message.-error {
+    color: #ff8b8b;
+}
+
+#activity-message.-success {
+    color: #79d6b2;
+}
+
+TabbedContent {
+    height: 1fr;
+    background: #090d12;
+}
+
+Tabs {
+    height: 3;
+    background: #0d141d;
+    border-bottom: solid #263442;
+}
+
+Tab {
+    color: #8f9cab;
+    padding: 0 2;
+}
+
+Tab:hover {
+    color: #dbe5ee;
+    background: #121c27;
+}
+
+Tab.-active {
+    color: #f1f6fa;
+    background: #16222e;
+    text-style: bold;
+}
+
+Underline > .underline--bar {
+    color: #6fc6b0;
+    background: #6fc6b0;
+}
+
+TabPane {
+    padding: 1 2;
+    background: #090d12;
+}
+
+.toolbar {
+    height: 3;
+    margin-bottom: 1;
+}
+
+.toolbar Button,
+.toolbar Input,
+.toolbar Select {
+    margin-right: 1;
+}
+
+.panel {
+    background: #101720;
+    border: solid #2a3948;
+    padding: 0 1;
+}
+
+.section-title {
+    height: 2;
+    padding-top: 1;
+    color: #9aa8b7;
+    text-style: bold;
+}
+
+Button {
+    min-width: 10;
+    background: #1a2530;
+    color: #d8e1ea;
+    border: tall #334454;
+}
+
+Button:hover {
+    background: #22313e;
+    color: #f3f7fb;
+    border: tall #5e7184;
+}
+
+Button:focus {
+    text-style: bold;
+    border: tall #71c7b3;
+}
+
+Button.-success {
+    background: #17382f;
+    color: #88ddbd;
+    border: tall #326e5e;
+}
+
+Button.-warning {
+    background: #3a2e18;
+    color: #f0ca7c;
+    border: tall #725c2d;
+}
+
+Button.-error {
+    background: #3b2024;
+    color: #f2a0a4;
+    border: tall #754047;
+}
+
+Button:disabled {
+    background: #121921;
+    color: #576473;
+    border: tall #222d38;
+}
+
+Input,
+Select,
+TextArea {
+    background: #0f161f;
+    color: #dbe4ed;
+    border: tall #2c3a48;
+}
+
+Input:focus,
+Select:focus,
+TextArea:focus {
+    border: tall #68b8a5;
+}
+
+DataTable {
+    background: #0e151e;
+    color: #d5dee7;
+    border: solid #2a3948;
+}
+
+DataTable > .datatable--header {
+    background: #18232e;
+    color: #aab8c5;
+}
+
+DataTable > .datatable--cursor,
+DataTable:focus > .datatable--cursor {
+    background: #244339;
+    color: #f2f8f5;
+}
+
+RichLog {
+    background: #0d141c;
+    border: solid #273644;
+}
+
+#lifecycle-toolbar {
+    height: 3;
+}
+
+#step-count {
+    width: 11;
+}
+
+#dashboard-layout {
+    height: 1fr;
+}
+
+#dashboard-main {
+    width: 1fr;
+    height: 1fr;
+    margin-right: 1;
+}
+
+#dashboard-side {
+    width: 34;
+    min-width: 28;
+    height: 1fr;
+}
+
+#metric-strip {
+    height: 5;
+    layout: grid;
+    grid-size: 6 1;
+    grid-columns: 1fr 1fr 1fr 1fr 1fr 1fr;
+    grid-gutter: 1;
+    margin-bottom: 1;
+}
+
+.metric-card {
+    height: 5;
+    padding: 0 1;
+    background: #111a23;
+    border-top: solid #2f414f;
+    border-bottom: solid #1e2a35;
+}
+
+.metric-card.-good {
+    border-top: solid #4f9e88;
+}
+
+.metric-card.-warn {
+    border-top: solid #b28b46;
+}
+
+#dashboard-metrics {
+    height: 8;
+    margin-bottom: 1;
+}
+
+#dashboard-state {
+    height: 1fr;
+    overflow: auto;
+}
+
+#dashboard-summary {
+    height: 10;
+    margin-bottom: 1;
+}
+
+#dashboard-subscriptions {
+    height: 1fr;
+    min-height: 6;
+    overflow: auto;
+}
+
+#launch-fields,
+#control-fields {
+    height: 1fr;
+    overflow-y: auto;
+}
+
+#launch-fields Input,
+#launch-fields Select,
+#control-fields Input,
+#control-fields Select {
+    margin-bottom: 1;
+}
+
+#launch-note {
+    height: 5;
+    margin-top: 1;
+}
+
+#scene-layout {
+    height: 1fr;
+}
+
+#scene-tree {
+    width: 38%;
+    min-width: 28;
+    background: #0e151e;
+    border: solid #2a3948;
+}
+
+#scene-detail {
+    width: 62%;
+    background: #0e151e;
+    border: solid #2a3948;
+    padding: 0 1;
+    overflow: auto;
+}
+
+#scene-page-status {
+    width: auto;
+    color: #8696a6;
+    content-align: left middle;
+}
+
+#camera-preview {
+    height: 1fr;
+    min-height: 12;
+    background: #05080b;
+    border: solid #334452;
+    content-align: center middle;
+    overflow: hidden;
+}
+
+#camera-meta {
+    height: 3;
+    margin-bottom: 1;
+    content-align: left middle;
+}
+
+#joint-path {
+    height: 9;
+}
+
+#physical-tracks {
+    height: 12;
+}
+
+#control-target-detail {
+    height: 7;
+    overflow: auto;
+    margin-bottom: 1;
+}
+
+#applied-log {
+    height: 10;
+}
+
+#operation-table {
+    height: 1fr;
+}
+
+#operation-detail {
+    height: 9;
+    overflow: auto;
+    margin-top: 1;
+}
+
+#plugin-table {
+    height: 1fr;
+}
+
+#plugin-events,
+#logs-log {
+    height: 12;
+}
+
+#metrics-detail {
+    height: 1fr;
+}
+
+Footer {
+    background: #101923;
+    color: #9aa8b6;
+}
+
+Footer > .footer--key {
+    background: #273542;
+    color: #e4ebf1;
+}
+
+Footer > .footer--description {
+    color: #9aa8b6;
+}
+
+/* Compact terminals reflow instead of merely clipping the wide workstation. */
+Screen.-compact #product-name {
+    display: none;
+}
+
+Screen.-compact #title-bar {
+    height: 2;
+}
+
+Screen.-compact #connection-status {
+    width: 1fr;
+    min-width: 18;
+}
+
+Screen.-compact #connection {
+    height: 6;
+    layout: grid;
+    grid-size: 2 2;
+    grid-columns: 1fr 21;
+    grid-rows: 3 3;
+}
+
+Screen.-compact #connection Input,
+Screen.-compact #connection Button {
+    width: 100%;
+    margin-right: 0;
+}
+
+Screen.-compact #connect {
+    column-span: 2;
+}
+
+Screen.-compact #token {
+    width: 100%;
+}
+
+Screen.-compact #activity-message {
+    height: 2;
+    padding: 0 1;
+}
+
+Screen.-compact TabPane {
+    padding: 1;
+}
+
+Screen.-compact #lifecycle-toolbar {
+    height: 6;
+    layout: grid;
+    grid-size: 4 2;
+    grid-columns: 1fr 1fr 1fr 1fr;
+    grid-rows: 3 3;
+}
+
+Screen.-compact #lifecycle-toolbar > * {
+    width: 100%;
+    margin-right: 0;
+}
+
+Screen.-compact #metric-strip {
+    height: 6;
+    grid-size: 3 2;
+    grid-columns: 1fr 1fr 1fr;
+    grid-rows: 3 3;
+}
+
+Screen.-compact .metric-card {
+    height: 3;
+}
+
+Screen.-compact #dashboard-layout {
+    layout: vertical;
+}
+
+Screen.-compact #dashboard-main,
+Screen.-compact #dashboard-side {
+    width: 100%;
+    min-width: 0;
+    margin-right: 0;
+}
+
+Screen.-compact #dashboard-main {
+    height: 6;
+}
+
+Screen.-compact #dashboard-side {
+    height: 1fr;
+    min-height: 8;
+}
+
+Screen.-compact #dashboard-metrics,
+Screen.-compact #dashboard-summary {
+    display: none;
+}
+
+Screen.-compact #scene-layout {
+    layout: vertical;
+}
+
+Screen.-compact #scene-tree,
+Screen.-compact #scene-detail {
+    width: 100%;
+    min-width: 0;
+}
+
+Screen.-compact #scene-tree {
+    height: 1fr;
+}
+
+Screen.-compact #scene-detail {
+    height: 2fr;
+}
+
+Screen.-compact #camera-select {
+    width: 1fr;
+}
+
+Screen.-compact #camera-id {
+    display: none;
+}
+
+Screen.-wide #dashboard-side {
+    width: 42;
+}
+
+ConfirmScreen {
+    align: center middle;
+    background: #05080b 72%;
+}
+
+#confirm-box {
+    width: 68;
+    height: auto;
+    padding: 1 2;
+    background: #121a23;
+    border: solid #b28b46;
+}
+
+#confirm-message {
+    margin-bottom: 1;
+}
+
+#confirm-actions {
+    height: 3;
+    align-horizontal: right;
+}
+
+#confirm-actions Button {
+    margin-left: 1;
+}
+
+HelpScreen {
+    align: center middle;
+    background: #05080b 72%;
+}
+
+#help-box {
+    width: 86;
+    max-width: 94%;
+    height: 29;
+    padding: 1 2;
+    background: #121a23;
+    border: solid #456170;
+}
+
+#help-close {
+    dock: bottom;
+}
