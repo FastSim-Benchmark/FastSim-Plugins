@@ -135,6 +135,7 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
         "fastsim-recording-format",
         "fastsim-plugin-record",
         "fastsim-plugin-replay",
+        "fastsim-plugin-interactive-debug",
         "fastsim-plugin-server",
         "fastsim-teleop-driver-spi",
         "fastsim-teleop-mapping-spi",
@@ -243,6 +244,23 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
     assert metadata["version"] == "0.7.2"
     assert "fastsim==0.1.0a13" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
+
+
+def test_interactive_debug_distribution_tracks_the_public_application_contract() -> None:
+    metadata = tomllib.loads(
+        (ROOT / "packages" / "fastsim-plugin-interactive-debug" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert metadata["name"] == "fastsim-plugin-interactive-debug"
+    assert metadata["version"] == "0.1.0"
+    assert metadata["dependencies"] == ["fastsim==0.1.0a13"]
+    assert metadata["entry-points"] == {
+        "fastsim.components": {
+            "fastsim.interactive-debug": "fastsim_plugin_interactive_debug.catalog:component_index",
+        },
+        "fastsim.plugins": {
+            "fastsim.interactive-debug": "fastsim_plugin_interactive_debug.factory:plugin_factory",
+        },
+    }
 
 
 @pytest.mark.parametrize("package", RUNTIME_PACKAGES, ids=lambda item: item.distribution)

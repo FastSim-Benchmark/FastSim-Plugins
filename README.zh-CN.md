@@ -53,6 +53,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-plugin-record` | `0.3.5` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.12` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
 | `fastsim-plugin-server` | `0.7.2` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
+| `fastsim-plugin-interactive-debug` | `0.1.0` | 按需启用的 watch、断点、实体检查、生命周期控制和场景相机截图 |
 
 运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
 运行时工厂。Adapter、Transport、Driver 和 Mapping 使用各自的 SPI entry-point
@@ -66,9 +67,11 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | Record `0.3.5` 与托管 Replay `0.2.12` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
 | Mission `0.1.8` 与安装态一致性检查 `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | Mission 使用 `0.2.6` |
 | Server `0.7.2` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
+| Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
 
 精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。Server `0.7.2`、
-Record `0.3.5` 与托管 Replay `0.2.12` 已对齐 FastSim Core `0.1.0a13`；其他包在
+Record `0.3.5`、托管 Replay `0.2.12` 与 Interactive Debug `0.1.0` 已对齐
+FastSim Core `0.1.0a13`；其他包在
 单独发布升级前仍保持 `0.1.0a12` 版本线。Record 使用 Core 分配的采集顺序和终止围栏，
 保证相机与数值流的确定性。
 
@@ -109,6 +112,17 @@ python -m pip install \
   ./packages/fastsim-teleop-virtual-reference \
   ./packages/fastsim-plugin-teleop
 ```
+
+在 a13 版本线独立安装 Interactive Debug：
+
+```bash
+python -m pip install /path/to/fastsim-0.1.0a13-py3-none-any.whl
+python -m pip install ./packages/fastsim-plugin-interactive-debug
+```
+
+托管插件默认禁用，不注册逐 tick 钩子。应用持有者可以通过
+`InteractiveDebugSession` 暂停、恢复、单步、带确认地重置/停止、设置条件断点、
+检查实体，并读取已配置场景相机的 RGB 图像。
 
 编译 Run 前确认当前安装：
 
@@ -358,6 +372,8 @@ python -m ruff format --check .
 - Model 与 Teleop 的源码态 DROID 门禁使用标准 FastSim 控制链路。正式发布声明仍
   取决于发布流程记录的 resolver 安装 Wheel 和后端证据；
 - Record `0.3.5` 与托管 Replay `0.2.12` 已对齐 Core `0.1.0a13`；
+- Interactive Debug `0.1.0` 已对齐 Core `0.1.0a13`；真实可见 Isaac 验收使用
+  已配置的 1280x720 场景相机，不是桌面截屏；
 - Mission `0.1.8`、conformance `0.1.6` 与 Model/Teleop `0.2.6` 在各自升级发布前
   仍对齐 Core `0.1.0a12`；
 - 快速示例机器人是编译期元数据，不是物理资产；

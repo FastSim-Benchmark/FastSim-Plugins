@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  plugin://fastsim/interactive-debug:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: interactive-debug.yaml
+        sha256: fc791572309628691e7bb8004127deeeda87a3cff025137a5965aca97a027fe8

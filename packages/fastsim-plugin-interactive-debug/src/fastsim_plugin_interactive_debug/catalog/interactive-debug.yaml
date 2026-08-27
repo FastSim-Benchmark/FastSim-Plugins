@@ -1,0 +1,83 @@
+schema: fastsim-component/2
+id: plugin://fastsim/interactive-debug
+version: 0.1.0
+kind: plugin
+capabilities: []
+defaults:
+  enabled: false
+  history: {events: 256, states: 128, breakpoint_hits: 128}
+  streams:
+    lifecycle: true
+    plugin_events: true
+    scene: true
+    queue_capacity: 64
+    max_item_bytes: 1048576
+  watches: {}
+  breakpoints: {}
+semantics:
+  plugin:
+    role: interface
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-interactive-debug
+      distribution_version: 0.1.0
+      entry_point: fastsim.interactive-debug
+      value: fastsim_plugin_interactive_debug.factory:plugin_factory
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    services:
+      required: []
+      optional:
+        - event.publish
+        - event.subscribe
+        - run.info
+        - run.lifecycle
+        - scene.query
+config_schema:
+  type: object
+  properties:
+    enabled: {type: boolean}
+    history:
+      type: object
+      properties:
+        events: {type: integer, minimum: 1, maximum: 65536}
+        states: {type: integer, minimum: 1, maximum: 16384}
+        breakpoint_hits: {type: integer, minimum: 1, maximum: 16384}
+      required: [events, states, breakpoint_hits]
+      additionalProperties: false
+    streams:
+      type: object
+      properties:
+        lifecycle: {type: boolean}
+        plugin_events: {type: boolean}
+        scene: {type: boolean}
+        queue_capacity: {type: integer, minimum: 1, maximum: 4096}
+        max_item_bytes: {type: integer, minimum: 1024, maximum: 16777216}
+      required: [lifecycle, plugin_events, scene, queue_capacity, max_item_bytes]
+      additionalProperties: false
+    watches:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          path: {type: string, minLength: 1, maxLength: 2048}
+        required: [path]
+        additionalProperties: false
+    breakpoints:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          watch: {type: string, minLength: 1, maxLength: 128}
+          operator: {type: string, enum: [eq, ne, gt, ge, lt, le, contains, changed, exists]}
+          expected: {}
+          action: {type: string, enum: [notify, pause]}
+          enabled: {type: boolean}
+        required: [watch, operator, expected, action, enabled]
+        additionalProperties: false
+  required: [enabled, history, streams, watches, breakpoints]
+  additionalProperties: false
+variants:
+  "*": {}

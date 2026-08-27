@@ -55,6 +55,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-plugin-record` | `0.3.5` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.12` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
 | `fastsim-plugin-server` | `0.7.2` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
+| `fastsim-plugin-interactive-debug` | `0.1.0` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
 `fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
@@ -69,10 +70,11 @@ or central registration table is required.
 | Record `0.3.5` and managed Replay `0.2.12` | `>=3.11,<3.13` | `0.1.0a13` | not required |
 | Mission `0.1.8` and installed conformance `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` for Mission |
 | Server `0.7.2` | `>=3.11,<3.13` | `0.1.0a13` | not required |
+| Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
-into one environment. Server `0.7.2`, Record `0.3.5`, and managed Replay `0.2.12`
-are aligned with FastSim Core `0.1.0a13`; the other listed packages remain on the
+into one environment. Server `0.7.2`, Record `0.3.5`, managed Replay `0.2.12`, and
+Interactive Debug `0.1.0` are aligned with FastSim Core `0.1.0a13`; the other listed packages remain on the
 `0.1.0a12` train until they are released separately. Record uses Core-owned capture
 ordering and terminal fences for deterministic camera and numeric streams.
 
@@ -113,6 +115,17 @@ python -m pip install \
   ./packages/fastsim-teleop-virtual-reference \
   ./packages/fastsim-plugin-teleop
 ```
+
+Install Interactive Debug independently on the a13 release train:
+
+```bash
+python -m pip install /path/to/fastsim-0.1.0a13-py3-none-any.whl
+python -m pip install ./packages/fastsim-plugin-interactive-debug
+```
+
+The managed plugin is disabled by default and adds no per-tick hook. Its application-owned
+`InteractiveDebugSession` provides pause, resume, single-step, guarded reset/stop,
+conditional breakpoints, entity inspection, and configured scene-camera RGB capture.
 
 Confirm the active installation before compiling a Run:
 
@@ -378,6 +391,8 @@ use the same installed discovery and runtime contracts as official packages.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
 - Record `0.3.5` and managed Replay `0.2.12` are aligned with Core `0.1.0a13`.
+- Interactive Debug `0.1.0` is aligned with Core `0.1.0a13`; its real visible Isaac
+  acceptance used a configured 1280x720 scene camera rather than desktop capture.
 - Mission `0.1.8`, conformance `0.1.6`, and Model/Teleop `0.2.6` remain aligned
   with Core `0.1.0a12` until their separate release migration.
 - The quick-start robot is compile-time metadata, not a physical asset.

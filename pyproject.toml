@@ -14,6 +14,7 @@ pythonpath = [
   "packages/fastsim-plugin-record/src",
   "packages/fastsim-plugin-replay/src",
   "packages/fastsim-plugin-replay/tests",
+  "packages/fastsim-plugin-interactive-debug/src",
   "packages/fastsim-plugin-model/src",
   "packages/fastsim-plugin-mission/src",
   "packages/fastsim-plugin-teleop/src",
