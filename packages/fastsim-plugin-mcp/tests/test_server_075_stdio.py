@@ -388,7 +388,7 @@ async def test_every_tool_over_server_075_http_and_real_mcp_stdio(tmp_path: Path
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 26
+                    assert len(names) == 27
 
                     called: set[str] = set()
 
@@ -587,11 +587,49 @@ async def test_every_tool_over_server_075_http_and_real_mcp_stdio(tmp_path: Path
                         )
                     )
                     assert tracks["state"] == "succeeded"
+                    closed = _tool_data(
+                        await invoke(
+                            "fastsim_run_lifecycle",
+                            {
+                                "action": "close",
+                                "expected_generation": 1,
+                                "idempotency_key": "stdio-close-1",
+                                "wait_timeout_s": 5.0,
+                                "reason": "close the inspected Run before replacing its slot",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert closed["state"] == "succeeded"
+                    uploaded = _tool_data(
+                        await invoke(
+                            "fastsim_launch_config",
+                            {
+                                "filename": "agent-scene.yaml",
+                                "content": (
+                                    "schema: fastsim/2\n"
+                                    "name: agent-scene\n"
+                                    "backend: pybullet\n"
+                                    "runtime: {physics_hz: 60, control_hz: 60, seed: 2}\n"
+                                    "scenario: {scene: {}}\n"
+                                ),
+                                "target_state": "open",
+                                "idempotency_key": "stdio-upload-1",
+                                "wait_timeout_s": 5.0,
+                                "reason": "open an Agent-authored scene for inspection",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert uploaded["state"] == "succeeded"
+                    assert applications[-1].material.isolated_upload is True
+                    assert applications[-1].calls == []
                     assert called == names
 
         audit_records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
         assert {record["tool"] for record in audit_records} == {
             "fastsim_launch_catalog_run",
+            "fastsim_launch_config",
             "fastsim_run_lifecycle",
             "fastsim_submit_joint_path",
             "fastsim_cancel_operation",

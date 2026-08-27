@@ -49,8 +49,9 @@ fastsim-server run.yaml
 fastsim-mcp doctor
 ```
 
-然后重启 Agent，直接用自然语言要求它检查场景、读取机器人状态、截图、暂停或控制
-当前 Run。用户不需要填写 Server URL、generation、幂等键、reason 或 MCP JSON。
+然后重启 Agent，直接用自然语言要求它搭建或调整一份独立场景配置、检查场景、读取
+机器人状态、截图、暂停或控制当前 Run。用户不需要填写 Server URL、generation、
+幂等键、reason 或 MCP JSON。
 Agent 会先读取必要的协议状态并自行生成内部字段。
 
 需要诊断时，直接要求 Agent 检查当前 Run 即可。`fastsim_debug_bundle` 会并发收集有界的
@@ -159,7 +160,8 @@ schema 来源。
 | 工具 | 额外输入与边界 | 栅栏与预检查 |
 | --- | --- | --- |
 | `fastsim_run_lifecycle` | `action`：`prepare`、`start`、`pause`、`resume`、`step`、`reset`、`stop`、`close`；`expected_generation`；仅 `step` 可用的 `count` `1..1000` | 检查命名生命周期能力；发送幂等与槽位 generation header |
-| `fastsim_launch_catalog_run` | 启动根别名；安全相对 `.yaml`、`.yml`、`.json` 或 `.toml` 配置；`target_state`：`open`、`prepared` 或 `running` | 检查配置写能力及 `/api/v1/launch` 公布的别名；不可能上传文件或使用任意路径 |
+| `fastsim_launch_catalog_run` | 启动根别名；安全相对 `.yaml`、`.yml`、`.json` 或 `.toml` 配置；`target_state`：`open`、`prepared` 或 `running` | 检查配置写能力及 `/api/v1/launch` 公布的别名；不允许任意主机路径 |
+| `fastsim_launch_config` | 不超过 1 MiB 的完整独立 YAML、JSON 或 TOML 文本；可移植文件名；`target_state`：`open`、`prepared` 或 `running` | 检查配置写、上传能力及 Server 公布的字节上限；仍由正常 FastSim 编译器做最终校验 |
 | `fastsim_submit_joint_path` | actor/group；`1..256` 个等宽帧；`1..64` 个轴；最多 16,384 个 `+/-1e9` 内的有限值；有限 `dt` `(0,10]`；可选 timeout `(0,300]`；`preempt`；`expected_generation` | 检查控制写能力和精确公开 actor/group target；发送幂等与槽位 generation header |
 | `fastsim_submit_tracks` | `1..16` 个资源不重叠的 track，总帧数不超过 2,048；可选 timeout `(0,300]`；`preempt`；`expected_generation` | 检查控制写能力及每个精确公开 entity/resource target；发送幂等与槽位 generation header |
 | `fastsim_cancel_operation` | 小写 UUID `operation_id` | 先读取当前状态并拒绝终态操作；是否可取消由 Server 最终判断 |
@@ -233,8 +235,8 @@ Bearer token、请求 body、本地路径、stack trace 与异常 repr 都不会
 
 1. 调用 `fastsim_health` 和 `fastsim_capabilities`。
 2. 调用 `fastsim_run_status`，记录当前槽位 generation。
-3. 若槽位为空，只在审查 root、相对 config、reason 和 idempotency key 后调用
-   `fastsim_launch_catalog_run`。
+3. 若槽位为空，操作员维护的配置使用 `fastsim_launch_catalog_run`；Agent 直接生成的
+   完整配置使用 `fastsim_launch_config`，提交前检查场景位姿、reason 和幂等键。
 4. 启动或替换后重新读取 `fastsim_run_status`。
 5. 控制前调用 `fastsim_control_targets` 以及相关状态/几何读取工具，并使用该精确
    generation 提交。
@@ -248,7 +250,8 @@ Bearer token、请求 body、本地路径、stack trace 与异常 repr 都不会
 本版本不公开：
 
 - 任意 HTTP 请求、由调用方选择的 origin、Server 启停或 MCP-over-HTTP 传输；
-- 配置上传、任意主机路径、Run artifact 字节或本地资源定位信息；
+- 多文件配置上传、任意主机路径、Run artifact 字节或本地资源定位信息；
+  `fastsim_launch_config` 只接受一份可独立编译的配置；
 - 场景/实体变更、直接插件方法调用或插件安装；
 - 深度、法线、分割、contact、deformable、粒子流体状态、几何字节或 subscription；
 - 自动重试、无界轮询、后台 worker、仿真器 callback 或逐 tick hook。

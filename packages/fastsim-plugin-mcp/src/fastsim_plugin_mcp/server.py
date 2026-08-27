@@ -28,6 +28,7 @@ from .models import (
     HealthRequest,
     JointPathRequest,
     LaunchCatalogRunRequest,
+    LaunchConfigRunRequest,
     LifecycleRequest,
     ListEntitiesRequest,
     ListOperationsRequest,
@@ -42,7 +43,7 @@ from .models import (
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.1.1"
+SERVER_VERSION: Final = "0.1.2"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -234,6 +235,17 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         ),
         LaunchCatalogRunRequest,
         "launch_catalog_run",
+        read_only=False,
+        destructive=True,
+    ),
+    ToolBinding(
+        "fastsim_launch_config",
+        (
+            "Explicitly launch a complete standalone YAML, JSON, or TOML FastSim configuration supplied in this "
+            "request. Use it to prototype or revise scene layouts without writing a server-side file first."
+        ),
+        LaunchConfigRunRequest,
+        "launch_config_run",
         read_only=False,
         destructive=True,
     ),
@@ -735,6 +747,51 @@ class FastSimMcpGateway:
                 json_body={
                     "schema": "fastsim-run-launch/1",
                     "source": {"kind": "server_path", "root": request.root, "config": request.config},
+                    "target_state": request.target_state,
+                },
+                headers={"Idempotency-Key": request.idempotency_key},
+            )
+            return await self.client.wait_operation(operation, request.wait_timeout_s)
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def launch_config_run(self, request: LaunchConfigRunRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_launch_config",
+            target=f"uploaded-config:{request.filename}",
+            reason=request.reason,
+            idempotency_key=request.idempotency_key,
+        )
+
+        async def mutate() -> dict[str, object]:
+            await self._require_capability("writes", "configuration")
+            launch = await self.client.request_json("GET", "/api/v1/launch")
+            sources = launch.get("sources")
+            upload = sources.get("upload") if type(sources) is dict else None
+            if type(upload) is not dict or upload.get("enabled") is not True:
+                raise FastSimClientError(
+                    "upload_unavailable",
+                    "FastSim Server does not accept standalone configuration uploads",
+                    status=501,
+                )
+            maximum = upload.get("max_bytes")
+            content_bytes = len(request.content.encode("utf-8"))
+            if type(maximum) is not int or maximum <= 0 or content_bytes > maximum:
+                raise FastSimClientError(
+                    "upload_too_large",
+                    "configuration text exceeds the Server's advertised upload limit",
+                    status=413,
+                )
+            operation = await self.client.request_json(
+                "POST",
+                "/api/v1/run/launch",
+                json_body={
+                    "schema": "fastsim-run-launch/1",
+                    "source": {
+                        "kind": "upload",
+                        "filename": request.filename,
+                        "content": request.content,
+                    },
                     "target_state": request.target_state,
                 },
                 headers={"Idempotency-Key": request.idempotency_key},

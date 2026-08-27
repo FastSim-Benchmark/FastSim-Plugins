@@ -53,8 +53,9 @@ Check the connection only when needed:
 fastsim-mcp doctor
 ```
 
-Restart the Agent and ask it in natural language to inspect the scene, read robot
-state, capture a camera, pause, or control the current Run. Users do not supply a
+Restart the Agent and ask it in natural language to build or revise a standalone
+scene configuration, inspect the scene, read robot state, capture a camera, pause,
+or control the current Run. Users do not supply a
 Server URL, generation, idempotency key, reason, or MCP JSON in the default local
 workflow. The Agent reads and creates the required protocol metadata itself.
 
@@ -173,7 +174,8 @@ bounded status poll.
 | Tool | Additional inputs and limits | Fences and preflight |
 | --- | --- | --- |
 | `fastsim_run_lifecycle` | `action`: `prepare`, `start`, `pause`, `resume`, `step`, `reset`, `stop`, or `close`; `expected_generation`; `count` `1..1000` only for `step` | Checks the named lifecycle capability; sends idempotency and slot-generation headers |
-| `fastsim_launch_catalog_run` | launch-root alias; safe relative `.yaml`, `.yml`, `.json`, or `.toml` config; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write capability and that the alias is published by `/api/v1/launch`; uploads and arbitrary paths are impossible |
+| `fastsim_launch_catalog_run` | launch-root alias; safe relative `.yaml`, `.yml`, `.json`, or `.toml` config; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write capability and that the alias is published by `/api/v1/launch`; arbitrary host paths are impossible |
+| `fastsim_launch_config` | complete standalone YAML, JSON, or TOML text up to 1 MiB; portable filename; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write and upload capabilities plus the Server-advertised byte limit; the normal FastSim compiler remains authoritative |
 | `fastsim_submit_joint_path` | actor/group; `1..256` equal-width frames; `1..64` axes; at most 16,384 finite values within `+/-1e9`; finite `dt` in `(0,10]`; optional timeout `(0,300]`; `preempt`; `expected_generation` | Checks control-write capability and exact public actor/group target; sends idempotency and slot-generation headers |
 | `fastsim_submit_tracks` | `1..16` non-overlapping tracks and at most 2,048 frames total; optional timeout `(0,300]`; `preempt`; `expected_generation` | Checks control-write capability and every exact public entity/resource target; sends idempotency and slot-generation headers |
 | `fastsim_cancel_operation` | lowercase UUID `operation_id` | Reads current status first and refuses terminal operations; Server decides cancellability |
@@ -254,8 +256,9 @@ asynchronous operation ultimately succeeded. Inspect the returned state or call
 
 1. Call `fastsim_health` and `fastsim_capabilities`.
 2. Call `fastsim_run_status`; record the current slot generation.
-3. If the slot is idle, call `fastsim_launch_catalog_run` only after reviewing its
-   root, relative config, reason, and idempotency key.
+3. If the slot is idle, use `fastsim_launch_catalog_run` for an operator-managed
+   configuration, or `fastsim_launch_config` for complete Agent-authored text after
+   reviewing its scene poses, reason, and idempotency key.
 4. Refresh `fastsim_run_status` after launch or replacement.
 5. Before control, call `fastsim_control_targets` and the relevant state/geometry
    reads. Submit with that exact generation.
@@ -272,8 +275,8 @@ This release does not expose:
 
 - arbitrary HTTP requests, caller-selected origins, Server startup/shutdown, or
   MCP-over-HTTP transport;
-- uploaded configurations, arbitrary host paths, Run artifact bytes, or local
-  resource locators;
+- multi-file configuration uploads, arbitrary host paths, Run artifact bytes, or
+  local resource locators; `fastsim_launch_config` accepts one standalone config only;
 - scene/entity mutation, direct plugin method invocation, or plugin installation;
 - depth, normals, segmentation, contacts, deformables, particle-fluid state,
   geometry bytes, or subscriptions; or

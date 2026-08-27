@@ -300,6 +300,35 @@ class LaunchCatalogRunRequest(AwaitableMutationRequest):
         return value
 
 
+class LaunchConfigRunRequest(AwaitableMutationRequest):
+    filename: Annotated[
+        str,
+        StringConstraints(
+            min_length=5,
+            max_length=128,
+            pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:yaml|yml|json|toml)$",
+        ),
+    ] = Field(
+        default="run.yaml",
+        description="Portable basename used only to select the FastSim configuration codec.",
+    )
+    content: str = Field(
+        min_length=1,
+        max_length=1_048_576,
+        description="Complete standalone FastSim YAML, JSON, or TOML configuration text.",
+    )
+    target_state: Literal["open", "prepared", "running"] = "running"
+
+    @field_validator("content")
+    @classmethod
+    def bounded_utf8_content(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("content must not contain NUL bytes")
+        if len(value.encode("utf-8")) > 1_048_576:
+            raise ValueError("content exceeds the 1 MiB MCP configuration limit")
+        return value
+
+
 class JointPathRequest(AwaitableMutationRequest):
     actor: Identifier
     group: ShortIdentifier
@@ -472,6 +501,7 @@ __all__ = (
     "HealthRequest",
     "JointPathRequest",
     "LaunchCatalogRunRequest",
+    "LaunchConfigRunRequest",
     "LifecycleRequest",
     "ListEntitiesRequest",
     "ListOperationsRequest",

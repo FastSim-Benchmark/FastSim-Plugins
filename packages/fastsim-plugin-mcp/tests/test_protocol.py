@@ -32,7 +32,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 26
+    assert len(names) == len(set(names)) == 27
     assert {
         "fastsim_health",
         "fastsim_capabilities",
@@ -44,6 +44,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         "fastsim_robot_state",
         "fastsim_camera_screenshot",
         "fastsim_geometry_references",
+        "fastsim_launch_config",
         "fastsim_submit_joint_path",
         "fastsim_submit_tracks",
         "fastsim_cancel_operation",
@@ -247,6 +248,34 @@ async def test_invalid_or_unconfirmed_mutation_never_reaches_fastsim() -> None:
 
 
 @pytest.mark.asyncio
+async def test_launch_config_rejects_invalid_text_before_http_and_honors_server_limit() -> None:
+    fake = FakeFastSimServer()
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    common = {
+        "target_state": "open",
+        "idempotency_key": "agent-scene-limit-1",
+        "reason": "validate an agent-authored scene",
+        "confirm": True,
+    }
+    async with http, Client(server) as client:
+        invalid = await client.call_tool(
+            "fastsim_launch_config",
+            {**common, "filename": "../run.yaml", "content": "schema: fastsim/2\n"},
+        )
+        oversized = await client.call_tool(
+            "fastsim_launch_config",
+            {**common, "filename": "run.yaml", "content": "x" * 1001},
+        )
+
+    assert invalid.is_error is True
+    assert invalid.structured_content["error"]["code"] == "invalid_arguments"
+    assert oversized.is_error is True
+    assert oversized.structured_content["error"]["code"] == "upload_too_large"
+    assert not any(request.method == "POST" for request in fake.requests)
+
+
+@pytest.mark.asyncio
 async def test_lifecycle_launch_and_control_mutations_are_fenced_and_audited() -> None:
     fake = FakeFastSimServer()
     audit_output = io.StringIO()
@@ -272,6 +301,17 @@ async def test_lifecycle_launch_and_control_mutations_are_fenced_and_audited() -
                 "target_state": "prepared",
                 "idempotency_key": "launch-kitchen-1",
                 "reason": "prepare allowlisted kitchen scenario",
+                "confirm": True,
+            },
+        )
+        uploaded_launch = await client.call_tool(
+            "fastsim_launch_config",
+            {
+                "filename": "agent-scene.yaml",
+                "content": "schema: fastsim/2\nname: agent-scene\nbackend: pybullet\nscenario:\n  scene: {}\n",
+                "target_state": "open",
+                "idempotency_key": "launch-agent-scene-1",
+                "reason": "inspect an agent-authored scene before starting physics",
                 "confirm": True,
             },
         )
@@ -313,12 +353,13 @@ async def test_lifecycle_launch_and_control_mutations_are_fenced_and_audited() -
                 "confirm": True,
             },
         )
-    for result in (lifecycle, launch, joint, tracks):
+    for result in (lifecycle, launch, uploaded_launch, joint, tracks):
         assert result.is_error is False
         assert result.structured_content["audit"]["audit_id"]
     posts = [request for request in fake.requests if request.method == "POST"]
     assert [request.path for request in posts] == [
         "/api/v1/run/step",
+        "/api/v1/run/launch",
         "/api/v1/run/launch",
         "/api/v1/control/joint-paths",
         "/api/v1/control/tracks",
@@ -333,9 +374,17 @@ async def test_lifecycle_launch_and_control_mutations_are_fenced_and_audited() -
         "root": "examples",
         "config": "kitchen/run.yaml",
     }
+    uploaded_body = posts[2].json
+    assert isinstance(uploaded_body, dict)
+    assert uploaded_body["source"] == {
+        "kind": "upload",
+        "filename": "agent-scene.yaml",
+        "content": "schema: fastsim/2\nname: agent-scene\nbackend: pybullet\nscenario:\n  scene: {}\n",
+    }
+    assert uploaded_body["target_state"] == "open"
     records = [json.loads(line) for line in audit_output.getvalue().splitlines()]
-    assert len(records) == 8
-    assert [record["outcome"] for record in records] == ["requested", "accepted"] * 4
+    assert len(records) == 10
+    assert [record["outcome"] for record in records] == ["requested", "accepted"] * 5
     assert all("reason" in record for record in records)
     assert all("idempotency_key" not in record for record in records)
     assert all("idempotency_key_sha256" in record for record in records)
