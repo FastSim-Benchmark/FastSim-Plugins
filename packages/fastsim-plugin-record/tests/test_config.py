@@ -136,6 +136,7 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
+    previous_stable_manifest_path = index_path.with_name("record-0.3.4.yaml")
     a13_archive_manifest_path = index_path.with_name("record-0.3.3.yaml")
     a12_archive_manifest_path = index_path.with_name("record-0.3.2.yaml")
     a11_archive_manifest_path = index_path.with_name("record-0.3.1.yaml")
@@ -146,6 +147,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     earlier_manifest_path = index_path.with_name("record-0.2.0.yaml")
     legacy_manifest_path = index_path.with_name("record-0.1.0.yaml")
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    previous_stable_digest = hashlib.sha256(previous_stable_manifest_path.read_bytes()).hexdigest()
     a13_archive_digest = hashlib.sha256(a13_archive_manifest_path.read_bytes()).hexdigest()
     a12_archive_digest = hashlib.sha256(a12_archive_manifest_path.read_bytes()).hexdigest()
     a11_archive_digest = hashlib.sha256(a11_archive_manifest_path.read_bytes()).hexdigest()
@@ -155,7 +157,8 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
+    assert digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
+    assert previous_stable_digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
     assert a13_archive_digest == "542ee1236cd6310653ce612415713b96901252d3534b2fd981447e6475853ea1"
     assert a12_archive_digest == "3003a04101f7939d65c0ad23ee98170f9142279c3393dcaa79575d7419f13a0f"
     assert a11_archive_digest == "f45db3018b1be5e2aff0bac4a8a35028622ecdd6b167bc2973f5e38d7bddddca"
@@ -168,6 +171,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     index_text = index_path.read_text(encoding="utf-8")
     assert "plugin://fastsim/record" in index_text
     assert digest in index_text
+    assert previous_stable_digest in index_text
     assert a13_archive_digest in index_text
     assert a12_archive_digest in index_text
     assert a11_archive_digest in index_text
@@ -177,7 +181,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.3.4" in index_text
+    assert "stable: 0.3.5" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text
@@ -187,6 +191,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert "record-0.3.1.yaml" in index_text
     assert "record-0.3.2.yaml" in index_text
     assert "record-0.3.3.yaml" in index_text
+    assert "record-0.3.4.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:

@@ -13,9 +13,9 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.11` aligns Replay with Record `0.3.4` and
-`fastsim-recording-format[images]==0.2.2`; managed command-replay behavior is unchanged
-from `0.2.10`. The offline facade now borrows the format package's typed reader instead
+Version `0.2.12` aligns the managed Replay extra with FastSim Core `0.1.0a13`, Record
+`0.3.5`, and `fastsim-recording-format[images]==0.2.2`; the offline and managed replay
+protocols are unchanged from `0.2.11`. The offline facade borrows the format package's typed reader instead
 of maintaining a second decoder. Legacy `rgb24-srgb`, `jpeg-rgb24-srgb`, and
 `png-rgb24-srgb` camera streams all decode transparently to the same immutable
 `RGBFrame` value.
@@ -32,8 +32,8 @@ recorded `run.lifecycle` stream and preserves the complete source simulation tim
 after the final authored command. The final terminal policy therefore remains active
 for the same recorded tail instead of ending as soon as the last Chunk reports
 completion. Files created before terminal cuts were recorded retain the previous
-behavior. The catalog keeps all manifests through `0.2.10` for existing locks, while
-new compilation selects `0.2.11`; both supported binary minors remain under FSR v1.
+behavior. The catalog keeps all manifests through `0.2.11` for existing locks, while
+new compilation selects `0.2.12`; both supported binary minors remain under FSR v1.
 
 ## Installation
 
@@ -42,7 +42,7 @@ Python 3.11 and 3.12 are supported.
 ```bash
 python -m pip install \
   "fastsim-recording-format[images]==0.2.2" \
-  "fastsim-plugin-replay==0.2.11"
+  "fastsim-plugin-replay==0.2.12"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -50,7 +50,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 contract:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.11"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.12"
 ```
 
 For local source development:
@@ -91,7 +91,7 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
 ```
 
 Seek is available by generation, simulation tick, or simulation time. Legacy raw
-RGB24 plus Record 0.3.4 JPEG and PNG camera payloads are decoded only when their stream
+RGB24 plus Record 0.3.5 JPEG and PNG camera payloads are decoded only when their stream
 definitions declare a known, self-describing codec. All three return the canonical
 `fastsim_recording_format.RGBFrame`. Unknown codecs, inconsistent shape/dtype metadata,
 non-finite numeric data, duplicate JSON keys, excessive JSON nesting, and oversized

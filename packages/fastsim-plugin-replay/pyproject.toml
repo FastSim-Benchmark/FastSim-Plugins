@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-replay"
-version = "0.2.11"
+version = "0.2.12"
 description = "Portable offline and command replay for FastSim FSR recordings"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -13,7 +13,7 @@ authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = ["fastsim-recording-format[images]==0.2.2"]
 
 [project.optional-dependencies]
-managed = ["fastsim==0.1.0a12"]
+managed = ["fastsim==0.1.0a13"]
 dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1"]
 
 [project.entry-points."fastsim.components"]

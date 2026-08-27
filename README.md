@@ -52,8 +52,8 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-control-source-conformance` | `0.1.6` | Installed-distribution conformance helpers for the current Core contract |
 | `fastsim-plugin-mission` | `0.1.8` | Scenario `behavior.task` admission and ordered Mission execution |
 | `fastsim-recording-format` | `0.2.2` | Fast online integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
-| `fastsim-plugin-record` | `0.3.4` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
-| `fastsim-plugin-replay` | `0.2.11` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
+| `fastsim-plugin-record` | `0.3.5` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
+| `fastsim-plugin-replay` | `0.2.12` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
 | `fastsim-plugin-server` | `0.7.2` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
@@ -66,15 +66,15 @@ or central registration table is required.
 | Release train | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
 | Model Host `0.2.6` and Teleop Host `0.2.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
-| Record `0.3.4` and managed Replay `0.2.11` | `>=3.11,<3.13` | `0.1.0a12` | not required |
+| Record `0.3.5` and managed Replay `0.2.12` | `>=3.11,<3.13` | `0.1.0a13` | not required |
 | Mission `0.1.8` and installed conformance `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` for Mission |
 | Server `0.7.2` | `>=3.11,<3.13` | `0.1.0a13` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
-into one environment. Server `0.7.2` is the first package in this matrix aligned
-with FastSim Core `0.1.0a13`; the other listed packages remain on the `0.1.0a12`
-train until they are released separately. Record uses Core-owned capture ordering
-and terminal fences for deterministic camera and numeric streams.
+into one environment. Server `0.7.2`, Record `0.3.5`, and managed Replay `0.2.12`
+are aligned with FastSim Core `0.1.0a13`; the other listed packages remain on the
+`0.1.0a12` train until they are released separately. Record uses Core-owned capture
+ordering and terminal fences for deterministic camera and numeric streams.
 
 ## Install Model or Teleop
 
@@ -377,8 +377,9 @@ use the same installed discovery and runtime contracts as official packages.
 - Model and Teleop source-state DROID gates use the canonical FastSim control path.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
-- Record `0.3.4`, managed Replay `0.2.11`, Mission `0.1.8`, conformance `0.1.6`, and
-  Model/Teleop `0.2.6` are aligned with Core `0.1.0a12`.
+- Record `0.3.5` and managed Replay `0.2.12` are aligned with Core `0.1.0a13`.
+- Mission `0.1.8`, conformance `0.1.6`, and Model/Teleop `0.2.6` remain aligned
+  with Core `0.1.0a12` until their separate release migration.
 - The quick-start robot is compile-time metadata, not a physical asset.
 - Support for a simulator, model runtime, physical device, planner, or asset is
   claimed only after its separate integration gate passes.
