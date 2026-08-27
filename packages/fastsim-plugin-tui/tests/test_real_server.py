@@ -28,7 +28,7 @@ async def _wait_until(predicate: Any, *, timeout: float = 3.0) -> None:
             await asyncio.sleep(0.01)
 
 
-async def test_real_server_075_http_websocket_auth_channels_control_and_shutdown() -> None:
+async def test_real_server_076_http_websocket_auth_channels_control_and_shutdown() -> None:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))

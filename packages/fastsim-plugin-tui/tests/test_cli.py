@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from fastsim_plugin_tui import FASTSIM_CORE_COMPAT, FASTSIM_SERVER_COMPAT, __version__
 from fastsim_plugin_tui.cli import _token, build_parser
 
 
@@ -15,6 +16,17 @@ def test_cli_version_and_connection_options() -> None:
     assert args.connect is True
     assert args.poll_interval == 1.0
     assert args.transport == "compatibility-poll"
+
+
+def test_release_and_server_compatibility_are_current(capsys: pytest.CaptureFixture[str]) -> None:
+    assert __version__ == "0.1.1"
+    assert FASTSIM_CORE_COMPAT == "0.1.0a15"
+    assert FASTSIM_SERVER_COMPAT == "0.7.6"
+
+    with pytest.raises(SystemExit) as captured:
+        build_parser().parse_args(["--version"])
+    assert captured.value.code == 0
+    assert capsys.readouterr().out.strip() == "fastsim-tui 0.1.1"
 
 
 def test_token_file_is_trimmed_and_must_be_nonempty(tmp_path: Path) -> None:

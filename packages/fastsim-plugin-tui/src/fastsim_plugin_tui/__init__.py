@@ -21,8 +21,8 @@ __all__ = (
     "TelemetryService",
     "TransportFailure",
 )
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 FASTSIM_CORE_COMPAT = "0.1.0a15"
-FASTSIM_SERVER_COMPAT = "0.7.5"
+FASTSIM_SERVER_COMPAT = "0.7.6"
 FASTSIM_HTTP_COMPAT = "fastsim-http/1"
 FASTSIM_REALTIME_COMPAT = "fastsim-realtime/1"

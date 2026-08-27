@@ -2,8 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-`fastsim-plugin-tui` 是 FastSim 官方终端工作站，首个版本面向 FastSim Core
-`0.1.0a15`、FastSim Server `0.7.5`、`fastsim-http/1` 和
+`fastsim-plugin-tui` 是 FastSim 官方终端工作站。当前 `0.1.1` 版本面向 FastSim Core
+`0.1.0a15`、FastSim Server `0.7.6`、`fastsim-http/1` 和
 `fastsim-realtime/1`。
 
 它是可选的官方接口插件，但以 `fastsim-tui` 启动独立 companion 进程，不是
@@ -170,6 +170,6 @@ python -m build
 
 包内测试覆盖有界 HTTP、结构化错误、generation/idempotency header、按需 realtime
 订阅、heartbeat、generation 变化、delta、断线重连与 resume、Textual 交互和干净
-退出。包发布门禁还包括真实 Server `0.7.5` HTTP/WebSocket、installed Wheel、
+退出。包发布门禁还包括真实 Server `0.7.6` HTTP/WebSocket、installed Wheel、
 Textual 重复卸载和有界资源 soak。可见的 Isaac DROID Run 属于单独的后端验收门禁，
 不作为这个无仿真器依赖包已经完成的测试来宣称。

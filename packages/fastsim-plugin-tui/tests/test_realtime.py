@@ -165,6 +165,8 @@ async def test_realtime_demand_heartbeat_generation_and_delta(monkeypatch: Any, 
     await realtime.start()
     await _wait_until(lambda: "run" in realtime.active_channels and "run" in realtime.latest.streams)
     assert realtime.desired_channels == frozenset({"run"})
+    opening = next(message for message in socket.sent if message["type"] == "session.open")
+    assert opening["client"]["version"] == "0.1.1"
 
     await realtime.set_channels({"scene": {"delta": True, "max_hz": 10.0}})
     await _wait_until(lambda: "scene/catalog" in realtime.latest.streams)

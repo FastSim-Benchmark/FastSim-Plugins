@@ -244,7 +244,7 @@ class FastSimRealtimeClient:
                 "type": "session.open",
                 "request_id": request,
                 "ticket": ticket,
-                "client": {"id": self._client_id, "name": "FastSim TUI", "version": "0.1.0"},
+                "client": {"id": self._client_id, "name": "FastSim TUI", "version": "0.1.1"},
             }
             if self._snapshot.server_epoch is not None and self._cursors:
                 opening["resume"] = {

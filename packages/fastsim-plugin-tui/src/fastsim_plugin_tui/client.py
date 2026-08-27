@@ -40,7 +40,7 @@ class FastSimHttpClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.config = config
-        headers = {"Accept": "application/json", "User-Agent": "fastsim-tui/0.1.0"}
+        headers = {"Accept": "application/json", "User-Agent": "fastsim-tui/0.1.1"}
         token = config.token_value()
         if token:
             headers["Authorization"] = f"Bearer {token}"

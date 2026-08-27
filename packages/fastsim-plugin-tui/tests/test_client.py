@@ -38,6 +38,7 @@ async def test_connect_validates_protocol_and_auth(fake_server: FakeFastSimServe
         assert client.stats.started == 3
         assert 1 <= client.stats.max_in_flight <= 3
     assert all(request.headers["Authorization"] == "Bearer secret" for request in fake_server.requests)
+    assert all(request.headers["User-Agent"] == "fastsim-tui/0.1.1" for request in fake_server.requests)
 
 
 async def test_protocol_mismatch_fails_closed() -> None:

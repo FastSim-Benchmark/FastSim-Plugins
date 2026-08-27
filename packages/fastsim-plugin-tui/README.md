@@ -3,7 +3,7 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `fastsim-plugin-tui` is the official terminal workstation for FastSim Server. The
-initial release targets FastSim Core `0.1.0a15`, FastSim Server `0.7.5`,
+release `0.1.1` targets FastSim Core `0.1.0a15`, FastSim Server `0.7.6`,
 `fastsim-http/1`, and `fastsim-realtime/1`.
 
 The package is an optional interface plugin, but its process is an independent
@@ -180,6 +180,6 @@ python -m build
 Package tests cover bounded HTTP behavior, structured failures, public generation and
 idempotency headers, realtime demand selection, heartbeat, generation changes, deltas,
 reconnect/resume, Textual interaction and clean teardown. The package release gate also
-runs against the real Server `0.7.5` HTTP/WebSocket stack, an installed Wheel, repeated
+runs against the real Server `0.7.6` HTTP/WebSocket stack, an installed Wheel, repeated
 Textual teardown, and a bounded resource soak. A visible Isaac DROID Run remains a
 separate backend acceptance gate rather than a claim made by the simulator-free package.
