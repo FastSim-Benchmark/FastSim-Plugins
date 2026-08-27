@@ -6,9 +6,10 @@ import threading
 import time
 
 import pytest
-from fastsim_recording_format import FAST_INTEGRITY_PROFILE, FSRReader
+from fastsim_recording_format import FAST_INTEGRITY_PROFILE, FSRReader, FSRWriter
 from fastsim_recording_format._binary import FRAME_STRUCT
 
+from fastsim_plugin_record import worker as worker_module
 from fastsim_plugin_record.config import BatchingConfig
 from fastsim_plugin_record.lanes import BoundedLane
 from fastsim_plugin_record.model import CaptureItem, LaneName, OverloadPolicy, PublishStatus, StreamSpec
@@ -162,6 +163,45 @@ def finish(worker: RecordWorker, lease: FakeWriteLease, *, cut: int) -> FSRReade
     assert worker.failure is None
     assert readback.closed
     return FSRReader(io.BytesIO(lease.buffer.getvalue()))
+
+
+def test_worker_abandons_writer_spool_after_initialization_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[TrackingWriter] = []
+
+    class TrackingWriter(FSRWriter):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.closed_by_worker = False
+            created.append(self)
+
+        def define_schema(self, schema_id: str, document: object) -> None:
+            del schema_id, document
+            raise RuntimeError("injected schema failure")
+
+        def close(self) -> None:
+            self.closed_by_worker = True
+            super().close()
+
+    monkeypatch.setattr(worker_module, "FSRWriter", TrackingWriter)
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(make_lane(LaneName.CRITICAL),),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "writer-initialization-failure"},
+        batching=batching(),
+    )
+
+    worker.start()
+    assert worker.wait_ready(2.0)
+    worker.join(2.0)
+
+    assert not worker.is_alive
+    assert worker.failure is not None
+    assert created[0].closed_by_worker is True
+    assert created[0].failed is True
 
 
 def test_global_merge_writes_three_lanes_in_record_sequence_order() -> None:

@@ -11,13 +11,18 @@ Writer 把规范化记录追加到可 seek 的二进制端口。finalize 会写�
 完整性清单、completion footer 和定长 trailer。Reader 只有在验证完整容器后才
 暴露记录，并支持按 stream、generation、tick 或仿真时间离线定位。
 
-发行版 `0.2.2` 默认写入 FSR binary `1.1`，在线 profile 为
+发行版 `0.2.3` 默认写入 FSR binary `1.1`，在线 profile 为
 `fast-frame-sha256`。每个 frame 只用一次 SHA-256 覆盖 prefix、规范化 metadata 和
 payload；index、footer、序列覆盖、stream 摘要、定长 trailer 与原子输出事务仍然
 fail-closed，从录制热路径中移除了两次重复的完整 payload 扫描。显式指定
 `integrity="strong"` 可在停机后离线生成与既有发行版逐字节兼容的 binary `1.0`
 `strong-sha256-inventory` 文件。Reader 同时读取两种版本，并继续通过
 `FSRReader.file_sha256` 暴露封存后的精确整文件摘要。
+
+`0.2.3` 不改变 FSR 1.0/1.1 二进制布局和 canonical index 字节；writer 将 inventory
+entry 增量写入 side spool，reader 逐 entry 解析索引。小文件与 `0.2.2` 字节完全一致，
+新 reader 可读取历史 FSR v1。旧 reader 仍可读取未超过其旧版“整索引 JSON node”限制的
+新文件；超大新索引需要 `0.2.3` reader。
 
 ```python
 from io import BytesIO
@@ -96,7 +101,7 @@ Python 3.11/3.12 `json` 的最短 round-trip 形式。因此 `1.0` 和 `-0.0` �
 库。需要解码压缩 RGB 时安装图像 extra：
 
 ```bash
-python -m pip install "fastsim-recording-format[images]==0.2.2"
+python -m pip install "fastsim-recording-format[images]==0.2.3"
 ```
 
 未安装该 extra 时，容器校验及 raw/JSON/数值读取仍可使用；只有 typed JPEG/PNG 解码会以

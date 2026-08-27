@@ -92,7 +92,10 @@ class ReplayPlugin:
         self._lifecycle: RunLifecyclePort | None = None
         self._events: EventPublishPort | None = None
         self._completion_lock = asyncio.Lock()
+        self._stop_lock = asyncio.Lock()
+        self._close_lock = asyncio.Lock()
         self._completion_requested = False
+        self._pending_completion: tuple[CompletionOutcome, str, dict[str, Any]] | None = None
         self._prepared = False
         self._started = False
         self._stopped = False
@@ -156,39 +159,45 @@ class ReplayPlugin:
         self._task = asyncio.create_task(self._run(), name="fastsim-replay")
 
     async def stop(self, reason: object) -> None:
-        if self._stopped:
-            return
-        self._stopped = True
-        loader = self._loader
-        if loader is not None:
-            await loader.cancel_and_join()
-            self._loader = None
-        task = self._task
-        runner = self._runner
-        if task is not None and not task.done():
+        async with self._stop_lock:
+            if self._stopped:
+                return
+            loader = self._loader
+            if loader is not None:
+                await loader.cancel_and_join()
+                self._loader = None
+            task = self._task
+            runner = self._runner
             if runner is not None:
                 await runner.cancel()
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-        reason_value = getattr(reason, "value", str(reason))
-        if reason_value in {"superseded", "runtime_stopped"}:
-            await self._request_completion(
-                outcome="cancelled",
-                reason_code="REPLAY_CANCELLED",
-                summary={"stop_reason": reason_value},
-            )
+            if task is not None:
+                if not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                elif not task.cancelled():
+                    task.exception()
+            reason_value = getattr(reason, "value", str(reason))
+            if reason_value in {"superseded", "runtime_stopped"}:
+                await self._request_completion(
+                    outcome="cancelled",
+                    reason_code="REPLAY_CANCELLED",
+                    summary={"stop_reason": reason_value},
+                )
+            self._stopped = True
 
     async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        if not self._stopped:
-            await self.stop("runtime_stopped")
-        self._runner = None
-        self._loader = None
-        self._lifecycle = None
-        self._events = None
+        async with self._close_lock:
+            if self._closed:
+                return
+            if not self._stopped:
+                await self.stop("runtime_stopped")
+            self._runner = None
+            self._loader = None
+            self._task = None
+            self._lifecycle = None
+            self._events = None
+            self._closed = True
 
     async def _run(self) -> None:
         assert self._runner is not None
@@ -245,11 +254,21 @@ class ReplayPlugin:
             lifecycle = self._lifecycle
             if lifecycle is None:
                 return
-            self._completion_requested = True
-            request = _completion_request(outcome=outcome, reason_code=reason_code, summary=summary)
+            pending = self._pending_completion
+            if pending is None:
+                pending = (outcome, reason_code, dict(summary))
+                self._pending_completion = pending
+            pending_outcome, pending_reason_code, pending_summary = pending
+            request = _completion_request(
+                outcome=pending_outcome,
+                reason_code=pending_reason_code,
+                summary=pending_summary,
+            )
             result = lifecycle.request_completion(request)
             if inspect.isawaitable(result):
                 await result
+            self._completion_requested = True
+            self._pending_completion = None
 
     def _publish(self, topic: str, payload: Mapping[str, object]) -> None:
         events = self._events
@@ -359,7 +378,7 @@ def _parse_config(value: object) -> tuple[ReplayExecutionConfig, int, str]:
         raise ValueError("Replay config must contain exactly source/timing/execution/input")
     source = _section(value, "source", {"sha256", "uri"})
     timing = _section(value, "timing", {"mode", "speed"})
-    execution = _section(value, "execution", {"chunk_timeout_s", "mode"})
+    execution = _section(value, "execution", {"chunk_timeout_s", "max_in_flight", "mode"})
     input_config = _section(value, "input", {"max_bytes"})
     uri = source["uri"]
     sha256 = source["sha256"]
@@ -375,6 +394,7 @@ def _parse_config(value: object) -> tuple[ReplayExecutionConfig, int, str]:
         speed=_finite_number(timing["speed"], "timing.speed"),
         execution_mode=execution["mode"],
         chunk_timeout_s=_finite_number(execution["chunk_timeout_s"], "execution.chunk_timeout_s"),
+        max_in_flight=execution["max_in_flight"],
     )
     return config, max_bytes, sha256
 

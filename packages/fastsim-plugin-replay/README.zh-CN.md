@@ -11,8 +11,9 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.12` 将托管 Replay extra 对齐到 FastSim Core `0.1.0a13`、Record `0.3.5` 和
-`fastsim-recording-format[images]==0.2.2`；离线和托管回放协议与 `0.2.11` 保持不变。
+`0.2.13` 将托管 Replay extra 对齐到 FastSim Core `0.1.0a15`、Record `0.3.6` 和
+`fastsim-recording-format[images]==0.2.3`。它限制 recorded-preemption 活动 submission，
+让 teardown 共享一个绝对 deadline，保留失败清理句柄以便重试，并拒绝跨 generation reset 的 authored control。
 离线 API 直接借用 format 包的 typed reader，不再维护第二套 decoder。既有
 `rgb24-srgb` 以及新的 `jpeg-rgb24-srgb`、`png-rgb24-srgb` 相机流都会透明解码为同一种
 不可变 `RGBFrame`。它同时读取既有
@@ -26,7 +27,7 @@ Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标�
 `run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
 源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
 就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留截至 `0.2.7` 的全部
-Manifest 供既有 Lock 使用；目录还保留 `0.2.11`，新编译默认选择 `0.2.12`，两种
+Manifest 供既有 Lock 使用；目录还保留 `0.2.12`，新编译默认选择 `0.2.13`，两种
 binary minor 都属于 FSR v1。
 
 ## 安装
@@ -35,15 +36,15 @@ binary minor 都属于 FSR v1。
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.2.2" \
-  "fastsim-plugin-replay==0.2.12"
+  "fastsim-recording-format[images]==0.2.3" \
+  "fastsim-plugin-replay==0.2.13"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.12"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.13"
 ```
 
 从源码安装：
@@ -82,7 +83,7 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
         print(frame.ref.sim_time_s, frame.decoded)
 ```
 
-读取器支持按 generation、仿真 tick 或仿真时间定位。旧版原始 RGB24 与 Record 0.3.5 的
+读取器支持按 generation、仿真 tick 或仿真时间定位。旧版原始 RGB24 与 Record 0.3.6 的
 JPEG/PNG 相机数据只有在流定义声明了已知、自描述 codec 时才会解码，三者均返回规范的
 `fastsim_recording_format.RGBFrame`。未知 codec、不一致的 shape/dtype、非有限数值、重复
 JSON 键、过深 JSON 和超限数据都会显式失败。
@@ -117,6 +118,7 @@ plugins:
       execution:
         mode: sequential
         chunk_timeout_s: 120
+        max_in_flight: 32
       input:
         max_bytes: 1099511627776
 ```
@@ -128,7 +130,7 @@ Replay 必须依次完成：
 2. 检查输入字节上限；
 3. 用固定的普通文件描述符再次校验编译期摘要；
 4. 验证完整 FSR 清单和 footer；
-5. 解码全部原始命令并拒绝重复 ID；
+5. 解码全部原始命令、拒绝重复 ID，并要求命令只属于一个 source generation；
 6. 比较源仿真与目标仿真的 simulation contract；
 7. 检查每个目标资源、controller、command space、axis、unit、frame、插值、语义要求和终止策略。
 
@@ -138,7 +140,12 @@ session ID、generation、world dependency、observation reference、目标 enti
 
 `execution.mode: sequential` 会等待当前命令得到新的终态 `ChunkResult` 后再发送下一条命令。
 `recorded_preemption` 按源顺序接受命令，并保留相对仿真开始时间，因此后续命令可以抢占前一条。
+其滚动活动窗口受 `execution.max_in_flight` 限制；窗口满时会先等待最旧命令终态。
 `timing.mode: as_fast_as_valid` 不等待源时间，但仍保留接受顺序。
+
+取消请求、逐 chunk cancel ticket、心跳停止和 session close 共享同一个
+`execution.chunk_timeout_s` 绝对 teardown deadline。close 或 completion 失败时不会提前置成功 flag，
+对应句柄会保留，使幂等 `stop`/`close` 重试可以完成清理。
 
 使用 `timing.mode: recorded_sim_time` 时，Replay 还会把源文件
 `run.lifecycle` / `terminal_semantic_cut` 的时间映射到目标仿真时钟。scoped control session 和

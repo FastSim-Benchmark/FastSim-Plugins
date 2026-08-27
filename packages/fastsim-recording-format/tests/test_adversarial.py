@@ -106,6 +106,55 @@ def test_duplicate_json_key_is_rejected_even_with_valid_outer_digests() -> None:
         FSRReader(BytesIO(candidate))
 
 
+def test_streamed_root_key_rejects_unpaired_surrogate_as_fsr_error() -> None:
+    original = build_sample()
+    _, _, _, canonical = _container_metadata(original)
+    invalid = canonical.replace(b'"canonical_profile"', b'"\\ud800"', 1)
+    assert invalid != canonical
+
+    with pytest.raises(FSRError, match="invalid JSON string"):
+        FSRReader(BytesIO(_rebuild(original, index_bytes=invalid)), limits=FSRLimits(io_chunk_bytes=1))
+
+
+def test_duplicate_key_inside_one_streamed_index_entry_is_rejected() -> None:
+    original = build_sample()
+    _, _, _, canonical = _container_metadata(original)
+    marker = b'"frames":[{'
+    duplicate = canonical.replace(marker, marker + b'"frame_sha256":"' + b"0" * 64 + b'",', 1)
+    assert duplicate != canonical
+
+    with pytest.raises(FSRError, match="duplicate JSON key"):
+        FSRReader(BytesIO(_rebuild(original, index_bytes=duplicate)))
+
+
+def test_streamed_index_rejects_trailing_bytes() -> None:
+    original = build_sample()
+    _, _, _, canonical = _container_metadata(original)
+
+    with pytest.raises(FSRError, match="trailing bytes"):
+        FSRReader(BytesIO(_rebuild(original, index_bytes=canonical + b"x")))
+
+
+def test_streamed_index_enforces_nodes_per_entry_and_utf8_chunk_boundaries() -> None:
+    candidate = _mutate_index(lambda index: index["frames"][0].__setitem__("unicode_雪", [None] * 80))
+
+    with pytest.raises(FSRLimitError, match="JSON nodes"):
+        FSRReader(BytesIO(candidate), limits=FSRLimits(max_json_nodes=50, io_chunk_bytes=1))
+
+
+def test_streamed_entry_depth_includes_the_index_object_and_array_envelope() -> None:
+    original = build_sample()
+    _, _, index, _ = _container_metadata(original)
+    nested: object = None
+    for _ in range(62):
+        nested = [nested]
+    index["frames"][0]["nested"] = nested
+    canonical = json.dumps(index, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
+
+    with pytest.raises(FSRLimitError, match="JSON depth"):
+        FSRReader(BytesIO(_rebuild(original, index_bytes=canonical)))
+
+
 def test_noncanonical_footer_is_rejected_with_matching_trailer_digest() -> None:
     original = build_sample()
     candidate = _rebuild(

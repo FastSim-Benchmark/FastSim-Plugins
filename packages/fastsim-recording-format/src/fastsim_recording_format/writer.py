@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import io
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+import tempfile
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, replace
+from typing import Any, BinaryIO
 
 from ._binary import (
     FRAME_STRUCT,
@@ -47,6 +48,19 @@ _RECORD_SCHEMA = "fastsim-record-envelope/1"
 _INDEX_SCHEMA = "fastsim-recording-index/1"
 _FOOTER_SCHEMA = "fastsim-recording-footer/1"
 
+_INDEX_HEAD = (
+    b'{"canonical_profile":"fastsim-fsr-cjson/1","format":"fastsim-recording/1","frames":['
+)
+_INDEX_MIDDLE_STRONG = b'],"schema":"fastsim-recording-index/1","streams":['
+_INDEX_MIDDLE_FAST = (
+    b'],"integrity_profile":"fast-frame-sha256","schema":"fastsim-recording-index/1","streams":['
+)
+_INDEX_TAIL = b"]}"
+# A canonical stream-inventory entry is bounded by fixed keys, a portable 256-byte
+# ASCII identifier, one 64-byte digest, nulls, and seven unsigned 64-bit integers.
+# Keep this deliberately generous so admission is O(1) while remaining provable.
+_MAX_STREAM_INVENTORY_ENTRY_BYTES = 1_024
+
 
 @dataclass(slots=True)
 class _StreamState:
@@ -81,13 +95,20 @@ class FSRWriter:
             raise ValueError("integrity must be 'fast' or 'strong'")
         self._port = port
         self._limits = limits or FSRLimits()
+        self._index_entry_limits = replace(
+            self._limits,
+            max_json_depth=max(1, self._limits.max_json_depth - 2),
+        )
         self._integrity_profile = FAST_INTEGRITY_PROFILE if integrity == "fast" else STRONG_INTEGRITY_PROFILE
         self._finalized = False
         self._failed = False
         self._manifest: dict[str, Any] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}
         self._streams: dict[str, _StreamState] = {}
-        self._inventory: list[dict[str, Any]] = []
+        self._inventory_spool: BinaryIO | None = None
+        self._stream_inventory_spool: BinaryIO | None = None
+        self._inventory_count = 0
+        self._inventory_bytes = 0
         self._next_record_sequence = 1
         self._current_generation: int | None = None
         self._record_count = 0
@@ -104,7 +125,12 @@ class FSRWriter:
             raise FSRFormatError("FSR output must be an empty, seekable binary port") from exc
         if original != 0 or end != 0:
             raise FSRStateError("FSRWriter requires an empty port positioned at offset 0")
-        self._write_content(HEADER_BYTES if integrity == "fast" else LEGACY_HEADER_BYTES)
+        self._inventory_spool = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115 - closed by abort/finalize
+        try:
+            self._write_content(HEADER_BYTES if integrity == "fast" else LEGACY_HEADER_BYTES)
+        except BaseException:
+            self._close_inventory_spool()
+            raise
 
     @property
     def finalized(self) -> bool:
@@ -121,6 +147,28 @@ class FSRWriter:
     @property
     def integrity_profile(self) -> str:
         return self._integrity_profile
+
+    def abort(self) -> None:
+        """Irreversibly abandon this writer and release its private index spool."""
+
+        if self._finalized or self._failed:
+            self._close_inventory_spool()
+            return
+        self._failed = True
+        self._close_inventory_spool()
+
+    def close(self) -> None:
+        """Release private resources, abandoning an unfinalized writer."""
+
+        self.abort()
+
+    def __enter__(self) -> FSRWriter:
+        self._ensure_open()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        if not self._finalized:
+            self.abort()
 
     def write_manifest(self, manifest: Mapping[str, Any]) -> None:
         self._ensure_open()
@@ -179,7 +227,12 @@ class FSRWriter:
             "schema": _STREAM_SCHEMA,
             "stream_id": stream_id,
         }
-        self._write_inventory_frame(FrameKind.STREAM, metadata, b"")
+        self._write_inventory_frame(
+            FrameKind.STREAM,
+            metadata,
+            b"",
+            prospective_stream_count=len(self._streams) + 1,
+        )
         self._streams[stream_id] = _StreamState(definition=metadata, digest=hashlib.sha256())
 
     def write_record(
@@ -297,6 +350,28 @@ class FSRWriter:
         command_replayable: bool | None = None,
     ) -> None:
         self._ensure_open()
+        try:
+            self._finalize(
+                completion=completion,
+                last_record_sequence=last_record_sequence,
+                primary_integrity=primary_integrity,
+                command_replayable=command_replayable,
+            )
+        except BaseException:
+            self._failed = True
+            self._close_inventory_spool()
+            raise
+        self._finalized = True
+        self._close_inventory_spool()
+
+    def _finalize(
+        self,
+        *,
+        completion: Mapping[str, Any],
+        last_record_sequence: int,
+        primary_integrity: str,
+        command_replayable: bool | None,
+    ) -> None:
         if self._manifest is None:
             raise FSRStateError("a Run manifest must be written before finalization")
         completion_value = dict(require_mapping(completion, field="completion"))
@@ -315,26 +390,37 @@ class FSRWriter:
             command_replayable = primary_integrity == "complete"
         command_replayable = require_bool(command_replayable, field="command_replayable")
 
-        index_metadata = self._build_index()
-        index_bytes = encode_canonical(index_metadata, limits=self._limits, limit=self._limits.max_index_bytes)
+        stream_spool, stream_bytes = self._build_stream_inventory_spool()
+        self._stream_inventory_spool = stream_spool
+        middle = self._index_middle
+        index_metadata_length = (
+            len(_INDEX_HEAD)
+            + self._inventory_bytes
+            + len(middle)
+            + stream_bytes
+            + len(_INDEX_TAIL)
+        )
         index_offset = self._tell()
-        index_prefix = encode_frame_prefix(FrameKind.INDEX, len(index_bytes), 0)
-        index_frame = index_prefix + index_bytes
-        if len(index_frame) > self._limits.max_index_bytes:
+        index_prefix = encode_frame_prefix(FrameKind.INDEX, index_metadata_length, 0)
+        index_size = FRAME_STRUCT.size + index_metadata_length
+        if index_size > self._limits.max_index_bytes:
             raise FSRLimitError(f"index frame exceeds {self._limits.max_index_bytes} bytes")
-        index_sha256 = hashlib.sha256(index_frame).hexdigest()
+        index_digest = hashlib.sha256(index_prefix)
+        for part in self._iter_index_metadata(stream_spool):
+            index_digest.update(part)
+        index_sha256 = index_digest.hexdigest()
         footer_metadata = {
             "canonical_profile": CANONICAL_PROFILE,
             "command_replayable": command_replayable,
             "completion": completion_value,
-            "content_end_offset": index_offset + len(index_frame),
+            "content_end_offset": index_offset + index_size,
             "data_record_count": self._record_count,
             "format": FORMAT_SCHEMA,
-            "frame_count": len(self._inventory),
+            "frame_count": self._inventory_count,
             "gap_count": self._gap_count,
             "index_offset": index_offset,
             "index_sha256": index_sha256,
-            "index_size_bytes": len(index_frame),
+            "index_size_bytes": index_size,
             "primary_integrity": primary_integrity,
             "schema": _FOOTER_SCHEMA,
             "schema_count": len(self._schemas),
@@ -343,7 +429,9 @@ class FSRWriter:
         }
         if self._content_digest is not None:
             prospective_content = self._content_digest.copy()
-            prospective_content.update(index_frame)
+            prospective_content.update(index_prefix)
+            for part in self._iter_index_metadata(stream_spool):
+                prospective_content.update(part)
             footer_metadata["content_sha256"] = prospective_content.hexdigest()
         else:
             footer_metadata["integrity_profile"] = self._integrity_profile
@@ -352,7 +440,7 @@ class FSRWriter:
             limits=self._limits,
             limit=self._limits.max_footer_bytes,
         )
-        footer_offset = index_offset + len(index_frame)
+        footer_offset = index_offset + index_size
         footer_prefix = encode_frame_prefix(FrameKind.FOOTER, len(footer_bytes), 0)
         footer_frame = footer_prefix + footer_bytes
         if len(footer_frame) > self._limits.max_footer_bytes:
@@ -365,25 +453,31 @@ class FSRWriter:
             footer_digest,
             TRAILER_RESERVED,
         )
-        self._ensure_capacity(len(index_frame) + len(footer_frame) + len(trailer))
+        self._ensure_capacity(index_size + len(footer_frame) + len(trailer))
         try:
-            self._write_content(index_frame)
+            self._write_content(index_prefix)
+            for part in self._iter_index_metadata(stream_spool):
+                self._write_content(part)
             write_all(self._port, footer_frame)
             write_all(self._port, trailer)
             if self._tell() != footer_offset + len(footer_frame) + len(trailer):
                 raise OSError("binary port position does not match the finalized FSR size")
             self._port.flush()
-        except Exception:
-            self._failed = True
-            raise
-        self._finalized = True
+        finally:
+            stream_spool.close()
+            self._stream_inventory_spool = None
 
-    def _build_index(self) -> dict[str, Any]:
-        streams: list[dict[str, Any]] = []
-        for stream_id in sorted(self._streams):
-            state = self._streams[stream_id]
-            streams.append(
-                {
+    @property
+    def _index_middle(self) -> bytes:
+        return _INDEX_MIDDLE_FAST if self._content_digest is None else _INDEX_MIDDLE_STRONG
+
+    def _build_stream_inventory_spool(self) -> tuple[BinaryIO, int]:
+        spool = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115 - ownership transfers to finalize
+        size = 0
+        try:
+            for position, stream_id in enumerate(sorted(self._streams)):
+                state = self._streams[stream_id]
+                item = {
                     "first_record_sequence": state.first_record_sequence,
                     "frame_count": state.frame_count,
                     "gap_count": state.gap_count,
@@ -393,17 +487,37 @@ class FSRWriter:
                     "stream_id": stream_id,
                     "total_payload_bytes": state.total_payload_bytes,
                 }
-            )
-        result = {
-            "canonical_profile": CANONICAL_PROFILE,
-            "format": FORMAT_SCHEMA,
-            "frames": self._inventory,
-            "schema": _INDEX_SCHEMA,
-            "streams": streams,
-        }
-        if self._content_digest is None:
-            result["integrity_profile"] = self._integrity_profile
-        return result
+                encoded = encode_canonical(
+                    item,
+                    limits=self._index_entry_limits,
+                    limit=self._limits.max_metadata_bytes,
+                )
+                if len(encoded) > _MAX_STREAM_INVENTORY_ENTRY_BYTES:
+                    raise FSRLimitError("stream inventory entry exceeds its canonical size bound")
+                if position:
+                    write_all(spool, b",")
+                    size += 1
+                write_all(spool, encoded)
+                size += len(encoded)
+            return spool, size
+        except BaseException:
+            spool.close()
+            raise
+
+    def _iter_index_metadata(self, stream_spool: BinaryIO) -> Iterator[bytes]:
+        yield _INDEX_HEAD
+        yield from self._iter_spool(self._require_inventory_spool())
+        yield self._index_middle
+        yield from self._iter_spool(stream_spool)
+        yield _INDEX_TAIL
+
+    def _iter_spool(self, spool: BinaryIO) -> Iterator[bytes]:
+        spool.seek(0, io.SEEK_SET)
+        while True:
+            chunk = spool.read(self._limits.io_chunk_bytes)
+            if not chunk:
+                return
+            yield chunk
 
     def _write_inventory_frame(
         self,
@@ -412,8 +526,9 @@ class FSRWriter:
         payload: bytes | bytearray | memoryview,
         *,
         stream_state: _StreamState | None = None,
+        prospective_stream_count: int | None = None,
     ) -> None:
-        if len(self._inventory) >= self._limits.max_frames:
+        if self._inventory_count >= self._limits.max_frames:
             raise FSRLimitError(f"frame count exceeds {self._limits.max_frames}")
         metadata_bytes = encode_canonical(metadata, limits=self._limits)
         payload_view = _as_byte_view(payload)
@@ -422,14 +537,9 @@ class FSRWriter:
         prefix = encode_frame_prefix(kind, len(metadata_bytes), payload_view.nbytes)
         offset = self._tell()
         self._ensure_capacity(FRAME_STRUCT.size + len(metadata_bytes) + payload_view.nbytes)
-        digest = hashlib.sha256()
-        try:
-            for part in (prefix, metadata_bytes, payload_view):
-                digest.update(part)
-                self._write_content(part)
-        except Exception:
-            self._failed = True
-            raise
+        digest = hashlib.sha256(prefix)
+        digest.update(metadata_bytes)
+        digest.update(payload_view)
         frame_sha256 = digest.hexdigest()
         record_sequence: int | None = None
         source_sequence: int | None = None
@@ -456,7 +566,7 @@ class FSRWriter:
             "kind": kind.name.lower(),
             "metadata_length": len(metadata_bytes),
             "offset": offset,
-            "ordinal": len(self._inventory),
+            "ordinal": self._inventory_count,
             "payload_length": payload_view.nbytes,
             "record_sequence": record_sequence,
             "sim_time_s": sim_time_s,
@@ -468,7 +578,33 @@ class FSRWriter:
         if self._content_digest is not None:
             entry["metadata_sha256"] = hashlib.sha256(metadata_bytes).hexdigest()
             entry["payload_sha256"] = hashlib.sha256(payload_view).hexdigest()
-        self._inventory.append(entry)
+        try:
+            entry_bytes = encode_canonical(
+                entry,
+                limits=self._index_entry_limits,
+                limit=self._limits.max_metadata_bytes,
+            )
+            if kind is FrameKind.STREAM:
+                self._validate_stream_inventory_entry(str(metadata["stream_id"]))
+        except FSRLimitError:
+            self._failed = True
+            self._close_inventory_spool()
+            raise
+        stream_count = len(self._streams) if prospective_stream_count is None else prospective_stream_count
+        self._admit_index_entry(entry_bytes, stream_count=stream_count)
+        try:
+            spool = self._require_inventory_spool()
+            if self._inventory_count:
+                write_all(spool, b",")
+            write_all(spool, entry_bytes)
+            self._inventory_bytes += len(entry_bytes) + (1 if self._inventory_count else 0)
+            for part in (prefix, metadata_bytes, payload_view):
+                self._write_content(part)
+        except BaseException:
+            self._failed = True
+            self._close_inventory_spool()
+            raise
+        self._inventory_count += 1
         if stream_state is not None:
             stream_state.digest.update(bytes.fromhex(frame_sha256))
             stream_state.frame_count += 1
@@ -482,6 +618,54 @@ class FSRWriter:
             if stream_state.first_record_sequence is None:
                 stream_state.first_record_sequence = record_sequence
             stream_state.last_record_sequence = last_sequence
+
+    def _validate_stream_inventory_entry(self, stream_id: str) -> None:
+        encoded = encode_canonical(
+            {
+                "first_record_sequence": None,
+                "frame_count": 0,
+                "gap_count": 0,
+                "last_record_sequence": None,
+                "record_count": 0,
+                "sha256": "0" * 64,
+                "stream_id": stream_id,
+                "total_payload_bytes": 0,
+            },
+            limits=self._index_entry_limits,
+            limit=self._limits.max_metadata_bytes,
+        )
+        if len(encoded) > _MAX_STREAM_INVENTORY_ENTRY_BYTES:
+            raise FSRLimitError("stream inventory entry exceeds its canonical size bound")
+
+    def _admit_index_entry(self, entry: bytes, *, stream_count: int) -> None:
+        inventory_bytes = self._inventory_bytes + len(entry) + (1 if self._inventory_count else 0)
+        stream_bytes = stream_count * _MAX_STREAM_INVENTORY_ENTRY_BYTES + max(0, stream_count - 1)
+        projected = (
+            FRAME_STRUCT.size
+            + len(_INDEX_HEAD)
+            + inventory_bytes
+            + len(self._index_middle)
+            + stream_bytes
+            + len(_INDEX_TAIL)
+        )
+        if projected > self._limits.max_index_bytes:
+            self._failed = True
+            self._close_inventory_spool()
+            raise FSRLimitError(
+                f"frame would make the finalized index exceed {self._limits.max_index_bytes} bytes"
+            )
+
+    def _require_inventory_spool(self) -> BinaryIO:
+        if self._inventory_spool is None or self._inventory_spool.closed:
+            raise FSRStateError("the writer's private index spool is closed")
+        return self._inventory_spool
+
+    def _close_inventory_spool(self) -> None:
+        for name in ("_inventory_spool", "_stream_inventory_spool"):
+            spool = getattr(self, name, None)
+            if spool is not None and not spool.closed:
+                spool.close()
+            setattr(self, name, None)
 
     def _write_content(self, data: bytes | bytearray | memoryview) -> None:
         view = _as_byte_view(data)
@@ -548,7 +732,7 @@ class FSRWriter:
         if self._finalized:
             raise FSRStateError("the recording has already been finalized")
         if self._failed:
-            raise FSRStateError("the writer is failed after an incomplete binary write")
+            raise FSRStateError("the writer is failed or has been aborted")
 
 
 def _as_byte_view(data: bytes | bytearray | memoryview) -> memoryview:

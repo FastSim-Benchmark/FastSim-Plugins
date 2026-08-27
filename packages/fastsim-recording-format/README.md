@@ -13,7 +13,7 @@ a canonical index, integrity inventory, a completion footer, and a fixed-size tr
 The reader validates the complete container before exposing records and supports
 offline lookup by stream, generation, tick, or simulation time.
 
-Distribution version `0.2.2` writes FSR binary `1.1` with the online
+Distribution version `0.2.3` writes FSR binary `1.1` with the online
 `fast-frame-sha256` profile by default. Each frame is covered by one SHA-256 over its
 prefix, canonical metadata, and payload; the index, footer, sequence coverage, stream
 digests, fixed trailer, and atomic output transaction remain fail-closed. This removes
@@ -21,6 +21,12 @@ two redundant full-payload scans from the recording hot path. `integrity="strong
 remains an explicit offline option and emits byte-compatible binary `1.0` files with
 the released `strong-sha256-inventory` layout. The reader accepts both versions and
 still exposes an exact post-seal whole-file digest as `FSRReader.file_sha256`.
+
+Version `0.2.3` keeps the FSR 1.0/1.1 binary and canonical index bytes unchanged,
+while spooling writer inventory entries and parsing reader index entries incrementally.
+Small outputs are byte-identical to `0.2.2`, and the reader accepts historical FSR v1
+files. Older readers can also read new files whose aggregate index remains below their
+legacy whole-index JSON-node policy; very large new indexes require the `0.2.3` reader.
 
 ```python
 from io import BytesIO
@@ -104,7 +110,7 @@ FastSim, UniRoboSim, a simulator SDK, NumPy, or an image library. Install the im
 extra when decoding compressed RGB streams:
 
 ```bash
-python -m pip install "fastsim-recording-format[images]==0.2.2"
+python -m pip install "fastsim-recording-format[images]==0.2.3"
 ```
 
 Without that extra, container validation and raw/JSON/numeric access remain available;

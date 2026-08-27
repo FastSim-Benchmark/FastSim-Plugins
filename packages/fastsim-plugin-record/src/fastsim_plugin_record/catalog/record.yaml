@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.3.5
+version: 0.3.6
 kind: plugin
 capabilities: []
 defaults:
@@ -30,7 +30,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.3.5
+      distribution_version: 0.3.6
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:
@@ -63,9 +63,9 @@ config_schema:
     streams:
       type: object
       properties:
-        lifecycle: {type: boolean}
-        events: {type: boolean}
-        control: {type: boolean}
+        lifecycle: {type: boolean, enum: [true]}
+        events: {type: boolean, enum: [true]}
+        control: {type: boolean, enum: [true]}
         observations:
           type: object
           properties:
@@ -140,18 +140,10 @@ config_schema:
       type: object
       properties:
         requested_timeout_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
-        preserve_incomplete: {type: boolean}
+        preserve_incomplete: {type: boolean, enum: [true]}
         postprocessors:
           type: object
-          additionalProperties:
-            type: object
-            properties:
-              kind: {type: string}
-              required: {type: boolean}
-              timeout_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
-              config: {type: object, additionalProperties: true}
-            required: [kind, required, timeout_s, config]
-            additionalProperties: false
+          additionalProperties: false
       required: [requested_timeout_s, preserve_incomplete, postprocessors]
       additionalProperties: false
   required: [output, streams, queues, batching, finalize]

@@ -13,9 +13,10 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.5` aligns Record with FastSim Core `0.1.0a13` and
-`fastsim-recording-format[images]==0.2.2`. The recording protocol and hot path are
-unchanged from `0.3.4`. It uses Core's exact
+Version `0.3.6` aligns Record with FastSim Core `0.1.0a15` and
+`fastsim-recording-format[images]==0.2.3`. Its component schema now matches the current
+prepare contract: mandatory global sources, incomplete preservation, and the empty
+postprocessor set are rejected during compilation when authored otherwise. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. Real-backend DROID
@@ -46,7 +47,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.4` for existing locks, while new compilation selects `0.3.5`.
+all manifests through `0.3.5` for existing locks, while new compilation selects `0.3.6`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -62,9 +63,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a13" \
-  "fastsim-recording-format[images]==0.2.2" \
-  "fastsim-plugin-record==0.3.5"
+python -m pip install "fastsim==0.1.0a15" \
+  "fastsim-recording-format[images]==0.2.3" \
+  "fastsim-plugin-record==0.3.6"
 ```
 
 For a source checkout:
@@ -200,7 +201,8 @@ representation. PNG uses lossless level 1 to favor sustained recording throughpu
 
 `lifecycle`, `events`, and `control` currently must remain `true`; the global capture
 source mask is compiled before plugin startup. Postprocessors and
-`preserve_incomplete: false` fail during `prepare` instead of being silently ignored.
+`preserve_incomplete: false` are rejected by the `0.3.6` component schema, with runtime
+checks retained as defense in depth.
 
 Lossy policies (`degrade_recording`, `drop_oldest`, and `drop_newest`) are valid only
 when every stream in the numeric or media lane is optional. The critical lane and any

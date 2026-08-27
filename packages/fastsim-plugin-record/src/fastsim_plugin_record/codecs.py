@@ -71,7 +71,8 @@ class RGBImageEncoder:
         height, width, _ = self.shape
         output = io.BytesIO()
         try:
-            image = Image.frombuffer("RGB", (width, height), view, "raw", "RGB", 0, 1)
+            # Pillow accepts contiguous memoryview objects at runtime; its stub omits that buffer protocol.
+            image = Image.frombuffer("RGB", (width, height), view, "raw", "RGB", 0, 1)  # type: ignore[arg-type]
             try:
                 if self.codec == "jpeg":
                     image.save(

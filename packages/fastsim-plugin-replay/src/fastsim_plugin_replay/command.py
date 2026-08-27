@@ -8,7 +8,8 @@ import inspect
 import math
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections import deque
+from collections.abc import Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
@@ -113,6 +114,7 @@ class ReplayExecutionConfig:
     speed: float
     execution_mode: str
     chunk_timeout_s: float
+    max_in_flight: int = 32
 
     def __post_init__(self) -> None:
         if self.timing_mode not in {"recorded_sim_time", "as_fast_as_valid"}:
@@ -127,6 +129,8 @@ class ReplayExecutionConfig:
             or not (0.0 < self.chunk_timeout_s <= 3600.0)
         ):
             raise ReplayInputError("execution.chunk_timeout_s must be in (0,3600]")
+        if type(self.max_in_flight) is not int or not (1 <= self.max_in_flight <= 1024):
+            raise ReplayInputError("execution.max_in_flight must be an integer in [1,1024]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +140,7 @@ class AuthoredCommand:
     source_chunk_id: str
     source_digest: str
     chunk: ControlChunk
+    source_generation: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +205,7 @@ def load_authored_commands(reader: ReplayReader) -> tuple[AuthoredCommand, ...]:
                 source_chunk_id=chunk_id,
                 source_digest=digest,
                 chunk=chunk,
+                source_generation=record.ref.generation,
             )
         )
     if not commands:
@@ -208,6 +214,7 @@ def load_authored_commands(reader: ReplayReader) -> tuple[AuthoredCommand, ...]:
         sorted(item.record_sequence for item in commands)
     ):
         raise ReplayInputError("authored chunks are not in accepted global order")
+    _validate_source_clock(commands)
     return tuple(commands)
 
 
@@ -249,6 +256,8 @@ def load_source_terminal_sim_time(
         committed = payload.get("committed")
         if not isinstance(committed, Mapping):
             raise ReplayInputError("terminal lifecycle record has no committed simulation stamp")
+        if record.ref.generation != commands[0].source_generation:
+            raise ReplayInputError("source terminal semantic cut crosses a generation boundary")
         ref_time = _source_sim_time(record.ref.sim_time_s, "terminal lifecycle record")
         committed_time = _source_sim_time(committed.get("sim_time_s"), "terminal committed stamp")
         if not math.isclose(ref_time, committed_time, rel_tol=1e-12, abs_tol=1e-12):
@@ -301,6 +310,17 @@ def validate_target_contract(
             _validate_execution_contract(command.chunk, track, descriptor)
 
 
+def _validate_source_clock(commands: Sequence[AuthoredCommand]) -> None:
+    generations = {command.source_generation for command in commands}
+    if len(generations) != 1:
+        raise ReplayInputError("authored commands span multiple source generations")
+    previous = commands[0].source_sim_time_s
+    for command in commands[1:]:
+        if command.source_sim_time_s < previous:
+            raise ReplayInputError("authored command simulation time moves backwards")
+        previous = command.source_sim_time_s
+
+
 class CommandReplayRunner:
     """Open one fresh session, rebind every command, and await fresh results."""
 
@@ -320,6 +340,7 @@ class CommandReplayRunner:
         if not self._descriptors:
             raise ReplayCompatibilityError("target control grant exposes no bound resources")
         self._commands = tuple(commands)
+        _validate_source_clock(self._commands)
         self._config = config
         if source_terminal_sim_time_s is not None:
             terminal_time = _source_sim_time(source_terminal_sim_time_s, "source terminal semantic cut")
@@ -330,17 +351,38 @@ class CommandReplayRunner:
             self._source_terminal_sim_time_s = None
         self._session: ControlSessionPort | None = None
         self._submitted: dict[str, object] = {}
+        self._submitted_count = 0
         self._cancelled = asyncio.Event()
+        self._cancel_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
         self._keepalive_stop = asyncio.Event()
+        self._opening_task: asyncio.Task[ControlSessionPort] | None = None
         self._keepalive_task: asyncio.Task[None] | None = None
+        self._operation_task: asyncio.Task[int] | None = None
+        self._session_close_task: asyncio.Task[None] | None = None
+        self._cleanup_tasks: set[asyncio.Task[Any]] = set()
 
     async def run(self) -> ReplayRunSummary:
         if self._cancelled.is_set():
             raise ReplayCancelled("Replay was cancelled before session opening")
-        session = await self._control.open_session(self._config.chunk_timeout_s)
+        opening = asyncio.create_task(
+            self._control.open_session(self._config.chunk_timeout_s),
+            name="fastsim-replay-open-session",
+        )
+        self._opening_task = opening
+        try:
+            session = await asyncio.shield(opening)
+        finally:
+            if opening.done() and self._opening_task is opening:
+                self._opening_task = None
         self._session = session
+        if self._cancelled.is_set():
+            try:
+                raise ReplayCancelled("Replay was cancelled while opening its control session")
+            finally:
+                await self._close_session(time.monotonic() + self._config.chunk_timeout_s)
         operation = asyncio.create_task(self._run_commands(session), name="fastsim-replay-commands")
+        self._operation_task = operation
         keepalive = asyncio.create_task(self._keep_session_alive(session), name="fastsim-replay-heartbeat")
         self._keepalive_task = keepalive
         terminal = 0
@@ -353,36 +395,84 @@ class CommandReplayRunner:
                 raise ReplayControlError("control session heartbeat stopped before Replay completed")
             terminal = await operation
             return ReplayRunSummary(
-                submitted=len(self._submitted),
+                submitted=self._submitted_count,
                 terminal=terminal,
                 source_first_sequence=self._commands[0].record_sequence,
                 source_last_sequence=self._commands[-1].record_sequence,
             )
         finally:
-            if not operation.done():
-                operation.cancel()
-                with suppress(asyncio.CancelledError):
-                    await operation
+            teardown_deadline = time.monotonic() + self._config.chunk_timeout_s
             try:
-                await self._stop_keepalive()
+                operation_deadline = _phase_deadline(
+                    teardown_deadline,
+                    fraction=0.5,
+                    operation="stopping Replay command operation",
+                )
+                await self._stop_operation(operation, operation_deadline)
             finally:
-                await self._close_session()
-
-    async def cancel(self) -> None:
-        self._cancelled.set()
-        session = self._session
-        if session is None or session.closed:
-            return
-        try:
-            await self._stop_keepalive()
-        finally:
-            for chunk_id in tuple(self._submitted):
                 try:
-                    ticket = await session.cancel(chunk_id, self._config.chunk_timeout_s)
-                    await _await_ticket(ticket, self._config.chunk_timeout_s)
-                except Exception:
-                    pass
-            await self._close_session()
+                    keepalive_deadline = _phase_deadline(
+                        teardown_deadline,
+                        fraction=0.5,
+                        operation="stopping Replay keepalive",
+                    )
+                    await self._stop_keepalive(keepalive_deadline)
+                finally:
+                    await self._close_session(teardown_deadline)
+
+    async def cancel(self, timeout_s: float | None = None) -> None:
+        self._cancelled.set()
+        timeout = self._config.chunk_timeout_s if timeout_s is None else timeout_s
+        if type(timeout) not in {int, float} or not math.isfinite(timeout) or timeout <= 0.0:
+            raise ReplayInputError("Replay cancellation timeout must be finite and positive")
+        deadline = time.monotonic() + float(timeout)
+        await _acquire_before(self._cancel_lock, deadline, operation="Replay cancellation")
+        try:
+            try:
+                keepalive_deadline = _phase_deadline(
+                    deadline,
+                    fraction=0.25,
+                    operation="stopping Replay keepalive",
+                )
+                await self._stop_keepalive(keepalive_deadline)
+            finally:
+                try:
+                    operation = self._operation_task
+                    if operation is not None:
+                        operation_deadline = _phase_deadline(
+                            deadline,
+                            fraction=0.5,
+                            operation="stopping Replay command operation",
+                        )
+                        await self._stop_operation(operation, operation_deadline)
+                finally:
+                    try:
+                        opening = self._opening_task
+                        if opening is not None:
+                            opening_deadline = _phase_deadline(
+                                deadline,
+                                fraction=0.5,
+                                operation="stopping Replay session opening",
+                            )
+                            await self._stop_opening(opening, opening_deadline)
+                    finally:
+                        session = self._session
+                        if session is not None:
+                            if session.closed:
+                                close_task = self._session_close_task
+                                if close_task is not None and not close_task.done():
+                                    close_task.cancel()
+                                    self._track_cleanup_task(close_task)
+                                self._session_close_task = None
+                                self._session = None
+                                self._submitted.clear()
+                            else:
+                                try:
+                                    await self._cancel_submissions(session, deadline)
+                                finally:
+                                    await self._close_session(deadline)
+        finally:
+            self._cancel_lock.release()
 
     async def _run_commands(self, session: ControlSessionPort) -> int:
         if self._config.execution_mode == "sequential":
@@ -407,16 +497,55 @@ class CommandReplayRunner:
         except Exception as error:
             raise ReplayControlError("control session heartbeat failed") from error
 
-    async def _stop_keepalive(self) -> None:
+    async def _stop_keepalive(self, deadline: float | None = None) -> None:
         self._keepalive_stop.set()
         task = self._keepalive_task
-        self._keepalive_task = None
         if task is None:
             return
         if not task.done():
             task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        if deadline is None:
+            deadline = time.monotonic() + self._config.chunk_timeout_s
+        remaining = _remaining_seconds(deadline, operation="stopping Replay keepalive")
+        done, _ = await asyncio.wait((task,), timeout=remaining)
+        if task not in done:
+            raise TimeoutError("timed out stopping Replay keepalive")
+        try:
+            with suppress(asyncio.CancelledError):
+                await task
+        finally:
+            if self._keepalive_task is task:
+                self._keepalive_task = None
+
+    async def _stop_operation(self, task: asyncio.Task[int], deadline: float) -> None:
+        if not task.done():
+            task.cancel()
+        remaining = _remaining_seconds(deadline, operation="stopping Replay command operation")
+        done, _ = await asyncio.wait((task,), timeout=remaining)
+        if task not in done:
+            raise TimeoutError("timed out stopping Replay command operation")
+        try:
+            with suppress(asyncio.CancelledError):
+                await task
+        finally:
+            if self._operation_task is task:
+                self._operation_task = None
+
+    async def _stop_opening(self, task: asyncio.Task[ControlSessionPort], deadline: float) -> None:
+        if not task.done():
+            task.cancel()
+        remaining = _remaining_seconds(deadline, operation="stopping Replay session opening")
+        done, _ = await asyncio.wait((task,), timeout=remaining)
+        if task not in done:
+            raise TimeoutError("timed out stopping Replay session opening")
+        try:
+            with suppress(asyncio.CancelledError):
+                session = await task
+                if self._session is None:
+                    self._session = session
+        finally:
+            if self._opening_task is task:
+                self._opening_task = None
 
     async def _run_sequential(self, session: ControlSessionPort) -> tuple[int, float]:
         first_source_time = self._commands[0].source_sim_time_s
@@ -443,11 +572,18 @@ class CommandReplayRunner:
         return terminal, target_start_time
 
     async def _run_recorded_preemption(self, session: ControlSessionPort) -> tuple[int, float]:
-        submissions: list[ControlSubmission] = []
+        submissions: deque[tuple[str, ControlSubmission]] = deque()
         first_source_time = self._commands[0].source_sim_time_s
         initial_context = await session.observe(self._config.chunk_timeout_s)
         target_start_time = _context_sim_time(initial_context)
+        terminal = 0
         for ordinal, command in enumerate(self._commands, 1):
+            if len(submissions) >= self._config.max_in_flight:
+                chunk_id, oldest = submissions.popleft()
+                result = await _wait_result(oldest, self._config.chunk_timeout_s)
+                _require_terminal_success(result, allow_preempted=bool(submissions), final=False)
+                self._submitted.pop(chunk_id, None)
+                terminal += 1
             self._raise_if_cancelled()
             context = initial_context if ordinal == 1 else await session.observe(self._config.chunk_timeout_s)
             absolute: float | None = None
@@ -466,17 +602,19 @@ class CommandReplayRunner:
             submission = await session.submit(fresh)
             await _wait_admitted(submission, self._config.chunk_timeout_s)
             self._submitted[fresh.chunk_id] = submission
-            submissions.append(submission)
+            self._submitted_count += 1
+            submissions.append((fresh.chunk_id, submission))
 
-        terminal = 0
-        for index, submission in enumerate(submissions):
+        while submissions:
             self._raise_if_cancelled()
+            chunk_id, submission = submissions.popleft()
             result = await _wait_result(submission, self._config.chunk_timeout_s)
             _require_terminal_success(
                 result,
-                allow_preempted=index < len(submissions) - 1,
-                final=index == len(submissions) - 1,
+                allow_preempted=bool(submissions),
+                final=not submissions,
             )
+            self._submitted.pop(chunk_id, None)
             terminal += 1
         return terminal, target_start_time
 
@@ -492,7 +630,10 @@ class CommandReplayRunner:
         submission = await session.submit(chunk)
         await _wait_admitted(submission, self._config.chunk_timeout_s)
         self._submitted[chunk.chunk_id] = submission
-        return await _wait_result(submission, self._config.chunk_timeout_s)
+        self._submitted_count += 1
+        result = await _wait_result(submission, self._config.chunk_timeout_s)
+        self._submitted.pop(chunk.chunk_id, None)
+        return result
 
     async def _wait_until_sim_time(self, session: ControlSessionPort, due: float) -> ControlContextPort:
         deadline = time.monotonic() + self._config.chunk_timeout_s
@@ -506,14 +647,114 @@ class CommandReplayRunner:
                 return context
             await asyncio.sleep(min(0.001, remaining))
 
-    async def _close_session(self) -> None:
-        async with self._close_lock:
+    async def _cancel_submissions(self, session: ControlSessionPort, deadline: float) -> None:
+        pending = deque(self._submitted)
+        if not pending:
+            return
+        remaining = _remaining_seconds(deadline, operation="cancelling Replay commands")
+        phase_deadline = time.monotonic() + remaining * 0.5
+
+        async def worker() -> None:
+            while pending:
+                chunk_id = pending.popleft()
+                try:
+                    operation_timeout = _remaining_seconds(phase_deadline, operation="cancelling Replay command")
+                    ticket = await self._await_cleanup_coroutine(
+                        session.cancel(chunk_id, operation_timeout),
+                        timeout=operation_timeout,
+                        operation="cancelling Replay command",
+                    )
+                    operation_timeout = _remaining_seconds(phase_deadline, operation="awaiting Replay cancellation")
+                    await self._await_cleanup_coroutine(
+                        _await_ticket(ticket, operation_timeout),
+                        timeout=operation_timeout,
+                        operation="awaiting Replay cancellation",
+                    )
+                except Exception:
+                    continue
+
+        worker_count = min(8, self._config.max_in_flight, len(pending))
+        await asyncio.gather(*(worker() for _ in range(worker_count)))
+
+    async def _close_session(self, deadline: float | None = None) -> None:
+        if deadline is None:
+            deadline = time.monotonic() + self._config.chunk_timeout_s
+        await _acquire_before(self._close_lock, deadline, operation="closing Replay control session")
+        try:
             session = self._session
             if session is None:
                 return
-            self._session = None
-            if not session.closed:
-                await session.close(self._config.chunk_timeout_s)
+            if session.closed:
+                close_task = self._session_close_task
+                if close_task is not None and not close_task.done():
+                    close_task.cancel()
+                    self._track_cleanup_task(close_task)
+                self._session_close_task = None
+                self._session = None
+                self._submitted.clear()
+                return
+            timeout = _remaining_seconds(deadline, operation="closing Replay control session")
+            close_task = self._session_close_task
+            if close_task is not None and close_task.cancelled():
+                self._session_close_task = None
+                close_task = None
+            if close_task is None:
+                close_task = asyncio.create_task(
+                    session.close(timeout),
+                    name="fastsim-replay-close-session",
+                )
+                close_task.add_done_callback(_consume_task_result)
+                self._session_close_task = close_task
+            try:
+                done, _ = await asyncio.wait((close_task,), timeout=timeout)
+            except BaseException:
+                if not close_task.done():
+                    close_task.cancel()
+                raise
+            if close_task not in done:
+                close_task.cancel()
+                raise TimeoutError("timed out closing Replay control session")
+            try:
+                await close_task
+            finally:
+                if self._session_close_task is close_task:
+                    self._session_close_task = None
+            if self._session is session:
+                self._session = None
+                self._submitted.clear()
+        finally:
+            self._close_lock.release()
+
+    async def _await_cleanup_coroutine(
+        self,
+        coroutine: Coroutine[Any, Any, Any],
+        *,
+        timeout: float,
+        operation: str,
+    ) -> Any:
+        task = asyncio.create_task(coroutine)
+        try:
+            done, _ = await asyncio.wait((task,), timeout=timeout)
+        except BaseException:
+            if not task.done():
+                task.cancel()
+                self._track_cleanup_task(task)
+            raise
+        if task not in done:
+            task.cancel()
+            self._track_cleanup_task(task)
+            raise TimeoutError(f"timed out while {operation}")
+        return await task
+
+    def _track_cleanup_task(self, task: asyncio.Task[Any]) -> None:
+        if task in self._cleanup_tasks:
+            return
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_task_done)
+
+    def _cleanup_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._cleanup_tasks.discard(task)
+        _consume_task_result(task)
 
     def _raise_if_cancelled(self) -> None:
         if self._cancelled.is_set():
@@ -726,6 +967,31 @@ async def _await_ticket(ticket: object, timeout: float) -> object:
     if inspect.isawaitable(ticket):
         return await ticket
     return ticket
+
+
+def _consume_task_result(task: asyncio.Future[Any]) -> None:
+    with suppress(asyncio.CancelledError, Exception):
+        task.result()
+
+
+def _remaining_seconds(deadline: float, *, operation: str) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.0:
+        raise TimeoutError(f"timed out while {operation}")
+    return remaining
+
+
+def _phase_deadline(deadline: float, *, fraction: float, operation: str) -> float:
+    remaining = _remaining_seconds(deadline, operation=operation)
+    return time.monotonic() + remaining * fraction
+
+
+async def _acquire_before(lock: asyncio.Lock, deadline: float, *, operation: str) -> None:
+    timeout = _remaining_seconds(deadline, operation=operation)
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=timeout)
+    except TimeoutError as error:
+        raise TimeoutError(f"timed out while {operation}") from error
 
 
 def _require_terminal_success(result: ChunkResult, *, allow_preempted: bool, final: bool) -> None:

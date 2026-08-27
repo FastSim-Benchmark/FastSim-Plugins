@@ -195,6 +195,7 @@ class RecordWorker:
 
     def _run(self) -> None:
         write_closed = False
+        writer: FSRWriter | None = None
         try:
             self._set_stage("lease_handoff")
             self._lease.handoff_to_worker(threading.get_ident())
@@ -258,6 +259,9 @@ class RecordWorker:
             self._ready.set()
             self._written.set()
             self._validated.set()
+        finally:
+            if writer is not None:
+                writer.close()
 
     def _initialize_writer(self, writer: FSRWriter) -> None:
         writer.write_manifest(_thaw_portable(self._manifest))

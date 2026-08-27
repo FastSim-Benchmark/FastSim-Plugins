@@ -1,11 +1,11 @@
 schema: fastsim-component/2
 id: plugin://fastsim/replay
-version: 0.2.12
+version: 0.2.13
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
   timing: {mode: recorded_sim_time, speed: 1.0}
-  execution: {mode: sequential, chunk_timeout_s: 120}
+  execution: {mode: sequential, chunk_timeout_s: 120, max_in_flight: 32}
   input: {max_bytes: 1099511627776}
 semantics:
   plugin:
@@ -13,7 +13,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-replay
-      distribution_version: 0.2.12
+      distribution_version: 0.2.13
       entry_point: fastsim.replay
       value: fastsim_plugin_replay.factory:plugin_factory
     bindings:
@@ -55,7 +55,8 @@ config_schema:
       properties:
         mode: {type: string, enum: [sequential, recorded_preemption]}
         chunk_timeout_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
-      required: [mode, chunk_timeout_s]
+        max_in_flight: {type: integer, minimum: 1, maximum: 1024}
+      required: [mode, chunk_timeout_s, max_in_flight]
       additionalProperties: false
     input:
       type: object

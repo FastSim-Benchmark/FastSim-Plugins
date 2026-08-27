@@ -13,9 +13,10 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.12` aligns the managed Replay extra with FastSim Core `0.1.0a13`, Record
-`0.3.5`, and `fastsim-recording-format[images]==0.2.2`; the offline and managed replay
-protocols are unchanged from `0.2.11`. The offline facade borrows the format package's typed reader instead
+Version `0.2.13` aligns the managed Replay extra with FastSim Core `0.1.0a15`, Record
+`0.3.6`, and `fastsim-recording-format[images]==0.2.3`. It bounds recorded-preemption
+submissions, applies one absolute teardown deadline, retains failed cleanup handles for
+retry, and rejects authored control spanning generation resets. The offline facade borrows the format package's typed reader instead
 of maintaining a second decoder. Legacy `rgb24-srgb`, `jpeg-rgb24-srgb`, and
 `png-rgb24-srgb` camera streams all decode transparently to the same immutable
 `RGBFrame` value.
@@ -32,8 +33,8 @@ recorded `run.lifecycle` stream and preserves the complete source simulation tim
 after the final authored command. The final terminal policy therefore remains active
 for the same recorded tail instead of ending as soon as the last Chunk reports
 completion. Files created before terminal cuts were recorded retain the previous
-behavior. The catalog keeps all manifests through `0.2.11` for existing locks, while
-new compilation selects `0.2.12`; both supported binary minors remain under FSR v1.
+behavior. The catalog keeps all manifests through `0.2.12` for existing locks, while
+new compilation selects `0.2.13`; both supported binary minors remain under FSR v1.
 
 ## Installation
 
@@ -41,8 +42,8 @@ Python 3.11 and 3.12 are supported.
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.2.2" \
-  "fastsim-plugin-replay==0.2.12"
+  "fastsim-recording-format[images]==0.2.3" \
+  "fastsim-plugin-replay==0.2.13"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -50,7 +51,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 contract:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.12"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.13"
 ```
 
 For local source development:
@@ -91,7 +92,7 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
 ```
 
 Seek is available by generation, simulation tick, or simulation time. Legacy raw
-RGB24 plus Record 0.3.5 JPEG and PNG camera payloads are decoded only when their stream
+RGB24 plus Record 0.3.6 JPEG and PNG camera payloads are decoded only when their stream
 definitions declare a known, self-describing codec. All three return the canonical
 `fastsim_recording_format.RGBFrame`. Unknown codecs, inconsistent shape/dtype metadata,
 non-finite numeric data, duplicate JSON keys, excessive JSON nesting, and oversized
@@ -130,6 +131,7 @@ plugins:
       execution:
         mode: sequential
         chunk_timeout_s: 120
+        max_in_flight: 32
       input:
         max_bytes: 1099511627776
 ```
@@ -141,7 +143,7 @@ runtime, Replay performs this complete preflight before opening a control sessio
 2. enforce the configured input byte limit;
 3. reopen a pinned regular-file descriptor and verify the compiled digest again;
 4. validate the complete FSR inventory and footer;
-5. decode every authored command and reject duplicate IDs;
+5. decode every authored command, reject duplicate IDs, and require one source generation;
 6. compare the source and target simulation contracts; and
 7. validate every target resource, controller, command space, axis, unit, frame,
    interpolation mode, semantic requirement, and terminal policy.
@@ -154,8 +156,14 @@ record order and relative simulation timing are retained.
 `execution.mode: sequential` waits for the fresh terminal `ChunkResult` before
 submitting the next chunk. `recorded_preemption` admits commands in source order and
 retains their relative simulation-time starts, allowing a later command to preempt an
-earlier one. `timing.mode: as_fast_as_valid` removes source-time waiting while retaining
-admission order.
+earlier one. Its rolling active window is bounded by `execution.max_in_flight`; a full
+window waits for its oldest terminal result before admitting another command.
+`timing.mode: as_fast_as_valid` removes source-time waiting while retaining admission order.
+
+Cancellation, per-chunk cancellation tickets, heartbeat shutdown, and session close
+share one absolute `execution.chunk_timeout_s` teardown deadline. A failed close or
+completion request keeps its handle and success flag unset so an idempotent `stop` or
+`close` retry can finish cleanup.
 
 With `timing.mode: recorded_sim_time`, Replay also maps the source
 `run.lifecycle` / `terminal_semantic_cut` timestamp onto the target clock. The scoped

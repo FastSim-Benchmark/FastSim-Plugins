@@ -203,12 +203,10 @@ class ReplayReader:
         self.close()
 
     def _iter_kinds(self, accepted: set[StreamKind]) -> Iterator[OfflineRecord]:
-        refs: list[RecordRef] = []
-        for stream in self.streams:
-            if classify_stream(stream) in accepted:
-                refs.extend(self._reader.records(stream.stream_id))
-        for ref in sorted(refs, key=lambda item: item.record_sequence):
-            yield self.read(ref)
+        stream_ids = {stream.stream_id for stream in self.streams if classify_stream(stream) in accepted}
+        for ref in self._reader.records():
+            if ref.stream_id in stream_ids:
+                yield self.read(ref)
 
     def _require_open(self) -> None:
         if self._closed:

@@ -6,8 +6,9 @@ import bisect
 import copy
 import hashlib
 import io
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+import json
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from ._binary import (
@@ -56,15 +57,12 @@ from .model import (
 )
 from .writer import (
     _FOOTER_SCHEMA,
-    _INDEX_SCHEMA,
     _MANIFEST_SCHEMA,
     _RECORD_SCHEMA,
     _SCHEMA_SCHEMA,
     _STREAM_SCHEMA,
 )
 
-_INDEX_KEYS_STRONG = {"canonical_profile", "format", "frames", "schema", "streams"}
-_INDEX_KEYS_FAST = _INDEX_KEYS_STRONG | {"integrity_profile"}
 _INDEX_FRAME_KEYS_STRONG = {
     "frame_sha256",
     "generation",
@@ -129,6 +127,170 @@ class _ObservedStream:
     last_time_key: tuple[int, float] | None = None
 
 
+class _IndexCursor:
+    """Bounded cursor over canonical index metadata that survives external seeks."""
+
+    def __init__(self, port: BinaryReadPort, *, offset: int, size: int, limits: FSRLimits) -> None:
+        self._port = port
+        self._next_offset = offset
+        self._remaining = size
+        self._limits = limits
+        self._entry_limits = (
+            None if limits.max_json_depth <= 2 else replace(limits, max_json_depth=limits.max_json_depth - 2)
+        )
+        self._buffer = b""
+        self._buffer_position = 0
+
+    def expect(self, expected: bytes) -> None:
+        for expected_byte in expected:
+            actual = self.read_byte()
+            if actual != expected_byte:
+                raise FSRFormatError("index is not in canonical byte form")
+
+    def peek_byte(self) -> int | None:
+        if not self._ensure_buffer():
+            return None
+        return self._buffer[self._buffer_position]
+
+    def read_byte(self) -> int:
+        if not self._ensure_buffer():
+            raise FSRFormatError("index metadata is truncated")
+        value = self._buffer[self._buffer_position]
+        self._buffer_position += 1
+        return value
+
+    def read_object(self, *, field: str) -> dict[str, Any]:
+        first = self.read_byte()
+        if first != ord("{"):
+            raise FSRFormatError(f"{field} must be a canonical JSON object")
+        data = bytearray((first,))
+        depth = 1
+        in_string = False
+        escaped = False
+        while depth:
+            value = self.read_byte()
+            data.append(value)
+            if len(data) > self._limits.max_metadata_bytes:
+                raise FSRLimitError(f"{field} exceeds the per-entry metadata limit")
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif value == ord("\\"):
+                    escaped = True
+                elif value == ord('"'):
+                    in_string = False
+                continue
+            if value == ord('"'):
+                in_string = True
+            elif value in (ord("{"), ord("[")):
+                depth += 1
+            elif value in (ord("}"), ord("]")):
+                depth -= 1
+                if depth < 0:
+                    raise FSRFormatError(f"{field} has an unmatched closing delimiter")
+        if self._entry_limits is None:
+            raise FSRLimitError(f"{field} exceeds JSON depth {self._limits.max_json_depth}")
+        return decode_canonical_object(bytes(data), limits=self._entry_limits)
+
+    def read_canonical_string(self, *, field: str, maximum_bytes: int = 1_024) -> str:
+        first = self.read_byte()
+        if first != ord('"'):
+            raise FSRFormatError(f"{field} is not in canonical byte form")
+        data = bytearray((first,))
+        escaped = False
+        while True:
+            value = self.read_byte()
+            data.append(value)
+            if len(data) > maximum_bytes:
+                raise FSRLimitError(f"{field} exceeds {maximum_bytes} bytes")
+            if escaped:
+                escaped = False
+            elif value == ord("\\"):
+                escaped = True
+            elif value == ord('"'):
+                break
+        try:
+            decoded = json.loads(bytes(data).decode("utf-8", errors="strict"))
+        except (UnicodeError, ValueError) as exc:
+            raise FSRFormatError(f"invalid JSON string in {field}") from exc
+        if not isinstance(decoded, str):
+            raise FSRFormatError(f"{field} must be a JSON string")
+        try:
+            canonical = json.dumps(decoded, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except (UnicodeError, ValueError) as exc:
+            raise FSRFormatError(f"invalid JSON string in {field}") from exc
+        if canonical != data:
+            raise FSRFormatError(f"{field} is not in canonical byte form")
+        return decoded
+
+    def ensure_exhausted(self) -> None:
+        if self.peek_byte() is not None:
+            raise FSRFormatError("index contains trailing bytes")
+
+    def _ensure_buffer(self) -> bool:
+        if self._buffer_position < len(self._buffer):
+            return True
+        if self._remaining == 0:
+            return False
+        self._port.seek(self._next_offset, io.SEEK_SET)
+        chunk = self._port.read(min(self._remaining, self._limits.io_chunk_bytes))
+        if not isinstance(chunk, bytes) or not chunk:
+            raise FSRFormatError("index metadata is truncated")
+        if len(chunk) > self._remaining:
+            raise FSRFormatError("binary port returned more index bytes than requested")
+        self._buffer = chunk
+        self._buffer_position = 0
+        self._next_offset += len(chunk)
+        self._remaining -= len(chunk)
+        return True
+
+
+def _iter_index_array(
+    cursor: _IndexCursor,
+    *,
+    field: str,
+    maximum: int,
+) -> Iterator[dict[str, Any]]:
+    if cursor.peek_byte() == ord("]"):
+        cursor.read_byte()
+        return
+    position = 0
+    while True:
+        if position >= maximum:
+            raise FSRLimitError(f"{field} contains more than {maximum} entries")
+        yield cursor.read_object(field=f"{field}[{position}]")
+        delimiter = cursor.read_byte()
+        if delimiter == ord("]"):
+            return
+        if delimiter != ord(","):
+            raise FSRFormatError(f"{field} is not a canonical JSON array")
+        position += 1
+
+
+def _expect_index_key(cursor: _IndexCursor, expected: str, seen: set[str], *, first: bool = False) -> None:
+    cursor.expect(b"" if first else b",")
+    actual = cursor.read_canonical_string(field="index key", maximum_bytes=256)
+    if actual in seen:
+        raise FSRFormatError(f"duplicate JSON key: {actual!r}")
+    seen.add(actual)
+    if actual != expected:
+        raise FSRFormatError(f"index has invalid or non-canonical key {actual!r}; expected {expected!r}")
+    cursor.expect(b":")
+
+
+def _finish_index_object(cursor: _IndexCursor, seen: set[str]) -> None:
+    if cursor.peek_byte() == ord("}"):
+        cursor.read_byte()
+        return
+    if cursor.peek_byte() == ord(","):
+        cursor.read_byte()
+        extra = cursor.read_canonical_string(field="index key", maximum_bytes=256)
+        if extra in seen:
+            raise FSRFormatError(f"duplicate JSON key: {extra!r}")
+        raise FSRFormatError(f"index has unexpected key {extra!r}")
+    raise FSRFormatError("index object is not in canonical byte form")
+
+
 class FSRReader:
     """Validate an entire FSR container before exposing indexed records.
 
@@ -149,8 +311,6 @@ class FSRReader:
         self._records: tuple[RecordRef, ...] = ()
         self._gaps: tuple[RecordRef, ...] = ()
         self._by_stream: dict[str, tuple[RecordRef, ...]] = {}
-        self._tick_keys: dict[str, tuple[tuple[int, int, int], ...]] = {}
-        self._time_keys: dict[str, tuple[tuple[int, float, int], ...]] = {}
         self._footer: Footer | None = None
         self._file_sha256 = ""
         self._binary_version = (0, 0)
@@ -284,22 +444,37 @@ class FSRReader:
             return None
         if tick is not None:
             tick = require_int(tick, field="tick")
-            keys = self._tick_keys[stream_id]
             target_low = (cast(int, generation), tick, -1)
             target_high = (cast(int, generation), tick, (1 << 64) - 1)
-            return _select_bisected(records, keys, target_low, target_high, mode)
+            return _select_bisected(
+                records,
+                target_low,
+                target_high,
+                mode,
+                key=lambda item: (item.generation, item.tick, item.record_sequence),
+            )
         if sim_time_s is not None:
             sim_time_s = require_float(sim_time_s, field="sim_time_s")
-            time_keys = self._time_keys[stream_id]
             time_low = (cast(int, generation), sim_time_s, -1)
             time_high = (cast(int, generation), sim_time_s, (1 << 64) - 1)
-            return _select_bisected(records, time_keys, time_low, time_high, mode)
+            return _select_bisected(
+                records,
+                time_low,
+                time_high,
+                mode,
+                key=lambda item: (item.generation, cast(float, item.sim_time_s), item.record_sequence),
+            )
         if generation is None:
             return records[0] if mode != "at_or_before" else records[-1]
-        generation_keys = tuple((item.generation, item.record_sequence) for item in records)
         low = (generation, -1)
         high = (generation, (1 << 64) - 1)
-        return _select_bisected(records, generation_keys, low, high, mode)
+        return _select_bisected(
+            records,
+            low,
+            high,
+            mode,
+            key=lambda item: (item.generation, item.record_sequence),
+        )
 
     def iter_records(
         self,
@@ -319,7 +494,7 @@ class FSRReader:
         if first is None:
             return
         records = self.records(stream_id)
-        start = bisect.bisect_left(tuple(item.record_sequence for item in records), first.record_sequence)
+        start = bisect.bisect_left(records, first.record_sequence, key=lambda item: item.record_sequence)
         yield from records[start:]
 
     def _validate(self) -> None:
@@ -373,25 +548,22 @@ class FSRReader:
 
         index_offset = footer_values["index_offset"]
         index_size = footer_values["index_size_bytes"]
-        index_frame, index_metadata = self._read_metadata_frame(
+        index_cursor = self._open_index_cursor(
             index_offset,
             index_size,
-            expected_kind=FrameKind.INDEX,
-            metadata_limit=self._limits.max_index_bytes,
+            expected_sha256=cast(str, footer_values["index_sha256"]),
         )
-        if hashlib.sha256(index_frame).hexdigest() != footer_values["index_sha256"]:
-            raise FSRIntegrityError("index SHA-256 does not match the footer inventory")
 
         semantic_last = cast(int, footer_values["semantic_cut"]["last_record_sequence"])
         file_digest = hashlib.sha256(header)
-        refs, gaps, observed_streams = self._validate_index_and_frames(
-            index_metadata,
+        refs, gaps, frame_count = self._validate_index_and_frames(
+            index_cursor,
             index_offset,
             semantic_last=semantic_last,
             integrity_profile=self._integrity_profile,
             file_digest=file_digest,
         )
-        file_digest.update(index_frame)
+        self._update_digest_range(file_digest, index_offset, index_size)
         if (
             self._integrity_profile == STRONG_INTEGRITY_PROFILE
             and file_digest.hexdigest() != footer_values["content_sha256"]
@@ -400,22 +572,13 @@ class FSRReader:
         file_digest.update(footer_frame)
         file_digest.update(trailer)
         self._file_sha256 = file_digest.hexdigest()
-        self._validate_footer_counts(footer_values, index_metadata, refs, gaps)
-        self._validate_stream_inventory(index_metadata, observed_streams)
+        self._validate_footer_counts(footer_values, frame_count, refs, gaps)
         by_stream: dict[str, list[RecordRef]] = {stream_id: [] for stream_id in self._streams}
         for record in refs:
             by_stream[record.stream_id].append(record)
         self._records = tuple(refs)
         self._gaps = tuple(gaps)
         self._by_stream = {key: tuple(value) for key, value in by_stream.items()}
-        self._tick_keys = {
-            key: tuple((item.generation, item.tick, item.record_sequence) for item in value)
-            for key, value in self._by_stream.items()
-        }
-        self._time_keys = {
-            key: tuple((item.generation, cast(float, item.sim_time_s), item.record_sequence) for item in value)
-            for key, value in self._by_stream.items()
-        }
         self._footer = Footer(
             format=FORMAT_SCHEMA,
             canonical_profile=CANONICAL_PROFILE,
@@ -484,31 +647,21 @@ class FSRReader:
 
     def _validate_index_and_frames(
         self,
-        index: dict[str, Any],
+        index: _IndexCursor,
         index_offset: int,
         *,
         semantic_last: int,
         integrity_profile: str,
         file_digest: Any,
-    ) -> tuple[list[RecordRef], list[RecordRef], dict[str, _ObservedStream]]:
-        expected_index_keys = _INDEX_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _INDEX_KEYS_FAST
-        require_exact_keys(index, expected_index_keys, field="index")
-        if (
-            index["schema"] != _INDEX_SCHEMA
-            or index["format"] != FORMAT_SCHEMA
-            or index["canonical_profile"] != CANONICAL_PROFILE
-        ):
-            raise FSRFormatError("index schema or recording format is unsupported")
-        if integrity_profile == FAST_INTEGRITY_PROFILE and index["integrity_profile"] != FAST_INTEGRITY_PROFILE:
-            raise FSRFormatError("index integrity profile does not match the FSR binary version")
-        raw_frames = index["frames"]
-        raw_stream_inventory = index["streams"]
-        if not isinstance(raw_frames, list) or not isinstance(raw_stream_inventory, list):
-            raise FSRFormatError("index.frames and index.streams must be arrays")
-        if len(raw_frames) > self._limits.max_frames:
-            raise FSRLimitError(f"index contains more than {self._limits.max_frames} frames")
-        if len(raw_stream_inventory) > self._limits.max_streams:
-            raise FSRLimitError(f"index contains more than {self._limits.max_streams} streams")
+    ) -> tuple[list[RecordRef], list[RecordRef], int]:
+        seen_index_keys: set[str] = set()
+        index.expect(b"{")
+        _expect_index_key(index, "canonical_profile", seen_index_keys, first=True)
+        index.expect(b'"fastsim-fsr-cjson/1"')
+        _expect_index_key(index, "format", seen_index_keys)
+        index.expect(b'"fastsim-recording/1"')
+        _expect_index_key(index, "frames", seen_index_keys)
+        index.expect(b"[")
 
         cursor = HEADER_STRUCT.size
         manifest_seen = False
@@ -517,8 +670,11 @@ class FSRReader:
         observed_streams: dict[str, _ObservedStream] = {}
         records: list[RecordRef] = []
         gaps: list[RecordRef] = []
+        frame_count = 0
 
-        for ordinal, raw_entry in enumerate(raw_frames):
+        frame_entries = _iter_index_array(index, field="index.frames", maximum=self._limits.max_frames)
+        for ordinal, raw_entry in enumerate(frame_entries):
+            frame_count += 1
             entry = require_mapping(raw_entry, field=f"index.frames[{ordinal}]")
             expected_frame_keys = (
                 _INDEX_FRAME_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _INDEX_FRAME_KEYS_FAST
@@ -663,7 +819,18 @@ class FSRReader:
         actual_last = expected_record_sequence - 1
         if semantic_last != actual_last:
             raise FSRIntegrityError(f"semantic cut is {semantic_last}, but ordered data ends at {actual_last}")
-        return records, gaps, observed_streams
+        if integrity_profile == FAST_INTEGRITY_PROFILE:
+            _expect_index_key(index, "integrity_profile", seen_index_keys)
+            index.expect(b'"fast-frame-sha256"')
+        _expect_index_key(index, "schema", seen_index_keys)
+        index.expect(b'"fastsim-recording-index/1"')
+        _expect_index_key(index, "streams", seen_index_keys)
+        index.expect(b"[")
+        stream_entries = _iter_index_array(index, field="index.streams", maximum=self._limits.max_streams)
+        self._validate_stream_inventory(stream_entries, observed_streams)
+        _finish_index_object(index, seen_index_keys)
+        index.ensure_exhausted()
+        return records, gaps, frame_count
 
     def _validate_primary_metadata(
         self,
@@ -839,17 +1006,18 @@ class FSRReader:
 
     def _validate_stream_inventory(
         self,
-        index: dict[str, Any],
+        raw_streams: Iterator[dict[str, Any]],
         observed: dict[str, _ObservedStream],
     ) -> None:
-        raw_streams = cast(list[Any], index["streams"])
         expected_ids = sorted(self._streams)
-        actual_ids: list[str] = []
+        actual_count = 0
         for position, raw in enumerate(raw_streams):
             item = require_mapping(raw, field=f"index.streams[{position}]")
             require_exact_keys(item, _INDEX_STREAM_KEYS, field=f"index.streams[{position}]")
             stream_id = require_identifier(item["stream_id"], field="stream inventory id")
-            actual_ids.append(stream_id)
+            actual_count += 1
+            if position >= len(expected_ids) or stream_id != expected_ids[position]:
+                raise FSRIntegrityError("stream inventory IDs are missing, duplicated, or not canonically ordered")
             if stream_id not in observed:
                 raise FSRIntegrityError(f"stream inventory references undefined stream {stream_id!r}")
             state = observed[stream_id]
@@ -878,7 +1046,7 @@ class FSRReader:
             require_sha256(item["sha256"], field="stream inventory sha256")
             if dict(item) != expected:
                 raise FSRIntegrityError(f"stream inventory mismatch for {stream_id!r}")
-        if actual_ids != expected_ids:
+        if actual_count != len(expected_ids):
             raise FSRIntegrityError("stream inventory IDs are missing, duplicated, or not canonically ordered")
 
     def _validate_index_projection_types(
@@ -908,11 +1076,11 @@ class FSRReader:
     def _validate_footer_counts(
         self,
         footer: dict[str, Any],
-        index: dict[str, Any],
+        frame_count: int,
         records: list[RecordRef],
         gaps: list[RecordRef],
     ) -> None:
-        if footer["frame_count"] != len(cast(list[Any], index["frames"])):
+        if footer["frame_count"] != frame_count:
             raise FSRIntegrityError("footer frame_count does not match the index")
         expected = {
             "data_record_count": len(records),
@@ -925,6 +1093,41 @@ class FSRReader:
                 raise FSRIntegrityError(f"footer {key} does not match validated content")
         if gaps and footer["primary_integrity"] != "degraded":
             raise FSRIntegrityError("a recording containing gaps must declare degraded primary integrity")
+
+    def _open_index_cursor(self, offset: int, size_bytes: int, *, expected_sha256: str) -> _IndexCursor:
+        self._port.seek(offset, io.SEEK_SET)
+        prefix = read_exact(self._port, FRAME_STRUCT.size)
+        header = decode_frame_prefix(prefix)
+        if header.kind is not FrameKind.INDEX:
+            raise FSRFormatError("expected index frame")
+        if header.payload_length != 0:
+            raise FSRFormatError("index frame cannot contain a binary payload")
+        if header.size_bytes != size_bytes:
+            raise FSRIntegrityError("index frame size does not match its prefix")
+        if header.metadata_length > self._limits.max_index_bytes - FRAME_STRUCT.size:
+            raise FSRLimitError("index metadata exceeds its configured limit")
+        digest = hashlib.sha256(prefix)
+        self._update_digest_range(digest, offset + FRAME_STRUCT.size, header.metadata_length)
+        if digest.hexdigest() != expected_sha256:
+            raise FSRIntegrityError("index SHA-256 does not match the footer inventory")
+        return _IndexCursor(
+            self._port,
+            offset=offset + FRAME_STRUCT.size,
+            size=header.metadata_length,
+            limits=self._limits,
+        )
+
+    def _update_digest_range(self, digest: Any, offset: int, size_bytes: int) -> None:
+        self._port.seek(offset, io.SEEK_SET)
+        remaining = size_bytes
+        while remaining:
+            chunk = self._port.read(min(remaining, self._limits.io_chunk_bytes))
+            if not isinstance(chunk, bytes) or not chunk:
+                raise FSRFormatError("binary range is truncated")
+            if len(chunk) > remaining:
+                raise FSRFormatError("binary port returned more bytes than requested")
+            digest.update(chunk)
+            remaining -= len(chunk)
 
     def _read_metadata_frame(
         self,
@@ -1056,18 +1259,19 @@ class FSRReader:
 
 def _select_bisected(
     records: tuple[RecordRef, ...],
-    keys: tuple[tuple[Any, ...], ...],
     target_low: tuple[Any, ...],
     target_high: tuple[Any, ...],
     mode: SeekMode,
+    *,
+    key: Callable[[RecordRef], tuple[Any, ...]],
 ) -> RecordRef | None:
     if mode == "at_or_after":
-        index = bisect.bisect_left(keys, target_low)
+        index = bisect.bisect_left(records, target_low, key=key)
         return records[index] if index < len(records) else None
     if mode == "at_or_before":
-        index = bisect.bisect_right(keys, target_high) - 1
+        index = bisect.bisect_right(records, target_high, key=key) - 1
         return records[index] if index >= 0 else None
-    index = bisect.bisect_left(keys, target_low)
-    if index >= len(records) or keys[index][:-1] != target_low[:-1]:
+    index = bisect.bisect_left(records, target_low, key=key)
+    if index >= len(records) or key(records[index])[:-1] != target_low[:-1]:
         return None
     return records[index]

@@ -9,6 +9,7 @@ from _replay_fixtures import (
     CONTRACT_DIGEST,
     FakeArtifact,
     FakeControl,
+    FakeLifecycle,
     FakeSession,
     make_chunk,
     replay_binding,
@@ -26,6 +27,7 @@ from fastsim_plugin_replay.command import (
     verify_simulation_contract,
 )
 from fastsim_plugin_replay.errors import (
+    ReplayCancelled,
     ReplayCompatibilityError,
     ReplayControlError,
     ReplayInputError,
@@ -174,6 +176,459 @@ async def test_recorded_preemption_admits_all_before_waiting_results(tmp_path: P
     assert session.chunks[0].timing.start_mode.value == "next_control_tick"
     assert session.chunks[1].timing.start_mode.value == "absolute_sim_time"
     assert session.chunks[1].timing.start_sim_time_s == pytest.approx(1.2)
+
+
+@pytest.mark.asyncio
+async def test_recorded_preemption_bounds_active_submissions(tmp_path: Path) -> None:
+    chunks = tuple(make_chunk(index) for index in range(1, 11))
+    path = write_recording(tmp_path / "bounded.fsr", chunks=chunks)
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+
+    class TrackingSession(FakeSession):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.active = 0
+            self.max_active = 0
+
+        async def submit(self, chunk, *, planning_submission=None):
+            base = await super().submit(chunk, planning_submission=planning_submission)
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            owner = self
+
+            class TrackingSubmission:
+                async def wait_admitted_async(self, timeout: float):
+                    return await base.wait_admitted_async(timeout)
+
+                async def wait_result_async(self, timeout: float):
+                    try:
+                        return await base.wait_result_async(timeout)
+                    finally:
+                        owner.active -= 1
+
+            return TrackingSubmission()
+
+    session = TrackingSession()
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "recorded_preemption", 2.0, max_in_flight=3),
+    )
+
+    summary = await runner.run()
+
+    assert summary.submitted == summary.terminal == 10
+    assert session.max_active == 3
+    assert session.active == 0
+
+
+@pytest.mark.asyncio
+async def test_recorded_preemption_window_one_rejects_unexplained_preemption(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "window-one.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    runner = CommandReplayRunner(
+        control=FakeControl(FakeSession([], statuses=("preempted",))),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig(
+            "as_fast_as_valid",
+            1.0,
+            "recorded_preemption",
+            2.0,
+            max_in_flight=1,
+        ),
+    )
+
+    with pytest.raises(ReplayControlError, match="status='preempted'"):
+        await runner.run()
+
+
+@pytest.mark.asyncio
+async def test_cancel_uses_one_deadline_and_bounded_concurrency(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+
+    class StalledCancelSession(FakeSession):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.active_cancels = 0
+            self.max_active_cancels = 0
+            self.cancel_calls = 0
+
+        async def cancel(self, chunk_id: str, timeout: float | None = None):
+            del chunk_id, timeout
+            self.cancel_calls += 1
+            self.active_cancels += 1
+            self.max_active_cancels = max(self.max_active_cancels, self.active_cancels)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.active_cancels -= 1
+
+    session = StalledCancelSession()
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "recorded_preemption", 2.0, max_in_flight=4),
+    )
+    runner._session = session
+    runner._submitted = {f"chunk-{index}": object() for index in range(50)}
+
+    started = asyncio.get_running_loop().time()
+    await runner.cancel(timeout_s=0.08)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 0.15
+    assert session.max_active_cancels <= 4
+    assert session.cancel_calls <= 4
+    assert session.closed is True
+
+
+@pytest.mark.asyncio
+async def test_cancellation_resistant_ticket_cannot_extend_absolute_deadline(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    release = asyncio.Event()
+
+    class ResistantTicket:
+        async def async_result(self, timeout: float):
+            del timeout
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    continue
+            return None
+
+    class ResistantTicketSession(FakeSession):
+        async def cancel(self, chunk_id: str, timeout: float | None = None):
+            del chunk_id, timeout
+            return ResistantTicket()
+
+    session = ResistantTicketSession([])
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "recorded_preemption", 2.0),
+    )
+    runner._session = session
+    runner._submitted = {"stubborn-ticket": object()}
+
+    started = asyncio.get_running_loop().time()
+    await runner.cancel(timeout_s=0.08)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 0.15
+    assert session.closed is True
+    assert runner._cleanup_tasks
+    release.set()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not runner._cleanup_tasks
+
+
+@pytest.mark.asyncio
+async def test_cancellation_resistant_close_is_tracked_for_retry_without_deadline_overrun(
+    tmp_path: Path,
+) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    release = asyncio.Event()
+
+    class ResistantCloseSession(FakeSession):
+        async def close(self, timeout: float | None = None):
+            del timeout
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    continue
+            self.closed = True
+
+    session = ResistantCloseSession([])
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+    runner._session = session
+
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(TimeoutError, match="closing Replay control session"):
+        await runner.cancel(timeout_s=0.08)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 0.15
+    assert runner._session is session
+    assert runner._session_close_task is not None
+
+    release.set()
+    await runner.cancel(timeout_s=0.08)
+    assert runner._session is None
+    assert runner._session_close_task is None
+
+
+@pytest.mark.asyncio
+async def test_cancel_tracks_and_bounds_session_open_race(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    release = asyncio.Event()
+    started_open = asyncio.Event()
+    session = FakeSession([])
+
+    class ResistantOpenControl(FakeControl):
+        async def open_session(self, timeout: float | None = None):
+            del timeout
+            started_open.set()
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    continue
+            return session
+
+    runner = CommandReplayRunner(
+        control=ResistantOpenControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+    run_task = asyncio.create_task(runner.run())
+    await started_open.wait()
+
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(TimeoutError, match="stopping Replay session opening"):
+        await runner.cancel(timeout_s=0.08)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 0.15
+    assert runner._opening_task is not None
+    release.set()
+    with pytest.raises(ReplayCancelled):
+        await run_task
+    assert session.closed is True
+    assert runner._opening_task is None
+
+
+@pytest.mark.asyncio
+async def test_cancellation_resistant_operation_cannot_starve_session_close(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    session = FakeSession([])
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+    release = asyncio.Event()
+
+    async def ignore_cancellation() -> int:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+        return 0
+
+    operation = asyncio.create_task(ignore_cancellation())
+    runner._operation_task = operation
+    runner._session = session
+    await asyncio.sleep(0)
+
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(TimeoutError, match="stopping Replay command operation"):
+        await runner.cancel(timeout_s=0.08)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 0.15
+    assert session.closed is True
+    assert runner._session is None
+    assert runner._operation_task is operation
+
+    release.set()
+    await operation
+    await runner.cancel(timeout_s=0.08)
+    assert runner._operation_task is None
+
+
+@pytest.mark.asyncio
+async def test_failed_background_tasks_clear_handles_and_cancel_remains_idempotent(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+    session = FakeSession([])
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+
+    async def fail_operation() -> int:
+        raise ReplayControlError("injected operation failure")
+
+    async def fail_keepalive() -> None:
+        raise ReplayControlError("injected keepalive failure")
+
+    runner._operation_task = asyncio.create_task(fail_operation())
+    runner._keepalive_task = asyncio.create_task(fail_keepalive())
+    runner._session = session
+    await asyncio.sleep(0)
+
+    with pytest.raises(ReplayControlError, match="operation failure"):
+        await runner.cancel(timeout_s=0.08)
+
+    assert runner._operation_task is None
+    assert runner._keepalive_task is None
+    assert runner._session is None
+    assert session.closed is True
+    await runner.cancel(timeout_s=0.08)
+
+
+@pytest.mark.asyncio
+async def test_failed_session_close_retains_handle_for_idempotent_retry(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    with ReplayReader.open(path) as reader:
+        commands = load_authored_commands(reader)
+
+    class RetryCloseSession(FakeSession):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.close_calls = 0
+
+        async def close(self, timeout: float | None = None):
+            self.close_calls += 1
+            if self.close_calls == 1:
+                raise TimeoutError("injected close timeout")
+            await super().close(timeout)
+
+    session = RetryCloseSession()
+    runner = CommandReplayRunner(
+        control=FakeControl(session),
+        target_descriptors=(target_descriptor(),),
+        commands=commands,
+        config=ReplayExecutionConfig("as_fast_as_valid", 1.0, "sequential", 2.0),
+    )
+    runner._session = session
+
+    with pytest.raises(TimeoutError, match="injected close timeout"):
+        await runner.cancel(timeout_s=0.1)
+    assert runner._session is session
+    assert session.closed is False
+
+    await runner.cancel(timeout_s=0.1)
+    assert runner._session is None
+    assert session.closed is True
+    assert session.close_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_cross_generation_authored_control_is_rejected_before_session_open(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "multi-generation.fsr", authored_generations=(1, 2))
+    binding = replay_binding(path)
+    control = FakeControl(FakeSession([]))
+    context, _, _ = runtime_context(path, binding, control)
+
+    with pytest.raises(ReplayInputError, match="multiple source generations"):
+        await ReplayPlugin(binding).prepare(context)
+
+    assert control.open_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_plugin_cleanup_and_completion_flags_advance_only_after_success(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    binding = replay_binding(path)
+    context, _, _ = runtime_context(path, binding, FakeControl(FakeSession([])))
+
+    class FailOnceLifecycle(FakeLifecycle):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+            self.attempts = []
+
+        async def request_completion(self, request):
+            self.calls += 1
+            self.attempts.append(request)
+            if self.calls == 1:
+                raise TimeoutError("injected completion timeout")
+            return await super().request_completion(request)
+
+    lifecycle = FailOnceLifecycle()
+    context.services.values["run.lifecycle"] = lifecycle
+    plugin = ReplayPlugin(binding)
+    await plugin.prepare(context)
+    retained_runner = plugin._runner
+
+    with pytest.raises(TimeoutError, match="injected completion timeout"):
+        await plugin.close()
+    assert plugin._stopped is False
+    assert plugin._closed is False
+    assert plugin._completion_requested is False
+    assert plugin._pending_completion is not None
+    assert plugin._runner is retained_runner
+
+    await plugin.close()
+    assert plugin._stopped is True
+    assert plugin._closed is True
+    assert plugin._completion_requested is True
+    assert plugin._pending_completion is None
+    assert lifecycle.calls == 2
+    assert len(lifecycle.requests) == 1
+    assert [request.outcome for request in lifecycle.attempts] == ["cancelled", "cancelled"]
+    assert [request.request_id for request in lifecycle.attempts] == [
+        "replay-cancelled",
+        "replay-cancelled",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_plugin_retries_session_close_after_runner_task_has_finished(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "source.fsr")
+    binding = replay_binding(path)
+
+    class RetryCloseSession(FakeSession):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.close_calls = 0
+
+        async def close(self, timeout: float | None = None):
+            self.close_calls += 1
+            if self.close_calls == 1:
+                raise TimeoutError("injected first close failure")
+            await super().close(timeout)
+
+    session = RetryCloseSession()
+    context, lifecycle, _ = runtime_context(path, binding, FakeControl(session))
+    plugin = ReplayPlugin(binding)
+    await plugin.prepare(context)
+    await plugin.start()
+    assert plugin._task is not None
+    await plugin._task
+
+    assert session.closed is False
+    assert plugin._runner is not None
+    assert plugin._runner._session is session
+    assert lifecycle.requests[0].outcome == "failed"
+
+    await plugin.close()
+
+    assert session.close_calls == 2
+    assert session.closed is True
+    assert plugin._stopped is True
+    assert plugin._closed is True
 
 
 @pytest.mark.asyncio
@@ -343,6 +798,16 @@ def test_config_rejects_non_exact_or_non_finite_numbers(tmp_path: Path, bad: obj
     binding.config["timing"]["speed"] = 1.0
     binding.config["execution"]["chunk_timeout_s"] = bad
     with pytest.raises((ValueError, ReplayInputError)):
+        _parse_config(binding.config)
+
+
+@pytest.mark.parametrize("bad", [True, 0, 1025, 1.0, "32"])
+def test_config_rejects_invalid_max_in_flight(tmp_path: Path, bad: object) -> None:
+    source = write_recording(tmp_path / "source.fsr")
+    binding = replay_binding(source)
+    binding.config["execution"]["max_in_flight"] = bad
+
+    with pytest.raises(ReplayInputError, match="max_in_flight"):
         _parse_config(binding.config)
 
 

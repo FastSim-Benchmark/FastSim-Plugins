@@ -12,8 +12,9 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.5` 将 Record 对齐到 FastSim Core `0.1.0a13` 和
-`fastsim-recording-format[images]==0.2.2`，录制协议和热路径与 `0.3.4` 保持不变。
+`0.3.6` 将 Record 对齐到 FastSim Core `0.1.0a15` 和
+`fastsim-recording-format[images]==0.2.3`，并让 component schema 与当前 prepare
+能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
@@ -36,7 +37,7 @@ frame 损坏、截断、序列、gap、index、footer 与原子提交检查；�
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
 描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
-的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.4`，新编译默认选择 `0.3.5`。
+的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.5`，新编译默认选择 `0.3.6`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -49,9 +50,9 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a13" \
-  "fastsim-recording-format[images]==0.2.2" \
-  "fastsim-plugin-record==0.3.5"
+python -m pip install "fastsim==0.1.0a15" \
+  "fastsim-recording-format[images]==0.2.3" \
+  "fastsim-plugin-record==0.3.6"
 ```
 
 从源码安装：
@@ -181,8 +182,8 @@ JPEG 的 `quality` 可选，必须是 1 到 100 的整数，默认值为 92。PN
 实际表示。PNG 使用无损 level 1，优先保证持续录制吞吐。
 
 当前 `lifecycle`、`events` 和 `control` 必须保持为 `true`，因为全局捕获 source mask 会在
-插件启动前编译。postprocessor 和 `preserve_incomplete: false` 会在 `prepare` 阶段明确
-失败，不会被静默忽略。
+插件启动前编译。`0.3.6` component schema 会直接拒绝非空 postprocessor 和
+`preserve_incomplete: false`，运行时检查仍作为纵深防御保留。
 
 只有 numeric 或 media lane 中的所有流均为 optional 时，才允许使用
 `degrade_recording`、`drop_oldest` 或 `drop_newest`。critical lane 以及包含任意 required

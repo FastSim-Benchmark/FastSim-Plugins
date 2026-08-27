@@ -109,6 +109,7 @@ def write_recording(
     terminal_sim_time_s: float | None = None,
     dynamic_calibration: bool = False,
     camera_codec: str = "rgb24-srgb",
+    authored_generations: tuple[int, ...] | None = None,
 ) -> Path:
     media_type, camera_attributes = _camera_contract(camera_codec)
     with path.open("w+b") as port:
@@ -264,8 +265,11 @@ def write_recording(
             sequence += 1
 
         authored = chunks if chunks is not None else (make_chunk(1), make_chunk(2))
+        generations = authored_generations or (1,) * len(authored)
+        if len(generations) != len(authored):
+            raise ValueError("authored_generations must match authored chunks")
         if include_control:
-            record(AUTHORED_STREAM_ID, 1, 0.1, encode_chunk(authored[0]))
+            record(AUTHORED_STREAM_ID, 1, 0.1, encode_chunk(authored[0]), generation=generations[0])
         record("observations.joints", 1, 0.1, b'{"positions":[0.1,0.2]}')
         record("events.plugins", 1, 0.1, b'{"topic":"ready"}')
         record("cameras.overview.rgb", 1, 0.1, _camera_payload(camera_codec, bytes(range(18))))
@@ -303,7 +307,13 @@ def write_recording(
         )
         if include_control:
             for offset, chunk in enumerate(authored[1:], 1):
-                record(AUTHORED_STREAM_ID, 10 * offset, float(offset), encode_chunk(chunk))
+                record(
+                    AUTHORED_STREAM_ID,
+                    10 * offset,
+                    float(offset) if generations[offset] == generations[0] else 0.0,
+                    encode_chunk(chunk),
+                    generation=generations[offset],
+                )
         if applied_only:
             record(APPLIED_STREAM_ID, 2, 0.2, b'{"schema_version":"fastsim-applied-control-frame/1"}')
         if terminal_sim_time_s is not None:
@@ -410,7 +420,7 @@ def replay_binding(path: Path, *, mode: str = "sequential", max_bytes: int = 1 <
         config={
             "source": {"uri": "artifact://recording", "sha256": sha256(path)},
             "timing": {"mode": "as_fast_as_valid", "speed": 1.0},
-            "execution": {"mode": mode, "chunk_timeout_s": 2.0},
+            "execution": {"mode": mode, "chunk_timeout_s": 2.0, "max_in_flight": 32},
             "input": {"max_bytes": max_bytes},
         },
     )

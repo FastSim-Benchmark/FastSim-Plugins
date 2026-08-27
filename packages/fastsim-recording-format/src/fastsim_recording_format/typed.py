@@ -160,12 +160,10 @@ class FSRTypedReader:
         yield from self._iter_kinds({"media"})
 
     def _iter_kinds(self, accepted: set[StreamKind]) -> Iterator[DecodedRecord]:
-        refs: list[RecordRef] = []
-        for stream in self.streams:
-            if classify_stream(stream) in accepted:
-                refs.extend(self._reader.records(stream.stream_id))
-        for ref in sorted(refs, key=lambda item: item.record_sequence):
-            yield self.read(ref)
+        stream_ids = {stream.stream_id for stream in self.streams if classify_stream(stream) in accepted}
+        for ref in self._reader.records():
+            if ref.stream_id in stream_ids:
+                yield self.read(ref)
 
 
 def classify_stream(stream: StreamDefinition) -> StreamKind:
@@ -249,7 +247,7 @@ def _decode_rgb(stream: StreamDefinition, payload: bytes) -> RGBFrame:
 def _decode_compressed_rgb(stream: StreamDefinition, payload: bytes, *, image_format: str) -> RGBFrame:
     width, height, expected = _rgb_contract(stream)
     try:
-        from PIL import Image, UnidentifiedImageError  # type: ignore[import-not-found]
+        from PIL import Image, UnidentifiedImageError
     except ImportError as error:
         raise FSRCodecError(
             "compressed RGB decoding requires the fastsim-recording-format[images] extra"

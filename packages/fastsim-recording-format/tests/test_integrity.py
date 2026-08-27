@@ -159,8 +159,11 @@ def test_post_validation_size_change_is_detected_on_access() -> None:
 
 
 def test_fast_profile_keeps_one_lowercase_frame_sha_and_exact_file_sha() -> None:
-    reader = read_sample()
+    data = build_sample()
+    reader = read_sample(data)
 
+    # Golden output produced by the released 0.2.2 writer for this fixture.
+    assert hashlib.sha256(data).hexdigest() == "7758abe5185837ca339810d75a5c3f88c453b2ac8aa9035842478f6f279d0833"
     assert reader.footer.binary_version == (HEADER_MAJOR, HEADER_MINOR)
     assert reader.footer.integrity_profile == FAST_INTEGRITY_PROFILE
     assert reader.footer.content_sha256 is None
