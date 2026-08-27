@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-server"
-version = "0.7.1"
+version = "0.7.2"
 description = "Optional HTTP v1 interface for FastSimApplication"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim==0.1.0a12",
+  "fastsim==0.1.0a13",
   "fastapi>=0.115,<1",
   "pydantic>=2.9,<3",
   "Pillow>=10,<13",
@@ -39,7 +39,7 @@ test = [
 packages = ["src/fastsim_plugin_server"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/README*.md", "/pyproject.toml", "/src", "/tests"]
+include = ["/CHANGELOG*.md", "/README*.md", "/pyproject.toml", "/src", "/tests"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

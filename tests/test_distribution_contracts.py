@@ -240,7 +240,8 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-server"
-    assert "fastsim==0.1.0a12" in metadata["dependencies"]
+    assert metadata["version"] == "0.7.2"
+    assert "fastsim==0.1.0a13" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
 
 

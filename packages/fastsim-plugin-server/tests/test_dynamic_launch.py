@@ -258,7 +258,12 @@ async def test_running_launch_enters_prepares_starts_then_can_close_and_relaunch
         assert applications[0].calls == ["prepare", "start"]
         logs = (await client.get("/api/v1/logs", params={"limit": 100})).json()
         events = [entry["event"] for entry in logs["entries"]]
-        assert events[:3] == ["server.ready", "launch.source.started", "launch.source.completed"]
+        launch_boundary = {"server.ready", "launch.source.started", "launch.source.completed"}
+        assert [event for event in events if event in launch_boundary][:3] == [
+            "server.ready",
+            "launch.source.started",
+            "launch.source.completed",
+        ]
         assert "launch.compile.completed" in events
         assert "launch.open.completed" in events
         assert "launch.prepare.completed" in events

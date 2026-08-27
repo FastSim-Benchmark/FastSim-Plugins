@@ -33,7 +33,10 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.7.1` extends the additive HTTP v1 surface; it does not imply
+Package version `0.7.2` targets exactly `fastsim==0.1.0a13` and retains
+`websockets>=12,<17`. The `fastsim-http/1` protocol and Server behavior are
+unchanged from `0.7.1`; this release only advances the compatible FastSim Core
+train. See the [changelog](CHANGELOG.md). Source-tree versioning does not imply
 that a package has been published to PyPI.
 
 ## Start one Run

@@ -52,7 +52,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-recording-format` | `0.2.2` | 支持 raw/JPEG/PNG 类型化读取与快速完整性的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.4` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.11` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
-| `fastsim-plugin-server` | `0.6.0` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
+| `fastsim-plugin-server` | `0.7.2` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
 
 运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
 运行时工厂。Adapter、Transport、Driver 和 Mapping 使用各自的 SPI entry-point
@@ -65,11 +65,11 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | Model Host `0.2.6` 与 Teleop Host `0.2.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
 | Record `0.3.4` 与托管 Replay `0.2.11` | `>=3.11,<3.13` | `0.1.0a12` | 不需要 |
 | Mission `0.1.8` 与安装态一致性检查 `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | Mission 使用 `0.2.6` |
-| Server `0.6.0` | `>=3.11,<3.13` | `0.1.0a12` | 不需要 |
+| Server `0.7.2` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
 
-精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。表中包共同组成
-FastSim Core `0.1.0a12` 发布列。Record 使用 Core 分配的采集顺序和终止围栏，保证
-相机与数值流的确定性。
+精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。Server `0.7.2`
+是表中第一个对齐 FastSim Core `0.1.0a13` 的包；其他包在单独发布升级前仍保持
+`0.1.0a12` 版本线。Record 使用 Core 分配的采集顺序和终止围栏，保证相机与数值流的确定性。
 
 ## 安装 Model 或 Teleop
 
