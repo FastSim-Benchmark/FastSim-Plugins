@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.7.6 - 2026-08-28
+
+- Preserve integer log cursors with an explicit internal entry type instead of
+  repeatedly coercing untyped values while serving log pages.
+- Verify strict typing and the real multi-camera WebRTC negotiation path with
+  the complete `webrtc` dependency extra installed.
+- Keep WebRTC imports demand-driven and retain the explicit snapshot/auto
+  compatibility behavior.
+
 ## 0.7.5 - 2026-08-27
 
 - Advance the exact FastSim Core dependency from `fastsim==0.1.0a14` to

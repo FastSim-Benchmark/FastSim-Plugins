@@ -9,10 +9,11 @@ import uuid
 from collections.abc import Sequence
 from contextlib import suppress
 from fractions import Fraction
-from typing import Any
+from typing import Any, cast
 
 from aiortc import (
     RTCConfiguration,
+    RTCIceCandidate,
     RTCIceServer,
     RTCPeerConnection,
     RTCRtpSender,
@@ -27,7 +28,7 @@ from .realtime_protocol import MEDIA_SCHEMA
 from .webrtc_provider import CameraTrackRequest, IceServer, SignalSink
 
 
-class _CameraVideoTrack(VideoStreamTrack):  # type: ignore[misc]
+class _CameraVideoTrack(VideoStreamTrack):
     def __init__(
         self,
         *,
@@ -122,8 +123,8 @@ class AiortcPeer:
             self.revision += 1
             revision = self.revision
 
-            @connection.on("icecandidate")  # type: ignore[untyped-decorator]
-            async def on_icecandidate(candidate: object) -> None:
+            @connection.on("icecandidate")
+            async def on_icecandidate(candidate: RTCIceCandidate | None) -> None:
                 if self._connection is not connection or self.revision != revision:
                     return
                 value: object = None
@@ -143,7 +144,7 @@ class AiortcPeer:
                     }
                 )
 
-            @connection.on("connectionstatechange")  # type: ignore[untyped-decorator]
+            @connection.on("connectionstatechange")
             async def on_connectionstatechange() -> None:
                 if connection.connectionState == "failed":
                     await self._signal_sink(
@@ -307,7 +308,10 @@ def _video_frame(received: BrokerFrame, request: CameraTrackRequest) -> VideoFra
             source_start = row * row_bytes
             target_start = row * plane.line_size
             padded[target_start : target_start + row_bytes] = source.data[source_start : source_start + row_bytes]
-        plane.update(padded)
+        # PyAV accepts every contiguous buffer here, although its annotation is
+        # narrower than the runtime Buffer Protocol contract.  Keep the mutable
+        # staging buffer to avoid a second full-frame allocation and copy.
+        plane.update(cast(bytes, padded))
     width, height = _fit_dimensions(source.width, source.height, request.max_width, request.max_height)
     if width != source.width or height != source.height:
         frame = frame.reformat(width=width, height=height, format="yuv420p")

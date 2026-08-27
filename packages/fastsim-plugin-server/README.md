@@ -28,16 +28,27 @@ Install the optional real-time camera transport when using the browser workbench
 python -m pip install './packages/fastsim-plugin-server[webrtc]'
 ```
 
+Verify that the optional provider and a software video encoder are usable:
+
+```bash
+python -c "from fastsim_plugin_server.media import select_media_transport; print(select_media_transport('webrtc').active_transport)"
+```
+
+The command must print `webrtc`. The base installation does not import or probe
+`aiortc` or PyAV until media selection is requested, so installations that do not
+enable browser video retain the same startup and simulation hot path.
+
 `--media-mode webrtc` requires that extra and fails with the exact installation
 command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG frame
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.7.5` targets exactly `fastsim==0.1.0a15` and retains
+Package version `0.7.6` targets exactly `fastsim==0.1.0a15` and retains
 `websockets>=12,<17`. The `fastsim-http/1` protocol and Server behavior are
-unchanged from `0.7.1`; this release only advances the compatible FastSim Core
-train. See the [changelog](CHANGELOG.md). Source-tree versioning does not imply
-that a package has been published to PyPI.
+unchanged from `0.7.5`; this release hardens the bounded operator-log type contract
+and verifies the optional WebRTC path against its complete installed dependency
+set. See the [changelog](CHANGELOG.md). Source-tree versioning does not imply that a
+package has been published to PyPI.
 
 ## Start one Run
 

@@ -6,10 +6,22 @@ import asyncio
 import time
 from collections import deque
 from contextlib import suppress
+from typing import NotRequired, TypedDict
 
 from .operations import _redact_operation_error_text
 
 _LEVELS = frozenset({"debug", "info", "warning", "error"})
+
+
+class _LogEntry(TypedDict):
+    timestamp: float
+    level: str
+    source: str
+    event: str
+    message: str
+    sequence: int
+    run_id: NotRequired[str]
+    generation: NotRequired[int]
 
 
 class ServerLogBuffer:
@@ -18,7 +30,7 @@ class ServerLogBuffer:
     def __init__(self, *, capacity: int) -> None:
         if type(capacity) is not int or not 16 <= capacity <= 100_000:
             raise ValueError("log capacity must be between 16 and 100000")
-        self._entries: deque[dict[str, object]] = deque(maxlen=capacity)
+        self._entries: deque[_LogEntry] = deque(maxlen=capacity)
         self._sequence = 0
         self._condition = asyncio.Condition()
         self._closed = False
@@ -45,12 +57,13 @@ class ServerLogBuffer:
             run_id = None
         if generation is not None and (type(generation) is not int or generation <= 0):
             generation = None
-        entry: dict[str, object] = {
+        entry: _LogEntry = {
             "timestamp": time.time(),
             "level": level,
             "source": source,
             "event": event,
             "message": _redact_operation_error_text(message, maximum=1024),
+            "sequence": 0,
         }
         if run_id is not None:
             entry["run_id"] = _redact_operation_error_text(run_id, maximum=256)
@@ -79,12 +92,13 @@ class ServerLogBuffer:
                         timeout=wait_s,
                     )
             entries = tuple(self._entries)
-            oldest = int(entries[0]["sequence"]) if entries else self._sequence + 1
-            latest = int(entries[-1]["sequence"]) if entries else self._sequence
+            oldest = entries[0]["sequence"] if entries else self._sequence + 1
+            latest = entries[-1]["sequence"] if entries else self._sequence
             dropped_before = bool(entries and after_sequence < oldest - 1)
-            available = [dict(entry) for entry in entries if int(entry["sequence"]) > after_sequence]
-            selected = available[:limit]
-            next_sequence = int(selected[-1]["sequence"]) if selected else max(after_sequence, oldest - 1)
+            available = [entry for entry in entries if entry["sequence"] > after_sequence]
+            selected_entries = available[:limit]
+            selected = [dict(entry) for entry in selected_entries]
+            next_sequence = selected_entries[-1]["sequence"] if selected_entries else max(after_sequence, oldest - 1)
             return {
                 "schema": "fastsim-log-page/1",
                 "entries": selected,
@@ -103,7 +117,7 @@ class ServerLogBuffer:
             self._condition.notify_all()
 
     def _has_after(self, sequence: int) -> bool:
-        return bool(self._entries and int(self._entries[-1]["sequence"]) > sequence)
+        return bool(self._entries and self._entries[-1]["sequence"] > sequence)
 
 
 def _stable_name(value: object, maximum: int) -> bool:
