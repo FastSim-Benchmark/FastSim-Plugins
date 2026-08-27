@@ -22,6 +22,7 @@ from .tickets import BoundedExecutionOwner, ExecutionHandle, ExecutionReplacemen
 class ProducerKernelOptions:
     session_open_timeout_s: float = 10.0
     operation_timeout_s: float = 5.0
+    execution_timeout_s: float | None = None
     cleanup_timeout_s: float = 5.0
     heartbeat_interval_s: float | None = 0.5
     max_inflight: int = 1
@@ -29,6 +30,12 @@ class ProducerKernelOptions:
     def __post_init__(self) -> None:
         for name in ("session_open_timeout_s", "operation_timeout_s", "cleanup_timeout_s"):
             object.__setattr__(self, name, _positive_seconds(getattr(self, name), name))
+        if self.execution_timeout_s is not None:
+            object.__setattr__(
+                self,
+                "execution_timeout_s",
+                _positive_seconds(self.execution_timeout_s, "execution_timeout_s"),
+            )
         if self.heartbeat_interval_s is not None:
             object.__setattr__(
                 self,
@@ -186,7 +193,7 @@ class ControlProducerKernel:
 
     async def wait_terminal(self, handle: ExecutionHandle) -> ChunkResult:
         self._lifecycle.require(ProducerState.STARTED)
-        return await self._executions.wait_terminal(handle, timeout_s=self._options.operation_timeout_s)
+        return await self._executions.wait_terminal(handle, timeout_s=self._options.execution_timeout_s)
 
     def raise_if_failed(self) -> None:
         if self._heartbeat is not None:

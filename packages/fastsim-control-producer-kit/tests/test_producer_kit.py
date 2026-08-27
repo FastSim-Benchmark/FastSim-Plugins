@@ -1132,6 +1132,75 @@ def _kernel_binding() -> PluginBinding:
     )
 
 
+def test_kernel_terminal_wait_uses_execution_timeout_not_short_operation_timeout() -> None:
+    class DelayedSubmission(_Submission):
+        def __init__(self) -> None:
+            super().__init__()
+            self.observed_timeout_s: float | None = None
+
+        async def wait_result_async(self, timeout: float | None = None) -> ChunkResult:
+            self.observed_timeout_s = timeout
+            await asyncio.sleep(0.01)
+            assert self.result is not None
+            return self.result
+
+    class DelayedSession(_Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.submission = DelayedSubmission()
+
+        async def submit(self, chunk):
+            self.submission.result = _terminal_result(chunk)
+            self.submissions.append(self.submission)
+            return self.submission
+
+    class ControlService:
+        service_id = "fastsim.control@1"
+
+        def __init__(self, session: _Session) -> None:
+            self.session = session
+
+        async def open_session(self, timeout: float | None = None):
+            del timeout
+            return self.session
+
+    async def scenario() -> None:
+        session = DelayedSession()
+        binding = _kernel_binding()
+        context = PluginRuntimeContext(
+            "run-1",
+            "b" * 64,
+            binding,
+            PluginServices(
+                {
+                    "control": ControlService(session),
+                    "control.targets": _TargetService(_target()),
+                }
+            ),
+        )
+        kernel = ControlProducerKernel(
+            binding_instance="source",
+            options=ProducerKernelOptions(
+                operation_timeout_s=0.001,
+                execution_timeout_s=0.05,
+                cleanup_timeout_s=0.1,
+                heartbeat_interval_s=None,
+            ),
+        )
+        kernel.prepare(context)
+        await kernel.start()
+        basis, update = await kernel.observe()
+        chunk = kernel.build(replace(_candidate(), basis=basis), generation_token=update.token)
+        handle = await kernel.submit(chunk)
+        result = await kernel.wait_terminal(handle)
+        assert result.chunk_id == chunk.chunk_id
+        assert session.submission.observed_timeout_s == 0.05
+        await kernel.stop()
+        await kernel.close()
+
+    asyncio.run(scenario())
+
+
 def test_kernel_close_timeout_retains_stopping_session_then_retry_succeeds() -> None:
     class CloseRetrySession(_Session):
         def __init__(self) -> None:

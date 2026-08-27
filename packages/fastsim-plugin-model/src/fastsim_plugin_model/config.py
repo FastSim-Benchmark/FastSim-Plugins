@@ -45,6 +45,7 @@ class LockedComponentReference:
 class ModelSchedulingConfig:
     mode: str
     inference_timeout_s: float
+    execution_timeout_s: float | None
     poll_interval_s: float
     trigger_after_applied_frames: int
     horizon_frames: int
@@ -98,6 +99,7 @@ class ModelHostConfig:
             {
                 "mode",
                 "inference_timeout_s",
+                "execution_timeout_s",
                 "poll_interval_s",
                 "trigger_after_applied_frames",
                 "horizon_frames",
@@ -119,10 +121,16 @@ class ModelHostConfig:
         horizon = _int(scheduling_raw["horizon_frames"], "config.scheduling.horizon_frames", 1, 1_000_000)
         if mode == "receding_horizon" and trigger >= horizon:
             raise ModelConfigurationError("receding_horizon trigger must be smaller than horizon_frames")
+        execution_timeout = scheduling_raw["execution_timeout_s"]
         scheduling = ModelSchedulingConfig(
             mode=mode,
             inference_timeout_s=_number(
                 scheduling_raw["inference_timeout_s"], "config.scheduling.inference_timeout_s", 0.001, 3600.0
+            ),
+            execution_timeout_s=(
+                None
+                if execution_timeout is None
+                else _number(execution_timeout, "config.scheduling.execution_timeout_s", 0.001, 86_400.0)
             ),
             poll_interval_s=_number(
                 scheduling_raw["poll_interval_s"], "config.scheduling.poll_interval_s", 0.0001, 10.0

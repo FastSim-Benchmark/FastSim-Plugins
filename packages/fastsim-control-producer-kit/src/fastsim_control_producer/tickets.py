@@ -293,10 +293,10 @@ class BoundedExecutionOwner:
                 record.cancel_pending = False
             raise
 
-    async def wait_terminal(self, handle: ExecutionHandle, *, timeout_s: float) -> ChunkResult:
+    async def wait_terminal(self, handle: ExecutionHandle, *, timeout_s: float | None) -> ChunkResult:
         if not isinstance(handle, ExecutionHandle):
             raise TypeError("wait_terminal requires ExecutionHandle")
-        timeout = _positive_seconds(timeout_s, "execution timeout")
+        timeout = None if timeout_s is None else _positive_seconds(timeout_s, "execution timeout")
         record = self._by_chunk.get(handle.chunk_id)
         if record is None or record.handle is not handle:
             raise RuntimeError("execution handle is not owned")

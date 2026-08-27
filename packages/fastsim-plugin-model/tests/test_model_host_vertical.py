@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +25,8 @@ from fastsim.control import (
     ActuatorResource,
     AppliedControlFrame,
     AuthorityActuationPort,
+    ChunkProgress,
+    ChunkResult,
     ChunkStatus,
     ControlAuthorityDriver,
     ControlChunk,
@@ -35,6 +38,7 @@ from fastsim.control import (
     ResourceSet,
     SessionPolicy,
     TerminalPolicy,
+    TrackResult,
     WorldDependencyStamp,
     default_passthrough_registry,
 )
@@ -52,7 +56,13 @@ from fastsim.runtime import (
     RuntimeKernel,
     WorldStateSnapshot,
 )
-from fastsim_control_producer import ExecutionHandle, GenerationToken, GenerationUpdate, ProducerState
+from fastsim_control_producer import (
+    ExecutionHandle,
+    ExecutionReplacement,
+    GenerationToken,
+    GenerationUpdate,
+    ProducerState,
+)
 from fastsim_model_reference_remote.adapter import adapter_factory
 from fastsim_model_reference_remote.transport import transport_factory
 from fastsim_model_transport_spi import InferenceRequest, InferenceResponse
@@ -237,12 +247,14 @@ class _ObserveOnlyKernel:
     def __init__(self, context: ControlContext, token: GenerationToken) -> None:
         self._context = context
         self._update = GenerationUpdate(token, False)
+        self.observe_calls = 0
 
     @property
     def state(self) -> ProducerState:
         return ProducerState.PREPARED
 
     async def observe(self) -> tuple[ControlContext, GenerationUpdate]:
+        self.observe_calls += 1
         return self._context, self._update
 
     async def close(self) -> None:
@@ -437,6 +449,110 @@ class _CancellationResistantTransport(_CountingTransport):
         )
 
 
+class _ValidReferenceTransport(_CountingTransport):
+    def __init__(self, *, delay_s: float = 0.0) -> None:
+        super().__init__(response_codec=adapter_factory().descriptor.response_codecs[0])
+        self._delay_s = delay_s
+
+    async def infer(self, request: InferenceRequest) -> InferenceResponse:
+        self.infer_calls += 1
+        if self._delay_s > 0.0:
+            await asyncio.sleep(self._delay_s)
+        assert isinstance(request.payload, Mapping)
+        horizon = int(request.payload["horizon_frames"])
+        frame_dt_s = float(request.payload["frame_dt_s"])
+        frames = tuple(
+            {
+                "time_from_start_s": index * frame_dt_s,
+                "values": (0.0,) * 7,
+                "units": ("rad",) * 7,
+            }
+            for index in range(horizon)
+        )
+        return InferenceResponse(
+            response_id=f"response-{request.request_id}",
+            request_id=request.request_id,
+            trace_id=request.trace_id,
+            run_id=request.run_id,
+            generation=request.generation,
+            observation_id=request.observation_id,
+            produced_monotonic_ns=time.monotonic_ns(),
+            payload_codec=request.payload_codec,
+            payload={"request_index": request.payload["request_index"], "frames": frames},
+        )
+
+
+class _BlockingDecodeAdapter(_WrappedAdapter):
+    def __init__(self, started: threading.Event, release: threading.Event) -> None:
+        super().__init__()
+        self._started = started
+        self._release = release
+
+    def decode_response(self, response, *, observation):
+        self._started.set()
+        self._release.wait()
+        return super().decode_response(response, observation=observation)
+
+
+class _SwitchableObserveKernel(_ObserveOnlyKernel):
+    def switch(self, context: ControlContext, token: GenerationToken) -> None:
+        self._context = context
+        self._update = GenerationUpdate(token, True)
+
+
+class _ThresholdProgressKernel(_ObserveOnlyKernel):
+    def __init__(self, context: ControlContext, token: GenerationToken, applied_frames: list[int]) -> None:
+        super().__init__(context, token)
+        self._applied_frames = iter(applied_frames)
+        self.progress_calls = 0
+
+    def progress(self, handle: ExecutionHandle) -> ChunkProgress:
+        self.progress_calls += 1
+        return ChunkProgress(
+            chunk_id=handle.chunk_id,
+            session_id=handle.session_id,
+            status=ChunkStatus.RUNNING,
+            accepted_sequence=1,
+            accepted_tick=1,
+            scheduled_tick=1,
+            started_tick=1,
+            latest_applied_tick=20 + self.progress_calls,
+            planned_frames=40,
+            applied_frames=next(self._applied_frames),
+            applied_batches=self.progress_calls,
+        )
+
+
+class _ReplacementAtThresholdKernel(_ObserveOnlyKernel):
+    def __init__(self, context: ControlContext, token: GenerationToken, *, applied_frames: int) -> None:
+        super().__init__(context, token)
+        self._applied_frames = applied_frames
+
+    def build(self, candidate, *, generation_token):
+        del generation_token
+        return SimpleNamespace(chunk_id=candidate.candidate_id)
+
+    async def replace(self, replaced: ExecutionHandle, chunk: object) -> ExecutionReplacement:
+        replacement = ExecutionHandle(chunk.chunk_id, replaced.session_id, replaced.resources)  # type: ignore[attr-defined]
+        result = ChunkResult(
+            chunk_id=replaced.chunk_id,
+            session_id=replaced.session_id,
+            status=ChunkStatus.PREEMPTED,
+            accepted_sequence=1,
+            accepted_tick=1,
+            started_tick=1,
+            finished_tick=1 + self._applied_frames,
+            planned_frames=40,
+            applied_batches=self._applied_frames,
+            applied_frames=self._applied_frames,
+            track_results=(
+                TrackResult("arm", 40, self._applied_frames, self._applied_frames, self._applied_frames - 1),
+            ),
+            final_observation=None,
+        )
+        return ExecutionReplacement(replaced, replacement, result)
+
+
 def _locked(descriptor: object, config: dict[str, object]) -> dict[str, object]:
     component_id = descriptor.component_id  # type: ignore[attr-defined]
     if component_id.startswith("model-adapter://"):
@@ -488,6 +604,7 @@ def _binding(
             "scheduling": {
                 "mode": mode,
                 "inference_timeout_s": inference_timeout_s,
+                "execution_timeout_s": None,
                 "poll_interval_s": 0.001,
                 "trigger_after_applied_frames": 20,
                 "horizon_frames": 40,
@@ -567,7 +684,7 @@ async def _until(predicate, *, timeout_s: float = 2.0) -> None:
         await asyncio.sleep(0.001)
 
 
-def _unit_context() -> ControlContext:
+def _unit_context(*, generation: int = 1, sequence: int = 1) -> ControlContext:
     captured = time.monotonic_ns()
     sample = ObservationSample(
         key=ObservationKey(_CHANNEL),
@@ -582,40 +699,40 @@ def _unit_context() -> ControlContext:
         provider="unirobosim.isaaclab",
         provider_version="1.0.0",
         run_id="run-model-unit",
-        generation=1,
-        sim_tick=1,
-        sim_time_s=1.0 / 60.0,
-        sequence=1,
+        generation=generation,
+        sim_tick=sequence,
+        sim_time_s=sequence / 60.0,
+        sequence=sequence,
         captured_monotonic_ns=captured,
         provenance={},
         freshness=Freshness.FRESH,
     )
     observation = ObservationSnapshot(
         "run-model-unit",
-        1,
-        1,
-        1.0 / 60.0,
-        1,
+        generation,
+        sequence,
+        sequence / 60.0,
+        sequence,
         captured,
         "fastsim-observation/1",
         {_CHANNEL: sample},
     )
     world = WorldStateSnapshot(
         "run-model-unit",
-        1,
-        1,
-        1.0 / 60.0,
-        1,
+        generation,
+        sequence,
+        sequence / 60.0,
+        sequence,
         captured,
         "fastsim-world-state/1",
         {},
     )
     return ControlContext(
         "run-model-unit",
-        1,
+        generation,
         world,
         observation,
-        WorldDependencyStamp(1, "scene-unit", "collision-unit"),
+        WorldDependencyStamp(generation, f"scene-unit-{generation}", f"collision-unit-{generation}"),
         (_CHANNEL,),
     )
 
@@ -684,6 +801,88 @@ def test_nonresponsive_inference_is_bounded_and_retained_as_an_orphan(monkeypatc
         assert plugin.status.orphaned_tasks_total == 1
 
     monkeypatch.setattr(model_plugin_module, "_TRANSPORT_CANCEL_TIMEOUT_S", 0.01)
+    asyncio.run(scenario())
+
+
+def test_slow_inference_does_not_poll_full_observations_every_millisecond() -> None:
+    async def scenario() -> None:
+        adapter = _WrappedAdapter()
+        plugin, context, token = _unit_plugin(adapter, _ValidReferenceTransport(delay_s=0.02), timeout_s=0.2)
+        kernel = plugin._kernel
+        assert isinstance(kernel, _ObserveOnlyKernel)
+        cycle = await plugin._infer(context, token)
+        assert not isinstance(cycle, model_plugin_module._GenerationReset)
+        assert kernel.observe_calls == 2
+        assert plugin.status.responses == 1
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_reset_during_decode_discards_stale_response_after_second_generation_fence() -> None:
+    async def scenario() -> None:
+        decode_started = threading.Event()
+        decode_release = threading.Event()
+        adapter = _BlockingDecodeAdapter(decode_started, decode_release)
+        plugin, context, token = _unit_plugin(adapter, _ValidReferenceTransport(), timeout_s=0.2)
+        kernel = _SwitchableObserveKernel(context, token)
+        plugin._kernel = kernel  # type: ignore[assignment]
+        infer_task = asyncio.create_task(plugin._infer(context, token))
+        assert await asyncio.to_thread(decode_started.wait, 0.5)
+        reset_context = _unit_context(generation=2, sequence=2)
+        reset_token = GenerationToken(
+            reset_context.run_id,
+            reset_context.generation,
+            reset_context.observation_ref.observation_id,
+            2,
+        )
+        kernel.switch(reset_context, reset_token)
+        decode_release.set()
+        cycle = await infer_task
+        assert isinstance(cycle, model_plugin_module._GenerationReset)
+        assert cycle.context is reset_context
+        assert cycle.generation_token == reset_token
+        assert kernel.observe_calls == 2
+        assert plugin.status.stale_responses == 1
+        assert plugin.status.responses == 0
+        assert plugin.status.submitted_chunks == 0
+        assert plugin.status.last_error_code is None
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_receding_horizon_threshold_accepts_progress_jump_from_19_to_21() -> None:
+    async def scenario() -> None:
+        plugin, context, token = _unit_plugin(_WrappedAdapter(), _CountingTransport())
+        kernel = _ThresholdProgressKernel(context, token, [19, 21])
+        plugin._kernel = kernel  # type: ignore[assignment]
+        handle = ExecutionHandle("threshold-chunk", "model-session", (_ARM,))
+        result = await plugin._wait_for_progress_trigger(handle, context)
+        assert isinstance(result, model_plugin_module._ProgressTrigger)
+        assert kernel.progress_calls == 2
+        assert kernel.observe_calls == 1
+        assert plugin.status.progress_overruns == 0
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_receding_horizon_accepts_canonical_preemption_after_crossed_threshold() -> None:
+    async def scenario() -> None:
+        plugin, context, token = _unit_plugin(_WrappedAdapter(), _ValidReferenceTransport())
+        cycle = await plugin._infer(context, token)
+        assert isinstance(cycle, model_plugin_module._InferenceCycle)
+        kernel = _ReplacementAtThresholdKernel(context, token, applied_frames=21)
+        plugin._kernel = kernel  # type: ignore[assignment]
+        predecessor = ExecutionHandle("predecessor", "model-session", (_ARM,))
+        successor = await plugin._submit_cycle(cycle, replaced=predecessor)
+        assert successor.chunk_id == cycle.batch.batch_id
+        assert plugin.status.progress_overruns == 0
+        assert plugin.status.preempted_chunks == 1
+        assert plugin.status.last_preempted_applied_frames == 21
+        await plugin.close()
+
     asyncio.run(scenario())
 
 
@@ -1059,7 +1258,9 @@ def test_reset_discards_delayed_old_generation_before_any_chunk_admission(tmp_pa
             await _until(lambda: plugin.status.requests == 1 and plugin.status.inflight_requests == 1)
 
             # Reset while request g2-r1 is still executing in the independent
-            # service. The Host observes the generation fence and cancels it.
+            # service. Core currently exposes no lightweight generation event,
+            # so the Host fences the response before decode/submission instead
+            # of polling a full observation every millisecond.
             await asyncio.to_thread(runtime.reset, timeout=1.0)
             await _until(lambda: plugin.status.stale_responses == 1 and plugin.status.requests == 2)
             await _until(lambda: plugin.status.responses == 1 and plugin.status.submitted_chunks == 1)
@@ -1068,7 +1269,7 @@ def test_reset_discards_delayed_old_generation_before_any_chunk_admission(tmp_pa
             assert checkpoint.last_request_id == "model-g3-r2"
             assert checkpoint.last_response_request_id == "model-g3-r2"
             assert checkpoint.last_response_id == "response-model-g3-r2"
-            assert checkpoint.last_remote_produced_monotonic_ns == 1
+            assert checkpoint.last_remote_produced_monotonic_ns == 2
 
             for _ in range(50):
                 if plugin.status.completed_chunks == 1:

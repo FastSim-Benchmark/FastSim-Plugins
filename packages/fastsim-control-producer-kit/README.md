@@ -1,7 +1,7 @@
 # FastSim Control Producer Kit
 
-Version `0.2.6` provides optional helpers for implementing asynchronous FastSim
-Core `0.1.0a12` control producers. The package uses only public FastSim APIs,
+Version `0.2.7` provides optional helpers for implementing asynchronous FastSim
+Core `0.1.0a15` control producers. The package uses only public FastSim APIs,
 defines no new plugin SPI, and publishes no FastSim entry point.
 
 The package provides strict lifecycle state, generation fencing, heartbeat
@@ -50,8 +50,8 @@ The replacement contract is deliberately narrow:
 - admission and predecessor-terminal collection share one monotonic timeout
   budget;
 - a canonical predecessor result is returned exactly, including the natural
-  completion race; the mandatory 40/20 Model acceptance gate separately expects
-  `PREEMPTED`;
+  completion race; a receding-horizon Host decides which applied-frame threshold
+  is acceptable for its own policy;
 - errors, timeouts, and caller cancellation never erase an execution whose
   terminal state is uncertain. It remains visible in `handles` until terminal
   proof or confirmed scoped-session close.
@@ -60,3 +60,13 @@ With `max_inflight=1`, normal ownership is one execution and a hand-off owns at
 most the predecessor plus one reserved successor. In general, the transient
 bound is `2 * max_inflight`; successful collection immediately returns it to the
 normal bound. `cancel_all()` uses one cleanup deadline for all retained records.
+
+## Operation and execution deadlines
+
+Short coordination calls and long-running control execution use separate budgets.
+`operation_timeout_s` bounds session observation, admission, replacement, cancel,
+and heartbeat operations. `execution_timeout_s` exclusively bounds
+`wait_terminal()`; its default is `None`, so a valid long chunk is not killed by
+the five-second coordination default. Consumers that require a wall-clock execution
+limit must set `execution_timeout_s` explicitly. Plugin stop and kernel cleanup keep
+their independent bounded cancellation deadlines.

@@ -1,7 +1,7 @@
 # FastSim Model Host
 
-`fastsim-plugin-model` `0.2.6` is the simulator-facing Host for model control
-sources on FastSim Core `0.1.0a12`. It separates model semantics and communication
+`fastsim-plugin-model` `0.2.7` is the simulator-facing Host for model control
+sources on FastSim Core `0.1.0a15`. It separates model semantics and communication
 from simulation authority:
 
 ```text
@@ -13,7 +13,7 @@ FastSim ObservationView
   -> InferenceResponse
   -> installed Model Adapter
   -> ControlIntentBatch
-  -> Model Host + Control Producer Kit 0.2.6
+  -> Model Host + Control Producer Kit 0.2.7
   -> canonical FastSim ControlChunk
 ```
 
@@ -30,7 +30,7 @@ belongs in an independently installable Transport distribution.
 ## Install the reference vertical
 
 Install the Host, shared contracts, and deterministic remote reference into an
-environment containing `fastsim==0.1.0a12`:
+environment containing `fastsim==0.1.0a15`:
 
 ```bash
 python -m pip install \
@@ -106,6 +106,7 @@ config:
   scheduling:
     mode: receding_horizon
     inference_timeout_s: 2.0
+    execution_timeout_s: null
     poll_interval_s: 0.001
     trigger_after_applied_frames: 20
     horizon_frames: 40
@@ -147,23 +148,36 @@ mismatch fails before inference begins.
 Two scheduling modes are implemented:
 
 - `sequential` waits for the active chunk to reach a terminal result before the next
-  inference request;
+  inference request. `execution_timeout_s: null` permits an intentionally long
+  chunk; set a positive value only when the application needs a wall-clock limit;
 - `receding_horizon` requests a successor when canonical
-  `ChunkProgress.applied_frames` reaches the configured trigger, then uses Core's
-  replacement operation and verifies the predecessor terminal evidence.
+  `ChunkProgress.applied_frames` reaches or crosses the configured trigger, then
+  uses Core's replacement operation and verifies that the predecessor was preempted
+  after the threshold and before its full horizon.
 
-At most one inference request is in flight. Generation changes cancel and discard
-old work before a new observation is requested. Remote monotonic timestamps are
+At most one inference request is in flight. The one-millisecond scheduler loop reads
+only the immutable control progress ticket; it does not repeatedly request a full
+observation. The Host takes a generation fence before Adapter decode and another
+after decode, so a reset during synchronous decoding cleanly discards the stale
+response before any chunk is built or submitted. Remote monotonic timestamps are
 diagnostic only; deadline and control provenance use the Host's local receive time.
 Transport open, request, and close operations are bounded. A remote exit or timeout
 cancels only Model-owned execution and does not close a shared control session.
 
+FastSim Core `0.1.0a15` does not yet expose an awaitable progress threshold or a
+lightweight generation-change event to control producers. Consequently, progress
+uses bounded ticket polling, and a reset during an outstanding remote request is
+noticed when that request returns or reaches its inference deadline. This avoids
+expensive observation polling while preserving the generation fence. A future Core
+event can replace this compatibility path without changing Adapter or Transport SPI.
+
 ## Verification scope
 
 The deterministic reference vertical verifies an independent fake remote process,
-exact 40-to-20 horizon replacement, reset fencing, timeout and remote-exit cleanup,
-installed Adapter/Transport discovery, and canonical FastSim control admission. It
-does not claim that a real learned model or model runtime has been validated.
+40-to-20 horizon replacement, a deterministic 19-to-21 progress jump, reset fencing
+before and during decode, timeout and remote-exit cleanup, installed
+Adapter/Transport discovery, and canonical FastSim control admission. It does not
+claim that a real learned model or model runtime has been validated.
 
 See [Model Host conformance](docs/model-host-conformance.md) or the
 [简体中文版本](docs/model-host-conformance.zh-CN.md) for the evidence boundary.

@@ -1,12 +1,13 @@
 schema: fastsim-component/2
 id: plugin://fastsim/model
-version: 0.2.6
+version: 0.2.7
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
   scheduling:
     mode: receding_horizon
     inference_timeout_s: 2.0
+    execution_timeout_s: null
     poll_interval_s: 0.001
     trigger_after_applied_frames: 20
     horizon_frames: 40
@@ -17,7 +18,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-model
-      distribution_version: 0.2.6
+      distribution_version: 0.2.7
       entry_point: fastsim.model
       value: fastsim_plugin_model.factory:plugin_factory
     bindings:
@@ -61,6 +62,7 @@ config_schema:
       properties:
         mode: {type: string, enum: [sequential, receding_horizon]}
         inference_timeout_s: {type: number, exclusiveMinimum: 0}
+        execution_timeout_s: {}
         poll_interval_s: {type: number, exclusiveMinimum: 0}
         trigger_after_applied_frames: {type: integer, minimum: 1}
         horizon_frames: {type: integer, minimum: 1}
@@ -68,6 +70,7 @@ config_schema:
       required:
         - mode
         - inference_timeout_s
+        - execution_timeout_s
         - poll_interval_s
         - trigger_after_applied_frames
         - horizon_frames

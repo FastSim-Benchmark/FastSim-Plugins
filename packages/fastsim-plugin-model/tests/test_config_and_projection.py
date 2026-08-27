@@ -118,6 +118,7 @@ def test_config_is_expanded_locked_and_exact() -> None:
             "scheduling": {
                 "mode": "receding_horizon",
                 "inference_timeout_s": 2.0,
+                "execution_timeout_s": None,
                 "poll_interval_s": 0.001,
                 "trigger_after_applied_frames": 20,
                 "horizon_frames": 40,
@@ -126,6 +127,7 @@ def test_config_is_expanded_locked_and_exact() -> None:
         }
     )
     assert config is not None and config.scheduling.trigger_after_applied_frames == 20
+    assert config.scheduling.execution_timeout_s is None
     with pytest.raises(ModelConfigurationError, match="expanded and locked"):
         ModelHostConfig.from_mapping({"preset": "model-preset://example"})
 

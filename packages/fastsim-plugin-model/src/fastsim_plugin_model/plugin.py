@@ -312,7 +312,10 @@ class ModelPlugin:
                 raise PluginContractError("Model adapter requires observations outside the expanded Host authorization")
             kernel = ControlProducerKernel(
                 binding_instance=self._binding.instance,
-                options=ProducerKernelOptions(max_inflight=1),
+                options=ProducerKernelOptions(
+                    execution_timeout_s=config.scheduling.execution_timeout_s,
+                    max_inflight=1,
+                ),
             )
             kernel.prepare(context)
         except BaseException:
@@ -519,7 +522,7 @@ class ModelPlugin:
                 result = await self._required_kernel().wait_terminal(handle)
                 self._record_terminal(result)
                 return
-            trigger = await self._wait_for_exact_progress(handle, cycle.latest_context)
+            trigger = await self._wait_for_progress_trigger(handle, cycle.latest_context)
             if isinstance(trigger, _GenerationReset):
                 await self._cancel_active(handle)
                 handle = None
@@ -577,24 +580,16 @@ class ModelPlugin:
             name=f"fastsim-model-infer:{request.request_id}",
         )
         try:
-            while True:
-                remaining_s = (request.deadline_monotonic_ns - time.monotonic_ns()) / 1_000_000_000
-                if remaining_s <= 0.0:
-                    await self._cancel_inference_task(task, request.request_id)
-                    raise TimeoutError("model inference exceeded its canonical deadline")
-                done, _ = await asyncio.wait(
-                    (task,),
-                    timeout=min(self._required_config().scheduling.poll_interval_s, remaining_s),
-                )
-                if task in done:
-                    response = task.result()
-                    received_monotonic_ns = time.monotonic_ns()
-                    break
-                probe, update = await kernel.observe()
-                if update.changed or probe.generation != context.generation:
-                    await self._cancel_inference_task(task, request.request_id)
-                    self._status.stale_responses += 1
-                    return _GenerationReset(probe, update.token)
+            remaining_s = (request.deadline_monotonic_ns - time.monotonic_ns()) / 1_000_000_000
+            if remaining_s <= 0.0:
+                await self._cancel_inference_task(task, request.request_id)
+                raise TimeoutError("model inference exceeded its canonical deadline")
+            done, _ = await asyncio.wait((task,), timeout=remaining_s)
+            if task not in done:
+                await self._cancel_inference_task(task, request.request_id)
+                raise TimeoutError("model inference exceeded its canonical deadline")
+            response = task.result()
+            received_monotonic_ns = time.monotonic_ns()
             if received_monotonic_ns > request.deadline_monotonic_ns:
                 self._status.stale_responses += 1
                 raise TimeoutError("model inference response arrived after its canonical deadline")
@@ -620,6 +615,10 @@ class ModelPlugin:
                 },
             )
             self._validate_batch(batch, view)
+            post_decode, post_decode_update = await kernel.observe()
+            if post_decode_update.changed or post_decode.generation != context.generation:
+                self._status.stale_responses += 1
+                return _GenerationReset(post_decode, post_decode_update.token)
             self._status.responses += 1
             self._status.last_observation_id = view.observation_id
             self._status.last_response_id = response.response_id
@@ -627,7 +626,7 @@ class ModelPlugin:
             self._status.last_remote_produced_monotonic_ns = response.produced_monotonic_ns
             self._status.last_transport_received_monotonic_ns = received_monotonic_ns
             self._status.last_inference_latency_ms = (received_monotonic_ns - started) / 1_000_000
-            return _InferenceCycle(context, generation_token, batch, latest)
+            return _InferenceCycle(context, generation_token, batch, post_decode)
         finally:
             self._status.inflight_requests = 0
             if not task.done():
@@ -672,7 +671,8 @@ class ModelPlugin:
                 scheduling = self._required_config().scheduling
                 valid_preemption = (
                     predecessor.status is ChunkStatus.PREEMPTED
-                    and predecessor.applied_frames == scheduling.trigger_after_applied_frames
+                    and predecessor.applied_frames >= scheduling.trigger_after_applied_frames
+                    and predecessor.applied_frames < predecessor.planned_frames
                     and predecessor.planned_frames == scheduling.horizon_frames
                 )
                 if not valid_preemption:
@@ -681,7 +681,7 @@ class ModelPlugin:
                         cancelled = await kernel.cancel(replacement.replacement)
                         self._record_terminal(cancelled)
                     raise ModelProgressOverrun(
-                        "receding-horizon predecessor terminal evidence differs from exact trigger/horizon"
+                        "receding-horizon predecessor did not preempt at or after the trigger before its horizon"
                     )
                 handle = replacement.replacement
         except BaseException:
@@ -692,7 +692,7 @@ class ModelPlugin:
         self._status.active_chunk_id = handle.chunk_id
         return handle
 
-    async def _wait_for_exact_progress(
+    async def _wait_for_progress_trigger(
         self,
         handle: ExecutionHandle,
         context: ControlContext,
@@ -701,23 +701,19 @@ class ModelPlugin:
         trigger = self._required_config().scheduling.trigger_after_applied_frames
         while not self._stop_requested.is_set():
             progress = kernel.progress(handle)
-            if progress.applied_frames == trigger:
+            if progress.status in _TERMINAL:
+                latest, update = await kernel.observe()
+                result = await kernel.wait_terminal(handle)
+                self._record_terminal(result)
+                if update.changed or latest.generation != context.generation:
+                    return _GenerationReset(latest, update.token)
+                self._status.progress_overruns += 1
+                raise ModelProgressOverrun("model chunk became terminal before a successor could preempt it")
+            if progress.applied_frames >= trigger:
                 latest, update = await kernel.observe()
                 if update.changed or latest.generation != context.generation:
                     return _GenerationReset(latest, update.token)
                 return _ProgressTrigger(latest, update.token)
-            if progress.applied_frames > trigger:
-                self._status.progress_overruns += 1
-                raise ModelProgressOverrun(
-                    f"canonical applied-frame progress skipped trigger {trigger}: {progress.applied_frames}"
-                )
-            if progress.status in _TERMINAL:
-                result = await kernel.wait_terminal(handle)
-                self._record_terminal(result)
-                raise RuntimeError("model chunk became terminal before the receding-horizon trigger")
-            latest, update = await kernel.observe()
-            if update.changed or latest.generation != context.generation:
-                return _GenerationReset(latest, update.token)
             await asyncio.sleep(self._required_config().scheduling.poll_interval_s)
         raise asyncio.CancelledError
 
