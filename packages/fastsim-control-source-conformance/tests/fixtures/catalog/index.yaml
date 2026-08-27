@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  plugin://fixture/control-source:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: control-source.yaml
+        sha256: dffe9698271f6163834bf523944734673a361529e7e72952c95d5b26860aa17f

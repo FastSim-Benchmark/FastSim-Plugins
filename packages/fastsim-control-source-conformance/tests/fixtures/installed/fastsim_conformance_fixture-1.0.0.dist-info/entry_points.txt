@@ -1,0 +1,2 @@
+[fastsim.plugins]
+fixture.control-source = fixture_control_source:plugin_factory

@@ -1,0 +1,29 @@
+schema: fastsim-component/2
+id: plugin://fixture/control-source
+version: 1.0.0
+kind: plugin
+capabilities: [plugin.control_producer]
+defaults: {}
+semantics:
+  plugin:
+    role: control_producer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-conformance-fixture
+      distribution_version: 1.0.0
+      entry_point: fixture.control-source
+      value: fixture_control_source:plugin_factory
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    control:
+      target_discovery: bound_entities
+    services:
+      required: [control, control.targets]
+      optional: []
+config_schema:
+  type: object
+  additionalProperties: true
+variants:
+  "*": {}

@@ -12,6 +12,7 @@ from fastsim.plugins import (
     PluginBinding,
     PluginConformanceOptions,
     PluginConformanceReport,
+    PluginFactoryDescriptor,
     PluginFactoryProvenance,
     PluginService,
     PluginServices,
@@ -19,6 +20,7 @@ from fastsim.plugins import (
 )
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+__version__ = "0.1.7"
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,20 +34,15 @@ class InstalledControlSourceSpec:
     api_version: str = PLUGIN_API_VERSION
 
     def __post_init__(self) -> None:
-        if self.api_version != PLUGIN_API_VERSION:
-            raise ValueError("control-source spec API differs from FastSim public SPI")
-        if not all(
-            isinstance(value, str) and value
-            for value in (
-                self.plugin_id,
-                self.plugin_version,
-                self.distribution,
-                self.distribution_version,
-                self.entry_point,
-                self.entry_point_value,
+        try:
+            PluginFactoryDescriptor(
+                plugin_id=self.plugin_id,
+                plugin_version=self.plugin_version,
+                api_version=self.api_version,
             )
-        ):
-            raise ValueError("control-source spec fields must be non-empty strings")
+            _ = self.provenance
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid installed control-source spec: {exc}") from None
 
     @property
     def provenance(self) -> PluginFactoryProvenance:
@@ -116,6 +113,12 @@ def run_installed_control_source_conformance(
 
     if not isinstance(spec, InstalledControlSourceSpec):
         raise TypeError("conformance helper requires InstalledControlSourceSpec")
+    if not isinstance(binding, PluginBinding):
+        raise TypeError("conformance helper requires a canonical PluginBinding")
+    if binding.role != "control_producer":
+        raise ValueError("conformance helper requires a control_producer binding")
+    if (binding.plugin_id, binding.plugin_version) != (spec.plugin_id, spec.plugin_version):
+        raise ValueError("binding identity and version must match the installed control-source spec")
     return run_plugin_conformance(
         binding=binding,
         provenance=spec.provenance,
@@ -127,6 +130,7 @@ def run_installed_control_source_conformance(
 
 __all__ = (
     "InstalledControlSourceSpec",
+    "__version__",
     "make_control_source_binding",
     "run_installed_control_source_conformance",
 )
