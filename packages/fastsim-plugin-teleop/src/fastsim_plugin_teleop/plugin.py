@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol, TypeVar, cast
 
+from fastsim.api import EVENT_PUBLISH_SERVICE_ID, EventPublishService
 from fastsim.control import (
     ChunkExecutionPolicy,
     ChunkResult,
@@ -89,6 +90,8 @@ class TeleopStatus:
     replaced_chunks: int
     cancelled_chunks: int
     last_error_code: str | None
+    terminal_failure_source: str | None
+    terminal_failure_event_published: bool
     transitions: tuple[SafetyTransition, ...]
     active_orphaned_tasks: int
     orphaned_tasks_total: int
@@ -98,6 +101,7 @@ class TeleopStatus:
 @dataclass(frozen=True, slots=True)
 class _InputFault:
     code: str
+    error_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +120,12 @@ class _LateResultDisposed(RuntimeError):
 
 class _LateResultDisposalFailed(RuntimeError):
     pass
+
+
+class _MappingOperationFailed(RuntimeError):
+    def __init__(self, error_type: str) -> None:
+        self.error_type = error_type
+        super().__init__(f"Teleop Mapping operation failed with {error_type}")
 
 
 class _ProducerKernelPort(Protocol):
@@ -178,6 +188,7 @@ class TeleopPlugin:
         self._mapping_loader = load_mapping_factory if mapping_loader is None else mapping_loader
         self._driver: TeleopDeviceDriver | None = None
         self._mapping: TeleopMapping | None = None
+        self._events: EventPublishService | None = None
         self._queue: asyncio.Queue[_ReceivedFrame | _InputFault] = asyncio.Queue(maxsize=config.queue_capacity)
         self._tasks: tuple[asyncio.Task[None], ...] = ()
         self._safety = TeleopSafetyState.WAIT_NEUTRAL
@@ -197,6 +208,8 @@ class TeleopPlugin:
         self._replaced_chunks = 0
         self._cancelled_chunks = 0
         self._last_error_code: str | None = None
+        self._terminal_failure_source: str | None = None
+        self._terminal_failure_event_published = False
         self._stopping = False
         self._owned_tasks: set[asyncio.Task[object]] = set()
         self._orphaned_tasks: set[asyncio.Task[object]] = set()
@@ -230,6 +243,8 @@ class TeleopPlugin:
             replaced_chunks=self._replaced_chunks,
             cancelled_chunks=self._cancelled_chunks,
             last_error_code=self._last_error_code,
+            terminal_failure_source=self._terminal_failure_source,
+            terminal_failure_event_published=self._terminal_failure_event_published,
             transitions=tuple(self._transitions),
             active_orphaned_tasks=len(self._orphaned_tasks),
             orphaned_tasks_total=self._orphaned_tasks_total,
@@ -239,6 +254,10 @@ class TeleopPlugin:
     async def prepare(self, context: PluginRuntimeContext) -> None:
         if not isinstance(context, PluginRuntimeContext) or context.binding != self._binding:
             raise PluginContractError("Teleop runtime context differs from the factory binding")
+        events = context.services.require("event.publish")
+        if not isinstance(events, EventPublishService) or events.service_id != EVENT_PUBLISH_SERVICE_ID:
+            raise PluginContractError("event.publish has an incompatible public contract")
+        self._events = events
         self._kernel.prepare(context)
         driver: TeleopDeviceDriver | None = None
         mapping: TeleopMapping | None = None
@@ -272,6 +291,7 @@ class TeleopPlugin:
                     await self._close_mapping_instance(mapping)
             with suppress(BaseException):
                 await self._kernel.close()
+            self._events = None
             self._shutdown_sync_executor()
             raise
         self._driver = driver
@@ -370,6 +390,7 @@ class TeleopPlugin:
         except BaseException as error:
             failures.append(f"kernel_close:{type(error).__name__}")
         self._shutdown_sync_executor()
+        self._events = None
         self._record_cleanup_failures(failures)
         if failures:
             raise RuntimeError(f"Teleop Host close cleanup failed: {', '.join(failures)}") from None
@@ -389,10 +410,11 @@ class TeleopPlugin:
                 self._offer(_ReceivedFrame(frame, time.monotonic_ns()))
         except asyncio.CancelledError:
             raise
-        except Exception:
-            self._offer(_InputFault("driver_failed"))
+        except Exception as error:
+            self._offer(_InputFault("driver_failed", type(error).__name__))
 
     async def _processor_loop(self) -> None:
+        item: _ReceivedFrame | _InputFault | None = None
         try:
             while not self._stopping:
                 item = await self._queue.get()
@@ -403,22 +425,16 @@ class TeleopPlugin:
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            primary_error = self._last_error_code or f"host_failed:{type(error).__name__}"
-            self._connected = False
-            try:
-                await self._cancel_active()
-            except Exception as cancel_error:
-                primary_error += f";cancel_failed:{type(cancel_error).__name__}"
-                try:
-                    await self._kernel.stop()
-                except BaseException as stop_error:
-                    primary_error += f";kernel_stop_failed:{type(stop_error).__name__}"
-                    self._record_cleanup_failures([f"fault_kernel_stop:{type(stop_error).__name__}"])
-                else:
-                    self._active = None
-            self._last_error_code = primary_error
-            self._transition(TeleopSafetyState.FAILED, "host_exception", None)
-            self._stopping = True
+            if isinstance(error, _MappingOperationFailed):
+                source = "mapping"
+                primary_error = f"mapping_failed:{error.error_type}"
+            elif isinstance(item, _InputFault) and item.code in _TERMINAL_INPUT_FAULTS:
+                source = "driver"
+                primary_error = item.code if item.error_type is None else f"{item.code}:{item.error_type}"
+            else:
+                source = "host"
+                primary_error = self._last_error_code or f"host_failed:{type(error).__name__}"
+            await self._fail_background(source=source, error_code=primary_error)
 
     def _offer(self, item: DeviceFrame | _ReceivedFrame | _InputFault) -> None:
         if isinstance(item, DeviceFrame):
@@ -442,12 +458,12 @@ class TeleopPlugin:
         self._queue.put_nowait(_InputFault("queue_overflow") if terminal is None else terminal)
 
     async def _handle_fault(self, fault: _InputFault) -> None:
-        self._last_error_code = fault.code
+        error_code = fault.code if fault.error_type is None else f"{fault.code}:{fault.error_type}"
+        self._last_error_code = error_code
         self._connected = False
         await self._enter_wait_neutral(fault.code, None)
         if fault.code in _TERMINAL_INPUT_FAULTS:
-            self._transition(TeleopSafetyState.FAILED, fault.code, None)
-            self._stopping = True
+            self._record_terminal_failure(source="driver", error_code=error_code, reason=fault.code)
 
     async def _handle_frame(self, frame: DeviceFrame, host_received_monotonic_ns: int) -> None:
         now_ns = time.monotonic_ns()
@@ -543,15 +559,24 @@ class TeleopPlugin:
             return
         mapping = self._required_mapping()
         observation = _observation_view(context, mapping.descriptor.observation_channels)
-        batch = await self._await_sync_external(
-            lambda: mapping.map_frame(frame, observation),
-            name=f"fastsim-teleop-mapping-map:{self._binding.instance}",
-            timeout_s=self._config.operation_timeout_s,
-        )
+        try:
+            batch = await self._await_sync_external(
+                lambda: mapping.map_frame(frame, observation),
+                name=f"fastsim-teleop-mapping-map:{self._binding.instance}",
+                timeout_s=self._config.operation_timeout_s,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise _MappingOperationFailed(type(error).__name__) from error
+        _, after_mapping = await self._kernel.observe()
+        if after_mapping.changed:
+            await self._enter_wait_neutral("generation_changed_after_mapping", frame)
+            return
         if batch is None:
             return
         if not isinstance(batch, ControlIntentBatch):
-            raise TypeError("Teleop Mapping returned a non-canonical intent batch")
+            raise _MappingOperationFailed("TypeError")
         received_monotonic_ns = time.monotonic_ns()
         batch = replace(
             batch,
@@ -565,7 +590,10 @@ class TeleopPlugin:
         if not frame.buttons[self._config.deadman_signal] or self._safety is not TeleopSafetyState.ARMED:
             self._rejected_frames += 1
             return
-        _validate_batch(batch, context, mapping)
+        try:
+            _validate_batch(batch, context, mapping)
+        except Exception as error:
+            raise _MappingOperationFailed(type(error).__name__) from error
         candidate = _candidate(batch, context)
         chunk = self._kernel.build(candidate, generation_token=update.token)
         if self._active is None:
@@ -575,6 +603,44 @@ class TeleopPlugin:
             replacement = await self._kernel.replace(self._active, chunk)
             self._active = replacement.replacement
             self._replaced_chunks += 1
+
+    async def _fail_background(self, *, source: str, error_code: str) -> None:
+        self._connected = False
+        try:
+            await self._cancel_active()
+        except Exception as cancel_error:
+            error_code += f";cancel_failed:{type(cancel_error).__name__}"
+            try:
+                await self._kernel.stop()
+            except BaseException as stop_error:
+                error_code += f";kernel_stop_failed:{type(stop_error).__name__}"
+                self._record_cleanup_failures([f"fault_kernel_stop:{type(stop_error).__name__}"])
+            else:
+                self._active = None
+        self._record_terminal_failure(source=source, error_code=error_code, reason=f"{source}_terminal_failure")
+
+    def _record_terminal_failure(self, *, source: str, error_code: str, reason: str) -> None:
+        self._last_error_code = error_code
+        self._terminal_failure_source = source
+        self._transition(TeleopSafetyState.FAILED, reason, None)
+        self._stopping = True
+        publisher = self._events
+        if publisher is None or self._terminal_failure_event_published:
+            return
+        try:
+            publisher.publish(
+                "teleop.terminal_failure",
+                {
+                    "error_code": error_code,
+                    "run_termination_supported": False,
+                    "safety": TeleopSafetyState.FAILED.value,
+                    "source": source,
+                },
+            )
+        except Exception as error:
+            self._record_cleanup_failures([f"event_publish:{type(error).__name__}"])
+        else:
+            self._terminal_failure_event_published = True
 
     async def _reject_to_wait(self, reason: str, frame: DeviceFrame) -> None:
         self._rejected_frames += 1

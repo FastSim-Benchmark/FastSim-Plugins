@@ -42,6 +42,10 @@ class DeterministicReferenceModelService:
         self._delay_first_s = _non_negative_float(delay_first_s, "delay_first_s")
         self._peer_clock_ns = _positive_int(peer_clock_start_ns, "peer_clock_start_ns")
         self._server: asyncio.Server | None = None
+        self._handlers: set[asyncio.Task[None]] = set()
+        self._writers: set[asyncio.StreamWriter] = set()
+        self._closing = False
+        self._connection_sequence = 0
         self._requests = 0
         self._received_requests = 0
 
@@ -60,8 +64,9 @@ class DeterministicReferenceModelService:
     async def start(self) -> None:
         if self._server is not None:
             return
+        self._closing = False
         self._server = await asyncio.start_server(
-            self._handle,
+            self._accept,
             self._host,
             self._port,
             limit=self._max_message_bytes + 1,
@@ -70,10 +75,40 @@ class DeterministicReferenceModelService:
     async def close(self) -> None:
         server = self._server
         self._server = None
-        if server is None:
+        self._closing = True
+        if server is not None:
+            server.close()
+            await server.wait_closed()
+        writers = tuple(self._writers)
+        for writer in writers:
+            writer.close()
+        if writers:
+            await asyncio.gather(*(writer.wait_closed() for writer in writers), return_exceptions=True)
+        handlers = tuple(self._handlers)
+        for task in handlers:
+            if not task.done():
+                task.cancel()
+        if handlers:
+            await asyncio.gather(*handlers, return_exceptions=True)
+        self._handlers.difference_update(handlers)
+
+    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._closing:
+            writer.close()
             return
-        server.close()
-        await server.wait_closed()
+        self._connection_sequence += 1
+        self._writers.add(writer)
+        task = asyncio.create_task(
+            self._handle(reader, writer),
+            name=f"fastsim-reference-model-client-{self._connection_sequence}",
+        )
+        self._handlers.add(task)
+        task.add_done_callback(self._handler_done)
+
+    def _handler_done(self, task: asyncio.Task[None]) -> None:
+        self._handlers.discard(task)
+        with suppress(asyncio.CancelledError, Exception):
+            task.exception()
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -108,6 +143,7 @@ class DeterministicReferenceModelService:
         except (ConnectionError, OSError, ValueError, json.JSONDecodeError):
             return
         finally:
+            self._writers.discard(writer)
             writer.close()
             with suppress(Exception):
                 await writer.wait_closed()

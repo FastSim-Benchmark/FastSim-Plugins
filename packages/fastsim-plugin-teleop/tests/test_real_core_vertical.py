@@ -213,6 +213,17 @@ class _Targets:
         return self.target
 
 
+class _Events:
+    service_id = "fastsim.event.publish@1"
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Mapping[str, object]]] = []
+
+    def publish(self, topic: str, payload: Mapping[str, object] | None = None) -> object:
+        self.events.append((topic, {} if payload is None else dict(payload)))
+        return object()
+
+
 def _pose(x: float = 0.0) -> dict[str, object]:
     return {
         "frame": "device",
@@ -427,11 +438,18 @@ def test_virtual_teleop_full_safety_sequence_drives_droid_through_real_core_exec
             driver_loader=lambda _selection: driver_factory(),
             mapping_loader=lambda _selection: mapping_factory(),
         )
+        events = _Events()
         context = PluginRuntimeContext(
             "run-teleop-core",
             "b" * 64,
             binding,
-            PluginServices({"control": _ControlService(session), "control.targets": _Targets()}),
+            PluginServices(
+                {
+                    "control": _ControlService(session),
+                    "control.targets": _Targets(),
+                    "event.publish": events,
+                }
+            ),
         )
         try:
             await plugin.prepare(context)
@@ -554,11 +572,18 @@ def test_mapping_failure_cancels_only_the_host_chunk_without_closing_its_core_se
             driver_loader=lambda _selection: driver_factory(),
             mapping_loader=lambda _selection: _FailingMappingFactory(),
         )
+        events = _Events()
         context = PluginRuntimeContext(
             "run-teleop-fail-safe",
             "c" * 64,
             binding,
-            PluginServices({"control": _ControlService(session), "control.targets": _Targets()}),
+            PluginServices(
+                {
+                    "control": _ControlService(session),
+                    "control.targets": _Targets(),
+                    "event.publish": events,
+                }
+            ),
         )
         try:
             await plugin.prepare(context)
@@ -572,7 +597,20 @@ def test_mapping_failure_cancels_only_the_host_chunk_without_closing_its_core_se
             assert failed.safety is TeleopSafetyState.FAILED
             assert failed.submitted_chunks == 1
             assert failed.cancelled_chunks == 1
-            assert failed.last_error_code == "host_failed:RuntimeError"
+            assert failed.last_error_code == "mapping_failed:RuntimeError"
+            assert failed.terminal_failure_source == "mapping"
+            assert failed.terminal_failure_event_published is True
+            assert events.events == [
+                (
+                    "teleop.terminal_failure",
+                    {
+                        "error_code": "mapping_failed:RuntimeError",
+                        "run_termination_supported": False,
+                        "safety": "failed",
+                        "source": "mapping",
+                    },
+                )
+            ]
             assert not session.closed
             await session.heartbeat(1.0)
 

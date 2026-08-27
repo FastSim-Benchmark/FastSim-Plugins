@@ -35,7 +35,8 @@ _DESCRIPTOR = ModelAdapterDescriptor(
             "frame_dt_s": {"type": "number", "exclusiveMinimum": 0.0},
             "joint_indices": {
                 "type": "array",
-                "minItems": 1,
+                "minItems": 7,
+                "maxItems": 7,
                 "uniqueItems": True,
                 "items": {"type": "integer", "minimum": 0},
             },
@@ -88,8 +89,8 @@ class ReferenceJointAdapter:
         if not isinstance(indices, Sequence) or isinstance(indices, (str, bytes)):
             raise ValueError("joint_indices must be a sequence")
         self._joint_indices = tuple(_bounded_int(item, "joint index", 0, 65_535) for item in indices)
-        if not self._joint_indices or len(set(self._joint_indices)) != len(self._joint_indices):
-            raise ValueError("joint_indices must be non-empty and unique")
+        if len(self._joint_indices) != 7 or len(set(self._joint_indices)) != 7:
+            raise ValueError("joint_indices must contain exactly seven unique indexes")
         self._request_index = 0
         self._run_id: str | None = None
         self._generation: int | None = None
@@ -178,6 +179,8 @@ class ReferenceJointAdapter:
             if not isinstance(units_raw, Sequence) or isinstance(units_raw, (str, bytes)):
                 raise ValueError("reference response units must be a sequence")
             units = tuple(_text(unit, "frame unit") for unit in units_raw)
+            if len(values) != len(self._joint_indices) or len(units) != len(self._joint_indices):
+                raise ValueError("reference response frame must contain exactly seven values and units")
             expected_time = index * self._frame_dt_s
             actual_time = _non_negative_float(raw["time_from_start_s"], "frame time")
             if not math.isclose(actual_time, expected_time, rel_tol=0.0, abs_tol=1e-12):

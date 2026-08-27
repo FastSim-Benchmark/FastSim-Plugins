@@ -1,21 +1,21 @@
 # FastSim Teleop Host
 
-`fastsim-plugin-teleop` `0.2.6` is the stable Teleop Host for FastSim Core
-`0.1.0a12`. It composes two independently installable interfaces:
+`fastsim-plugin-teleop` `0.2.7` is the stable Teleop Host for FastSim Core
+`0.1.0a15`. It composes two independently installable interfaces:
 
 - a Device Driver emits immutable `DeviceFrame@1` values;
 - a Mapping converts device frames and authorized observations into an
   authority-free `ControlIntentBatch@1`.
 
 Only the Host projects canonical observations, validates declared output
-capabilities, lowers intents with Control Producer Kit `0.2.6`, and submits or
+capabilities, lowers intents with Control Producer Kit `0.2.7`, and submits or
 cancels canonical FastSim `ControlChunk` execution. A Driver or Mapping cannot
 access a FastSim control session or simulator-native handle.
 
 ## Install the virtual reference
 
 Install the Host, SPI packages, and virtual reference into an environment containing
-`fastsim==0.1.0a12`:
+`fastsim==0.1.0a15`:
 
 ```bash
 python -m pip install \
@@ -55,13 +55,13 @@ generated lock for each selected subcomponent has this shape:
 ```yaml
 schema: fastsim-config-component-lock/1
 identity: teleop-driver://fastsim/virtual
-version: 0.1.6
+version: 0.1.7
 variant: "*"
 manifest_sha256: <64 lowercase hexadecimal characters>
 api_version: fastsim-teleop-driver/1
 capability_digest: sha256:<64 lowercase hexadecimal characters>
 distribution: fastsim-teleop-virtual-reference
-distribution_version: 0.1.6
+distribution_version: 0.1.7
 entry_point_group: fastsim.teleop_drivers
 entry_point_name: fastsim.virtual
 entry_point_value: fastsim_teleop_virtual_reference:driver_factory
@@ -97,6 +97,16 @@ that epoch are rejected; only a higher connection epoch can start the neutral an
 re-arm sequence. Device frames, status history, and external calls are bounded. The
 Host uses a local receive clock for freshness decisions and does not import
 unselected device SDKs or Mapping packages.
+
+The Host fences the generation again after every Mapping call. If reset happens
+while Mapping code is running, the completed result is discarded, the Mapping is
+reset, and safety returns to `WAIT_NEUTRAL`; stale work is never submitted.
+
+Terminal Driver or Mapping failures remain visible through `TeleopStatus` and one
+`teleop.terminal_failure` event. FastSim Core `0.1.0a15` does not grant plugins a
+public Run-termination service, so the event explicitly reports
+`run_termination_supported: false`. The application or Plugin Host must decide when
+to stop the Run; the Teleop Host still fails closed and submits no further control.
 
 ## Verification scope
 

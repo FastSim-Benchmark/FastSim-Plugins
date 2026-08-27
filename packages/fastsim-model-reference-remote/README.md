@@ -1,6 +1,6 @@
 # FastSim deterministic remote-model reference
 
-Release `0.1.6` is an installable conformance fixture for Model Host `0.2.6`, not a
+Release `0.1.7` is an installable conformance fixture for Model Host `0.2.7`, not a
 learned model. It publishes one semantic joint adapter, one bounded TCP transport,
 and an independently launched deterministic service. The service receives only
 versioned inference envelopes and returns 40-frame action payloads. It does not
@@ -12,11 +12,14 @@ Start the independent service with:
 fastsim-reference-model-service --host 127.0.0.1 --port 9000
 ```
 
-The reference adapter projects seven configured arm indices from a canonical DROID
-joint observation. The service interpolates from those observed joints to a
+The reference adapter, component schema, and service share one exact seven-axis
+output contract. The adapter projects seven configured arm indices from a canonical
+DROID joint observation. The service interpolates from those observed joints to a
 deterministic target and returns semantic action data; the Model Host performs all
 FastSim target resolution and control admission.
 
 `--delay-first-s` is available only for reset/cancellation conformance tests. The
 service also uses an intentionally independent, deterministic peer monotonic clock,
 proving that a Host cannot compare a remote timestamp with its own deadline clock.
+Closing the service closes every accepted connection, waits for each handler, and
+delivers EOF to connected clients before returning.

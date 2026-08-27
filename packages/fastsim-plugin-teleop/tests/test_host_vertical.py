@@ -4,6 +4,7 @@ import asyncio
 import os
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -136,6 +137,25 @@ class _CanonicalKernel:
         self.lifecycle.closed()
 
 
+class _GenerationChangeKernel(_CanonicalKernel):
+    async def observe(self) -> tuple[ControlContext, GenerationUpdate]:
+        self.sequence += 1
+        generation = 1 if self.sequence == 1 else 2
+        context = _context(self.sequence, generation=generation)
+        return context, self.fence.update(context)
+
+
+class _EventPublisher:
+    service_id = "fastsim.event.publish@1"
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Mapping[str, object]]] = []
+
+    def publish(self, topic: str, payload: Mapping[str, object] | None = None) -> object:
+        self.events.append((topic, {} if payload is None else dict(payload)))
+        return object()
+
+
 class _PeerClockMapping:
     def __init__(self, config: object) -> None:
         assert isinstance(config, dict)
@@ -214,6 +234,36 @@ class _CancellationResistantDriverFactory:
     def create(self, config):
         del config
         return self._driver
+
+
+class _FailingDriver:
+    @property
+    def descriptor(self):
+        return driver_factory().descriptor
+
+    @property
+    def health(self) -> DriverHealth:
+        return DriverHealth("virtual.1", True, 1, None, 0, 0)
+
+    async def open(self) -> None:
+        return None
+
+    async def read_frame(self, timeout_s: float) -> DeviceFrame:
+        del timeout_s
+        raise RuntimeError("injected Driver failure")
+
+    async def close(self) -> None:
+        return None
+
+
+class _FailingDriverFactory:
+    @property
+    def descriptor(self):
+        return driver_factory().descriptor
+
+    def create(self, config):
+        del config
+        return _FailingDriver()
 
 
 class _PeerClockDriver:
@@ -334,7 +384,7 @@ def _result(handle: ExecutionHandle, status: ChunkStatus) -> ChunkResult:
     )
 
 
-def _context(sequence: int) -> ControlContext:
+def _context(sequence: int, *, generation: int = 1) -> ControlContext:
     captured = time.monotonic_ns()
     tick = sequence
     sim_time = sequence / 100.0
@@ -351,7 +401,7 @@ def _context(sequence: int) -> ControlContext:
         provider="unirobosim.isaaclab",
         provider_version="1.0.0",
         run_id="run-teleop",
-        generation=1,
+        generation=generation,
         sim_tick=tick,
         sim_time_s=sim_time,
         sequence=sequence,
@@ -361,7 +411,7 @@ def _context(sequence: int) -> ControlContext:
     )
     observation = ObservationSnapshot(
         "run-teleop",
-        1,
+        generation,
         tick,
         sim_time,
         sequence,
@@ -371,7 +421,7 @@ def _context(sequence: int) -> ControlContext:
     )
     world = WorldStateSnapshot(
         "run-teleop",
-        1,
+        generation,
         tick,
         sim_time,
         sequence,
@@ -381,10 +431,10 @@ def _context(sequence: int) -> ControlContext:
     )
     return ControlContext(
         "run-teleop",
-        1,
+        generation,
         world,
         observation,
-        WorldDependencyStamp(1, "scene-1", "collision-1"),
+        WorldDependencyStamp(generation, "scene-1", "collision-1"),
         ("robot.joint_position",),
     )
 
@@ -543,7 +593,9 @@ def test_virtual_input_covers_deadman_watchdog_disconnect_reconnect_and_rollback
         )
         before_threads = threading.active_count()
         before_fds = len(os.listdir("/proc/self/fd"))
-        context = PluginRuntimeContext("run-teleop", "b" * 64, binding, PluginServices())
+        context = PluginRuntimeContext(
+            "run-teleop", "b" * 64, binding, PluginServices({"event.publish": _EventPublisher()})
+        )
         await plugin.prepare(context)
         await plugin.start()
         await _wait_until(lambda: plugin.status.submitted_chunks >= 5)
@@ -620,7 +672,9 @@ def test_host_replaces_mapping_peer_clock_with_its_local_receive_clock() -> None
             driver_loader=lambda _selection: driver_factory(),
             mapping_loader=lambda _selection: _PeerClockMappingFactory(),
         )
-        context = PluginRuntimeContext("run-teleop", "d" * 64, binding, PluginServices())
+        context = PluginRuntimeContext(
+            "run-teleop", "d" * 64, binding, PluginServices({"event.publish": _EventPublisher()})
+        )
         try:
             await plugin.prepare(context)
             before = time.monotonic_ns()
@@ -638,6 +692,39 @@ def test_host_replaces_mapping_peer_clock_with_its_local_receive_clock() -> None
     asyncio.run(scenario())
 
 
+def test_generation_change_during_mapping_discards_the_old_result_without_failing_the_host() -> None:
+    async def scenario() -> None:
+        kernel = _GenerationChangeKernel()
+        binding = _binding(_config([_frame(1), _frame(2), _frame(3, deadman=True)]))
+        plugin = TeleopPlugin(
+            binding,
+            kernel=kernel,
+            driver_loader=lambda _selection: driver_factory(),
+            mapping_loader=lambda _selection: mapping_factory(),
+        )
+        context = PluginRuntimeContext(
+            "run-teleop", "7" * 64, binding, PluginServices({"event.publish": _EventPublisher()})
+        )
+        try:
+            await plugin.prepare(context)
+            await plugin.start()
+            await _wait_until(
+                lambda: (
+                    plugin.status.submitted_chunks > 0
+                    or "generation_changed_after_mapping" in tuple(item.reason for item in plugin.status.transitions)
+                )
+            )
+            assert kernel.sequence == 2
+            assert kernel.chunks == []
+            assert plugin.status.safety is TeleopSafetyState.WAIT_NEUTRAL
+            assert "generation_changed_after_mapping" in tuple(item.reason for item in plugin.status.transitions)
+        finally:
+            await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
+            await plugin.close()
+
+    asyncio.run(scenario())
+
+
 def test_host_uses_local_receive_clock_for_peer_device_freshness() -> None:
     async def scenario() -> None:
         kernel = _CanonicalKernel()
@@ -648,7 +735,9 @@ def test_host_uses_local_receive_clock_for_peer_device_freshness() -> None:
             driver_loader=lambda _selection: _PeerClockDriverFactory(),
             mapping_loader=lambda _selection: mapping_factory(),
         )
-        context = PluginRuntimeContext("run-teleop", "f" * 64, binding, PluginServices())
+        context = PluginRuntimeContext(
+            "run-teleop", "f" * 64, binding, PluginServices({"event.publish": _EventPublisher()})
+        )
         try:
             await plugin.prepare(context)
             before = time.monotonic_ns()
@@ -678,7 +767,9 @@ def test_cancel_failure_escalates_to_kernel_stop_instead_of_leaving_control_star
             driver_loader=lambda _selection: driver_factory(),
             mapping_loader=lambda _selection: mapping_factory(),
         )
-        context = PluginRuntimeContext("run-teleop", "1" * 64, binding, PluginServices())
+        context = PluginRuntimeContext(
+            "run-teleop", "1" * 64, binding, PluginServices({"event.publish": _EventPublisher()})
+        )
         await plugin.prepare(context)
         await plugin.start()
         await _wait_until(lambda: plugin.status.submitted_chunks == 1)
@@ -711,16 +802,33 @@ def test_synchronous_mapping_call_is_bounded_without_blocking_the_host_loop() ->
             driver_loader=lambda _selection: driver_factory(),
             mapping_loader=lambda _selection: _BlockingMappingFactory(release),
         )
-        context = PluginRuntimeContext("run-teleop", "2" * 64, binding, PluginServices())
+        events = _EventPublisher()
+        context = PluginRuntimeContext(
+            "run-teleop",
+            "2" * 64,
+            binding,
+            PluginServices({"event.publish": events}),
+        )
         try:
             await plugin.prepare(context)
             started = asyncio.get_running_loop().time()
             await plugin.start()
             await _wait_until(lambda: plugin.status.safety is TeleopSafetyState.FAILED)
             assert asyncio.get_running_loop().time() - started < 0.2
-            assert plugin.status.last_error_code == "host_failed:TimeoutError"
+            assert plugin.status.last_error_code == "mapping_failed:TimeoutError"
             assert plugin.status.active_orphaned_tasks == 1
             assert plugin.status.orphaned_tasks_total == 1
+            assert events.events == [
+                (
+                    "teleop.terminal_failure",
+                    {
+                        "error_code": "mapping_failed:TimeoutError",
+                        "run_termination_supported": False,
+                        "safety": "failed",
+                        "source": "mapping",
+                    },
+                )
+            ]
         finally:
             release.set()
         await _wait_until(lambda: plugin.status.active_orphaned_tasks == 0)
@@ -840,7 +948,13 @@ def test_unresponsive_driver_read_fails_closed_and_reports_its_orphan() -> None:
             driver_loader=lambda _selection: _CancellationResistantDriverFactory(driver),
             mapping_loader=lambda _selection: mapping_factory(),
         )
-        context = PluginRuntimeContext("run-teleop", "e" * 64, binding, PluginServices())
+        events = _EventPublisher()
+        context = PluginRuntimeContext(
+            "run-teleop",
+            "e" * 64,
+            binding,
+            PluginServices({"event.publish": events}),
+        )
         try:
             await plugin.prepare(context)
             await plugin.start()
@@ -848,10 +962,61 @@ def test_unresponsive_driver_read_fails_closed_and_reports_its_orphan() -> None:
             assert plugin.status.last_error_code == "driver_read_unresponsive"
             assert plugin.status.active_orphaned_tasks == 1
             assert plugin.status.orphaned_tasks_total == 1
+            assert events.events == [
+                (
+                    "teleop.terminal_failure",
+                    {
+                        "error_code": "driver_read_unresponsive",
+                        "run_termination_supported": False,
+                        "safety": "failed",
+                        "source": "driver",
+                    },
+                )
+            ]
         finally:
             driver.release.set()
         await _wait_until(lambda: plugin.status.active_orphaned_tasks == 0)
         assert plugin.status.orphaned_tasks_total == 1
+        await plugin.stop(PluginStopReason.FAILED)
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_driver_exception_reports_exact_terminal_status_and_event() -> None:
+    async def scenario() -> None:
+        binding = _binding(_config([_frame(1)]))
+        events = _EventPublisher()
+        plugin = TeleopPlugin(
+            binding,
+            kernel=_CanonicalKernel(),
+            driver_loader=lambda _selection: _FailingDriverFactory(),
+            mapping_loader=lambda _selection: mapping_factory(),
+        )
+        context = PluginRuntimeContext(
+            "run-teleop",
+            "8" * 64,
+            binding,
+            PluginServices({"event.publish": events}),
+        )
+        await plugin.prepare(context)
+        await plugin.start()
+        await _wait_until(lambda: plugin.status.safety is TeleopSafetyState.FAILED)
+        status = plugin.status
+        assert status.last_error_code == "driver_failed:RuntimeError"
+        assert status.terminal_failure_source == "driver"
+        assert status.terminal_failure_event_published is True
+        assert events.events == [
+            (
+                "teleop.terminal_failure",
+                {
+                    "error_code": "driver_failed:RuntimeError",
+                    "run_termination_supported": False,
+                    "safety": "failed",
+                    "source": "driver",
+                },
+            )
+        ]
         await plugin.stop(PluginStopReason.FAILED)
         await plugin.close()
 

@@ -1,0 +1,85 @@
+schema: fastsim-component/2
+id: plugin://fastsim/teleop
+version: 0.2.6
+kind: plugin
+capabilities: [plugin.control_producer]
+defaults:
+  deadman: {signal: button.deadman, watchdog_ms: 150, neutral_epsilon: 0.001}
+  queues: {device_frames: 8}
+  runtime:
+    operation_timeout_s: 5.0
+    cleanup_timeout_s: 5.0
+    heartbeat_interval_s: 0.5
+    task_shutdown_timeout_s: 2.0
+semantics:
+  plugin:
+    role: control_producer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-teleop
+      distribution_version: 0.2.6
+      entry_point: fastsim.teleop
+      value: fastsim_plugin_teleop.factory:plugin_factory
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    control:
+      target_discovery: bound_entities
+    configuration:
+      schema: fastsim-plugin-configuration/1
+      components: [device, mapping]
+    observation_demand:
+      selectors: [observations.channels.*]
+      expansion:
+        selector: observations.mode
+        values: {explicit: none}
+    services:
+      required: [control, control.targets]
+      optional: []
+    session:
+      defaults:
+        freshness: {max_observation_age_sim_s: 0.1}
+        heartbeat: {timeout_s: 1.0}
+        lease: {timeout_s: 2.0}
+config_schema:
+  type: object
+  properties:
+    device: {type: object, additionalProperties: true}
+    mapping: {type: object, additionalProperties: true}
+    deadman:
+      type: object
+      properties:
+        signal: {type: string}
+        watchdog_ms: {type: number, exclusiveMinimum: 0}
+        neutral_epsilon: {type: number, minimum: 0, maximum: 1}
+      required: [signal, watchdog_ms, neutral_epsilon]
+      additionalProperties: false
+    observations:
+      type: object
+      properties:
+        mode: {type: string, enum: [explicit]}
+        channels:
+          type: object
+          additionalProperties: {type: string}
+      required: [mode, channels]
+      additionalProperties: false
+    queues:
+      type: object
+      properties:
+        device_frames: {type: integer, minimum: 1, maximum: 4096}
+      required: [device_frames]
+      additionalProperties: false
+    runtime:
+      type: object
+      properties:
+        operation_timeout_s: {type: number, exclusiveMinimum: 0}
+        cleanup_timeout_s: {type: number, exclusiveMinimum: 0}
+        heartbeat_interval_s: {type: number, exclusiveMinimum: 0}
+        task_shutdown_timeout_s: {type: number, exclusiveMinimum: 0}
+      required: [operation_timeout_s, cleanup_timeout_s, heartbeat_interval_s, task_shutdown_timeout_s]
+      additionalProperties: false
+  required: [device, mapping, deadman, observations, queues, runtime]
+  additionalProperties: false
+variants:
+  "*": {}

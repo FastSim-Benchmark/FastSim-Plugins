@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/teleop
-version: 0.2.6
+version: 0.2.7
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -17,7 +17,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-teleop
-      distribution_version: 0.2.6
+      distribution_version: 0.2.7
       entry_point: fastsim.teleop
       value: fastsim_plugin_teleop.factory:plugin_factory
     bindings:
@@ -35,7 +35,7 @@ semantics:
         selector: observations.mode
         values: {explicit: none}
     services:
-      required: [control, control.targets]
+      required: [control, control.targets, event.publish]
       optional: []
     session:
       defaults:

@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping
 from contextlib import suppress
 
+import pytest
 from fastsim_control_source_spi import ObservationChannel, ObservationView
 from fastsim_model_transport_spi import InferenceResponse
 
@@ -17,7 +18,7 @@ from fastsim_model_reference_remote.transport import ReferenceTcpTransport
 from fastsim_model_reference_remote.wire import request_from_mapping, response_to_mapping
 
 
-def test_catalog_preserves_released_components_and_publishes_a12_preset() -> None:
+def test_catalog_preserves_released_components_and_publishes_model_host_027_preset() -> None:
     catalog = component_index().parent
     expected = {
         "adapter-0.1.0.yaml": "a8d8a6611a281529094ed72d7edc66d80cf506f50eacd277b173fcaf5316985d",
@@ -26,28 +27,34 @@ def test_catalog_preserves_released_components_and_publishes_a12_preset() -> Non
         "adapter-0.1.3.yaml": "0f8cecef6ab9875d3284073a964d91739849f0180a05333334dc12f0e75381b7",
         "adapter-0.1.4.yaml": "53230fac2ebe567bc5f08eed3e83d3b7ac0063d5892ff11bfcaa5051a5d921f1",
         "adapter-0.1.5.yaml": "1e66225827b87bfcb0c5494792a6213bcc9f7af993dd7e015fafc557bdf5546c",
-        "adapter.yaml": "d9469b8b533e0b8cefa4e7a178a0cb0bc734e0c459a57f12f5926698e1c23908",
+        "adapter-0.1.6.yaml": "d9469b8b533e0b8cefa4e7a178a0cb0bc734e0c459a57f12f5926698e1c23908",
+        "adapter.yaml": "4ec230fe5c12ec221edb9d46769973b6df731b5d299e525a1cf3117b1ce6f1b7",
         "transport-0.1.0.yaml": "b773f4ec5aa26116090ff045b945d416b69396c64cf46a8cc46a2a3e87c4a0ce",
         "transport-0.1.1.yaml": "521f94cb9afc14099bf0def0ba6c028b5a4754e19a49af3283b7ea4b93d37d5f",
         "transport-0.1.2.yaml": "55f7a3490ac48505141b980c4d3295e1e88251a020e1cc80c0ccae5db9964cd4",
         "transport-0.1.3.yaml": "21042289cfa7df587435b4cc90954a1c16b20b8a9cc705181107ce788145a7c3",
         "transport-0.1.4.yaml": "4063f06b963423d84d27005fcdc94d8c93b74b4edb3a8392b75649bb4a968133",
         "transport-0.1.5.yaml": "0f44bbaa31ae82a6d8a3c81fd585d6c6eb7ce274f37a0461b176c52c98a3a03f",
-        "transport.yaml": "74bae9abbac98fd30166c50fe20fee32564564cf65b1c64bf70a772fa7aa7202",
+        "transport-0.1.6.yaml": "74bae9abbac98fd30166c50fe20fee32564564cf65b1c64bf70a772fa7aa7202",
+        "transport.yaml": "892fcd25a87e2beb997571b1647a96de34b7fe1d88fa4413979b34c279f9b473",
         "preset-0.1.0.yaml": "247c75e0c5f0767c09f328f4eccb9f1d95db1e1d58cfcf01d13e29833ad3ee1a",
         "preset-0.1.1.yaml": "66493a5058e2429a44aa6f6c644599220d5e7a0368325b422170e1348d29952d",
         "preset-0.1.2.yaml": "b34579acccb26447f232064d861d3687d81d2cdd89d157197a9d13d97d68a5a4",
         "preset-0.1.3.yaml": "e5c3a16e35ee6679c40051507f20e13d47ebd9cf68c148a294368961447ea7dc",
         "preset-0.1.4.yaml": "eb27cc8bcbf9301e11d9fb433265c60d3ca582c680323d9613ddbe7e89d06f83",
         "preset-0.1.5.yaml": "2fad036c51a669f22107cb146567224386d340f98368e19adcc2f8cb4ea60ce5",
-        "preset.yaml": "723e26caba0a95e5b88e168f523a39ca2207303b0f3322d6117b46a7b062428b",
+        "preset-0.1.6.yaml": "723e26caba0a95e5b88e168f523a39ca2207303b0f3322d6117b46a7b062428b",
+        "preset.yaml": "c0e9cf477c67fd6a457f723f457cf5d0713df49acfa3837584a289892e0ae138",
     }
     index = component_index().read_text(encoding="utf-8")
     for name, digest in expected.items():
         assert hashlib.sha256((catalog / name).read_bytes()).hexdigest() == digest
         assert digest in index
     assert index.count("stable: 0.1.4") == 0
-    assert index.count("stable: 0.1.6") == 3
+    assert index.count("stable: 0.1.7") == 3
+    preset = (catalog / "preset.yaml").read_text(encoding="utf-8")
+    assert "identity: plugin://fastsim/model" in preset
+    assert "version: 0.2.7" in preset
 
 
 def _observation(sequence: int = 1) -> ObservationView:
@@ -108,6 +115,71 @@ def test_real_tcp_service_receives_adapter_request_and_returns_40_intent_frames(
             await service.close()
 
     asyncio.run(scenario())
+
+
+def test_service_close_terminates_connected_handlers_and_clients_observe_eof() -> None:
+    async def scenario() -> None:
+        service = DeterministicReferenceModelService(host="127.0.0.1", port=0)
+        await service.start()
+        endpoint = service.endpoint.removeprefix("tcp://")
+        host, raw_port = endpoint.rsplit(":", 1)
+        connections = [await asyncio.open_connection(host, int(raw_port)) for _ in range(3)]
+        try:
+            await asyncio.sleep(0)
+            await service.close()
+            assert await asyncio.gather(
+                *(asyncio.wait_for(reader.read(), timeout=0.2) for reader, _ in connections)
+            ) == [b"", b"", b""]
+            await asyncio.sleep(0)
+            leaked = [
+                task
+                for task in asyncio.all_tasks()
+                if task is not asyncio.current_task() and task.get_name().startswith("fastsim-reference-model-client-")
+            ]
+            assert leaked == []
+        finally:
+            for _, writer in connections:
+                writer.close()
+                with suppress(Exception):
+                    await writer.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_adapter_schema_and_runtime_require_the_service_seven_axis_contract() -> None:
+    joint_indices = ReferenceJointAdapter({}).descriptor.config_schema["properties"]["joint_indices"]  # type: ignore[index]
+    assert joint_indices["minItems"] == 7  # type: ignore[index]
+    assert joint_indices["maxItems"] == 7  # type: ignore[index]
+    with pytest.raises(ValueError, match="exactly seven"):
+        ReferenceJointAdapter({"joint_indices": (0, 1, 2, 3, 4, 5)})
+
+
+def test_adapter_rejects_a_success_response_with_the_wrong_output_dimension() -> None:
+    observation = _observation()
+    adapter = ReferenceJointAdapter({"horizon_frames": 1})
+    adapter.reset(run_id=observation.run_id, generation=observation.generation)
+    response = InferenceResponse(
+        response_id="response-bad-dimension",
+        request_id="request-bad-dimension",
+        trace_id="trace-bad-dimension",
+        run_id=observation.run_id,
+        generation=observation.generation,
+        observation_id=observation.observation_id,
+        produced_monotonic_ns=1,
+        payload_codec="fastsim.reference-joint-json@1",
+        payload={
+            "request_index": 1,
+            "frames": (
+                {
+                    "time_from_start_s": 0.0,
+                    "values": (0.0,) * 6,
+                    "units": ("rad",) * 6,
+                },
+            ),
+        },
+    )
+    with pytest.raises(ValueError, match="exactly seven"):
+        adapter.decode_response(response, observation=observation)
 
 
 def test_droid_13_joint_observation_is_explicitly_projected_to_7_arm_values() -> None:
