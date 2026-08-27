@@ -2,6 +2,24 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.7.5 - 2026-08-27
+
+- Advance the exact FastSim Core dependency from `fastsim==0.1.0a14` to
+  `fastsim==0.1.0a15` without changing Server runtime behavior.
+
+## 0.7.4 - 2026-08-27
+
+- Advance the exact FastSim Core dependency from `fastsim==0.1.0a13` to
+  `fastsim==0.1.0a14` without changing Server runtime behavior.
+
+## 0.7.3 - 2026-08-27
+
+- Add repeatable `--trusted-host HOST` values so a wildcard bind can securely
+  accept explicitly named browser-facing API authorities.
+- Keep wildcard listeners closed to arbitrary `Host` values and retain all
+  existing Origin, Fetch Metadata, bearer-token, and TLS checks.
+- Apply the same trusted-host policy to HTTP and realtime WebSocket requests.
+
 ## 0.7.2 - 2026-08-27
 
 - Advance the exact FastSim Core dependency from `fastsim==0.1.0a12` to
@@ -12,4 +30,3 @@
 ## 0.7.1 - 2026-08-27
 
 - Extend the supported WebSocket dependency range to `websockets>=12,<17`.
-

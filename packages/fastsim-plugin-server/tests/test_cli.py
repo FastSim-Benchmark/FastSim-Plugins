@@ -16,8 +16,8 @@ from fastsim_plugin_server.models import ServerPathLaunchSource
 
 def test_public_version_matches_package_metadata() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == project["project"]["version"] == "0.7.2"
-    assert "fastsim==0.1.0a13" in project["project"]["dependencies"]
+    assert __version__ == project["project"]["version"] == "0.7.5"
+    assert "fastsim==0.1.0a15" in project["project"]["dependencies"]
 
 
 def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
@@ -29,6 +29,7 @@ def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
     assert "--tls-cert-file" in help_text
     assert "--tls-key-file" in help_text
     assert "--browser-origin" in help_text
+    assert "--trusted-host" in help_text
     assert "--planning-reads" in help_text
     assert "--max-in-flight-requests" in help_text
     assert "--control-timeout" in help_text
@@ -356,6 +357,10 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
                 "http://127.0.0.1:4173",
                 "--browser-origin",
                 "https://console.example",
+                "--trusted-host",
+                "API.EXAMPLE",
+                "--trusted-host",
+                "127.0.0.1",
             ]
         )
         == 0
@@ -376,6 +381,7 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
     assert settings.max_buffered_body_bytes == 8 * 1024 * 1024
     assert settings.max_binary_requests == 3
     assert settings.browser_origins == ("http://127.0.0.1:4173", "https://console.example")
+    assert settings.trusted_hosts == ("api.example", "127.0.0.1")
 
 
 @pytest.mark.parametrize(
@@ -434,6 +440,18 @@ def test_cli_rejects_unsafe_browser_origins(tmp_path: Path, origin: str) -> None
     assert caught.value.code == 2
 
 
+@pytest.mark.parametrize(
+    "host",
+    ("0.0.0.0", "::", "https://api.example", "api.example:8443"),
+)
+def test_cli_rejects_unsafe_trusted_hosts(tmp_path: Path, host: str) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main([str(config), "--trusted-host", host])
+    assert caught.value.code == 2
+
+
 def test_cli_rejects_non_loopback_without_token(tmp_path: Path) -> None:
     config = tmp_path / "run.yaml"
     config.write_text("schema: test\n", encoding="utf-8")
@@ -484,6 +502,8 @@ def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
                 str(config),
                 "--host",
                 "0.0.0.0",
+                "--trusted-host",
+                "127.0.0.1",
                 "--token-file",
                 str(token),
                 "--tls-cert-file",
@@ -500,6 +520,7 @@ def test_cli_non_loopback_passes_token_and_tls_to_single_worker(
     assert captured["workers"] == 1
     _, settings, server_options = captured["uvicorn_api"]
     assert settings.bearer_token == "x" * 32
+    assert settings.trusted_hosts == ("127.0.0.1",)
     assert server_options["application_factory"] is None
 
 

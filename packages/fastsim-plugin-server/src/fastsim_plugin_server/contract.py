@@ -203,6 +203,7 @@ class ServerSettings:
     realtime_heartbeat_interval_s: float = 15.0
     realtime_heartbeat_ack_timeout_s: float = 10.0
     realtime_heartbeat_miss_limit: int = 2
+    trusted_hosts: tuple[str, ...] = ()
     run_output_session: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -252,6 +253,16 @@ class ServerSettings:
             if canonical not in canonical_origins:
                 canonical_origins.append(canonical)
         object.__setattr__(self, "browser_origins", tuple(canonical_origins))
+        if type(self.trusted_hosts) is not tuple:
+            raise TypeError("trusted_hosts must be a tuple")
+        if len(self.trusted_hosts) > 64:
+            raise ValueError("trusted_hosts must contain at most 64 entries")
+        canonical_hosts: list[str] = []
+        for host in self.trusted_hosts:
+            canonical = normalize_trusted_host(host)
+            if canonical not in canonical_hosts:
+                canonical_hosts.append(canonical)
+        object.__setattr__(self, "trusted_hosts", tuple(canonical_hosts))
         if type(self.launch_roots) is not tuple:
             raise TypeError("launch_roots must be a tuple")
         aliases: set[str] = set()
@@ -367,6 +378,36 @@ def normalize_browser_origin(value: str) -> str:
     return f"{scheme}://{display_host}{suffix}"
 
 
+def normalize_trusted_host(value: str) -> str:
+    """Validate and canonicalize one exact public request host.
+
+    A trusted host is a host name or IP address only.  The listener's configured
+    port remains authoritative, so schemes and ports are intentionally rejected.
+    Wildcard addresses are valid bind targets but never valid public authorities.
+    """
+
+    if type(value) is not str:
+        raise TypeError("trusted host must be a string")
+    if not value or len(value) > 255:
+        raise ValueError("trusted host must contain 1 to 255 characters")
+    if value != value.strip() or any(character.isspace() for character in value):
+        raise ValueError("trusted host must be an exact host name or IP address")
+    candidate = value
+    if candidate.startswith("[") or candidate.endswith("]"):
+        if not (candidate.startswith("[") and candidate.endswith("]")):
+            raise ValueError("trusted host has invalid IPv6 brackets")
+        candidate = candidate[1:-1]
+    if not candidate or "[" in candidate or "]" in candidate or "%" in candidate:
+        raise ValueError("trusted host must be an exact host name or IP address")
+    try:
+        canonical = _normalize_origin_host(candidate)
+    except ValueError as exc:
+        raise ValueError("trusted host must be an exact host name or IP address") from exc
+    if canonical in {"0.0.0.0", "::"}:
+        raise ValueError("trusted host must not be a wildcard address")
+    return canonical
+
+
 def _normalize_origin_host(value: str) -> str:
     candidate = value.lower()
     try:
@@ -460,6 +501,7 @@ __all__ = (
     "ServerSettings",
     "is_loopback_host",
     "normalize_browser_origin",
+    "normalize_trusted_host",
     "read_token_file",
     "validate_private_key_file",
 )

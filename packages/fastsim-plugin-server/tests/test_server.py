@@ -17,7 +17,7 @@ import pytest
 from fastsim_plugin_server import RgbFrame, ServerSettings, create_http_app
 from fastsim_plugin_server.application import ApiError, _json_response
 from fastsim_plugin_server.codecs import MAX_PORTABLE_JSON_BYTES, MAX_PORTABLE_STRING_BYTES
-from fastsim_plugin_server.contract import ParticleFluidFrame, normalize_browser_origin
+from fastsim_plugin_server.contract import ParticleFluidFrame, normalize_browser_origin, normalize_trusted_host
 from fastsim_plugin_server.gateway import _CORS_EXPOSE_HEADERS, _cors_response_sender
 from fastsim_plugin_server.operations import OperationContext, OperationRegistry, request_fingerprint
 
@@ -3695,6 +3695,42 @@ def test_browser_origin_settings_are_bounded_canonical_and_deduplicated() -> Non
         ServerSettings(browser_origins=("https://" + "a" * 2049,))
 
 
+def test_trusted_host_settings_are_exact_canonical_bounded_and_deduplicated() -> None:
+    settings = ServerSettings(
+        trusted_hosts=(
+            "API.EXAMPLE",
+            "api.example",
+            "127.0.0.1",
+            "[0:0:0:0:0:0:0:1]",
+        )
+    )
+    assert settings.trusted_hosts == ("api.example", "127.0.0.1", "::1")
+    assert normalize_trusted_host("[::1]") == "::1"
+
+    with pytest.raises(ValueError, match="at most 64"):
+        ServerSettings(trusted_hosts=tuple(f"api{index}.example" for index in range(65)))
+
+
+@pytest.mark.parametrize(
+    "host",
+    (
+        "",
+        " 127.0.0.1",
+        "0.0.0.0",
+        "::",
+        "https://api.example",
+        "api.example:8443",
+        "api.example/path",
+        "[::1]:8443",
+        "fe80::1%eth0",
+        "api_例子.example",
+    ),
+)
+def test_trusted_host_settings_reject_wildcard_or_non_host_values(host: str) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        ServerSettings(trusted_hosts=(host,))
+
+
 @pytest.mark.parametrize(
     "origin",
     (
@@ -3923,6 +3959,46 @@ async def test_allowlisted_cross_origin_get_and_post_receive_readable_cors_respo
         assert "Origin" in response.headers["vary"]
         assert "access-control-allow-credentials" not in response.headers
     assert terminal["state"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_wildcard_listener_requires_an_exact_trusted_host_for_browser_cors(
+    fake: FakeApplication,
+) -> None:
+    origin = "http://127.0.0.1:8090"
+    token = "wildcard-listener-browser-token-at-least-32-characters"
+    common = {
+        "host": "0.0.0.0",
+        "port": 8443,
+        "bearer_token": token,
+        "browser_origins": (origin,),
+    }
+    headers = {
+        **_browser_headers(origin),
+        "Authorization": f"Bearer {token}",
+    }
+
+    closed_api = create_http_app(fake, settings=ServerSettings(**common))
+    async with await _client(closed_api, base_url="https://127.0.0.1:8443") as client:
+        rejected = await client.get("/api/v1", headers=headers)
+
+    open_api = create_http_app(
+        fake,
+        settings=ServerSettings(**common, trusted_hosts=("127.0.0.1",)),
+    )
+    async with await _client(open_api, base_url="https://127.0.0.1:8443") as client:
+        accepted = await client.get("/api/v1", headers=headers)
+        wrong_host = await client.get(
+            "/api/v1",
+            headers={**headers, "Host": "attacker.invalid:8443"},
+        )
+
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "browser_origin_forbidden"
+    assert accepted.status_code == 200
+    assert accepted.headers["access-control-allow-origin"] == origin
+    assert wrong_host.status_code == 403
+    assert wrong_host.json()["error"]["code"] == "browser_origin_forbidden"
 
 
 @pytest.mark.asyncio

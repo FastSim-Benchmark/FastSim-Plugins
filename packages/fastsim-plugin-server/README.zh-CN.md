@@ -29,7 +29,7 @@ python -m pip install './packages/fastsim-plugin-server[webrtc]'
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.7.2` 精确面向 `fastsim==0.1.0a13`，并保持
+包版本 `0.7.5` 精确面向 `fastsim==0.1.0a15`，并保持
 `websockets>=12,<17`。`fastsim-http/1` 协议与 Server 行为相比 `0.7.1`
 没有变化；本版本只升级兼容的 FastSim Core 版本线。详见
 [变更记录](CHANGELOG.zh-CN.md)。源码树中的版本号不代表已发布到 PyPI。
@@ -121,6 +121,7 @@ Run。`target_state` 默认是 `running`；`prepared` 会进入并准备 FastSim
 | `--max-buffered-body-bytes N` | 限制所有客户端累计缓冲的请求体；默认 `32 MiB` |
 | `--max-binary-requests N` | 限制相机、流体、几何和产物二进制并发；默认 `4` |
 | `--host` / `--port` | 设置监听地址；默认 `127.0.0.1:8000` |
+| `--trusted-host HOST` | 允许一个浏览器访问的精确 API Host；可重复指定；使用通配监听时必须显式配置 |
 | `--browser-origin ORIGIN` | 允许一个独立 Web Client 的精确源；可重复指定；默认关闭 |
 | `--media-mode webrtc\|snapshot\|auto` | 强制 WebRTC、显式 JPEG 快照，或允许带告警的兼容回退 |
 | `--quiet-access-log` | 关闭重复 HTTP access log，同时保留 FastSim 诊断信息 |
@@ -488,9 +489,24 @@ allowlist，但必须提供唯一可信 Host 和唯一 Site/Mode，不能携带 
 Metadata 与 Origin 不一致、跨站资源探测缺少 Origin、Host 不匹配都会被拒绝。不发送
 Origin 和浏览器 Fetch Metadata 的 SDK、命令行客户端保持兼容。
 
-浏览器访问的 API authority 必须与明确配置的 `--host`/`--port` 一致。`0.0.0.0` 等
-通配监听地址不会被当作可信浏览器公开地址；当前版本也不会根据反向代理请求头推断
-公开 Origin。
+浏览器访问的 API authority 必须与明确配置的 `--host`/`--port` 一致，或者
+与某个精确的 `--trusted-host` 及配置的 `--port` 一致。`0.0.0.0` 等通配
+监听地址本身永远不是可信公开地址。监听所有网卡时，必须显式声明每个
+浏览器访问 Host，例如：
+
+```bash
+fastsim-server run.yaml \
+  --host 0.0.0.0 --port 8443 \
+  --trusted-host 127.0.0.1 \
+  --browser-origin http://127.0.0.1:8090 \
+  --token-file ./fastsim-server.token \
+  --tls-cert-file ./server.crt \
+  --tls-key-file ./server.key
+```
+
+`--trusted-host` 只接受 DNS 名、IPv4 或 IPv6 地址，不接受 scheme、端口、
+通配地址或路径。输入会按精确值规范化、去重，最多 64 项。HTTP 和实时
+WebSocket 使用同一套 Host 信任策略。服务不会根据反向代理请求头推断公开地址。
 
 ### Launch root 的信任边界
 

@@ -531,10 +531,13 @@ def _browser_request_host_is_trusted(scope: dict[str, Any], settings: ServerSett
     configured_host = _canonical_host(settings.host)
     if configured_host is None:
         return False
+    if request_host in settings.trusted_hosts:
+        return True
     if is_loopback_host(settings.host):
         return is_loopback_host(request_host)
     if configured_host in {"0.0.0.0", "::"}:
-        # A wildcard bind is not a trusted API authority.
+        # A wildcard bind is not itself a trusted API authority.  Exact public
+        # authorities must be supplied independently through trusted_hosts.
         return False
     return request_host == configured_host
 

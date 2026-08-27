@@ -186,6 +186,67 @@ def test_websocket_preflight_rejects_host_origin_and_subprotocol(
     assert caught.value.code == code
 
 
+def test_wildcard_listener_realtime_requires_and_accepts_exact_trusted_host() -> None:
+    origin = "http://127.0.0.1:8090"
+    server_url = "https://127.0.0.1:8443"
+    websocket_url = "wss://127.0.0.1:8443/api/v1/realtime"
+    token = "wildcard-realtime-token-with-at-least-32-characters"
+    common = {
+        "host": "0.0.0.0",
+        "port": 8443,
+        "bearer_token": token,
+        "browser_origins": (origin,),
+    }
+
+    closed_api = create_http_app(FakeApplication(), settings=ServerSettings(**common))
+    with (
+        TestClient(closed_api, base_url=server_url) as client,
+        pytest.raises(WebSocketDisconnect) as rejected,
+        client.websocket_connect(
+            websocket_url,
+            subprotocols=[WEBSOCKET_SUBPROTOCOL],
+            headers={"Origin": origin},
+        ),
+    ):
+        pass
+    assert rejected.value.code == 4403
+
+    open_api = create_http_app(
+        FakeApplication(),
+        settings=ServerSettings(**common, trusted_hosts=("127.0.0.1",)),
+    )
+    with TestClient(open_api, base_url=server_url) as client:
+        ticket_response = client.post(
+            "/api/v1/realtime/tickets",
+            headers={
+                **_browser_headers(origin),
+                "Authorization": f"Bearer {token}",
+            },
+            json={
+                "schema": TICKET_SCHEMA,
+                "client_id": "wildcard-web-test",
+                "protocol": REALTIME_SCHEMA,
+                "future": True,
+            },
+        )
+        assert ticket_response.status_code == 201
+        with client.websocket_connect(
+            websocket_url,
+            subprotocols=[WEBSOCKET_SUBPROTOCOL],
+            headers={"Origin": origin},
+        ) as websocket:
+            websocket.send_json(
+                {
+                    "schema": REALTIME_SCHEMA,
+                    "type": "session.open",
+                    "request_id": "wildcard-session",
+                    "ticket": ticket_response.json()["ticket"],
+                    "client": {"id": "wildcard-web-test"},
+                }
+            )
+            assert websocket.receive_json()["type"] == "session.accepted"
+
+
 def test_run_state_scene_and_log_snapshots_match_rest_codecs_and_are_pay_for_play() -> None:
     fake = FakeApplication()
     api = create_http_app(fake, settings=ServerSettings(planning_reads_enabled=True))

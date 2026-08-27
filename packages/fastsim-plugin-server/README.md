@@ -33,7 +33,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.7.2` targets exactly `fastsim==0.1.0a13` and retains
+Package version `0.7.5` targets exactly `fastsim==0.1.0a15` and retains
 `websockets>=12,<17`. The `fastsim-http/1` protocol and Server behavior are
 unchanged from `0.7.1`; this release only advances the compatible FastSim Core
 train. See the [changelog](CHANGELOG.md). Source-tree versioning does not imply
@@ -133,6 +133,7 @@ Useful launch options:
 | `--max-buffered-body-bytes N` | Bound request bodies buffered across all clients; default `32 MiB` |
 | `--max-binary-requests N` | Bound concurrent camera, fluid, geometry, and artifact responses; default `4` |
 | `--host` / `--port` | Select the listener; default `127.0.0.1:8000` |
+| `--trusted-host HOST` | Accept one exact browser-facing API host; repeat as needed; required for browser access through a wildcard listener |
 | `--browser-origin ORIGIN` | Allow one exact independent Web Client origin; repeat as needed; disabled by default |
 | `--media-mode webrtc\|snapshot\|auto` | Require WebRTC, request explicit JPEG snapshots, or allow a warned compatibility fallback |
 | `--quiet-access-log` | Suppress repetitive HTTP access lines while retaining FastSim diagnostics |
@@ -541,9 +542,26 @@ resource probes, and mismatched Host are rejected. SDK and command-line clients
 that send neither Origin nor browser Fetch Metadata remain compatible.
 
 Browser mode requires the API authority to match the exact configured
-`--host`/`--port`. A wildcard bind such as `0.0.0.0` is not a trusted public
-browser authority; this release intentionally does not infer public origins
-from reverse-proxy headers.
+`--host`/`--port`, or an exact `--trusted-host` plus the configured `--port`.
+A wildcard bind such as `0.0.0.0` is never a trusted public browser authority
+by itself. Declare every browser-facing host explicitly when binding all
+interfaces, for example:
+
+```bash
+fastsim-server run.yaml \
+  --host 0.0.0.0 --port 8443 \
+  --trusted-host 127.0.0.1 \
+  --browser-origin http://127.0.0.1:8090 \
+  --token-file ./fastsim-server.token \
+  --tls-cert-file ./server.crt \
+  --tls-key-file ./server.key
+```
+
+`--trusted-host` accepts a DNS name, IPv4 address, or IPv6 address only; it
+does not accept a scheme, port, wildcard address, or path. Values are exact,
+canonicalized, deduplicated, and bounded to 64 entries. The same authority
+policy protects HTTP and realtime WebSocket requests. Reverse-proxy headers
+are not used to infer public authorities.
 
 ### Launch-root trust boundary
 

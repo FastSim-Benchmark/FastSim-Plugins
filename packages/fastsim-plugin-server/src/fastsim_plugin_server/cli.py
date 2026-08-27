@@ -45,6 +45,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="listener address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="listener port (default: 8000)")
     parser.add_argument(
+        "--trusted-host",
+        action="append",
+        default=[],
+        metavar="HOST",
+        help=(
+            "exact public request host accepted by browser security checks; repeat for multiple hosts "
+            "(required for browser access through a wildcard listener)"
+        ),
+    )
+    parser.add_argument(
         "--browser-origin",
         action="append",
         default=[],
@@ -200,6 +210,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             port=args.port,
             bearer_token=token,
             browser_origins=tuple(args.browser_origin),
+            trusted_hosts=tuple(args.trusted_host),
             max_in_flight_requests=args.max_in_flight_requests,
             max_buffered_body_bytes=args.max_buffered_body_bytes,
             max_binary_requests=args.max_binary_requests,
