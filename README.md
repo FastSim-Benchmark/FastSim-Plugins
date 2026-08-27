@@ -21,7 +21,7 @@ Model service / Teleop device / Rule-based planner
              authority-free ControlIntentBatch
                          |
                          v
-        Host + FastSim Control Producer Kit 0.2.6
+        Host + FastSim Control Producer Kit 0.2.7
                          |
                          v
               canonical FastSim ControlChunk
@@ -39,25 +39,27 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 
 | Distribution | Version | Purpose |
 | --- | ---: | --- |
-| `fastsim-control-producer-kit` | `0.2.6` | Lifecycle, generation fences, heartbeat, bounded ownership, `ControlChunk` construction, and receding-horizon replacement |
+| `fastsim-control-producer-kit` | `0.2.7` | Lifecycle, generation fences, heartbeat, bounded ownership, `ControlChunk` construction, and receding-horizon replacement |
 | `fastsim-control-source-spi` | `0.1.0` | Dependency-light observation, intent, and inference envelope contracts |
 | `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
 | `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
-| `fastsim-model-reference-remote` | `0.1.6` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
-| `fastsim-plugin-model` | `0.2.6` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-model-reference-remote` | `0.1.7` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
+| `fastsim-plugin-model` | `0.2.7` | Model Host with sequential and receding-horizon scheduling |
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
-| `fastsim-teleop-virtual-reference` | `0.1.6` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
-| `fastsim-plugin-teleop` | `0.2.6` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
-| `fastsim-control-source-conformance` | `0.1.6` | Installed-distribution conformance helpers for the current Core contract |
+| `fastsim-teleop-virtual-reference` | `0.1.7` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
+| `fastsim-plugin-teleop` | `0.2.7` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
+| `fastsim-control-source-conformance` | `0.1.7` | Installed-distribution conformance helpers for the current Core contract |
 | `fastsim-plugin-mission` | `0.1.8` | Scenario `behavior.task` admission and ordered Mission execution |
-| `fastsim-recording-format` | `0.2.2` | Fast online integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
-| `fastsim-plugin-record` | `0.3.5` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
-| `fastsim-plugin-replay` | `0.2.12` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
-| `fastsim-plugin-server` | `0.7.5` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
-| `fastsim-plugin-interactive-debug` | `0.1.0` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
-| `fastsim-plugin-mcp` | `0.1.2` | Optional MCP stdio gateway with one-command setup, direct configuration launch, Agent-ready debug bundles, inspection, screenshots, and control |
-| `fastsim-plugin-tui` | `0.1.0` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
+| `fastsim-recording-format` | `0.2.3` | Fast online integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
+| `fastsim-plugin-record` | `0.3.6` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
+| `fastsim-plugin-replay` | `0.2.13` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
+| `fastsim-plugin-server` | `0.7.6` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
+| `fastsim-plugin-interactive-debug` | `0.1.1` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
+| `fastsim-plugin-mcp` | `0.1.3` | Optional MCP stdio gateway with one-command setup, direct configuration launch, Agent-ready debug bundles, inspection, screenshots, and control |
+| `fastsim-plugin-tui` | `0.1.1` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
+| `fastsim-kinematics-solver-spi` | `0.1.0` | Backend-neutral FK/IK provider contracts, cancellation, failure semantics, and capability discovery |
+| `fastsim-kinematics-solver-portable` | `0.1.0` | Deterministic URDF serial-chain FK and local damped-least-squares IK |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
 `fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
@@ -68,20 +70,21 @@ or central registration table is required.
 
 | Release train | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
-| Model Host `0.2.6` and Teleop Host `0.2.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
-| Record `0.3.5` and managed Replay `0.2.12` | `>=3.11,<3.13` | `0.1.0a13` | not required |
-| Mission `0.1.8` and installed conformance `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` for Mission |
-| Server `0.7.5` | `>=3.11,<3.13` | `0.1.0a15` | not required |
-| Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | not required |
-| MCP Gateway `0.1.2` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.5` | not required |
-| TUI Workstation `0.1.0` | `>=3.11,<3.13` | Server `0.7.5` public HTTP/WebSocket contract | not required |
+| Model Host `0.2.7` and Teleop Host `0.2.7` | `>=3.11,<3.13` | `0.1.0a15` | `0.2.7` |
+| Record `0.3.6` and managed Replay `0.2.13` | `>=3.11,<3.13` | `0.1.0a15` | not required |
+| Mission `0.1.8` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
+| Installed conformance `0.1.7` | `>=3.11,<3.13` | `0.1.0a15` | not required |
+| Server `0.7.6` | `>=3.11,<3.13` | `0.1.0a15` | not required |
+| Interactive Debug `0.1.1` | `>=3.11,<3.13` | `0.1.0a15` | not required |
+| MCP Gateway `0.1.3` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.6` | not required |
+| TUI Workstation `0.1.1` | `>=3.11,<3.13` | Server `0.7.6` public HTTP/WebSocket contract | not required |
+| Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | not required | not required |
 
-Exact pins are intentional. Do not force packages from different release trains
-into one environment. Server `0.7.5` is aligned with FastSim Core `0.1.0a15`;
-Record `0.3.5`, managed Replay `0.2.12`, and Interactive Debug `0.1.0` remain on
-`0.1.0a13`; the other listed packages remain on `0.1.0a12` until released separately.
-Record uses Core-owned capture ordering and terminal fences for deterministic camera
-and numeric streams.
+Exact pins are intentional. All non-Mission runtime packages in this table are aligned
+with FastSim Core `0.1.0a15`. Mission is externally owned and remains on its independent
+`0.1.0a12` train. MCP and TUI are lightweight Server clients; the kinematics packages
+do not import FastSim Core or a simulator SDK. Record uses Core-owned capture ordering
+and terminal fences for deterministic camera and numeric streams.
 
 ## Install Model or Teleop
 
@@ -91,7 +94,7 @@ Start with a Python 3.11 or 3.12 environment and the matching Core wheel:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a12-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a15-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 cd FastSim-Plugins
@@ -121,10 +124,9 @@ python -m pip install \
   ./packages/fastsim-plugin-teleop
 ```
 
-Install Interactive Debug independently on the a13 release train:
+Install Interactive Debug with the current Core release train:
 
 ```bash
-python -m pip install /path/to/fastsim-0.1.0a13-py3-none-any.whl
 python -m pip install ./packages/fastsim-plugin-interactive-debug
 ```
 
@@ -162,9 +164,22 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a12` for the Model/Teleop `0.2.6`
-train. `doctor` is an installation diagnostic; it is not evidence that a simulator,
+`fastsim --version` must report `fastsim 0.1.0a15` for the current non-Mission runtime
+packages. `doctor` is an installation diagnostic; it is not evidence that a simulator,
 physical device, or real learned model has passed an integration gate.
+
+Install the portable kinematics provider when an application needs simulator-independent
+URDF FK or local IK:
+
+```bash
+python -m pip install \
+  ./packages/fastsim-kinematics-solver-spi \
+  ./packages/fastsim-kinematics-solver-portable
+```
+
+The portable provider is a deterministic local damped-least-squares solver. It does not
+perform collision checking or global multi-start search; unsupported requests are returned
+explicitly instead of silently running a weaker solve.
 
 ## Quick start with a preset
 
@@ -237,7 +252,7 @@ the exact selected implementation and its validated private `config`.
 
 ## FastSim CLI workflow
 
-FastSim Core `0.1.0a12` exposes four top-level command groups:
+FastSim Core `0.1.0a15` exposes four top-level command groups:
 
 ```text
 fastsim doctor
@@ -319,13 +334,13 @@ fields:
 ```yaml
 schema: fastsim-config-component-lock/1
 identity: model-adapter://fastsim/reference-joint
-version: 0.1.6
+version: 0.1.7
 variant: "*"
 manifest_sha256: <64 lowercase hexadecimal characters>
 api_version: fastsim-model-adapter/1
 capability_digest: sha256:<64 lowercase hexadecimal characters>
 distribution: fastsim-model-reference-remote
-distribution_version: 0.1.6
+distribution_version: 0.1.7
 entry_point_group: fastsim.model_adapters
 entry_point_name: model-adapter://fastsim/reference-joint
 entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory
@@ -418,11 +433,12 @@ use the same installed discovery and runtime contracts as official packages.
 - Model and Teleop source-state DROID gates use the canonical FastSim control path.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
-- Record `0.3.5` and managed Replay `0.2.12` are aligned with Core `0.1.0a13`.
-- Interactive Debug `0.1.0` is aligned with Core `0.1.0a13`; its real visible Isaac
+- Record `0.3.6` and managed Replay `0.2.13` are aligned with Core `0.1.0a15`.
+- Interactive Debug `0.1.1` is aligned with Core `0.1.0a15`; its real visible Isaac
   acceptance used a configured 1280x720 scene camera rather than desktop capture.
-- Mission `0.1.8`, conformance `0.1.6`, and Model/Teleop `0.2.6` remain aligned
-  with Core `0.1.0a12` until their separate release migration.
+- Model/Teleop `0.2.7` and conformance `0.1.7` are aligned with Core `0.1.0a15`.
+- Mission `0.1.8` remains externally owned on Core `0.1.0a12` and Producer Kit `0.2.6`.
+- Portable IK `0.1.0` is collision-free local DLS, not a production global or collision-aware planner.
 - The quick-start robot is compile-time metadata, not a physical asset.
 - Support for a simulator, model runtime, physical device, planner, or asset is
   claimed only after its separate integration gate passes.

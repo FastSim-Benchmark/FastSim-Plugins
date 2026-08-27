@@ -19,7 +19,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
              不含执行权限的 ControlIntentBatch
                          |
                          v
-        Host + FastSim Control Producer Kit 0.2.6
+        Host + FastSim Control Producer Kit 0.2.7
                          |
                          v
                标准 FastSim ControlChunk
@@ -37,25 +37,27 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 
 | 发行包 | 版本 | 用途 |
 | --- | ---: | --- |
-| `fastsim-control-producer-kit` | `0.2.6` | 生命周期、generation fence、心跳、有限执行所有权、`ControlChunk` 构造和滚动时域替换 |
+| `fastsim-control-producer-kit` | `0.2.7` | 生命周期、generation fence、心跳、有限执行所有权、`ControlChunk` 构造和滚动时域替换 |
 | `fastsim-control-source-spi` | `0.1.0` | 轻依赖的观测、intent 和推理信封契约 |
 | `fastsim-model-adapter-spi` | `0.1.0` | 语义 Adapter 契约：观测/请求编码和响应/intent 解码 |
 | `fastsim-model-transport-spi` | `0.1.0` | 本地或远端模型 Transport 契约 |
-| `fastsim-model-reference-remote` | `0.1.6` | 确定性参考 Adapter、TCP Transport、配置 preset 和独立假远端模型服务 |
-| `fastsim-plugin-model` | `0.2.6` | 支持串行与滚动时域调度的 Model Host |
+| `fastsim-model-reference-remote` | `0.1.7` | 确定性参考 Adapter、TCP Transport、配置 preset 和独立假远端模型服务 |
+| `fastsim-plugin-model` | `0.2.7` | 支持串行与滚动时域调度的 Model Host |
 | `fastsim-teleop-driver-spi` | `0.1.0` | 不可变设备帧和 Driver 契约 |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | 设备帧到控制 intent 的 Mapping 契约 |
-| `fastsim-teleop-virtual-reference` | `0.1.6` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
-| `fastsim-plugin-teleop` | `0.2.6` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
-| `fastsim-control-source-conformance` | `0.1.6` | 面向当前 Core 契约的安装态一致性工具 |
+| `fastsim-teleop-virtual-reference` | `0.1.7` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
+| `fastsim-plugin-teleop` | `0.2.7` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
+| `fastsim-control-source-conformance` | `0.1.7` | 面向当前 Core 契约的安装态一致性工具 |
 | `fastsim-plugin-mission` | `0.1.8` | Scenario `behavior.task` 接纳与有序 Mission 执行 |
-| `fastsim-recording-format` | `0.2.2` | 支持 raw/JPEG/PNG 类型化读取与快速完整性的后端无关 `.fsr` 容器 |
-| `fastsim-plugin-record` | `0.3.5` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
-| `fastsim-plugin-replay` | `0.2.12` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
-| `fastsim-plugin-server` | `0.7.5` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
-| `fastsim-plugin-interactive-debug` | `0.1.0` | 按需启用的 watch、断点、实体检查、生命周期控制和场景相机截图 |
-| `fastsim-plugin-mcp` | `0.1.2` | 可选 MCP stdio 网关，提供一键配置、直接提交配置启动、Agent 调试包、检查、截图与控制 |
-| `fastsim-plugin-tui` | `0.1.0` | 独立响应式终端工作台，覆盖 Server 生命周期、场景、相机、控制、插件、日志、操作与性能指标 |
+| `fastsim-recording-format` | `0.2.3` | 支持 raw/JPEG/PNG 类型化读取与快速完整性的后端无关 `.fsr` 容器 |
+| `fastsim-plugin-record` | `0.3.6` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
+| `fastsim-plugin-replay` | `0.2.13` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
+| `fastsim-plugin-server` | `0.7.6` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
+| `fastsim-plugin-interactive-debug` | `0.1.1` | 按需启用的 watch、断点、实体检查、生命周期控制和场景相机截图 |
+| `fastsim-plugin-mcp` | `0.1.3` | 可选 MCP stdio 网关，提供一键配置、直接提交配置启动、Agent 调试包、检查、截图与控制 |
+| `fastsim-plugin-tui` | `0.1.1` | 独立响应式终端工作台，覆盖 Server 生命周期、场景、相机、控制、插件、日志、操作与性能指标 |
+| `fastsim-kinematics-solver-spi` | `0.1.0` | 后端无关 FK/IK Provider 契约、取消、失败语义与能力发现 |
+| `fastsim-kinematics-solver-portable` | `0.1.0` | 确定性 URDF 串联链 FK 与局部阻尼最小二乘 IK |
 
 运行时插件通过 `fastsim.components` 发布静态组件索引，通过 `fastsim.plugins` 发布
 运行时工厂。Adapter、Transport、Driver 和 Mapping 使用各自的 SPI entry-point
@@ -65,18 +67,20 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 
 | 版本线 | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
-| Model Host `0.2.6` 与 Teleop Host `0.2.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
-| Record `0.3.5` 与托管 Replay `0.2.12` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
-| Mission `0.1.8` 与安装态一致性检查 `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | Mission 使用 `0.2.6` |
-| Server `0.7.5` | `>=3.11,<3.13` | `0.1.0a15` | 不需要 |
-| Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | 不需要 |
-| MCP Gateway `0.1.2` | `>=3.11,<3.13` | 通过 Server `0.7.5` 对接 `0.1.0a15` | 不需要 |
-| TUI Workstation `0.1.0` | `>=3.11,<3.13` | Server `0.7.5` 公开 HTTP/WebSocket 契约 | 不需要 |
+| Model Host `0.2.7` 与 Teleop Host `0.2.7` | `>=3.11,<3.13` | `0.1.0a15` | `0.2.7` |
+| Record `0.3.6` 与托管 Replay `0.2.13` | `>=3.11,<3.13` | `0.1.0a15` | 不需要 |
+| Mission `0.1.8` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
+| 安装态一致性检查 `0.1.7` | `>=3.11,<3.13` | `0.1.0a15` | 不需要 |
+| Server `0.7.6` | `>=3.11,<3.13` | `0.1.0a15` | 不需要 |
+| Interactive Debug `0.1.1` | `>=3.11,<3.13` | `0.1.0a15` | 不需要 |
+| MCP Gateway `0.1.3` | `>=3.11,<3.13` | 通过 Server `0.7.6` 对接 `0.1.0a15` | 不需要 |
+| TUI Workstation `0.1.1` | `>=3.11,<3.13` | Server `0.7.6` 公开 HTTP/WebSocket 契约 | 不需要 |
+| Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | 不需要 | 不需要 |
 
-精确版本约束是契约的一部分，不应强行在同一环境混装不同版本线。Server `0.7.5`
-已对齐 FastSim Core `0.1.0a15`；Record `0.3.5`、托管 Replay `0.2.12` 与
-Interactive Debug `0.1.0` 仍处于 `0.1.0a13`，其他包在单独发布升级前保持
-`0.1.0a12`。Record 使用 Core 分配的采集顺序和终止围栏，保证相机与数值流的确定性。
+精确版本约束是契约的一部分。表中所有非 Mission 运行时包均已对齐 FastSim Core
+`0.1.0a15`；Mission 由外部维护，仍位于独立的 `0.1.0a12` 版本线。MCP 与 TUI 是
+轻量 Server 客户端，Kinematics 两个包不导入 FastSim Core 或仿真器 SDK。Record 使用
+Core 分配的采集顺序和终止围栏，保证相机与数值流的确定性。
 
 ## 安装 Model 或 Teleop
 
@@ -86,7 +90,7 @@ Interactive Debug `0.1.0` 仍处于 `0.1.0a13`，其他包在单独发布升级�
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a12-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a15-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 cd FastSim-Plugins
@@ -116,10 +120,9 @@ python -m pip install \
   ./packages/fastsim-plugin-teleop
 ```
 
-在 a13 版本线独立安装 Interactive Debug：
+在当前 Core 版本线安装 Interactive Debug：
 
 ```bash
-python -m pip install /path/to/fastsim-0.1.0a13-py3-none-any.whl
 python -m pip install ./packages/fastsim-plugin-interactive-debug
 ```
 
@@ -155,8 +158,19 @@ fastsim --version
 fastsim doctor --json
 ```
 
-Model/Teleop `0.2.6` 版本线要求 `fastsim --version` 输出 `fastsim 0.1.0a12`。
+当前非 Mission 运行时包要求 `fastsim --version` 输出 `fastsim 0.1.0a15`。
 `doctor` 只用于安装诊断，不能证明某仿真器、物理设备或真实学习模型已经通过验收。
+
+需要与仿真器无关的 URDF FK 或局部 IK 时，安装 Portable Kinematics Provider：
+
+```bash
+python -m pip install \
+  ./packages/fastsim-kinematics-solver-spi \
+  ./packages/fastsim-kinematics-solver-portable
+```
+
+Portable Provider 是确定性的局部阻尼最小二乘解算器，不做碰撞检查或全局多初值搜索。
+不支持的请求会明确返回，不会静默退化为更弱的求解。
 
 ## 使用 preset 快速开始
 
@@ -223,7 +237,7 @@ Driver 或 Mapping。FastSim 会锁定精确实现及其校验后的私有 `conf
 
 ## FastSim CLI 工作流
 
-FastSim Core `0.1.0a12` 提供四组顶层命令：
+FastSim Core `0.1.0a15` 提供四组顶层命令：
 
 ```text
 fastsim doctor
@@ -302,13 +316,13 @@ fastsim config verify-lock run.lock.yaml \
 ```yaml
 schema: fastsim-config-component-lock/1
 identity: model-adapter://fastsim/reference-joint
-version: 0.1.6
+version: 0.1.7
 variant: "*"
 manifest_sha256: <64 位小写十六进制>
 api_version: fastsim-model-adapter/1
 capability_digest: sha256:<64 位小写十六进制>
 distribution: fastsim-model-reference-remote
-distribution_version: 0.1.6
+distribution_version: 0.1.7
 entry_point_group: fastsim.model_adapters
 entry_point_name: model-adapter://fastsim/reference-joint
 entry_point_value: fastsim_model_reference_remote.adapter:adapter_factory
@@ -395,11 +409,12 @@ python -m ruff format --check .
   验证物理遥操作硬件；
 - Model 与 Teleop 的源码态 DROID 门禁使用标准 FastSim 控制链路。正式发布声明仍
   取决于发布流程记录的 resolver 安装 Wheel 和后端证据；
-- Record `0.3.5` 与托管 Replay `0.2.12` 已对齐 Core `0.1.0a13`；
-- Interactive Debug `0.1.0` 已对齐 Core `0.1.0a13`；真实可见 Isaac 验收使用
+- Record `0.3.6` 与托管 Replay `0.2.13` 已对齐 Core `0.1.0a15`；
+- Interactive Debug `0.1.1` 已对齐 Core `0.1.0a15`；真实可见 Isaac 验收使用
   已配置的 1280x720 场景相机，不是桌面截屏；
-- Mission `0.1.8`、conformance `0.1.6` 与 Model/Teleop `0.2.6` 在各自升级发布前
-  仍对齐 Core `0.1.0a12`；
+- Model/Teleop `0.2.7` 与 conformance `0.1.7` 已对齐 Core `0.1.0a15`；
+- Mission `0.1.8` 由外部维护，仍对齐 Core `0.1.0a12` 与 Producer Kit `0.2.6`；
+- Portable IK `0.1.0` 是无碰撞的局部 DLS，不是生产级全局或碰撞感知 Planner；
 - 快速示例机器人是编译期元数据，不是物理资产；
 - 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。
 
