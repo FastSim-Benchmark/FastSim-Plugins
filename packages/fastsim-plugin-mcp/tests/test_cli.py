@@ -110,7 +110,7 @@ def test_doctor_reports_a_short_success_summary(
     main(["doctor", "--no-client-check"])
 
     output = capsys.readouterr().out
-    assert "[PASS] FastSim MCP 0.1.2 loaded 27 tool schemas" in output
+    assert "[PASS] FastSim MCP 0.1.3 loaded 27 tool schemas" in output
     assert "[PASS] Audit log is writable" in output
     assert "[PASS] Protocol fastsim-http/1" in output
     assert "[PASS] Authority operator" in output

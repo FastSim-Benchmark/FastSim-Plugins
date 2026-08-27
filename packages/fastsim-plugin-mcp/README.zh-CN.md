@@ -6,7 +6,7 @@
 Protocol（MCP）stdio 网关。MCP 宿主可以通过它检查并显式操作由另一个进程托管的
 FastSim Run；MCP 进程本身不嵌入 FastSim、仿真后端或 HTTP 监听器。
 
-本版本面向 `fastsim-plugin-server==0.7.5` 与 FastSim `0.1.0a15`。网关只使用
+本版本面向 `fastsim-plugin-server==0.7.6` 与 FastSim `0.1.0a15`。网关只使用
 Server 的公开 HTTP 契约，不导入 FastSim 内部模块、不读取私有 Application 状态，
 也不会绕过 Server 的权限与生命周期检查。
 
@@ -257,7 +257,7 @@ Bearer token、请求 body、本地路径、stack trace 与异常 repr 都不会
 - 自动重试、无界轮询、后台 worker、仿真器 callback 或逐 tick hook。
 
 这些是能力边界，而不是未记录的工具。需要新操作时，应先扩展公开 FastSim/Server 契约。
-具体而言，Server 0.7.5 明确发布 `writes.entity_mutation: false`，所以本网关不会虚构场景
+具体而言，Server 0.7.6 明确发布 `writes.entity_mutation: false`，所以本网关不会虚构场景
 创建、移动、删除或 attachment 工具。
 
 ## 开发与验证
@@ -272,7 +272,7 @@ python -m build
 ```
 
 协议测试验证精确 path、header、body、MCP schema、能力拒绝、审计顺序、响应大小限制、
-认证、相机内容与无 I/O 构造；同时让每个公开工具通过真实 Server 0.7.5 ASGI 应用和 MCP
+认证、相机内容与无 I/O 构造；同时让每个公开工具通过真实 Server 0.7.6 ASGI 应用和 MCP
 stdio 传输。确定性的 reference application 不是 GPU 仿真器，因此这些测试不声明 GPU、
 GUI 或真实仿真后端已经通过。
 

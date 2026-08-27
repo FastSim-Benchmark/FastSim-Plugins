@@ -318,9 +318,9 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, object])
 
 
 @pytest.mark.asyncio
-async def test_every_tool_over_server_075_http_and_real_mcp_stdio(tmp_path: Path) -> None:
+async def test_every_tool_over_server_076_http_and_real_mcp_stdio(tmp_path: Path) -> None:
     assert fastsim.__version__ == "0.1.0a15"
-    assert server_version == "0.7.5"
+    assert server_version == "0.7.6"
     launch_root = tmp_path / "configs"
     output_root = tmp_path / "outputs"
     launch_root.mkdir()

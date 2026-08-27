@@ -7,7 +7,7 @@ for the public `fastsim-http/1` API. It lets an MCP host inspect and explicitly
 operate one separately hosted FastSim Run without embedding FastSim, a simulator
 backend, or an HTTP listener in the MCP process.
 
-This release targets `fastsim-plugin-server==0.7.5` and FastSim `0.1.0a15`.
+This release targets `fastsim-plugin-server==0.7.6` and FastSim `0.1.0a15`.
 The gateway uses only the Server's public HTTP contract. It does not import
 FastSim internals, inspect private application state, or bypass the Server's
 authority and lifecycle checks.
@@ -285,7 +285,7 @@ This release does not expose:
 
 These omissions are capability boundaries, not undocumented tools. Extend the
 public FastSim/Server contract first when a new operation is needed.
-In particular, Server 0.7.5 publishes `writes.entity_mutation: false`; this
+In particular, Server 0.7.6 publishes `writes.entity_mutation: false`; this
 gateway therefore does not invent scene-spawn, move, delete, or attachment tools.
 
 ## Development and verification
@@ -301,7 +301,7 @@ python -m build
 
 The protocol suite verifies exact paths, headers, bodies, MCP schemas, capability
 denial, audit ordering, response limits, authentication, camera content, and no-I/O
-construction. It also exercises every published tool through the real Server 0.7.5
+construction. It also exercises every published tool through the real Server 0.7.6
 ASGI application and the MCP stdio transport. The deterministic reference
 application is not a GPU simulator, so those checks do not claim GPU, GUI, or live
 simulator-backend coverage.

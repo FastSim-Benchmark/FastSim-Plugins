@@ -43,7 +43,7 @@ from .models import (
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.1.2"
+SERVER_VERSION: Final = "0.1.3"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
