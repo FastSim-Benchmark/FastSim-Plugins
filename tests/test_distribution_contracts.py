@@ -130,6 +130,8 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
         "fastsim-control-producer-kit",
         "fastsim-control-source-spi",
         "fastsim-control-source-conformance",
+        "fastsim-kinematics-solver-portable",
+        "fastsim-kinematics-solver-spi",
         "fastsim-model-adapter-spi",
         "fastsim-model-reference-remote",
         "fastsim-model-transport-spi",
@@ -181,6 +183,7 @@ def test_runtime_pyproject_has_exact_two_fastsim_entry_points(package: RuntimePa
         "fastsim-control-producer-kit",
         "fastsim-control-source-spi",
         "fastsim-control-source-conformance",
+        "fastsim-kinematics-solver-spi",
         "fastsim-model-adapter-spi",
         "fastsim-model-transport-spi",
         "fastsim-recording-format",
@@ -243,6 +246,23 @@ def test_reference_control_sources_publish_spi_and_static_component_entry_points
     }
 
 
+def test_portable_kinematics_solver_publishes_only_its_solver_factory() -> None:
+    metadata = tomllib.loads(
+        (ROOT / "packages" / "fastsim-kinematics-solver-portable" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]
+    assert metadata["dependencies"] == [
+        "fastsim-kinematics-solver-spi==0.1.0",
+        "numpy>=1.26,<3",
+    ]
+    assert metadata["entry-points"] == {
+        "fastsim.kinematics_solvers": {
+            "kinematics-solver://fastsim/portable": (
+                "fastsim_kinematics_solver_portable:solver_factory"
+            )
+        }
+    }
+
+
 def test_server_distribution_tracks_the_public_application_contract() -> None:
     metadata = tomllib.loads(
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
@@ -264,7 +284,7 @@ def test_companion_interface_distributions_track_the_current_server_contract() -
     tui = tomllib.loads(
         (ROOT / "packages" / "fastsim-plugin-tui" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
-    assert tui["version"] == "0.1.0"
+    assert tui["version"] == "0.1.1"
     assert tui["scripts"] == {"fastsim-tui": "fastsim_plugin_tui.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in tui["dependencies"])
 

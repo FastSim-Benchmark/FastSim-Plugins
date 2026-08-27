@@ -22,6 +22,9 @@ pythonpath = [
   "packages/fastsim-plugin-server/src",
   "packages/fastsim-plugin-mcp/src",
   "packages/fastsim-plugin-tui/src",
+  "packages/fastsim-kinematics-solver-spi/src",
+  "packages/fastsim-kinematics-solver-portable/src",
+  "packages/fastsim-kinematics-solver-portable/tests",
   "packages/fastsim-plugin-mission/test_support",
   "templates/minimal-control-plugin/src",
 ]
