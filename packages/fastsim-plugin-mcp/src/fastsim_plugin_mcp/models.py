@@ -1,0 +1,460 @@
+"""Strict, bounded MCP tool inputs.
+
+The FastSim HTTP server performs authoritative validation again.  These models
+keep an agent request smaller than the public HTTP limits and reject ambiguous
+or surplus fields before any network mutation can occur.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+
+Identifier = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$"),
+]
+ShortIdentifier = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$"),
+]
+CameraId = Annotated[
+    str,
+    StringConstraints(min_length=9, max_length=136, pattern=r"^sensors\.[A-Za-z][A-Za-z0-9_-]{0,127}$"),
+]
+OperationId = Annotated[
+    str,
+    StringConstraints(
+        min_length=36,
+        max_length=36,
+        pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    ),
+]
+IdempotencyKey = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"),
+]
+Reason = Annotated[str, StringConstraints(min_length=1, max_length=256, strip_whitespace=True)]
+VersionedId = Annotated[
+    str,
+    StringConstraints(min_length=3, max_length=128, pattern=r"^[a-z][a-z0-9_.-]*@[1-9][0-9]*$"),
+]
+UnitId = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9*/^_.-]*$"),
+]
+
+
+class StrictRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class EmptyRequest(StrictRequest):
+    pass
+
+
+class HealthRequest(StrictRequest):
+    target: Literal["live", "ready", "both"] = Field(
+        default="both",
+        description="Select process liveness, admission readiness, or both side-effect-free checks.",
+    )
+
+
+class ScenarioRequest(StrictRequest):
+    section: Literal["summary", "source", "scene", "behavior", "evaluation"] = Field(
+        default="summary",
+        description="Read one immutable Scenario projection; optional sections may return not_found.",
+    )
+
+
+class PluginStatusRequest(StrictRequest):
+    instance: ShortIdentifier | None = Field(
+        default=None,
+        description="Exact plugin instance, or null for the bounded host snapshot.",
+    )
+
+
+class PluginEventsRequest(StrictRequest):
+    after_sequence: int = Field(default=0, ge=0, le=2**63 - 1)
+    limit: int = Field(default=50, ge=1, le=100)
+    instance: ShortIdentifier | None = None
+    topic: (
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$"),
+        ]
+        | None
+    ) = None
+
+
+class ServerLogsRequest(StrictRequest):
+    after_sequence: int = Field(default=0, ge=0, le=2**63 - 1)
+    limit: int = Field(default=200, ge=1, le=500)
+    wait_s: float = Field(default=0.0, ge=0.0, le=30.0)
+
+    @field_validator("wait_s")
+    @classmethod
+    def finite_wait(cls, value: float) -> float:
+        result = _finite(value, "wait_s")
+        assert result is not None
+        return result
+
+
+class RunArtifactsRequest(StrictRequest):
+    generation: int = Field(
+        ge=1,
+        le=2**63 - 1,
+        description="Exact persistent Server slot generation owning the committed artifacts.",
+    )
+
+
+class SceneFilterRequest(StrictRequest):
+    entity_ids: list[Identifier] = Field(default_factory=list, max_length=32)
+    link_ids: list[Identifier] = Field(default_factory=list, max_length=32)
+    kinds: list[Identifier] = Field(default_factory=list, max_length=32)
+    enabled: bool | None = None
+
+    @field_validator("entity_ids", "link_ids", "kinds")
+    @classmethod
+    def unique_filters(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("filter values must be unique")
+        return value
+
+
+class ListEntitiesRequest(SceneFilterRequest):
+    offset: int = Field(default=0, ge=0, le=100_000)
+    limit: int = Field(default=100, ge=1, le=200)
+
+
+class EntityRequest(StrictRequest):
+    entity_id: Identifier
+
+
+class CameraScreenshotRequest(StrictRequest):
+    entity_id: CameraId
+    timeout_s: float | None = Field(default=None, gt=0.0, le=30.0)
+
+    @field_validator("timeout_s")
+    @classmethod
+    def finite_timeout(cls, value: float | None) -> float | None:
+        return _finite(value, "timeout_s")
+
+
+class FrameTransformRequest(StrictRequest):
+    source: Identifier
+    target: Identifier
+    generation: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
+class GeometryReferencesRequest(StrictRequest):
+    entity_ids: list[Identifier] = Field(default_factory=list, max_length=32)
+    motion_classes: list[Literal["dynamic", "kinematic", "static"]] = Field(default_factory=list, max_length=3)
+    collision_layers: list[ShortIdentifier] = Field(default_factory=list, max_length=32)
+    purposes: list[Literal["collision", "planning_proxy", "visual"]] = Field(default_factory=list, max_length=3)
+    representations: list[
+        Literal[
+            "box",
+            "capsule",
+            "compound",
+            "convex_mesh",
+            "cylinder",
+            "heightfield",
+            "halfspace",
+            "sdf",
+            "sphere",
+            "triangle_mesh",
+            "voxel",
+        ]
+    ] = Field(default_factory=list, max_length=11)
+    include_transforms: bool = False
+    offset: int = Field(default=0, ge=0, le=100_000)
+    limit: int = Field(default=100, ge=1, le=200)
+
+    @field_validator("entity_ids", "motion_classes", "collision_layers", "purposes", "representations")
+    @classmethod
+    def unique_geometry_filters(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("geometry filter values must be unique")
+        return value
+
+
+class ControlStateRequest(StrictRequest):
+    timeout_s: float | None = Field(default=None, gt=0.0, le=30.0)
+
+    @field_validator("timeout_s")
+    @classmethod
+    def finite_timeout(cls, value: float | None) -> float | None:
+        return _finite(value, "timeout_s")
+
+
+OperationState = Literal["queued", "running", "cancellation_requested", "succeeded", "failed", "cancelled"]
+
+
+class ListOperationsRequest(StrictRequest):
+    offset: int = Field(default=0, ge=0, le=100_000)
+    limit: int = Field(default=50, ge=1, le=100)
+    state: OperationState | None = None
+    kind: (
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_.-]*$"),
+        ]
+        | None
+    ) = None
+
+
+class OperationRequest(StrictRequest):
+    operation_id: OperationId
+
+
+class MutationRequest(StrictRequest):
+    confirm: Literal[True] = Field(description="Must be exactly true for every FastSim mutation.")
+    reason: Reason = Field(description="Short human-auditable intent, never forwarded into the simulation.")
+
+
+class IdempotentMutationRequest(MutationRequest):
+    idempotency_key: IdempotencyKey = Field(
+        description="Caller-stable key used by fastsim-http/1 to deduplicate retries.",
+    )
+
+
+class AwaitableMutationRequest(IdempotentMutationRequest):
+    wait_timeout_s: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=60.0,
+        description=(
+            "Zero returns after submission; a positive value polls the operation for at most this many seconds."
+        ),
+    )
+
+    @field_validator("wait_timeout_s")
+    @classmethod
+    def finite_wait(cls, value: float) -> float:
+        result = _finite(value, "wait_timeout_s")
+        assert result is not None
+        return result
+
+
+class LifecycleRequest(AwaitableMutationRequest):
+    action: Literal["prepare", "start", "pause", "resume", "step", "reset", "stop", "close"]
+    expected_generation: int = Field(ge=1, le=2**63 - 1)
+    count: int = Field(default=1, ge=1, le=1000, description="Used only by the step action.")
+
+    @model_validator(mode="after")
+    def count_only_for_step(self) -> LifecycleRequest:
+        if self.action != "step" and self.count != 1:
+            raise ValueError("count may differ from 1 only for action='step'")
+        return self
+
+
+class LaunchCatalogRunRequest(AwaitableMutationRequest):
+    root: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$"),
+    ]
+    config: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    target_state: Literal["open", "prepared", "running"] = "running"
+
+    @field_validator("config")
+    @classmethod
+    def safe_relative_config(cls, value: str) -> str:
+        if "\\" in value or "\x00" in value:
+            raise ValueError("config must be a portable POSIX relative path")
+        path = PurePosixPath(value)
+        if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+            raise ValueError("config must stay below the selected launch root")
+        if path.suffix.lower() not in {".yaml", ".yml", ".json", ".toml"}:
+            raise ValueError("config must end in .yaml, .yml, .json, or .toml")
+        return value
+
+
+class JointPathRequest(AwaitableMutationRequest):
+    actor: Identifier
+    group: ShortIdentifier
+    path: list[list[float]] = Field(min_length=1, max_length=256)
+    dt: float = Field(gt=0.0, le=10.0)
+    preempt: bool = False
+    timeout_s: float | None = Field(default=None, gt=0.0, le=300.0)
+    expected_generation: int = Field(ge=1, le=2**63 - 1)
+
+    @field_validator("dt", "timeout_s")
+    @classmethod
+    def finite_scalars(cls, value: float | None) -> float | None:
+        return _finite(value, "numeric value")
+
+    @field_validator("path")
+    @classmethod
+    def bounded_path(cls, value: list[list[float]]) -> list[list[float]]:
+        width: int | None = None
+        count = 0
+        for frame in value:
+            if not 1 <= len(frame) <= 64:
+                raise ValueError("each path frame must contain 1 to 64 axes")
+            if width is None:
+                width = len(frame)
+            elif len(frame) != width:
+                raise ValueError("all path frames must have the same axis count")
+            count += len(frame)
+            for item in frame:
+                _finite_bounded(item, "path value")
+        if count > 16_384:
+            raise ValueError("path exceeds 16384 numeric values")
+        return value
+
+
+class ControlFrameRequest(StrictRequest):
+    time_from_start_s: float = Field(ge=0.0, le=300.0)
+    axes: list[ShortIdentifier] = Field(min_length=1, max_length=64)
+    values: list[float] = Field(min_length=1, max_length=64)
+    units: list[UnitId] = Field(min_length=1, max_length=64)
+    frame: Identifier | None = None
+
+    @field_validator("time_from_start_s")
+    @classmethod
+    def finite_time(cls, value: float) -> float:
+        result = _finite(value, "time_from_start_s")
+        assert result is not None
+        return result
+
+    @field_validator("values")
+    @classmethod
+    def finite_values(cls, value: list[float]) -> list[float]:
+        for item in value:
+            _finite_bounded(item, "control value")
+        return value
+
+    @model_validator(mode="after")
+    def aligned_axes(self) -> ControlFrameRequest:
+        if len(self.axes) != len(self.values) or len(self.axes) != len(self.units):
+            raise ValueError("axes, values, and units must have identical lengths")
+        if len(set(self.axes)) != len(self.axes):
+            raise ValueError("axes must be unique")
+        return self
+
+
+class PhysicalTrackRequest(StrictRequest):
+    entity_id: Identifier
+    resource_group: ShortIdentifier
+    controller: VersionedId
+    command_space: VersionedId
+    frames: list[ControlFrameRequest] = Field(min_length=1, max_length=512)
+    interpolation: Literal["zero_order_hold", "linear"] = "zero_order_hold"
+    semantics: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("frames")
+    @classmethod
+    def coherent_frames(cls, value: list[ControlFrameRequest]) -> list[ControlFrameRequest]:
+        if value[0].time_from_start_s != 0.0:
+            raise ValueError("track timeline must start at 0 seconds")
+        baseline = (value[0].axes, value[0].units, value[0].frame)
+        previous = -1.0
+        for frame in value:
+            if frame.time_from_start_s <= previous:
+                raise ValueError("track frame times must be strictly increasing")
+            if (frame.axes, frame.units, frame.frame) != baseline:
+                raise ValueError("track axes, units, and frame must remain stable")
+            previous = frame.time_from_start_s
+        return value
+
+    @field_validator("semantics")
+    @classmethod
+    def bounded_semantics(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        _validate_json(value)
+        return value
+
+
+class PhysicalTracksRequest(AwaitableMutationRequest):
+    tracks: list[PhysicalTrackRequest] = Field(min_length=1, max_length=16)
+    preempt: bool = False
+    timeout_s: float | None = Field(default=None, gt=0.0, le=300.0)
+    expected_generation: int = Field(ge=1, le=2**63 - 1)
+
+    @field_validator("timeout_s")
+    @classmethod
+    def finite_timeout(cls, value: float | None) -> float | None:
+        return _finite(value, "timeout_s")
+
+    @field_validator("tracks")
+    @classmethod
+    def bounded_tracks(cls, value: list[PhysicalTrackRequest]) -> list[PhysicalTrackRequest]:
+        resources = [(track.entity_id, track.resource_group) for track in value]
+        if len(set(resources)) != len(resources):
+            raise ValueError("tracks cannot overlap one actuator resource")
+        if sum(len(track.frames) for track in value) > 2048:
+            raise ValueError("tracks exceed the 2048-frame MCP limit")
+        return value
+
+
+class CancelOperationRequest(MutationRequest):
+    operation_id: OperationId
+
+
+def _finite(value: float | None, label: str) -> float | None:
+    if value is not None and (isinstance(value, bool) or not math.isfinite(value)):
+        raise ValueError(f"{label} must be finite")
+    return value
+
+
+def _finite_bounded(value: float, label: str) -> None:
+    if isinstance(value, bool) or not math.isfinite(value) or abs(value) > 1.0e9:
+        raise ValueError(f"{label} must be finite and within +/-1e9")
+
+
+def _validate_json(value: JsonValue, *, depth: int = 0, budget: list[int] | None = None) -> None:
+    if depth > 8:
+        raise ValueError("semantics exceeds the nesting-depth limit")
+    remaining = [1024] if budget is None else budget
+    remaining[0] -= 1
+    if remaining[0] < 0:
+        raise ValueError("semantics exceeds the entry-count limit")
+    if value is None or type(value) in {bool, int}:
+        return
+    if type(value) is float:
+        _finite_bounded(value, "semantics number")
+        return
+    if type(value) is str:
+        if len(value.encode("utf-8")) > 2048:
+            raise ValueError("semantics contains an oversized string")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _validate_json(item, depth=depth + 1, budget=remaining)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not re.fullmatch(r"[^\x00]{1,128}", key):
+                raise ValueError("semantics contains an invalid key")
+            _validate_json(item, depth=depth + 1, budget=remaining)
+        return
+    raise ValueError("semantics contains a non-JSON value")
+
+
+__all__ = (
+    "CameraScreenshotRequest",
+    "CancelOperationRequest",
+    "ControlStateRequest",
+    "EmptyRequest",
+    "EntityRequest",
+    "FrameTransformRequest",
+    "GeometryReferencesRequest",
+    "HealthRequest",
+    "JointPathRequest",
+    "LaunchCatalogRunRequest",
+    "LifecycleRequest",
+    "ListEntitiesRequest",
+    "ListOperationsRequest",
+    "OperationRequest",
+    "PhysicalTracksRequest",
+    "PluginEventsRequest",
+    "PluginStatusRequest",
+    "RunArtifactsRequest",
+    "ScenarioRequest",
+    "ServerLogsRequest",
+    "StrictRequest",
+)

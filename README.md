@@ -54,8 +54,9 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-recording-format` | `0.2.2` | Fast online integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.5` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.12` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
-| `fastsim-plugin-server` | `0.7.2` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
+| `fastsim-plugin-server` | `0.7.5` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
 | `fastsim-plugin-interactive-debug` | `0.1.0` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
+| `fastsim-plugin-mcp` | `0.1.0` | Optional MCP stdio gateway with one-command Codex setup, diagnostics, inspection, screenshots, and control |
 
 Runtime plugin packages publish `fastsim.components` for static discovery and
 `fastsim.plugins` for the selected runtime factory. Adapter, transport, Driver, and
@@ -69,14 +70,16 @@ or central registration table is required.
 | Model Host `0.2.6` and Teleop Host `0.2.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
 | Record `0.3.5` and managed Replay `0.2.12` | `>=3.11,<3.13` | `0.1.0a13` | not required |
 | Mission `0.1.8` and installed conformance `0.1.6` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` for Mission |
-| Server `0.7.2` | `>=3.11,<3.13` | `0.1.0a13` | not required |
+| Server `0.7.5` | `>=3.11,<3.13` | `0.1.0a15` | not required |
 | Interactive Debug `0.1.0` | `>=3.11,<3.13` | `0.1.0a13` | not required |
+| MCP Gateway `0.1.0` | `>=3.11,<3.13` | `0.1.0a15` through Server `0.7.5` | not required |
 
 Exact pins are intentional. Do not force packages from different release trains
-into one environment. Server `0.7.2`, Record `0.3.5`, managed Replay `0.2.12`, and
-Interactive Debug `0.1.0` are aligned with FastSim Core `0.1.0a13`; the other listed packages remain on the
-`0.1.0a12` train until they are released separately. Record uses Core-owned capture
-ordering and terminal fences for deterministic camera and numeric streams.
+into one environment. Server `0.7.5` is aligned with FastSim Core `0.1.0a15`;
+Record `0.3.5`, managed Replay `0.2.12`, and Interactive Debug `0.1.0` remain on
+`0.1.0a13`; the other listed packages remain on `0.1.0a12` until released separately.
+Record uses Core-owned capture ordering and terminal fences for deterministic camera
+and numeric streams.
 
 ## Install Model or Teleop
 
@@ -126,6 +129,17 @@ python -m pip install ./packages/fastsim-plugin-interactive-debug
 The managed plugin is disabled by default and adds no per-tick hook. Its application-owned
 `InteractiveDebugSession` provides pause, resume, single-step, guarded reset/stop,
 conditional breakpoints, entity inspection, and configured scene-camera RGB capture.
+
+Install and register the MCP gateway in its own lightweight environment:
+
+```bash
+./packages/fastsim-plugin-mcp/install.sh
+```
+
+The installer uses a standalone system Python 3.11/3.12 when available; otherwise,
+Conda creates a dedicated MCP environment. It never reuses the Isaac environment and
+registers Codex when available. Start FastSim normally with `fastsim-server run.yaml`;
+use `fastsim-mcp doctor` only when connection diagnostics are needed.
 
 Confirm the active installation before compiling a Run:
 

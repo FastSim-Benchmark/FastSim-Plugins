@@ -1,0 +1,358 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+import httpx
+
+OPERATION_ID = "12345678-1234-4234-8234-123456789abc"
+PNG = b"\x89PNG\r\n\x1a\n" + b"bounded-fake-png"
+
+
+@dataclass(slots=True)
+class RecordedRequest:
+    method: str
+    path: str
+    query: list[tuple[str, str]]
+    headers: dict[str, str]
+    json: object | None
+
+
+@dataclass(slots=True)
+class FakeFastSimServer:
+    requests: list[RecordedRequest] = field(default_factory=list)
+    operation_state: str = "succeeded"
+    force_error: tuple[int, str, str, bool] | None = None
+    capabilities: dict[str, object] = field(default_factory=lambda: _capabilities())
+
+    @property
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body: object | None = None
+        if request.content:
+            body = json.loads(request.content)
+        self.requests.append(
+            RecordedRequest(
+                method=request.method,
+                path=request.url.path,
+                query=list(request.url.params.multi_items()),
+                headers={key.lower(): value for key, value in request.headers.items()},
+                json=body,
+            )
+        )
+        if self.force_error is not None:
+            status, code, message, retryable = self.force_error
+            return self.error(status, code, message, retryable)
+        path = request.url.path
+        method = request.method
+        if method == "GET" and path == "/health/live":
+            return self.json({"status": "live"})
+        if method == "GET" and path == "/health/ready":
+            return self.json({"status": "ready", "application_opened": True, "accepting_work": True})
+        if method == "GET" and path == "/api/v1":
+            return self.json(
+                {
+                    "api_version": "fastsim-http/1",
+                    "replaceable_mutation_generation_required": True,
+                    "limits": {"json_response_bytes": 16 * 1024 * 1024},
+                }
+            )
+        if method == "GET" and path == "/api/v1/capabilities":
+            return self.json(self.capabilities)
+        if method == "GET" and path == "/api/v1/run":
+            return self.json(
+                {
+                    "api_version": "fastsim-http/1",
+                    "present": True,
+                    "slot_generation": 7,
+                    "lifecycle_state": "running",
+                    "ready": True,
+                }
+            )
+        if method == "GET" and path == "/api/v1/launch":
+            return self.json(
+                {
+                    "schema": "fastsim-launch-status/1",
+                    "slot_state": "idle",
+                    "generation": 6,
+                    "sources": {
+                        "server_path": {"enabled": True, "roots": ["examples"]},
+                        "upload": {"enabled": True, "formats": [".yaml"], "max_bytes": 1000},
+                    },
+                }
+            )
+        if method == "GET" and path == "/api/v1/run/snapshot":
+            return self.json({"snapshot": {"run_id": "run-1", "state": "running"}})
+        if method == "GET" and path == "/api/v1/scenario":
+            return self.json(
+                {
+                    "digest": "a" * 64,
+                    "sections": {"source": True, "scene": True, "behavior": True, "evaluation": False},
+                }
+            )
+        if method == "GET" and path.startswith("/api/v1/scenario/"):
+            section = path.rsplit("/", 1)[-1]
+            return self.json({"digest": "a" * 64, section: {"name": "demo"}})
+        if method == "GET" and path == "/api/v1/plugins/status":
+            return self.json({"status": {"state": "started", "instances": [{"instance": "record"}]}})
+        if method == "GET" and path == "/api/v1/plugins/record/status":
+            return self.json({"instance": {"instance": "record", "state": "started"}, "host": {"state": "started"}})
+        if method == "GET" and path == "/api/v1/plugins/events":
+            return self.json(
+                {
+                    "events": [{"sequence": 4, "instance": "record", "topic": "progress"}],
+                    "after_sequence": 3,
+                    "next_after_sequence": 4,
+                    "limit": 5,
+                    "has_more": False,
+                }
+            )
+        if method == "GET" and path == "/api/v1/logs":
+            return self.json(
+                {
+                    "schema": "fastsim-log-page/1",
+                    "entries": [{"sequence": 9, "level": "info", "event": "run.started"}],
+                    "after_sequence": 0,
+                    "next_after_sequence": 9,
+                    "has_more": False,
+                }
+            )
+        if method == "GET" and path == "/api/v1/metrics/process":
+            return self.json(
+                {
+                    "schema": "fastsim-process-metrics/1",
+                    "cpu_percent": 12.5,
+                    "memory": {"rss_bytes": 1048576},
+                    "gpu": None,
+                }
+            )
+        if method == "GET" and path == "/api/v1/run/artifacts":
+            return self.json(
+                {
+                    "schema": "fastsim-run-artifact-list/1",
+                    "slot_generation": 7,
+                    "artifacts": [{"path": "recording/run.fsr", "size_bytes": 4096}],
+                }
+            )
+        if method == "GET" and path == "/api/v1/scene/catalog":
+            return self.json(_scene_catalog())
+        if method == "GET" and path == "/api/v1/scene/state":
+            return self.json({"state": _scene_state()})
+        if method == "GET" and path == "/api/v1/frames/transform":
+            return self.json(
+                {
+                    "transform": {
+                        "source_frame": "robots.droid/tool",
+                        "target_frame": "world",
+                        "xyz_m": [0.4, 0.0, 0.8],
+                        "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                    }
+                }
+            )
+        if method == "GET" and path == "/api/v1/geometry/catalog":
+            return self.json(
+                {
+                    "entries": [
+                        {
+                            "geometry_id": "robots.droid/base/collision",
+                            "entity_id": "robots.droid",
+                            "purpose": "collision",
+                            "representation": "triangle_mesh",
+                            "content_sha256": "b" * 64,
+                        }
+                    ],
+                    "offset": 0,
+                    "limit": 20,
+                    "total": 1,
+                    "next_offset": None,
+                }
+            )
+        if method == "GET" and path == "/api/v1/geometry/transforms":
+            return self.json(
+                {
+                    "transforms": [
+                        {
+                            "geometry_id": "robots.droid/base/collision",
+                            "xyz_m": [0.0, 0.0, 0.0],
+                            "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                        }
+                    ]
+                }
+            )
+        if method == "GET" and path == "/api/v1/control/targets":
+            return self.json(
+                {
+                    "targets": [
+                        {
+                            "actor": "robots.droid",
+                            "entity_id": "robots.droid",
+                            "group": "arm",
+                            "resource_group": "arm",
+                            "command_space_ids": ["joint.position@1"],
+                        }
+                    ]
+                }
+            )
+        if method == "GET" and path == "/api/v1/control/state":
+            return self.json({"state": {"run_id": "run-1", "generation": 7, "active_chunks": []}})
+        if method == "GET" and path == "/api/v1/operations":
+            return self.json({"operations": [self.operation()], "offset": 0, "limit": 50, "total": 1})
+        if method == "GET" and path == f"/api/v1/operations/{OPERATION_ID}":
+            return self.json(self.operation())
+        if method == "DELETE" and path == f"/api/v1/operations/{OPERATION_ID}":
+            return self.json({**self.operation(), "state": "cancellation_requested"})
+        if method == "GET" and path == "/api/v1/cameras/sensors.overview/png":
+            return httpx.Response(
+                200,
+                content=PNG,
+                headers={
+                    "Content-Type": "image/png",
+                    "X-FastSim-Run-Id": "run-1",
+                    "X-FastSim-Entity-Id": "sensors.overview",
+                    "X-FastSim-Generation": "7",
+                    "X-FastSim-Tick": "42",
+                    "X-FastSim-Sim-Time-S": "0.7",
+                },
+            )
+        if method == "POST" and path in {
+            "/api/v1/run/prepare",
+            "/api/v1/run/start",
+            "/api/v1/run/pause",
+            "/api/v1/run/resume",
+            "/api/v1/run/step",
+            "/api/v1/run/reset",
+            "/api/v1/run/stop",
+            "/api/v1/run/close",
+            "/api/v1/run/launch",
+            "/api/v1/control/joint-paths",
+            "/api/v1/control/tracks",
+        }:
+            return self.json({**self.operation(), "duplicate": False}, status=202)
+        return self.error(404, "route_not_found", "the requested route does not exist", False)
+
+    def operation(self) -> dict[str, object]:
+        return {
+            "operation_id": OPERATION_ID,
+            "kind": "control.joint_path",
+            "state": self.operation_state,
+            "cancellable": self.operation_state not in {"succeeded", "failed", "cancelled"},
+        }
+
+    @staticmethod
+    def json(value: object, *, status: int = 200) -> httpx.Response:
+        return httpx.Response(status, json=value, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def error(status: int, code: str, message: str, retryable: bool) -> httpx.Response:
+        return httpx.Response(
+            status,
+            json={
+                "schema": "fastsim-http-error/1",
+                "request_id": "request-fake-1",
+                "error": {"code": code, "message": message, "retryable": retryable},
+            },
+        )
+
+
+def _capabilities() -> dict[str, object]:
+    return {
+        "api_version": "fastsim-http/1",
+        "authority": "operator",
+        "lifecycle": {
+            "prepare": True,
+            "start": True,
+            "pause": True,
+            "resume": True,
+            "step": True,
+            "reset": True,
+            "stop": True,
+            "close": True,
+        },
+        "reads": {
+            "application_snapshot": True,
+            "scenario": True,
+            "plugin_status": True,
+            "plugin_events": True,
+            "logs": True,
+            "run_artifacts": True,
+            "process_metrics": True,
+            "state": True,
+            "control_state": True,
+            "scene": True,
+            "frames": True,
+            "geometry": True,
+            "geometry_resource_bytes": True,
+            "camera_png": True,
+            "camera_rgb24": True,
+        },
+        "writes": {"control": True, "configuration": True, "entity_mutation": False},
+        "features": {
+            "entity_mutation": False,
+            "camera_depth": False,
+            "camera_segmentation": False,
+            "contacts": False,
+            "continuous_subscriptions": False,
+        },
+    }
+
+
+def _scene_catalog() -> dict[str, object]:
+    return {
+        "run_id": "run-1",
+        "generation": 7,
+        "entities": [
+            {
+                "entity_id": "robots.droid",
+                "authored_name": "droid",
+                "kind": "robot",
+                "enabled": True,
+                "link_ids": ["robots.droid/base"],
+                "geometry_ids": ["robots.droid/base/collision"],
+            }
+        ],
+        "links": [{"link_id": "robots.droid/base", "entity_id": "robots.droid"}],
+        "articulations": [
+            {
+                "entity_id": "robots.droid",
+                "joints": [
+                    {
+                        "joint_id": "robots.droid/joint1",
+                        "authored_name": "joint1",
+                        "position_unit": "rad",
+                    }
+                ],
+            }
+        ],
+        "pagination": {"offset": 0, "limit": 100, "total": {"entities": 1, "links": 1, "articulations": 1}},
+    }
+
+
+def _scene_state() -> dict[str, object]:
+    return {
+        "run_id": "run-1",
+        "generation": 7,
+        "sim_tick": 42,
+        "sim_time_s": 0.7,
+        "sequence": 9,
+        "captured_monotonic_ns": 123456,
+        "entity_states": [
+            {
+                "entity_id": "robots.droid",
+                "pose": {"frame_id": "world", "xyz_m": [0.0, 0.0, 0.0], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]},
+            }
+        ],
+        "link_states": [],
+        "articulation_states": [
+            {
+                "entity_id": "robots.droid",
+                "joint_ids": ["robots.droid/joint1"],
+                "positions": [0.25],
+                "velocities": [0.0],
+                "position_units": ["rad"],
+                "velocity_units": ["rad/s"],
+            }
+        ],
+        "attachments": [],
+    }
