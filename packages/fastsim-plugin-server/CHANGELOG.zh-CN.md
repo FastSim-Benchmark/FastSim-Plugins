@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.0 - 2026-08-28
+
+- 新增 Core 已有实体 `set_pose` 与拖拽 begin/update/end/cancel 的直接 HTTP 接口。
+- 原样保留 Core command ID、generation 栅栏、drag ID、幂等结算、拒绝结果与结构化
+  边界错误；Server 不另建仿真逻辑或幂等实现。
+- 分别声明位姿与拖拽写能力，并要求 FastSim Core `>=0.1.0a17,<0.2`。
+
 ## 0.7.7 - 2026-08-28
 
 - 把 Core alpha 精确锁定改为有上界的兼容范围 `fastsim>=0.1.0a15,<0.2`。

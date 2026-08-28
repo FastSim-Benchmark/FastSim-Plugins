@@ -18,6 +18,21 @@ Identifier = Annotated[
     str,
     StringConstraints(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$"),
 ]
+SceneEntityId = Annotated[
+    str,
+    StringConstraints(
+        min_length=8,
+        max_length=142,
+        pattern=(
+            r"^(?:environment|(?:robots|articulations|objects|deformables|fluids|sensors|lights)\."
+            r"[A-Za-z][A-Za-z0-9_-]{0,127})$"
+        ),
+    ),
+]
+SceneCommandId = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"),
+]
 ShortIdentifier = Annotated[
     str,
     StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$"),
@@ -450,6 +465,81 @@ class CancelOperationRequest(MutationRequest):
     operation_id: OperationId
 
 
+class SceneMutationRequest(MutationRequest):
+    generation: int | None = Field(
+        default=None,
+        ge=1,
+        le=2**63 - 1,
+        description="Optional simulation-generation fence; omit to bind when Core submits the command.",
+    )
+    command_id: SceneCommandId | None = Field(
+        default=None,
+        description="Optional retry-stable identity; reuse it only when retrying the exact same command.",
+    )
+    deadline_s: float | None = Field(default=None, gt=0.0, le=300.0)
+
+    @field_validator("deadline_s")
+    @classmethod
+    def finite_deadline(cls, value: float | None) -> float | None:
+        return _finite(value, "deadline_s")
+
+
+class SetEntityPoseRequest(SceneMutationRequest):
+    entity_id: SceneEntityId = Field(description="Existing FastSim entity, for example objects.cube.")
+    xyz_m: list[float] = Field(
+        min_length=3,
+        max_length=3,
+        description="Target world position in metres as [x, y, z].",
+    )
+    quat_xyzw: list[float] = Field(
+        default=[0.0, 0.0, 0.0, 1.0],
+        min_length=4,
+        max_length=4,
+        description="Target world orientation as unit quaternion [x, y, z, w].",
+    )
+
+    @field_validator("xyz_m")
+    @classmethod
+    def finite_xyz(cls, value: list[float]) -> list[float]:
+        return _finite_vector(value, "xyz_m")
+
+    @field_validator("quat_xyzw")
+    @classmethod
+    def unit_quaternion(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "quat_xyzw")
+        norm = math.sqrt(sum(item * item for item in value))
+        if not math.isclose(norm, 1.0, rel_tol=1.0e-6, abs_tol=1.0e-6):
+            raise ValueError("quat_xyzw must be a unit quaternion")
+        return value
+
+
+class BeginEntityDragRequest(SceneMutationRequest):
+    entity_id: SceneEntityId = Field(description="Existing FastSim entity to drag.")
+    grab_point_world_m: list[float] = Field(
+        min_length=3,
+        max_length=3,
+        description="World-space point where the drag grabs the entity, as [x, y, z] metres.",
+    )
+    drag_id: SceneCommandId | None = Field(
+        default=None,
+        description="Optional drag identity; omit to let Core derive one and read it from the result.",
+    )
+
+    @field_validator("grab_point_world_m")
+    @classmethod
+    def finite_grab_point(cls, value: list[float]) -> list[float]:
+        return _finite_vector(value, "grab_point_world_m")
+
+
+class UpdateEntityDragRequest(SetEntityPoseRequest):
+    drag_id: SceneCommandId = Field(description="drag_id returned by fastsim_begin_entity_drag.")
+
+
+class FinishEntityDragRequest(SceneMutationRequest):
+    entity_id: SceneEntityId = Field(description="Existing FastSim entity participating in the drag.")
+    drag_id: SceneCommandId = Field(description="drag_id returned by fastsim_begin_entity_drag.")
+
+
 def _finite(value: float | None, label: str) -> float | None:
     if value is not None and (isinstance(value, bool) or not math.isfinite(value)):
         raise ValueError(f"{label} must be finite")
@@ -459,6 +549,12 @@ def _finite(value: float | None, label: str) -> float | None:
 def _finite_bounded(value: float, label: str) -> None:
     if isinstance(value, bool) or not math.isfinite(value) or abs(value) > 1.0e9:
         raise ValueError(f"{label} must be finite and within +/-1e9")
+
+
+def _finite_vector(value: list[float], label: str) -> list[float]:
+    for item in value:
+        _finite_bounded(item, label)
+    return value
 
 
 def _validate_json(value: JsonValue, *, depth: int = 0, budget: list[int] | None = None) -> None:
@@ -491,11 +587,13 @@ def _validate_json(value: JsonValue, *, depth: int = 0, budget: list[int] | None
 
 
 __all__ = (
+    "BeginEntityDragRequest",
     "CameraScreenshotRequest",
     "CancelOperationRequest",
     "ControlStateRequest",
     "EmptyRequest",
     "EntityRequest",
+    "FinishEntityDragRequest",
     "FrameTransformRequest",
     "GeometryReferencesRequest",
     "HealthRequest",
@@ -512,5 +610,7 @@ __all__ = (
     "RunArtifactsRequest",
     "ScenarioRequest",
     "ServerLogsRequest",
+    "SetEntityPoseRequest",
     "StrictRequest",
+    "UpdateEntityDragRequest",
 )

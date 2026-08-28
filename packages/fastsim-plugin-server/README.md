@@ -43,7 +43,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.7.7` supports FastSim `>=0.1.0a15,<0.2` and retains
+Package version `0.8.0` supports FastSim `>=0.1.0a17,<0.2` and retains
 `websockets>=12,<17`. The bounded range follows the stable `fastsim-http/1` and
 public Application contracts across compatible Core alpha releases while keeping
 the next minor line as an explicit review boundary. See the
@@ -174,6 +174,11 @@ curl -sS http://127.0.0.1:8000/api/v1 | jq
 Lifecycle and control writes are asynchronous. A successful submission returns
 `202 Accepted`, an operation ID, and a `Location` header. Poll the operation
 until `state` is `succeeded`, `failed`, or `cancelled`.
+
+Scene commands are different: they settle through the public
+`FastSimApplication.scene` facade and return their Core settlement directly as
+`fastsim-scene-command-result/1`. The Server does not run a second command
+queue, drag solver, or idempotency cache.
 
 ```bash
 BASE=http://127.0.0.1:8000
@@ -429,12 +434,18 @@ and failure gates still apply.
 ### Scene, frames, and geometry
 
 These routes need the corresponding public FastSim service. Launch with
-`--planning-reads` when the Run needs planning data.
+`--planning-reads` when the Run needs planning data. Scene commands use Core's
+command service and do not require planning reads.
 
 | Method and path | Result |
 | --- | --- |
 | `GET /api/v1/scene/catalog` | Filtered static entity/link/articulation catalog |
 | `GET /api/v1/scene/state` | Filtered dynamic scene state |
+| `POST /api/v1/scene/entities/{entity_id}/pose` | Set one existing entity's world pose |
+| `POST /api/v1/scene/entities/{entity_id}/drags` | Begin one drag transaction and return its `drag_id` |
+| `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/updates` | Move an active drag to a world pose |
+| `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/end` | End an active drag |
+| `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/cancel` | Cancel an active drag |
 | `GET /api/v1/frames/catalog` | Filtered frame catalog |
 | `GET /api/v1/frames/transform?source=...&target=...` | One public frame transform |
 | `GET /api/v1/geometry/capabilities` | Geometry representations and service limits |
@@ -444,6 +455,24 @@ These routes need the corresponding public FastSim service. Launch with
 
 Catalog routes accept `offset` and `limit`. Frame transforms also accept an
 optional immutable `generation` constraint.
+
+Scene commands operate only on an entity already loaded by the Run. They do
+not spawn assets, solve IK, or add scene semantics. The shortest pose request is:
+
+```bash
+curl -sS -X POST "$BASE/api/v1/scene/entities/objects.cube/pose" \
+  -H 'Content-Type: application/json' \
+  -d '{"xyz_m":[0.35,0.0,0.55]}' | jq
+```
+
+The orientation defaults to identity. `generation` and `command_id` are both
+optional: omission binds/generates them in Core at submission; advanced clients
+may provide them for generation fencing and exact retry idempotency. The HTTP
+`Idempotency-Key` header is simply another spelling of `command_id`; if both are
+present they must be identical. Replaceable Servers additionally require the
+independent `X-FastSim-Slot-Generation` header. A Core `rejected` settlement is
+still a successful HTTP `200` response with `status: "rejected"`; boundary
+failures preserve Core's error code and command/entity/generation details.
 
 Filters use repeated query parameters and form an intersection. For example:
 

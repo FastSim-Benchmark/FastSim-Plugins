@@ -30,12 +30,14 @@ class FastSimClientError(RuntimeError):
         status: int | None = None,
         retryable: bool = False,
         request_id: str | None = None,
+        details: dict[str, object] | None = None,
     ) -> None:
         self.code = code[:128] if code else "fastsim_error"
         self.message = message[:1024] if message else "the FastSim request failed"
         self.status = status
         self.retryable = retryable
         self.request_id = request_id[:128] if request_id else None
+        self.details = dict(details) if details is not None else None
         super().__init__(self.message)
         self.__cause__ = None
         self.__context__ = None
@@ -50,6 +52,8 @@ class FastSimClientError(RuntimeError):
             value["http_status"] = self.status
         if self.request_id is not None:
             value["request_id"] = self.request_id
+        if self.details is not None:
+            value["details"] = self.details
         return value
 
 
@@ -105,7 +109,7 @@ class FastSimHttpClient:
         self.settings = settings or HttpClientSettings()
         headers = {
             "Accept": "application/json",
-            "User-Agent": "fastsim-plugin-mcp/0.1.4",
+            "User-Agent": "fastsim-plugin-mcp/0.2.0",
         }
         if self.settings.bearer_token is not None:
             headers["Authorization"] = f"Bearer {self.settings.bearer_token}"
@@ -326,6 +330,7 @@ def _http_error(status: int, payload: dict[str, object]) -> FastSimClientError:
         code = error.get("code")
         message = error.get("message")
         retryable = error.get("retryable")
+        details = error.get("details")
         if type(code) is str and type(message) is str and type(retryable) is bool:
             return FastSimClientError(
                 code,
@@ -333,6 +338,7 @@ def _http_error(status: int, payload: dict[str, object]) -> FastSimClientError:
                 status=status,
                 retryable=retryable,
                 request_id=request_id if type(request_id) is str else None,
+                details=details if type(details) is dict else None,
             )
     return FastSimClientError(
         "fastsim_http_error",

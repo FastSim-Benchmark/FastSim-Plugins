@@ -14,6 +14,7 @@ import fastsim
 import httpx
 import pytest
 import uvicorn
+from fastsim.api import SceneCommandKind, SceneCommandResult, SceneCommandStatus
 from fastsim_plugin_server import LaunchMaterial, LaunchRoot, RgbFrame, ServerSettings, create_http_app
 from fastsim_plugin_server import __version__ as server_version
 from mcp import ClientSession, StdioServerParameters, types
@@ -86,6 +87,9 @@ class ReferenceControl:
 
 
 class ReferenceScene:
+    def __init__(self) -> None:
+        self.command_sequence = 0
+
     async def catalog(self, query: object | None = None) -> dict[str, object]:
         del query
         return {
@@ -165,6 +169,51 @@ class ReferenceScene:
             ],
             "attachments": [],
         }
+
+    async def set_pose(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command(SceneCommandKind.SET_POSE, entity_id, None, kwargs)
+
+    async def begin_drag(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
+        command_id = kwargs.get("command_id")
+        effective_command_id = command_id if isinstance(command_id, str) else "stdio-drag-begin"
+        drag_id = kwargs.get("drag_id")
+        effective_drag_id = drag_id if isinstance(drag_id, str) else f"drag-{effective_command_id}"
+        return self._command(SceneCommandKind.DRAG_BEGIN, entity_id, effective_drag_id, kwargs)
+
+    async def update_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command(SceneCommandKind.DRAG_UPDATE, entity_id, drag_id, kwargs)
+
+    async def end_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command(SceneCommandKind.DRAG_END, entity_id, drag_id, kwargs)
+
+    async def cancel_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command(SceneCommandKind.DRAG_CANCEL, entity_id, drag_id, kwargs)
+
+    def _command(
+        self,
+        kind: SceneCommandKind,
+        entity_id: str,
+        drag_id: str | None,
+        kwargs: dict[str, object],
+    ) -> SceneCommandResult:
+        self.command_sequence += 1
+        command_id = kwargs.get("command_id")
+        effective_command_id = (
+            command_id if isinstance(command_id, str) else f"stdio-scene-{self.command_sequence}"
+        )
+        generation = kwargs.get("generation")
+        return SceneCommandResult(
+            command_id=effective_command_id,
+            entity_id=entity_id,
+            kind=kind,
+            status=SceneCommandStatus.APPLIED,
+            run_id="reference-run",
+            generation=generation if type(generation) is int else 1,
+            scene_sequence=self.command_sequence,
+            sim_tick=42,
+            sim_time_s=0.7,
+            drag_id=drag_id,
+        )
 
 
 class ReferenceFrames:
@@ -302,7 +351,7 @@ class ReferenceApplication:
 
     async def particle_fluid(self, entity_id: str, timeout: float | None = None) -> object:
         del entity_id, timeout
-        raise RuntimeError("the MCP 0.1.0 tool catalog does not request particle-fluid bytes")
+        raise RuntimeError("the MCP 0.2.0 tool catalog does not request particle-fluid bytes")
 
 
 def _tool_data(result: types.CallToolResult) -> dict[str, Any]:
@@ -321,8 +370,8 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, object])
 
 @pytest.mark.asyncio
 async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_path: Path) -> None:
-    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a15,<0.2")
-    assert Version(server_version) in SpecifierSet(">=0.7.6,<0.8")
+    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a17,<0.2")
+    assert Version(server_version) in SpecifierSet(">=0.8.0,<0.9")
     launch_root = tmp_path / "configs"
     output_root = tmp_path / "outputs"
     launch_root.mkdir()
@@ -390,7 +439,7 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 27
+                    assert len(names) == 32
 
                     called: set[str] = set()
 
@@ -465,6 +514,88 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     assert inspected["entity_id"] == "objects.block"
                     robot = _tool_data(await invoke("fastsim_robot_state", {"entity_id": "robots.droid"}))
                     assert robot["articulation_state"]["positions"] == [0.25]
+
+                    pose = _tool_data(
+                        await invoke(
+                            "fastsim_set_entity_pose",
+                            {
+                                "entity_id": "objects.block",
+                                "xyz_m": [0.1, 0.0, 0.5],
+                                "command_id": "stdio-pose-1",
+                                "reason": "place the acceptance block",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert pose["status"] == "applied"
+                    begun = _tool_data(
+                        await invoke(
+                            "fastsim_begin_entity_drag",
+                            {
+                                "entity_id": "objects.block",
+                                "grab_point_world_m": [0.1, 0.0, 0.5],
+                                "command_id": "stdio-drag-begin-1",
+                                "reason": "begin acceptance drag",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    drag_id = begun["drag_id"]
+                    assert isinstance(drag_id, str)
+                    updated = _tool_data(
+                        await invoke(
+                            "fastsim_update_entity_drag",
+                            {
+                                "entity_id": "objects.block",
+                                "drag_id": drag_id,
+                                "xyz_m": [0.2, 0.0, 0.5],
+                                "command_id": "stdio-drag-update-1",
+                                "reason": "move acceptance drag",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert updated["kind"] == "drag_update"
+                    ended = _tool_data(
+                        await invoke(
+                            "fastsim_end_entity_drag",
+                            {
+                                "entity_id": "objects.block",
+                                "drag_id": drag_id,
+                                "command_id": "stdio-drag-end-1",
+                                "reason": "end acceptance drag",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert ended["kind"] == "drag_end"
+                    second_drag = _tool_data(
+                        await invoke(
+                            "fastsim_begin_entity_drag",
+                            {
+                                "entity_id": "objects.block",
+                                "grab_point_world_m": [0.2, 0.0, 0.5],
+                                "command_id": "stdio-drag-begin-2",
+                                "reason": "begin cancellation acceptance drag",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    cancel_drag_id = second_drag["drag_id"]
+                    assert isinstance(cancel_drag_id, str)
+                    cancelled = _tool_data(
+                        await invoke(
+                            "fastsim_cancel_entity_drag",
+                            {
+                                "entity_id": "objects.block",
+                                "drag_id": cancel_drag_id,
+                                "command_id": "stdio-drag-cancel-1",
+                                "reason": "exercise acceptance cancellation",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert cancelled["kind"] == "drag_cancel"
 
                     screenshot = await invoke(
                         "fastsim_camera_screenshot",
@@ -624,12 +755,17 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
 
         audit_records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
         assert {record["tool"] for record in audit_records} == {
+            "fastsim_begin_entity_drag",
+            "fastsim_cancel_entity_drag",
             "fastsim_launch_catalog_run",
             "fastsim_launch_config",
+            "fastsim_end_entity_drag",
             "fastsim_run_lifecycle",
+            "fastsim_set_entity_pose",
             "fastsim_submit_joint_path",
             "fastsim_cancel_operation",
             "fastsim_submit_tracks",
+            "fastsim_update_entity_drag",
         }
         assert all("idempotency_key" not in record for record in audit_records)
     finally:

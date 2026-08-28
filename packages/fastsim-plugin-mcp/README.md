@@ -7,8 +7,8 @@ for the public `fastsim-http/1` API. It lets an MCP host inspect and explicitly
 operate one separately hosted FastSim Run without embedding FastSim, a simulator
 backend, or an HTTP listener in the MCP process.
 
-This release supports `fastsim-plugin-server>=0.7.6,<0.8` and FastSim
-`>=0.1.0a15,<0.2` when the optional Server integration is installed.
+This release supports `fastsim-plugin-server>=0.8.0,<0.9` and FastSim
+`>=0.1.0a17,<0.2` when the optional Server integration is installed.
 The gateway uses only the Server's public HTTP contract. It does not import
 FastSim internals, inspect private application state, or bypass the Server's
 authority and lifecycle checks.
@@ -167,16 +167,22 @@ It returns public resource references, never geometry bytes or host paths.
 
 Every mutation requires `confirm: true` and a trimmed `reason` of `1..256`
 characters. A false, missing, mistyped, or surplus value is rejected before any
-HTTP request. All submissions except cancellation require an `idempotency_key`
-of `1..128` safe characters. Asynchronous submissions accept `wait_timeout_s`
-from `0..60`; zero returns immediately, while a positive value performs only a
-bounded status poll.
+HTTP request. Asynchronous lifecycle, launch, and control submissions require an
+`idempotency_key` of `1..128` safe characters and accept `wait_timeout_s` from
+`0..60`. Direct scene commands instead make `command_id` and `generation`
+optional: Core binds/generates omitted values, while an advanced caller can
+provide a stable `command_id` when retrying the exact same command.
 
 | Tool | Additional inputs and limits | Fences and preflight |
 | --- | --- | --- |
 | `fastsim_run_lifecycle` | `action`: `prepare`, `start`, `pause`, `resume`, `step`, `reset`, `stop`, or `close`; `expected_generation`; `count` `1..1000` only for `step` | Checks the named lifecycle capability; sends idempotency and slot-generation headers |
 | `fastsim_launch_catalog_run` | launch-root alias; safe relative `.yaml`, `.yml`, `.json`, or `.toml` config; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write capability and that the alias is published by `/api/v1/launch`; arbitrary host paths are impossible |
 | `fastsim_launch_config` | complete standalone YAML, JSON, or TOML text up to 1 MiB; portable filename; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write and upload capabilities plus the Server-advertised byte limit; the normal FastSim compiler remains authoritative |
+| `fastsim_set_entity_pose` | existing `entity_id`; world `xyz_m`; identity-default `quat_xyzw`; optional `generation`, `command_id`, and deadline | Checks the public pose capability; MCP handles replaceable Server-slot fencing automatically |
+| `fastsim_begin_entity_drag` | existing `entity_id`; world `grab_point_world_m`; optional `generation`, `command_id`, `drag_id`, and deadline | Returns the Core `drag_id`; checks the public drag capability and handles any Server-slot fence |
+| `fastsim_update_entity_drag` | existing `entity_id`; returned `drag_id`; world pose; optional generation, command identity, and deadline | Forwards one update to the same Core drag transaction |
+| `fastsim_end_entity_drag` | existing `entity_id`; returned `drag_id`; optional generation, command identity, and deadline | Ends the Core drag transaction |
+| `fastsim_cancel_entity_drag` | existing `entity_id`; returned `drag_id`; optional generation, command identity, and deadline | Cancels the Core drag transaction |
 | `fastsim_submit_joint_path` | actor/group; `1..256` equal-width frames; `1..64` axes; at most 16,384 finite values within `+/-1e9`; finite `dt` in `(0,10]`; optional timeout `(0,300]`; `preempt`; `expected_generation` | Checks control-write capability and exact public actor/group target; sends idempotency and slot-generation headers |
 | `fastsim_submit_tracks` | `1..16` non-overlapping tracks and at most 2,048 frames total; optional timeout `(0,300]`; `preempt`; `expected_generation` | Checks control-write capability and every exact public entity/resource target; sends idempotency and slot-generation headers |
 | `fastsim_cancel_operation` | lowercase UUID `operation_id` | Reads current status first and refuses terminal operations; Server decides cancellability |
@@ -195,6 +201,9 @@ Each physical track contains:
 The FastSim HTTP Server remains authoritative. MCP-side validation and preflight
 reduce ambiguous or stale requests but do not replace Server-side schema,
 authority, lifecycle, generation, resource, or controller validation.
+Scene tools only move existing entities. They do not spawn assets, solve IK, or
+reimplement drag physics. Their result directly includes `status`, `run_id`,
+`generation`, `scene_sequence`, `sim_tick`, and any `drag_id` or rejection details.
 
 ## Result contract
 

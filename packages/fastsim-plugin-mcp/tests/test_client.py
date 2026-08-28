@@ -43,7 +43,7 @@ async def test_requests_identify_the_current_gateway_release() -> None:
 
     async with FastSimHttpClient(transport=httpx.MockTransport(handler)) as client:
         await client.request_json("GET", "/api/v1/capabilities")
-    assert seen_user_agent == "fastsim-plugin-mcp/0.1.4"
+    assert seen_user_agent == "fastsim-plugin-mcp/0.2.0"
 
 
 @pytest.mark.asyncio
@@ -75,6 +75,46 @@ async def test_bearer_auth_is_operator_configuration_and_errors_are_sanitized() 
         "request_id": "req-1",
     }
     assert "operator-secret" not in str(caught.value.as_dict())
+
+
+@pytest.mark.asyncio
+async def test_scene_command_error_details_are_preserved_for_agents() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "schema": "fastsim-http-error/1",
+                "request_id": "req-scene-1",
+                "error": {
+                    "code": "stale_generation",
+                    "message": "scene command targets a stale generation",
+                    "retryable": False,
+                    "details": {
+                        "service_id": "fastsim.scene.command@1",
+                        "command_id": "pose-1",
+                        "entity_id": "objects.block",
+                        "generation": 6,
+                    },
+                },
+            },
+        )
+
+    async with FastSimHttpClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FastSimClientError) as caught:
+            await client.request_json("POST", "/api/v1/scene/entities/objects.block/pose", json_body={})
+    assert caught.value.as_dict() == {
+        "code": "stale_generation",
+        "message": "scene command targets a stale generation",
+        "retryable": False,
+        "http_status": 409,
+        "request_id": "req-scene-1",
+        "details": {
+            "service_id": "fastsim.scene.command@1",
+            "command_id": "pose-1",
+            "entity_id": "objects.block",
+            "generation": 6,
+        },
+    }
 
 
 @pytest.mark.asyncio

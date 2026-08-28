@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 - 2026-08-28
+
+- Add beginner-first tools for existing-entity pose updates and drag
+  begin/update/end/cancel over FastSim Server `0.8`.
+- Keep simulation `generation` and `command_id` optional, automatically fence
+  the current Server slot, and preserve Core settlement fields and HTTP error
+  details for agents.
+- Require FastSim Core `>=0.1.0a17,<0.2` and FastSim Server `>=0.8.0,<0.9` for
+  the optional integrated installation.
+
 ## 0.1.4 - 2026-08-28
 
 - Let the optional Server integration resolve FastSim Core

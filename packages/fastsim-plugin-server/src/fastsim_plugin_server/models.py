@@ -16,6 +16,25 @@ EntityId = Annotated[
         pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$",
     ),
 ]
+SceneEntityId = Annotated[
+    str,
+    StringConstraints(
+        min_length=8,
+        max_length=142,
+        pattern=(
+            r"^(?:environment|(?:robots|articulations|objects|deformables|fluids|sensors|lights)\."
+            r"[A-Za-z][A-Za-z0-9_-]{0,127})$"
+        ),
+    ),
+]
+SceneCommandId = Annotated[
+    str,
+    StringConstraints(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$",
+    ),
+]
 GroupId = Annotated[
     str,
     StringConstraints(
@@ -211,6 +230,76 @@ class PhysicalTracksRequest(StrictDto):
         return tracks
 
 
+class SceneCommandRequest(StrictDto):
+    """Fields shared by direct scene mutations of an existing entity."""
+
+    generation: int | None = Field(
+        default=None,
+        ge=1,
+        le=2**63 - 1,
+        strict=True,
+        description="Optional simulation-generation fence; omitted binds at Core submission time.",
+    )
+    command_id: SceneCommandId | None = Field(
+        default=None,
+        description="Optional caller-stable command identity for Core idempotency.",
+    )
+    deadline_s: float | None = Field(default=None, gt=0.0, le=3600.0)
+
+    @field_validator("deadline_s")
+    @classmethod
+    def finite_deadline(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("deadline_s must be finite")
+        return value
+
+
+class SetEntityPoseRequest(SceneCommandRequest):
+    xyz_m: list[float] = Field(min_length=3, max_length=3)
+    quat_xyzw: list[float] = Field(default=[0.0, 0.0, 0.0, 1.0], min_length=4, max_length=4)
+
+    @field_validator("xyz_m")
+    @classmethod
+    def finite_xyz(cls, value: list[float]) -> list[float]:
+        return _finite_vector(value, "xyz_m")
+
+    @field_validator("quat_xyzw")
+    @classmethod
+    def unit_quaternion(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "quat_xyzw")
+        norm = math.sqrt(sum(item * item for item in value))
+        if not math.isclose(norm, 1.0, rel_tol=1.0e-6, abs_tol=1.0e-6):
+            raise ValueError("quat_xyzw must be a unit quaternion")
+        return value
+
+
+class BeginEntityDragRequest(SceneCommandRequest):
+    grab_point_world_m: list[float] = Field(min_length=3, max_length=3)
+    drag_id: SceneCommandId | None = Field(
+        default=None,
+        description="Optional drag transaction identity; omitted lets Core derive one.",
+    )
+
+    @field_validator("grab_point_world_m")
+    @classmethod
+    def finite_grab_point(cls, value: list[float]) -> list[float]:
+        return _finite_vector(value, "grab_point_world_m")
+
+
+class UpdateEntityDragRequest(SetEntityPoseRequest):
+    pass
+
+
+class FinishEntityDragRequest(SceneCommandRequest):
+    pass
+
+
+def _finite_vector(value: list[float], label: str) -> list[float]:
+    if any(isinstance(item, bool) or not math.isfinite(item) for item in value):
+        raise ValueError(f"{label} must contain finite numbers")
+    return value
+
+
 def _validate_json_value(value: JsonValue, *, depth: int = 0, budget: list[int] | None = None) -> None:
     if depth > 12:
         raise ValueError("semantics exceeds the nesting-depth limit")
@@ -254,6 +343,7 @@ def validate_idempotency_key(value: str | None) -> str | None:
 
 __all__ = (
     "ApiErrorResponse",
+    "BeginEntityDragRequest",
     "EmptyRequest",
     "ControlFrameRequest",
     "EntityId",
@@ -264,8 +354,14 @@ __all__ = (
     "PhysicalTrackRequest",
     "PhysicalTracksRequest",
     "RunLaunchRequest",
+    "SceneCommandId",
+    "SceneCommandRequest",
+    "SceneEntityId",
     "ServerPathLaunchSource",
+    "SetEntityPoseRequest",
     "StepRequest",
+    "FinishEntityDragRequest",
+    "UpdateEntityDragRequest",
     "UploadLaunchSource",
     "validate_idempotency_key",
 )

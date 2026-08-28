@@ -25,6 +25,9 @@ class FakeFastSimServer:
     force_error: tuple[int, str, str, bool] | None = None
     path_errors: dict[str, tuple[int, str, str, bool]] = field(default_factory=dict)
     capabilities: dict[str, object] = field(default_factory=lambda: _capabilities())
+    slot_generation: int = 7
+    scene_command_status: str = "applied"
+    error_details: dict[str, object] | None = None
 
     @property
     def transport(self) -> httpx.MockTransport:
@@ -68,7 +71,7 @@ class FakeFastSimServer:
                 {
                     "api_version": "fastsim-http/1",
                     "present": True,
-                    "slot_generation": 7,
+                    "slot_generation": self.slot_generation,
                     "lifecycle_state": "running",
                     "ready": True,
                 }
@@ -218,6 +221,47 @@ class FakeFastSimServer:
                     "X-FastSim-Sim-Time-S": "0.7",
                 },
             )
+        if method == "POST" and path.startswith("/api/v1/scene/entities/"):
+            segments = path.split("/")
+            entity_id = segments[5]
+            request_body = body if isinstance(body, dict) else {}
+            command_id = request_body.get("command_id")
+            if not isinstance(command_id, str):
+                command_id = f"scene-generated-{len(self.requests)}"
+            if path.endswith("/pose"):
+                kind = "set_pose"
+                drag_id = None
+            elif path.endswith("/drags"):
+                kind = "drag_begin"
+                drag_id = request_body.get("drag_id")
+                if not isinstance(drag_id, str):
+                    drag_id = f"drag-{command_id}"
+            else:
+                drag_id = segments[7]
+                if path.endswith("/updates"):
+                    kind = "drag_update"
+                elif path.endswith("/end"):
+                    kind = "drag_end"
+                else:
+                    kind = "drag_cancel"
+            rejected = self.scene_command_status == "rejected"
+            return self.json(
+                {
+                    "schema": "fastsim-scene-command-result/1",
+                    "command_id": command_id,
+                    "entity_id": entity_id,
+                    "kind": kind,
+                    "status": self.scene_command_status,
+                    "run_id": "run-1",
+                    "generation": request_body.get("generation", 7),
+                    "scene_sequence": len(self.requests),
+                    "sim_tick": 42,
+                    "sim_time_s": 0.7,
+                    "drag_id": drag_id,
+                    "error_code": "unsupported_capability" if rejected else None,
+                    "message": "backend rejected scene command" if rejected else None,
+                }
+            )
         if method == "POST" and path in {
             "/api/v1/run/prepare",
             "/api/v1/run/start",
@@ -246,14 +290,16 @@ class FakeFastSimServer:
     def json(value: object, *, status: int = 200) -> httpx.Response:
         return httpx.Response(status, json=value, headers={"Cache-Control": "no-store"})
 
-    @staticmethod
-    def error(status: int, code: str, message: str, retryable: bool) -> httpx.Response:
+    def error(self, status: int, code: str, message: str, retryable: bool) -> httpx.Response:
+        error: dict[str, object] = {"code": code, "message": message, "retryable": retryable}
+        if self.error_details is not None:
+            error["details"] = self.error_details
         return httpx.Response(
             status,
             json={
                 "schema": "fastsim-http-error/1",
                 "request_id": "request-fake-1",
-                "error": {"code": code, "message": message, "retryable": retryable},
+                "error": error,
             },
         )
 
@@ -289,9 +335,15 @@ def _capabilities() -> dict[str, object]:
             "camera_png": True,
             "camera_rgb24": True,
         },
-        "writes": {"control": True, "configuration": True, "entity_mutation": False},
+        "writes": {
+            "control": True,
+            "configuration": True,
+            "entity_mutation": True,
+            "entity_pose": True,
+            "entity_drag": True,
+        },
         "features": {
-            "entity_mutation": False,
+            "entity_mutation": True,
             "camera_depth": False,
             "camera_segmentation": False,
             "contacts": False,

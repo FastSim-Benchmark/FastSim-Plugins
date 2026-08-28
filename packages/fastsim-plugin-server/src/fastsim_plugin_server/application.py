@@ -27,6 +27,7 @@ from fastsim.api import (
     GeometryPurpose,
     GeometryQuery,
     GeometryRepresentation,
+    SceneCommandError,
     SceneGeometryError,
     SceneQuery,
     SceneQueryError,
@@ -91,11 +92,15 @@ from .media_broker import CameraBrokerPool
 from .metrics import PROCESS_METRICS_SCHEMA, ProcessMetricsSampler
 from .models import (
     ApiErrorResponse,
+    BeginEntityDragRequest,
     EmptyRequest,
+    FinishEntityDragRequest,
     JointPathRequest,
     PhysicalTracksRequest,
     RunLaunchRequest,
+    SetEntityPoseRequest,
     StepRequest,
+    UpdateEntityDragRequest,
     validate_idempotency_key,
 )
 from .operations import (
@@ -118,6 +123,11 @@ API_VERSION = "fastsim-http/1"
 _ENTITY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$"
 _CAMERA_ENTITY_PATTERN = r"^sensors\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
 _FLUID_ENTITY_PATTERN = r"^fluids\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
+_SCENE_ENTITY_PATTERN = (
+    r"^(?:environment|(?:robots|articulations|objects|deformables|fluids|sensors|lights)\."
+    r"[A-Za-z][A-Za-z0-9_-]{0,127})$"
+)
+_SCENE_COMMAND_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$"
 _QUERY_ITEM_LIMIT = 256
 _PLUGIN_EVENT_HISTORY_LIMIT = 10_000
 _GEOMETRY_RANGE_LIMIT_BYTES = 64 * 1024 * 1024
@@ -1991,6 +2001,32 @@ def create_http_app(
         status, code, message = _public_query_error(exc)
         return _error_response(request, status, code, message)
 
+    @api.exception_handler(SceneCommandError)
+    async def public_scene_command_error_handler(request: Request, exc: SceneCommandError) -> JSONResponse:
+        status = {
+            "backend_error": 500,
+            "closed": 503,
+            "integrity": 500,
+            "invalid_request": 422,
+            "stale_generation": 409,
+            "timeout": 504,
+            "unavailable": 503,
+        }.get(exc.code.value, 500)
+        details: dict[str, JsonValue] = {"service_id": exc.service_id}
+        if exc.command_id is not None:
+            details["command_id"] = exc.command_id
+        if exc.entity_id is not None:
+            details["entity_id"] = exc.entity_id
+        if exc.generation is not None:
+            details["generation"] = exc.generation
+        return _error_response(
+            request,
+            status,
+            exc.code.value,
+            exc.message,
+            details=details,
+        )
+
     @api.exception_handler(StarletteHttpException)
     async def http_error_handler(request: Request, exc: StarletteHttpException) -> JSONResponse:
         if exc.status_code == 404:
@@ -2806,6 +2842,123 @@ def create_http_app(
         value = await _optional_read(controller, "scene", "state", query)
         return _json_response({"state": _portable_json(value)})
 
+    @api.post(
+        "/api/v1/scene/entities/{entity_id}/pose",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def set_entity_pose(
+        payload: SetEntityPoseRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "set_pose", slot_generation)
+        result = await scene(
+            entity_id,
+            xyz_m=payload.xyz_m,
+            quat_xyzw=payload.quat_xyzw,
+            generation=payload.generation,
+            command_id=command_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
+    @api.post(
+        "/api/v1/scene/entities/{entity_id}/drags",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def begin_entity_drag(
+        payload: BeginEntityDragRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "begin_drag", slot_generation)
+        result = await scene(
+            entity_id,
+            grab_point_world_m=payload.grab_point_world_m,
+            generation=payload.generation,
+            command_id=command_id,
+            drag_id=payload.drag_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
+    @api.post(
+        "/api/v1/scene/entities/{entity_id}/drags/{drag_id:path}/updates",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def update_entity_drag(
+        payload: UpdateEntityDragRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        drag_id: str = Path(min_length=1, max_length=128, pattern=_SCENE_COMMAND_ID_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "update_drag", slot_generation)
+        result = await scene(
+            entity_id,
+            drag_id,
+            xyz_m=payload.xyz_m,
+            quat_xyzw=payload.quat_xyzw,
+            generation=payload.generation,
+            command_id=command_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
+    @api.post(
+        "/api/v1/scene/entities/{entity_id}/drags/{drag_id:path}/end",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def end_entity_drag(
+        payload: FinishEntityDragRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        drag_id: str = Path(min_length=1, max_length=128, pattern=_SCENE_COMMAND_ID_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "end_drag", slot_generation)
+        result = await scene(
+            entity_id,
+            drag_id,
+            generation=payload.generation,
+            command_id=command_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
+    @api.post(
+        "/api/v1/scene/entities/{entity_id}/drags/{drag_id:path}/cancel",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def cancel_entity_drag(
+        payload: FinishEntityDragRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        drag_id: str = Path(min_length=1, max_length=128, pattern=_SCENE_COMMAND_ID_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "cancel_drag", slot_generation)
+        result = await scene(
+            entity_id,
+            drag_id,
+            generation=payload.generation,
+            command_id=command_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
     @api.get(
         "/api/v1/frames/catalog",
         response_model=dict[str, object],
@@ -3053,6 +3206,12 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
     authority = authority_value.value if isinstance(authority_value, Enum) else str(authority_value)
     control_writable = authority in {"exclusive", "operator", "background"}
     planning = controller.settings.planning_reads_enabled is not False
+    scene = getattr(application, "scene", None)
+    pose_writable = control_writable and callable(getattr(scene, "set_pose", None))
+    drag_writable = control_writable and all(
+        callable(getattr(scene, method, None))
+        for method in ("begin_drag", "update_drag", "end_drag", "cancel_drag")
+    )
     return {
         "api_version": API_VERSION,
         "authority": authority,
@@ -3092,7 +3251,9 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
         "writes": {
             "control": control_writable,
             "configuration": controller._application_factory is not None,
-            "entity_mutation": False,
+            "entity_mutation": pose_writable or drag_writable,
+            "entity_pose": pose_writable,
+            "entity_drag": drag_writable,
         },
         "features": {
             "planning_reads_enabled": controller.settings.planning_reads_enabled,
@@ -3102,7 +3263,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "camera_segmentation": False,
             "contacts": False,
             "deformable_state": False,
-            "entity_mutation": False,
+            "entity_mutation": pose_writable or drag_writable,
             "continuous_subscriptions": True,
             "realtime": {
                 "enabled": True,
@@ -3490,6 +3651,77 @@ def _event_sequence(value: object) -> int:
     if type(sequence) is not int or sequence <= 0:
         raise ApiError(501, "portable_codec_unavailable", "plugin event sequence is invalid")
     return sequence
+
+
+def _scene_command_id(body_value: str | None, header_value: str | None) -> str | None:
+    """Resolve the HTTP retry identity into Core's one command identity."""
+
+    header_command_id = header_value
+    if header_command_id is not None and re.fullmatch(_SCENE_COMMAND_ID_PATTERN, header_command_id) is None:
+        raise ApiError(
+            422,
+            "invalid_idempotency_key",
+            "Idempotency-Key must match the public SceneCommand command_id syntax",
+        )
+    if body_value is not None and header_command_id is not None and body_value != header_command_id:
+        raise ApiError(
+            422,
+            "command_id_conflict",
+            "command_id and Idempotency-Key must be identical when both are supplied",
+        )
+    return body_value if body_value is not None else header_command_id
+
+
+async def _scene_command_facade(
+    controller: _ServerController,
+    method_name: str,
+    slot_generation: int | None,
+) -> Callable[..., Awaitable[object]]:
+    """Return one public scene method after Server-slot and Run checks."""
+
+    controller.require_slot_generation(slot_generation)
+    await _ensure_query_open(controller)
+    scene = getattr(controller.application, "scene", None)
+    method = getattr(scene, method_name, None) if scene is not None else None
+    if not callable(method):
+        raise ApiError(
+            501,
+            "capability_unavailable",
+            f"scene.{method_name} is unavailable in this Run",
+        )
+    return cast(Callable[..., Awaitable[object]], method)
+
+
+def _scene_command_response(value: object) -> JSONResponse:
+    encoded = _portable_json(value)
+    required = {
+        "command_id",
+        "entity_id",
+        "kind",
+        "status",
+        "run_id",
+        "generation",
+        "scene_sequence",
+        "sim_tick",
+        "sim_time_s",
+        "drag_id",
+        "error_code",
+        "message",
+    }
+    if not isinstance(encoded, dict) or set(encoded) != required:
+        raise ApiError(500, "scene_command_integrity", "Core returned an invalid scene command settlement")
+    payload: dict[str, object] = {"schema": "fastsim-scene-command-result/1", **encoded}
+    headers = {
+        "X-FastSim-Run-Id": str(encoded["run_id"]),
+        "X-FastSim-Generation": str(encoded["generation"]),
+        "X-FastSim-Tick": str(encoded["sim_tick"]),
+        "X-FastSim-Scene-Sequence": str(encoded["scene_sequence"]),
+        "X-FastSim-Command-Id": str(encoded["command_id"]),
+    }
+    drag_id = encoded["drag_id"]
+    if isinstance(drag_id, str):
+        headers["X-FastSim-Drag-Id"] = drag_id
+    return _json_response(payload, headers=headers)
 
 
 async def _optional_read(

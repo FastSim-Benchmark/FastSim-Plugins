@@ -13,6 +13,13 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+from fastsim.api import (
+    SceneCommandError,
+    SceneCommandErrorCode,
+    SceneCommandKind,
+    SceneCommandResult,
+    SceneCommandStatus,
+)
 
 from fastsim_plugin_server import RgbFrame, ServerSettings, create_http_app
 from fastsim_plugin_server.application import ApiError, _json_response
@@ -127,6 +134,11 @@ class FakeScene:
         self.state_value: object | None = None
         self.catalog_queries: list[object | None] = []
         self.state_queries: list[object | None] = []
+        self.command_calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        self.command_error: SceneCommandError | None = None
+        self.command_status = SceneCommandStatus.APPLIED
+        self.command_error_code: str | None = None
+        self.command_message: str | None = None
 
     async def catalog(self, query: object | None = None) -> list[dict[str, str]]:
         self.catalog_queries.append(query)
@@ -139,6 +151,56 @@ class FakeScene:
         if self.state_value is not None:
             return self.state_value  # type: ignore[return-value]
         return {"generation": 2, "tick": 18, "objects.block.pose": [0.0, 0.0, 0.5]}
+
+    async def set_pose(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("set_pose", SceneCommandKind.SET_POSE, entity_id, (), kwargs)
+
+    async def begin_drag(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("begin_drag", SceneCommandKind.DRAG_BEGIN, entity_id, (), kwargs)
+
+    async def update_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("update_drag", SceneCommandKind.DRAG_UPDATE, entity_id, (drag_id,), kwargs)
+
+    async def end_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("end_drag", SceneCommandKind.DRAG_END, entity_id, (drag_id,), kwargs)
+
+    async def cancel_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("cancel_drag", SceneCommandKind.DRAG_CANCEL, entity_id, (drag_id,), kwargs)
+
+    def _command(
+        self,
+        name: str,
+        kind: SceneCommandKind,
+        entity_id: str,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+    ) -> SceneCommandResult:
+        self.command_calls.append((name, args, dict(kwargs)))
+        if self.command_error is not None:
+            raise self.command_error
+        command_id = kwargs.get("command_id")
+        effective_command_id = (
+            command_id if isinstance(command_id, str) else f"scene-generated-{len(self.command_calls)}"
+        )
+        generation = kwargs.get("generation")
+        effective_generation = generation if type(generation) is int else 2
+        drag_id = kwargs.get("drag_id")
+        if kind is not SceneCommandKind.SET_POSE and not isinstance(drag_id, str):
+            drag_id = args[0] if args else f"drag-{effective_command_id}"
+        return SceneCommandResult(
+            command_id=effective_command_id,
+            entity_id=entity_id,
+            kind=kind,
+            status=self.command_status,
+            run_id="demo",
+            generation=effective_generation,
+            scene_sequence=len(self.command_calls),
+            sim_tick=18,
+            sim_time_s=0.3,
+            drag_id=drag_id if isinstance(drag_id, str) else None,
+            error_code=self.command_error_code,
+            message=self.command_message,
+        )
 
 
 class FakeFrames:
@@ -1638,6 +1700,263 @@ async def test_optional_scene_and_frame_reads_and_typed_501(fake: FakeApplicatio
 
 
 @pytest.mark.asyncio
+async def test_scene_commands_call_only_public_scene_facade_and_preserve_results(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        pose = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            headers={"Idempotency-Key": "pose-1"},
+            json={
+                "xyz_m": [0.2, -0.1, 0.6],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                "generation": 2,
+                "command_id": "pose-1",
+                "deadline_s": 3.0,
+            },
+        )
+        assert pose.status_code == 200
+        assert pose.json() == {
+            "schema": "fastsim-scene-command-result/1",
+            "command_id": "pose-1",
+            "entity_id": "objects.block",
+            "kind": "set_pose",
+            "status": "applied",
+            "run_id": "demo",
+            "generation": 2,
+            "scene_sequence": 1,
+            "sim_tick": 18,
+            "sim_time_s": 0.3,
+            "drag_id": None,
+            "error_code": None,
+            "message": None,
+        }
+        assert pose.headers["x-fastsim-command-id"] == "pose-1"
+        assert pose.headers["x-fastsim-scene-sequence"] == "1"
+
+        begun = await client.post(
+            "/api/v1/scene/entities/objects.block/drags",
+            json={"grab_point_world_m": [0.2, -0.1, 0.6]},
+        )
+        assert begun.status_code == 200
+        drag_id = begun.json()["drag_id"]
+        assert drag_id == "drag-scene-generated-2"
+
+        updated = await client.post(
+            f"/api/v1/scene/entities/objects.block/drags/{drag_id}/updates",
+            json={"xyz_m": [0.4, 0.0, 0.7], "command_id": "drag-update-1"},
+        )
+        ended = await client.post(
+            f"/api/v1/scene/entities/objects.block/drags/{drag_id}/end",
+            json={"command_id": "drag-end-1"},
+        )
+        cancelled = await client.post(
+            f"/api/v1/scene/entities/objects.block/drags/{drag_id}/cancel",
+            json={"command_id": "drag-cancel-1"},
+        )
+        assert [updated.json()["kind"], ended.json()["kind"], cancelled.json()["kind"]] == [
+            "drag_update",
+            "drag_end",
+            "drag_cancel",
+        ]
+
+    assert [call[0] for call in fake.scene.command_calls] == [
+        "set_pose",
+        "begin_drag",
+        "update_drag",
+        "end_drag",
+        "cancel_drag",
+    ]
+    assert fake.scene.command_calls[0][2] == {
+        "xyz_m": [0.2, -0.1, 0.6],
+        "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "generation": 2,
+        "command_id": "pose-1",
+        "deadline_s": 3.0,
+    }
+    assert fake.scene.command_calls[1][2]["command_id"] is None
+    assert fake.scene.command_calls[2][1] == (drag_id,)
+
+
+@pytest.mark.asyncio
+async def test_scene_command_rejected_settlement_remains_http_200(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    fake.scene.command_status = SceneCommandStatus.REJECTED
+    fake.scene.command_error_code = "command_id_conflict"
+    fake.scene.command_message = "command_id is already bound to another command"
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        response = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            json={"xyz_m": [0.0, 0.0, 0.5], "command_id": "same-command"},
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "rejected"
+    assert response.json()["error_code"] == "command_id_conflict"
+    assert response.json()["message"] == "command_id is already bound to another command"
+
+
+@pytest.mark.asyncio
+async def test_scene_command_duplicate_settlement_and_identity_pass_through(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake)
+    body = {"xyz_m": [0.0, 0.0, 0.5], "command_id": "pose-retry-1", "generation": 2}
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        first = await client.post("/api/v1/scene/entities/objects.block/pose", json=body)
+        fake.scene.command_status = SceneCommandStatus.DUPLICATE
+        duplicate = await client.post("/api/v1/scene/entities/objects.block/pose", json=body)
+    assert first.json()["status"] == "applied"
+    assert duplicate.status_code == 200
+    assert duplicate.json()["status"] == "duplicate"
+    assert duplicate.json()["command_id"] == "pose-retry-1"
+    assert [call[2]["command_id"] for call in fake.scene.command_calls] == ["pose-retry-1", "pose-retry-1"]
+
+
+@pytest.mark.asyncio
+async def test_scene_command_header_accepts_the_complete_core_command_id_syntax(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        response = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            headers={"Idempotency-Key": "scene/retry:1"},
+            json={"xyz_m": [0.0, 0.0, 0.5]},
+        )
+    assert response.status_code == 200
+    assert response.json()["command_id"] == "scene/retry:1"
+    assert fake.scene.command_calls == [
+        (
+            "set_pose",
+            (),
+            {
+                "xyz_m": [0.0, 0.0, 0.5],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                "generation": None,
+                "command_id": "scene/retry:1",
+                "deadline_s": None,
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_scene_command_transport_rejects_ambiguous_identity_and_invalid_pose(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        conflict = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            headers={"Idempotency-Key": "header-command"},
+            json={"xyz_m": [0.0, 0.0, 0.5], "command_id": "body-command"},
+        )
+        invalid = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            json={"xyz_m": [0.0, 0.0, 0.5], "quat_xyzw": [0.0, 0.0, 0.0, 2.0]},
+        )
+    assert conflict.status_code == 422
+    assert conflict.json()["error"]["code"] == "command_id_conflict"
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "invalid_request"
+    assert fake.scene.command_calls == []
+
+
+@pytest.mark.asyncio
+async def test_scene_drag_path_preserves_a_core_drag_id_containing_slash(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        begun = await client.post(
+            "/api/v1/scene/entities/objects.block/drags",
+            json={"grab_point_world_m": [0.0, 0.0, 0.5], "drag_id": "drag/session-1"},
+        )
+        assert begun.status_code == 200
+        updated = await client.post(
+            "/api/v1/scene/entities/objects.block/drags/drag%2Fsession-1/updates",
+            json={"xyz_m": [0.1, 0.0, 0.5]},
+        )
+    assert updated.status_code == 200
+    assert updated.json()["drag_id"] == "drag/session-1"
+    assert fake.scene.command_calls[-1][1] == ("drag/session-1",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "expected_status"),
+    [
+        (SceneCommandErrorCode.BACKEND_ERROR, 500),
+        (SceneCommandErrorCode.CLOSED, 503),
+        (SceneCommandErrorCode.INTEGRITY, 500),
+        (SceneCommandErrorCode.INVALID_REQUEST, 422),
+        (SceneCommandErrorCode.STALE_GENERATION, 409),
+        (SceneCommandErrorCode.TIMEOUT, 504),
+        (SceneCommandErrorCode.UNAVAILABLE, 503),
+    ],
+)
+async def test_scene_command_boundary_error_semantics_are_preserved(
+    fake: FakeApplication,
+    code: SceneCommandErrorCode,
+    expected_status: int,
+) -> None:
+    assert fake.scene is not None
+    fake.scene.command_error = SceneCommandError(
+        code,
+        "public scene command failure",
+        command_id="pose-error-1",
+        entity_id="objects.block",
+        generation=2,
+    )
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        response = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            json={"xyz_m": [0.0, 0.0, 0.5], "command_id": "pose-error-1", "generation": 2},
+        )
+    assert response.status_code == expected_status
+    error = response.json()["error"]
+    assert error["code"] == code.value
+    assert error["message"] == "public scene command failure"
+    assert error["details"] == {
+        "service_id": "fastsim.scene.command@1",
+        "command_id": "pose-error-1",
+        "entity_id": "objects.block",
+        "generation": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_scene_command_uses_server_slot_generation_fence(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake, application_factory=lambda _: FakeApplication())
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        prepare = await client.post(
+            "/api/v1/run/prepare",
+            headers={"X-FastSim-Slot-Generation": "1"},
+        )
+        assert prepare.status_code == 202
+        assert (await _poll_terminal(client, prepare.json()["operation_id"]))["state"] == "succeeded"
+        missing = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            json={"xyz_m": [0.0, 0.0, 0.5]},
+        )
+        accepted = await client.post(
+            "/api/v1/scene/entities/objects.block/pose",
+            headers={"X-FastSim-Slot-Generation": "1"},
+            json={"xyz_m": [0.0, 0.0, 0.5]},
+        )
+    assert missing.status_code == 409
+    assert missing.json()["error"]["code"] == "slot_generation_required"
+    assert accepted.status_code == 200
+    assert len(fake.scene.command_calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_real_public_fastsim_state_and_target_dtos_have_explicit_codecs(fake: FakeApplication) -> None:
     try:
         from fastsim.api import (
@@ -2105,7 +2424,9 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["writes"] == {
             "control": True,
             "configuration": False,
-            "entity_mutation": False,
+            "entity_mutation": True,
+            "entity_pose": True,
+            "entity_drag": True,
         }
         assert capabilities["features"] | {
             "continuous_subscriptions": False,
@@ -2117,7 +2438,7 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "camera_segmentation": False,
             "contacts": False,
             "deformable_state": False,
-            "entity_mutation": False,
+            "entity_mutation": True,
             "continuous_subscriptions": False,
             "logs": True,
             "log_capacity": 2048,
@@ -2180,6 +2501,20 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert reads["frames"] is True
         assert reads["geometry"] is True
         assert reads["geometry_resource_bytes"] is True
+
+
+@pytest.mark.asyncio
+async def test_scene_write_capabilities_respect_read_only_authority(fake: FakeApplication) -> None:
+    fake.authority = "read_only"
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.get("/api/v1/capabilities")
+    assert response.status_code == 200
+    writes = response.json()["writes"]
+    assert writes["control"] is False
+    assert writes["entity_mutation"] is False
+    assert writes["entity_pose"] is False
+    assert writes["entity_drag"] is False
 
 
 @pytest.mark.asyncio

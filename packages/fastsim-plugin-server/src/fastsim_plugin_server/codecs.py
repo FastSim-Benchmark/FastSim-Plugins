@@ -75,6 +75,7 @@ def _public_types() -> dict[str, type[object]]:
         "RuntimeSnapshot": getattr(runtime, "RuntimeSnapshot", None),
         "RunInfoSnapshot": getattr(api, "RunInfoSnapshot", None),
         "SceneCatalogSnapshot": getattr(api, "SceneCatalogSnapshot", None),
+        "SceneCommandResult": getattr(api, "SceneCommandResult", None),
         "SceneStateSnapshot": getattr(api, "SceneStateSnapshot", None),
         "SdfResourceSchema": getattr(api, "SdfResourceSchema", None),
         "TransformStamped": getattr(api, "TransformStamped", None),
@@ -138,6 +139,21 @@ def encode_known_public(value: object) -> JsonValue | object:
         }
     if type(value) is types.get("SceneCatalogSnapshot"):
         return _scene_catalog(item)
+    if type(value) is types.get("SceneCommandResult"):
+        return {
+            "command_id": item.command_id,
+            "entity_id": item.entity_id,
+            "kind": item.kind.value,
+            "status": item.status.value,
+            "run_id": item.run_id,
+            "generation": item.generation,
+            "scene_sequence": item.scene_sequence,
+            "sim_tick": item.sim_tick,
+            "sim_time_s": item.sim_time_s,
+            "drag_id": item.drag_id,
+            "error_code": item.error_code,
+            "message": item.message,
+        }
     if type(value) is types.get("SceneStateSnapshot"):
         return _scene_state(item)
     if type(value) is types.get("FrameCatalogSnapshot"):

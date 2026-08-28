@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-mcp"
-version = "0.1.4"
+version = "0.2.0"
 description = "Optional MCP stdio gateway for the public FastSim HTTP API"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -29,13 +29,13 @@ fastsim-mcp = "fastsim_plugin_mcp.cli:main"
 
 [project.optional-dependencies]
 server = [
-  "fastsim>=0.1.0a15,<0.2",
-  "fastsim-plugin-server>=0.7.6,<0.8",
+  "fastsim>=0.1.0a17,<0.2",
+  "fastsim-plugin-server>=0.8.0,<0.9",
 ]
 test = [
   "build>=1.2,<2",
-  "fastsim>=0.1.0a15,<0.2",
-  "fastsim-plugin-server>=0.7.6,<0.8",
+  "fastsim>=0.1.0a17,<0.2",
+  "fastsim-plugin-server>=0.8.0,<0.9",
   "mypy>=1.13,<2",
   "packaging>=24,<27",
   "pytest>=8.3,<10",

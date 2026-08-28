@@ -1,5 +1,14 @@
 # 变更记录
 
+## 0.2.0 - 2026-08-28
+
+- 新增面向初学者的已有实体位姿，以及拖拽 begin/update/end/cancel 工具，对接
+  FastSim Server `0.8`。
+- 仿真 `generation` 与 `command_id` 保持可选，自动栅栏当前 Server 槽位，并向 Agent
+  保留 Core 结算字段与 HTTP 错误详情。
+- 可选联装要求 FastSim Core `>=0.1.0a17,<0.2` 与 FastSim Server
+  `>=0.8.0,<0.9`。
+
 ## 0.1.4 - 2026-08-28
 
 - 可选 Server 集成现在可解析 FastSim Core `>=0.1.0a15,<0.2` 与

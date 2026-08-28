@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.0 - 2026-08-28
+
+- Add direct HTTP access to Core's existing-entity `set_pose` and drag
+  begin/update/end/cancel scene commands.
+- Preserve Core command IDs, generation fences, drag IDs, idempotent
+  settlements, rejection results, and structured boundary errors without a
+  Server-side simulation or idempotency implementation.
+- Declare pose and drag write capabilities separately and require FastSim Core
+  `>=0.1.0a17,<0.2`.
+
 ## 0.7.7 - 2026-08-28
 
 - Replace the exact Core alpha pin with the bounded compatible range

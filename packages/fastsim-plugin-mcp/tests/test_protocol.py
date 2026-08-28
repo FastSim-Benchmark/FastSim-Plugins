@@ -32,7 +32,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 27
+    assert len(names) == len(set(names)) == 32
     assert {
         "fastsim_health",
         "fastsim_capabilities",
@@ -42,6 +42,11 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         "fastsim_list_entities",
         "fastsim_inspect_entity",
         "fastsim_robot_state",
+        "fastsim_set_entity_pose",
+        "fastsim_begin_entity_drag",
+        "fastsim_update_entity_drag",
+        "fastsim_end_entity_drag",
+        "fastsim_cancel_entity_drag",
         "fastsim_camera_screenshot",
         "fastsim_geometry_references",
         "fastsim_launch_config",
@@ -64,6 +69,13 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
     assert lifecycle.annotations is not None
     assert lifecycle.annotations.read_only_hint is False
     assert lifecycle.annotations.destructive_hint is True
+    pose = next(tool for tool in listing.tools if tool.name == "fastsim_set_entity_pose")
+    assert "generation" not in pose.input_schema["required"]
+    assert "command_id" not in pose.input_schema["required"]
+    assert pose.input_schema["properties"]["quat_xyzw"]["default"] == [0.0, 0.0, 0.0, 1.0]
+    assert pose.annotations is not None
+    assert pose.annotations.read_only_hint is False
+    assert pose.annotations.idempotent_hint is False
 
 
 @pytest.mark.asyncio
@@ -391,6 +403,161 @@ async def test_lifecycle_launch_and_control_mutations_are_fenced_and_audited() -
 
 
 @pytest.mark.asyncio
+async def test_scene_command_tools_are_beginner_first_fenced_audited_and_exact() -> None:
+    fake = FakeFastSimServer()
+    audit_output = io.StringIO()
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=audit_output))
+    common = {"reason": "arrange the existing test object", "confirm": True}
+    async with http, Client(server) as client:
+        pose = await client.call_tool(
+            "fastsim_set_entity_pose",
+            {**common, "entity_id": "objects.block", "xyz_m": [0.2, 0.0, 0.5]},
+        )
+        begun = await client.call_tool(
+            "fastsim_begin_entity_drag",
+            {
+                **common,
+                "entity_id": "objects.block",
+                "grab_point_world_m": [0.2, 0.0, 0.5],
+                "generation": 7,
+                "command_id": "drag-begin-1",
+            },
+        )
+        drag_id = begun.structured_content["data"]["drag_id"]
+        updated = await client.call_tool(
+            "fastsim_update_entity_drag",
+            {
+                **common,
+                "entity_id": "objects.block",
+                "drag_id": drag_id,
+                "xyz_m": [0.4, 0.1, 0.6],
+                "command_id": "drag-update-1",
+            },
+        )
+        ended = await client.call_tool(
+            "fastsim_end_entity_drag",
+            {
+                **common,
+                "entity_id": "objects.block",
+                "drag_id": drag_id,
+                "command_id": "drag-end-1",
+            },
+        )
+        cancelled = await client.call_tool(
+            "fastsim_cancel_entity_drag",
+            {
+                **common,
+                "entity_id": "objects.block",
+                "drag_id": drag_id,
+                "command_id": "drag-cancel-1",
+            },
+        )
+
+    for result in (pose, begun, updated, ended, cancelled):
+        assert result.is_error is False
+        data = result.structured_content["data"]
+        assert data["run_id"] == "run-1"
+        assert data["generation"] == 7
+        assert type(data["scene_sequence"]) is int
+        assert data["sim_tick"] == 42
+        assert data["status"] == "applied"
+        assert result.structured_content["audit"]["audit_id"]
+
+    posts = [request for request in fake.requests if request.method == "POST"]
+    assert [request.path for request in posts] == [
+        "/api/v1/scene/entities/objects.block/pose",
+        "/api/v1/scene/entities/objects.block/drags",
+        f"/api/v1/scene/entities/objects.block/drags/{drag_id}/updates",
+        f"/api/v1/scene/entities/objects.block/drags/{drag_id}/end",
+        f"/api/v1/scene/entities/objects.block/drags/{drag_id}/cancel",
+    ]
+    assert posts[0].json == {"xyz_m": [0.2, 0.0, 0.5], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    assert posts[1].json == {
+        "generation": 7,
+        "command_id": "drag-begin-1",
+        "grab_point_world_m": [0.2, 0.0, 0.5],
+    }
+    assert all(request.headers["x-fastsim-slot-generation"] == "7" for request in posts)
+    assert all("idempotency-key" not in request.headers for request in posts)
+    records = [json.loads(line) for line in audit_output.getvalue().splitlines()]
+    assert [record["outcome"] for record in records] == ["requested", "accepted"] * 5
+    assert "idempotency_key_sha256" not in records[0]
+    assert "idempotency_key_sha256" in records[2]
+
+
+@pytest.mark.asyncio
+async def test_scene_command_hides_slot_fencing_for_a_static_embedded_server() -> None:
+    fake = FakeFastSimServer(slot_generation=0)
+    writes = fake.capabilities["writes"]
+    assert isinstance(writes, dict)
+    writes["configuration"] = False
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool(
+            "fastsim_set_entity_pose",
+            {
+                "entity_id": "objects.block",
+                "xyz_m": [0.0, 0.0, 0.5],
+                "reason": "move one object in the embedded run",
+                "confirm": True,
+            },
+        )
+    assert result.is_error is False
+    assert not any(request.path == "/api/v1/run" for request in fake.requests)
+    post = next(request for request in fake.requests if request.method == "POST")
+    assert "x-fastsim-slot-generation" not in post.headers
+
+
+@pytest.mark.asyncio
+async def test_scene_command_rejection_is_a_successful_core_settlement() -> None:
+    fake = FakeFastSimServer(scene_command_status="rejected")
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool(
+            "fastsim_set_entity_pose",
+            {
+                "entity_id": "objects.block",
+                "xyz_m": [0.0, 0.0, 0.5],
+                "reason": "test backend settlement",
+                "confirm": True,
+            },
+        )
+    assert result.is_error is False
+    assert result.structured_content["data"]["status"] == "rejected"
+    assert result.structured_content["data"]["error_code"] == "unsupported_capability"
+
+
+@pytest.mark.asyncio
+async def test_scene_command_invalid_entity_or_quaternion_never_reaches_http() -> None:
+    fake = FakeFastSimServer()
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    common = {"reason": "validate agent input", "confirm": True}
+    async with http, Client(server) as client:
+        invalid_entity = await client.call_tool(
+            "fastsim_set_entity_pose",
+            {**common, "entity_id": "cube", "xyz_m": [0.0, 0.0, 0.5]},
+        )
+        invalid_quaternion = await client.call_tool(
+            "fastsim_set_entity_pose",
+            {
+                **common,
+                "entity_id": "objects.block",
+                "xyz_m": [0.0, 0.0, 0.5],
+                "quat_xyzw": [0.0, 0.0, 0.0, 2.0],
+            },
+        )
+    assert invalid_entity.is_error is True
+    assert invalid_quaternion.is_error is True
+    assert invalid_entity.structured_content["error"]["code"] == "invalid_arguments"
+    assert invalid_quaternion.structured_content["error"]["code"] == "invalid_arguments"
+    assert fake.requests == []
+
+
+@pytest.mark.asyncio
 async def test_capability_denial_is_audited_and_prevents_http_mutation() -> None:
     fake = FakeFastSimServer()
     writes = fake.capabilities["writes"]
@@ -452,3 +619,22 @@ async def test_fastsim_http_error_remains_structured_and_sanitized() -> None:
         "http_status": 503,
         "request_id": "request-fake-1",
     }
+
+
+@pytest.mark.asyncio
+async def test_fastsim_scene_error_details_reach_the_agent_envelope() -> None:
+    fake = FakeFastSimServer(
+        force_error=(409, "stale_generation", "scene command targets a stale generation", False),
+        error_details={
+            "service_id": "fastsim.scene.command@1",
+            "command_id": "pose-1",
+            "entity_id": "objects.block",
+            "generation": 6,
+        },
+    )
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool("fastsim_run_status", {})
+    assert result.is_error is True
+    assert result.structured_content["error"]["details"] == fake.error_details

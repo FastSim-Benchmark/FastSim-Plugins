@@ -38,7 +38,7 @@ python -c "from fastsim_plugin_server.media import select_media_transport; print
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.7.7` 支持 FastSim `>=0.1.0a15,<0.2`，并保持
+包版本 `0.8.0` 支持 FastSim `>=0.1.0a17,<0.2`，并保持
 `websockets>=12,<17`。该有界范围允许 Server 跟随保持公开 Application 与
 `fastsim-http/1` 契约兼容的 Core alpha 更新，同时把下一条 minor 版本线保留为
 显式复审边界。详见[变更记录](CHANGELOG.zh-CN.md)。源码树中的版本号不代表
@@ -158,6 +158,10 @@ curl -sS http://127.0.0.1:8000/api/v1 | jq
 生命周期和控制写入都是异步操作。提交成功返回 `202 Accepted`、operation ID 和
 `Location` 响应头。调用方应轮询 operation，直到 `state` 变为 `succeeded`、
 `failed` 或 `cancelled`。
+
+场景命令不同：它们直接通过公开 `FastSimApplication.scene` facade 结算，并返回
+Core 的 `fastsim-scene-command-result/1`。Server 不会另建命令队列、拖拽求解器或
+幂等缓存。
 
 ```bash
 BASE=http://127.0.0.1:8000
@@ -386,12 +390,17 @@ Server 不会删除已完成的代次目录；运维者需要自行负责输出�
 ### 场景、坐标系与几何
 
 以下接口依赖对应的 FastSim 公开服务。需要规划信息时，应使用
-`--planning-reads` 启动。
+`--planning-reads` 启动；场景命令使用 Core command service，不要求开启规划读取。
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
 | `GET /api/v1/scene/catalog` | 可筛选的静态实体、link 和 articulation 目录 |
 | `GET /api/v1/scene/state` | 可筛选的动态场景状态 |
+| `POST /api/v1/scene/entities/{entity_id}/pose` | 设置一个已有实体的世界位姿 |
+| `POST /api/v1/scene/entities/{entity_id}/drags` | 开始一次拖拽并返回 `drag_id` |
+| `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/updates` | 把拖拽中的实体移动到世界位姿 |
+| `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/end` | 正常结束拖拽 |
+| `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/cancel` | 取消拖拽 |
 | `GET /api/v1/frames/catalog` | 可筛选的坐标系目录 |
 | `GET /api/v1/frames/transform?source=...&target=...` | 一次公开坐标变换 |
 | `GET /api/v1/geometry/capabilities` | 几何表示类型和服务限制 |
@@ -400,6 +409,22 @@ Server 不会删除已完成的代次目录；运维者需要自行负责输出�
 | `GET /api/v1/geometry/resources/{geometry_id}` | 完整或指定范围的不可变几何二进制 |
 
 目录接口支持 `offset` 和 `limit`；坐标变换还可指定不可变 `generation`。
+
+场景命令只操作本次 Run 已经加载的实体，不负责生成资产、求解 IK 或增加语义。
+最短的位姿命令如下：
+
+```bash
+curl -sS -X POST "$BASE/api/v1/scene/entities/objects.cube/pose" \
+  -H 'Content-Type: application/json' \
+  -d '{"xyz_m":[0.35,0.0,0.55]}' | jq
+```
+
+朝向默认是单位四元数。`generation` 与 `command_id` 都可以省略：省略时由 Core 在
+提交时绑定或生成；高级调用方可以显式提供，从而获得 generation 栅栏和精确重试
+幂等性。HTTP `Idempotency-Key` 只是 `command_id` 的另一种写法；两者同时存在时
+必须相同。可替换 Server 还需要独立的 `X-FastSim-Slot-Generation` 请求头。Core
+返回 `rejected` 仍然是 HTTP `200` 的正常结算，并带有 `status: "rejected"`；服务
+边界失败则保留 Core 错误码以及 command、entity、generation 详情。
 
 筛选字段使用重复 query 参数，并取各条件的交集：
 

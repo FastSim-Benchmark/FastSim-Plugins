@@ -6,8 +6,8 @@
 Protocol（MCP）stdio 网关。MCP 宿主可以通过它检查并显式操作由另一个进程托管的
 FastSim Run；MCP 进程本身不嵌入 FastSim、仿真后端或 HTTP 监听器。
 
-本版本在安装可选 Server 集成时支持 `fastsim-plugin-server>=0.7.6,<0.8` 与
-FastSim `>=0.1.0a15,<0.2`。网关只使用
+本版本在安装可选 Server 集成时支持 `fastsim-plugin-server>=0.8.0,<0.9` 与
+FastSim `>=0.1.0a17,<0.2`。网关只使用
 Server 的公开 HTTP 契约，不导入 FastSim 内部模块、不读取私有 Application 状态，
 也不会绕过 Server 的权限与生命周期检查。
 
@@ -154,15 +154,22 @@ schema 来源。
 ### 变更类工具
 
 每个变更都要求 `confirm: true` 和去除首尾空白后长度为 `1..256` 的 `reason`。
-缺失、为 false、类型错误或包含多余字段时，会在任何 HTTP 请求发生前拒绝。除取消
-操作外，所有提交都要求由 `1..128` 个安全字符组成的 `idempotency_key`。异步提交
-可设置 `wait_timeout_s` `0..60`；零表示提交后立即返回，正数只进行有界状态轮询。
+缺失、为 false、类型错误或包含多余字段时，会在任何 HTTP 请求发生前拒绝。异步
+生命周期、启动和控制提交要求由 `1..128` 个安全字符组成的 `idempotency_key`，并
+支持 `wait_timeout_s` `0..60`。直接场景命令的 `command_id` 和 `generation` 则保持
+可选：省略时由 Core 绑定或生成；高级调用方可在重试同一条命令时复用稳定的
+`command_id`。
 
 | 工具 | 额外输入与边界 | 栅栏与预检查 |
 | --- | --- | --- |
 | `fastsim_run_lifecycle` | `action`：`prepare`、`start`、`pause`、`resume`、`step`、`reset`、`stop`、`close`；`expected_generation`；仅 `step` 可用的 `count` `1..1000` | 检查命名生命周期能力；发送幂等与槽位 generation header |
 | `fastsim_launch_catalog_run` | 启动根别名；安全相对 `.yaml`、`.yml`、`.json` 或 `.toml` 配置；`target_state`：`open`、`prepared` 或 `running` | 检查配置写能力及 `/api/v1/launch` 公布的别名；不允许任意主机路径 |
 | `fastsim_launch_config` | 不超过 1 MiB 的完整独立 YAML、JSON 或 TOML 文本；可移植文件名；`target_state`：`open`、`prepared` 或 `running` | 检查配置写、上传能力及 Server 公布的字节上限；仍由正常 FastSim 编译器做最终校验 |
+| `fastsim_set_entity_pose` | 已有 `entity_id`；世界坐标 `xyz_m`；默认单位四元数 `quat_xyzw`；可选 `generation`、`command_id` 和 deadline | 检查公开位姿能力；MCP 自动处理可替换 Server 槽位的 generation 围栏 |
+| `fastsim_begin_entity_drag` | 已有 `entity_id`；世界坐标抓取点；可选 `generation`、`command_id`、`drag_id` 和 deadline | 返回 Core `drag_id`；检查公开拖拽能力并自动处理所需槽位围栏 |
+| `fastsim_update_entity_drag` | 已有 `entity_id`；上一步返回的 `drag_id`；世界位姿；可选 generation、命令标识和 deadline | 向同一条 Core 拖拽事务转发一次更新 |
+| `fastsim_end_entity_drag` | 已有 `entity_id`；返回的 `drag_id`；可选 generation、命令标识和 deadline | 正常结束 Core 拖拽事务 |
+| `fastsim_cancel_entity_drag` | 已有 `entity_id`；返回的 `drag_id`；可选 generation、命令标识和 deadline | 取消 Core 拖拽事务 |
 | `fastsim_submit_joint_path` | actor/group；`1..256` 个等宽帧；`1..64` 个轴；最多 16,384 个 `+/-1e9` 内的有限值；有限 `dt` `(0,10]`；可选 timeout `(0,300]`；`preempt`；`expected_generation` | 检查控制写能力和精确公开 actor/group target；发送幂等与槽位 generation header |
 | `fastsim_submit_tracks` | `1..16` 个资源不重叠的 track，总帧数不超过 2,048；可选 timeout `(0,300]`；`preempt`；`expected_generation` | 检查控制写能力及每个精确公开 entity/resource target；发送幂等与槽位 generation header |
 | `fastsim_cancel_operation` | 小写 UUID `operation_id` | 先读取当前状态并拒绝终态操作；是否可取消由 Server 最终判断 |
@@ -180,6 +187,9 @@ schema 来源。
 
 FastSim HTTP Server 始终是最终权威。MCP 侧的校验与预检查用于减少含糊或过期请求，
 但不会替代 Server 对 schema、权限、生命周期、generation、资源和控制器的校验。
+场景工具只移动已有实体，不生成资产、不求解 IK，也不重新实现拖拽物理。返回结果
+直接包含 `status`、`run_id`、`generation`、`scene_sequence`、`sim_tick`，以及可选的
+`drag_id` 或拒绝详情。
 
 ## 返回契约
 

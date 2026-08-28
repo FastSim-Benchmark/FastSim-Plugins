@@ -63,6 +63,69 @@ class ApplicationControlProtocol(Protocol):
 
 
 @runtime_checkable
+class ApplicationSceneProtocol(Protocol):
+    """Scene read and command subset used by HTTP v1."""
+
+    async def catalog(self, query: object | None = None) -> object: ...
+
+    async def state(self, query: object | None = None) -> object: ...
+
+    async def set_pose(
+        self,
+        entity_id: str,
+        *,
+        xyz_m: Sequence[float],
+        quat_xyzw: Sequence[float] = (0.0, 0.0, 0.0, 1.0),
+        generation: int | None = None,
+        command_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
+    async def begin_drag(
+        self,
+        entity_id: str,
+        *,
+        grab_point_world_m: Sequence[float],
+        generation: int | None = None,
+        command_id: str | None = None,
+        drag_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
+    async def update_drag(
+        self,
+        entity_id: str,
+        drag_id: str,
+        *,
+        xyz_m: Sequence[float],
+        quat_xyzw: Sequence[float] = (0.0, 0.0, 0.0, 1.0),
+        generation: int | None = None,
+        command_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
+    async def end_drag(
+        self,
+        entity_id: str,
+        drag_id: str,
+        *,
+        generation: int | None = None,
+        command_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
+    async def cancel_drag(
+        self,
+        entity_id: str,
+        drag_id: str,
+        *,
+        generation: int | None = None,
+        command_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
+
+@runtime_checkable
 class FastSimApplicationProtocol(Protocol):
     """Required public application surface; optional reads are capability-tested."""
 
@@ -490,6 +553,7 @@ def validate_private_key_file(path: str | Path) -> Path:
 __all__ = (
     "ApplicationControlOperationProtocol",
     "ApplicationControlProtocol",
+    "ApplicationSceneProtocol",
     "FastSimApplicationProtocol",
     "JsonScalar",
     "JsonValue",

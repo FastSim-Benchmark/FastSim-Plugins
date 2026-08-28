@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Generic, TypeVar, cast
@@ -17,12 +18,14 @@ from pydantic import ValidationError
 from .audit import AuditTrail, AuditWriteError, MutationAudit
 from .client import API_VERSION, BinaryResponse, FastSimClientError, FastSimHttpClient
 from .models import (
+    BeginEntityDragRequest,
     CameraScreenshotRequest,
     CancelOperationRequest,
     ControlStateRequest,
     DebugBundleRequest,
     EmptyRequest,
     EntityRequest,
+    FinishEntityDragRequest,
     FrameTransformRequest,
     GeometryReferencesRequest,
     HealthRequest,
@@ -39,11 +42,13 @@ from .models import (
     RunArtifactsRequest,
     ScenarioRequest,
     ServerLogsRequest,
+    SetEntityPoseRequest,
     StrictRequest,
+    UpdateEntityDragRequest,
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.1.4"
+SERVER_VERSION: Final = "0.2.0"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -170,6 +175,51 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         "Read one robot or other articulation descriptor and ordered joint state from public scene services.",
         EntityRequest,
         "robot_state",
+    ),
+    ToolBinding(
+        "fastsim_set_entity_pose",
+        "Move one existing scene entity to a world-space pose. This does not spawn objects or solve IK.",
+        SetEntityPoseRequest,
+        "set_entity_pose",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_begin_entity_drag",
+        "Start dragging one existing scene entity from a world-space grab point and return a drag_id.",
+        BeginEntityDragRequest,
+        "begin_entity_drag",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_update_entity_drag",
+        "Move an active drag to a new world-space pose using the drag_id returned by the begin tool.",
+        UpdateEntityDragRequest,
+        "update_entity_drag",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_end_entity_drag",
+        "Finish an active drag and keep the entity at its current settled pose.",
+        FinishEntityDragRequest,
+        "end_entity_drag",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_cancel_entity_drag",
+        "Cancel an active drag transaction using its drag_id.",
+        FinishEntityDragRequest,
+        "cancel_entity_drag",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
     ),
     ToolBinding(
         "fastsim_camera_screenshot",
@@ -315,18 +365,23 @@ def _output_schema(tool_name: str) -> dict[str, object]:
                     "http_status": {"type": "integer", "minimum": 100, "maximum": 599},
                     "request_id": {"type": "string", "minLength": 1, "maxLength": 128},
                     "details": {
-                        "type": "array",
-                        "maxItems": 20,
-                        "items": {
-                            "type": "object",
-                            "additionalProperties": False,
-                            "required": ["path", "code", "message"],
-                            "properties": {
-                                "path": {"type": "string"},
-                                "code": {"type": "string"},
-                                "message": {"type": "string", "maxLength": 256},
+                        "oneOf": [
+                            {
+                                "type": "array",
+                                "maxItems": 20,
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["path", "code", "message"],
+                                    "properties": {
+                                        "path": {"type": "string"},
+                                        "code": {"type": "string"},
+                                        "message": {"type": "string", "maxLength": 256},
+                                    },
+                                },
                             },
-                        },
+                            {"type": "object"},
+                        ]
                     },
                 },
             },
@@ -650,6 +705,128 @@ class FastSimMcpGateway:
             }
         )
 
+    async def set_entity_pose(self, request: SetEntityPoseRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_set_entity_pose",
+            target=request.entity_id,
+            reason=request.reason,
+            idempotency_key=request.command_id,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            capabilities = await self._require_capability("writes", "entity_pose")
+            headers = await self._scene_mutation_headers(capabilities)
+            return _scene_command_result(
+                await self.client.request_json(
+                    "POST",
+                    f"/api/v1/scene/entities/{quote(request.entity_id, safe='')}/pose",
+                    json_body=request.model_dump(
+                        mode="json",
+                        exclude={"confirm", "entity_id", "reason"},
+                        exclude_none=True,
+                    ),
+                    headers=headers,
+                )
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def begin_entity_drag(self, request: BeginEntityDragRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_begin_entity_drag",
+            target=request.entity_id,
+            reason=request.reason,
+            idempotency_key=request.command_id,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            capabilities = await self._require_capability("writes", "entity_drag")
+            headers = await self._scene_mutation_headers(capabilities)
+            return _scene_command_result(
+                await self.client.request_json(
+                    "POST",
+                    f"/api/v1/scene/entities/{quote(request.entity_id, safe='')}/drags",
+                    json_body=request.model_dump(
+                        mode="json",
+                        exclude={"confirm", "entity_id", "reason"},
+                        exclude_none=True,
+                    ),
+                    headers=headers,
+                )
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def update_entity_drag(self, request: UpdateEntityDragRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_update_entity_drag",
+            target=f"{request.entity_id}:{request.drag_id}",
+            reason=request.reason,
+            idempotency_key=request.command_id,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            capabilities = await self._require_capability("writes", "entity_drag")
+            headers = await self._scene_mutation_headers(capabilities)
+            return _scene_command_result(
+                await self.client.request_json(
+                    "POST",
+                    (
+                        f"/api/v1/scene/entities/{quote(request.entity_id, safe='')}/drags/"
+                        f"{quote(request.drag_id, safe='')}/updates"
+                    ),
+                    json_body=request.model_dump(
+                        mode="json",
+                        exclude={"confirm", "drag_id", "entity_id", "reason"},
+                        exclude_none=True,
+                    ),
+                    headers=headers,
+                )
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def end_entity_drag(self, request: FinishEntityDragRequest) -> ToolPayload:
+        return await self._finish_entity_drag(request, cancel=False)
+
+    async def cancel_entity_drag(self, request: FinishEntityDragRequest) -> ToolPayload:
+        return await self._finish_entity_drag(request, cancel=True)
+
+    async def _finish_entity_drag(self, request: FinishEntityDragRequest, *, cancel: bool) -> ToolPayload:
+        action = "cancel" if cancel else "end"
+        tool = f"fastsim_{action}_entity_drag"
+        audit = self.audit.begin(
+            tool=tool,
+            target=f"{request.entity_id}:{request.drag_id}",
+            reason=request.reason,
+            idempotency_key=request.command_id,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            capabilities = await self._require_capability("writes", "entity_drag")
+            headers = await self._scene_mutation_headers(capabilities)
+            return _scene_command_result(
+                await self.client.request_json(
+                    "POST",
+                    (
+                        f"/api/v1/scene/entities/{quote(request.entity_id, safe='')}/drags/"
+                        f"{quote(request.drag_id, safe='')}/{action}"
+                    ),
+                    json_body=request.model_dump(
+                        mode="json",
+                        exclude={"confirm", "drag_id", "entity_id", "reason"},
+                        exclude_none=True,
+                    ),
+                    headers=headers,
+                )
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
     async def camera_screenshot(self, request: CameraScreenshotRequest) -> ToolPayload:
         await self._require_capability("reads", "camera_png")
         params: list[tuple[str, str]] = []
@@ -904,6 +1081,27 @@ class FastSimMcpGateway:
                 status=404,
             )
 
+    async def _scene_mutation_headers(self, capabilities: dict[str, object]) -> dict[str, str]:
+        """Fence the persistent Server slot without exposing it as beginner input."""
+
+        writes = capabilities.get("writes")
+        replaceable = writes.get("configuration") if type(writes) is dict else None
+        if type(replaceable) is not bool:
+            raise FastSimClientError(
+                "capability_protocol_error",
+                "FastSim capabilities do not declare whether the Run slot is replaceable",
+            )
+        if not replaceable:
+            return {}
+        run = await self.client.request_json("GET", "/api/v1/run")
+        slot_generation = run.get("slot_generation")
+        if type(slot_generation) is not int or not 1 <= slot_generation <= 2**63 - 1:
+            raise FastSimClientError(
+                "run_protocol_error",
+                "FastSim Run status does not contain a valid slot_generation",
+            )
+        return {"X-FastSim-Slot-Generation": str(slot_generation)}
+
     async def _audited_mutation(
         self,
         audit: MutationAudit,
@@ -953,8 +1151,11 @@ def create_mcp_server(
             "When diagnosing an unfamiliar or failed Run, call fastsim_debug_bundle first instead of making a long "
             "serial chain of status requests. "
             "Read capabilities, current generation, and control targets yourself before using optional services. "
-            "For an authorized mutation, derive a concise reason from the user's request, generate a fresh idempotency "
-            "key, and use the latest generation; ask the user only when the intended simulation change is ambiguous. "
+            "For an authorized asynchronous mutation, derive a concise reason from the user's request, generate a "
+            "fresh idempotency key, and use the latest generation; ask the user only when the intended simulation "
+            "change is ambiguous. "
+            "For direct scene commands, omit command_id unless retry behavior is needed; then reuse it only for the "
+            "exact same command, and carry the drag_id returned by begin into update, end, or cancel. "
             "Every mutation still requires confirm=true and all fences published by its tool schema."
         ),
         on_list_tools=list_tools,
@@ -1064,6 +1265,80 @@ def _find_record(value: object, field: str, expected: str) -> dict[str, object] 
 def _state_envelope(state: dict[str, object]) -> dict[str, object]:
     fields = ("run_id", "generation", "sim_tick", "sim_time_s", "sequence", "captured_monotonic_ns")
     return {field: state[field] for field in fields if field in state}
+
+
+def _scene_command_result(value: dict[str, object]) -> dict[str, object]:
+    """Validate the stable HTTP settlement fields before publishing them to an Agent."""
+
+    required = {
+        "schema",
+        "command_id",
+        "entity_id",
+        "kind",
+        "status",
+        "run_id",
+        "generation",
+        "scene_sequence",
+        "sim_tick",
+        "sim_time_s",
+        "drag_id",
+        "error_code",
+        "message",
+    }
+    if not required <= set(value) or value.get("schema") != "fastsim-scene-command-result/1":
+        raise FastSimClientError(
+            "scene_command_protocol_error",
+            "FastSim Server returned an invalid scene command settlement",
+        )
+    if any(type(value.get(field)) is not str for field in ("command_id", "entity_id", "kind", "status", "run_id")):
+        raise FastSimClientError(
+            "scene_command_protocol_error",
+            "FastSim Server returned invalid scene command identity fields",
+        )
+    if value["kind"] not in {"set_pose", "drag_begin", "drag_update", "drag_end", "drag_cancel"}:
+        raise FastSimClientError("scene_command_protocol_error", "FastSim Server returned an invalid command kind")
+    if value["status"] not in {"applied", "duplicate", "rejected"}:
+        raise FastSimClientError("scene_command_protocol_error", "FastSim Server returned an invalid command status")
+    generation = value.get("generation")
+    scene_sequence = value.get("scene_sequence")
+    sim_tick = value.get("sim_tick")
+    if (
+        type(generation) is not int
+        or not 1 <= generation <= 2**63 - 1
+        or type(scene_sequence) is not int
+        or not 0 <= scene_sequence <= 2**63 - 1
+        or type(sim_tick) is not int
+        or not 0 <= sim_tick <= 2**63 - 1
+    ):
+        raise FastSimClientError(
+            "scene_command_protocol_error",
+            "FastSim Server returned invalid scene command sequence fields",
+        )
+    sim_time = value.get("sim_time_s")
+    if type(sim_time) not in {int, float}:
+        raise FastSimClientError(
+            "scene_command_protocol_error",
+            "FastSim Server returned an invalid scene command simulation time",
+        )
+    numeric_sim_time = float(cast(int | float, sim_time))
+    if not math.isfinite(numeric_sim_time) or numeric_sim_time < 0.0:
+        raise FastSimClientError(
+            "scene_command_protocol_error",
+            "FastSim Server returned an invalid scene command simulation time",
+        )
+    for field in ("drag_id", "error_code", "message"):
+        if value[field] is not None and type(value[field]) is not str:
+            raise FastSimClientError(
+                "scene_command_protocol_error",
+                f"FastSim Server returned an invalid {field}",
+            )
+    rejected = value["status"] == "rejected"
+    if rejected != (value["error_code"] is not None):
+        raise FastSimClientError(
+            "scene_command_protocol_error",
+            "FastSim Server returned an incoherent scene command rejection",
+        )
+    return value
 
 
 def _require_launch_root(launch: dict[str, object], root: str) -> None:

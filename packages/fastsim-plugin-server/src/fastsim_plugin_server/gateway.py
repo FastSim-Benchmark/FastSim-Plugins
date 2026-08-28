@@ -35,10 +35,12 @@ _CORS_REQUEST_HEADERS = frozenset(
 _CORS_EXPOSE_HEADERS = (
     "Accept-Ranges, Content-Disposition, Content-Range, Location, Retry-After, WWW-Authenticate, X-Request-Id, "
     "X-FastSim-Artifact-Name, X-FastSim-Byte-Order, X-FastSim-Catalog-Revision, X-FastSim-Content-SHA256, "
-    "X-FastSim-DType, X-FastSim-Encoding, X-FastSim-Entity-Id, X-FastSim-Generation, X-FastSim-JPEG-Quality, "
+    "X-FastSim-Command-Id, X-FastSim-Drag-Id, X-FastSim-DType, X-FastSim-Encoding, X-FastSim-Entity-Id, "
+    "X-FastSim-Generation, X-FastSim-JPEG-Quality, "
     "X-FastSim-Geometry-Format, X-FastSim-Geometry-Id, X-FastSim-Geometry-Revision, "
     "X-FastSim-Height, X-FastSim-Layout, X-FastSim-Particle-Count, X-FastSim-Position-Unit, "
-    "X-FastSim-Representation, X-FastSim-Resource-Id, X-FastSim-Run-Id, X-FastSim-Shape, "
+    "X-FastSim-Representation, X-FastSim-Resource-Id, X-FastSim-Run-Id, X-FastSim-Scene-Sequence, "
+    "X-FastSim-Shape, "
     "X-FastSim-Sim-Time-S, X-FastSim-Slot-Generation, X-FastSim-Tick, X-FastSim-Total-Bytes, "
     "X-FastSim-Velocity-Unit, X-FastSim-Width"
 )
