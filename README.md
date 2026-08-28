@@ -396,6 +396,7 @@ FastSim-Plugins/
 ├── examples/quickstart/          preset-based compile and lock example
 ├── docs/                         English and Chinese contribution guides
 ├── tests/                        repository contract tests
+├── tools/test_non_mission.py     isolated non-Mission package test runner
 └── acceptance/                   isolated build/install/conformance gates
 ```
 
@@ -405,10 +406,31 @@ Install packages in editable mode against the matching Core release train:
 python -m pip install -e packages/fastsim-control-producer-kit
 python -m pip install -e packages/fastsim-plugin-model
 python -m pip install -e packages/fastsim-plugin-teleop
-python -m pytest
+python tools/test_non_mission.py
 python -m ruff check .
 python -m ruff format --check .
 ```
+
+`python tools/test_non_mission.py` discovers every package except the externally
+owned Mission package and runs each suite in a separate subprocess from that
+package's directory. This preserves the package's own `pyproject.toml`, prevents
+same-named fixtures from colliding, shows missing dependencies as ordinary failing
+packages, and prints one final summary. It never installs dependencies or accesses
+the network; prepare the active environment first.
+
+Useful focused forms are:
+
+```bash
+python tools/test_non_mission.py --list
+python tools/test_non_mission.py --package fastsim-plugin-server
+python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
+```
+
+Root `python -m pytest` now means only the repository-level contract suite in
+`tests/`; it is not an aggregate package test command. The root contracts require
+the matching FastSim Core development environment and may cover repository metadata
+for externally owned packages. Use the isolated runner for the supported
+non-Mission all-package gate.
 
 Build each distribution independently with `python -m build packages/<name>`. The
 release gate must also resolve dependencies without `--no-deps`, install wheels into

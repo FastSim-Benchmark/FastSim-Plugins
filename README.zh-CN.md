@@ -376,6 +376,7 @@ FastSim-Plugins/
 ├── examples/quickstart/          基于 preset 的编译与 Lock 示例
 ├── docs/                         中英文贡献指南
 ├── tests/                        仓库契约测试
+├── tools/test_non_mission.py     隔离运行非 Mission 包测试
 └── acceptance/                   隔离构建、安装与一致性门禁
 ```
 
@@ -385,10 +386,26 @@ FastSim-Plugins/
 python -m pip install -e packages/fastsim-control-producer-kit
 python -m pip install -e packages/fastsim-plugin-model
 python -m pip install -e packages/fastsim-plugin-teleop
-python -m pytest
+python tools/test_non_mission.py
 python -m ruff check .
 python -m ruff format --check .
 ```
+
+`python tools/test_non_mission.py` 会自动发现除外部维护的 Mission 之外的每个包，进入各自目录并在
+独立子进程中执行该包自己的 pytest 配置。这样同名 fixture 不会互相污染，缺少依赖会作为对应包的
+明确失败显示，最后还会给出统一汇总。运行器不会安装依赖，也不会访问网络；请先准备好当前开发环境。
+
+常用的定向命令：
+
+```bash
+python tools/test_non_mission.py --list
+python tools/test_non_mission.py --package fastsim-plugin-server
+python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
+```
+
+根目录的 `python -m pytest` 现在只表示运行 `tests/` 中的仓库级契约测试，不再表示聚合所有包。
+根契约测试要求当前环境安装匹配的 FastSim Core，并可能检查外部维护包的仓库元数据。完整运行受支持的
+非 Mission 包时，请使用上面的隔离运行器。
 
 使用 `python -m build packages/<name>` 独立构建每个发行包。发布门禁还必须在不使用
 `--no-deps` 的情况下完成依赖解析，在干净环境安装 wheel，执行 `pip check`，校验
