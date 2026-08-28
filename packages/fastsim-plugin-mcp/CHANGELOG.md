@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-08-28
+
+- Add `fastsim_solve_ik`, a beginner-first read-only compute tool that calls
+  FastSim Server's selected kinematics service and never moves the robot.
+- Install the bounded FastSim, Server, SPI, and Portable Provider train through
+  the optional Server integration.
+
 ## 0.2.0 - 2026-08-28
 
 - Add beginner-first tools for existing-entity pose updates and drag

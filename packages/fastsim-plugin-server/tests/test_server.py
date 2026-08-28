@@ -14,11 +14,23 @@ import httpx
 import numpy as np
 import pytest
 from fastsim.api import (
+    KinematicsSolveError,
+    KinematicsSolveErrorCode,
     SceneCommandError,
     SceneCommandErrorCode,
     SceneCommandKind,
     SceneCommandResult,
     SceneCommandStatus,
+)
+from fastsim_kinematics_solver_spi import (
+    CollisionMode,
+    IKSolution,
+    IKSolveResponse,
+    JointState,
+    JointType,
+    KinematicsSolverDescriptor,
+    Pose,
+    SolveStatus,
 )
 
 from fastsim_plugin_server import RgbFrame, ServerSettings, create_http_app
@@ -281,6 +293,74 @@ class FakeGeometry:
         return lease
 
 
+class FakeKinematics:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.error: KinematicsSolveError | None = None
+        self.descriptor_value = KinematicsSolverDescriptor(
+            solver_id="kinematics-solver://fastsim/test",
+            solver_version="1.0.0",
+            model_formats=("urdf",),
+            joint_types=(JointType.REVOLUTE,),
+            collision_modes=(CollisionMode.NONE,),
+            supports_virtual_joints=False,
+            supports_multi_arm_chains=True,
+            supports_closed_chains=False,
+            supports_multiple_solutions=False,
+            supports_warm_start=True,
+            supports_fk_diagnostics=False,
+            cooperative_cancellation=True,
+            algorithms=("test-dls",),
+            distribution="fastsim-test-kinematics",
+            distribution_version="1.0.0",
+            entry_point_name="kinematics-solver://fastsim/test",
+            entry_point_value="tests:factory",
+        )
+
+    async def descriptor(self) -> KinematicsSolverDescriptor:
+        if self.error is not None:
+            raise self.error
+        return self.descriptor_value
+
+    async def solve(self, robot: str, base_frame: str, tip_frame: str, **kwargs: object) -> IKSolveResponse:
+        self.calls.append(
+            {"robot": robot, "base_frame": base_frame, "tip_frame": tip_frame, **kwargs}
+        )
+        if self.error is not None:
+            raise self.error
+        request_id = kwargs.get("request_id")
+        target = Pose(
+            reference_frame_id=str(kwargs.get("reference_frame") or base_frame),
+            xyz_m=tuple(kwargs["xyz_m"]),  # type: ignore[arg-type]
+            quat_xyzw=tuple(kwargs["quat_xyzw"]),  # type: ignore[arg-type]
+        )
+        solution = IKSolution(
+            joints=JointState(("joint1", "joint2"), (0.25, -0.5), ("rad", "rad")),
+            achieved_pose=target,
+            position_residual_m=1.0e-6,
+            orientation_residual_rad=2.0e-6,
+        )
+        return IKSolveResponse(
+            request_id=str(request_id or "generated-ik"),
+            run_id="demo",
+            generation=2,
+            robot_entity_id="robots.droid",
+            base_frame_id=base_frame,
+            tip_frame_id=tip_frame,
+            status=SolveStatus.SUCCESS,
+            solver_id=self.descriptor_value.solver_id,
+            solver_version=self.descriptor_value.solver_version,
+            solver_distribution="fastsim-test-kinematics",
+            algorithm="test-dls",
+            model_digest="a" * 64,
+            solutions=(solution,),
+            iterations=4,
+            elapsed_s=0.002,
+            collision_mode=CollisionMode.NONE,
+            collision_check_performed=False,
+        )
+
+
 class FakeApplication:
     def __init__(self, *, optional_reads: bool = True) -> None:
         self.control = FakeControl()
@@ -290,6 +370,7 @@ class FakeApplication:
         self.scene = FakeScene() if optional_reads else None
         self.frames = FakeFrames() if optional_reads else None
         self.geometry = FakeGeometry() if optional_reads else None
+        self.kinematics = FakeKinematics() if optional_reads else None
         self._optional_reads = optional_reads
         self.state_value: object | None = None
         self.run_info_value: object | None = None
@@ -2421,6 +2502,10 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["reads"]["scene"] is True
         assert capabilities["reads"]["frames"] is True
         assert capabilities["reads"]["geometry"] is True
+        assert capabilities["computes"] == {
+            "kinematics_descriptor": True,
+            "kinematics_ik": True,
+        }
         assert capabilities["writes"] == {
             "control": True,
             "configuration": False,
@@ -2515,6 +2600,133 @@ async def test_scene_write_capabilities_respect_read_only_authority(fake: FakeAp
     assert writes["entity_mutation"] is False
     assert writes["entity_pose"] is False
     assert writes["entity_drag"] is False
+
+
+@pytest.mark.asyncio
+async def test_kinematics_descriptor_and_ik_use_only_the_public_application_facade(
+    fake: FakeApplication,
+) -> None:
+    assert isinstance(fake.kinematics, FakeKinematics)
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        descriptor = await client.get("/api/v1/kinematics/descriptor")
+        assert descriptor.status_code == 200
+        assert descriptor.json()["descriptor"] | {"config_schema": {}} == {
+            "api_version": "fastsim-kinematics-solver/1",
+            "solver_id": "kinematics-solver://fastsim/test",
+            "solver_version": "1.0.0",
+            "model_formats": ["urdf"],
+            "joint_types": ["revolute"],
+            "collision_modes": ["none"],
+            "supports_virtual_joints": False,
+            "supports_multi_arm_chains": True,
+            "supports_closed_chains": False,
+            "supports_multiple_solutions": False,
+            "supports_warm_start": True,
+            "supports_fk_diagnostics": False,
+            "cooperative_cancellation": True,
+            "algorithms": ["test-dls"],
+            "config_schema": {},
+            "distribution": "fastsim-test-kinematics",
+            "distribution_version": "1.0.0",
+            "entry_point_name": "kinematics-solver://fastsim/test",
+            "entry_point_value": "tests:factory",
+        }
+        solved = await client.post(
+            "/api/v1/kinematics/ik",
+            json={
+                "robot": "droid",
+                "base_frame": "base_link",
+                "tip_frame": "gripper_center",
+                "xyz_m": [0.4, 0.1, 0.8],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                "request_id": "agent-layout-1",
+                "timeout_s": 0.5,
+                "seed": 7,
+            },
+        )
+    assert solved.status_code == 200
+    payload = solved.json()
+    assert payload["schema"] == "fastsim-ik-solve-result/1"
+    assert payload["status"] == "success"
+    assert payload["request_id"] == "agent-layout-1"
+    assert payload["generation"] == 2
+    assert payload["solutions"][0]["joints"] == {
+        "joint_ids": ["joint1", "joint2"],
+        "positions": [0.25, -0.5],
+        "units": ["rad", "rad"],
+    }
+    assert fake.kinematics.calls[0]["robot"] == "droid"
+    assert fake.kinematics.calls[0]["seed"] == 7
+
+
+@pytest.mark.asyncio
+async def test_kinematics_unavailable_validation_and_public_error_mapping() -> None:
+    unavailable = FakeApplication(optional_reads=False)
+    api = create_http_app(unavailable)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        capabilities = (await client.get("/api/v1/capabilities")).json()
+        assert capabilities["computes"]["kinematics_ik"] is False
+        missing = await client.post(
+            "/api/v1/kinematics/ik",
+            json={
+                "robot": "droid",
+                "base_frame": "base_link",
+                "tip_frame": "tool",
+                "xyz_m": [0.0, 0.0, 0.0],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        assert missing.status_code == 501
+        invalid = await client.post(
+            "/api/v1/kinematics/ik",
+            json={
+                "robot": "droid",
+                "base_frame": "base_link",
+                "tip_frame": "tool",
+                "xyz_m": [0.0, 0.0, 0.0],
+                "quat_xyzw": [0.0, 0.0, 0.0, 0.0],
+            },
+        )
+        assert invalid.status_code == 422
+
+    failing = FakeApplication()
+    assert isinstance(failing.kinematics, FakeKinematics)
+    failing.kinematics.error = KinematicsSolveError(
+        KinematicsSolveErrorCode.ENTITY_NOT_FOUND,
+        "robot entity is absent",
+        request_id="missing-robot",
+        run_id="demo",
+        generation=2,
+        entity_id="robots.missing",
+    )
+    error_api = create_http_app(failing)
+    async with error_api.router.lifespan_context(error_api), await _client(error_api) as client:
+        await _prepare_run(client)
+        response = await client.post(
+            "/api/v1/kinematics/ik",
+            json={
+                "robot": "robots.missing",
+                "base_frame": "base_link",
+                "tip_frame": "tool",
+                "xyz_m": [0.0, 0.0, 0.0],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+    assert response.status_code == 404
+    assert response.json()["error"] == {
+        "code": "kinematics_entity_not_found",
+        "message": "robot entity is absent",
+        "retryable": False,
+        "details": {
+            "request_id": "missing-robot",
+            "run_id": "demo",
+            "generation": 2,
+            "entity_id": "robots.missing",
+        },
+    }
 
 
 @pytest.mark.asyncio

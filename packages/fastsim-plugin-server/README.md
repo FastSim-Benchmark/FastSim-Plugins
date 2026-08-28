@@ -28,6 +28,12 @@ Install the optional real-time camera transport when using the browser workbench
 python -m pip install './packages/fastsim-plugin-server[webrtc]'
 ```
 
+Install the optional IK service when remote clients or Agents need kinematics:
+
+```bash
+python -m pip install './packages/fastsim-plugin-server[kinematics]'
+```
+
 Verify that the optional provider and a software video encoder are usable:
 
 ```bash
@@ -43,7 +49,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.8.0` supports FastSim `>=0.1.0a17,<0.2` and retains
+Package version `0.8.1` supports FastSim `>=0.1.0a18,<0.2` and retains
 `websockets>=12,<17`. The bounded range follows the stable `fastsim-http/1` and
 public Application contracts across compatible Core alpha releases while keeping
 the next minor line as an explicit review boundary. See the
@@ -452,6 +458,20 @@ command service and do not require planning reads.
 | `GET /api/v1/geometry/catalog` | Filtered immutable geometry catalog; no large bytes in JSON |
 | `GET /api/v1/geometry/transforms` | Filtered dynamic geometry transforms |
 | `GET /api/v1/geometry/resources/{geometry_id}` | Complete or bounded immutable resource byte range |
+
+### Kinematics
+
+| Method and path | Result |
+| --- | --- |
+| `GET /api/v1/kinematics/descriptor` | Selected solver identity, supported model/joint/collision modes, and algorithms |
+| `POST /api/v1/kinematics/ik` | Solve an end-effector pose from the committed current joint state without moving the robot |
+
+The beginner request names the robot, base and tip frames, target `xyz_m` and
+`quat_xyzw`, with optional group, tolerances, timeout, collision mode, seed, and
+solution count. FastSim owns current-state capture, model selection, generation
+fencing, and provider execution. The HTTP layer only validates and transports the
+public result. The bundled Portable solver is local DLS and does not claim
+collision-aware global planning.
 
 Catalog routes accept `offset` and `limit`. Frame transforms also accept an
 optional immutable `generation` constraint.

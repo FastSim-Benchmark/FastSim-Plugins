@@ -186,6 +186,51 @@ class FakeFastSimServer:
                     ]
                 }
             )
+        if method == "POST" and path == "/api/v1/kinematics/ik":
+            request_body = body if isinstance(body, dict) else {}
+            return self.json(
+                {
+                    "schema": "fastsim-ik-solve-result/1",
+                    "request_id": request_body.get("request_id", "generated-ik"),
+                    "run_id": "run-1",
+                    "generation": 7,
+                    "robot_entity_id": "robots.droid",
+                    "base_frame_id": request_body.get("base_frame", "base_link"),
+                    "tip_frame_id": request_body.get("tip_frame", "gripper_center"),
+                    "status": "success",
+                    "solver_id": "kinematics-solver://fastsim/portable",
+                    "solver_version": "0.1.0",
+                    "solver_distribution": "fastsim-kinematics-solver-portable",
+                    "algorithm": "damped-least-squares",
+                    "model_digest": "c" * 64,
+                    "solutions": [
+                        {
+                            "joints": {
+                                "joint_ids": ["joint1", "joint2"],
+                                "positions": [0.25, -0.5],
+                                "units": ["rad", "rad"],
+                            },
+                            "achieved_pose": {
+                                "reference_frame_id": request_body.get("reference_frame")
+                                or request_body.get("base_frame", "base_link"),
+                                "xyz_m": request_body.get("xyz_m", [0.4, 0.0, 0.8]),
+                                "quat_xyzw": request_body.get("quat_xyzw", [0.0, 0.0, 0.0, 1.0]),
+                            },
+                            "position_residual_m": 1.0e-6,
+                            "orientation_residual_rad": 2.0e-6,
+                        }
+                    ],
+                    "iterations": 4,
+                    "elapsed_s": 0.002,
+                    "collision_mode": request_body.get("collision_mode", "none"),
+                    "collision_check_performed": False,
+                    "world_revision": None,
+                    "geometry_transform_revision": None,
+                    "failure_code": None,
+                    "message": None,
+                    "diagnostics": [],
+                }
+            )
         if method == "GET" and path == "/api/v1/control/targets":
             return self.json(
                 {
@@ -341,6 +386,10 @@ def _capabilities() -> dict[str, object]:
             "entity_mutation": True,
             "entity_pose": True,
             "entity_drag": True,
+        },
+        "computes": {
+            "kinematics_descriptor": True,
+            "kinematics_ik": True,
         },
         "features": {
             "entity_mutation": True,

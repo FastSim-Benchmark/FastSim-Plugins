@@ -27,6 +27,7 @@ from fastsim.api import (
     GeometryPurpose,
     GeometryQuery,
     GeometryRepresentation,
+    KinematicsSolveError,
     SceneCommandError,
     SceneGeometryError,
     SceneQuery,
@@ -96,6 +97,7 @@ from .models import (
     EmptyRequest,
     FinishEntityDragRequest,
     JointPathRequest,
+    KinematicsIkRequest,
     PhysicalTracksRequest,
     RunLaunchRequest,
     SetEntityPoseRequest,
@@ -2075,6 +2077,8 @@ def create_http_app(
                 "realtime_websocket": "/api/v1/realtime",
                 "launch": "/api/v1/launch",
                 "run_artifacts": "/api/v1/run/artifacts",
+                "kinematics_descriptor": "/api/v1/kinematics/descriptor",
+                "kinematics_ik": "/api/v1/kinematics/ik",
                 "control_idempotency_key_required": True,
                 "launch_idempotency_key_required": True,
                 "lifecycle_idempotency_key_required": False,
@@ -2648,6 +2652,54 @@ def create_http_app(
             _raise_registry_error(exc)
         return _operation_response(view, duplicate=duplicate)
 
+    @api.get(
+        "/api/v1/kinematics/descriptor",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def kinematics_descriptor() -> JSONResponse:
+        facade = await _kinematics_facade(controller, "descriptor")
+        try:
+            value = await _invoke_query(controller, facade)
+        except KinematicsSolveError as exc:
+            _raise_kinematics_error(exc)
+        return _json_response({"descriptor": _portable_json(value)})
+
+    @api.post(
+        "/api/v1/kinematics/ik",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def solve_kinematics_ik(payload: KinematicsIkRequest) -> JSONResponse:
+        facade = await _kinematics_facade(controller, "solve")
+        try:
+            async with asyncio.timeout(payload.timeout_s + 1.0):
+                value = await facade(
+                    payload.robot,
+                    payload.base_frame,
+                    payload.tip_frame,
+                    xyz_m=payload.xyz_m,
+                    quat_xyzw=payload.quat_xyzw,
+                    reference_frame=payload.reference_frame,
+                    request_id=payload.request_id,
+                    group=payload.group,
+                    position_tolerance_m=payload.position_tolerance_m,
+                    orientation_tolerance_rad=payload.orientation_tolerance_rad,
+                    max_iterations=payload.max_iterations,
+                    timeout_s=payload.timeout_s,
+                    collision_mode=payload.collision_mode,
+                    seed=payload.seed,
+                    max_solutions=payload.max_solutions,
+                )
+        except KinematicsSolveError as exc:
+            _raise_kinematics_error(exc)
+        except TimeoutError:
+            raise ApiError(504, "kinematics_timeout", "the kinematics request exceeded its deadline") from None
+        encoded = _portable_json(value)
+        if not isinstance(encoded, dict):
+            raise ApiError(500, "kinematics_integrity", "Core returned an invalid kinematics result")
+        return _json_response({"schema": "fastsim-ik-solve-result/1", **encoded})
+
     @api.get("/api/v1/operations", response_model=dict[str, object])
     async def list_operations(
         offset: int = Query(default=0, ge=0, le=100_000),
@@ -3212,6 +3264,9 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
         callable(getattr(scene, method, None))
         for method in ("begin_drag", "update_drag", "end_drag", "cancel_drag")
     )
+    kinematics = getattr(application, "kinematics", None)
+    kinematics_descriptor = callable(getattr(kinematics, "descriptor", None))
+    kinematics_solve = callable(getattr(kinematics, "solve", None))
     return {
         "api_version": API_VERSION,
         "authority": authority,
@@ -3254,6 +3309,10 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "entity_mutation": pose_writable or drag_writable,
             "entity_pose": pose_writable,
             "entity_drag": drag_writable,
+        },
+        "computes": {
+            "kinematics_descriptor": kinematics_descriptor,
+            "kinematics_ik": kinematics_solve,
         },
         "features": {
             "planning_reads_enabled": controller.settings.planning_reads_enabled,
@@ -3722,6 +3781,57 @@ def _scene_command_response(value: object) -> JSONResponse:
     if isinstance(drag_id, str):
         headers["X-FastSim-Drag-Id"] = drag_id
     return _json_response(payload, headers=headers)
+
+
+async def _kinematics_facade(
+    controller: _ServerController,
+    method_name: str,
+) -> Callable[..., Awaitable[object]]:
+    await _ensure_query_open(controller)
+    kinematics = getattr(controller.application, "kinematics", None)
+    method = getattr(kinematics, method_name, None) if kinematics is not None else None
+    if not callable(method):
+        raise ApiError(
+            501,
+            "kinematics_unavailable",
+            f"kinematics.{method_name} is unavailable in this Run",
+        )
+    return cast(Callable[..., Awaitable[object]], method)
+
+
+def _raise_kinematics_error(exc: KinematicsSolveError) -> NoReturn:
+    code = exc.code.value
+    status_by_code = {
+        "service_unavailable": 501,
+        "solver_not_found": 501,
+        "entity_not_found": 404,
+        "entity_not_robot": 422,
+        "model_unavailable": 422,
+        "model_unsupported": 501,
+        "stale_generation": 409,
+        "state_unavailable": 503,
+        "request_conflict": 409,
+        "capacity_exhausted": 429,
+        "timeout": 504,
+        "cancelled": 409,
+        "provider_failure": 500,
+        "closed": 503,
+    }
+    details: dict[str, JsonValue] = {}
+    if exc.request_id is not None:
+        details["request_id"] = exc.request_id
+    if exc.run_id is not None:
+        details["run_id"] = exc.run_id
+    if exc.generation is not None:
+        details["generation"] = exc.generation
+    if exc.entity_id is not None:
+        details["entity_id"] = exc.entity_id
+    raise ApiError(
+        status_by_code.get(code, 500),
+        f"kinematics_{code}",
+        exc.message,
+        details=details or None,
+    ) from None
 
 
 async def _optional_read(

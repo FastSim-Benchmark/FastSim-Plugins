@@ -6,8 +6,8 @@
 Protocol（MCP）stdio 网关。MCP 宿主可以通过它检查并显式操作由另一个进程托管的
 FastSim Run；MCP 进程本身不嵌入 FastSim、仿真后端或 HTTP 监听器。
 
-本版本在安装可选 Server 集成时支持 `fastsim-plugin-server>=0.8.0,<0.9` 与
-FastSim `>=0.1.0a17,<0.2`。网关只使用
+本版本在安装可选 Server 集成时支持 `fastsim-plugin-server[kinematics]>=0.8.1,<0.9`
+与 `fastsim[kinematics]>=0.1.0a18,<0.2`。网关只使用
 Server 的公开 HTTP 契约，不导入 FastSim 内部模块、不读取私有 Application 状态，
 也不会绕过 Server 的权限与生命周期检查。
 
@@ -137,6 +137,7 @@ schema 来源。
 | `fastsim_camera_screenshot` | 匹配 `sensors.*` 的 `entity_id`；可选有限 `timeout_s` `(0,30]` | 有界 PNG 以及 Run、generation、tick、仿真时间元数据 |
 | `fastsim_frame_transform` | `source`、`target`，可选 generation `1..2^63-1` | 一个显式规划坐标系变换 |
 | `fastsim_geometry_references` | 有界的实体/运动类别/layer/purpose/representation 过滤器、`include_transforms`、`offset` `0..100000`、`limit` `1..200` | 不含路径的几何描述与可选已提交变换 |
+| `fastsim_solve_ik` | 机器人、Base/Tip Frame、目标位姿；可选 Group、容差、超时、碰撞模式、Seed 与解数量 | 当前 Provider 的有界 IK 结果和关节解；不会执行控制 |
 | `fastsim_control_targets` | 无 | 可控 actor、资源组、轴、命令空间和控制器 |
 | `fastsim_control_status` | 可选有限 `timeout_s` `(0,30]` | 公开控制上下文 |
 | `fastsim_list_operations` | `offset` `0..100000`、`limit` `1..100`，可选精确 state 与 kind | 有界异步操作分页 |
@@ -187,8 +188,9 @@ schema 来源。
 
 FastSim HTTP Server 始终是最终权威。MCP 侧的校验与预检查用于减少含糊或过期请求，
 但不会替代 Server 对 schema、权限、生命周期、generation、资源和控制器的校验。
-场景工具只移动已有实体，不生成资产、不求解 IK，也不重新实现拖拽物理。返回结果
-直接包含 `status`、`run_id`、`generation`、`scene_sequence`、`sim_tick`，以及可选的
+场景工具只移动已有实体，不生成资产，也不重新实现拖拽物理。IK 是独立的只读计算
+工具，绝不会移动机器人。场景命令返回结果直接包含 `status`、`run_id`、`generation`、
+`scene_sequence`、`sim_tick`，以及可选的
 `drag_id` 或拒绝详情。
 
 ## 返回契约

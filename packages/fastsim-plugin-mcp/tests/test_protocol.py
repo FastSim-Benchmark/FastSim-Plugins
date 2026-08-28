@@ -32,7 +32,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 32
+    assert len(names) == len(set(names)) == 33
     assert {
         "fastsim_health",
         "fastsim_capabilities",
@@ -49,6 +49,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         "fastsim_cancel_entity_drag",
         "fastsim_camera_screenshot",
         "fastsim_geometry_references",
+        "fastsim_solve_ik",
         "fastsim_launch_config",
         "fastsim_submit_joint_path",
         "fastsim_submit_tracks",
@@ -76,6 +77,53 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
     assert pose.annotations is not None
     assert pose.annotations.read_only_hint is False
     assert pose.annotations.idempotent_hint is False
+    solve_ik = next(tool for tool in listing.tools if tool.name == "fastsim_solve_ik")
+    assert solve_ik.annotations is not None
+    assert solve_ik.annotations.read_only_hint is True
+    assert solve_ik.annotations.destructive_hint is False
+    assert solve_ik.annotations.idempotent_hint is False
+
+
+@pytest.mark.asyncio
+async def test_solve_ik_is_beginner_first_read_only_and_uses_the_server_service() -> None:
+    fake = FakeFastSimServer()
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool(
+            "fastsim_solve_ik",
+            {
+                "robot": "robots.droid",
+                "base_frame": "base_link",
+                "tip_frame": "gripper_center",
+                "xyz_m": [0.4, 0.1, 0.8],
+                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                "request_id": "layout-check-1",
+                "timeout_s": 2.0,
+                "seed": 11,
+            },
+        )
+    data = _data(result)
+    assert data["status"] == "success"
+    assert data["generation"] == 7
+    assert data["solutions"][0]["joints"]["positions"] == [0.25, -0.5]
+    post = next(request for request in fake.requests if request.path == "/api/v1/kinematics/ik")
+    assert post.method == "POST"
+    assert post.json == {
+        "robot": "robots.droid",
+        "base_frame": "base_link",
+        "tip_frame": "gripper_center",
+        "xyz_m": [0.4, 0.1, 0.8],
+        "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "request_id": "layout-check-1",
+        "position_tolerance_m": 0.0001,
+        "orientation_tolerance_rad": 0.001,
+        "max_iterations": 256,
+        "timeout_s": 2.0,
+        "collision_mode": "none",
+        "seed": 11,
+        "max_solutions": 1,
+    }
 
 
 @pytest.mark.asyncio

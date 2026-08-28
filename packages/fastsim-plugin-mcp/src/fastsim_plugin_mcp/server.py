@@ -43,12 +43,13 @@ from .models import (
     ScenarioRequest,
     ServerLogsRequest,
     SetEntityPoseRequest,
+    SolveIkRequest,
     StrictRequest,
     UpdateEntityDragRequest,
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.2.0"
+SERVER_VERSION: Final = "0.2.1"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -241,6 +242,16 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         ),
         GeometryReferencesRequest,
         "geometry_references",
+    ),
+    ToolBinding(
+        "fastsim_solve_ik",
+        (
+            "Solve one robot end-effector pose from the current committed joint state through the Run's selected "
+            "kinematics provider. This returns joint solutions and never moves the robot."
+        ),
+        SolveIkRequest,
+        "solve_ik",
+        idempotent=False,
     ),
     ToolBinding(
         "fastsim_control_targets",
@@ -860,6 +871,16 @@ class FastSimMcpGateway:
             )
             return ToolPayload({"catalog": catalog, "transforms": transforms})
         return ToolPayload({"catalog": await catalog_call})
+
+    async def solve_ik(self, request: SolveIkRequest) -> ToolPayload:
+        await self._require_capability("computes", "kinematics_ik")
+        return ToolPayload(
+            await self.client.request_json(
+                "POST",
+                "/api/v1/kinematics/ik",
+                json_body=request.model_dump(mode="json", exclude_none=True),
+            )
+        )
 
     async def control_targets(self, _: EmptyRequest) -> ToolPayload:
         await self.client.ensure_protocol()

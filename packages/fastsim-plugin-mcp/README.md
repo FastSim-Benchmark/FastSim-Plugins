@@ -7,8 +7,8 @@ for the public `fastsim-http/1` API. It lets an MCP host inspect and explicitly
 operate one separately hosted FastSim Run without embedding FastSim, a simulator
 backend, or an HTTP listener in the MCP process.
 
-This release supports `fastsim-plugin-server>=0.8.0,<0.9` and FastSim
-`>=0.1.0a17,<0.2` when the optional Server integration is installed.
+This release supports `fastsim-plugin-server[kinematics]>=0.8.1,<0.9` and
+`fastsim[kinematics]>=0.1.0a18,<0.2` when the optional Server integration is installed.
 The gateway uses only the Server's public HTTP contract. It does not import
 FastSim internals, inspect private application state, or bypass the Server's
 authority and lifecycle checks.
@@ -148,6 +148,7 @@ directly from the validation models.
 | `fastsim_camera_screenshot` | `entity_id` matching `sensors.*`; optional finite `timeout_s` in `(0,30]` | Bounded PNG plus Run, generation, tick, and simulation-time metadata |
 | `fastsim_frame_transform` | `source`, `target`, optional generation `1..2^63-1` | One explicit planning-frame transform |
 | `fastsim_geometry_references` | bounded entity/motion/layer/purpose/representation filters, `include_transforms`, `offset` `0..100000`, `limit` `1..200` | Path-free geometry descriptors and optional committed transforms |
+| `fastsim_solve_ik` | robot, base/tip frames, target pose; optional group, tolerances, timeout, collision mode, seed, and solution count | Selected Provider's bounded IK result and joint solutions; never executes control |
 | `fastsim_control_targets` | none | Controllable actors, resource groups, axes, command spaces, and controllers |
 | `fastsim_control_status` | optional finite `timeout_s` in `(0,30]` | Public control context |
 | `fastsim_list_operations` | `offset` `0..100000`, `limit` `1..100`, optional exact state and kind | Bounded asynchronous-operation page |
@@ -201,8 +202,9 @@ Each physical track contains:
 The FastSim HTTP Server remains authoritative. MCP-side validation and preflight
 reduce ambiguous or stale requests but do not replace Server-side schema,
 authority, lifecycle, generation, resource, or controller validation.
-Scene tools only move existing entities. They do not spawn assets, solve IK, or
-reimplement drag physics. Their result directly includes `status`, `run_id`,
+Scene tools only move existing entities. They do not spawn assets or reimplement
+drag physics. IK is a separate read-only compute tool and never moves the robot.
+Scene-command results directly include `status`, `run_id`,
 `generation`, `scene_sequence`, `sim_tick`, and any `drag_id` or rejection details.
 
 ## Result contract

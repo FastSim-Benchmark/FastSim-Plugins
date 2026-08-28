@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.1 - 2026-08-28
+
+- Expose Core's selected `kinematics.solve@1` provider through descriptor and
+  beginner-first IK endpoints without executing the returned joint solution.
+- Preserve current-state capture, generation fencing, bounded errors, and exact
+  solver evidence from the public FastSim Application service.
+- Add a pay-for-play `kinematics` installation extra and require FastSim
+  `>=0.1.0a18,<0.2`.
+
 ## 0.8.0 - 2026-08-28
 
 - Add direct HTTP access to Core's existing-entity `set_pose` and drag

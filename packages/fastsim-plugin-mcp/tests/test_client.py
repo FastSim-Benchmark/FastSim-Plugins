@@ -43,7 +43,7 @@ async def test_requests_identify_the_current_gateway_release() -> None:
 
     async with FastSimHttpClient(transport=httpx.MockTransport(handler)) as client:
         await client.request_json("GET", "/api/v1/capabilities")
-    assert seen_user_agent == "fastsim-plugin-mcp/0.2.0"
+    assert seen_user_agent == "fastsim-plugin-mcp/0.2.1"
 
 
 @pytest.mark.asyncio

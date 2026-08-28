@@ -294,6 +294,50 @@ class FinishEntityDragRequest(SceneCommandRequest):
     pass
 
 
+class KinematicsIkRequest(StrictDto):
+    """Beginner-first IK request using the Run's selected solver and current state."""
+
+    robot: EntityId
+    base_frame: EntityId
+    tip_frame: EntityId
+    xyz_m: list[float] = Field(min_length=3, max_length=3)
+    quat_xyzw: list[float] = Field(min_length=4, max_length=4)
+    reference_frame: EntityId | None = None
+    request_id: SceneCommandId | None = None
+    group: GroupId | None = None
+    position_tolerance_m: float = Field(default=1.0e-4, gt=0.0, le=1_000.0)
+    orientation_tolerance_rad: float = Field(default=1.0e-3, gt=0.0, le=math.pi)
+    max_iterations: int = Field(default=256, ge=1, le=100_000, strict=True)
+    timeout_s: float = Field(default=1.0, gt=0.0, le=300.0)
+    collision_mode: Literal["none", "self", "world", "self_and_world"] = "none"
+    seed: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+    max_solutions: int = Field(default=1, ge=1, le=64, strict=True)
+
+    @field_validator(
+        "position_tolerance_m",
+        "orientation_tolerance_rad",
+        "timeout_s",
+    )
+    @classmethod
+    def finite_positive_scalar(cls, value: float) -> float:
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("kinematics numeric values must be finite")
+        return value
+
+    @field_validator("xyz_m")
+    @classmethod
+    def finite_xyz(cls, value: list[float]) -> list[float]:
+        return _finite_vector(value, "xyz_m")
+
+    @field_validator("quat_xyzw")
+    @classmethod
+    def valid_quaternion(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "quat_xyzw")
+        if math.sqrt(sum(item * item for item in value)) < 1.0e-12:
+            raise ValueError("quat_xyzw must have non-zero norm")
+        return value
+
+
 def _finite_vector(value: list[float], label: str) -> list[float]:
     if any(isinstance(item, bool) or not math.isfinite(item) for item in value):
         raise ValueError(f"{label} must contain finite numbers")
@@ -350,6 +394,7 @@ __all__ = (
     "FrameId",
     "GroupId",
     "JointPathRequest",
+    "KinematicsIkRequest",
     "MAX_UPLOAD_CONTENT_BYTES",
     "PhysicalTrackRequest",
     "PhysicalTracksRequest",

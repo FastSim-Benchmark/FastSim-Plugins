@@ -2,6 +2,14 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.1 - 2026-08-28
+
+- 通过 Descriptor 与入门 IK Endpoint 暴露 Core 当前选择的
+  `kinematics.solve@1` Provider，但不会执行返回的关节解。
+- 保留 FastSim Application 公共服务的当前状态捕获、Generation 围栏、有界错误与
+  Solver 证据。
+- 新增按需安装的 `kinematics` Extra，并要求 FastSim `>=0.1.0a18,<0.2`。
+
 ## 0.8.0 - 2026-08-28
 
 - 新增 Core 已有实体 `set_pose` 与拖拽 begin/update/end/cancel 的直接 HTTP 接口。

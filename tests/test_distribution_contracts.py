@@ -269,8 +269,8 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-server"
-    assert metadata["version"] == "0.8.0"
-    assert "fastsim>=0.1.0a17,<0.2" in metadata["dependencies"]
+    assert metadata["version"] == "0.8.1"
+    assert "fastsim>=0.1.0a18,<0.2" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
 
 
@@ -278,7 +278,7 @@ def test_companion_interface_distributions_track_the_current_server_contract() -
     mcp = tomllib.loads(
         (ROOT / "packages" / "fastsim-plugin-mcp" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
-    assert mcp["version"] == "0.2.0"
+    assert mcp["version"] == "0.2.1"
     assert mcp["scripts"] == {"fastsim-mcp": "fastsim_plugin_mcp.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in mcp["dependencies"])
 

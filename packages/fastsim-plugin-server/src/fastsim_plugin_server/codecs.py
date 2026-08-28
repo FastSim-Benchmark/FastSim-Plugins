@@ -86,6 +86,21 @@ def _public_types() -> dict[str, type[object]]:
     return {name: candidate for name, candidate in candidates.items() if isinstance(candidate, type)}
 
 
+@lru_cache(maxsize=1)
+def _kinematics_types() -> dict[str, type[object]]:
+    """Load the optional solver DTOs only when the kinematics extra is installed."""
+
+    try:
+        import fastsim_kinematics_solver_spi as kinematics
+    except (ImportError, AttributeError):
+        return {}
+    candidates = {
+        "IKSolveResponse": getattr(kinematics, "IKSolveResponse", None),
+        "KinematicsSolverDescriptor": getattr(kinematics, "KinematicsSolverDescriptor", None),
+    }
+    return {name: candidate for name, candidate in candidates.items() if isinstance(candidate, type)}
+
+
 def encode_known_public(value: object) -> JsonValue | object:
     """Encode exact public FastSim DTOs; return ``NOT_HANDLED`` otherwise."""
 
@@ -174,7 +189,79 @@ def encode_known_public(value: object) -> JsonValue | object:
         return _world_snapshot(item)
     if type(value) is types.get("ObservationSnapshot"):
         return _observation_snapshot(item)
+    kinematics_types = _kinematics_types()
+    if type(value) is kinematics_types.get("KinematicsSolverDescriptor"):
+        return _kinematics_descriptor(item)
+    if type(value) is kinematics_types.get("IKSolveResponse"):
+        return _ik_solve_response(item)
     return NOT_HANDLED
+
+
+def _kinematics_descriptor(value: Any) -> dict[str, JsonValue]:
+    return {
+        "api_version": value.api_version,
+        "solver_id": value.solver_id,
+        "solver_version": value.solver_version,
+        "model_formats": list(value.model_formats),
+        "joint_types": [item.value for item in value.joint_types],
+        "collision_modes": [item.value for item in value.collision_modes],
+        "supports_virtual_joints": value.supports_virtual_joints,
+        "supports_multi_arm_chains": value.supports_multi_arm_chains,
+        "supports_closed_chains": value.supports_closed_chains,
+        "supports_multiple_solutions": value.supports_multiple_solutions,
+        "supports_warm_start": value.supports_warm_start,
+        "supports_fk_diagnostics": value.supports_fk_diagnostics,
+        "cooperative_cancellation": value.cooperative_cancellation,
+        "algorithms": list(value.algorithms),
+        "config_schema": _portable_payload(value.config_schema),
+        "distribution": value.distribution,
+        "distribution_version": value.distribution_version,
+        "entry_point_name": value.entry_point_name,
+        "entry_point_value": value.entry_point_value,
+    }
+
+
+def _ik_solve_response(value: Any) -> dict[str, JsonValue]:
+    return {
+        "request_id": value.request_id,
+        "run_id": value.run_id,
+        "generation": value.generation,
+        "robot_entity_id": value.robot_entity_id,
+        "base_frame_id": value.base_frame_id,
+        "tip_frame_id": value.tip_frame_id,
+        "status": value.status.value,
+        "solver_id": value.solver_id,
+        "solver_version": value.solver_version,
+        "solver_distribution": value.solver_distribution,
+        "algorithm": value.algorithm,
+        "model_digest": value.model_digest,
+        "solutions": [
+            {
+                "joints": {
+                    "joint_ids": list(solution.joints.joint_ids),
+                    "positions": list(solution.joints.positions),
+                    "units": list(solution.joints.units),
+                },
+                "achieved_pose": {
+                    "reference_frame_id": solution.achieved_pose.reference_frame_id,
+                    "xyz_m": list(solution.achieved_pose.xyz_m),
+                    "quat_xyzw": list(solution.achieved_pose.quat_xyzw),
+                },
+                "position_residual_m": solution.position_residual_m,
+                "orientation_residual_rad": solution.orientation_residual_rad,
+            }
+            for solution in value.solutions
+        ],
+        "iterations": value.iterations,
+        "elapsed_s": value.elapsed_s,
+        "collision_mode": value.collision_mode.value,
+        "collision_check_performed": value.collision_check_performed,
+        "world_revision": value.world_revision,
+        "geometry_transform_revision": value.geometry_transform_revision,
+        "failure_code": None if value.failure_code is None else value.failure_code.value,
+        "message": value.message,
+        "diagnostics": list(value.diagnostics),
+    }
 
 
 def encode_catalog_page(

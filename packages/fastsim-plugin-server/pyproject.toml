@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-server"
-version = "0.8.0"
+version = "0.8.1"
 description = "Optional HTTP v1 interface for FastSimApplication"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim>=0.1.0a17,<0.2",
+  "fastsim>=0.1.0a18,<0.2",
   "fastapi>=0.115,<1",
   "pydantic>=2.9,<3",
   "Pillow>=10,<13",
@@ -23,6 +23,9 @@ dependencies = [
 fastsim-server = "fastsim_plugin_server.cli:main"
 
 [project.optional-dependencies]
+kinematics = [
+  "fastsim[kinematics]>=0.1.0a18,<0.2",
+]
 webrtc = [
   "aiortc>=1.15,<2",
   "av>=17.1,<18",
@@ -30,6 +33,8 @@ webrtc = [
   "pyOpenSSL==25.3.0",
 ]
 test = [
+  "fastsim-kinematics-solver-portable==0.1.0",
+  "fastsim-kinematics-solver-spi==0.1.0",
   "httpx>=0.27,<1",
   "pytest>=8.3,<9",
   "pytest-asyncio>=0.24,<1",

@@ -198,6 +198,52 @@ class GeometryReferencesRequest(StrictRequest):
         return value
 
 
+class SolveIkRequest(StrictRequest):
+    """Solve one end-effector pose from the current committed robot state."""
+
+    robot: Identifier = Field(description="Robot entity ID or Scenario alias.")
+    base_frame: Identifier = Field(description="Base frame of the selected serial chain.")
+    tip_frame: Identifier = Field(description="End-effector frame to place at the target pose.")
+    xyz_m: list[float] = Field(min_length=3, max_length=3, description="Target position in metres.")
+    quat_xyzw: list[float] = Field(min_length=4, max_length=4, description="Target orientation as xyzw.")
+    reference_frame: Identifier | None = Field(
+        default=None,
+        description="Frame expressing the target pose; omit to use base_frame.",
+    )
+    request_id: ShortIdentifier | None = Field(
+        default=None,
+        description="Optional retry-stable solve identity; omit for an automatically generated ID.",
+    )
+    group: ShortIdentifier | None = Field(default=None, description="Optional actuator group for a multi-group robot.")
+    position_tolerance_m: float = Field(default=1.0e-4, gt=0.0, le=1_000.0)
+    orientation_tolerance_rad: float = Field(default=1.0e-3, gt=0.0, le=math.pi)
+    max_iterations: int = Field(default=256, ge=1, le=100_000)
+    timeout_s: float = Field(default=1.0, gt=0.0, le=300.0)
+    collision_mode: Literal["none", "self", "world", "self_and_world"] = "none"
+    seed: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    max_solutions: int = Field(default=1, ge=1, le=64)
+
+    @field_validator("position_tolerance_m", "orientation_tolerance_rad", "timeout_s")
+    @classmethod
+    def finite_scalars(cls, value: float) -> float:
+        result = _finite(value, "kinematics value")
+        assert result is not None
+        return result
+
+    @field_validator("xyz_m")
+    @classmethod
+    def finite_xyz(cls, value: list[float]) -> list[float]:
+        return _finite_vector(value, "xyz_m")
+
+    @field_validator("quat_xyzw")
+    @classmethod
+    def valid_quaternion(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "quat_xyzw")
+        if math.sqrt(sum(item * item for item in value)) < 1.0e-12:
+            raise ValueError("quat_xyzw must have non-zero norm")
+        return value
+
+
 class ControlStateRequest(StrictRequest):
     timeout_s: float | None = Field(default=None, gt=0.0, le=30.0)
 
@@ -611,6 +657,7 @@ __all__ = (
     "ScenarioRequest",
     "ServerLogsRequest",
     "SetEntityPoseRequest",
+    "SolveIkRequest",
     "StrictRequest",
     "UpdateEntityDragRequest",
 )

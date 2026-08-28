@@ -1,5 +1,11 @@
 # 变更记录
 
+## 0.2.1 - 2026-08-28
+
+- 新增入门友好的只读计算工具 `fastsim_solve_ik`，调用 FastSim Server 当前选择的
+  Kinematics 服务，并且绝不会移动机器人。
+- 可选 Server 集成会安装有界兼容的 FastSim、Server、SPI 与 Portable Provider 版本线。
+
 ## 0.2.0 - 2026-08-28
 
 - 新增面向初学者的已有实体位姿，以及拖拽 begin/update/end/cancel 工具，对接

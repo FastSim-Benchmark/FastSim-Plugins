@@ -25,6 +25,12 @@ fastsim-server --help
 python -m pip install './packages/fastsim-plugin-server[webrtc]'
 ```
 
+远程客户端或 Agent 需要 IK 时安装可选 Kinematics 服务：
+
+```bash
+python -m pip install './packages/fastsim-plugin-server[kinematics]'
+```
+
 可用下面的命令确认可选 Provider 与软件视频编码器均可正常使用：
 
 ```bash
@@ -38,7 +44,7 @@ python -c "from fastsim_plugin_server.media import select_media_transport; print
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.8.0` 支持 FastSim `>=0.1.0a17,<0.2`，并保持
+包版本 `0.8.1` 支持 FastSim `>=0.1.0a18,<0.2`，并保持
 `websockets>=12,<17`。该有界范围允许 Server 跟随保持公开 Application 与
 `fastsim-http/1` 契约兼容的 Core alpha 更新，同时把下一条 minor 版本线保留为
 显式复审边界。详见[变更记录](CHANGELOG.zh-CN.md)。源码树中的版本号不代表
@@ -407,6 +413,18 @@ Server 不会删除已完成的代次目录；运维者需要自行负责输出�
 | `GET /api/v1/geometry/catalog` | 可筛选的不可变几何目录；JSON 不内嵌大块数据 |
 | `GET /api/v1/geometry/transforms` | 可筛选的动态几何位姿 |
 | `GET /api/v1/geometry/resources/{geometry_id}` | 完整或指定范围的不可变几何二进制 |
+
+### 运动学
+
+| 方法与路径 | 返回内容 |
+| --- | --- |
+| `GET /api/v1/kinematics/descriptor` | 当前 Solver 身份、支持的模型/关节/碰撞模式与算法 |
+| `POST /api/v1/kinematics/ik` | 从已提交的当前关节状态求解末端位姿，但不会移动机器人 |
+
+入门请求只需机器人、Base/Tip Frame、目标 `xyz_m` 与 `quat_xyzw`；可选 Group、
+容差、超时、碰撞模式、Seed 和解的数量。FastSim 负责当前状态捕获、模型选择、
+Generation 围栏与 Provider 执行，HTTP 层只负责验证和传输公开结果。随附 Portable
+Solver 是局部 DLS，不宣称提供碰撞感知全局规划。
 
 目录接口支持 `offset` 和 `limit`；坐标变换还可指定不可变 `generation`。
 

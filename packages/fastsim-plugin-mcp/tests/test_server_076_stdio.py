@@ -15,6 +15,14 @@ import httpx
 import pytest
 import uvicorn
 from fastsim.api import SceneCommandKind, SceneCommandResult, SceneCommandStatus
+from fastsim_kinematics_solver_spi import (
+    CollisionMode,
+    IKSolution,
+    IKSolveResponse,
+    JointState,
+    Pose,
+    SolveStatus,
+)
 from fastsim_plugin_server import LaunchMaterial, LaunchRoot, RgbFrame, ServerSettings, create_http_app
 from fastsim_plugin_server import __version__ as server_version
 from mcp import ClientSession, StdioServerParameters, types
@@ -267,6 +275,42 @@ class ReferenceGeometry:
         }
 
 
+class ReferenceKinematics:
+    async def solve(self, robot: str, base_frame: str, tip_frame: str, **kwargs: object) -> IKSolveResponse:
+        assert robot == "robots.droid"
+        target = Pose(
+            reference_frame_id=str(kwargs.get("reference_frame") or base_frame),
+            xyz_m=tuple(kwargs["xyz_m"]),  # type: ignore[arg-type]
+            quat_xyzw=tuple(kwargs["quat_xyzw"]),  # type: ignore[arg-type]
+        )
+        return IKSolveResponse(
+            request_id=str(kwargs.get("request_id") or "stdio-ik"),
+            run_id="reference-run",
+            generation=1,
+            robot_entity_id="robots.droid",
+            base_frame_id=base_frame,
+            tip_frame_id=tip_frame,
+            status=SolveStatus.SUCCESS,
+            solver_id="kinematics-solver://fastsim/portable",
+            solver_version="0.1.0",
+            solver_distribution="fastsim-kinematics-solver-portable",
+            algorithm="damped-least-squares",
+            model_digest="c" * 64,
+            solutions=(
+                IKSolution(
+                    joints=JointState(("joint1",), (0.25,), ("rad",)),
+                    achieved_pose=target,
+                    position_residual_m=1.0e-6,
+                    orientation_residual_rad=2.0e-6,
+                ),
+            ),
+            iterations=4,
+            elapsed_s=0.002,
+            collision_mode=CollisionMode.NONE,
+            collision_check_performed=False,
+        )
+
+
 class ReferenceApplication:
     def __init__(self, material: LaunchMaterial) -> None:
         self.material = material
@@ -274,6 +318,7 @@ class ReferenceApplication:
         self.scene = ReferenceScene()
         self.frames = ReferenceFrames()
         self.geometry = ReferenceGeometry()
+        self.kinematics = ReferenceKinematics()
         self.authority = "exclusive"
         self.run_id = "reference-run"
         self.plan_digest = "a" * 64
@@ -351,7 +396,7 @@ class ReferenceApplication:
 
     async def particle_fluid(self, entity_id: str, timeout: float | None = None) -> object:
         del entity_id, timeout
-        raise RuntimeError("the MCP 0.2.0 tool catalog does not request particle-fluid bytes")
+        raise RuntimeError("the MCP tool catalog does not request particle-fluid bytes")
 
 
 def _tool_data(result: types.CallToolResult) -> dict[str, Any]:
@@ -370,8 +415,8 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, object])
 
 @pytest.mark.asyncio
 async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_path: Path) -> None:
-    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a17,<0.2")
-    assert Version(server_version) in SpecifierSet(">=0.8.0,<0.9")
+    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a18,<0.2")
+    assert Version(server_version) in SpecifierSet(">=0.8.1,<0.9")
     launch_root = tmp_path / "configs"
     output_root = tmp_path / "outputs"
     launch_root.mkdir()
@@ -439,7 +484,7 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 32
+                    assert len(names) == 33
 
                     called: set[str] = set()
 
@@ -633,6 +678,22 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                         )
                     )
                     assert geometry["catalog"]["entries"][0]["geometry_id"] == "robots.droid/base/collision"
+
+                    ik = _tool_data(
+                        await invoke(
+                            "fastsim_solve_ik",
+                            {
+                                "robot": "robots.droid",
+                                "base_frame": "base_link",
+                                "tip_frame": "gripper_center",
+                                "xyz_m": [0.4, 0.0, 0.8],
+                                "quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+                                "request_id": "stdio-ik-1",
+                            },
+                        )
+                    )
+                    assert ik["status"] == "success"
+                    assert ik["solutions"][0]["joints"]["positions"] == [0.25]
 
                     assert _tool_data(await invoke("fastsim_control_targets", {}))["targets"][0]["group"] == "arm"
                     control_status = _tool_data(await invoke("fastsim_control_status", {"timeout_s": 2.0}))
