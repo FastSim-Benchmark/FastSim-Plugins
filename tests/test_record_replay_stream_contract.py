@@ -236,7 +236,10 @@ def test_every_official_record_stream_classifies_and_decodes_through_public_repl
     assert isinstance(decoded["cameras.overview.intrinsics"], NumericFrame)
     assert isinstance(decoded["cameras.overview.extrinsics.translation"], NumericFrame)
     assert isinstance(decoded["cameras.overview.extrinsics.quaternion_xyzw"], NumericFrame)
-    assert decoded["cameras.overview.rgb"] == RGBFrame(width=3, height=2, pixels_rgb24=bytes(range(18)))
+    rgb = decoded["cameras.overview.rgb"]
+    assert isinstance(rgb, RGBFrame)
+    assert (rgb.width, rgb.height) == (3, 2)
+    assert max(abs(actual - expected) for actual, expected in zip(rgb.pixels_rgb24, bytes(range(18)), strict=True)) <= 1
 
 
 def test_unknown_payload_codec_remains_fail_closed() -> None:

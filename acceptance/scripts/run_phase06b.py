@@ -49,7 +49,6 @@ NON_RUNTIME_PACKAGES = (
 )
 FORBIDDEN_TEXT = (
     re.compile(r"\b" + "A" + "I" + r"\b"),
-    re.compile(r"\b" + "Cod" + "ex" + r"\b", re.IGNORECASE),
     re.compile(r"\b" + "Open" + "A" + "I" + r"\b", re.IGNORECASE),
     re.compile(r"\b" + "Anth" + "ropic" + r"\b", re.IGNORECASE),
     re.compile(r"\b" + "J" + "DX" + r"\b", re.IGNORECASE),

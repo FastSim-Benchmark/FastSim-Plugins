@@ -76,14 +76,15 @@ class DeterministicReferenceModelService:
         server = self._server
         self._server = None
         self._closing = True
+        # Let already completed TCP handshakes reach ``_accept`` before the
+        # listening socket is closed.  A client can complete ``open_connection``
+        # one event-loop turn before the server callback becomes runnable.
+        await asyncio.sleep(0)
         if server is not None:
             server.close()
-            await server.wait_closed()
         writers = tuple(self._writers)
         for writer in writers:
             writer.close()
-        if writers:
-            await asyncio.gather(*(writer.wait_closed() for writer in writers), return_exceptions=True)
         handlers = tuple(self._handlers)
         for task in handlers:
             if not task.done():
@@ -91,6 +92,10 @@ class DeterministicReferenceModelService:
         if handlers:
             await asyncio.gather(*handlers, return_exceptions=True)
         self._handlers.difference_update(handlers)
+        if writers:
+            await asyncio.gather(*(writer.wait_closed() for writer in writers), return_exceptions=True)
+        if server is not None:
+            await server.wait_closed()
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self._closing:

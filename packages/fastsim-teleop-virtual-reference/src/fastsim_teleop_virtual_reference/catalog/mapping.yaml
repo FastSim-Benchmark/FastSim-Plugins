@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: teleop-mapping://fastsim/joint-axes-pose
-version: 0.1.7
+version: 0.1.8
 kind: config_component
 capabilities: []
 defaults:
@@ -12,10 +12,10 @@ semantics:
   config_component:
     schema: fastsim-config-component/1
     api_version: fastsim-teleop-mapping/1
-    capability_digest: sha256:b31cc804c502374bf7b2fc6f5df383f848431f61d9d425bbbb5446f354528a14
+    capability_digest: sha256:3310b8d226aac71f18d93fddf80c61c204bc1bf73d4d17c0b3b4eede865cb582
     runtime:
       distribution: fastsim-teleop-virtual-reference
-      distribution_version: 0.1.7
+      distribution_version: 0.1.8
       entry_point_group: fastsim.teleop_mappings
       entry_point_name: fastsim.joint_axes_pose
       entry_point_value: fastsim_teleop_virtual_reference:mapping_factory

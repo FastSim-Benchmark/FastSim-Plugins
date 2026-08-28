@@ -97,8 +97,8 @@ RUNTIME_PACKAGES = (
         "fastsim.model",
         "fastsim_plugin_model.factory:plugin_factory",
         model_factory,
-        "0.2.7",
-        "fastsim==0.1.0a15",
+        "0.2.8",
+        "fastsim>=0.1.0a15,<0.2",
         configuration_catalog=("fastsim-model-reference-remote/src/fastsim_model_reference_remote/catalog/index.yaml"),
         configuration_preset="model-preset://fastsim/reference-droid",
         configuration_params={"endpoint": "tcp://127.0.0.1:9000"},
@@ -113,8 +113,8 @@ RUNTIME_PACKAGES = (
         "fastsim.teleop",
         "fastsim_plugin_teleop.factory:plugin_factory",
         teleop_factory,
-        "0.2.7",
-        "fastsim==0.1.0a15",
+        "0.2.8",
+        "fastsim>=0.1.0a15,<0.2",
         ("control", "control.targets", "event.publish"),
         configuration_catalog=(
             "fastsim-teleop-virtual-reference/src/fastsim_teleop_virtual_reference/catalog/index.yaml"
@@ -139,6 +139,7 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
         "fastsim-plugin-record",
         "fastsim-plugin-replay",
         "fastsim-plugin-interactive-debug",
+        "fastsim-plugin-liquid",
         "fastsim-plugin-mcp",
         "fastsim-plugin-server",
         "fastsim-plugin-tui",
@@ -268,8 +269,8 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-server"
-    assert metadata["version"] == "0.7.6"
-    assert "fastsim==0.1.0a15" in metadata["dependencies"]
+    assert metadata["version"] == "0.8.0"
+    assert "fastsim>=0.1.0a17,<0.2" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
 
 
@@ -277,14 +278,14 @@ def test_companion_interface_distributions_track_the_current_server_contract() -
     mcp = tomllib.loads(
         (ROOT / "packages" / "fastsim-plugin-mcp" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
-    assert mcp["version"] == "0.1.3"
+    assert mcp["version"] == "0.2.0"
     assert mcp["scripts"] == {"fastsim-mcp": "fastsim_plugin_mcp.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in mcp["dependencies"])
 
     tui = tomllib.loads(
         (ROOT / "packages" / "fastsim-plugin-tui" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
-    assert tui["version"] == "0.1.1"
+    assert tui["version"] == "0.1.2"
     assert tui["scripts"] == {"fastsim-tui": "fastsim_plugin_tui.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in tui["dependencies"])
 
@@ -294,8 +295,8 @@ def test_interactive_debug_distribution_tracks_the_public_application_contract()
         (ROOT / "packages" / "fastsim-plugin-interactive-debug" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-interactive-debug"
-    assert metadata["version"] == "0.1.1"
-    assert metadata["dependencies"] == ["fastsim==0.1.0a15"]
+    assert metadata["version"] == "0.1.2"
+    assert metadata["dependencies"] == ["fastsim>=0.1.0a15,<0.2"]
     assert metadata["entry-points"] == {
         "fastsim.components": {
             "fastsim.interactive-debug": "fastsim_plugin_interactive_debug.catalog:component_index",
@@ -457,8 +458,8 @@ def test_mission_manifest_compiles_inline_navigation_solver(tmp_path: Path) -> N
 
 def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
     expected = {
-        "fastsim-control-producer-kit": ["fastsim==0.1.0a15"],
-        "fastsim-control-source-conformance": ["fastsim==0.1.0a15"],
+        "fastsim-control-producer-kit": ["fastsim>=0.1.0a15,<0.2"],
+        "fastsim-control-source-conformance": ["fastsim>=0.1.0a15,<0.2"],
     }
     for directory, dependencies in expected.items():
         metadata = tomllib.loads((ROOT / "packages" / directory / "pyproject.toml").read_text(encoding="utf-8"))
@@ -467,34 +468,34 @@ def test_helper_distributions_pin_the_current_fastsim_contract() -> None:
 
 def test_control_package_release_line_is_exact_and_internally_consistent() -> None:
     expected = {
-        "fastsim-control-producer-kit": ("0.2.7", ["fastsim==0.1.0a15"]),
-        "fastsim-control-source-conformance": ("0.1.7", ["fastsim==0.1.0a15"]),
+        "fastsim-control-producer-kit": ("0.2.8", ["fastsim>=0.1.0a15,<0.2"]),
+        "fastsim-control-source-conformance": ("0.1.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-plugin-mission": (
             "0.1.8",
             ["fastsim==0.1.0a12", "fastsim-control-producer-kit==0.2.6", "PyYAML>=6.0,<7"],
         ),
         "fastsim-plugin-model": (
-            "0.2.7",
+            "0.2.8",
             [
-                "fastsim==0.1.0a15",
-                "fastsim-control-producer-kit==0.2.7",
-                "fastsim-control-source-spi==0.1.0",
-                "fastsim-model-adapter-spi==0.1.0",
-                "fastsim-model-transport-spi==0.1.0",
+                "fastsim>=0.1.0a15,<0.2",
+                "fastsim-control-producer-kit>=0.2.7,<0.3",
+                "fastsim-control-source-spi>=0.1.0,<0.2",
+                "fastsim-model-adapter-spi>=0.1.0,<0.2",
+                "fastsim-model-transport-spi>=0.1.0,<0.2",
             ],
         ),
         "fastsim-plugin-teleop": (
-            "0.2.7",
+            "0.2.8",
             [
-                "fastsim==0.1.0a15",
-                "fastsim-control-producer-kit==0.2.7",
-                "fastsim-control-source-spi==0.1.0",
-                "fastsim-teleop-driver-spi==0.1.0",
-                "fastsim-teleop-mapping-spi==0.1.0",
+                "fastsim>=0.1.0a15,<0.2",
+                "fastsim-control-producer-kit>=0.2.7,<0.3",
+                "fastsim-control-source-spi>=0.1.0,<0.2",
+                "fastsim-teleop-driver-spi>=0.1.0,<0.2",
+                "fastsim-teleop-mapping-spi>=0.1.0,<0.2",
             ],
         ),
         "fastsim-model-reference-remote": (
-            "0.1.7",
+            "0.1.8",
             [
                 "fastsim-control-source-spi==0.1.0",
                 "fastsim-model-adapter-spi==0.1.0",
@@ -502,7 +503,7 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
             ],
         ),
         "fastsim-teleop-virtual-reference": (
-            "0.1.7",
+            "0.1.8",
             [
                 "fastsim-control-source-spi==0.1.0",
                 "fastsim-teleop-driver-spi==0.1.0",
@@ -528,14 +529,14 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         (
             "fastsim-plugin-model",
             "fastsim_plugin_model",
-            "0.2.7",
-            ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"),
+            "0.2.8",
+            ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"),
         ),
         (
             "fastsim-plugin-teleop",
             "fastsim_plugin_teleop",
-            "0.2.7",
-            ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"),
+            "0.2.8",
+            ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"),
         ),
     ),
 )

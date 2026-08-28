@@ -1,0 +1,30 @@
+schema: fastsim-component/1
+id: model-transport://fastsim/reference-tcp
+version: 0.1.7
+kind: config_component
+capabilities: []
+defaults:
+  endpoint: tcp://127.0.0.1:8765
+  connect_timeout_s: 2.0
+  max_message_bytes: 1048576
+semantics:
+  config_component:
+    schema: fastsim-config-component/1
+    api_version: fastsim-model-transport/1
+    capability_digest: sha256:b3b5e8ae96c64824e27d1dc3ada2a2c4a222837f96c8c711125ab202e691bd6f
+    runtime:
+      distribution: fastsim-model-reference-remote
+      distribution_version: 0.1.7
+      entry_point_group: fastsim.model_transports
+      entry_point_name: model-transport://fastsim/reference-tcp
+      entry_point_value: fastsim_model_reference_remote.transport:transport_factory
+config_schema:
+  type: object
+  properties:
+    endpoint: {type: string}
+    connect_timeout_s: {type: number, exclusiveMinimum: 0}
+    max_message_bytes: {type: integer, minimum: 1024, maximum: 16777216}
+  required: [endpoint]
+  additionalProperties: false
+variants:
+  "*": {}
