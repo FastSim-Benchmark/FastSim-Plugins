@@ -180,6 +180,23 @@ class ControlProducerKernel:
         self.raise_if_failed()
         return self._executions.progress(handle)
 
+    async def wait_for_applied_frames(
+        self,
+        handle: ExecutionHandle,
+        minimum_applied_frames: int,
+        *,
+        timeout_s: float | None = None,
+    ) -> ChunkProgress:
+        """Wait for an execution threshold without scheduler polling."""
+
+        self._lifecycle.require(ProducerState.STARTED)
+        self.raise_if_failed()
+        return await self._executions.wait_for_applied_frames(
+            handle,
+            minimum_applied_frames,
+            timeout_s=timeout_s,
+        )
+
     async def cancel(self, handle: ExecutionHandle) -> ChunkResult:
         """Cancel one owned execution while preserving the control session."""
 

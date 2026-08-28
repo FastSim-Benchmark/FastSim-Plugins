@@ -54,10 +54,10 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-recording-format` | `0.3.0` | Structural-by-default integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.7` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.14` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
-| `fastsim-plugin-server` | `0.8.1` | Asynchronous HTTP, WebSocket, optional WebRTC, and public kinematics interface |
+| `fastsim-plugin-server` | `0.8.2` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, and deformable-state interface |
 | `fastsim-plugin-interactive-debug` | `0.1.2` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
 | `fastsim-plugin-liquid` | `0.1.0` | Declarative reservoirs, world/link-bound outlets, gravity-pour triggers, coherent streams, and cone spray |
-| `fastsim-plugin-mcp` | `0.2.1` | Optional MCP stdio gateway with setup, configuration launch, debug bundles, IK, inspection, screenshots, and control |
+| `fastsim-plugin-mcp` | `0.2.2` | Optional MCP stdio gateway with setup, configuration launch, debug bundles, IK, deformable inspection, screenshots, and control |
 | `fastsim-plugin-tui` | `0.1.2` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
 | `fastsim-kinematics-solver-spi` | `0.1.0` | Backend-neutral FK/IK provider contracts, cancellation, failure semantics, and capability discovery |
 | `fastsim-kinematics-solver-portable` | `0.1.0` | Deterministic URDF serial-chain FK and local damped-least-squares IK |
@@ -75,9 +75,9 @@ or central registration table is required.
 | Record `0.3.7` and managed Replay `0.2.14` | `>=3.11,<3.13` | `>=0.1.0a17,<0.2` | not required |
 | Mission `0.1.8` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
 | Installed conformance `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
-| Server `0.8.1` | `>=3.11,<3.13` | `>=0.1.0a18,<0.2` | optional `kinematics` extra |
+| Server `0.8.2` | `>=3.11,<3.13` | `>=0.1.0a18,<0.2` | optional `kinematics` extra |
 | Interactive Debug `0.1.2` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
-| MCP Gateway `0.2.1` | `>=3.11,<3.13` | Server `>=0.8.1,<0.9` with optional kinematics extras | not required |
+| MCP Gateway `0.2.2` | `>=3.11,<3.13` | Server `>=0.8.2,<0.9` with optional kinematics extras | not required |
 | TUI Workstation `0.1.2` | `>=3.11,<3.13` | Server `0.8.x` public HTTP/WebSocket contract | not required |
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | not required | not required |
 

@@ -63,12 +63,14 @@ from .codecs import (
     encode_known_public,
     encode_plugin_instance_status,
     geometry_resource_metadata,
+    normalize_deformable,
     normalize_particle_fluid,
     normalize_rgb_frame,
     rgb24_to_jpeg,
     rgb24_to_png,
 )
 from .contract import (
+    DeformableFrame,
     FastSimApplicationProtocol,
     JsonValue,
     LaunchMaterial,
@@ -125,6 +127,7 @@ API_VERSION = "fastsim-http/1"
 _ENTITY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$"
 _CAMERA_ENTITY_PATTERN = r"^sensors\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
 _FLUID_ENTITY_PATTERN = r"^fluids\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
+_DEFORMABLE_ENTITY_PATTERN = r"^deformables\.[A-Za-z][A-Za-z0-9_-]{0,127}$"
 _SCENE_ENTITY_PATTERN = (
     r"^(?:environment|(?:robots|articulations|objects|deformables|fluids|sensors|lights)\."
     r"[A-Za-z][A-Za-z0-9_-]{0,127})$"
@@ -205,6 +208,13 @@ _PARTICLE_RESPONSES: dict[int | str, dict[str, Any]] = {
     200: {
         "description": "Little-endian float64 positions followed by velocities",
         "content": {"application/vnd.fastsim.particle-fluid-f64": _BINARY_SCHEMA},
+        "headers": _FRAME_HEADERS,
+    }
+}
+_DEFORMABLE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Little-endian float64 node positions followed by velocities",
+        "content": {"application/vnd.fastsim.deformable-f64": _BINARY_SCHEMA},
         "headers": _FRAME_HEADERS,
     }
 }
@@ -2093,6 +2103,7 @@ def create_http_app(
                 "binary_formats": {
                     "camera_rgb": "application/vnd.fastsim.rgb24",
                     "camera_png": "image/png",
+                    "deformable": "application/vnd.fastsim.deformable-f64",
                     "particle_fluid": "application/vnd.fastsim.particle-fluid-f64",
                     "geometry_resource": "application/octet-stream",
                     "run_artifact": "allowlisted artifact media type",
@@ -2863,6 +2874,46 @@ def create_http_app(
             )
 
     @api.get(
+        "/api/v1/deformables/{entity_id}/nodes",
+        response_class=Response,
+        responses=_DEFORMABLE_RESPONSES,
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def deformable(
+        entity_id: str = Path(min_length=1, max_length=140, pattern=_DEFORMABLE_ENTITY_PATTERN),
+        timeout_s: _QueryTimeout = None,
+    ) -> Response:
+        async with _binary_slot(controller):
+            await _ensure_query_open(controller)
+            provider = getattr(controller.application, "deformable", None)
+            if not callable(provider):
+                raise ApiError(501, "capability_unavailable", "deformable state is unavailable in this Run")
+            frame = _deformable_frame(await _call_entity_query(controller, provider, entity_id, timeout_s))
+            _require_frame_entity(frame.entity_id, entity_id, "deformable")
+            frame_headers = {
+                "Cache-Control": "no-store",
+                "X-FastSim-Entity-Id": frame.entity_id or entity_id,
+                "X-FastSim-Node-Count": str(frame.node_count),
+                "X-FastSim-Generation": str(frame.generation),
+                "X-FastSim-Tick": str(frame.tick),
+                "X-FastSim-Sim-Time-S": repr(frame.sim_time_s),
+                "X-FastSim-DType": "float64",
+                "X-FastSim-Byte-Order": "little",
+                "X-FastSim-Shape": f"{frame.node_count},3",
+                "X-FastSim-Layout": "positions_xyz_then_velocities_xyz",
+                "X-FastSim-Position-Unit": "m",
+                "X-FastSim-Velocity-Unit": "m/s",
+            }
+            if frame.run_id is not None:
+                frame_headers["X-FastSim-Run-Id"] = frame.run_id
+            return Response(
+                content=frame.data,
+                status_code=200,
+                media_type="application/vnd.fastsim.deformable-f64",
+                headers=frame_headers,
+            )
+
+    @api.get(
         "/api/v1/scene/catalog",
         response_model=dict[str, object],
         dependencies=[Depends(data_plane_read_lease)],
@@ -3301,6 +3352,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "camera_png": callable(getattr(application, "camera_rgb", None)),
             "camera_jpeg": callable(getattr(application, "camera_rgb", None)),
             "particle_fluid": callable(getattr(application, "particle_fluid", None)),
+            "deformable": callable(getattr(application, "deformable", None)),
             "process_metrics": True,
         },
         "writes": {
@@ -3321,7 +3373,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "camera_normals": False,
             "camera_segmentation": False,
             "contacts": False,
-            "deformable_state": False,
+            "deformable_state": callable(getattr(application, "deformable", None)),
             "entity_mutation": pose_writable or drag_writable,
             "continuous_subscriptions": True,
             "realtime": {
@@ -4287,6 +4339,47 @@ def _particle_fluid_frame(value: object) -> ParticleFluidFrame:
     expected = frame.particle_count * 3 * 8 * 2
     if len(frame.data) != expected or expected > _GEOMETRY_RANGE_LIMIT_BYTES:
         raise ApiError(501, "portable_codec_unavailable", "particle-fluid byte count is invalid")
+    return frame
+
+
+def _deformable_frame(value: object) -> DeformableFrame:
+    normalized = normalize_deformable(value)
+    if normalized is not None:
+        frame = normalized
+    elif type(value) is dict and {"data", "node_count", "generation", "tick", "sim_time_s"} <= set(value) <= {
+        "data",
+        "node_count",
+        "generation",
+        "tick",
+        "sim_time_s",
+        "run_id",
+        "entity_id",
+    }:
+        frame = DeformableFrame(
+            data=value["data"],
+            node_count=value["node_count"],
+            generation=value["generation"],
+            tick=value["tick"],
+            sim_time_s=value["sim_time_s"],
+            run_id=value.get("run_id"),
+            entity_id=value.get("entity_id"),
+        )
+    else:
+        raise ApiError(501, "portable_codec_unavailable", "deformable state has no float64 codec")
+    if type(frame.data) is not bytes:
+        raise ApiError(501, "portable_codec_unavailable", "deformable data is not immutable bytes")
+    if type(frame.node_count) is not int or frame.node_count <= 0:
+        raise ApiError(501, "portable_codec_unavailable", "deformable node count is invalid")
+    if type(frame.generation) is not int or frame.generation <= 0:
+        raise ApiError(501, "portable_codec_unavailable", "deformable generation is invalid")
+    if type(frame.tick) is not int or frame.tick < 0:
+        raise ApiError(501, "portable_codec_unavailable", "deformable tick is invalid")
+    if type(frame.sim_time_s) is not float or not math.isfinite(frame.sim_time_s) or frame.sim_time_s < 0.0:
+        raise ApiError(501, "portable_codec_unavailable", "deformable simulation time is invalid")
+    _validate_frame_identity(frame.run_id, frame.entity_id, "deformable")
+    expected = frame.node_count * 3 * 8 * 2
+    if len(frame.data) != expected or expected > _GEOMETRY_RANGE_LIMIT_BYTES:
+        raise ApiError(501, "portable_codec_unavailable", "deformable byte count is invalid")
     return frame
 
 

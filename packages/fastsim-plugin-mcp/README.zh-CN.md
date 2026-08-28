@@ -6,7 +6,7 @@
 Protocol（MCP）stdio 网关。MCP 宿主可以通过它检查并显式操作由另一个进程托管的
 FastSim Run；MCP 进程本身不嵌入 FastSim、仿真后端或 HTTP 监听器。
 
-本版本在安装可选 Server 集成时支持 `fastsim-plugin-server[kinematics]>=0.8.1,<0.9`
+本版本在安装可选 Server 集成时支持 `fastsim-plugin-server[kinematics]>=0.8.2,<0.9`
 与 `fastsim[kinematics]>=0.1.0a18,<0.2`。网关只使用
 Server 的公开 HTTP 契约，不导入 FastSim 内部模块、不读取私有 Application 状态，
 也不会绕过 Server 的权限与生命周期检查。
@@ -135,6 +135,7 @@ schema 来源。
 | `fastsim_inspect_entity` | 精确 `entity_id` | 静态场景目录与已提交动态状态的组合结果 |
 | `fastsim_robot_state` | 精确 `entity_id` | articulation 描述与有序关节状态 |
 | `fastsim_camera_screenshot` | 匹配 `sensors.*` 的 `entity_id`；可选有限 `timeout_s` `(0,30]` | 有界 PNG 以及 Run、generation、tick、仿真时间元数据 |
+| `fastsim_deformable_state` | 匹配 `deformables.*` 的 `entity_id`、`sample_count` `0..64`、可选 timeout | 整体包围盒、质心、速度统计与均匀分布的节点采样 |
 | `fastsim_frame_transform` | `source`、`target`，可选 generation `1..2^63-1` | 一个显式规划坐标系变换 |
 | `fastsim_geometry_references` | 有界的实体/运动类别/layer/purpose/representation 过滤器、`include_transforms`、`offset` `0..100000`、`limit` `1..200` | 不含路径的几何描述与可选已提交变换 |
 | `fastsim_solve_ik` | 机器人、Base/Tip Frame、目标位姿；可选 Group、容差、超时、碰撞模式、Seed 与解数量 | 当前 Provider 的有界 IK 结果和关节解；不会执行控制 |
@@ -266,7 +267,7 @@ Bearer token、请求 body、本地路径、stack trace 与异常 repr 都不会
 - 多文件配置上传、任意主机路径、Run artifact 字节或本地资源定位信息；
   `fastsim_launch_config` 只接受一份可独立编译的配置；
 - 场景/实体变更、直接插件方法调用或插件安装；
-- 深度、法线、分割、contact、deformable、粒子流体状态、几何字节或 subscription；
+- 深度、法线、分割、contact、粒子流体状态、几何字节或 subscription；
 - 自动重试、无界轮询、后台 worker、仿真器 callback 或逐 tick hook。
 
 这些是能力边界，而不是未记录的工具。需要新操作时，应先扩展公开 FastSim/Server 契约。

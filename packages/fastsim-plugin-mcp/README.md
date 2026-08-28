@@ -7,7 +7,7 @@ for the public `fastsim-http/1` API. It lets an MCP host inspect and explicitly
 operate one separately hosted FastSim Run without embedding FastSim, a simulator
 backend, or an HTTP listener in the MCP process.
 
-This release supports `fastsim-plugin-server[kinematics]>=0.8.1,<0.9` and
+This release supports `fastsim-plugin-server[kinematics]>=0.8.2,<0.9` and
 `fastsim[kinematics]>=0.1.0a18,<0.2` when the optional Server integration is installed.
 The gateway uses only the Server's public HTTP contract. It does not import
 FastSim internals, inspect private application state, or bypass the Server's
@@ -146,6 +146,7 @@ directly from the validation models.
 | `fastsim_inspect_entity` | exact `entity_id` | Joined static scene catalog and committed dynamic state |
 | `fastsim_robot_state` | exact `entity_id` | Articulation descriptor and ordered joint state |
 | `fastsim_camera_screenshot` | `entity_id` matching `sensors.*`; optional finite `timeout_s` in `(0,30]` | Bounded PNG plus Run, generation, tick, and simulation-time metadata |
+| `fastsim_deformable_state` | `entity_id` matching `deformables.*`, `sample_count` `0..64`, optional timeout | Whole-body bounds, centroid, speed statistics, and evenly distributed node samples |
 | `fastsim_frame_transform` | `source`, `target`, optional generation `1..2^63-1` | One explicit planning-frame transform |
 | `fastsim_geometry_references` | bounded entity/motion/layer/purpose/representation filters, `include_transforms`, `offset` `0..100000`, `limit` `1..200` | Path-free geometry descriptors and optional committed transforms |
 | `fastsim_solve_ik` | robot, base/tip frames, target pose; optional group, tolerances, timeout, collision mode, seed, and solution count | Selected Provider's bounded IK result and joint solutions; never executes control |
@@ -290,7 +291,7 @@ This release does not expose:
 - multi-file configuration uploads, arbitrary host paths, Run artifact bytes, or
   local resource locators; `fastsim_launch_config` accepts one standalone config only;
 - scene/entity mutation, direct plugin method invocation, or plugin installation;
-- depth, normals, segmentation, contacts, deformables, particle-fluid state,
+- depth, normals, segmentation, contacts, particle-fluid state,
   geometry bytes, or subscriptions; or
 - autonomous retries, unbounded polling, background workers, simulator callbacks,
   or per-tick hooks.

@@ -16,6 +16,7 @@ from fastsim.control import (
     ChunkExecutionPolicy,
     ChunkResult,
     ChunkStatus,
+    ChunkTicket,
     ControlContext,
     ControlOperationTicket,
     ControlSessionState,
@@ -287,6 +288,12 @@ class _Submission:
         return self.result
 
 
+class _ProgressSubmission(_Submission):
+    def __init__(self, execution: ChunkTicket) -> None:
+        super().__init__()
+        self.execution = execution
+
+
 class _TimeoutSubmission(_Submission):
     async def wait_result_async(self, timeout: float | None = None) -> ChunkResult:
         del timeout
@@ -365,6 +372,45 @@ def test_execution_owner_is_single_flight_per_resource_and_cleans_up() -> None:
         result = await owner.wait_terminal(handle, timeout_s=0.1)
         assert result.status is ChunkStatus.CANCELLED
         assert owner.handles == ()
+
+    asyncio.run(scenario())
+
+
+def test_execution_owner_waits_on_core_applied_frame_event() -> None:
+    class ProgressSession(_Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.execution: ChunkTicket | None = None
+
+        async def submit(self, chunk):
+            execution = ChunkTicket(
+                chunk_id=chunk.chunk_id,
+                session_id=chunk.session_id,
+                generation=chunk.generation,
+                planned_frames=chunk.planned_frame_count,
+            )
+            execution._mark_queued(accepted_sequence=1, accepted_tick=0)
+            execution._mark_scheduled(scheduled_tick=1)
+            execution._mark_running(started_tick=1)
+            self.execution = execution
+            submission = _ProgressSubmission(execution)
+            self.submissions.append(submission)
+            return submission
+
+    async def scenario() -> None:
+        session = ProgressSession()
+        owner = BoundedExecutionOwner(max_inflight=1)
+        chunk = ControlChunkBuilder(_TargetService(_target())).build(_candidate(), session_id=session.session_id)
+        handle = await owner.submit(session, chunk, admission_timeout_s=0.1)
+        waiter = asyncio.create_task(owner.wait_for_applied_frames(handle, 1, timeout_s=0.5))
+        await asyncio.sleep(0)
+        assert session.execution is not None
+        session.execution._record_applied(tick=2, newly_applied_frames=1)
+        progress = await waiter
+        assert progress.chunk_id == handle.chunk_id
+        assert progress.applied_frames == 1
+        session.closed = True
+        owner.release_after_session_close(session)
 
     asyncio.run(scenario())
 

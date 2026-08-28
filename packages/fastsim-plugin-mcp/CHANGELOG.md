@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-08-28
+
+- Add `fastsim_deformable_state` for bounded whole-body bounds, centroid,
+  velocity statistics, and optional deterministic node samples.
+- Read the new Server 0.8.2 deformable binary contract only on explicit tool calls.
+
 ## 0.2.1 - 2026-08-28
 
 - Add `fastsim_solve_ik`, a beginner-first read-only compute tool that calls

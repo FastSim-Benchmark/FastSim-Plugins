@@ -231,6 +231,19 @@ class ParticleFluidFrame:
 
 
 @dataclass(frozen=True, slots=True)
+class DeformableFrame:
+    """Packed little-endian float64 node positions followed by velocities."""
+
+    data: bytes
+    node_count: int
+    generation: int
+    tick: int
+    sim_time_s: float
+    run_id: str | None = None
+    entity_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ServerSettings:
     """HTTP transport limits and security settings."""
 
@@ -554,6 +567,7 @@ __all__ = (
     "ApplicationControlOperationProtocol",
     "ApplicationControlProtocol",
     "ApplicationSceneProtocol",
+    "DeformableFrame",
     "FastSimApplicationProtocol",
     "JsonScalar",
     "JsonValue",

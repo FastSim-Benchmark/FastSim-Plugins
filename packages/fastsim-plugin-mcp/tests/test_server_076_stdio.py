@@ -6,6 +6,7 @@ import io
 import json
 import os
 import socket
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,14 @@ from fastsim_kinematics_solver_spi import (
     Pose,
     SolveStatus,
 )
-from fastsim_plugin_server import LaunchMaterial, LaunchRoot, RgbFrame, ServerSettings, create_http_app
+from fastsim_plugin_server import (
+    DeformableFrame,
+    LaunchMaterial,
+    LaunchRoot,
+    RgbFrame,
+    ServerSettings,
+    create_http_app,
+)
 from fastsim_plugin_server import __version__ as server_version
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -398,6 +406,20 @@ class ReferenceApplication:
         del entity_id, timeout
         raise RuntimeError("the MCP tool catalog does not request particle-fluid bytes")
 
+    async def deformable(self, entity_id: str, timeout: float | None = None) -> DeformableFrame:
+        del timeout
+        assert entity_id == "deformables.cloth"
+        values = (0.0, 0.0, 1.0, 0.2, 0.4, 1.2, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0)
+        return DeformableFrame(
+            struct.pack("<12d", *values),
+            node_count=2,
+            generation=1,
+            tick=42,
+            sim_time_s=0.7,
+            run_id=self.run_id,
+            entity_id=entity_id,
+        )
+
 
 def _tool_data(result: types.CallToolResult) -> dict[str, Any]:
     assert result.is_error is False
@@ -416,7 +438,7 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, object])
 @pytest.mark.asyncio
 async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_path: Path) -> None:
     assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a18,<0.2")
-    assert Version(server_version) in SpecifierSet(">=0.8.1,<0.9")
+    assert Version(server_version) in SpecifierSet(">=0.8.2,<0.9")
     launch_root = tmp_path / "configs"
     output_root = tmp_path / "outputs"
     launch_root.mkdir()
@@ -484,7 +506,7 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 33
+                    assert len(names) == 34
 
                     called: set[str] = set()
 
@@ -657,6 +679,18 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                         assert image.size == (2, 2)
                         assert image.tobytes() == bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255))
                     assert _tool_data(screenshot)["byte_size"] == len(png)
+
+                    deformable = _tool_data(
+                        await invoke(
+                            "fastsim_deformable_state",
+                            {"entity_id": "deformables.cloth", "sample_count": 2, "timeout_s": 2.0},
+                        )
+                    )
+                    assert deformable["node_count"] == 2
+                    assert deformable["bounds_m"] == {
+                        "min": [0.0, 0.0, 1.0],
+                        "max": [0.2, 0.4, 1.2],
+                    }
 
                     transform = _tool_data(
                         await invoke(

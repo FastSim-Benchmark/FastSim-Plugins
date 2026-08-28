@@ -36,7 +36,12 @@ from fastsim_kinematics_solver_spi import (
 from fastsim_plugin_server import RgbFrame, ServerSettings, create_http_app
 from fastsim_plugin_server.application import ApiError, _json_response
 from fastsim_plugin_server.codecs import MAX_PORTABLE_JSON_BYTES, MAX_PORTABLE_STRING_BYTES
-from fastsim_plugin_server.contract import ParticleFluidFrame, normalize_browser_origin, normalize_trusted_host
+from fastsim_plugin_server.contract import (
+    DeformableFrame,
+    ParticleFluidFrame,
+    normalize_browser_origin,
+    normalize_trusted_host,
+)
 from fastsim_plugin_server.gateway import _CORS_EXPOSE_HEADERS, _cors_response_sender
 from fastsim_plugin_server.operations import OperationContext, OperationRegistry, request_fingerprint
 
@@ -390,6 +395,7 @@ class FakeApplication:
         self.state_hold: asyncio.Event | None = None
         self.state_error: Exception | None = None
         self.camera_timeouts: list[float | None] = []
+        self.deformable_timeouts: list[float | None] = []
         self.fluid_timeouts: list[float | None] = []
         self.lifecycle_hold: asyncio.Event | None = None
         self.lifecycle_started: asyncio.Event | None = None
@@ -489,6 +495,24 @@ class FakeApplication:
         return ParticleFluidFrame(
             struct.pack("<12d", *values),
             particle_count=2,
+            generation=2,
+            tick=18,
+            sim_time_s=0.3,
+        )
+
+    async def deformable(
+        self,
+        entity_id: str,
+        timeout: float | None = None,
+    ) -> DeformableFrame:
+        if not self._optional_reads:
+            raise AssertionError("should not be called")
+        assert entity_id == "deformables.cloth"
+        self.deformable_timeouts.append(timeout)
+        values = (0.0, 0.1, 1.0, 0.2, 0.3, 1.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.2)
+        return DeformableFrame(
+            struct.pack("<12d", *values),
+            node_count=2,
             generation=2,
             tick=18,
             sim_time_s=0.3,
@@ -809,6 +833,7 @@ async def test_application_open_timeout_can_be_retried_successfully() -> None:
         "/api/v1/cameras/sensors.front/png",
         "/api/v1/cameras/sensors.front/jpeg",
         "/api/v1/fluids/fluids.water/particles",
+        "/api/v1/deformables/deformables.cloth/nodes",
         "/api/v1/scene/catalog",
         "/api/v1/scene/state",
         "/api/v1/frames/catalog",
@@ -2498,6 +2523,7 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["reads"]["camera_rgb24"] is True
         assert capabilities["reads"]["camera_jpeg"] is True
         assert capabilities["reads"]["particle_fluid"] is True
+        assert capabilities["reads"]["deformable"] is True
         assert capabilities["reads"]["control_applied"] is False
         assert capabilities["reads"]["scene"] is True
         assert capabilities["reads"]["frames"] is True
@@ -2522,7 +2548,7 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "camera_normals": False,
             "camera_segmentation": False,
             "contacts": False,
-            "deformable_state": False,
+            "deformable_state": True,
             "entity_mutation": True,
             "continuous_subscriptions": False,
             "logs": True,
@@ -3306,6 +3332,10 @@ async def test_raw_rgb_png_exact_pixels_metadata_timeouts_and_openapi(fake: Fake
             in paths["/api/v1/fluids/{entity_id}/particles"]["get"]["responses"]["200"]["content"]
         )
         assert (
+            "application/vnd.fastsim.deformable-f64"
+            in paths["/api/v1/deformables/{entity_id}/nodes"]["get"]["responses"]["200"]["content"]
+        )
+        assert (
             "application/octet-stream"
             in paths["/api/v1/geometry/resources/{geometry_id}"]["get"]["responses"]["206"]["content"]
         )
@@ -3360,6 +3390,28 @@ async def test_particle_fluid_binary_layout_and_metadata(fake: FakeApplication) 
             (0.0, 0.1, 0.2, 1.0, 1.1, 1.2, 0.3, 0.4, 0.5, 1.3, 1.4, 1.5)
         )
         assert fake.fluid_timeouts == [0.75]
+
+
+@pytest.mark.asyncio
+async def test_deformable_binary_layout_and_metadata(fake: FakeApplication) -> None:
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        response = await client.get(
+            "/api/v1/deformables/deformables.cloth/nodes",
+            params={"timeout_s": 0.75},
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/vnd.fastsim.deformable-f64"
+        assert response.headers["x-fastsim-node-count"] == "2"
+        assert response.headers["x-fastsim-shape"] == "2,3"
+        assert response.headers["x-fastsim-layout"] == "positions_xyz_then_velocities_xyz"
+        assert response.headers["x-fastsim-dtype"] == "float64"
+        assert response.headers["x-fastsim-byte-order"] == "little"
+        assert struct.unpack("<12d", response.content) == pytest.approx(
+            (0.0, 0.1, 1.0, 0.2, 0.3, 1.0, 0.0, 0.0, -0.1, 0.0, 0.0, -0.2)
+        )
+        assert fake.deformable_timeouts == [0.75]
 
 
 @pytest.mark.asyncio

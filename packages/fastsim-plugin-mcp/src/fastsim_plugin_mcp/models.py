@@ -41,6 +41,10 @@ CameraId = Annotated[
     str,
     StringConstraints(min_length=9, max_length=136, pattern=r"^sensors\.[A-Za-z][A-Za-z0-9_-]{0,127}$"),
 ]
+DeformableId = Annotated[
+    str,
+    StringConstraints(min_length=13, max_length=140, pattern=r"^deformables\.[A-Za-z][A-Za-z0-9_-]{0,127}$"),
+]
 OperationId = Annotated[
     str,
     StringConstraints(
@@ -152,6 +156,22 @@ class EntityRequest(StrictRequest):
 
 class CameraScreenshotRequest(StrictRequest):
     entity_id: CameraId
+    timeout_s: float | None = Field(default=None, gt=0.0, le=30.0)
+
+    @field_validator("timeout_s")
+    @classmethod
+    def finite_timeout(cls, value: float | None) -> float | None:
+        return _finite(value, "timeout_s")
+
+
+class DeformableStateRequest(StrictRequest):
+    entity_id: DeformableId
+    sample_count: int = Field(
+        default=16,
+        ge=0,
+        le=64,
+        description="Number of evenly distributed nodes to include after computing whole-body statistics.",
+    )
     timeout_s: float | None = Field(default=None, gt=0.0, le=30.0)
 
     @field_validator("timeout_s")
@@ -637,6 +657,7 @@ __all__ = (
     "CameraScreenshotRequest",
     "CancelOperationRequest",
     "ControlStateRequest",
+    "DeformableStateRequest",
     "EmptyRequest",
     "EntityRequest",
     "FinishEntityDragRequest",

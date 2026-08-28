@@ -52,10 +52,10 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-recording-format` | `0.3.0` | 默认结构完整性以及 raw/JPEG/PNG 类型化读取的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.7` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.14` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
-| `fastsim-plugin-server` | `0.8.1` | 异步 HTTP、WebSocket、可选 WebRTC 与公开 Kinematics 接口 |
+| `fastsim-plugin-server` | `0.8.2` | 异步 HTTP、WebSocket、可选 WebRTC、公开 Kinematics 与柔性体状态接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.2` | 按需启用的 watch、断点、实体检查、生命周期控制和场景相机截图 |
 | `fastsim-plugin-liquid` | `0.1.0` | 声明式储液、世界/Link 绑定出口、重力倾倒触发、成簇连续流与锥形喷洒 |
-| `fastsim-plugin-mcp` | `0.2.1` | 可选 MCP stdio 网关，提供配置、启动、调试包、IK、检查、截图与控制 |
+| `fastsim-plugin-mcp` | `0.2.2` | 可选 MCP stdio 网关，提供配置、启动、调试包、IK、柔性体检查、截图与控制 |
 | `fastsim-plugin-tui` | `0.1.2` | 独立响应式终端工作台，覆盖 Server 生命周期、场景、相机、控制、插件、日志、操作与性能指标 |
 | `fastsim-kinematics-solver-spi` | `0.1.0` | 后端无关 FK/IK Provider 契约、取消、失败语义与能力发现 |
 | `fastsim-kinematics-solver-portable` | `0.1.0` | 确定性 URDF 串联链 FK 与局部阻尼最小二乘 IK |
@@ -72,9 +72,9 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | Record `0.3.7` 与托管 Replay `0.2.14` | `>=3.11,<3.13` | `>=0.1.0a17,<0.2` | 不需要 |
 | Mission `0.1.8` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
 | 安装态一致性检查 `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
-| Server `0.8.1` | `>=3.11,<3.13` | `>=0.1.0a18,<0.2` | 可选 `kinematics` Extra |
+| Server `0.8.2` | `>=3.11,<3.13` | `>=0.1.0a18,<0.2` | 可选 `kinematics` Extra |
 | Interactive Debug `0.1.2` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
-| MCP Gateway `0.2.1` | `>=3.11,<3.13` | 可选 Kinematics Extra 对接 Server `>=0.8.1,<0.9` | 不需要 |
+| MCP Gateway `0.2.2` | `>=3.11,<3.13` | 可选 Kinematics Extra 对接 Server `>=0.8.2,<0.9` | 不需要 |
 | TUI Workstation `0.1.2` | `>=3.11,<3.13` | Server `0.8.x` 公开 HTTP/WebSocket 契约 | 不需要 |
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | 不需要 | 不需要 |
 

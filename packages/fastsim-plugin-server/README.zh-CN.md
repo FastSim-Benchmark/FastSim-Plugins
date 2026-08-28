@@ -4,7 +4,7 @@
 
 `fastsim-plugin-server` 是公开 `FastSimApplication` API 的可选 HTTP 传输层。
 一个常驻服务进程持有一个可替换的 Run 槽位，并通过 `fastsim-http/1` 暴露启动、
-生命周期、运行检查、控制、规划读取、相机帧和粒子流体状态。同一时刻槽位中至多
+生命周期、运行检查、控制、规划读取、相机帧、粒子流体状态和柔性体节点状态。同一时刻槽位中至多
 存在一个不可变 FastSim Run。
 
 HTTP 传输与 FastSim Core 分离。不开启该服务时，不会引入 HTTP、序列化、网络或
@@ -44,7 +44,7 @@ python -c "from fastsim_plugin_server.media import select_media_transport; print
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.8.1` 支持 FastSim `>=0.1.0a18,<0.2`，并保持
+包版本 `0.8.2` 支持 FastSim `>=0.1.0a18,<0.2`，并保持
 `websockets>=12,<17`。该有界范围允许 Server 跟随保持公开 Application 与
 `fastsim-http/1` 契约兼容的 Core alpha 更新，同时把下一条 minor 版本线保留为
 显式复审边界。详见[变更记录](CHANGELOG.zh-CN.md)。源码树中的版本号不代表
@@ -471,13 +471,14 @@ curl -sS -H 'Range: bytes=0-65535' \
   "$BASE/api/v1/geometry/resources/robots.droid/base/collision" -o geometry.bin
 ```
 
-### 相机与粒子流体
+### 相机、粒子流体与柔性体
 
 | 方法与路径 | 媒体类型 | 数据布局 |
 | --- | --- | --- |
 | `GET /api/v1/cameras/{entity_id}/rgb` | `application/vnd.fastsim.rgb24` | 行优先紧凑 `uint8` RGB24 |
 | `GET /api/v1/cameras/{entity_id}/png` | `image/png` | 无损、适合浏览器直接显示的 RGB PNG |
 | `GET /api/v1/fluids/{entity_id}/particles` | `application/vnd.fastsim.particle-fluid-f64` | 小端 float64 位置 `[N,3]`，随后为速度 `[N,3]` |
+| `GET /api/v1/deformables/{entity_id}/nodes` | `application/vnd.fastsim.deformable-f64` | 小端 float64 节点位置 `[N,3]`，随后为节点速度 `[N,3]` |
 
 Run ID、实体 ID、generation、仿真 tick/time、shape、dtype 和 encoding 通过
 `X-FastSim-*` 响应头返回。
@@ -487,6 +488,7 @@ PNG 只在请求时编码，并在线程池中完成，不阻塞 ASGI 事件循�
 ```bash
 curl -sS "$BASE/api/v1/cameras/sensors.front/png?timeout_s=5" -o front.png
 curl -sS "$BASE/api/v1/fluids/fluids.water/particles?timeout_s=5" -o water.f64
+curl -sS "$BASE/api/v1/deformables/deformables.cloth/nodes?timeout_s=5" -o cloth.f64
 ```
 
 ## 远程监听安全

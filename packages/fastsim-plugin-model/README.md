@@ -155,21 +155,22 @@ Two scheduling modes are implemented:
   uses Core's replacement operation and verifies that the predecessor was preempted
   after the threshold and before its full horizon.
 
-At most one inference request is in flight. The one-millisecond scheduler loop reads
-only the immutable control progress ticket; it does not repeatedly request a full
-observation. The Host takes a generation fence before Adapter decode and another
+At most one inference request is in flight. On current FastSim Core, receding-horizon
+scheduling waits on the control ticket's applied-frame event and performs no periodic
+progress polling. The compatibility path for older Core revisions polls only the
+immutable progress ticket and never requests a full observation. The Host takes a
+generation fence before Adapter decode and another
 after decode, so a reset during synchronous decoding cleanly discards the stale
 response before any chunk is built or submitted. Remote monotonic timestamps are
 diagnostic only; deadline and control provenance use the Host's local receive time.
 Transport open, request, and close operations are bounded. A remote exit or timeout
 cancels only Model-owned execution and does not close a shared control session.
 
-The compatible FastSim Core contract does not yet expose an awaitable progress threshold or a
-lightweight generation-change event to control producers. Consequently, progress
-uses bounded ticket polling, and a reset during an outstanding remote request is
-noticed when that request returns or reaches its inference deadline. This avoids
-expensive observation polling while preserving the generation fence. A future Core
-event can replace this compatibility path without changing Adapter or Transport SPI.
+The current FastSim Core exposes an awaitable applied-frame threshold. A terminal
+chunk also wakes the waiter, so reset, cancellation, failure, and early completion
+cannot strand the Host. A reset during an outstanding remote inference request is
+still noticed when that request returns or reaches its inference deadline; Adapter
+and Transport SPI remain independent of Core scheduling details.
 
 ## Verification scope
 

@@ -5,7 +5,7 @@
 `fastsim-plugin-server` is the optional HTTP transport for the public
 `FastSimApplication` API. One persistent server process owns one replaceable
 Run slot and exposes launch, lifecycle, inspection, control, planning reads,
-camera frames, and particle-fluid state through `fastsim-http/1`. The slot
+camera frames, particle-fluid state, and deformable-node state through `fastsim-http/1`. The slot
 contains at most one immutable FastSim Run at a time.
 
 The transport is kept outside FastSim core. A FastSim installation that does
@@ -49,7 +49,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.8.1` supports FastSim `>=0.1.0a18,<0.2` and retains
+Package version `0.8.2` supports FastSim `>=0.1.0a18,<0.2` and retains
 `websockets>=12,<17`. The bounded range follows the stable `fastsim-http/1` and
 public Application contracts across compatible Core alpha releases while keeping
 the next minor line as an explicit review boundary. See the
@@ -523,13 +523,14 @@ curl -sS -H 'Range: bytes=0-65535' \
   "$BASE/api/v1/geometry/resources/robots.droid/base/collision" -o geometry.bin
 ```
 
-### Cameras and particle fluids
+### Cameras, particle fluids, and deformables
 
 | Method and path | Media type | Layout |
 | --- | --- | --- |
 | `GET /api/v1/cameras/{entity_id}/rgb` | `application/vnd.fastsim.rgb24` | Packed row-major `uint8` RGB24 |
 | `GET /api/v1/cameras/{entity_id}/png` | `image/png` | Lossless browser-friendly RGB PNG |
 | `GET /api/v1/fluids/{entity_id}/particles` | `application/vnd.fastsim.particle-fluid-f64` | Little-endian float64 positions `[N,3]`, then velocities `[N,3]` |
+| `GET /api/v1/deformables/{entity_id}/nodes` | `application/vnd.fastsim.deformable-f64` | Little-endian float64 node positions `[N,3]`, then velocities `[N,3]` |
 
 Run ID, entity ID, frame generation, simulation tick/time, shape, dtype, and
 encoding are returned in `X-FastSim-*` headers. PNG compression runs only when requested and outside the
@@ -538,6 +539,7 @@ ASGI event loop. Raw RGB performs no image encoding.
 ```bash
 curl -sS "$BASE/api/v1/cameras/sensors.front/png?timeout_s=5" -o front.png
 curl -sS "$BASE/api/v1/fluids/fluids.water/particles?timeout_s=5" -o water.f64
+curl -sS "$BASE/api/v1/deformables/deformables.cloth/nodes?timeout_s=5" -o cloth.f64
 ```
 
 ## Remote listener security

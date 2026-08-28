@@ -32,7 +32,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 33
+    assert len(names) == len(set(names)) == 34
     assert {
         "fastsim_health",
         "fastsim_capabilities",
@@ -48,6 +48,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         "fastsim_end_entity_drag",
         "fastsim_cancel_entity_drag",
         "fastsim_camera_screenshot",
+        "fastsim_deformable_state",
         "fastsim_geometry_references",
         "fastsim_solve_ik",
         "fastsim_launch_config",
@@ -231,6 +232,26 @@ async def test_camera_tool_returns_png_content_and_bounded_metadata() -> None:
         "media_type": "image/png",
         "byte_size": len(PNG),
     }
+
+
+@pytest.mark.asyncio
+async def test_deformable_tool_returns_bounded_statistics_and_samples() -> None:
+    fake = FakeFastSimServer()
+    http = FastSimHttpClient(transport=fake.transport)
+    server = create_mcp_server(http, audit=AuditTrail(stream=io.StringIO()))
+    async with http, Client(server) as client:
+        result = await client.call_tool(
+            "fastsim_deformable_state",
+            {"entity_id": "deformables.cloth", "sample_count": 2, "timeout_s": 3.0},
+        )
+    data = _data(result)
+    assert data["node_count"] == 2
+    assert data["bounds_m"] == {"min": [0.0, 0.0, 1.0], "max": [2.0, 4.0, 3.0]}
+    assert data["centroid_m"] == [1.0, 2.0, 2.0]
+    assert data["speed_m_s"] == {"mean": 2.5, "max": 5.0}
+    assert [sample["index"] for sample in data["samples"]] == [0, 1]
+    request = next(item for item in fake.requests if "/deformables/" in item.path)
+    assert request.query == [("timeout_s", "3.0")]
 
 
 @pytest.mark.asyncio

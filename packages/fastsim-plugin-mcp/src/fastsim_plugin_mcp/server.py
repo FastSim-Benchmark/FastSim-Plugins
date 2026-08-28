@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import math
+import struct
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Generic, TypeVar, cast
@@ -23,6 +24,7 @@ from .models import (
     CancelOperationRequest,
     ControlStateRequest,
     DebugBundleRequest,
+    DeformableStateRequest,
     EmptyRequest,
     EntityRequest,
     FinishEntityDragRequest,
@@ -49,7 +51,7 @@ from .models import (
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.2.1"
+SERVER_VERSION: Final = "0.2.2"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -227,6 +229,15 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         "Capture one bounded PNG from a public sensors.* RGB camera and return it as MCP image content.",
         CameraScreenshotRequest,
         "camera_screenshot",
+    ),
+    ToolBinding(
+        "fastsim_deformable_state",
+        (
+            "Read one deformable body's committed node state as bounded whole-body statistics and optional "
+            "evenly distributed node samples."
+        ),
+        DeformableStateRequest,
+        "deformable_state",
     ),
     ToolBinding(
         "fastsim_frame_transform",
@@ -850,6 +861,17 @@ class FastSimMcpGateway:
         metadata = {**frame.metadata, "media_type": frame.media_type, "byte_size": len(frame.data)}
         return ToolPayload(metadata, image=frame)
 
+    async def deformable_state(self, request: DeformableStateRequest) -> ToolPayload:
+        await self._require_capability("reads", "deformable")
+        params: list[tuple[str, str]] = []
+        _optional_param(params, "timeout_s", request.timeout_s)
+        frame = await self.client.request_binary(
+            f"/api/v1/deformables/{quote(request.entity_id, safe='')}/nodes",
+            params=params,
+            expected_media_type="application/vnd.fastsim.deformable-f64",
+        )
+        return ToolPayload(_summarize_deformable(frame, sample_count=request.sample_count))
+
     async def frame_transform(self, request: FrameTransformRequest) -> ToolPayload:
         await self._require_capability("reads", "frames")
         params = [("source", request.source), ("target", request.target)]
@@ -1247,6 +1269,63 @@ def _geometry_params(request: GeometryReferencesRequest) -> list[tuple[str, str]
     _repeat_params(params, "purpose", request.purposes)
     _repeat_params(params, "representation", request.representations)
     return params
+
+
+def _summarize_deformable(frame: BinaryResponse, *, sample_count: int) -> dict[str, object]:
+    node_count = frame.metadata.get("node_count")
+    if type(node_count) is not int or node_count <= 0:
+        raise FastSimClientError("invalid_frame_metadata", "FastSim returned an invalid deformable node count")
+    expected_bytes = node_count * 3 * 8 * 2
+    if len(frame.data) != expected_bytes:
+        raise FastSimClientError("invalid_deformable_payload", "deformable payload length differs from its shape")
+
+    position_min = [math.inf, math.inf, math.inf]
+    position_max = [-math.inf, -math.inf, -math.inf]
+    position_sum = [0.0, 0.0, 0.0]
+    speed_sum = 0.0
+    max_speed = 0.0
+    velocity_offset = node_count * 3 * 8
+    selected_count = min(sample_count, node_count)
+    if selected_count == 0:
+        selected_indices: tuple[int, ...] = ()
+    elif selected_count == 1:
+        selected_indices = (0,)
+    else:
+        selected_indices = tuple(
+            round(index * (node_count - 1) / (selected_count - 1)) for index in range(selected_count)
+        )
+    selected = set(selected_indices)
+    samples: list[dict[str, object]] = []
+    for index in range(node_count):
+        position = struct.unpack_from("<3d", frame.data, index * 24)
+        velocity = struct.unpack_from("<3d", frame.data, velocity_offset + index * 24)
+        if not all(math.isfinite(value) for value in (*position, *velocity)):
+            raise FastSimClientError("invalid_deformable_payload", "deformable payload contains non-finite values")
+        for axis in range(3):
+            position_min[axis] = min(position_min[axis], position[axis])
+            position_max[axis] = max(position_max[axis], position[axis])
+            position_sum[axis] += position[axis]
+        speed = math.sqrt(sum(value * value for value in velocity))
+        speed_sum += speed
+        max_speed = max(max_speed, speed)
+        if index in selected:
+            samples.append(
+                {
+                    "index": index,
+                    "position_m": list(position),
+                    "velocity_m_s": list(velocity),
+                }
+            )
+
+    return {
+        **frame.metadata,
+        "media_type": frame.media_type,
+        "byte_size": len(frame.data),
+        "bounds_m": {"min": position_min, "max": position_max},
+        "centroid_m": [value / node_count for value in position_sum],
+        "speed_m_s": {"mean": speed_sum / node_count, "max": max_speed},
+        "samples": samples,
+    }
 
 
 def _repeat_params(params: list[tuple[str, str]], key: str, values: Sequence[str]) -> None:

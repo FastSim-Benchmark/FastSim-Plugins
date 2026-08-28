@@ -523,6 +523,40 @@ class _ThresholdProgressKernel(_ObserveOnlyKernel):
         )
 
 
+class _EventProgressKernel(_ObserveOnlyKernel):
+    def __init__(self, context: ControlContext, token: GenerationToken) -> None:
+        super().__init__(context, token)
+        self.event_wait_calls = 0
+
+    def progress(self, handle: ExecutionHandle) -> ChunkProgress:
+        del handle
+        raise AssertionError("event-capable Core must not be polled")
+
+    async def wait_for_applied_frames(
+        self,
+        handle: ExecutionHandle,
+        minimum_applied_frames: int,
+        *,
+        timeout_s: float | None,
+    ) -> ChunkProgress:
+        assert minimum_applied_frames == 20
+        assert timeout_s is None
+        self.event_wait_calls += 1
+        return ChunkProgress(
+            chunk_id=handle.chunk_id,
+            session_id=handle.session_id,
+            status=ChunkStatus.RUNNING,
+            accepted_sequence=1,
+            accepted_tick=1,
+            scheduled_tick=1,
+            started_tick=1,
+            latest_applied_tick=21,
+            planned_frames=40,
+            applied_frames=20,
+            applied_batches=20,
+        )
+
+
 class _ReplacementAtThresholdKernel(_ObserveOnlyKernel):
     def __init__(self, context: ControlContext, token: GenerationToken, *, applied_frames: int) -> None:
         super().__init__(context, token)
@@ -861,6 +895,22 @@ def test_receding_horizon_threshold_accepts_progress_jump_from_19_to_21() -> Non
         result = await plugin._wait_for_progress_trigger(handle, context)
         assert isinstance(result, model_plugin_module._ProgressTrigger)
         assert kernel.progress_calls == 2
+        assert kernel.observe_calls == 1
+        assert plugin.status.progress_overruns == 0
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_receding_horizon_uses_core_progress_event_without_polling() -> None:
+    async def scenario() -> None:
+        plugin, context, token = _unit_plugin(_WrappedAdapter(), _CountingTransport())
+        kernel = _EventProgressKernel(context, token)
+        plugin._kernel = kernel  # type: ignore[assignment]
+        handle = ExecutionHandle("event-chunk", "model-session", (_ARM,))
+        result = await plugin._wait_for_progress_trigger(handle, context)
+        assert isinstance(result, model_plugin_module._ProgressTrigger)
+        assert kernel.event_wait_calls == 1
         assert kernel.observe_calls == 1
         assert plugin.status.progress_overruns == 0
         await plugin.close()

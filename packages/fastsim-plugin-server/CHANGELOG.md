@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.2 - 2026-08-28
+
+- Expose on-demand deformable node position and velocity snapshots as a bounded
+  little-endian float64 binary endpoint.
+- Declare deformable read support truthfully and keep the read path dormant
+  until explicitly requested.
+
 ## 0.8.1 - 2026-08-28
 
 - Expose Core's selected `kinematics.solve@1` provider through descriptor and

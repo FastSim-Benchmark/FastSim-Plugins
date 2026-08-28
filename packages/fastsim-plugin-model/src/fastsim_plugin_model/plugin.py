@@ -699,8 +699,12 @@ class ModelPlugin:
     ) -> _ProgressTrigger | _GenerationReset:
         kernel = self._required_kernel()
         trigger = self._required_config().scheduling.trigger_after_applied_frames
+        event_wait = getattr(kernel, "wait_for_applied_frames", None)
         while not self._stop_requested.is_set():
-            progress = kernel.progress(handle)
+            if callable(event_wait):
+                progress = await event_wait(handle, trigger, timeout_s=None)
+            else:
+                progress = kernel.progress(handle)
             if progress.status in _TERMINAL:
                 latest, update = await kernel.observe()
                 result = await kernel.wait_terminal(handle)
@@ -714,6 +718,8 @@ class ModelPlugin:
                 if update.changed or latest.generation != context.generation:
                     return _GenerationReset(latest, update.token)
                 return _ProgressTrigger(latest, update.token)
+            if callable(event_wait):
+                raise RuntimeError("Core progress event returned before its requested threshold")
             await asyncio.sleep(self._required_config().scheduling.poll_interval_s)
         raise asyncio.CancelledError
 

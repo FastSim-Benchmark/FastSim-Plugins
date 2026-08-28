@@ -11,7 +11,7 @@ from functools import lru_cache
 from io import BytesIO
 from typing import Any, Final, cast
 
-from .contract import JsonValue, ParticleFluidFrame, RgbFrame
+from .contract import DeformableFrame, JsonValue, ParticleFluidFrame, RgbFrame
 
 NOT_HANDLED: Final = object()
 _INLINE_ARRAY_VALUES = 16_384
@@ -46,6 +46,7 @@ def _public_types() -> dict[str, type[object]]:
         "ApplicationStateSnapshot": getattr(api, "ApplicationStateSnapshot", None),
         "ApplicationControlStatus": getattr(api, "ApplicationControlStatus", None),
         "CameraRgbFrame": getattr(runtime, "CameraRgbFrame", None),
+        "DeformableSnapshot": getattr(runtime, "DeformableSnapshot", None),
         "ChunkResult": getattr(control, "ChunkResult", None),
         "ControlAxisDescriptor": getattr(api, "ControlAxisDescriptor", None),
         "ControlCommandSpaceDescriptor": getattr(api, "ControlCommandSpaceDescriptor", None),
@@ -441,6 +442,31 @@ def normalize_particle_fluid(value: object) -> ParticleFluidFrame | None:
     return ParticleFluidFrame(
         data=positions.tobytes(order="C") + velocities.tobytes(order="C"),
         particle_count=item.particle_count,
+        generation=item.generation,
+        tick=item.sim_tick,
+        sim_time_s=float(item.sim_time_s),
+        run_id=item.run_id,
+        entity_id=item.entity_id,
+    )
+
+
+def normalize_deformable(value: object) -> DeformableFrame | None:
+    """Translate an exact public deformable snapshot into one portable binary payload."""
+
+    if type(value) is DeformableFrame:
+        return value
+    if type(value) is not _public_types().get("DeformableSnapshot"):
+        return None
+    item = cast(Any, value)
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    positions = np.asarray(item.positions_m, dtype="<f8", order="C")
+    velocities = np.asarray(item.velocities_m_s, dtype="<f8", order="C")
+    return DeformableFrame(
+        data=positions.tobytes(order="C") + velocities.tobytes(order="C"),
+        node_count=item.node_count,
         generation=item.generation,
         tick=item.sim_tick,
         sim_time_s=float(item.sim_time_s),
@@ -1172,6 +1198,7 @@ __all__ = (
     "encode_plugin_instance_status",
     "geometry_resource_metadata",
     "normalize_particle_fluid",
+    "normalize_deformable",
     "normalize_rgb_frame",
     "rgb24_to_png",
     "rgb24_to_jpeg",

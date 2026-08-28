@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from dataclasses import dataclass, field
 
 import httpx
@@ -266,6 +267,21 @@ class FakeFastSimServer:
                     "X-FastSim-Sim-Time-S": "0.7",
                 },
             )
+        if method == "GET" and path == "/api/v1/deformables/deformables.cloth/nodes":
+            values = (0.0, 0.0, 1.0, 2.0, 4.0, 3.0, 0.0, 0.0, 0.0, 3.0, 4.0, 0.0)
+            return httpx.Response(
+                200,
+                content=struct.pack("<12d", *values),
+                headers={
+                    "Content-Type": "application/vnd.fastsim.deformable-f64",
+                    "X-FastSim-Run-Id": "run-1",
+                    "X-FastSim-Entity-Id": "deformables.cloth",
+                    "X-FastSim-Generation": "7",
+                    "X-FastSim-Tick": "42",
+                    "X-FastSim-Sim-Time-S": "0.7",
+                    "X-FastSim-Node-Count": "2",
+                },
+            )
         if method == "POST" and path.startswith("/api/v1/scene/entities/"):
             segments = path.split("/")
             entity_id = segments[5]
@@ -379,6 +395,7 @@ def _capabilities() -> dict[str, object]:
             "geometry_resource_bytes": True,
             "camera_png": True,
             "camera_rgb24": True,
+            "deformable": True,
         },
         "writes": {
             "control": True,

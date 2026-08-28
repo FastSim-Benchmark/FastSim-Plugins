@@ -109,7 +109,7 @@ class FastSimHttpClient:
         self.settings = settings or HttpClientSettings()
         headers = {
             "Accept": "application/json",
-            "User-Agent": "fastsim-plugin-mcp/0.2.1",
+            "User-Agent": "fastsim-plugin-mcp/0.2.2",
         }
         if self.settings.bearer_token is not None:
             headers["Authorization"] = f"Bearer {self.settings.bearer_token}"
@@ -355,6 +355,7 @@ def _frame_metadata(headers: httpx.Headers) -> dict[str, object]:
         "x-fastsim-generation": ("generation", int),
         "x-fastsim-tick": ("tick", int),
         "x-fastsim-sim-time-s": ("sim_time_s", float),
+        "x-fastsim-node-count": ("node_count", int),
     }
     result: dict[str, object] = {}
     for header, (name, converter) in mappings.items():

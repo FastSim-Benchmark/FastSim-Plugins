@@ -254,6 +254,30 @@ class BoundedExecutionOwner:
         progress = submission.execution.progress
         return _validate_progress_identity(handle, progress)
 
+    async def wait_for_applied_frames(
+        self,
+        handle: ExecutionHandle,
+        minimum_applied_frames: int,
+        *,
+        timeout_s: float | None,
+    ) -> ChunkProgress:
+        """Wait on Core's ticket event instead of polling execution progress."""
+
+        if not isinstance(handle, ExecutionHandle):
+            raise TypeError("execution progress wait requires ExecutionHandle")
+        timeout = None if timeout_s is None else _positive_seconds(timeout_s, "progress wait timeout")
+        record = self._by_chunk.get(handle.chunk_id)
+        if record is None or record.handle is not handle:
+            raise RuntimeError("execution handle is not owned")
+        submission = record.submission
+        if submission is None:
+            raise RuntimeError("execution submission is not yet available")
+        progress = await submission.execution.wait_for_applied_frames_async(
+            minimum_applied_frames,
+            timeout,
+        )
+        return _validate_progress_identity(handle, progress)
+
     async def cancel(
         self,
         session: ScopedControlSession,
