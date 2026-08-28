@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-plugin-liquid"
+version = "0.1.0"
+description = "Declarative liquid reservoirs and bound emitters for FastSim"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
+dependencies = ["fastsim>=0.1.0a18,<0.2"]
+
+[project.optional-dependencies]
+dev = ["build>=1.2,<2", "pytest>=8,<10", "ruff>=0.12,<1"]
+
+[project.entry-points."fastsim.components"]
+"fastsim.liquid" = "fastsim_plugin_liquid.catalog:component_index"
+
+[project.entry-points."fastsim.plugins"]
+"fastsim.liquid" = "fastsim_plugin_liquid.factory:plugin_factory"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_plugin_liquid"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

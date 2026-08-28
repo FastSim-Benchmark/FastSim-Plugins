@@ -54,6 +54,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-plugin-replay` | `0.2.13` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
 | `fastsim-plugin-server` | `0.8.0` | 异步 HTTP、WebSocket 与可选 WebRTC 应用接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.1` | 按需启用的 watch、断点、实体检查、生命周期控制和场景相机截图 |
+| `fastsim-plugin-liquid` | `0.1.0` | 声明式储液、世界/Link 绑定出口、重力倾倒触发、成簇连续流与锥形喷洒 |
 | `fastsim-plugin-mcp` | `0.2.0` | 可选 MCP stdio 网关，提供一键配置、直接提交配置启动、Agent 调试包、检查、截图与控制 |
 | `fastsim-plugin-tui` | `0.1.1` | 独立响应式终端工作台，覆盖 Server 生命周期、场景、相机、控制、插件、日志、操作与性能指标 |
 | `fastsim-kinematics-solver-spi` | `0.1.0` | 后端无关 FK/IK Provider 契约、取消、失败语义与能力发现 |

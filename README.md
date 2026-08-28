@@ -56,6 +56,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-plugin-replay` | `0.2.13` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
 | `fastsim-plugin-server` | `0.8.0` | Asynchronous HTTP, WebSocket, and optional WebRTC application interface |
 | `fastsim-plugin-interactive-debug` | `0.1.1` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
+| `fastsim-plugin-liquid` | `0.1.0` | Declarative reservoirs, world/link-bound outlets, gravity-pour triggers, coherent streams, and cone spray |
 | `fastsim-plugin-mcp` | `0.2.0` | Optional MCP stdio gateway with one-command setup, direct configuration launch, Agent-ready debug bundles, inspection, screenshots, and control |
 | `fastsim-plugin-tui` | `0.1.1` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
 | `fastsim-kinematics-solver-spi` | `0.1.0` | Backend-neutral FK/IK provider contracts, cancellation, failure semantics, and capability discovery |

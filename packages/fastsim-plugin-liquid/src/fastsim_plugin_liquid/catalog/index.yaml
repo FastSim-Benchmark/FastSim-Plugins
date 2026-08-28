@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  plugin://fastsim/liquid:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: liquid.yaml
+        sha256: 8b062ad4e0e9a7a490e5585396ba43dd97184aeac42cfdc1f9f0d299bf6601bc
