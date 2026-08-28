@@ -11,6 +11,7 @@ from conftest import FakeFastSimServer
 from fastsim_plugin_tui import realtime as realtime_module
 from fastsim_plugin_tui.client import FastSimHttpClient
 from fastsim_plugin_tui.config import ClientConfig
+from fastsim_plugin_tui.errors import ProtocolFailure
 from fastsim_plugin_tui.realtime import CHANNEL_STREAMS, FastSimRealtimeClient
 
 
@@ -116,6 +117,11 @@ class Connector:
         return self.sockets.pop(0)
 
 
+def test_realtime_decoder_rejects_non_standard_non_finite_constants() -> None:
+    with pytest.raises(ProtocolFailure):
+        realtime_module._decode('{"schema":"fastsim-realtime/1","value":NaN}')
+
+
 def _stream_value(stream: str, generation: int) -> dict[str, object]:
     values: dict[str, dict[str, object]] = {
         "run": {
@@ -166,7 +172,7 @@ async def test_realtime_demand_heartbeat_generation_and_delta(monkeypatch: Any, 
     await _wait_until(lambda: "run" in realtime.active_channels and "run" in realtime.latest.streams)
     assert realtime.desired_channels == frozenset({"run"})
     opening = next(message for message in socket.sent if message["type"] == "session.open")
-    assert opening["client"]["version"] == "0.1.1"
+    assert opening["client"]["version"] == "0.1.2"
 
     await realtime.set_channels({"scene": {"delta": True, "max_hz": 10.0}})
     await _wait_until(lambda: "scene/catalog" in realtime.latest.streams)

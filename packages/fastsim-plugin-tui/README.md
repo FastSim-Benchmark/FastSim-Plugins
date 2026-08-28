@@ -2,9 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-`fastsim-plugin-tui` is the official terminal workstation for FastSim Server. The
-release `0.1.1` targets FastSim Core `0.1.0a15`, FastSim Server `0.7.6`,
-`fastsim-http/1`, and `fastsim-realtime/1`.
+`fastsim-plugin-tui` is the official terminal workstation for FastSim Server. Release
+`0.1.2` implements `fastsim-http/1` and `fastsim-realtime/1`; interoperability is
+negotiated from Server discovery and capability responses rather than pinned to a
+FastSim Core or Server package version. The release is tested with FastSim Server
+`0.7.6`.
 
 The package is an optional interface plugin, but its process is an independent
 companion started with `fastsim-tui`. It isn't a managed Runtime plugin and doesn't
@@ -79,6 +81,16 @@ palette. Keyboard lifecycle actions pass through the same Server admission gates
 their buttons; a shortcut cannot submit an operation that the current Run does not
 allow.
 
+On terminals narrower than 124 columns, the tab strip becomes one compact view button.
+The button always names the active view and opens a scrollable list containing all nine
+views, so a clipped tab can never make a surface undiscoverable. Help and confirmation
+dialogs also size to the current terminal and scroll their content when needed.
+
+Connection colors are semantic: green means an established realtime or explicit poll
+session, amber means connecting, reconnecting, or degraded, and red means failed. An
+initial connection failure returns the Connect control to an actionable failed state
+rather than leaving the workstation at `CONNECTING`.
+
 Lifecycle buttons are derived from both Server capabilities and the Run's
 `allowed_lifecycle_actions`. For example, Step is disabled while a Run is running and
 enabled only when the Server admits it. Step count is explicit and bounded. Every
@@ -147,6 +159,10 @@ non-overlapping resources, frame and byte bounds before submission.
   generation-aware resubscription, cursored resume and bounded exponential reconnect.
 - Scene catalog data is cached by slot generation. State is latest-wins; events, logs
   and applied control use fixed-capacity histories.
+- JSON responses are byte-bounded before parsing and decoded once. Non-standard
+  non-finite JSON constants are rejected during parsing; finite/type checks are applied
+  to the metrics, camera time, simulation time, FPS, and control values the TUI actually
+  consumes instead of recursively rescanning every response value.
 - Camera preview requests encoded JPEG by default (`--camera-format png` is explicit),
   owns one worker and one current frame, and cannot accumulate a frame backlog.
 - Disconnect and application teardown stop timers, subscriptions, camera work, the HTTP
@@ -177,9 +193,15 @@ python -m mypy src
 python -m build
 ```
 
+The test extra includes the official `pytest-textual-snapshot` plugin. Accepted SVG
+snapshots cover 80x24, 88x32, and 160x50 terminals plus compact navigation, help,
+connected/error states, and long confirmation content.
+Run `pytest --snapshot-update` only after inspecting the generated visual diff; it is a
+human approval action, not a formatting command.
+
 Package tests cover bounded HTTP behavior, structured failures, public generation and
 idempotency headers, realtime demand selection, heartbeat, generation changes, deltas,
 reconnect/resume, Textual interaction and clean teardown. The package release gate also
-runs against the real Server `0.7.6` HTTP/WebSocket stack, an installed Wheel, repeated
+runs against the HTTP/WebSocket stack of Server `0.7.6` as a tested version, an installed Wheel, repeated
 Textual teardown, and a bounded resource soak. A visible Isaac DROID Run remains a
 separate backend acceptance gate rather than a claim made by the simulator-free package.

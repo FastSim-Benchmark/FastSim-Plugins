@@ -2,9 +2,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-`fastsim-plugin-tui` 是 FastSim 官方终端工作站。当前 `0.1.1` 版本面向 FastSim Core
-`0.1.0a15`、FastSim Server `0.7.6`、`fastsim-http/1` 和
-`fastsim-realtime/1`。
+`fastsim-plugin-tui` 是 FastSim 官方终端工作站。当前 `0.1.2` 实现
+`fastsim-http/1` 和 `fastsim-realtime/1`；互操作性依据 Server 的发现结果与能力声明
+协商，不绑定 FastSim Core 或 Server 的 Python 包版本。本版本已使用 FastSim Server
+`0.7.6` 完成验证。
 
 它是可选的官方接口插件，但以 `fastsim-tui` 启动独立 companion 进程，不是
 Runtime 托管插件，也不注册 `fastsim.components` 或 `fastsim.plugins` entry
@@ -74,6 +75,14 @@ toast 消失后继续保留最近一次成功信息或准确错误。
 按 `1` 至 `9` 可直接切换页面，也可按 `Ctrl+P` 搜索工作站命令。生命周期快捷键
 与可见按钮经过同一套 Server admission gate，不会绕过当前 Run 的允许操作。
 
+终端窄于 124 列时，横向标签会替换为一个紧凑的页面按钮。按钮始终显示当前
+页面，并可打开包含全部 9 个页面的可滚动列表，不会因标签裁切导致功能不可发现。
+Help 和确认对话框也会随终端自适应，空间不足时可滚动。
+
+连接颜色具有明确语义：绿色仅表示 realtime 或显式 poll 会话已建立；黄色表示
+connecting、reconnecting 或 degraded；红色表示 failed。首次连接失败会恢复可操作的
+Connect 状态，不会停留在 `CONNECTING`。
+
 生命周期按钮同时服从 Server capability 与当前 Run 的
 `allowed_lifecycle_actions`。例如运行状态下 Step 不可按，只有 Server 明确允许
 时才启用。Step 数量显式可配并有上限。所有 Run 级 mutation 都携带当前 slot
@@ -139,6 +148,9 @@ command space、固定 axes/units 以及时间线：
   cursor resume 和有界指数退避重连。
 - Scene catalog 按 slot generation 缓存；状态 latest-wins，事件、日志和 applied
   control 使用固定容量历史。
+- JSON 响应在解析前有字节上限，且只解析一次。解析阶段会拒绝非标准的非有限
+  JSON 常量；类型和有限值检查只作用于 TUI 实际消费的 metrics、相机时间、仿真时间、
+  FPS 和控制值，不再递归复查响应里每一个值。
 - 相机默认读取 JPEG（PNG 需显式 `--camera-format png`），只保留一个 worker 和
   当前帧，不形成帧积压。
 - 断开或退出会关闭 timer、订阅、相机 worker、HTTP 连接池和 WebSocket 任务。
@@ -168,8 +180,12 @@ python -m mypy src
 python -m build
 ```
 
+测试 extra 包含官方 `pytest-textual-snapshot` 插件。已接受的 SVG 快照覆盖
+80x24、88x32、160x50 终端以及紧凑导航、Help、连接/错误状态和长确认内容。只能在人工检查生成的视觉差异后
+执行 `pytest --snapshot-update`；这是人工验收操作，不是格式化命令。
+
 包内测试覆盖有界 HTTP、结构化错误、generation/idempotency header、按需 realtime
 订阅、heartbeat、generation 变化、delta、断线重连与 resume、Textual 交互和干净
-退出。包发布门禁还包括真实 Server `0.7.6` HTTP/WebSocket、installed Wheel、
+退出。包发布门禁还包括以 Server `0.7.6` 作为已验证版本的 HTTP/WebSocket、installed Wheel、
 Textual 重复卸载和有界资源 soak。可见的 Isaac DROID Run 属于单独的后端验收门禁，
 不作为这个无仿真器依赖包已经完成的测试来宣称。

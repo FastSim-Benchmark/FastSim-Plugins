@@ -16,13 +16,15 @@ __all__ = (
     "EncodedCameraFrame",
     "FastSimHttpClient",
     "FastSimRealtimeClient",
+    "FASTSIM_HTTP_COMPAT",
+    "FASTSIM_REALTIME_COMPAT",
+    "FASTSIM_SERVER_TESTED_WITH",
     "PhysicalTracksInput",
     "ProtocolFailure",
     "TelemetryService",
     "TransportFailure",
 )
-__version__ = "0.1.1"
-FASTSIM_CORE_COMPAT = "0.1.0a15"
-FASTSIM_SERVER_COMPAT = "0.7.6"
+__version__ = "0.1.2"
+FASTSIM_SERVER_TESTED_WITH = "0.7.6"
 FASTSIM_HTTP_COMPAT = "fastsim-http/1"
 FASTSIM_REALTIME_COMPAT = "fastsim-realtime/1"

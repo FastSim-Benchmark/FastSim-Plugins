@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
@@ -27,6 +28,7 @@ from textual.widgets import (
     Footer,
     Input,
     Label,
+    OptionList,
     RichLog,
     Select,
     Static,
@@ -35,6 +37,7 @@ from textual.widgets import (
     TextArea,
     Tree,
 )
+from textual.widgets.option_list import Option
 
 from .client import FastSimHttpClient
 from .config import ClientConfig
@@ -61,6 +64,20 @@ _MUTATION_BUTTONS = (
     "cancel-operation",
 )
 
+_VIEWS = (
+    ("Overview", "dashboard"),
+    ("Launch", "launch"),
+    ("Scene", "scene"),
+    ("Camera", "camera"),
+    ("Control", "control"),
+    ("Plugins", "plugins"),
+    ("Operations", "operations"),
+    ("Logs", "logs"),
+    ("Metrics", "metrics"),
+)
+_VIEW_IDS = frozenset(view for _, view in _VIEWS)
+_VIEW_PRESENTATION = {view: (index, label) for index, (label, view) in enumerate(_VIEWS, start=1)}
+
 
 class ConfirmScreen(ModalScreen[bool]):
     """Explicit gate for destructive or authority-changing operations."""
@@ -71,7 +88,8 @@ class ConfirmScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box"):
-            yield Label(self._message, id="confirm-message")
+            with VerticalScroll(id="confirm-message-scroll"):
+                yield Label(self._message, id="confirm-message", markup=False)
             with Horizontal(id="confirm-actions"):
                 yield Button("Cancel", id="confirm-no")
                 yield Button("Confirm", variant="warning", id="confirm-yes")
@@ -84,19 +102,53 @@ class ConfirmScreen(ModalScreen[bool]):
 class HelpScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="help-box"):
-            yield Static(
-                "[b]FastSim Terminal Workstation[/b]\n\n"
-                "[b]Navigate[/b]   1–9 views      Ctrl+P commands      Tab next field\n"
-                "[b]Operate[/b]    C connect      Space pause/resume   N step\n"
-                "[b]Run[/b]        R reset        S stop               F5 refresh\n"
-                "[b]General[/b]    ? help         Q quit\n\n"
-                "Lifecycle shortcuts obey the same Server admission gates as the visible buttons.\n"
-                "Only the active view requests its realtime channels; leaving Camera stops preview work."
-            )
+            with VerticalScroll(id="help-content"):
+                yield Static(
+                    "[b]FastSim Terminal Workstation[/b]\n\n"
+                    "[b]Navigate[/b]   1–9 views      Ctrl+P commands      Tab next field\n"
+                    "[b]Operate[/b]    C connect      Space pause/resume   N step\n"
+                    "[b]Run[/b]        R reset        S stop               F5 refresh\n"
+                    "[b]General[/b]    ? help         Q quit\n\n"
+                    "Lifecycle shortcuts obey the same Server admission gates as the visible buttons.\n"
+                    "Only the active view requests its realtime channels; leaving Camera stops preview work."
+                )
             yield Button("Close", id="help-close", variant="primary")
 
     @on(Button.Pressed, "#help-close")
     def close_help(self) -> None:
+        self.dismiss(None)
+
+
+class CompactNavigationScreen(ModalScreen[str | None]):
+    """Keyboard and mouse discoverable view switcher for narrow terminals."""
+
+    def __init__(self, active_view: str) -> None:
+        super().__init__()
+        self._active_view = active_view
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="compact-nav-box"):
+            yield Static("WORKSTATION VIEWS", id="compact-nav-title")
+            yield OptionList(
+                *(Option(f"{index}  {label}", id=view) for index, (label, view) in enumerate(_VIEWS, start=1)),
+                id="compact-nav-options",
+            )
+            yield Button("Close", id="compact-nav-close")
+
+    def on_mount(self) -> None:
+        options = self.query_one("#compact-nav-options", OptionList)
+        options.highlighted = next(
+            (index for index, (_, view) in enumerate(_VIEWS) if view == self._active_view),
+            0,
+        )
+        options.focus()
+
+    @on(OptionList.OptionSelected, "#compact-nav-options")
+    def view_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option_id)
+
+    @on(Button.Pressed, "#compact-nav-close")
+    def close_navigation(self) -> None:
         self.dismiss(None)
 
 
@@ -106,7 +158,7 @@ class FastSimTui(App[None]):
     TITLE = "FastSim Workstation"
     SUB_TITLE = "fastsim-http/1 + fastsim-realtime/1"
     CSS_PATH = "workstation.tcss"
-    HORIZONTAL_BREAKPOINTS = [(0, "-compact"), (112, "-standard"), (156, "-wide")]
+    HORIZONTAL_BREAKPOINTS = [(0, "-compact"), (124, "-standard"), (156, "-wide")]
     PAUSE_GC_ON_SCROLL = True
     TOOLTIP_DELAY = 0.35
     BINDINGS = [
@@ -150,6 +202,7 @@ class FastSimTui(App[None]):
         self._camera_ids: tuple[str, ...] = ()
         self._active_view = "dashboard"
         self._catalog_signature: tuple[int | None, object] | None = None
+        self._camera_catalog_signature: tuple[int | None, object] | None = None
         self._scene_entities: list[JsonObject] = []
         self._scene_total = 0
         self._selected_entity: str | None = None
@@ -185,6 +238,11 @@ class FastSimTui(App[None]):
         yield Static(
             "Enter a Server address, then connect. No telemetry is requested while offline.",
             id="activity-message",
+        )
+        yield Button(
+            _compact_navigation_label("dashboard"),
+            id="compact-view-menu",
+            tooltip="Current workstation view; open to discover every view",
         )
         with TabbedContent(initial="dashboard"):
             with TabPane("1  Overview", id="dashboard"):
@@ -250,7 +308,7 @@ class FastSimTui(App[None]):
                     yield Tree("Scene", id="scene-tree")
                     yield Static("Select an entity", id="scene-detail")
             with TabPane("4  Camera", id="camera"):
-                with Horizontal(classes="toolbar"):
+                with Horizontal(id="camera-toolbar", classes="toolbar"):
                     yield Select([], prompt="Discovered cameras", id="camera-select")
                     yield Input(placeholder="Camera entity id", id="camera-id")
                     yield Button(
@@ -267,7 +325,7 @@ class FastSimTui(App[None]):
                 yield Static("Open this tab to discover control targets.", id="control-target-detail", classes="panel")
                 yield Input(placeholder="Actor, for example robots.droid", id="control-actor")
                 yield Input(placeholder="Resource group, for example arm", id="control-group")
-                with Horizontal(classes="toolbar"):
+                with Horizontal(id="control-trajectory-options", classes="toolbar"):
                     yield Input(value="0.0166666667", placeholder="dt seconds", id="control-dt")
                     yield Select(
                         [("Queue", False), ("Preempt", True)], value=False, allow_blank=False, id="control-preempt"
@@ -294,7 +352,7 @@ class FastSimTui(App[None]):
                 yield DataTable(id="plugin-table", zebra_stripes=True)
                 yield RichLog(id="plugin-events", wrap=True, highlight=True, markup=True)
             with TabPane("7  Operations", id="operations"):
-                with Horizontal(classes="toolbar"):
+                with Horizontal(id="operation-toolbar", classes="toolbar"):
                     yield Input(placeholder="Operation UUID", id="cancel-operation-id")
                     yield Button("Inspect", id="inspect-operation", tooltip="Read exact operation progress and detail")
                     yield Button(
@@ -327,18 +385,7 @@ class FastSimTui(App[None]):
         """Expose important navigation without making operators memorize shortcuts."""
 
         yield from super().get_system_commands(screen)
-        views = (
-            ("Overview", "dashboard"),
-            ("Launch", "launch"),
-            ("Scene", "scene"),
-            ("Camera", "camera"),
-            ("Control", "control"),
-            ("Plugins", "plugins"),
-            ("Operations", "operations"),
-            ("Logs", "logs"),
-            ("Metrics", "metrics"),
-        )
-        for label, view in views:
+        for label, view in _VIEWS:
             yield SystemCommand(f"Open {label}", f"Switch to the {label} view", partial(self.action_switch_view, view))
         yield SystemCommand("Connect or disconnect", "Toggle the FastSim Server session", self.action_toggle_connection)
         yield SystemCommand("Refresh", "Request an explicit telemetry refresh", self.action_refresh)
@@ -359,6 +406,7 @@ class FastSimTui(App[None]):
     def tab_activated(self, event: TabbedContent.TabActivated) -> None:
         view = event.pane.id or "dashboard"
         self._active_view = view
+        self.query_one("#compact-view-menu", Button).label = _compact_navigation_label(view)
         self._rendered_sequence = -1
         if view != "camera":
             self.workers.cancel_group(self, "camera")
@@ -371,19 +419,17 @@ class FastSimTui(App[None]):
             )
 
     def action_switch_view(self, view: str) -> None:
-        if view not in {
-            "dashboard",
-            "launch",
-            "scene",
-            "camera",
-            "control",
-            "plugins",
-            "operations",
-            "logs",
-            "metrics",
-        }:
+        if view not in _VIEW_IDS:
             return
         self.query_one(TabbedContent).active = view
+
+    @on(Button.Pressed, "#compact-view-menu")
+    def compact_view_menu_pressed(self) -> None:
+        def selected(view: str | None) -> None:
+            if view is not None:
+                self.action_switch_view(view)
+
+        self.push_screen(CompactNavigationScreen(self._active_view), selected)
 
     async def _activate_view(self, view: str) -> None:
         telemetry = self._require_telemetry()
@@ -407,12 +453,10 @@ class FastSimTui(App[None]):
             self._set_connection_status("CONNECTING", level="attention")
             self._set_activity("Opening FastSim Server session…")
             token_value = self.query_one("#token", Input).value
-            config = self._base_config.model_copy(
-                update={
-                    "base_url": self.query_one("#url", Input).value,
-                    "token": SecretStr(token_value) if token_value else None,
-                }
-            )
+            updates: dict[str, object] = {"base_url": self.query_one("#url", Input).value}
+            if token_value:
+                updates["token"] = SecretStr(token_value)
+            config = self._base_config.model_copy(update=updates)
             config = ClientConfig.model_validate(config.model_dump())
             telemetry = TelemetryService(self._client_factory(config))
             await telemetry.start()
@@ -437,6 +481,8 @@ class FastSimTui(App[None]):
             if telemetry is not None:
                 await telemetry.stop()
             self._telemetry = None
+            self.query_one("#connect", Button).label = "Connect"
+            self._set_connection_status("FAILED", level="error")
             self._report_error(exc)
 
     async def _disconnect(self) -> None:
@@ -459,6 +505,7 @@ class FastSimTui(App[None]):
         self._rendered_log_keys.clear()
         self._rendered_applied_keys.clear()
         self._catalog_signature = None
+        self._camera_catalog_signature = None
         self._scene_entities = []
         self._scene_total = 0
         self._selected_entity = None
@@ -486,6 +533,7 @@ class FastSimTui(App[None]):
             render_active = {
                 "dashboard": self._render_dashboard,
                 "scene": self._render_scene,
+                "camera": self._render_camera_catalog,
                 "plugins": self._render_plugins,
                 "operations": self._render_operations,
                 "logs": self._render_logs,
@@ -503,14 +551,10 @@ class FastSimTui(App[None]):
                 timer.stop()
 
     def _render_connection_status(self, snapshot: ConsoleSnapshot) -> None:
-        connection_level = "online" if snapshot.connected else "attention"
-        transport_label = {
-            "compatibility_poll": "POLL",
-            "connected": "REALTIME",
-            "connecting": "CONNECTING",
-            "reconnecting": "RECONNECTING",
-        }.get(snapshot.connection_state, snapshot.connection_state.upper())
-        self._set_connection_status(f"{transport_label} / {snapshot.lifecycle_state.upper()}", level=connection_level)
+        label, level = _connection_presentation(snapshot.connection_state, snapshot.connected)
+        lifecycle = snapshot.lifecycle_state.upper()
+        suffix = f" / {lifecycle}" if lifecycle != "UNKNOWN" else ""
+        self._set_connection_status(f"{label}{suffix}", level=level)
 
     def _render_dashboard(self, snapshot: ConsoleSnapshot) -> None:
         state = snapshot.lifecycle_state
@@ -637,11 +681,7 @@ class FastSimTui(App[None]):
 
     def _render_scene(self, snapshot: ConsoleSnapshot) -> None:
         catalog = snapshot.scene_catalog
-        catalog_sequence = snapshot.stream_sequences.get("scene/catalog")
-        fingerprint: object = _string_field(catalog, "content_sha256") or (
-            catalog_sequence if type(catalog_sequence) is int else id(catalog)
-        )
-        signature = (snapshot.slot_generation, fingerprint)
+        signature = _catalog_identity(snapshot)
         if signature == self._catalog_signature:
             if self._selected_entity is not None:
                 self._show_entity_detail(snapshot, self._selected_entity)
@@ -652,12 +692,21 @@ class FastSimTui(App[None]):
         self._scene_total = total if type(total) is int else len(self._scene_entities)
         self._rebuild_scene_tree(snapshot)
 
+    def _render_camera_catalog(self, snapshot: ConsoleSnapshot) -> None:
+        signature = _catalog_identity(snapshot)
+        if signature == self._camera_catalog_signature:
+            return
+        self._camera_catalog_signature = signature
+        entities = (
+            self._scene_entities if signature == self._catalog_signature else _entity_rows(snapshot.scene_catalog)
+        )
+        self._update_camera_options(entities)
+
     def _rebuild_scene_tree(self, snapshot: ConsoleSnapshot) -> None:
         tree = self.query_one("#scene-tree", Tree)
         tree.clear()
         root = tree.root
         root.expand()
-        cameras: list[str] = []
         groups: dict[str, Any] = {}
         for entity in self._scene_entities:
             entity_id = _string_field(entity, "entity_id", "id") or "unknown"
@@ -667,13 +716,8 @@ class FastSimTui(App[None]):
                 group = root.add(kind)
                 groups[kind] = group
             group.add_leaf(entity_id.rsplit(".", 1)[-1], data=entity_id)
-            if "camera" in kind.lower() or _looks_like_camera(entity):
-                cameras.append(entity_id)
-        self._camera_ids = tuple(sorted(set(cameras)))
-        self.query_one("#camera-select", Select).set_options((value, value) for value in self._camera_ids)
-        self.query_one("#camera-id", Input).tooltip = (
-            f"Discovered cameras: {', '.join(self._camera_ids)}" if self._camera_ids else "No camera in catalog"
-        )
+        self._update_camera_options(self._scene_entities)
+        self._camera_catalog_signature = _catalog_identity(snapshot)
         remaining = max(self._scene_total - len(self._scene_entities), 0)
         self.query_one("#scene-load-more", Button).disabled = remaining == 0
         self.query_one("#scene-page-status", Static).update(
@@ -681,6 +725,27 @@ class FastSimTui(App[None]):
         )
         if self._selected_entity is not None:
             self._show_entity_detail(snapshot, self._selected_entity)
+
+    def _update_camera_options(self, entities: list[JsonObject]) -> None:
+        cameras = {
+            entity_id
+            for entity in entities
+            if (entity_id := _string_field(entity, "entity_id", "id")) is not None
+            and ("camera" in (_string_field(entity, "kind", "entity_kind") or "").lower() or _looks_like_camera(entity))
+        }
+        self._camera_ids = tuple(sorted(cameras))
+        select = self.query_one("#camera-select", Select)
+        camera_id = self.query_one("#camera-id", Input)
+        current = camera_id.value
+        select.set_options((value, value) for value in self._camera_ids)
+        if current in self._camera_ids:
+            select.value = current
+        elif len(self._camera_ids) == 1:
+            select.value = self._camera_ids[0]
+            camera_id.value = self._camera_ids[0]
+        camera_id.tooltip = (
+            f"Discovered cameras: {', '.join(self._camera_ids)}" if self._camera_ids else "No camera in catalog"
+        )
 
     @on(Button.Pressed, "#scene-load-more")
     def scene_load_more_pressed(self) -> None:
@@ -808,7 +873,7 @@ class FastSimTui(App[None]):
         gpu = value.get("gpu_memory_bytes")
         lines = [
             f"PID            {value.get('pid', '-')}",
-            f"CPU            {value.get('cpu_percent', '-')} %",
+            f"CPU            {_finite_display(value.get('cpu_percent'))} %",
             f"Resident RAM   {_bytes(value.get('rss_bytes'))}",
             f"GPU memory     {_bytes(gpu)}",
             f"Sampled at     {value.get('sampled_at', '-')}",
@@ -1123,7 +1188,7 @@ class FastSimTui(App[None]):
         if self._unmounting:
             return
         status = self.query_one("#connection-status", Static)
-        status.remove_class("-online", "-attention", "-offline")
+        status.remove_class("-online", "-attention", "-error", "-offline")
         status.add_class(f"-{level}")
         status.update(message)
 
@@ -1143,6 +1208,15 @@ def _entity_rows(catalog: JsonObject) -> list[JsonObject]:
         if isinstance(value, list):
             return [row for row in value if isinstance(row, dict)]
     return []
+
+
+def _catalog_identity(snapshot: ConsoleSnapshot) -> tuple[int | None, object]:
+    catalog = snapshot.scene_catalog
+    catalog_sequence = snapshot.stream_sequences.get("scene/catalog")
+    fingerprint: object = _string_field(catalog, "content_sha256") or (
+        catalog_sequence if type(catalog_sequence) is int else id(catalog)
+    )
+    return snapshot.slot_generation, fingerprint
 
 
 def _string_field(value: Mapping[str, object], *keys: str) -> str | None:
@@ -1207,7 +1281,7 @@ def _item_identity(value: JsonObject) -> str:
 
 def _progress(value: JsonObject) -> str:
     raw = value.get("progress")
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
         return f"{float(raw) * 100:.0f}%" if 0.0 <= float(raw) <= 1.0 else str(raw)
     detail = value.get("detail")
     return _compact_json(detail)
@@ -1217,11 +1291,45 @@ def _bytes(value: object) -> str:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "unavailable"
     size = float(value)
+    if not math.isfinite(size) or size < 0.0:
+        return "unavailable"
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if abs(size) < 1024.0 or unit == "TiB":
             return f"{size:.1f} {unit}"
         size /= 1024.0
     return "unavailable"
+
+
+def _finite_display(value: object) -> str:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return "unavailable"
+    result = float(value)
+    return str(value) if math.isfinite(result) else "unavailable"
+
+
+def _connection_presentation(connection_state: str, connected: bool) -> tuple[str, str]:
+    """Return an operator-facing label and semantic color class."""
+
+    if connection_state == "compatibility_poll" and connected:
+        return "POLL", "online"
+    if connection_state == "connected" and connected:
+        return "REALTIME", "online"
+    if connection_state == "connecting":
+        return "CONNECTING", "attention"
+    if connection_state == "reconnecting":
+        return "RECONNECTING", "attention"
+    if connection_state == "degraded":
+        return "DEGRADED", "attention"
+    if connection_state == "failed":
+        return "FAILED", "error"
+    if connection_state == "disconnected":
+        return "OFFLINE", "offline"
+    return (connection_state.upper() or "OFFLINE", "attention" if connected else "offline")
+
+
+def _compact_navigation_label(view: str) -> str:
+    index, label = _VIEW_PRESENTATION.get(view, (0, view.title()))
+    return f"{index}  {label}  ·  All views"
 
 
 def _positive_integer(value: str, label: str) -> int:
@@ -1271,4 +1379,4 @@ def _track_template() -> str:
     )
 
 
-__all__ = ("ConfirmScreen", "FastSimTui", "HelpScreen")
+__all__ = ("CompactNavigationScreen", "ConfirmScreen", "FastSimTui", "HelpScreen")

@@ -71,6 +71,7 @@ class TelemetryService:
         self._previous_tick: tuple[int, float] | None = None
         self._view = "dashboard"
         self._scene_cache: dict[int, JsonObject] = {}
+        self._poll_cycle_failed = False
         self._event_after = 0
         self._log_after = 0
 
@@ -280,6 +281,7 @@ class TelemetryService:
             await self._publish(replace(self._latest, connected=False, connection_state="failed"))
 
     async def _refresh_poll_once(self) -> None:
+        self._poll_cycle_failed = False
         run = await self._safe("run", self.client.run_info)
         channels = VIEW_CHANNELS[self._view]
         state: JsonObject = {}
@@ -337,7 +339,7 @@ class TelemetryService:
             replace(
                 self._latest,
                 connected=True,
-                connection_state="compatibility_poll",
+                connection_state="degraded" if self._poll_cycle_failed else "compatibility_poll",
                 sequence=self._latest.sequence + 1,
                 observed_at=monotonic(),
                 run=run,
@@ -359,6 +361,7 @@ class TelemetryService:
         try:
             return await call()
         except ClientFailure as exc:
+            self._poll_cycle_failed = True
             self._record_error(f"{label}: {exc}")
             return {}
 

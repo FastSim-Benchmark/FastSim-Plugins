@@ -244,7 +244,7 @@ class FastSimRealtimeClient:
                 "type": "session.open",
                 "request_id": request,
                 "ticket": ticket,
-                "client": {"id": self._client_id, "name": "FastSim TUI", "version": "0.1.1"},
+                "client": {"id": self._client_id, "name": "FastSim TUI", "version": "0.1.2"},
             }
             if self._snapshot.server_epoch is not None and self._cursors:
                 opening["resume"] = {
@@ -538,12 +538,16 @@ def _decode(value: object) -> JsonObject:
     if type(value) is not str or len(value.encode("utf-8")) > 4 * 1024 * 1024:
         raise ProtocolFailure("realtime message must be bounded JSON text")
     try:
-        decoded = json.loads(value)
-    except (UnicodeError, json.JSONDecodeError) as exc:
+        decoded = json.loads(value, parse_constant=_reject_json_constant)
+    except (UnicodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
         raise ProtocolFailure("realtime message is not valid JSON") from exc
     if not isinstance(decoded, dict):
         raise ProtocolFailure("realtime message root must be an object")
     return cast(JsonObject, decoded)
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-finite JSON constant: {value}")
 
 
 def _apply_patch(value: JsonValue, operations: Sequence[object]) -> JsonValue:

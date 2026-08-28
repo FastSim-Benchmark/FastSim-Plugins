@@ -256,7 +256,8 @@ class ConsoleSnapshot:
                 for key in ("sim_time_s", "simulation_time_s"):
                     value = container.get(key)
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
-                        return float(value)
+                        result = float(value)
+                        return result if math.isfinite(result) else None
         return None
 
     @property
@@ -266,7 +267,8 @@ class ConsoleSnapshot:
                 for key in ("fps", "physics_fps", "render_fps"):
                     value = container.get(key)
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
-                        return float(value)
+                        result = float(value)
+                        return result if math.isfinite(result) else None
         return None
 
 

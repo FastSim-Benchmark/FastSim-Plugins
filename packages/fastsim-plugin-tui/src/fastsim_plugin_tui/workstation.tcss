@@ -50,6 +50,11 @@ Screen {
     color: #edc675;
 }
 
+#connection-status.-error {
+    background: #3b2024;
+    color: #ff9da3;
+}
+
 #connection-status.-offline {
     background: #252d37;
     color: #9aa7b5;
@@ -91,6 +96,10 @@ Screen {
 
 #activity-message.-success {
     color: #79d6b2;
+}
+
+#compact-view-menu {
+    display: none;
 }
 
 TabbedContent {
@@ -360,6 +369,45 @@ RichLog {
     content-align: left middle;
 }
 
+#camera-toolbar,
+#control-trajectory-options {
+    height: 5;
+    align-vertical: middle;
+}
+
+#camera-select {
+    width: 28;
+    min-width: 18;
+}
+
+#camera-id {
+    width: 1fr;
+    min-width: 16;
+}
+
+#camera-start {
+    width: 17;
+}
+
+#camera-stop {
+    width: 16;
+}
+
+#control-dt {
+    width: 20;
+    min-width: 14;
+}
+
+#control-preempt {
+    width: 18;
+    min-width: 14;
+}
+
+#control-timeout {
+    width: 1fr;
+    min-width: 14;
+}
+
 #joint-path {
     height: 9;
 }
@@ -386,6 +434,16 @@ RichLog {
     height: 9;
     overflow: auto;
     margin-top: 1;
+}
+
+#cancel-operation-id {
+    width: 1fr;
+    min-width: 16;
+}
+
+#inspect-operation,
+#cancel-operation {
+    width: 12;
 }
 
 #plugin-table {
@@ -430,34 +488,44 @@ Screen.-compact #connection-status {
 }
 
 Screen.-compact #connection {
-    height: 6;
-    layout: grid;
-    grid-size: 2 2;
-    grid-columns: 1fr 21;
-    grid-rows: 3 3;
+    height: 3;
+    layout: horizontal;
 }
 
-Screen.-compact #connection Input,
-Screen.-compact #connection Button {
-    width: 100%;
+Screen.-compact #url {
+    width: 1fr;
     margin-right: 0;
 }
 
 Screen.-compact #connect {
-    column-span: 2;
+    width: 20;
+    min-width: 14;
+    margin-left: 1;
 }
 
 Screen.-compact #token {
-    width: 100%;
+    display: none;
 }
 
 Screen.-compact #activity-message {
-    height: 2;
+    height: 1;
     padding: 0 1;
 }
 
+Screen.-compact #compact-view-menu {
+    display: block;
+    height: 3;
+    width: 1fr;
+    margin: 0 1;
+    content-align: left middle;
+}
+
+Screen.-compact Tabs {
+    display: none;
+}
+
 Screen.-compact TabPane {
-    padding: 1;
+    padding: 0 1;
 }
 
 Screen.-compact #lifecycle-toolbar {
@@ -529,6 +597,7 @@ Screen.-compact #scene-detail {
 
 Screen.-compact #camera-select {
     width: 1fr;
+    min-width: 12;
 }
 
 Screen.-compact #camera-id {
@@ -545,19 +614,33 @@ ConfirmScreen {
 }
 
 #confirm-box {
-    width: 68;
+    width: 90%;
+    max-width: 68;
     height: auto;
+    min-height: 8;
+    max-height: 80%;
     padding: 1 2;
     background: #121a23;
     border: solid #b28b46;
 }
 
-#confirm-message {
+#confirm-message-scroll {
+    width: 1fr;
+    height: auto;
+    max-height: 10;
+    overflow-x: auto;
+    overflow-y: auto;
     margin-bottom: 1;
+}
+
+#confirm-message {
+    width: 1fr;
+    height: auto;
 }
 
 #confirm-actions {
     height: 3;
+    min-height: 3;
     align-horizontal: right;
 }
 
@@ -571,14 +654,53 @@ HelpScreen {
 }
 
 #help-box {
-    width: 86;
-    max-width: 94%;
-    height: 29;
+    width: 92%;
+    max-width: 86;
+    height: 80%;
+    min-height: 12;
+    max-height: 29;
     padding: 1 2;
     background: #121a23;
     border: solid #456170;
 }
 
+#help-content {
+    height: 1fr;
+    overflow-y: auto;
+}
+
 #help-close {
-    dock: bottom;
+    height: 3;
+}
+
+CompactNavigationScreen {
+    align: center middle;
+    background: #05080b 72%;
+}
+
+#compact-nav-box {
+    width: 80%;
+    max-width: 48;
+    height: 90%;
+    min-height: 14;
+    max-height: 24;
+    padding: 0 1;
+    background: #121a23;
+    border: solid #456170;
+}
+
+#compact-nav-title {
+    height: 2;
+    color: #9aa8b7;
+    text-style: bold;
+}
+
+#compact-nav-options {
+    height: 1fr;
+    background: #0e151e;
+    border: solid #2a3948;
+}
+
+#compact-nav-close {
+    height: 3;
 }

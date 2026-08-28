@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-tui"
-version = "0.1.1"
+version = "0.1.2"
 description = "Independent terminal control plane for FastSim HTTP Server"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -25,6 +25,7 @@ fastsim-tui = "fastsim_plugin_tui.cli:main"
 test = [
   "pytest>=8.3,<9",
   "pytest-asyncio>=0.24,<1",
+  "pytest-textual-snapshot>=1.1,<2",
 ]
 
 [tool.hatch.build.targets.wheel]

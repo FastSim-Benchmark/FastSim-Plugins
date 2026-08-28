@@ -40,7 +40,7 @@ class FastSimHttpClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.config = config
-        headers = {"Accept": "application/json", "User-Agent": "fastsim-tui/0.1.1"}
+        headers = {"Accept": "application/json", "User-Agent": "fastsim-tui/0.1.2"}
         token = config.token_value()
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -193,7 +193,9 @@ class FastSimHttpClient:
         )
 
     async def process_metrics(self) -> JsonObject:
-        return await self.get_json("/api/v1/metrics/process", attempts=1)
+        value = await self.get_json("/api/v1/metrics/process", attempts=1)
+        _validate_consumed_metrics(value)
+        return value
 
     async def logs(self, *, after_sequence: int = 0, limit: int = 200) -> JsonObject:
         return await self.get_json(
@@ -324,8 +326,7 @@ class FastSimHttpClient:
             tick = int(headers["x-fastsim-tick"])
         except (KeyError, ValueError) as exc:
             raise ProtocolFailure("camera response is missing valid FastSim frame headers") from exc
-        sim_time_value = headers.get("x-fastsim-sim-time-s")
-        sim_time_s = float(sim_time_value) if sim_time_value is not None else None
+        sim_time_s = _optional_finite_header_float(headers, "x-fastsim-sim-time-s")
         return EncodedCameraFrame(
             entity_id=headers.get("x-fastsim-entity-id", entity_id),
             media_type=expected_media,
@@ -351,8 +352,7 @@ class FastSimHttpClient:
             tick = int(headers["x-fastsim-tick"])
         except (KeyError, ValueError) as exc:
             raise ProtocolFailure("camera response is missing valid FastSim frame headers") from exc
-        sim_time_value = headers.get("x-fastsim-sim-time-s")
-        sim_time_s = float(sim_time_value) if sim_time_value is not None else None
+        sim_time_s = _optional_finite_header_float(headers, "x-fastsim-sim-time-s")
         return CameraFrame(
             entity_id=headers.get("x-fastsim-entity-id", entity_id),
             width=width,
@@ -442,39 +442,43 @@ def _read_bounded_utf8(path: Path, maximum: int) -> str:
 
 def _decode_json_object(payload: bytes) -> JsonObject:
     try:
-        value: Any = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        value: Any = json.loads(payload, parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
         raise ProtocolFailure("response is not valid UTF-8 JSON") from exc
-    _validate_json(value)
     if not isinstance(value, dict):
         raise ProtocolFailure("response JSON root must be an object")
     return cast(JsonObject, value)
 
 
-def _validate_json(value: object, *, depth: int = 0, budget: list[int] | None = None) -> None:
-    if depth > 20:
-        raise ProtocolFailure("response JSON exceeds the nesting limit")
-    remaining = [100_000] if budget is None else budget
-    remaining[0] -= 1
-    if remaining[0] < 0:
-        raise ProtocolFailure("response JSON exceeds the item limit")
-    if value is None or type(value) in {bool, int, str}:
-        return
-    if type(value) is float:
-        if not math.isfinite(value):
-            raise ProtocolFailure("response JSON contains a non-finite number")
-        return
-    if isinstance(value, list):
-        for item in value:
-            _validate_json(item, depth=depth + 1, budget=remaining)
-        return
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise ProtocolFailure("response JSON contains a non-string key")
-            _validate_json(item, depth=depth + 1, budget=remaining)
-        return
-    raise ProtocolFailure("response contains a value outside the JSON data model")
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _optional_finite_header_float(headers: httpx.Headers, name: str) -> float | None:
+    raw = headers.get(name)
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ProtocolFailure(f"camera response has an invalid {name} header") from exc
+    if not math.isfinite(value):
+        raise ProtocolFailure(f"camera response has a non-finite {name} header")
+    return value
+
+
+def _validate_consumed_metrics(value: JsonObject) -> None:
+    pid = value.get("pid")
+    if pid is not None and (type(pid) is not int or pid < 0):
+        raise ProtocolFailure("process metrics pid must be a non-negative integer")
+    for key in ("cpu_percent", "rss_bytes", "gpu_memory_bytes"):
+        raw = value.get(key)
+        if raw is None:
+            continue
+        if not isinstance(raw, (int, float)) or isinstance(raw, bool) or not math.isfinite(float(raw)):
+            raise ProtocolFailure(f"process metrics {key} must be a finite number")
+        if key.endswith("_bytes") and float(raw) < 0.0:
+            raise ProtocolFailure(f"process metrics {key} cannot be negative")
 
 
 def _api_failure(status: int, payload: bytes) -> ApiFailure:

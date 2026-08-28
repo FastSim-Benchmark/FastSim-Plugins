@@ -17,7 +17,7 @@ from .config import ClientConfig
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fastsim-tui",
-        description="Independent realtime Textual workstation for FastSim Server 0.7.6",
+        description="Independent Textual workstation for FastSim HTTP and realtime protocols",
     )
     parser.add_argument("--url", default=os.environ.get("FASTSIM_SERVER_URL", "http://127.0.0.1:8000"))
     token_group = parser.add_mutually_exclusive_group()

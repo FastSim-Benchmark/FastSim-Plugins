@@ -12,6 +12,7 @@ from fastsim_plugin_tui.client import FastSimHttpClient
 from fastsim_plugin_tui.config import ClientConfig
 from fastsim_plugin_tui.errors import ApiFailure, ProtocolFailure, TransportFailure
 from fastsim_plugin_tui.models import (
+    ConsoleSnapshot,
     ControlFrameInput,
     JointPathInput,
     PhysicalTrackInput,
@@ -38,7 +39,7 @@ async def test_connect_validates_protocol_and_auth(fake_server: FakeFastSimServe
         assert client.stats.started == 3
         assert 1 <= client.stats.max_in_flight <= 3
     assert all(request.headers["Authorization"] == "Bearer secret" for request in fake_server.requests)
-    assert all(request.headers["User-Agent"] == "fastsim-tui/0.1.1" for request in fake_server.requests)
+    assert all(request.headers["User-Agent"] == "fastsim-tui/0.1.2" for request in fake_server.requests)
 
 
 async def test_protocol_mismatch_fails_closed() -> None:
@@ -190,6 +191,38 @@ async def test_timeout_and_response_limit_are_enforced() -> None:
     async with FastSimHttpClient(bounded, transport=httpx.MockTransport(large)) as client:
         with pytest.raises(ProtocolFailure):
             await client.get_json("/large")
+
+
+async def test_consumed_metrics_and_camera_time_reject_non_finite_values() -> None:
+    async def metrics(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/metrics/process":
+            return httpx.Response(200, content=b'{"pid":1,"cpu_percent":1e999,"rss_bytes":10}')
+        if request.url.path == "/api/v1/cameras/sensors.front/jpeg":
+            return httpx.Response(
+                200,
+                content=b"jpeg",
+                headers={
+                    "Content-Type": "image/jpeg",
+                    "X-FastSim-Width": "1",
+                    "X-FastSim-Height": "1",
+                    "X-FastSim-Generation": "1",
+                    "X-FastSim-Tick": "1",
+                    "X-FastSim-Sim-Time-S": "inf",
+                },
+            )
+        return httpx.Response(500)
+
+    async with FastSimHttpClient(
+        ClientConfig(base_url="http://server.test"), transport=httpx.MockTransport(metrics)
+    ) as client:
+        with pytest.raises(ProtocolFailure, match="cpu_percent"):
+            await client.process_metrics()
+        with pytest.raises(ProtocolFailure, match="non-finite"):
+            await client.camera_encoded("sensors.front")
+
+    snapshot = ConsoleSnapshot(state={"state": {"sim_time_s": float("inf"), "fps": float("nan")}})
+    assert snapshot.sim_time_s is None
+    assert snapshot.fps is None
 
 
 async def test_api_error_is_structured() -> None:
