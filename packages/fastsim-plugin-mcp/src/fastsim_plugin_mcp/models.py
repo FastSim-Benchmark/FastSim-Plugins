@@ -580,7 +580,9 @@ class SetEntityPoseRequest(SceneMutationRequest):
 
 
 class AttachEntityRequest(SceneMutationRequest):
-    child_entity_id: SceneEntityId = Field(description="Existing rigid child entity to attach.")
+    child_entity_id: SceneEntityId = Field(
+        description="Existing rigid or articulated child entity to attach."
+    )
     parent_entity_id: SceneEntityId = Field(description="Existing rigid or articulated parent entity.")
     parent_link_name: SceneCommandId | None = Field(
         default=None,
@@ -588,7 +590,7 @@ class AttachEntityRequest(SceneMutationRequest):
     )
     child_link_name: SceneCommandId | None = Field(
         default=None,
-        description="Optional child Link; omit for an ordinary rigid object.",
+        description="Optional articulated child Link; omit for an ordinary rigid object or root body.",
     )
     attachment_id: SceneCommandId | None = Field(
         default=None,
@@ -623,7 +625,7 @@ class AttachEntityRequest(SceneMutationRequest):
 
 
 class DetachEntityRequest(SceneMutationRequest):
-    child_entity_id: SceneEntityId = Field(description="Rigid child entity currently attached.")
+    child_entity_id: SceneEntityId = Field(description="Rigid or articulated child entity currently attached.")
     attachment_id: SceneCommandId = Field(description="attachment_id returned by fastsim_attach_entity.")
 
 

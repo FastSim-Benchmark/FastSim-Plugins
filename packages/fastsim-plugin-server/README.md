@@ -448,8 +448,8 @@ command service and do not require planning reads.
 | `GET /api/v1/scene/catalog` | Filtered static entity/link/articulation catalog |
 | `GET /api/v1/scene/state` | Filtered dynamic scene state |
 | `POST /api/v1/scene/entities/{entity_id}/pose` | Set one existing entity's world pose |
-| `POST /api/v1/scene/entities/{entity_id}/attachments` | Fix one rigid child to a rigid/articulated parent and return `attachment_id` |
-| `POST /api/v1/scene/entities/{entity_id}/attachments/{attachment_id}/detach` | Remove one attachment without teleporting or zeroing the child |
+| `POST /api/v1/scene/entities/{entity_id}/attachments` | Fix one rigid body or articulation link to another physical endpoint and return `attachment_id` |
+| `POST /api/v1/scene/entities/{entity_id}/attachments/{attachment_id}/detach` | Remove one attachment without resetting the child articulation |
 | `POST /api/v1/scene/entities/{entity_id}/drags` | Begin one drag transaction and return its `drag_id` |
 | `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/updates` | Move an active drag to a world pose |
 | `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/end` | End an active drag |

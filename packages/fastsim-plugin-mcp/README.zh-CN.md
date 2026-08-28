@@ -168,8 +168,8 @@ schema 来源。
 | `fastsim_launch_catalog_run` | 启动根别名；安全相对 `.yaml`、`.yml`、`.json` 或 `.toml` 配置；`target_state`：`open`、`prepared` 或 `running` | 检查配置写能力及 `/api/v1/launch` 公布的别名；不允许任意主机路径 |
 | `fastsim_launch_config` | 不超过 1 MiB 的完整独立 YAML、JSON 或 TOML 文本；可移植文件名；`target_state`：`open`、`prepared` 或 `running` | 检查配置写、上传能力及 Server 公布的字节上限；仍由正常 FastSim 编译器做最终校验 |
 | `fastsim_set_entity_pose` | 已有 `entity_id`；世界坐标 `xyz_m`；默认单位四元数 `quat_xyzw`；可选 `generation`、`command_id` 和 deadline | 检查公开位姿能力；MCP 自动处理可替换 Server 槽位的 generation 围栏 |
-| `fastsim_attach_entity` | 刚体 child；刚体或铰接 parent；可选 parent/child link 与相对位姿 | 创建固定物理关系并返回 `attachment_id` |
-| `fastsim_detach_entity` | 刚体 child 和上一步返回的 `attachment_id` | 解除关系，不传送物体也不清零速度 |
+| `fastsim_attach_entity` | 刚体或铰接体 child；刚体或铰接 parent；可选 parent/child link 与相对位姿 | 创建固定物理关系并返回 `attachment_id` |
+| `fastsim_detach_entity` | 刚体或铰接体 child 和上一步返回的 `attachment_id` | 解除关系，不重置 child 铰接状态 |
 | `fastsim_begin_entity_drag` | 已有 `entity_id`；世界坐标抓取点；可选 `generation`、`command_id`、`drag_id` 和 deadline | 返回 Core `drag_id`；检查公开拖拽能力并自动处理所需槽位围栏 |
 | `fastsim_update_entity_drag` | 已有 `entity_id`；上一步返回的 `drag_id`；世界位姿；可选 generation、命令标识和 deadline | 向同一条 Core 拖拽事务转发一次更新 |
 | `fastsim_end_entity_drag` | 已有 `entity_id`；返回的 `drag_id`；可选 generation、命令标识和 deadline | 正常结束 Core 拖拽事务 |

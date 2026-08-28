@@ -274,7 +274,7 @@ class SetEntityPoseRequest(SceneCommandRequest):
 
 
 class AttachEntityRequest(SceneCommandRequest):
-    """Create one fixed physical relation between already-loaded entities."""
+    """Create one fixed relation between rigid-body or articulation-link endpoints."""
 
     parent_entity_id: SceneEntityId
     parent_link_name: SceneCommandId | None = None
