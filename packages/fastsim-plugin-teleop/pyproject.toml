@@ -4,18 +4,18 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-teleop"
-version = "0.2.7"
+version = "0.2.8"
 description = "FastSim Teleop Host with installable Driver and Mapping SPIs"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim==0.1.0a15",
-  "fastsim-control-producer-kit==0.2.7",
-  "fastsim-control-source-spi==0.1.0",
-  "fastsim-teleop-driver-spi==0.1.0",
-  "fastsim-teleop-mapping-spi==0.1.0",
+  "fastsim>=0.1.0a15,<0.2",
+  "fastsim-control-producer-kit>=0.2.7,<0.3",
+  "fastsim-control-source-spi>=0.1.0,<0.2",
+  "fastsim-teleop-driver-spi>=0.1.0,<0.2",
+  "fastsim-teleop-mapping-spi>=0.1.0,<0.2",
 ]
 
 [project.entry-points."fastsim.components"]
@@ -28,7 +28,7 @@ dependencies = [
 packages = ["src/fastsim_plugin_teleop"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+include = ["/CHANGELOG.md", "/README.md", "/pyproject.toml", "/src", "/tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -43,7 +43,7 @@ from .models import (
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.1.3"
+SERVER_VERSION: Final = "0.1.4"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -1110,11 +1110,15 @@ async def _capture_debug_section(
     except FastSimClientError as error:
         return name, None, error.as_dict()
     except Exception:
-        return name, None, {
-            "code": "debug_section_failed",
-            "message": "the diagnostic section could not be collected",
-            "retryable": True,
-        }
+        return (
+            name,
+            None,
+            {
+                "code": "debug_section_failed",
+                "message": "the diagnostic section could not be collected",
+                "retryable": True,
+            },
+        )
 
 
 __all__ = (

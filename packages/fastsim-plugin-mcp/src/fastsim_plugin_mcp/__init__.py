@@ -3,7 +3,7 @@
 from .client import FastSimHttpClient, HttpClientSettings
 from .server import create_mcp_server
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 __all__ = (
     "FastSimHttpClient",

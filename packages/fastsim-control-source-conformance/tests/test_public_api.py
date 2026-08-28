@@ -31,7 +31,7 @@ def _spec(**overrides: str) -> InstalledControlSourceSpec:
 def test_public_version_and_locked_provenance() -> None:
     spec = _spec()
 
-    assert __version__ == "0.1.7"
+    assert __version__ == "0.1.8"
     assert spec.provenance.distribution == "fastsim-conformance-fixture"
     assert spec.provenance.distribution_version == "1.0.0"
     assert spec.provenance.entry_point == "fixture.control-source"

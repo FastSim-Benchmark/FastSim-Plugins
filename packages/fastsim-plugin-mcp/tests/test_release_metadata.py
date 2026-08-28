@@ -1,0 +1,18 @@
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+
+def test_release_metadata_uses_bounded_optional_server_dependency_trains() -> None:
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+    assert project["version"] == "0.1.4"
+    assert project["optional-dependencies"]["server"] == [
+        "fastsim>=0.1.0a15,<0.2",
+        "fastsim-plugin-server>=0.7.6,<0.8",
+    ]
+    assert project["optional-dependencies"]["test"][1:3] == [
+        "fastsim>=0.1.0a15,<0.2",
+        "fastsim-plugin-server>=0.7.6,<0.8",
+    ]

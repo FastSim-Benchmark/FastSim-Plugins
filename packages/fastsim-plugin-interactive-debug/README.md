@@ -1,7 +1,7 @@
 # FastSim Interactive Debug
 
 `fastsim-plugin-interactive-debug` is the official, local interactive-debugging
-package for FastSim 0.1.0a15. It provides two deliberately separate public
+package for the FastSim `>=0.1.0a15,<0.2` compatible Core train. It provides two deliberately separate public
 surfaces:
 
 - a disabled-by-default managed `interface` plugin that observes bounded Run,
@@ -23,8 +23,8 @@ other task semantics.
 Python 3.11 and 3.12 are supported:
 
 ```bash
-python -m pip install "fastsim==0.1.0a15" \
-  "fastsim-plugin-interactive-debug==0.1.1"
+python -m pip install "fastsim>=0.1.0a15,<0.2" \
+  "fastsim-plugin-interactive-debug==0.1.2"
 ```
 
 From source:

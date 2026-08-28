@@ -7,10 +7,13 @@ def test_project_metadata_is_release_locked_and_does_not_claim_a_runtime_plugin(
     root = Path(__file__).resolve().parents[1]
     metadata = (root / "pyproject.toml").read_text(encoding="utf-8")
 
-    assert 'version = "0.1.7"' in metadata
+    assert 'version = "0.1.8"' in metadata
     assert 'authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]' in metadata
-    assert 'dependencies = ["fastsim==0.1.0a15"]' in metadata
-    assert 'include = ["/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]' in metadata
+    assert 'dependencies = ["fastsim>=0.1.0a15,<0.2"]' in metadata
+    assert (
+        'include = ["/CHANGELOG*.md", "/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]'
+        in metadata
+    )
     assert '[project.entry-points."fastsim.plugins"]' not in metadata
     assert '[project.entry-points."fastsim.components"]' not in metadata
 

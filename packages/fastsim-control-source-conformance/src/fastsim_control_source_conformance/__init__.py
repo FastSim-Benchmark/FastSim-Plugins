@@ -20,7 +20,7 @@ from fastsim.plugins import (
 )
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-__version__ = "0.1.7"
+__version__ = "0.1.8"
 
 
 @dataclass(frozen=True, slots=True)

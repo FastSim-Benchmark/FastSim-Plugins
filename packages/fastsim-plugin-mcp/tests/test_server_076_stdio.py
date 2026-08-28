@@ -18,6 +18,8 @@ from fastsim_plugin_server import LaunchMaterial, LaunchRoot, RgbFrame, ServerSe
 from fastsim_plugin_server import __version__ as server_version
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
 from PIL import Image
 
 
@@ -318,9 +320,9 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, object])
 
 
 @pytest.mark.asyncio
-async def test_every_tool_over_server_076_http_and_real_mcp_stdio(tmp_path: Path) -> None:
-    assert fastsim.__version__ == "0.1.0a15"
-    assert server_version == "0.7.6"
+async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_path: Path) -> None:
+    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a15,<0.2")
+    assert Version(server_version) in SpecifierSet(">=0.7.6,<0.8")
     launch_root = tmp_path / "configs"
     output_root = tmp_path / "outputs"
     launch_root.mkdir()
@@ -459,9 +461,7 @@ async def test_every_tool_over_server_076_http_and_real_mcp_stdio(tmp_path: Path
                         "objects.block",
                         "robots.droid",
                     }
-                    inspected = _tool_data(
-                        await invoke("fastsim_inspect_entity", {"entity_id": "objects.block"})
-                    )
+                    inspected = _tool_data(await invoke("fastsim_inspect_entity", {"entity_id": "objects.block"}))
                     assert inspected["entity_id"] == "objects.block"
                     robot = _tool_data(await invoke("fastsim_robot_state", {"entity_id": "robots.droid"}))
                     assert robot["articulation_state"]["positions"] == [0.25]
@@ -479,9 +479,7 @@ async def test_every_tool_over_server_076_http_and_real_mcp_stdio(tmp_path: Path
                         assert image.format == "PNG"
                         assert image.mode == "RGB"
                         assert image.size == (2, 2)
-                        assert image.tobytes() == bytes(
-                            (255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255)
-                        )
+                        assert image.tobytes() == bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255))
                     assert _tool_data(screenshot)["byte_size"] == len(png)
 
                     transform = _tool_data(
@@ -540,9 +538,7 @@ async def test_every_tool_over_server_076_http_and_real_mcp_stdio(tmp_path: Path
                     )
                     joint_id = joint["operation_id"]
                     assert isinstance(joint_id, str)
-                    operation = _tool_data(
-                        await invoke("fastsim_operation_status", {"operation_id": joint_id})
-                    )
+                    operation = _tool_data(await invoke("fastsim_operation_status", {"operation_id": joint_id}))
                     assert operation["operation_id"] == joint_id
                     operations = _tool_data(await invoke("fastsim_list_operations", {"limit": 100}))
                     assert any(item["operation_id"] == joint_id for item in operations["operations"])

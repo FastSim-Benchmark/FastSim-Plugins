@@ -53,7 +53,7 @@ def _register_test_config_component(
     )
 
 
-def test_catalog_preserves_released_hosts_and_publishes_a15_host() -> None:
+def test_catalog_preserves_released_hosts_and_publishes_compatible_host() -> None:
     index = component_index()
     shell_manifest = index.with_name("model-0.1.0.yaml")
     earlier_host_manifest = index.with_name("model-0.2.0.yaml")
@@ -63,6 +63,7 @@ def test_catalog_preserves_released_hosts_and_publishes_a15_host() -> None:
     a10_archive_manifest = index.with_name("model-0.2.4.yaml")
     a11_archive_manifest = index.with_name("model-0.2.5.yaml")
     a12_archive_manifest = index.with_name("model-0.2.6.yaml")
+    a15_archive_manifest = index.with_name("model-0.2.7.yaml")
     host_manifest = index.with_name("model.yaml")
     shell_digest = hashlib.sha256(shell_manifest.read_bytes()).hexdigest()
     earlier_host_digest = hashlib.sha256(earlier_host_manifest.read_bytes()).hexdigest()
@@ -72,6 +73,7 @@ def test_catalog_preserves_released_hosts_and_publishes_a15_host() -> None:
     a10_archive_digest = hashlib.sha256(a10_archive_manifest.read_bytes()).hexdigest()
     a11_archive_digest = hashlib.sha256(a11_archive_manifest.read_bytes()).hexdigest()
     a12_archive_digest = hashlib.sha256(a12_archive_manifest.read_bytes()).hexdigest()
+    a15_archive_digest = hashlib.sha256(a15_archive_manifest.read_bytes()).hexdigest()
     host_digest = hashlib.sha256(host_manifest.read_bytes()).hexdigest()
     assert shell_digest == "c63a995bc3a1073a85a9ad12d7b851e27b8da13db5bfe576f2568661686369c3"
     assert earlier_host_digest == "ec7f63fb2577cff46427e3bd9cc16bfca3facce04d84f4b32de0472dbc5c5b98"
@@ -81,9 +83,10 @@ def test_catalog_preserves_released_hosts_and_publishes_a15_host() -> None:
     assert a10_archive_digest == "7112b1d4fe9e1d3739cf0ec7c2415ae3598be1d4bfb235d5d6bad3314f759848"
     assert a11_archive_digest == "908b0082c4b8541cf7898a7bf3f9175a9f2e608334a67aea70312a42c379f01a"
     assert a12_archive_digest == "b1a1c1bcfd429e02a5ec3449e2659f8540bd4bf21eb5a9ee5d1f653b06bb41d7"
-    assert host_digest == "753192bf69cb23e2acbb979b1b1970433f9ad0107f7e7ff78775f9d439016e5d"
+    assert a15_archive_digest == "753192bf69cb23e2acbb979b1b1970433f9ad0107f7e7ff78775f9d439016e5d"
+    assert host_digest == "3c6f335a1165a660cd27c50b4de39a40b6e66d2465f9877d1998b591f3f18f4f"
     text = index.read_text(encoding="utf-8")
-    assert "stable: 0.2.7" in text
+    assert "stable: 0.2.8" in text
     assert all(
         digest in text
         for digest in (
@@ -95,16 +98,17 @@ def test_catalog_preserves_released_hosts_and_publishes_a15_host() -> None:
             a10_archive_digest,
             a11_archive_digest,
             a12_archive_digest,
+            a15_archive_digest,
             host_digest,
         )
     )
 
 
-def test_factory_and_manifest_publish_the_same_a15_host_release() -> None:
+def test_factory_and_manifest_publish_the_same_compatible_host_release() -> None:
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/model"
-    assert descriptor.plugin_version == "0.2.7"
+    assert descriptor.plugin_version == "0.2.8"
     path = component_index().with_name("model.yaml").resolve()
     parsed = load_config_file(path)
     manifest = ComponentManifest.from_mapping(
@@ -113,7 +117,7 @@ def test_factory_and_manifest_publish_the_same_a15_host_release() -> None:
         provider="fastsim-plugin-model",
     )
     assert manifest.identity == "plugin://fastsim/model"
-    assert str(manifest.version) == "0.2.7"
+    assert str(manifest.version) == "0.2.8"
 
 
 def test_current_manifest_compiles_with_the_real_core_config_compiler(tmp_path: Path) -> None:

@@ -17,13 +17,13 @@ def test_manifest_digest_index_and_factory_are_one_release_identity() -> None:
     manifest_path = index.with_name("interactive-debug.yaml")
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     index_text = index.read_text(encoding="utf-8")
-    assert "stable: 0.1.1" in index_text
+    assert "stable: 0.1.2" in index_text
     assert digest in index_text
 
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/interactive-debug"
-    assert descriptor.plugin_version == "0.1.1"
+    assert descriptor.plugin_version == "0.1.2"
     assert descriptor.api_version == "fastsim-plugin-runtime/1"
 
 
@@ -36,18 +36,18 @@ def test_manifest_satisfies_current_fastsim_component_contract() -> None:
         provider="fastsim-plugin-interactive-debug",
     )
     assert manifest.identity == "plugin://fastsim/interactive-debug"
-    assert str(manifest.version) == "0.1.1"
+    assert str(manifest.version) == "0.1.2"
     text = path.read_text(encoding="utf-8")
     assert "enabled: false" in text
     assert "required: []" in text
     assert "fastsim-plugin-runtime/1" in text
 
 
-def test_project_metadata_preserves_author_and_exact_core_dependency() -> None:
+def test_project_metadata_preserves_author_and_bounded_core_dependency() -> None:
     root = Path(__file__).resolve().parents[1]
     metadata = (root / "pyproject.toml").read_text(encoding="utf-8")
     assert 'authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]' in metadata
-    assert "fastsim==0.1.0a15" in metadata
+    assert "fastsim>=0.1.0a15,<0.2" in metadata
 
 
 def test_disabled_factory_passes_current_core_plugin_conformance() -> None:

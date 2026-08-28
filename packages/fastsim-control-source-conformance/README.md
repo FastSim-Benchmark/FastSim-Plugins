@@ -10,10 +10,11 @@ task cleanup. It is a test helper, not a runtime plugin.
 
 ## Install
 
-The release is pinned to the Core contract it tests:
+The release accepts the compatible FastSim `>=0.1.0a15,<0.2` contract train. The
+conformance check still selects the plugin distribution and entry point exactly:
 
 ```bash
-python -m pip install fastsim-control-source-conformance==0.1.7
+python -m pip install fastsim-control-source-conformance==0.1.8
 ```
 
 For local development in this repository:

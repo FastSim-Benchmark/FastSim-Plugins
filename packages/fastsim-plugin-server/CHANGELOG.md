@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.7.7 - 2026-08-28
+
+- Replace the exact Core alpha pin with the bounded compatible range
+  `fastsim>=0.1.0a15,<0.2`.
+- Keep `fastsim-http/1`, runtime behavior, and the next Core minor line as an
+  explicit compatibility review boundary.
+
 ## 0.7.6 - 2026-08-28
 
 - Preserve integer log cursors with an explicit internal entry type instead of

@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-interactive-debug"
-version = "0.1.1"
+version = "0.1.2"
 description = "Demand-activated interactive debugging for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
-dependencies = ["fastsim==0.1.0a15"]
+dependencies = ["fastsim>=0.1.0a15,<0.2"]
 
 [project.optional-dependencies]
 dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1"]
@@ -25,7 +25,7 @@ dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1"]
 packages = ["src/fastsim_plugin_interactive_debug"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]
+include = ["/CHANGELOG*.md", "/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers"

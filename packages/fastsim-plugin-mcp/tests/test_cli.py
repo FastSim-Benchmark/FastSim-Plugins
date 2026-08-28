@@ -45,9 +45,7 @@ def test_setup_json_prints_one_ready_to_paste_configuration(
     assert entry["command"] == "/opt/fastsim/bin/fastsim-mcp"
     assert entry["args"] == []
     assert entry["env"]["FASTSIM_HTTP_URL"] == "http://127.0.0.1:8000"
-    assert entry["env"]["FASTSIM_MCP_AUDIT_LOG"] == str(
-        (tmp_path / "state" / "fastsim" / "mcp-audit.jsonl").resolve()
-    )
+    assert entry["env"]["FASTSIM_MCP_AUDIT_LOG"] == str((tmp_path / "state" / "fastsim" / "mcp-audit.jsonl").resolve())
     assert "fastsim-server run.yaml" in captured.err
 
 
@@ -110,7 +108,7 @@ def test_doctor_reports_a_short_success_summary(
     main(["doctor", "--no-client-check"])
 
     output = capsys.readouterr().out
-    assert "[PASS] FastSim MCP 0.1.3 loaded 27 tool schemas" in output
+    assert "[PASS] FastSim MCP 0.1.4 loaded 27 tool schemas" in output
     assert "[PASS] Audit log is writable" in output
     assert "[PASS] Protocol fastsim-http/1" in output
     assert "[PASS] Authority operator" in output

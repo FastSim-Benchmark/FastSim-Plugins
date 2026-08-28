@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   plugin://fastsim/teleop:
-    stable: 0.2.7
+    stable: 0.2.8
     releases:
       0.1.0:
         manifest: teleop-0.1.0.yaml
@@ -28,5 +28,8 @@ components:
         manifest: teleop-0.2.6.yaml
         sha256: 6f59fe64d8c0b7a467165bbfc8c2d8eede8ec5315c7c67419600d44f8b7d1af9
       0.2.7:
-        manifest: teleop.yaml
+        manifest: teleop-0.2.7.yaml
         sha256: 2169ec25836b415ee531441e84fb5c77fd8952db4d45613fec3d596af1ec38d5
+      0.2.8:
+        manifest: teleop.yaml
+        sha256: 2383878a2a6022bc4d1184a1242bfa00f0e745f36b564d335006a5c3f4138d0d

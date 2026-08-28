@@ -33,6 +33,20 @@ async def test_construction_and_close_perform_no_network_io() -> None:
 
 
 @pytest.mark.asyncio
+async def test_requests_identify_the_current_gateway_release() -> None:
+    seen_user_agent = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_user_agent
+        seen_user_agent = request.headers["user-agent"]
+        return httpx.Response(200, json={"api_version": "fastsim-http/1"})
+
+    async with FastSimHttpClient(transport=httpx.MockTransport(handler)) as client:
+        await client.request_json("GET", "/api/v1/capabilities")
+    assert seen_user_agent == "fastsim-plugin-mcp/0.1.4"
+
+
+@pytest.mark.asyncio
 async def test_bearer_auth_is_operator_configuration_and_errors_are_sanitized() -> None:
     seen_authorization = ""
 

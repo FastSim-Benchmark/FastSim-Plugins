@@ -9,10 +9,11 @@
 
 ## 安装
 
-每个版本都精确绑定它所验证的 FastSim Core 版本：
+本版本接受 FastSim `>=0.1.0a15,<0.2` 兼容契约列车；一致性检查仍会精确选择
+待测插件的发行版本和入口点：
 
 ```bash
-python -m pip install fastsim-control-source-conformance==0.1.7
+python -m pip install fastsim-control-source-conformance==0.1.8
 ```
 
 在本仓库中开发时：

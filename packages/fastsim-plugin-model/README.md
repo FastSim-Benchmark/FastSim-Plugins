@@ -1,7 +1,7 @@
 # FastSim Model Host
 
-`fastsim-plugin-model` `0.2.7` is the simulator-facing Host for model control
-sources on FastSim Core `0.1.0a15`. It separates model semantics and communication
+`fastsim-plugin-model` `0.2.8` is the simulator-facing Host for model control
+sources on the FastSim Core `>=0.1.0a15,<0.2` compatibility train. It separates model semantics and communication
 from simulation authority:
 
 ```text
@@ -13,7 +13,7 @@ FastSim ObservationView
   -> InferenceResponse
   -> installed Model Adapter
   -> ControlIntentBatch
-  -> Model Host + Control Producer Kit 0.2.7
+  -> Model Host + Control Producer Kit 0.2.x
   -> canonical FastSim ControlChunk
 ```
 
@@ -30,7 +30,7 @@ belongs in an independently installable Transport distribution.
 ## Install the reference vertical
 
 Install the Host, shared contracts, and deterministic remote reference into an
-environment containing `fastsim==0.1.0a15`:
+environment containing a compatible FastSim Core (`>=0.1.0a15,<0.2`):
 
 ```bash
 python -m pip install \
@@ -164,7 +164,7 @@ diagnostic only; deadline and control provenance use the Host's local receive ti
 Transport open, request, and close operations are bounded. A remote exit or timeout
 cancels only Model-owned execution and does not close a shared control session.
 
-FastSim Core `0.1.0a15` does not yet expose an awaitable progress threshold or a
+The compatible FastSim Core contract does not yet expose an awaitable progress threshold or a
 lightweight generation-change event to control producers. Consequently, progress
 uses bounded ticket polling, and a reset during an outstanding remote request is
 noticed when that request returns or reaches its inference deadline. This avoids

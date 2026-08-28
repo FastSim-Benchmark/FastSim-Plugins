@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-control-producer-kit"
-version = "0.2.7"
+version = "0.2.8"
 description = "Source-neutral asynchronous control-producer helpers for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -13,11 +13,11 @@ authors = [
   { name = "Hofee", email = "lexhofee@gmail.com" },
 ]
 dependencies = [
-  "fastsim==0.1.0a15",
+  "fastsim>=0.1.0a15,<0.2",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastsim_control_producer"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/README.md", "/pyproject.toml", "/src", "/tests"]
+include = ["/CHANGELOG.md", "/README.md", "/pyproject.toml", "/src", "/tests"]

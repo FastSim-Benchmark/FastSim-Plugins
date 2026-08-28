@@ -1,6 +1,7 @@
 # FastSim Interactive Debug
 
-`fastsim-plugin-interactive-debug` 是面向 FastSim 0.1.0a15 的官方本地交互调试包，
+`fastsim-plugin-interactive-debug` 是面向 FastSim `>=0.1.0a15,<0.2`
+兼容 Core 列车的官方本地交互调试包，
 包含两个刻意分开的公开接口：
 
 - 默认禁用的托管 `interface` 插件：只观察有界的 Run、插件事件和场景历史，不持有仿真权限；
@@ -16,8 +17,8 @@
 支持 Python 3.11 和 3.12：
 
 ```bash
-python -m pip install "fastsim==0.1.0a15" \
-  "fastsim-plugin-interactive-debug==0.1.1"
+python -m pip install "fastsim>=0.1.0a15,<0.2" \
+  "fastsim-plugin-interactive-debug==0.1.2"
 ```
 
 源码安装：
