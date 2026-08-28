@@ -7,8 +7,8 @@ for the public `fastsim-http/1` API. It lets an MCP host inspect and explicitly
 operate one separately hosted FastSim Run without embedding FastSim, a simulator
 backend, or an HTTP listener in the MCP process.
 
-This release supports `fastsim-plugin-server[kinematics]>=0.8.2,<0.9` and
-`fastsim[kinematics]>=0.1.0a18,<0.2` when the optional Server integration is installed.
+This release supports `fastsim-plugin-server[kinematics]>=0.8.3,<0.9` and
+`fastsim[kinematics]>=0.1.0a19,<0.2` when the optional Server integration is installed.
 The gateway uses only the Server's public HTTP contract. It does not import
 FastSim internals, inspect private application state, or bypass the Server's
 authority and lifecycle checks.

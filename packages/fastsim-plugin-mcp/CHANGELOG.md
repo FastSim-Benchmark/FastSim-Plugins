@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3 - 2026-08-29
+
+- Add tools to publish portable visualization primitives and metrics/events, read
+  bounded visualization snapshots, and clear selected layers.
+- Exercise the complete Agent workflow through real MCP stdio, Server HTTP, and an
+  active Isaac Lab Run, including pause, layout edit, step, resume, screenshot, and
+  overlay cleanup.
+
 ## 0.2.2 - 2026-08-28
 
 - Add `fastsim_deformable_state` for bounded whole-body bounds, centroid,

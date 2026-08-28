@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FastSim Visualizer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">FastSim <span>Visualizer</span></div>
+    <div class="run-facts">
+      <div><small>STATE</small><strong id="runState">Connecting</strong></div>
+      <div><small>TICK</small><strong id="tick">—</strong></div>
+      <div><small>SIM TIME</small><strong id="simTime">—</strong></div>
+      <div><small>FPS</small><strong id="fps">—</strong></div>
+      <div><small>RTF</small><strong id="rtf">—</strong></div>
+      <div><small>CPU</small><strong id="cpu">—</strong></div>
+      <div><small>MEMORY</small><strong id="memory">—</strong></div>
+      <div><small>GPU MEMORY</small><strong id="gpuMemory">—</strong></div>
+    </div>
+    <div class="operator-controls" aria-label="Run controls">
+      <button id="pauseRun" title="Pause physics after the current safe boundary">Pause</button>
+      <button id="resumeRun" title="Continue a paused simulation">Resume</button>
+      <button id="stepRun" title="Advance one physics tick while paused">Step</button>
+      <button id="resetRun" class="danger" title="Reset the active scene and advance its generation">Reset</button>
+    </div>
+    <div id="connection" class="connection">Connecting</div>
+  </header>
+
+  <main class="workbench">
+    <aside class="panel scene-panel">
+      <div class="panel-title"><span>Scene</span><span id="entityCount" class="count">0</span></div>
+      <input id="sceneFilter" class="filter" placeholder="Filter entities and joints">
+      <div id="sceneTree" class="scene-tree empty">No scene snapshot</div>
+    </aside>
+
+    <section class="center-stack">
+      <nav class="tabs" aria-label="Visualizer views">
+        <button class="tab active" data-view="overview">Overview</button>
+        <button class="tab" data-view="cameras">Cameras</button>
+        <button class="tab" data-view="metrics">Metrics</button>
+        <button class="tab" data-view="events">Events</button>
+      </nav>
+      <section id="overview" class="view active">
+        <div class="viewport-placeholder">
+          <div class="viewport-grid"></div>
+          <div class="viewport-message">
+            <strong>Native viewport active</strong>
+            <span>Debug geometry is rendered inside the simulator viewport.</span>
+          </div>
+          <div id="layerChips" class="layer-chips"></div>
+        </div>
+        <div class="diagnostic-strip">
+          <article><small>GEOMETRY</small><strong id="geometryCount">0</strong><span id="geometryBudget">within configured budget</span></article>
+          <article><small>METRICS</small><strong id="metricCount">0</strong><span>samples retained</span></article>
+          <article><small>EVENTS</small><strong id="eventCount">0</strong><span>timeline records</span></article>
+          <article><small>STATUS</small><strong id="errorState">Healthy</strong><span>latest collector state</span></article>
+        </div>
+      </section>
+      <section id="cameras" class="view">
+        <div id="cameraToolbar" class="toolbar camera-toolbar"></div>
+        <div id="cameraGrid" class="camera-grid"><div class="empty-state">Configure camera channels to monitor synchronized scene views.</div></div>
+      </section>
+      <section id="metrics" class="view">
+        <div class="toolbar"><select id="metricSelect"></select><span id="metricUnit">—</span></div>
+        <canvas id="metricChart"></canvas>
+        <div id="metricEmpty" class="empty-state">Publish a visualization metric to begin charting.</div>
+      </section>
+      <section id="events" class="view"><div id="eventList" class="event-list empty-state">No events</div></section>
+    </section>
+
+    <aside class="panel inspect-panel">
+      <div class="panel-title"><span>Inspector</span><span id="selectionKind" class="count">—</span></div>
+      <div id="inspector" class="inspector empty">Select an entity, joint, layer, or event.</div>
+      <div class="panel-title subsection"><span>Layers</span></div>
+      <div id="layers" class="layers empty">No active overlays</div>
+    </aside>
+  </main>
+
+  <footer class="timeline-shell">
+    <div class="timeline-header"><strong>Task timeline</strong><span id="rangeLabel">Live history</span></div>
+    <div id="timeline" class="timeline"><div class="timeline-empty">Mission events appear here as they run.</div></div>
+  </footer>
+  <div id="toast" class="toast"></div>
+  <div id="confirmModal" class="modal" hidden>
+    <div class="modal-card">
+      <small>RUN LIFECYCLE</small>
+      <h2>Reset this simulation?</h2>
+      <p>The scene returns to its initial state and old-generation overlays are cleared.</p>
+      <div class="modal-actions">
+        <button id="cancelReset">Cancel</button>
+        <button id="confirmReset" class="danger">Reset</button>
+      </div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

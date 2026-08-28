@@ -52,7 +52,7 @@ def binding(config_value: dict[str, object]) -> PluginBinding:
     component = freeze(
         {
             "identity": "plugin://fastsim/interactive-debug",
-            "version": "0.1.2",
+            "version": "0.1.3",
             "variant": "*",
             "manifest_sha256": "a" * 64,
         }

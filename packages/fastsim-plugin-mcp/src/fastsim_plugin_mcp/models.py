@@ -12,6 +12,7 @@ import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
+from fastsim_plugin_server.models import VisualizationPrimitiveRequest
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
 Identifier = Annotated[
@@ -656,6 +657,68 @@ class FinishEntityDragRequest(SceneMutationRequest):
     drag_id: SceneCommandId = Field(description="drag_id returned by fastsim_begin_entity_drag.")
 
 
+class VisualizationSnapshotRequest(StrictRequest):
+    layer: Identifier | None = None
+    group: Identifier | None = None
+    include_metrics: bool = True
+    include_events: bool = True
+
+
+class VisualizeRequest(MutationRequest):
+    primitives: list[VisualizationPrimitiveRequest] = Field(min_length=1, max_length=128)
+    event_id: SceneCommandId | None = None
+    generation: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    deadline_s: float | None = Field(default=None, gt=0.0, le=30.0)
+
+    @field_validator("deadline_s")
+    @classmethod
+    def finite_deadline(cls, value: float | None) -> float | None:
+        return _finite(value, "deadline_s")
+
+
+class ClearVisualizationRequest(MutationRequest):
+    layer: Identifier | None = None
+    group: Identifier | None = None
+    primitive_id: Identifier | None = None
+    generation: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    deadline_s: float | None = Field(default=None, gt=0.0, le=30.0)
+
+    @field_validator("deadline_s")
+    @classmethod
+    def finite_deadline(cls, value: float | None) -> float | None:
+        return _finite(value, "deadline_s")
+
+
+class VisualizationMetricRequest(MutationRequest):
+    series_id: Identifier
+    values: dict[Identifier, float] = Field(min_length=1, max_length=256)
+    units: dict[Identifier, str] = Field(min_length=1, max_length=256)
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def coherent(self) -> VisualizationMetricRequest:
+        if set(self.values) != set(self.units):
+            raise ValueError("units must match metric value names")
+        for value in self.values.values():
+            _finite_bounded(value, "metric value")
+        _validate_json(self.metadata)
+        return self
+
+
+class VisualizationEventRequest(MutationRequest):
+    event_id: Identifier
+    message: Annotated[str, StringConstraints(min_length=1, max_length=4096)]
+    category: Identifier = "application"
+    severity: Literal["debug", "info", "warning", "error", "critical"] = "info"
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("metadata")
+    @classmethod
+    def portable_metadata(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        _validate_json(value)
+        return value
+
+
 def _finite(value: float | None, label: str) -> float | None:
     if value is not None and (isinstance(value, bool) or not math.isfinite(value)):
         raise ValueError(f"{label} must be finite")
@@ -706,6 +769,7 @@ __all__ = (
     "BeginEntityDragRequest",
     "CameraScreenshotRequest",
     "CancelOperationRequest",
+    "ClearVisualizationRequest",
     "ControlStateRequest",
     "DeformableStateRequest",
     "EmptyRequest",
@@ -731,4 +795,8 @@ __all__ = (
     "SolveIkRequest",
     "StrictRequest",
     "UpdateEntityDragRequest",
+    "VisualizationEventRequest",
+    "VisualizationMetricRequest",
+    "VisualizationSnapshotRequest",
+    "VisualizeRequest",
 )

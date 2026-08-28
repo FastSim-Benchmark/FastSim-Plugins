@@ -49,7 +49,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.8.2` supports FastSim `>=0.1.0a18,<0.2` and retains
+Package version `0.8.3` supports FastSim `>=0.1.0a19,<0.2` and retains
 `websockets>=12,<17`. The bounded range follows the stable `fastsim-http/1` and
 public Application contracts across compatible Core alpha releases while keeping
 the next minor line as an explicit review boundary. See the

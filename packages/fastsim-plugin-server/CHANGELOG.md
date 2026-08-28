@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.3 - 2026-08-29
+
+- Expose FastSim `0.1.0a19` visualization publication, snapshot, layer visibility,
+  and clear operations through the existing authenticated HTTP boundary.
+- Report visualization support truthfully in capabilities and preserve structured
+  FastSim errors for browser and MCP clients.
+
 ## 0.8.2 - 2026-08-28
 
 - Expose on-demand deformable node position and velocity snapshots as a bounded

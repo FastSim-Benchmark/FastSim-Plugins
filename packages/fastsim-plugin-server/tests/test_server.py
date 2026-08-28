@@ -2596,10 +2596,11 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "control": True,
             "configuration": False,
             "entity_mutation": True,
-            "entity_pose": True,
-            "entity_drag": True,
-            "entity_attachment": True,
-        }
+                "entity_pose": True,
+                "entity_drag": True,
+                "entity_attachment": True,
+                "visualization": False,
+            }
         assert capabilities["features"] | {
             "continuous_subscriptions": False,
         } == {
@@ -5021,3 +5022,81 @@ async def test_binary_request_gate_bounds_concurrent_camera_work(fake: FakeAppli
 
         admitted_again = await second.get("/api/v1/cameras/sensors.front/rgb")
         assert admitted_again.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_visualization_routes_publish_all_primitive_kinds_and_clear(fake: FakeApplication) -> None:
+    from fastsim.api import (
+        VisualizationClearResult,
+        VisualizationPublishResult,
+        VisualizationSnapshot,
+    )
+
+    class FakeVisualization:
+        def __init__(self) -> None:
+            self.primitives: tuple[object, ...] = ()
+
+        async def publish(self, primitives: object, **_: object) -> object:
+            self.primitives = tuple(primitives)  # type: ignore[arg-type]
+            return VisualizationPublishResult("run-1", 1, 12, 0.2, len(self.primitives), 0, len(self.primitives))
+
+        async def clear(self, **_: object) -> object:
+            count = len(self.primitives)
+            self.primitives = ()
+            return VisualizationClearResult("run-1", 1, 12, 0.2, count)
+
+        async def metric(self, *_: object, **__: object) -> object:
+            raise AssertionError("metric is not used by this route test")
+
+        async def event(self, *_: object, **__: object) -> object:
+            raise AssertionError("event is not used by this route test")
+
+        async def snapshot(self) -> object:
+            return VisualizationSnapshot("run-1", 1, 12, 0.2, 1, self.primitives, (), ())
+
+    visualization = FakeVisualization()
+    fake.visualization = visualization  # type: ignore[attr-defined]
+    api = create_http_app(fake)
+    primitives = [
+        {"primitive_id": "points", "kind": "points", "positions_m": [[0.0, 0.0, 0.0]]},
+        {"primitive_id": "lines", "kind": "lines", "segments_m": [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]]},
+        {"primitive_id": "poses", "kind": "poses", "pose_values": [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]]},
+        {
+            "primitive_id": "labels",
+            "kind": "labels",
+            "positions_m": [[0.0, 0.0, 0.0]],
+            "text": ["target"],
+        },
+        {
+            "primitive_id": "boxes",
+            "kind": "boxes",
+            "box_values": [[0.0, 0.0, 0.0, 0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 1.0]],
+        },
+        {
+            "primitive_id": "trajectory",
+            "kind": "trajectory",
+            "positions_m": [[0.0, 0.0, 0.0], [0.1, 0.2, 0.3]],
+            "sample_times_s": [0.0, 0.1],
+        },
+    ]
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        response = await client.post("/api/v1/visualization/primitives", json={"primitives": primitives})
+        assert response.status_code == 200, response.text
+        assert response.json()["result"]["accepted_count"] == 6
+        assert {item.kind.value for item in visualization.primitives} == {
+            "bounding_box",
+            "coordinate_axes",
+            "line_list",
+            "point_set",
+            "text",
+            "trajectory",
+        }
+
+        snapshot = await client.get("/api/v1/visualization")
+        assert snapshot.status_code == 200
+        assert len(snapshot.json()["visualization"]["active_primitives"]) == 6
+
+        cleared = await client.delete("/api/v1/visualization/primitives", params={"layer": "debug"})
+        assert cleared.status_code == 200
+        assert cleared.json()["result"]["cleared_count"] == 6

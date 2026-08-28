@@ -109,7 +109,7 @@ class FastSimHttpClient:
         self.settings = settings or HttpClientSettings()
         headers = {
             "Accept": "application/json",
-            "User-Agent": "fastsim-plugin-mcp/0.2.2",
+            "User-Agent": "fastsim-plugin-mcp/0.2.3",
         }
         if self.settings.bearer_token is not None:
             headers["Authorization"] = f"Bearer {self.settings.bearer_token}"

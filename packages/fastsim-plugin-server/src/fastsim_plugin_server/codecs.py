@@ -80,6 +80,12 @@ def _public_types() -> dict[str, type[object]]:
         "SceneStateSnapshot": getattr(api, "SceneStateSnapshot", None),
         "SdfResourceSchema": getattr(api, "SdfResourceSchema", None),
         "TransformStamped": getattr(api, "TransformStamped", None),
+        "VisualizationClearResult": getattr(api, "VisualizationClearResult", None),
+        "VisualizationEventRecord": getattr(api, "VisualizationEventRecord", None),
+        "VisualizationMetricRecord": getattr(api, "VisualizationMetricRecord", None),
+        "VisualizationPrimitive": getattr(api, "VisualizationPrimitive", None),
+        "VisualizationPublishResult": getattr(api, "VisualizationPublishResult", None),
+        "VisualizationSnapshot": getattr(api, "VisualizationSnapshot", None),
         "WorldStateSnapshot": getattr(runtime, "WorldStateSnapshot", None),
         "WorldStateValue": getattr(runtime, "WorldStateValue", None),
         "VoxelResourceSchema": getattr(api, "VoxelResourceSchema", None),
@@ -187,6 +193,45 @@ def encode_known_public(value: object) -> JsonValue | object:
         return _published_plugin_event(item)
     if type(value) is types.get("TransformStamped"):
         return _transform_stamped(item)
+    if type(value) is types.get("VisualizationPrimitive"):
+        return _visualization_primitive(item)
+    if type(value) is types.get("VisualizationPublishResult"):
+        return {
+            "run_id": item.run_id,
+            "generation": item.generation,
+            "sim_tick": item.sim_tick,
+            "sim_time_s": item.sim_time_s,
+            "accepted_count": item.accepted_count,
+            "dropped_count": item.dropped_count,
+            "active_count": item.active_count,
+            "filtered_count": item.filtered_count,
+            "elapsed_ms": item.elapsed_ms,
+            "budget_exceeded": item.budget_exceeded,
+            "sink_failures": list(item.sink_failures),
+        }
+    if type(value) is types.get("VisualizationClearResult"):
+        return {
+            "run_id": item.run_id,
+            "generation": item.generation,
+            "sim_tick": item.sim_tick,
+            "sim_time_s": item.sim_time_s,
+            "cleared_count": item.cleared_count,
+        }
+    if type(value) is types.get("VisualizationMetricRecord"):
+        return _visualization_metric(item)
+    if type(value) is types.get("VisualizationEventRecord"):
+        return _visualization_event(item)
+    if type(value) is types.get("VisualizationSnapshot"):
+        return {
+            "run_id": item.run_id,
+            "generation": item.generation,
+            "sim_tick": item.sim_tick,
+            "sim_time_s": item.sim_time_s,
+            "sequence": item.sequence,
+            "active_primitives": [_visualization_primitive(value) for value in item.active_primitives],
+            "metric_samples": [_visualization_metric(value) for value in item.metric_samples],
+            "events": [_visualization_event(value) for value in item.events],
+        }
     if type(value) is types.get("WorldStateSnapshot"):
         return _world_snapshot(item)
     if type(value) is types.get("ObservationSnapshot"):
@@ -197,6 +242,63 @@ def encode_known_public(value: object) -> JsonValue | object:
     if type(value) is kinematics_types.get("IKSolveResponse"):
         return _ik_solve_response(item)
     return NOT_HANDLED
+
+
+def _visualization_primitive(value: Any) -> dict[str, JsonValue]:
+    sample_times = value.sample_times_s
+    return {
+        "primitive_id": value.primitive_id,
+        "layer": value.layer,
+        "group": value.group,
+        "source": value.source,
+        "kind": value.kind.value,
+        "geometry": {
+            "shape": list(value.geometry_m.shape),
+            "values": list(value.geometry_m.values),
+            "dtype": value.geometry_m.dtype,
+        },
+        "environment_indices": list(value.environment_indices),
+        "color_rgba": list(value.color_rgba),
+        "size": value.size,
+        "lifetime": {
+            "mode": value.lifetime.mode.value,
+            "step_count": value.lifetime.step_count,
+        },
+        "text": None if value.text is None else [list(row) for row in value.text],
+        "sample_times_s": None
+        if sample_times is None
+        else {"shape": list(sample_times.shape), "values": list(sample_times.values), "dtype": sample_times.dtype},
+        "metadata": _portable_payload(value.metadata),
+    }
+
+
+def _visualization_metric(value: Any) -> dict[str, JsonValue]:
+    return {
+        "sequence": value.sequence,
+        "run_id": value.run_id,
+        "generation": value.generation,
+        "sim_tick": value.sim_tick,
+        "sim_time_s": value.sim_time_s,
+        "series_id": value.series_id,
+        "values": _portable_payload(value.values),
+        "units": _portable_payload(value.units),
+        "metadata": _portable_payload(value.metadata),
+    }
+
+
+def _visualization_event(value: Any) -> dict[str, JsonValue]:
+    return {
+        "sequence": value.sequence,
+        "run_id": value.run_id,
+        "generation": value.generation,
+        "sim_tick": value.sim_tick,
+        "sim_time_s": value.sim_time_s,
+        "event_id": value.event_id,
+        "category": value.category,
+        "severity": value.severity.value,
+        "message": value.message,
+        "metadata": _portable_payload(value.metadata),
+    }
 
 
 def _kinematics_descriptor(value: Any) -> dict[str, JsonValue]:

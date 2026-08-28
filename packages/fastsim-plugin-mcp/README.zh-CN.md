@@ -6,8 +6,8 @@
 Protocol（MCP）stdio 网关。MCP 宿主可以通过它检查并显式操作由另一个进程托管的
 FastSim Run；MCP 进程本身不嵌入 FastSim、仿真后端或 HTTP 监听器。
 
-本版本在安装可选 Server 集成时支持 `fastsim-plugin-server[kinematics]>=0.8.2,<0.9`
-与 `fastsim[kinematics]>=0.1.0a18,<0.2`。网关只使用
+本版本在安装可选 Server 集成时支持 `fastsim-plugin-server[kinematics]>=0.8.3,<0.9`
+与 `fastsim[kinematics]>=0.1.0a19,<0.2`。网关只使用
 Server 的公开 HTTP 契约，不导入 FastSim 内部模块、不读取私有 Application 状态，
 也不会绕过 Server 的权限与生命周期检查。
 

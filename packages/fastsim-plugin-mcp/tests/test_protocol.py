@@ -32,7 +32,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 36
+    assert len(names) == len(set(names)) == 41
     assert {
         "fastsim_health",
         "fastsim_capabilities",
@@ -52,6 +52,11 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         "fastsim_camera_screenshot",
         "fastsim_deformable_state",
         "fastsim_geometry_references",
+        "fastsim_visualization_snapshot",
+        "fastsim_visualize",
+        "fastsim_clear_visualization",
+        "fastsim_visualization_metric",
+        "fastsim_visualization_event",
         "fastsim_solve_ik",
         "fastsim_launch_config",
         "fastsim_submit_joint_path",

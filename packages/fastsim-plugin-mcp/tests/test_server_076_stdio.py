@@ -102,6 +102,52 @@ class ReferenceControl:
         return ReferenceControlOperation(held=False)
 
 
+class ReferenceVisualization:
+    def __init__(self) -> None:
+        self.primitives: tuple[object, ...] = ()
+        self.metrics: list[dict[str, object]] = []
+        self.events: list[dict[str, object]] = []
+
+    async def publish(self, primitives: object, **_: object) -> dict[str, object]:
+        self.primitives = tuple(primitives)  # type: ignore[arg-type]
+        return {
+            "run_id": "reference-run",
+            "generation": 1,
+            "sim_tick": 42,
+            "sim_time_s": 0.7,
+            "accepted_count": len(self.primitives),
+            "dropped_count": 0,
+            "active_count": len(self.primitives),
+        }
+
+    async def clear(self, **_: object) -> dict[str, object]:
+        count = len(self.primitives)
+        self.primitives = ()
+        return {"run_id": "reference-run", "generation": 1, "cleared_count": count}
+
+    async def metric(self, series_id: str, values: object, **kwargs: object) -> dict[str, object]:
+        record = {"series_id": series_id, "values": values, **kwargs}
+        self.metrics.append(record)
+        return record
+
+    async def event(self, event_id: str, message: str, **kwargs: object) -> dict[str, object]:
+        record = {"event_id": event_id, "message": message, **kwargs}
+        self.events.append(record)
+        return record
+
+    async def snapshot(self) -> dict[str, object]:
+        return {
+            "run_id": "reference-run",
+            "generation": 1,
+            "sim_tick": 42,
+            "sim_time_s": 0.7,
+            "sequence": 1,
+            "active_primitives": self.primitives,
+            "metric_samples": self.metrics,
+            "events": self.events,
+        }
+
+
 class ReferenceScene:
     def __init__(self) -> None:
         self.command_sequence = 0
@@ -349,6 +395,7 @@ class ReferenceApplication:
         self.frames = ReferenceFrames()
         self.geometry = ReferenceGeometry()
         self.kinematics = ReferenceKinematics()
+        self.visualization = ReferenceVisualization()
         self.authority = "exclusive"
         self.run_id = "reference-run"
         self.plan_digest = "a" * 64
@@ -459,8 +506,8 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, object])
 
 @pytest.mark.asyncio
 async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_path: Path) -> None:
-    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a18,<0.2")
-    assert Version(server_version) in SpecifierSet(">=0.8.2,<0.9")
+    assert Version(fastsim.__version__) in SpecifierSet(">=0.1.0a19,<0.2")
+    assert Version(server_version) in SpecifierSet(">=0.8.3,<0.9")
     launch_root = tmp_path / "configs"
     output_root = tmp_path / "outputs"
     launch_root.mkdir()
@@ -528,7 +575,7 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 36
+                    assert len(names) == 41
 
                     called: set[str] = set()
 
@@ -763,6 +810,74 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     )
                     assert geometry["catalog"]["entries"][0]["geometry_id"] == "robots.droid/base/collision"
 
+                    visualized = _tool_data(
+                        await invoke(
+                            "fastsim_visualize",
+                            {
+                                "primitives": [
+                                    {
+                                        "primitive_id": "agent.target",
+                                        "kind": "poses",
+                                        "layer": "mission",
+                                        "group": "grasp",
+                                        "pose_values": [[0.4, 0.0, 0.8, 0.0, 0.0, 0.0, 1.0]],
+                                    }
+                                ],
+                                "event_id": "agent.layout.check",
+                                "generation": 1,
+                                "reason": "show the candidate end-effector target",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert visualized["result"]["accepted_count"] == 1
+                    metric = _tool_data(
+                        await invoke(
+                            "fastsim_visualization_metric",
+                            {
+                                "series_id": "planner.clearance",
+                                "values": {"minimum": 0.08},
+                                "units": {"minimum": "m"},
+                                "reason": "chart planner clearance",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert metric["metric"]["series_id"] == "planner.clearance"
+                    event = _tool_data(
+                        await invoke(
+                            "fastsim_visualization_event",
+                            {
+                                "event_id": "mission.pick.ready",
+                                "message": "Pick plan is ready",
+                                "category": "mission.pick",
+                                "severity": "info",
+                                "reason": "mark the accepted plan",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert event["event"]["event_id"] == "mission.pick.ready"
+                    visual_snapshot = _tool_data(
+                        await invoke(
+                            "fastsim_visualization_snapshot",
+                            {"layer": "mission", "group": "grasp"},
+                        )
+                    )
+                    assert visual_snapshot["active_primitives"][0]["primitive_id"] == "agent.target"
+                    cleared_visuals = _tool_data(
+                        await invoke(
+                            "fastsim_clear_visualization",
+                            {
+                                "layer": "mission",
+                                "generation": 1,
+                                "reason": "remove the accepted candidate overlays",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert cleared_visuals["result"]["cleared_count"] == 1
+
                     ik = _tool_data(
                         await invoke(
                             "fastsim_solve_ik",
@@ -913,6 +1028,10 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
             "fastsim_cancel_operation",
             "fastsim_submit_tracks",
             "fastsim_update_entity_drag",
+            "fastsim_visualize",
+            "fastsim_clear_visualization",
+            "fastsim_visualization_metric",
+            "fastsim_visualization_event",
         }
         assert all("idempotency_key" not in record for record in audit_records)
     finally:

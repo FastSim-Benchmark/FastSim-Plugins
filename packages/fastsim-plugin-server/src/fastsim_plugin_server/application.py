@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from enum import Enum
-from typing import Annotated, Any, Literal, NoReturn, TypeVar, cast
+from typing import Annotated, Any, Literal, NoReturn, Protocol, TypeVar, cast
 
 from fastapi import Body, Depends, FastAPI, Header, Path, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
@@ -34,6 +34,14 @@ from fastsim.api import (
     SceneQueryError,
     ScopedControlAuditSubscription,
     SimulationQueryError,
+    VisualizationError,
+    VisualizationLifetime,
+    boxes,
+    labels,
+    lines,
+    points,
+    poses,
+    trajectory,
 )
 from fastsim.api.output import RunOutputPolicy
 from fastsim.control import (
@@ -107,6 +115,10 @@ from .models import (
     SetEntityPoseRequest,
     StepRequest,
     UpdateEntityDragRequest,
+    VisualizationEventRequest,
+    VisualizationMetricRequest,
+    VisualizationPrimitiveRequest,
+    VisualizationPublishRequest,
     validate_idempotency_key,
 )
 from .operations import (
@@ -2041,6 +2053,25 @@ def create_http_app(
             details=details,
         )
 
+    @api.exception_handler(VisualizationError)
+    async def public_visualization_error_handler(request: Request, exc: VisualizationError) -> JSONResponse:
+        status = {
+            "backend_error": 500,
+            "closed": 503,
+            "integrity": 500,
+            "invalid_request": 422,
+            "stale_generation": 409,
+            "timeout": 504,
+            "unavailable": 503,
+            "unsupported": 501,
+        }.get(exc.code.value, 500)
+        details: dict[str, JsonValue] = {"service_id": exc.service_id}
+        if exc.run_id is not None:
+            details["run_id"] = exc.run_id
+        if exc.generation is not None:
+            details["generation"] = exc.generation
+        return _error_response(request, status, exc.code.value, exc.message, details=details)
+
     @api.exception_handler(StarletteHttpException)
     async def http_error_handler(request: Request, exc: StarletteHttpException) -> JSONResponse:
         if exc.status_code == 404:
@@ -2947,6 +2978,92 @@ def create_http_app(
         value = await _optional_read(controller, "scene", "state", query)
         return _json_response({"state": _portable_json(value)})
 
+    @api.get(
+        "/api/v1/visualization",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def visualization_snapshot() -> JSONResponse:
+        facade = await _visualization_facade(controller)
+        value = await _invoke_query(controller, facade.snapshot)
+        return _json_response({"visualization": _portable_json(value)})
+
+    @api.post(
+        "/api/v1/visualization/primitives",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def publish_visualization(payload: VisualizationPublishRequest) -> JSONResponse:
+        facade = await _visualization_facade(controller)
+        primitives = tuple(_visualization_primitive(item) for item in payload.primitives)
+        value = await _await_query(
+            controller,
+            facade.publish(
+                primitives,
+                event_id=payload.event_id,
+                generation=payload.generation,
+                timeout=payload.deadline_s,
+            ),
+        )
+        return _json_response({"result": _portable_json(value)})
+
+    @api.delete(
+        "/api/v1/visualization/primitives",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def clear_visualization(
+        layer: str | None = Query(default=None, min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
+        group: str | None = Query(default=None, min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
+        primitive_id: str | None = Query(default=None, min_length=1, max_length=256, pattern=_ENTITY_PATTERN),
+        generation: int | None = Query(default=None, ge=1, le=2**63 - 1),
+        deadline_s: _QueryTimeout = None,
+    ) -> JSONResponse:
+        facade = await _visualization_facade(controller)
+        value = await _await_query(
+            controller,
+            facade.clear(
+                layer=layer,
+                group=group,
+                primitive_id=primitive_id,
+                generation=generation,
+                timeout=deadline_s,
+            ),
+        )
+        return _json_response({"result": _portable_json(value)})
+
+    @api.post(
+        "/api/v1/visualization/metrics",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def publish_visualization_metric(payload: VisualizationMetricRequest) -> JSONResponse:
+        facade = await _visualization_facade(controller)
+        value = await _await_query(
+            controller,
+            facade.metric(payload.series_id, payload.values, units=payload.units, metadata=payload.metadata),
+        )
+        return _json_response({"metric": _portable_json(value)})
+
+    @api.post(
+        "/api/v1/visualization/events",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def publish_visualization_event(payload: VisualizationEventRequest) -> JSONResponse:
+        facade = await _visualization_facade(controller)
+        value = await _await_query(
+            controller,
+            facade.event(
+                payload.event_id,
+                payload.message,
+                category=payload.category,
+                severity=payload.severity,
+                metadata=payload.metadata,
+            ),
+        )
+        return _json_response({"event": _portable_json(value)})
+
     @api.post(
         "/api/v1/scene/entities/{entity_id}/pose",
         response_model=dict[str, object],
@@ -3373,6 +3490,10 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
     kinematics = getattr(application, "kinematics", None)
     kinematics_descriptor = callable(getattr(kinematics, "descriptor", None))
     kinematics_solve = callable(getattr(kinematics, "solve", None))
+    visualization = getattr(application, "visualization", None)
+    visualization_available = visualization is not None and all(
+        callable(getattr(visualization, name, None)) for name in ("publish", "clear", "metric", "event", "snapshot")
+    )
     return {
         "api_version": API_VERSION,
         "authority": authority,
@@ -3409,6 +3530,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "particle_fluid": callable(getattr(application, "particle_fluid", None)),
             "deformable": callable(getattr(application, "deformable", None)),
             "process_metrics": True,
+            "visualization": visualization_available,
         },
         "writes": {
             "control": control_writable,
@@ -3417,6 +3539,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "entity_pose": pose_writable,
             "entity_drag": drag_writable,
             "entity_attachment": attachment_writable,
+            "visualization": visualization_available,
         },
         "computes": {
             "kinematics_descriptor": kinematics_descriptor,
@@ -3857,6 +3980,100 @@ async def _scene_command_facade(
             f"scene.{method_name} is unavailable in this Run",
         )
     return cast(Callable[..., Awaitable[object]], method)
+
+
+class _VisualizationFacade(Protocol):
+    async def snapshot(self) -> object: ...
+
+    async def publish(
+        self,
+        primitives: Sequence[object],
+        *,
+        event_id: str | None,
+        generation: int | None,
+        timeout: float | None,
+    ) -> object: ...
+
+    async def clear(
+        self,
+        *,
+        layer: str | None,
+        group: str | None,
+        primitive_id: str | None,
+        generation: int | None,
+        timeout: float | None,
+    ) -> object: ...
+
+    async def metric(
+        self,
+        series_id: str,
+        values: Mapping[str, float],
+        *,
+        units: Mapping[str, str],
+        metadata: Mapping[str, object],
+    ) -> object: ...
+
+    async def event(
+        self,
+        event_id: str,
+        message: str,
+        *,
+        category: str,
+        severity: str,
+        metadata: Mapping[str, object],
+    ) -> object: ...
+
+
+async def _visualization_facade(controller: _ServerController) -> _VisualizationFacade:
+    await _ensure_query_open(controller)
+    visualization = getattr(controller.application, "visualization", None)
+    required = ("publish", "clear", "metric", "event", "snapshot")
+    if visualization is None or any(not callable(getattr(visualization, name, None)) for name in required):
+        raise ApiError(501, "capability_unavailable", "visualization is unavailable in this Run")
+    return cast(_VisualizationFacade, visualization)
+
+
+def _visualization_primitive(payload: VisualizationPrimitiveRequest) -> object:
+    lifetime = {
+        "frame": VisualizationLifetime.frame,
+        "steps": lambda: VisualizationLifetime.steps(cast(int, payload.lifetime.step_count)),
+        "persistent": VisualizationLifetime.persistent,
+        "manual": VisualizationLifetime.manual,
+    }[payload.lifetime.mode]()
+    common: dict[str, Any] = {
+        "layer": payload.layer,
+        "group": payload.group,
+        "frame_id": payload.frame_id,
+        "color_rgba": tuple(payload.color_rgba),
+        "size": payload.size,
+        "lifetime": lifetime,
+        "source": "http",
+        "metadata": payload.metadata,
+    }
+    if payload.kind == "points":
+        assert payload.positions_m is not None
+        return points(payload.primitive_id, payload.positions_m, **common)
+    if payload.kind == "lines":
+        assert payload.segments_m is not None
+        return lines(payload.primitive_id, payload.segments_m, **common)
+    if payload.kind == "poses":
+        assert payload.pose_values is not None
+        pose_values = tuple((item[:3], item[3:]) for item in payload.pose_values)
+        return poses(payload.primitive_id, pose_values, **common)
+    if payload.kind == "labels":
+        assert payload.positions_m is not None and payload.text is not None
+        return labels(payload.primitive_id, payload.positions_m, payload.text, **common)
+    if payload.kind == "boxes":
+        assert payload.box_values is not None
+        box_values = tuple((item[:3], item[3:6], item[6:]) for item in payload.box_values)
+        return boxes(payload.primitive_id, box_values, **common)
+    assert payload.positions_m is not None
+    return trajectory(
+        payload.primitive_id,
+        payload.positions_m,
+        sample_times_s=payload.sample_times_s,
+        **common,
+    )
 
 
 def _scene_command_response(value: object) -> JSONResponse:

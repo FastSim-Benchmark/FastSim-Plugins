@@ -27,7 +27,7 @@ def test_wheel_and_sdist_include_catalog_typing_docs_tests_and_entry_points(tmp_
         assert "fastsim_plugin_interactive_debug/py.typed" in names
         metadata_name = next(name for name in names if name.endswith(".dist-info/METADATA"))
         metadata = archive.read(metadata_name).decode("utf-8")
-        assert "Version: 0.1.2" in metadata
+        assert "Version: 0.1.3" in metadata
         assert "Requires-Dist: fastsim<0.2,>=0.1.0a15" in metadata
         assert "Author-email: Hofee <lexhofee@gmail.com>" in metadata
         entry_name = next(name for name in names if name.endswith(".dist-info/entry_points.txt"))

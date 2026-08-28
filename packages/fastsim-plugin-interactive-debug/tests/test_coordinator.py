@@ -194,6 +194,14 @@ def test_session_coordinates_lifecycle_breakpoints_inspection_and_screenshot() -
         assert len(screenshot.metadata.sha256) == 64
         assert screenshot.rgb24 == bytes(range(6))
 
+        evidence = await session.capture_evidence(camera_entity_id="camera")
+        assert evidence.status.tick == 3
+        assert evidence.watches[0].name == "joint"
+        assert evidence.breakpoint_hits[-1].name == "joint_limit"
+        assert evidence.states[-1].source == "evidence"
+        assert evidence.screenshot is not None
+        assert evidence.screenshot.metadata.entity_id == "camera"
+
         with pytest.raises(DebugActionRejectedError, match="confirm=True"):
             await session.reset()
         reset = await session.reset(confirm=True)

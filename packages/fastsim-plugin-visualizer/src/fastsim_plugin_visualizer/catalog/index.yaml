@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  plugin://fastsim/visualizer:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: visualizer.yaml
+        sha256: c251d04642353c893fa81b82a18a1a3b33532338ead616e0be71ca9f8be7f5b1

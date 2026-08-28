@@ -24,7 +24,7 @@ Python 3.11 and 3.12 are supported:
 
 ```bash
 python -m pip install "fastsim>=0.1.0a15,<0.2" \
-  "fastsim-plugin-interactive-debug==0.1.2"
+  "fastsim-plugin-interactive-debug==0.1.3"
 ```
 
 From source:

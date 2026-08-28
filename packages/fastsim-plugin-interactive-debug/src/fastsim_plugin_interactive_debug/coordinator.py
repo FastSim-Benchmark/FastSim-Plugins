@@ -33,6 +33,7 @@ from .model import (
     BreakpointDefinition,
     BreakpointHit,
     BreakpointOperator,
+    DebugEvidenceBundle,
     DebugHistoryRecord,
     DebugLifecycle,
     DebugStatus,
@@ -123,7 +124,7 @@ class InteractiveDebugSession:
             name for name in ("pause", "reset", "resume", "single_step", "stop") if _callable(self._application, name)
         ]
         if _callable(self._application, "snapshot"):
-            capabilities.append("status")
+            capabilities.extend(("evidence.bundle", "status"))
         scene = _safe_attribute(self._application, "scene")
         if scene is not None and _callable(scene, "catalog") and _callable(scene, "state"):
             capabilities.extend(("inspect.articulation", "inspect.object", "inspect.robot", "watches"))
@@ -338,6 +339,32 @@ class InteractiveDebugSession:
         )
         self._append_event("screenshot", freeze_debug_value(metadata))
         return ScreenshotCapture(metadata=metadata, rgb24=data)
+
+    async def capture_evidence(
+        self,
+        *,
+        camera_entity_id: str | None = None,
+    ) -> DebugEvidenceBundle:
+        """Capture state, watches, breakpoints, histories and an optional RGB frame."""
+
+        await self.refresh(source="evidence")
+        screenshot = None
+        if camera_entity_id is not None:
+            if type(camera_entity_id) is not str or not camera_entity_id:
+                raise DebugActionRejectedError(
+                    "INVALID_CAMERA_ENTITY",
+                    "camera_entity_id must be non-empty text when provided",
+                )
+            screenshot = await self.request_screenshot(camera_entity_id)
+        return DebugEvidenceBundle(
+            captured_monotonic_ns=time.monotonic_ns(),
+            status=self.status,
+            watches=self._watch_results,
+            breakpoint_hits=tuple(self._hits),
+            events=tuple(self._events),
+            states=tuple(self._states),
+            screenshot=screenshot,
+        )
 
     async def close(self) -> DebugStatus:
         if self._lifecycle is DebugLifecycle.CLOSED:

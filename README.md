@@ -54,10 +54,11 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-recording-format` | `0.3.0` | Structural-by-default integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.7` | Ordered numeric and JPEG-default calibrated RGB capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.14` | SDK-free raw/JPEG/PNG camera/data reading and fresh-session command replay |
-| `fastsim-plugin-server` | `0.8.2` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, and deformable-state interface |
-| `fastsim-plugin-interactive-debug` | `0.1.2` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
+| `fastsim-plugin-server` | `0.8.3` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, deformable state, and visualization interface |
+| `fastsim-plugin-interactive-debug` | `0.1.3` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
+| `fastsim-plugin-visualizer` | `0.1.0` | Simulator-native overlays, planning-geometry inspection, live metrics, and task-event visualization |
 | `fastsim-plugin-liquid` | `0.1.0` | Declarative reservoirs, world/link-bound outlets, gravity-pour triggers, coherent streams, and cone spray |
-| `fastsim-plugin-mcp` | `0.2.2` | Optional MCP stdio gateway with setup, configuration launch, debug bundles, IK, deformable inspection, screenshots, and control |
+| `fastsim-plugin-mcp` | `0.2.3` | Optional MCP stdio gateway with setup, configuration launch, debug bundles, IK, visualization, screenshots, and control |
 | `fastsim-plugin-tui` | `0.1.2` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
 | `fastsim-kinematics-solver-spi` | `0.1.0` | Backend-neutral FK/IK provider contracts, cancellation, failure semantics, and capability discovery |
 | `fastsim-kinematics-solver-portable` | `0.1.0` | Deterministic URDF serial-chain FK and local damped-least-squares IK |
@@ -75,14 +76,15 @@ or central registration table is required.
 | Record `0.3.7` and managed Replay `0.2.14` | `>=3.11,<3.13` | `>=0.1.0a17,<0.2` | not required |
 | Mission `0.1.8` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
 | Installed conformance `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
-| Server `0.8.2` | `>=3.11,<3.13` | `>=0.1.0a18,<0.2` | optional `kinematics` extra |
-| Interactive Debug `0.1.2` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
-| MCP Gateway `0.2.2` | `>=3.11,<3.13` | Server `>=0.8.2,<0.9` with optional kinematics extras | not required |
+| Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | optional `kinematics` extra |
+| Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
+| Visualizer `0.1.0` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | not required |
+| MCP Gateway `0.2.3` | `>=3.11,<3.13` | Server `>=0.8.3,<0.9` with optional kinematics extras | not required |
 | TUI Workstation `0.1.2` | `>=3.11,<3.13` | Server `0.8.x` public HTTP/WebSocket contract | not required |
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | not required | not required |
 
 Compatibility ranges stay below the next breaking minor line. All non-Mission runtime packages in this table are aligned
-with FastSim Core `0.1.0a18`. Mission is externally owned and remains on its independent
+with FastSim Core `0.1.0a19`. Mission is externally owned and remains on its independent
 `0.1.0a12` train. MCP and TUI are lightweight Server clients; the kinematics packages
 do not import FastSim Core or a simulator SDK. Record uses Core-owned capture ordering
 and terminal fences for deterministic camera and numeric streams.
@@ -95,7 +97,7 @@ Start with a Python 3.11 or 3.12 environment and the matching Core wheel:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install /path/to/fastsim-0.1.0a18-py3-none-any.whl
+python -m pip install /path/to/fastsim-0.1.0a19-py3-none-any.whl
 
 git clone https://github.com/FastSim-Benchmark/FastSim-Plugins.git
 cd FastSim-Plugins
@@ -165,7 +167,7 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a18` for this validated release workspace.
+`fastsim --version` must report `fastsim 0.1.0a19` for this validated release workspace.
 The declared compatibility ranges also accept supported earlier alpha releases where
 the required public contract exists. `doctor` is an installation diagnostic; it is not evidence that a simulator,
 physical device, or real learned model has passed an integration gate.
@@ -254,7 +256,7 @@ the exact selected implementation and its validated private `config`.
 
 ## FastSim CLI workflow
 
-FastSim Core `0.1.0a18` exposes four top-level command groups:
+FastSim Core `0.1.0a19` exposes four top-level command groups:
 
 ```text
 fastsim doctor
@@ -457,10 +459,10 @@ use the same installed discovery and runtime contracts as official packages.
 - Model and Teleop source-state DROID gates use the canonical FastSim control path.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
-- Record `0.3.7` and managed Replay `0.2.14` are aligned with Core `0.1.0a18`.
-- Interactive Debug `0.1.2` is aligned with Core `0.1.0a18`; its real visible Isaac
+- Record `0.3.7` and managed Replay `0.2.14` are aligned with Core `0.1.0a19`.
+- Interactive Debug `0.1.3` is aligned with Core `0.1.0a19`; its real visible Isaac
   acceptance used a configured 1280x720 scene camera rather than desktop capture.
-- Model/Teleop `0.2.8` and conformance `0.1.8` are aligned with Core `0.1.0a18`.
+- Model/Teleop `0.2.8` and conformance `0.1.8` are aligned with Core `0.1.0a19`.
 - Mission `0.1.8` remains externally owned on Core `0.1.0a12` and Producer Kit `0.2.6`.
 - Portable IK `0.1.0` is collision-free local DLS, not a production global or collision-aware planner.
 - The quick-start robot is compile-time metadata, not a physical asset.

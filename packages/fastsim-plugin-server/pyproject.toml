@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-server"
-version = "0.8.2"
+version = "0.8.3"
 description = "Optional HTTP v1 interface for FastSimApplication"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim>=0.1.0a18,<0.2",
+  "fastsim>=0.1.0a19,<0.2",
   "fastapi>=0.115,<1",
   "pydantic>=2.9,<3",
   "Pillow>=10,<13",
@@ -24,7 +24,7 @@ fastsim-server = "fastsim_plugin_server.cli:main"
 
 [project.optional-dependencies]
 kinematics = [
-  "fastsim[kinematics]>=0.1.0a18,<0.2",
+  "fastsim[kinematics]>=0.1.0a19,<0.2",
 ]
 webrtc = [
   "aiortc>=1.15,<2",
@@ -64,3 +64,12 @@ select = ["B", "E", "F", "I", "SIM", "UP"]
 python_version = "3.11"
 strict = true
 warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["aiortc", "aiortc.*", "av", "av.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["fastsim_plugin_server.webrtc_aiortc"]
+disallow_untyped_decorators = false
+disable_error_code = ["misc"]

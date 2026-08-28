@@ -44,7 +44,7 @@ python -c "from fastsim_plugin_server.media import select_media_transport; print
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.8.2` 支持 FastSim `>=0.1.0a18,<0.2`，并保持
+包版本 `0.8.3` 支持 FastSim `>=0.1.0a19,<0.2`，并保持
 `websockets>=12,<17`。该有界范围允许 Server 跟随保持公开 Application 与
 `fastsim-http/1` 契约兼容的 Core alpha 更新，同时把下一条 minor 版本线保留为
 显式复审边界。详见[变更记录](CHANGELOG.zh-CN.md)。源码树中的版本号不代表

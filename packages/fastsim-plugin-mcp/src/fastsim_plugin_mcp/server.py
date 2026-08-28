@@ -23,6 +23,7 @@ from .models import (
     BeginEntityDragRequest,
     CameraScreenshotRequest,
     CancelOperationRequest,
+    ClearVisualizationRequest,
     ControlStateRequest,
     DebugBundleRequest,
     DeformableStateRequest,
@@ -50,10 +51,14 @@ from .models import (
     SolveIkRequest,
     StrictRequest,
     UpdateEntityDragRequest,
+    VisualizationEventRequest,
+    VisualizationMetricRequest,
+    VisualizationSnapshotRequest,
+    VisualizeRequest,
 )
 
 SERVER_NAME: Final = "fastsim"
-SERVER_VERSION: Final = "0.2.2"
+SERVER_VERSION: Final = "0.2.3"
 _M = TypeVar("_M", bound=StrictRequest)
 _Handler = Callable[[StrictRequest], Awaitable["ToolPayload"]]
 
@@ -273,6 +278,49 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         ),
         GeometryReferencesRequest,
         "geometry_references",
+    ),
+    ToolBinding(
+        "fastsim_visualization_snapshot",
+        "List active debug overlays, live metric samples, and task events with optional layer and group filters.",
+        VisualizationSnapshotRequest,
+        "visualization_snapshot",
+    ),
+    ToolBinding(
+        "fastsim_visualize",
+        (
+            "Publish or update bounded points, lines, poses, labels, boxes, and trajectories in the simulator "
+            "viewport. Stable layer/group/primitive IDs update an existing overlay."
+        ),
+        VisualizeRequest,
+        "visualize",
+        read_only=False,
+        destructive=False,
+    ),
+    ToolBinding(
+        "fastsim_clear_visualization",
+        "Clear all debug overlays or an exact layer, group, or primitive without changing simulation physics.",
+        ClearVisualizationRequest,
+        "clear_visualization",
+        read_only=False,
+        destructive=False,
+    ),
+    ToolBinding(
+        "fastsim_visualization_metric",
+        "Publish one named multi-value metric sample with explicit units for live diagnostic charts.",
+        VisualizationMetricRequest,
+        "visualization_metric",
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_visualization_event",
+        "Publish a categorized task or debug event onto the live visual timeline.",
+        VisualizationEventRequest,
+        "visualization_event",
+        read_only=False,
+        destructive=False,
+        idempotent=False,
     ),
     ToolBinding(
         "fastsim_solve_ik",
@@ -970,6 +1018,105 @@ class FastSimMcpGateway:
             )
             return ToolPayload({"catalog": catalog, "transforms": transforms})
         return ToolPayload({"catalog": await catalog_call})
+
+    async def visualization_snapshot(self, request: VisualizationSnapshotRequest) -> ToolPayload:
+        await self._require_capability("reads", "visualization")
+        envelope = await self.client.request_json("GET", "/api/v1/visualization")
+        raw = envelope.get("visualization")
+        if type(raw) is not dict:
+            raise FastSimClientError(
+                "visualization_protocol_error",
+                "visualization response does not contain a public snapshot",
+            )
+        result = dict(raw)
+        primitives = result.get("active_primitives")
+        if type(primitives) is list:
+            result["active_primitives"] = [
+                item
+                for item in primitives
+                if type(item) is dict
+                and (request.layer is None or item.get("layer") == request.layer)
+                and (request.group is None or item.get("group") == request.group)
+            ]
+        if not request.include_metrics:
+            result["metric_samples"] = []
+        if not request.include_events:
+            result["events"] = []
+        return ToolPayload(result)
+
+    async def visualize(self, request: VisualizeRequest) -> ToolPayload:
+        layers = sorted({item.layer for item in request.primitives})
+        audit = self.audit.begin(
+            tool="fastsim_visualize",
+            target=f"visualization:{','.join(layers)}",
+            reason=request.reason,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            await self._require_capability("writes", "visualization")
+            return await self.client.request_json(
+                "POST",
+                "/api/v1/visualization/primitives",
+                json_body=request.model_dump(mode="json", exclude={"confirm", "reason"}, exclude_none=True),
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def clear_visualization(self, request: ClearVisualizationRequest) -> ToolPayload:
+        target = "/".join(value or "*" for value in (request.layer, request.group, request.primitive_id))
+        audit = self.audit.begin(
+            tool="fastsim_clear_visualization",
+            target=f"visualization:{target}",
+            reason=request.reason,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            await self._require_capability("writes", "visualization")
+            params: list[tuple[str, str]] = []
+            _optional_param(params, "layer", request.layer)
+            _optional_param(params, "group", request.group)
+            _optional_param(params, "primitive_id", request.primitive_id)
+            _optional_param(params, "generation", request.generation)
+            _optional_param(params, "deadline_s", request.deadline_s)
+            return await self.client.request_json("DELETE", "/api/v1/visualization/primitives", params=params)
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def visualization_metric(self, request: VisualizationMetricRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_visualization_metric",
+            target=f"metric:{request.series_id}",
+            reason=request.reason,
+        )
+
+        async def mutate() -> dict[str, object]:
+            await self._require_capability("writes", "visualization")
+            return await self.client.request_json(
+                "POST",
+                "/api/v1/visualization/metrics",
+                json_body=request.model_dump(mode="json", exclude={"confirm", "reason"}),
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def visualization_event(self, request: VisualizationEventRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_visualization_event",
+            target=f"event:{request.event_id}",
+            reason=request.reason,
+        )
+
+        async def mutate() -> dict[str, object]:
+            await self._require_capability("writes", "visualization")
+            return await self.client.request_json(
+                "POST",
+                "/api/v1/visualization/events",
+                json_body=request.model_dump(mode="json", exclude={"confirm", "reason"}),
+            )
+
+        return await self._audited_mutation(audit, mutate)
 
     async def solve_ik(self, request: SolveIkRequest) -> ToolPayload:
         await self._require_capability("computes", "kinematics_ik")

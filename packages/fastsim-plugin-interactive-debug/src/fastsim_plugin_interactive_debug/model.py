@@ -153,6 +153,19 @@ class DebugStatus:
     last_error: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class DebugEvidenceBundle:
+    """One coherent, bounded failure-analysis capture."""
+
+    captured_monotonic_ns: int
+    status: DebugStatus
+    watches: tuple[WatchResult, ...]
+    breakpoint_hits: tuple[BreakpointHit, ...]
+    events: tuple[DebugHistoryRecord, ...]
+    states: tuple[DebugHistoryRecord, ...]
+    screenshot: ScreenshotCapture | None = None
+
+
 def _debug_name(value: object, label: str) -> str:
     if type(value) is not str or _NAME.fullmatch(value) is None:
         raise ValueError(f"{label} must match {_NAME.pattern}")
@@ -170,6 +183,7 @@ __all__ = (
     "BreakpointDefinition",
     "BreakpointHit",
     "BreakpointOperator",
+    "DebugEvidenceBundle",
     "DebugHistoryRecord",
     "DebugLifecycle",
     "DebugStatus",
