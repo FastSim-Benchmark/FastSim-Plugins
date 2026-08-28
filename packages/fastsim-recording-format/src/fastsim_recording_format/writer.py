@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Any, BinaryIO
 
 from ._binary import (
+    FAST_HEADER_BYTES,
     FRAME_STRUCT,
     HEADER_BYTES,
     LEGACY_HEADER_BYTES,
@@ -36,6 +37,7 @@ from .model import (
     FORMAT_SCHEMA,
     GAP_SCHEMA,
     STRONG_INTEGRITY_PROFILE,
+    STRUCTURAL_INTEGRITY_PROFILE,
     BinaryWritePort,
     FSRLimits,
     GapRecord,
@@ -48,12 +50,11 @@ _RECORD_SCHEMA = "fastsim-record-envelope/1"
 _INDEX_SCHEMA = "fastsim-recording-index/1"
 _FOOTER_SCHEMA = "fastsim-recording-footer/1"
 
-_INDEX_HEAD = (
-    b'{"canonical_profile":"fastsim-fsr-cjson/1","format":"fastsim-recording/1","frames":['
-)
+_INDEX_HEAD = b'{"canonical_profile":"fastsim-fsr-cjson/1","format":"fastsim-recording/1","frames":['
 _INDEX_MIDDLE_STRONG = b'],"schema":"fastsim-recording-index/1","streams":['
-_INDEX_MIDDLE_FAST = (
-    b'],"integrity_profile":"fast-frame-sha256","schema":"fastsim-recording-index/1","streams":['
+_INDEX_MIDDLE_FAST = b'],"integrity_profile":"fast-frame-sha256","schema":"fastsim-recording-index/1","streams":['
+_INDEX_MIDDLE_STRUCTURAL = (
+    b'],"integrity_profile":"structural-validation","schema":"fastsim-recording-index/1","streams":['
 )
 _INDEX_TAIL = b"]}"
 # A canonical stream-inventory entry is bounded by fixed keys, a portable 256-byte
@@ -65,7 +66,7 @@ _MAX_STREAM_INVENTORY_ENTRY_BYTES = 1_024
 @dataclass(slots=True)
 class _StreamState:
     definition: dict[str, Any]
-    digest: Any
+    digest: Any | None
     frame_count: int = 0
     record_count: int = 0
     gap_count: int = 0
@@ -89,17 +90,21 @@ class FSRWriter:
         port: BinaryWritePort,
         *,
         limits: FSRLimits | None = None,
-        integrity: str = "fast",
+        integrity: str = "structural",
     ) -> None:
-        if integrity not in {"fast", "strong"}:
-            raise ValueError("integrity must be 'fast' or 'strong'")
+        if integrity not in {"structural", "fast", "strong"}:
+            raise ValueError("integrity must be 'structural', 'fast', or 'strong'")
         self._port = port
         self._limits = limits or FSRLimits()
         self._index_entry_limits = replace(
             self._limits,
             max_json_depth=max(1, self._limits.max_json_depth - 2),
         )
-        self._integrity_profile = FAST_INTEGRITY_PROFILE if integrity == "fast" else STRONG_INTEGRITY_PROFILE
+        self._integrity_profile = {
+            "structural": STRUCTURAL_INTEGRITY_PROFILE,
+            "fast": FAST_INTEGRITY_PROFILE,
+            "strong": STRONG_INTEGRITY_PROFILE,
+        }[integrity]
         self._finalized = False
         self._failed = False
         self._manifest: dict[str, Any] | None = None
@@ -127,7 +132,12 @@ class FSRWriter:
             raise FSRStateError("FSRWriter requires an empty port positioned at offset 0")
         self._inventory_spool = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115 - closed by abort/finalize
         try:
-            self._write_content(HEADER_BYTES if integrity == "fast" else LEGACY_HEADER_BYTES)
+            header = {
+                "structural": HEADER_BYTES,
+                "fast": FAST_HEADER_BYTES,
+                "strong": LEGACY_HEADER_BYTES,
+            }[integrity]
+            self._write_content(header)
         except BaseException:
             self._close_inventory_spool()
             raise
@@ -233,7 +243,8 @@ class FSRWriter:
             b"",
             prospective_stream_count=len(self._streams) + 1,
         )
-        self._streams[stream_id] = _StreamState(definition=metadata, digest=hashlib.sha256())
+        stream_digest = None if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE else hashlib.sha256()
+        self._streams[stream_id] = _StreamState(definition=metadata, digest=stream_digest)
 
     def write_record(
         self,
@@ -393,13 +404,7 @@ class FSRWriter:
         stream_spool, stream_bytes = self._build_stream_inventory_spool()
         self._stream_inventory_spool = stream_spool
         middle = self._index_middle
-        index_metadata_length = (
-            len(_INDEX_HEAD)
-            + self._inventory_bytes
-            + len(middle)
-            + stream_bytes
-            + len(_INDEX_TAIL)
-        )
+        index_metadata_length = len(_INDEX_HEAD) + self._inventory_bytes + len(middle) + stream_bytes + len(_INDEX_TAIL)
         index_offset = self._tell()
         index_prefix = encode_frame_prefix(FrameKind.INDEX, index_metadata_length, 0)
         index_size = FRAME_STRUCT.size + index_metadata_length
@@ -469,7 +474,11 @@ class FSRWriter:
 
     @property
     def _index_middle(self) -> bytes:
-        return _INDEX_MIDDLE_FAST if self._content_digest is None else _INDEX_MIDDLE_STRONG
+        if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE:
+            return _INDEX_MIDDLE_STRUCTURAL
+        if self._integrity_profile == FAST_INTEGRITY_PROFILE:
+            return _INDEX_MIDDLE_FAST
+        return _INDEX_MIDDLE_STRONG
 
     def _build_stream_inventory_spool(self) -> tuple[BinaryIO, int]:
         spool = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115 - ownership transfers to finalize
@@ -477,16 +486,17 @@ class FSRWriter:
         try:
             for position, stream_id in enumerate(sorted(self._streams)):
                 state = self._streams[stream_id]
-                item = {
+                item: dict[str, Any] = {
                     "first_record_sequence": state.first_record_sequence,
                     "frame_count": state.frame_count,
                     "gap_count": state.gap_count,
                     "last_record_sequence": state.last_record_sequence,
                     "record_count": state.record_count,
-                    "sha256": state.digest.hexdigest(),
                     "stream_id": stream_id,
                     "total_payload_bytes": state.total_payload_bytes,
                 }
+                if state.digest is not None:
+                    item["sha256"] = state.digest.hexdigest()
                 encoded = encode_canonical(
                     item,
                     limits=self._index_entry_limits,
@@ -537,10 +547,12 @@ class FSRWriter:
         prefix = encode_frame_prefix(kind, len(metadata_bytes), payload_view.nbytes)
         offset = self._tell()
         self._ensure_capacity(FRAME_STRUCT.size + len(metadata_bytes) + payload_view.nbytes)
-        digest = hashlib.sha256(prefix)
-        digest.update(metadata_bytes)
-        digest.update(payload_view)
-        frame_sha256 = digest.hexdigest()
+        frame_sha256: str | None = None
+        if self._integrity_profile != STRUCTURAL_INTEGRITY_PROFILE:
+            digest = hashlib.sha256(prefix)
+            digest.update(metadata_bytes)
+            digest.update(payload_view)
+            frame_sha256 = digest.hexdigest()
         record_sequence: int | None = None
         source_sequence: int | None = None
         generation: int | None = None
@@ -560,8 +572,7 @@ class FSRWriter:
             source_sequence = int(metadata["first_source_sequence"])
             generation = int(metadata["generation"])
             tick = int(metadata["first_tick"])
-        entry = {
-            "frame_sha256": frame_sha256,
+        entry: dict[str, Any] = {
             "generation": generation,
             "kind": kind.name.lower(),
             "metadata_length": len(metadata_bytes),
@@ -575,6 +586,8 @@ class FSRWriter:
             "stream_id": stream_id,
             "tick": tick,
         }
+        if frame_sha256 is not None:
+            entry["frame_sha256"] = frame_sha256
         if self._content_digest is not None:
             entry["metadata_sha256"] = hashlib.sha256(metadata_bytes).hexdigest()
             entry["payload_sha256"] = hashlib.sha256(payload_view).hexdigest()
@@ -606,7 +619,9 @@ class FSRWriter:
             raise
         self._inventory_count += 1
         if stream_state is not None:
-            stream_state.digest.update(bytes.fromhex(frame_sha256))
+            if stream_state.digest is not None:
+                assert frame_sha256 is not None
+                stream_state.digest.update(bytes.fromhex(frame_sha256))
             stream_state.frame_count += 1
             stream_state.total_payload_bytes += payload_view.nbytes
             if kind is FrameKind.RECORD:
@@ -620,17 +635,19 @@ class FSRWriter:
             stream_state.last_record_sequence = last_sequence
 
     def _validate_stream_inventory_entry(self, stream_id: str) -> None:
+        item: dict[str, Any] = {
+            "first_record_sequence": None,
+            "frame_count": 0,
+            "gap_count": 0,
+            "last_record_sequence": None,
+            "record_count": 0,
+            "stream_id": stream_id,
+            "total_payload_bytes": 0,
+        }
+        if self._integrity_profile != STRUCTURAL_INTEGRITY_PROFILE:
+            item["sha256"] = "0" * 64
         encoded = encode_canonical(
-            {
-                "first_record_sequence": None,
-                "frame_count": 0,
-                "gap_count": 0,
-                "last_record_sequence": None,
-                "record_count": 0,
-                "sha256": "0" * 64,
-                "stream_id": stream_id,
-                "total_payload_bytes": 0,
-            },
+            item,
             limits=self._index_entry_limits,
             limit=self._limits.max_metadata_bytes,
         )
@@ -651,9 +668,7 @@ class FSRWriter:
         if projected > self._limits.max_index_bytes:
             self._failed = True
             self._close_inventory_spool()
-            raise FSRLimitError(
-                f"frame would make the finalized index exceed {self._limits.max_index_bytes} bytes"
-            )
+            raise FSRLimitError(f"frame would make the finalized index exceed {self._limits.max_index_bytes} bytes")
 
     def _require_inventory_spool(self) -> BinaryIO:
         if self._inventory_spool is None or self._inventory_spool.closed:

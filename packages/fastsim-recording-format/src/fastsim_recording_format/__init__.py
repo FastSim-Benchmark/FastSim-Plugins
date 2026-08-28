@@ -9,6 +9,7 @@ from .model import (
     FORMAT_SCHEMA,
     GAP_SCHEMA,
     STRONG_INTEGRITY_PROFILE,
+    STRUCTURAL_INTEGRITY_PROFILE,
     BinaryReadPort,
     BinaryWritePort,
     DecodedRecord,
@@ -32,6 +33,7 @@ __all__ = [
     "FORMAT_SCHEMA",
     "GAP_SCHEMA",
     "STRONG_INTEGRITY_PROFILE",
+    "STRUCTURAL_INTEGRITY_PROFILE",
     "BinaryReadPort",
     "BinaryWritePort",
     "DecodedRecord",
@@ -57,4 +59,4 @@ __all__ = [
     "decode_payload",
 ]
 
-__version__ = "0.2.3"
+__version__ = "0.3.0"

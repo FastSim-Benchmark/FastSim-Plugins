@@ -11,15 +11,16 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.13` 将托管 Replay extra 对齐到 FastSim Core `0.1.0a15`、Record `0.3.6` 和
-`fastsim-recording-format[images]==0.2.3`。它限制 recorded-preemption 活动 submission，
+`0.2.14` 将托管 Replay extra 对齐到 FastSim Core `>=0.1.0a17,<0.2`、Record `0.3.7` 和
+`fastsim-recording-format[images]==0.3.0`。它限制 recorded-preemption 活动 submission，
 让 teardown 共享一个绝对 deadline，保留失败清理句柄以便重试，并拒绝跨 generation reset 的 authored control。
 离线 API 直接借用 format 包的 typed reader，不再维护第二套 decoder。既有
 `rgb24-srgb` 以及新的 `jpeg-rgb24-srgb`、`png-rgb24-srgb` 相机流都会透明解码为同一种
-不可变 `RGBFrame`。它同时读取既有
-FSR binary `1.0` strong inventory 与新的 binary `1.1` `fast-frame-sha256` profile。
-`ReplayReader.file_sha256` 会暴露完整 FSR 验证得到的精确摘要；pinned
-`expected_sha256` 也直接与该独立验证摘要比较，调用方不再需要预先全文件哈希。
+不可变 `RGBFrame`。它同时读取 FSR binary `1.0` strong inventory、binary `1.1` fast
+frame digest 和默认 binary `1.2` structural profile。structural open 会完整验证容器布局和
+metadata，但通过 seek 跳过 payload。`ReplayReader.file_sha256` 的公开返回类型保持不变，
+只有显式访问时才计算并缓存精确整文件摘要。传入 `expected_sha256` 就是显式摘要请求，会
+触发一次惰性扫描；未 pin 的离线 open 不会触发。
 `0.2.7` 新增了录制终止
 时间轴保留能力。离线 Reader 已针对
 Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标定摘要完成验证。在
@@ -27,7 +28,7 @@ Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标�
 `run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
 源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
 就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留截至 `0.2.7` 的全部
-Manifest 供既有 Lock 使用；目录还保留 `0.2.12`，新编译默认选择 `0.2.13`，两种
+Manifest 供既有 Lock 使用；目录还保留 `0.2.13`，新编译默认选择 `0.2.14`，三种
 binary minor 都属于 FSR v1。
 
 ## 安装
@@ -36,15 +37,15 @@ binary minor 都属于 FSR v1。
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.2.3" \
-  "fastsim-plugin-replay==0.2.13"
+  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-plugin-replay==0.2.14"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
-`managed` extra；它会精确锁定兼容 Core，而不是放宽运行契约：
+`managed` extra；它使用已经复审的 Core alpha 兼容范围，并把下一条 minor 版本线作为复审边界：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.13"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.14"
 ```
 
 从源码安装：
@@ -56,19 +57,19 @@ python -m pip install ./packages/fastsim-plugin-replay
 
 托管插件通过 `fastsim.plugins` 和 `fastsim.components` entry point 被发现。FastSim Core
 仍不属于 base 运行依赖，因此离线检查环境可保持无 SDK；`managed` extra 会添加托管命令回放
-需要的精确 Core 依赖。
+需要的有界 Core 依赖。
 
 ## 离线 ReplayReader
 
-文件打开成功前，会完整验证 FSR 文件头、记录清单、帧范围、摘要、索引、footer 和 trailer。
-任何记录都不会在全量验证完成前暴露。
+文件打开成功前，会验证 FSR 文件头、规范化 metadata、清单投影、帧范围、序号与时钟连续性、
+索引、footer、截断和 trailer。摘要校验由文件 profile 决定；structural 文件不会宣称 payload
+具备防篡改能力。任何记录都不会在结构验证完成前暴露。
 
 ```python
 from fastsim_plugin_replay import ReplayReader
 
 with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
     print(replay.footer.primary_integrity)
-    print(replay.file_sha256)
 
     sample = replay.seek(
         "observations.robot.joints",
@@ -81,6 +82,9 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
 
     for frame in replay.iter_media():
         print(frame.ref.sim_time_s, frame.decoded)
+
+    # 可选：显式请求时才执行一次惰性的整文件摘要扫描。
+    print(replay.file_sha256)
 ```
 
 读取器支持按 generation、仿真 tick 或仿真时间定位。旧版原始 RGB24 与 Record 0.3.6 的
@@ -89,7 +93,7 @@ JPEG/PNG 相机数据只有在流定义声明了已知、自描述 codec 时才�
 JSON 键、过深 JSON 和超限数据都会显式失败。
 
 路径入口使用不跟随符号链接、非阻塞的 POSIX open，只接受普通文件，并固定文件描述符。
-如果提供编译期 SHA-256，读取器会将其与完整 FSR 验证过程中得到的整文件摘要直接比较。
+如果提供编译期 SHA-256，读取器会将其与惰性计算的精确整文件摘要直接比较。
 FIFO、设备、末级符号链接以及 artifact resolve 后的路径替换都会被拒绝。高级调用方也可以传入
 已经打开的二进制端口，并继续持有该端口的所有权。托管 prepare 使用 Replay 实例独占的加载
 线程；每次有限长度的 read 和 seek 前都会检查取消令牌，取消返回前会回收线程并关闭固定的文件

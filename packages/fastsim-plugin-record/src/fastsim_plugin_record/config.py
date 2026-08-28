@@ -68,6 +68,7 @@ class FinalizeConfig:
 @dataclass(frozen=True, slots=True)
 class RecordConfig:
     output_name: str
+    integrity: str
     streams: StreamsConfig
     queues: Mapping[LaneName, QueueConfig]
     batching: BatchingConfig
@@ -76,10 +77,18 @@ class RecordConfig:
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RecordConfig:
         root = _mapping(value, "config")
-        _exact(root, {"output", "streams", "queues", "batching", "finalize"}, "config")
+        _required_and_optional(
+            root,
+            {"output", "streams", "queues", "batching", "finalize"},
+            {"integrity"},
+            "config",
+        )
         output = _mapping(root["output"], "config.output")
         _exact(output, {"name"}, "config.output")
         output_name = _string(output["name"], "config.output.name")
+        integrity = _string(root.get("integrity", "structural"), "config.integrity")
+        if integrity not in {"structural", "fast", "strong"}:
+            raise RecordConfigurationError("config.integrity must be structural, fast, or strong")
 
         stream_value = _mapping(root["streams"], "config.streams")
         _exact(stream_value, {"lifecycle", "events", "control", "observations", "cameras"}, "config.streams")
@@ -212,7 +221,7 @@ class RecordConfig:
             preserve_incomplete=_bool(finalize_value["preserve_incomplete"], "config.finalize.preserve_incomplete"),
             postprocessors=MappingProxyType(postprocessors),
         )
-        result = cls(output_name, streams, MappingProxyType(queues), batching, finalize)
+        result = cls(output_name, integrity, streams, MappingProxyType(queues), batching, finalize)
         result.validate_loss_policy()
         return result
 

@@ -13,7 +13,7 @@ from fastsim_plugin_replay import NumericFrame, ReplayCodecError, ReplayInputErr
 from fastsim_plugin_replay.codecs import decode_payload
 
 
-def test_full_validation_then_seek_and_category_facades(tmp_path: Path) -> None:
+def test_structural_validation_then_seek_and_category_facades(tmp_path: Path) -> None:
     path = write_recording(tmp_path / "source.fsr")
     with ReplayReader.open(path) as reader:
         assert reader.file_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
@@ -106,12 +106,53 @@ def test_pinned_open_reuses_the_fully_validated_file_digest(tmp_path: Path) -> N
         ReplayReader.open(path, expected_sha256="0" * 64)
 
 
+def test_structural_open_does_not_request_whole_file_sha_without_an_explicit_pin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = write_recording(tmp_path / "structural.fsr", integrity="structural")
+    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+    getter = FSRReader.file_sha256.fget
+    assert getter is not None
+    calls = 0
+
+    def tracked_file_sha256(reader: FSRReader) -> str:
+        nonlocal calls
+        calls += 1
+        return getter(reader)
+
+    monkeypatch.setattr(FSRReader, "file_sha256", property(tracked_file_sha256))
+    with ReplayReader.open(path):
+        pass
+    assert calls == 0
+
+    with ReplayReader.open(path, expected_sha256=expected):
+        pass
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    ("integrity", "binary_version"),
+    [("strong", (1, 0)), ("fast", (1, 1)), ("structural", (1, 2))],
+)
+def test_all_released_binary_profiles_remain_readable(
+    tmp_path: Path,
+    integrity: str,
+    binary_version: tuple[int, int],
+) -> None:
+    path = write_recording(tmp_path / f"{integrity}.fsr", integrity=integrity)
+
+    with ReplayReader.open(path) as reader:
+        assert reader.footer.binary_version == binary_version
+        assert len(tuple(reader.iter_observations())) == 4
+
+
 def test_corrupt_input_fails_before_any_record_is_exposed(tmp_path: Path) -> None:
     path = write_recording(tmp_path / "source.fsr")
     data = bytearray(path.read_bytes())
     data[-80] ^= 0x01
     path.write_bytes(data)
-    with pytest.raises(ReplayInputError, match="complete format and integrity"):
+    with pytest.raises(ReplayInputError, match="format, structure, or selected digest-profile"):
         ReplayReader.open(path)
 
 

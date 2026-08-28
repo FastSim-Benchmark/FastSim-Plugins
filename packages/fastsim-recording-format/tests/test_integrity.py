@@ -9,6 +9,7 @@ from _fixtures import build_sample, read_sample
 from fastsim_recording_format import (
     FAST_INTEGRITY_PROFILE,
     STRONG_INTEGRITY_PROFILE,
+    STRUCTURAL_INTEGRITY_PROFILE,
     FSRError,
     FSRIntegrityError,
     FSRLimitError,
@@ -17,6 +18,7 @@ from fastsim_recording_format import (
 )
 from fastsim_recording_format import writer as writer_module
 from fastsim_recording_format._binary import (
+    FAST_HEADER_MINOR,
     FRAME_STRUCT,
     HEADER_MAJOR,
     HEADER_MINOR,
@@ -59,8 +61,9 @@ def test_truncated_inputs_fail_closed(remaining: int) -> None:
         FSRReader(BytesIO(candidate))
 
 
-def test_every_tail_truncation_fails_closed() -> None:
-    data = build_sample()
+@pytest.mark.parametrize("integrity", ["structural", "fast", "strong"])
+def test_every_tail_truncation_fails_closed(integrity: str) -> None:
+    data = build_sample(integrity=integrity)
 
     for removed in range(1, TRAILER_STRUCT.size + 32):
         with pytest.raises(FSRError):
@@ -99,6 +102,40 @@ def test_initial_validation_reads_each_indexed_payload_once_and_exposes_exact_fi
     payload_bytes_read = sum(max(0, min(end, payload_end) - max(start, payload_start)) for start, end in port.ranges)
     assert payload_bytes_read == reference.payload_length
     assert reader.file_sha256 == hashlib.sha256(data).hexdigest()
+
+
+def test_structural_open_and_metadata_access_never_read_payload_bytes() -> None:
+    data = build_sample(integrity="structural")
+    reference = FSRReader(BytesIO(data)).records()[0]
+    payload_start = reference.offset + FRAME_STRUCT.size + reference.metadata_length
+    payload_end = payload_start + reference.payload_length
+    port = _ReadTrackingPort(data)
+
+    reader = FSRReader(port)
+    reader.read_metadata(reader.records()[0])
+
+    payload_bytes_read = sum(max(0, min(end, payload_end) - max(start, payload_start)) for start, end in port.ranges)
+    assert payload_bytes_read == 0
+
+
+def test_structural_payload_and_file_digest_are_independent_explicit_reads() -> None:
+    data = build_sample(integrity="structural")
+    reference = FSRReader(BytesIO(data)).records()[0]
+    payload_start = reference.offset + FRAME_STRUCT.size + reference.metadata_length
+    payload_end = payload_start + reference.payload_length
+    port = _ReadTrackingPort(data)
+    reader = FSRReader(port)
+
+    assert reader.read_payload(reader.records()[0]) == b"joint-0"
+    reads_after_payload = len(port.ranges)
+    assert reader.file_sha256 == hashlib.sha256(data).hexdigest()
+    reads_after_digest = len(port.ranges)
+    assert reader.file_sha256 == hashlib.sha256(data).hexdigest()
+
+    payload_bytes_read = sum(max(0, min(end, payload_end) - max(start, payload_start)) for start, end in port.ranges)
+    assert payload_bytes_read == reference.payload_length * 2
+    assert reads_after_digest > reads_after_payload
+    assert len(port.ranges) == reads_after_digest
 
 
 def test_appended_bytes_are_not_ignored() -> None:
@@ -164,7 +201,7 @@ def test_fast_profile_keeps_one_lowercase_frame_sha_and_exact_file_sha() -> None
 
     # Golden output produced by the released 0.2.2 writer for this fixture.
     assert hashlib.sha256(data).hexdigest() == "7758abe5185837ca339810d75a5c3f88c453b2ac8aa9035842478f6f279d0833"
-    assert reader.footer.binary_version == (HEADER_MAJOR, HEADER_MINOR)
+    assert reader.footer.binary_version == (HEADER_MAJOR, FAST_HEADER_MINOR)
     assert reader.footer.integrity_profile == FAST_INTEGRITY_PROFILE
     assert reader.footer.content_sha256 is None
     assert reader.file_sha256 == hashlib.sha256(build_sample()).hexdigest()
@@ -175,7 +212,10 @@ def test_fast_profile_keeps_one_lowercase_frame_sha_and_exact_file_sha() -> None
         assert record.payload_sha256 is None
 
 
-@pytest.mark.parametrize(("integrity", "expected_scans"), [("fast", 1), ("strong", 3)])
+@pytest.mark.parametrize(
+    ("integrity", "expected_scans"),
+    [("structural", 0), ("fast", 1), ("strong", 3)],
+)
 def test_writer_payload_sha_scan_budget(
     monkeypatch: pytest.MonkeyPatch,
     integrity: str,
@@ -224,6 +264,33 @@ def test_writer_payload_sha_scan_budget(
     writer.finalize(completion={"status": "complete"}, last_record_sequence=1)
 
     assert payload_scans == expected_scans
+
+
+def test_structural_is_default_and_does_not_publish_payload_digests() -> None:
+    port = BytesIO()
+    writer = FSRWriter(port)
+    assert writer.integrity_profile == STRUCTURAL_INTEGRITY_PROFILE
+    writer.write_manifest({"run_id": "structural-default"})
+    writer.define_schema("bytes/1", {"type": "object"})
+    writer.define_stream("data", "bytes/1", required=True)
+    writer.write_record(
+        "data",
+        record_sequence=1,
+        source_sequence=1,
+        generation=0,
+        tick=0,
+        sim_time_s=0.0,
+        payload=b"payload",
+    )
+    writer.finalize(completion={"status": "complete"}, last_record_sequence=1)
+
+    reader = FSRReader(port)
+    assert reader.footer.binary_version == (HEADER_MAJOR, HEADER_MINOR)
+    assert reader.footer.integrity_profile == STRUCTURAL_INTEGRITY_PROFILE
+    record = reader.records()[0]
+    assert record.frame_sha256 is None
+    assert record.metadata_sha256 is None
+    assert record.payload_sha256 is None
 
 
 def test_legacy_strong_profile_remains_readable_with_full_sha_inventory() -> None:

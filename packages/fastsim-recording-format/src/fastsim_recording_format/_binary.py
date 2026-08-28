@@ -13,10 +13,18 @@ from .model import BinaryReadPort, BinaryWritePort, FSRLimits
 
 HEADER_MAGIC = b"FSIMFSR\x00"
 HEADER_MAJOR = 1
-HEADER_MINOR = 1
+HEADER_MINOR = 2
+FAST_HEADER_MINOR = 1
 LEGACY_HEADER_MINOR = 0
 HEADER_STRUCT = struct.Struct("<8sHHI16s")
 HEADER_BYTES = HEADER_STRUCT.pack(HEADER_MAGIC, HEADER_MAJOR, HEADER_MINOR, HEADER_STRUCT.size, bytes(16))
+FAST_HEADER_BYTES = HEADER_STRUCT.pack(
+    HEADER_MAGIC,
+    HEADER_MAJOR,
+    FAST_HEADER_MINOR,
+    HEADER_STRUCT.size,
+    bytes(16),
+)
 LEGACY_HEADER_BYTES = HEADER_STRUCT.pack(
     HEADER_MAGIC,
     HEADER_MAJOR,
@@ -107,7 +115,7 @@ def validate_header(data: bytes) -> tuple[int, int]:
     magic, major, minor, header_size, reserved = HEADER_STRUCT.unpack(data)
     if magic != HEADER_MAGIC:
         raise FSRFormatError("invalid FSR magic")
-    if major != HEADER_MAJOR or minor not in {LEGACY_HEADER_MINOR, HEADER_MINOR}:
+    if major != HEADER_MAJOR or minor not in {LEGACY_HEADER_MINOR, FAST_HEADER_MINOR, HEADER_MINOR}:
         raise FSRFormatError(f"unsupported FSR binary version {major}.{minor}")
     if header_size != HEADER_STRUCT.size or reserved != bytes(16):
         raise FSRFormatError("invalid FSR header size or reserved bytes")

@@ -12,8 +12,8 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.6` 将 Record 对齐到 FastSim Core `0.1.0a15` 和
-`fastsim-recording-format[images]==0.2.3`，并让 component schema 与当前 prepare
+`0.3.7` 将 Record 对齐到 FastSim Core `>=0.1.0a17,<0.2` 和
+`fastsim-recording-format[images]==0.3.0`，并让 component schema 与当前 prepare
 能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
@@ -25,19 +25,19 @@ finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与
 选择无损 PNG。两种编码都只在 Record worker 内执行，采集回调和物理线程不会编码图像。
 深度、分割、法线及其他数值传感器通道不会进入 RGB JPEG 编码器。
 
-`0.3.3` 对每个全局有序 item 只编码一次，并按实际编码 payload 大小触发 batch 字节
-阈值，不再使用用于队列准入的保守估算。这样小型 lifecycle 事件不会制造数百次无效
-`fdatasync`。在线输出使用 FSR binary `1.1`，并在 index/footer 中明确标记
-`fast-frame-sha256`：FSR 内部对 RGB payload 的完整扫描从三次降为一次，同时保留
-frame 损坏、截断、序列、gap、index、footer 与原子提交检查；整文件 SHA 验证放在封存
-之后。Record 仍只产生 primary FSR，视频、评测和上传不进入仿真与 Record 热线程。
+默认 writer 使用 FSR binary `1.2` 与 `structural-validation`。它验证容器结构、规范化
+metadata、精确 offset/length、sequence 与 generation 投影、index、footer、截断和原子
+输出事务，但不会哈希或重新扫描 payload。这样录制过程与默认封存后读回都不再承担完整
+payload 摘要开销。`integrity: fast` 和 `integrity: strong` 仍作为显式的防篡改兼容模式，
+并要求 Core 使用 `RunOutputPolicy(integrity="sha256")`。Record 仍只产生 primary FSR；
+视频、评测和上传不进入仿真与 Record 热线程。
 
 `0.3.1` 只更新了包兼容关系；其录制热路径和持久化契约与 `0.3.0` 完全一致。
 
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
 描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
-的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.5`，新编译默认选择 `0.3.6`。
+的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.6`，新编译默认选择 `0.3.7`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -50,9 +50,9 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim==0.1.0a15" \
-  "fastsim-recording-format[images]==0.2.3" \
-  "fastsim-plugin-record==0.3.6"
+python -m pip install "fastsim>=0.1.0a17,<0.2" \
+  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-plugin-record==0.3.7"
 ```
 
 从源码安装：
@@ -110,6 +110,7 @@ plugins:
   record:
     use: plugin://fastsim/record
     config:
+      integrity: structural
       output:
         name: episode.fsr
       streams:
@@ -182,7 +183,7 @@ JPEG 的 `quality` 可选，必须是 1 到 100 的整数，默认值为 92。PN
 实际表示。PNG 使用无损 level 1，优先保证持续录制吞吐。
 
 当前 `lifecycle`、`events` 和 `control` 必须保持为 `true`，因为全局捕获 source mask 会在
-插件启动前编译。`0.3.6` component schema 会直接拒绝非空 postprocessor 和
+插件启动前编译。`0.3.7` component schema 会直接拒绝非空 postprocessor 和
 `preserve_incomplete: false`，运行时检查仍作为纵深防御保留。
 
 只有 numeric 或 media lane 中的所有流均为 optional 时，才允许使用
@@ -235,14 +236,16 @@ lane，也不会轮询 Observation。
 ```text
 打开写 lease -> 写入/flush/关闭 -> seal
   -> 打开同一事务的不透明回读 lease
-  -> worker 使用 FSRReader 做全量校验并计算整文件 SHA-256
+  -> worker 执行结构校验，并通过 seek 跳过 payload
   -> 关闭回读 lease
   -> confirm_validation(同一个 lease, 不可变 receipt)
   -> commit
 ```
 
-校验 receipt 包含 validator schema/profile、已校验字节数、整文件 SHA-256、FSR footer
-身份和 completion 身份。发生损坏、无法解释的全局序号空洞、缺少终止切面、编码结果超过
+校验 receipt 包含 validator schema/profile、已校验字节数、策略 integrity、可选 content
+SHA-256、FSR footer 身份和 completion 身份。默认 structural receipt 不含内容摘要；显式
+fast/strong 模式会在封存后惰性计算一次整文件摘要，并且只能在 Core SHA-256 输出策略下
+提交。发生损坏、无法解释的全局序号空洞、缺少终止切面、编码结果超过
 入队上界、worker 超时或回读 lease 身份不一致时，均不会尝试 commit。
 
 允许丢失的 optional 数据会写为精确有序的 `GapRecord`，并将主文件标记为 `degraded`；

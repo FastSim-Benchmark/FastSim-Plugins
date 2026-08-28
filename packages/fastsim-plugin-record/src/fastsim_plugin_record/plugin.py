@@ -166,6 +166,12 @@ class RecordPlugin:
                 f"{self._binding.instance}:record-primary:1",
             )
             self._transaction = transaction
+            expected_output_integrity = "structural" if config.integrity == "structural" else "sha256"
+            if transaction.integrity != expected_output_integrity:
+                raise RecordConfigurationError(
+                    f"Record config.integrity={config.integrity!r} requires Core "
+                    f"RunOutputPolicy(integrity={expected_output_integrity!r})"
+                )
             write_lease = transaction.open_stream()
             self._write_lease = write_lease
 
@@ -177,6 +183,7 @@ class RecordPlugin:
                 streams=streams,
                 manifest=manifest,
                 batching=config.batching,
+                integrity=config.integrity,
                 name=f"fastsim-record-writer-{self._binding.instance}",
             )
             self._config = config

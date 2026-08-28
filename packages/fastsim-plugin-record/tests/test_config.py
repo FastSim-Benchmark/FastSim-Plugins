@@ -17,6 +17,7 @@ from fastsim_plugin_record.model import LaneName, OverloadPolicy
 
 def defaults() -> dict[str, object]:
     return {
+        "integrity": "structural",
         "output": {"name": "auto"},
         "streams": {
             "lifecycle": True,
@@ -38,6 +39,7 @@ def defaults() -> dict[str, object]:
 def test_frozen_manifest_defaults_project_to_runtime_config() -> None:
     config = RecordConfig.from_mapping(defaults())
     assert config.output_name == "auto"
+    assert config.integrity == "structural"
     assert config.streams.observation_mode == "all_numeric"
     assert config.queues[LaneName.CRITICAL].overload is OverloadPolicy.FAIL_RUN
     assert config.finalize.requested_timeout_s == 60.0
@@ -94,6 +96,23 @@ def test_runtime_config_rejects_unknown_or_missing_fields() -> None:
         RecordConfig.from_mapping(value)
 
 
+@pytest.mark.parametrize("integrity", ["structural", "fast", "strong"])
+def test_integrity_profiles_are_explicit_and_structural_is_default(integrity: str) -> None:
+    value = defaults()
+    value["integrity"] = integrity
+    assert RecordConfig.from_mapping(value).integrity == integrity
+
+    value.pop("integrity")
+    assert RecordConfig.from_mapping(value).integrity == "structural"
+
+
+def test_unknown_integrity_profile_is_rejected() -> None:
+    value = defaults()
+    value["integrity"] = "maximum-security"
+    with pytest.raises(RecordConfigurationError, match="structural, fast, or strong"):
+        RecordConfig.from_mapping(value)
+
+
 def test_lossy_numeric_queue_is_rejected_for_all_numeric_required_demand() -> None:
     value = defaults()
     queues = value["queues"]
@@ -136,8 +155,9 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
-    latest_stable_manifest_path = index_path.with_name("record-0.3.5.yaml")
-    previous_stable_manifest_path = index_path.with_name("record-0.3.4.yaml")
+    latest_stable_manifest_path = index_path.with_name("record-0.3.6.yaml")
+    previous_stable_manifest_path = index_path.with_name("record-0.3.5.yaml")
+    a14_archive_manifest_path = index_path.with_name("record-0.3.4.yaml")
     a13_archive_manifest_path = index_path.with_name("record-0.3.3.yaml")
     a12_archive_manifest_path = index_path.with_name("record-0.3.2.yaml")
     a11_archive_manifest_path = index_path.with_name("record-0.3.1.yaml")
@@ -150,6 +170,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     latest_stable_digest = hashlib.sha256(latest_stable_manifest_path.read_bytes()).hexdigest()
     previous_stable_digest = hashlib.sha256(previous_stable_manifest_path.read_bytes()).hexdigest()
+    a14_archive_digest = hashlib.sha256(a14_archive_manifest_path.read_bytes()).hexdigest()
     a13_archive_digest = hashlib.sha256(a13_archive_manifest_path.read_bytes()).hexdigest()
     a12_archive_digest = hashlib.sha256(a12_archive_manifest_path.read_bytes()).hexdigest()
     a11_archive_digest = hashlib.sha256(a11_archive_manifest_path.read_bytes()).hexdigest()
@@ -159,9 +180,10 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0"
-    assert latest_stable_digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
-    assert previous_stable_digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
+    assert digest == "9ae5658d473900e5f6dd9351ad9323ebcc573bd1ebf2c4e67b9ef051e94724c0"
+    assert latest_stable_digest == "00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0"
+    assert previous_stable_digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
+    assert a14_archive_digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
     assert a13_archive_digest == "542ee1236cd6310653ce612415713b96901252d3534b2fd981447e6475853ea1"
     assert a12_archive_digest == "3003a04101f7939d65c0ad23ee98170f9142279c3393dcaa79575d7419f13a0f"
     assert a11_archive_digest == "f45db3018b1be5e2aff0bac4a8a35028622ecdd6b167bc2973f5e38d7bddddca"
@@ -176,6 +198,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert digest in index_text
     assert latest_stable_digest in index_text
     assert previous_stable_digest in index_text
+    assert a14_archive_digest in index_text
     assert a13_archive_digest in index_text
     assert a12_archive_digest in index_text
     assert a11_archive_digest in index_text
@@ -185,7 +208,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.3.6" in index_text
+    assert "stable: 0.3.7" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text
@@ -197,6 +220,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert "record-0.3.3.yaml" in index_text
     assert "record-0.3.4.yaml" in index_text
     assert "record-0.3.5.yaml" in index_text
+    assert "record-0.3.6.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:

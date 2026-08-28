@@ -13,7 +13,14 @@ from types import MappingProxyType
 from typing import Any
 
 from fastsim.api.output import RunOutputValidationReceipt
-from fastsim_recording_format import FAST_INTEGRITY_PROFILE, FSRReader, FSRWriter, GapRecord
+from fastsim_recording_format import (
+    FAST_INTEGRITY_PROFILE,
+    STRONG_INTEGRITY_PROFILE,
+    STRUCTURAL_INTEGRITY_PROFILE,
+    FSRReader,
+    FSRWriter,
+    GapRecord,
+)
 
 from .codecs import encode_portable_json
 from .config import BatchingConfig
@@ -63,6 +70,7 @@ class RecordWorker:
         streams: Sequence[StreamSpec],
         manifest: Mapping[str, Any],
         batching: BatchingConfig,
+        integrity: str = "structural",
         name: str = "fastsim-record-writer",
     ) -> None:
         if not lanes:
@@ -71,6 +79,8 @@ class RecordWorker:
             raise ValueError("RecordWorker requires at least one stream")
         if not isinstance(batching, BatchingConfig):
             raise TypeError("RecordWorker requires a validated BatchingConfig")
+        if integrity not in {"structural", "fast", "strong"}:
+            raise ValueError("RecordWorker integrity must be structural, fast, or strong")
         stream_map: dict[str, StreamSpec] = {}
         for stream in streams:
             if stream.stream_id in stream_map:
@@ -81,6 +91,12 @@ class RecordWorker:
         self._streams = MappingProxyType(stream_map)
         self._manifest = _freeze_manifest(manifest)
         self._batching = batching
+        self._integrity = integrity
+        self._integrity_profile = {
+            "structural": STRUCTURAL_INTEGRITY_PROFILE,
+            "fast": FAST_INTEGRITY_PROFILE,
+            "strong": STRONG_INTEGRITY_PROFILE,
+        }[integrity]
         self._thread = threading.Thread(target=self._run, name=name, daemon=False)
         self._wake = threading.Event()
         self._ready = threading.Event()
@@ -200,7 +216,7 @@ class RecordWorker:
             self._set_stage("lease_handoff")
             self._lease.handoff_to_worker(threading.get_ident())
             port = CoalescingAppendOnlyLeasePort(self._lease)
-            writer = FSRWriter(port, integrity="fast")
+            writer = FSRWriter(port, integrity=self._integrity)
             self._set_stage("writer_initialize")
             self._initialize_writer(writer)
             self._ready.set()
@@ -492,7 +508,7 @@ class RecordWorker:
         return WriterSummary(
             last_record_sequence=cut,
             primary_integrity="degraded" if degraded else "complete",
-            integrity_profile=FAST_INTEGRITY_PROFILE,
+            integrity_profile=self._integrity_profile,
             command_replayable=self._critical_streams_complete(),
             bytes_written=self._lease.bytes_written,
             record_count=self._record_count,
@@ -536,6 +552,7 @@ class RecordWorker:
             or footer.command_replayable != summary.command_replayable
             or footer.data_record_count != summary.record_count
             or footer.gap_count != summary.gap_count
+            or footer.integrity_profile != summary.integrity_profile
         ):
             raise RuntimeError("Record readback footer differs from the writer summary")
         footer_identity = encode_portable_json(
@@ -551,11 +568,18 @@ class RecordWorker:
                 "primary_integrity": footer.primary_integrity,
             }
         )
+        structural = footer.integrity_profile == STRUCTURAL_INTEGRITY_PROFILE
+        validation_profile = {
+            STRUCTURAL_INTEGRITY_PROFILE: "structural-container",
+            FAST_INTEGRITY_PROFILE: "frame-and-file-sha256",
+            STRONG_INTEGRITY_PROFILE: "strong-inventory-and-file-sha256",
+        }[footer.integrity_profile]
         return RunOutputValidationReceipt(
             validator_schema="fastsim-fsr-validation/1",
-            validation_profile="full-file-and-inventory",
+            validation_profile=validation_profile,
             validated_bytes=reader.file_size,
-            content_sha256=reader.file_sha256,
+            integrity="structural" if structural else "sha256",
+            content_sha256=None if structural else reader.file_sha256,
             footer_identity=f"sha256:{hashlib.sha256(footer_identity).hexdigest()}",
         )
 

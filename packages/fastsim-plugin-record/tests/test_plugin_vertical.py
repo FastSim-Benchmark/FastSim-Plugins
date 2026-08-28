@@ -27,6 +27,7 @@ from fastsim.runtime import (
 )
 from fastsim_recording_format import FSRReader, FSRTypedReader, RGBFrame
 
+from fastsim_plugin_record.config import RecordConfigurationError
 from fastsim_plugin_record.model import CaptureItem, LaneName, StreamSpec
 from fastsim_plugin_record.plugin import RecordPlugin
 from fastsim_plugin_record.pumps import (
@@ -175,8 +176,10 @@ def runtime_config(
     *,
     observation_mode: str = "none",
     cameras: dict[str, object] | None = None,
+    integrity: str = "structural",
 ) -> dict[str, object]:
     return {
+        "integrity": integrity,
         "output": {"name": "record.fsr"},
         "streams": {
             "lifecycle": True,
@@ -199,13 +202,14 @@ def binding(
     *,
     observation_mode: str = "none",
     cameras: dict[str, object] | None = None,
+    integrity: str = "structural",
 ) -> PluginBinding:
     return PluginBinding(
         instance="record",
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.6",
+                "version": "0.3.7",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -215,7 +219,7 @@ def binding(
         bindings=freeze({}),
         access=freeze({}),
         session=freeze({}),
-        config=freeze(runtime_config(observation_mode=observation_mode, cameras=cameras)),
+        config=freeze(runtime_config(observation_mode=observation_mode, cameras=cameras, integrity=integrity)),
     )
 
 
@@ -458,9 +462,16 @@ class FakeReadbackLease:
 
 
 class FakeTransaction:
-    def __init__(self, *, fail_open: bool = False, corrupt_readback: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail_open: bool = False,
+        corrupt_readback: bool = False,
+        integrity: str = "structural",
+    ) -> None:
         self.transaction_id = "tx-1"
         self.logical_name = "record.fsr"
+        self.integrity = integrity
         self.lease = FakeWriteLease()
         self.readback: FakeReadbackLease | None = None
         self.fail_open = fail_open
@@ -500,7 +511,8 @@ class FakeTransaction:
             logical_name=self.logical_name,
             format="fastsim-recording/1",
             bytes_written=len(content),
-            sha256=hashlib.sha256(content).hexdigest(),
+            integrity=self.integrity,
+            sha256=None if self.integrity == "structural" else hashlib.sha256(content).hexdigest(),
             committed_monotonic_ns=1,
         )
 
@@ -514,9 +526,20 @@ class FakeTransaction:
 class FakeOutputService:
     service_id = "fastsim.run.output@1"
 
-    def __init__(self, *, fail_begin: bool = False, fail_open: bool = False, corrupt_readback: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail_begin: bool = False,
+        fail_open: bool = False,
+        corrupt_readback: bool = False,
+        integrity: str = "structural",
+    ) -> None:
         self.fail_begin = fail_begin
-        self.transaction = FakeTransaction(fail_open=fail_open, corrupt_readback=corrupt_readback)
+        self.transaction = FakeTransaction(
+            fail_open=fail_open,
+            corrupt_readback=corrupt_readback,
+            integrity=integrity,
+        )
 
     def begin_primary(self, logical_name: str, format: str, idempotency_key: str) -> FakeTransaction:
         assert logical_name == "record.fsr"
@@ -660,6 +683,8 @@ def harness(
     observation_mode: str = "none",
     observation_manifest: tuple[dict[str, object], ...] = (),
     cameras: dict[str, object] | None = None,
+    config_integrity: str = "structural",
+    output_integrity: str = "structural",
 ) -> Harness:
     lifecycle = FakeLifecycleService(
         (capture(LIFECYCLE_STREAM_ID, 1, 1, SOURCE_LIFECYCLE),),
@@ -669,7 +694,12 @@ def harness(
     control = FakeSourceService("fastsim.control.audit@1", fail_subscribe=fail_control)
     events = FakeSourceService("fastsim.event.subscribe@1", fail_subscribe=fail_events)
     manifest = FakeManifestService(fail_get=fail_manifest, observations=observation_manifest)
-    output = FakeOutputService(fail_begin=fail_begin, fail_open=fail_open, corrupt_readback=corrupt_readback)
+    output = FakeOutputService(
+        fail_begin=fail_begin,
+        fail_open=fail_open,
+        corrupt_readback=corrupt_readback,
+        integrity=output_integrity,
+    )
     observations = (
         FakeSourceService(
             "fastsim.observations@1",
@@ -678,7 +708,11 @@ def harness(
         if observation_manifest
         else None
     )
-    plugin_binding = binding(observation_mode=observation_mode, cameras=cameras)
+    plugin_binding = binding(
+        observation_mode=observation_mode,
+        cameras=cameras,
+        integrity=config_integrity,
+    )
     service_values: dict[str, object] = {
         "control.audit": control,
         "event.subscribe": events,
@@ -711,6 +745,23 @@ def test_prepare_fault_injection_releases_every_acquired_resource(failure: str) 
     assert all(not pump.is_alive for pump in target.plugin._pumps)
 
 
+@pytest.mark.parametrize(
+    ("config_integrity", "output_integrity"),
+    [("structural", "sha256"), ("fast", "structural"), ("strong", "structural")],
+)
+def test_prepare_rejects_record_profile_that_disagrees_with_core_output_policy(
+    config_integrity: str,
+    output_integrity: str,
+) -> None:
+    target = harness(config_integrity=config_integrity, output_integrity=output_integrity)
+
+    with pytest.raises(RecordConfigurationError, match="requires Core RunOutputPolicy"):
+        asyncio.run(target.plugin.prepare(target.context))
+
+    assert target.output.transaction.aborts == ["RECORD_PREPARE_FAILED"]
+    assert target.output.transaction.commits == 0
+
+
 def test_strict_fake_service_vertical_bootstrap_cut_readback_commit_and_idempotency() -> None:
     target = harness()
     asyncio.run(target.plugin.prepare(target.context))
@@ -741,7 +792,8 @@ def test_strict_fake_service_vertical_bootstrap_cut_readback_commit_and_idempote
     validation = target.output.transaction.validation
     assert validation is not None
     assert validation.validated_bytes == len(target.output.transaction.lease.buffer.getvalue())
-    assert validation.content_sha256 == hashlib.sha256(target.output.transaction.lease.buffer.getvalue()).hexdigest()
+    assert validation.integrity == "structural"
+    assert validation.content_sha256 is None
     reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
     assert [item.record_sequence for item in reader.records()] == [1, 2, 3, 4]
     assert not any(stream_id.startswith("cameras.") for stream_id in reader.streams)

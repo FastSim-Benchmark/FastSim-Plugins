@@ -249,15 +249,11 @@ def _decode_compressed_rgb(stream: StreamDefinition, payload: bytes, *, image_fo
     try:
         from PIL import Image, UnidentifiedImageError
     except ImportError as error:
-        raise FSRCodecError(
-            "compressed RGB decoding requires the fastsim-recording-format[images] extra"
-        ) from error
+        raise FSRCodecError("compressed RGB decoding requires the fastsim-recording-format[images] extra") from error
     try:
         with Image.open(BytesIO(payload)) as image:
             if image.format != image_format:
-                raise FSRCodecError(
-                    f"{image_format} RGB codec received {image.format or 'unknown'} image data"
-                )
+                raise FSRCodecError(f"{image_format} RGB codec received {image.format or 'unknown'} image data")
             if image.size != (width, height):
                 raise FSRCodecError(
                     f"compressed RGB dimensions {image.size!r} differ from declared {(width, height)!r}"

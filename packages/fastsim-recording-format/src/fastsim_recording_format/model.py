@@ -11,6 +11,7 @@ GAP_SCHEMA = "fastsim-recording-gap/1"
 CANONICAL_PROFILE = "fastsim-fsr-cjson/1"
 FAST_INTEGRITY_PROFILE = "fast-frame-sha256"
 STRONG_INTEGRITY_PROFILE = "strong-sha256-inventory"
+STRUCTURAL_INTEGRITY_PROFILE = "structural-validation"
 
 
 @runtime_checkable
@@ -101,7 +102,7 @@ class RecordRef:
     size_bytes: int
     metadata_length: int
     payload_length: int
-    frame_sha256: str
+    frame_sha256: str | None
     metadata_sha256: str | None
     payload_sha256: str | None
     record_sequence: int
@@ -117,7 +118,11 @@ class Footer:
     format: str
     canonical_profile: str
     binary_version: tuple[int, int]
-    integrity_profile: Literal["fast-frame-sha256", "strong-sha256-inventory"]
+    integrity_profile: Literal[
+        "structural-validation",
+        "fast-frame-sha256",
+        "strong-sha256-inventory",
+    ]
     primary_integrity: Literal["complete", "degraded"]
     command_replayable: bool
     completion: Mapping[str, Any]

@@ -13,18 +13,19 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.13` aligns the managed Replay extra with FastSim Core `0.1.0a15`, Record
-`0.3.6`, and `fastsim-recording-format[images]==0.2.3`. It bounds recorded-preemption
+Version `0.2.14` aligns the managed Replay extra with FastSim Core `>=0.1.0a17,<0.2`,
+Record `0.3.7`, and `fastsim-recording-format[images]==0.3.0`. It bounds recorded-preemption
 submissions, applies one absolute teardown deadline, retains failed cleanup handles for
 retry, and rejects authored control spanning generation resets. The offline facade borrows the format package's typed reader instead
 of maintaining a second decoder. Legacy `rgb24-srgb`, `jpeg-rgb24-srgb`, and
 `png-rgb24-srgb` camera streams all decode transparently to the same immutable
 `RGBFrame` value.
-It reads both legacy FSR binary `1.0` strong inventories and the new binary `1.1`
-`fast-frame-sha256` profile.
-`ReplayReader.file_sha256` exposes the exact digest produced by full FSR validation.
-Pinned `expected_sha256` inputs compare against that same independently validated digest,
-so callers do not need a preliminary whole-file hash pass.
+It reads FSR binary `1.0` strong inventories, binary `1.1` fast frame digests, and the
+default binary `1.2` structural profile. Structural open validates the complete container
+layout and metadata while seeking over payload bytes. `ReplayReader.file_sha256` keeps
+the same public return type but computes and caches the exact whole-file digest only when
+explicitly accessed. A pinned `expected_sha256` is an explicit digest request and triggers
+that one lazy pass; an unpinned offline open does not.
 Release `0.2.7` added preservation of the recorded terminal timeline. The offline
 reader is verified against Record 0.3 camera streams, including RGB,
 intrinsics, world translation, world quaternion, and their shared calibration digest. In
@@ -33,8 +34,8 @@ recorded `run.lifecycle` stream and preserves the complete source simulation tim
 after the final authored command. The final terminal policy therefore remains active
 for the same recorded tail instead of ending as soon as the last Chunk reports
 completion. Files created before terminal cuts were recorded retain the previous
-behavior. The catalog keeps all manifests through `0.2.12` for existing locks, while
-new compilation selects `0.2.13`; both supported binary minors remain under FSR v1.
+behavior. The catalog keeps all manifests through `0.2.13` for existing locks, while
+new compilation selects `0.2.14`; all three supported binary minors remain under FSR v1.
 
 ## Installation
 
@@ -42,16 +43,16 @@ Python 3.11 and 3.12 are supported.
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.2.3" \
-  "fastsim-plugin-replay==0.2.13"
+  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-plugin-replay==0.2.14"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
-`managed` extra; it pins the exact compatible Core rather than widening the runtime
-contract:
+`managed` extra; it uses the reviewed compatible Core alpha range with the next minor
+line as a review boundary:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.13"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.14"
 ```
 
 For local source development:
@@ -64,19 +65,20 @@ python -m pip install ./packages/fastsim-plugin-replay
 The managed plugin is discovered through the `fastsim.plugins` and
 `fastsim.components` entry-point groups. FastSim Core remains outside the base runtime
 dependencies so an offline inspection environment stays SDK-free; the `managed` extra
-adds the exact Core dependency required for command Replay.
+adds the bounded Core dependency required for command Replay.
 
 ## Offline ReplayReader
 
-Opening a file validates its complete FSR header, inventory, frame ranges, hashes,
-index, footer, and trailer before exposing any record.
+Opening a file validates its FSR header, canonical metadata, inventory projections,
+frame ranges, sequence and clock continuity, index, footer, truncation, and trailer
+before exposing any record. Digest checks depend on the file profile; structural files
+do not claim that payload bytes are tamper-evident.
 
 ```python
 from fastsim_plugin_replay import ReplayReader
 
 with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
     print(replay.footer.primary_integrity)
-    print(replay.file_sha256)
 
     sample = replay.seek(
         "observations.robot.joints",
@@ -89,6 +91,9 @@ with ReplayReader.open("run.fsr", max_bytes=64 * 1024**3) as replay:
 
     for frame in replay.iter_media():
         print(frame.ref.sim_time_s, frame.decoded)
+
+    # Optional: this explicit request performs one lazy whole-file digest pass.
+    print(replay.file_sha256)
 ```
 
 Seek is available by generation, simulation tick, or simulation time. Legacy raw
@@ -100,7 +105,7 @@ values fail closed.
 
 Path-based opening uses a non-following, nonblocking POSIX open, accepts only regular
 files, pins the file descriptor, and optionally compares a compiled SHA-256 digest with
-the exact digest produced during full FSR validation. FIFO, device, final-component
+one lazily computed exact whole-file digest. FIFO, device, final-component
 symlink, and post-resolution pathname-substitution inputs are rejected. Callers may
 also construct `ReplayReader` from an already opened binary port and retain ownership
 of that port. Managed preparation performs this work on one Replay-instance-owned

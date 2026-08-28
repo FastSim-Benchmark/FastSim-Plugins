@@ -9,24 +9,23 @@ in small offline environments. Its typed reader is an offline data reader; it do
 launch a simulator or perform trajectory replay.
 
 The writer appends canonical records to any seekable binary port. Finalization writes
-a canonical index, integrity inventory, a completion footer, and a fixed-size trailer.
-The reader validates the complete container before exposing records and supports
+a canonical structural index, a completion footer, and a fixed-size trailer.
+The reader validates the container structure before exposing records and supports
 offline lookup by stream, generation, tick, or simulation time.
 
-Distribution version `0.2.3` writes FSR binary `1.1` with the online
-`fast-frame-sha256` profile by default. Each frame is covered by one SHA-256 over its
-prefix, canonical metadata, and payload; the index, footer, sequence coverage, stream
-digests, fixed trailer, and atomic output transaction remain fail-closed. This removes
-two redundant full-payload scans from the recording hot path. `integrity="strong"`
-remains an explicit offline option and emits byte-compatible binary `1.0` files with
-the released `strong-sha256-inventory` layout. The reader accepts both versions and
-still exposes an exact post-seal whole-file digest as `FSRReader.file_sha256`.
+Distribution version `0.3.0` writes FSR binary `1.2` with
+`structural-validation` by default. The hot write path does not hash payloads. Opening
+a recording validates frame magic and lengths, exact offsets and bounds, canonical
+metadata, index projection, global and per-stream sequence continuity, generation and
+clock ordering, footer counts, and truncation while seeking over payload bytes. The
+index and footer remain compactly checksummed; stream inventory never contains a fake
+or placeholder payload digest.
 
-Version `0.2.3` keeps the FSR 1.0/1.1 binary and canonical index bytes unchanged,
-while spooling writer inventory entries and parsing reader index entries incrementally.
-Small outputs are byte-identical to `0.2.2`, and the reader accepts historical FSR v1
-files. Older readers can also read new files whose aggregate index remains below their
-legacy whole-index JSON-node policy; very large new indexes require the `0.2.3` reader.
+Payload bytes are read only by `read_payload`, `read_record`, or typed decoding.
+`FSRReader.file_sha256` keeps its public `str` result but computes and caches the full
+file digest only when that property is explicitly requested. For digest-bearing files,
+select `integrity="fast"` to emit binary `1.1` or `integrity="strong"` to emit binary
+`1.0`. The reader remains compatible with both released layouts.
 
 ```python
 from io import BytesIO
@@ -54,6 +53,7 @@ reader = FSRReader(port)
 record = reader.seek("robot.joints", generation=0, tick=0, mode="exact")
 assert record is not None
 assert reader.read_payload(record) == b"binary sample"
+# Optional: requesting this property performs one lazy full-file SHA-256 pass.
 print(reader.file_sha256)
 ```
 
@@ -69,7 +69,7 @@ reader, or take ownership of the caller's binary port.
 ```python
 from fastsim_recording_format import FSRReader, FSRTypedReader
 
-reader = FSRReader(port)  # complete container and integrity validation happens once
+reader = FSRReader(port)  # structural validation does not scan record payloads
 typed = FSRTypedReader.from_validated_reader(reader)
 
 record = typed.seek("robot.joints", generation=0, tick=0, mode="exact")
@@ -110,7 +110,7 @@ FastSim, UniRoboSim, a simulator SDK, NumPy, or an image library. Install the im
 extra when decoding compressed RGB streams:
 
 ```bash
-python -m pip install "fastsim-recording-format[images]==0.2.3"
+python -m pip install "fastsim-recording-format[images]==0.3.0"
 ```
 
 Without that extra, container validation and raw/JSON/numeric access remain available;

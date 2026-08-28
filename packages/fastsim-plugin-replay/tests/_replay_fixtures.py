@@ -110,10 +110,11 @@ def write_recording(
     dynamic_calibration: bool = False,
     camera_codec: str = "rgb24-srgb",
     authored_generations: tuple[int, ...] | None = None,
+    integrity: str = "structural",
 ) -> Path:
     media_type, camera_attributes = _camera_contract(camera_codec)
     with path.open("w+b") as port:
-        writer = FSRWriter(port)
+        writer = FSRWriter(port, integrity=integrity)
         writer.write_manifest(
             {
                 "run_id": "source-run",

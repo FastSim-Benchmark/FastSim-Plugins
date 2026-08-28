@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from ._binary import (
+    FAST_HEADER_MINOR,
     FRAME_NAMES,
     FRAME_STRUCT,
     HEADER_MAJOR,
@@ -24,6 +25,7 @@ from ._binary import (
     FrameKind,
     checked_add,
     decode_frame_prefix,
+    hash_range,
     port_size,
     read_exact,
     require_range,
@@ -47,6 +49,7 @@ from .model import (
     FORMAT_SCHEMA,
     GAP_SCHEMA,
     STRONG_INTEGRITY_PROFILE,
+    STRUCTURAL_INTEGRITY_PROFILE,
     BinaryReadPort,
     Footer,
     FSRLimits,
@@ -81,6 +84,7 @@ _INDEX_FRAME_KEYS_STRONG = {
     "tick",
 }
 _INDEX_FRAME_KEYS_FAST = _INDEX_FRAME_KEYS_STRONG - {"metadata_sha256", "payload_sha256"}
+_INDEX_FRAME_KEYS_STRUCTURAL = _INDEX_FRAME_KEYS_FAST - {"frame_sha256"}
 _INDEX_STREAM_KEYS = {
     "first_record_sequence",
     "frame_count",
@@ -91,6 +95,7 @@ _INDEX_STREAM_KEYS = {
     "stream_id",
     "total_payload_bytes",
 }
+_INDEX_STREAM_KEYS_STRUCTURAL = _INDEX_STREAM_KEYS - {"sha256"}
 _FOOTER_KEYS_STRONG = {
     "canonical_profile",
     "command_replayable",
@@ -115,7 +120,7 @@ _FOOTER_KEYS_FAST = (_FOOTER_KEYS_STRONG - {"content_sha256"}) | {"integrity_pro
 
 @dataclass(slots=True)
 class _ObservedStream:
-    digest: Any
+    digest: Any | None
     frame_count: int = 0
     record_count: int = 0
     gap_count: int = 0
@@ -312,7 +317,7 @@ class FSRReader:
         self._gaps: tuple[RecordRef, ...] = ()
         self._by_stream: dict[str, tuple[RecordRef, ...]] = {}
         self._footer: Footer | None = None
-        self._file_sha256 = ""
+        self._file_sha256: str | None = None
         self._binary_version = (0, 0)
         self._integrity_profile = STRONG_INTEGRITY_PROFILE
         self._validate()
@@ -346,9 +351,22 @@ class FSRReader:
 
     @property
     def file_sha256(self) -> str:
-        """SHA-256 of the exact file bytes covered by this validated reader."""
+        """Lazily return SHA-256 of the exact file bytes.
+
+        Structural recordings do not scan payloads during open. Accessing this
+        property is therefore an explicit request for one full-file pass; the result
+        is cached for subsequent calls.
+        """
 
         self._ensure_validated()
+        if self._file_sha256 is None:
+            if port_size(self._port) != self._file_size:
+                raise FSRIntegrityError("recording size changed after validation")
+            original = self._port.tell()
+            try:
+                self._file_sha256 = hash_range(self._port, 0, self._file_size, limits=self._limits)
+            finally:
+                self._port.seek(original, io.SEEK_SET)
         return self._file_sha256
 
     @property
@@ -508,8 +526,10 @@ class FSRReader:
         self._binary_version = validate_header(header)
         if self._binary_version == (HEADER_MAJOR, LEGACY_HEADER_MINOR):
             self._integrity_profile = STRONG_INTEGRITY_PROFILE
-        elif self._binary_version == (HEADER_MAJOR, HEADER_MINOR):
+        elif self._binary_version == (HEADER_MAJOR, FAST_HEADER_MINOR):
             self._integrity_profile = FAST_INTEGRITY_PROFILE
+        elif self._binary_version == (HEADER_MAJOR, HEADER_MINOR):
+            self._integrity_profile = STRUCTURAL_INTEGRITY_PROFILE
         else:  # validate_header is the single source of supported binary versions.
             raise FSRFormatError(f"unsupported FSR binary version {self._binary_version}")
 
@@ -555,7 +575,7 @@ class FSRReader:
         )
 
         semantic_last = cast(int, footer_values["semantic_cut"]["last_record_sequence"])
-        file_digest = hashlib.sha256(header)
+        file_digest = None if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE else hashlib.sha256(header)
         refs, gaps, frame_count = self._validate_index_and_frames(
             index_cursor,
             index_offset,
@@ -563,15 +583,16 @@ class FSRReader:
             integrity_profile=self._integrity_profile,
             file_digest=file_digest,
         )
-        self._update_digest_range(file_digest, index_offset, index_size)
-        if (
-            self._integrity_profile == STRONG_INTEGRITY_PROFILE
-            and file_digest.hexdigest() != footer_values["content_sha256"]
+        if file_digest is not None:
+            self._update_digest_range(file_digest, index_offset, index_size)
+        if self._integrity_profile == STRONG_INTEGRITY_PROFILE and (
+            file_digest is None or file_digest.hexdigest() != footer_values["content_sha256"]
         ):
             raise FSRIntegrityError("recording content SHA-256 does not match the footer")
-        file_digest.update(footer_frame)
-        file_digest.update(trailer)
-        self._file_sha256 = file_digest.hexdigest()
+        if file_digest is not None:
+            file_digest.update(footer_frame)
+            file_digest.update(trailer)
+            self._file_sha256 = file_digest.hexdigest()
         self._validate_footer_counts(footer_values, frame_count, refs, gaps)
         by_stream: dict[str, list[RecordRef]] = {stream_id: [] for stream_id in self._streams}
         for record in refs:
@@ -631,7 +652,7 @@ class FSRReader:
         require_sha256(metadata["index_sha256"], field="footer.index_sha256")
         if integrity_profile == STRONG_INTEGRITY_PROFILE:
             require_sha256(metadata["content_sha256"], field="footer.content_sha256")
-        elif metadata["integrity_profile"] != FAST_INTEGRITY_PROFILE:
+        elif metadata["integrity_profile"] != integrity_profile:
             raise FSRFormatError("footer integrity profile does not match the FSR binary version")
         completion = require_mapping(metadata["completion"], field="footer.completion")
         require_string(completion.get("status"), field="footer.completion.status", max_length=64)
@@ -652,7 +673,7 @@ class FSRReader:
         *,
         semantic_last: int,
         integrity_profile: str,
-        file_digest: Any,
+        file_digest: Any | None,
     ) -> tuple[list[RecordRef], list[RecordRef], int]:
         seen_index_keys: set[str] = set()
         index.expect(b"{")
@@ -676,9 +697,13 @@ class FSRReader:
         for ordinal, raw_entry in enumerate(frame_entries):
             frame_count += 1
             entry = require_mapping(raw_entry, field=f"index.frames[{ordinal}]")
-            expected_frame_keys = (
-                _INDEX_FRAME_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _INDEX_FRAME_KEYS_FAST
-            )
+            digest_keys: tuple[str, ...]
+            if integrity_profile == STRONG_INTEGRITY_PROFILE:
+                expected_frame_keys = _INDEX_FRAME_KEYS_STRONG
+            elif integrity_profile == FAST_INTEGRITY_PROFILE:
+                expected_frame_keys = _INDEX_FRAME_KEYS_FAST
+            else:
+                expected_frame_keys = _INDEX_FRAME_KEYS_STRUCTURAL
             require_exact_keys(entry, expected_frame_keys, field=f"index.frames[{ordinal}]")
             if require_int(entry["ordinal"], field="index frame ordinal") != ordinal:
                 raise FSRIntegrityError("index frame ordinals are not contiguous")
@@ -715,11 +740,12 @@ class FSRReader:
                 integrity_profile=integrity_profile,
                 file_digest=file_digest,
             )
-            digest_keys = (
-                ("frame_sha256", "metadata_sha256", "payload_sha256")
-                if integrity_profile == STRONG_INTEGRITY_PROFILE
-                else ("frame_sha256",)
-            )
+            if integrity_profile == STRONG_INTEGRITY_PROFILE:
+                digest_keys = ("frame_sha256", "metadata_sha256", "payload_sha256")
+            elif integrity_profile == FAST_INTEGRITY_PROFILE:
+                digest_keys = ("frame_sha256",)
+            else:
+                digest_keys = ()
             for key in digest_keys:
                 expected_digest = require_sha256(entry[key], field=f"index frame {key}")
                 if actual_digests[key] != expected_digest:
@@ -756,7 +782,8 @@ class FSRReader:
                     payload_codec=cast(str, metadata["payload_codec"]),
                     attributes=copy.deepcopy(cast(dict[str, Any], metadata["attributes"])),
                 )
-                observed_streams[stream_id] = _ObservedStream(digest=hashlib.sha256())
+                stream_digest = None if integrity_profile == STRUCTURAL_INTEGRITY_PROFILE else hashlib.sha256()
+                observed_streams[stream_id] = _ObservedStream(digest=stream_digest)
                 if len(self._streams) > self._limits.max_streams:
                     raise FSRLimitError("stream definition count exceeds the configured limit")
             elif kind in {FrameKind.RECORD, FrameKind.GAP}:
@@ -781,8 +808,8 @@ class FSRReader:
                         f"source sequence for {stream_id!r} starts at {first_source}; "
                         f"expected {stream.next_source_sequence}"
                     )
-                frame_digest = actual_digests["frame_sha256"]
-                stream.digest.update(bytes.fromhex(frame_digest))
+                if stream.digest is not None:
+                    stream.digest.update(bytes.fromhex(actual_digests["frame_sha256"]))
                 stream.frame_count += 1
                 stream.total_payload_bytes += payload_length
                 if stream.first_record_sequence is None:
@@ -819,9 +846,12 @@ class FSRReader:
         actual_last = expected_record_sequence - 1
         if semantic_last != actual_last:
             raise FSRIntegrityError(f"semantic cut is {semantic_last}, but ordered data ends at {actual_last}")
-        if integrity_profile == FAST_INTEGRITY_PROFILE:
+        if integrity_profile != STRONG_INTEGRITY_PROFILE:
             _expect_index_key(index, "integrity_profile", seen_index_keys)
-            index.expect(b'"fast-frame-sha256"')
+            expected_profile = (
+                b'"fast-frame-sha256"' if integrity_profile == FAST_INTEGRITY_PROFILE else b'"structural-validation"'
+            )
+            index.expect(expected_profile)
         _expect_index_key(index, "schema", seen_index_keys)
         index.expect(b'"fastsim-recording-index/1"')
         _expect_index_key(index, "streams", seen_index_keys)
@@ -968,7 +998,7 @@ class FSRReader:
         expected_metadata_length: int,
         expected_payload_length: int,
         integrity_profile: str,
-        file_digest: Any,
+        file_digest: Any | None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         self._port.seek(offset, io.SEEK_SET)
         prefix = read_exact(self._port, FRAME_STRUCT.size)
@@ -981,8 +1011,17 @@ class FSRReader:
             raise FSRIntegrityError("frame size disagrees with the index")
         metadata_bytes = read_exact(self._port, header.metadata_length)
         metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
-        file_digest.update(prefix)
-        file_digest.update(metadata_bytes)
+        if file_digest is not None:
+            file_digest.update(prefix)
+            file_digest.update(metadata_bytes)
+        if integrity_profile == STRUCTURAL_INTEGRITY_PROFILE:
+            payload_end = checked_add(offset, header.size_bytes)
+            position = self._port.seek(payload_end, io.SEEK_SET)
+            if not isinstance(position, int):
+                position = self._port.tell()
+            if position != payload_end:
+                raise FSRFormatError("binary port failed to seek over frame payload")
+            return metadata, {}
         frame_digest = hashlib.sha256(prefix)
         frame_digest.update(metadata_bytes)
         payload_digest = hashlib.sha256() if integrity_profile == STRONG_INTEGRITY_PROFILE else None
@@ -996,6 +1035,7 @@ class FSRReader:
             if payload_digest is not None:
                 payload_digest.update(chunk)
             frame_digest.update(chunk)
+            assert file_digest is not None
             file_digest.update(chunk)
             remaining -= len(chunk)
         digests = {"frame_sha256": frame_digest.hexdigest()}
@@ -1013,7 +1053,12 @@ class FSRReader:
         actual_count = 0
         for position, raw in enumerate(raw_streams):
             item = require_mapping(raw, field=f"index.streams[{position}]")
-            require_exact_keys(item, _INDEX_STREAM_KEYS, field=f"index.streams[{position}]")
+            expected_keys = (
+                _INDEX_STREAM_KEYS_STRUCTURAL
+                if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE
+                else _INDEX_STREAM_KEYS
+            )
+            require_exact_keys(item, expected_keys, field=f"index.streams[{position}]")
             stream_id = require_identifier(item["stream_id"], field="stream inventory id")
             actual_count += 1
             if position >= len(expected_ids) or stream_id != expected_ids[position]:
@@ -1033,17 +1078,18 @@ class FSRReader:
             else:
                 require_int(first_sequence, field="stream inventory first_record_sequence", minimum=1)
                 require_int(last_sequence, field="stream inventory last_record_sequence", minimum=1)
-            expected = {
+            expected: dict[str, Any] = {
                 "first_record_sequence": state.first_record_sequence,
                 "frame_count": state.frame_count,
                 "gap_count": state.gap_count,
                 "last_record_sequence": state.last_record_sequence,
                 "record_count": state.record_count,
-                "sha256": state.digest.hexdigest(),
                 "stream_id": stream_id,
                 "total_payload_bytes": state.total_payload_bytes,
             }
-            require_sha256(item["sha256"], field="stream inventory sha256")
+            if state.digest is not None:
+                expected["sha256"] = state.digest.hexdigest()
+                require_sha256(item["sha256"], field="stream inventory sha256")
             if dict(item) != expected:
                 raise FSRIntegrityError(f"stream inventory mismatch for {stream_id!r}")
         if actual_count != len(expected_ids):
@@ -1170,7 +1216,7 @@ class FSRReader:
             size_bytes=cast(int, entry["size_bytes"]),
             metadata_length=metadata_length,
             payload_length=payload_length,
-            frame_sha256=cast(str, entry["frame_sha256"]),
+            frame_sha256=cast(str | None, entry.get("frame_sha256")),
             metadata_sha256=cast(str | None, entry.get("metadata_sha256")),
             payload_sha256=cast(str | None, entry.get("payload_sha256")),
             record_sequence=cast(int, entry["record_sequence"]),
@@ -1229,6 +1275,21 @@ class FSRReader:
         if record.metadata_sha256 is not None and hashlib.sha256(metadata_bytes).hexdigest() != record.metadata_sha256:
             raise FSRIntegrityError("record metadata changed after validation")
         metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
+        if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE:
+            derived = self._validate_primary_metadata(expected_kind, metadata, header.payload_length)
+            expected_projection = {
+                "stream_id": record.stream_id,
+                "record_sequence": record.record_sequence,
+                "source_sequence": record.source_sequence,
+                "generation": record.generation,
+                "tick": record.tick,
+                "sim_time_s": record.sim_time_s,
+            }
+            if any(derived[key] != value for key, value in expected_projection.items()):
+                raise FSRIntegrityError("record metadata changed after structural validation")
+            if not include_payload:
+                return metadata, b""
+            return metadata, read_exact(self._port, header.payload_length)
         frame_digest = hashlib.sha256(prefix)
         frame_digest.update(metadata_bytes)
         payload_digest = hashlib.sha256() if record.payload_sha256 is not None else None

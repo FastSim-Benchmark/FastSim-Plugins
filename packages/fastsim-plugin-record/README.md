@@ -13,8 +13,8 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.6` aligns Record with FastSim Core `0.1.0a15` and
-`fastsim-recording-format[images]==0.2.3`. Its component schema now matches the current
+Version `0.3.7` aligns Record with FastSim Core `>=0.1.0a17,<0.2` and
+`fastsim-recording-format[images]==0.3.0`. Its component schema now matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
 postprocessor set are rejected during compilation when authored otherwise. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
@@ -29,15 +29,14 @@ Both codecs run only in the Record worker; capture callbacks and the physics loo
 not encode images. Depth, segmentation, normals, and other numeric sensor channels
 are not routed through the RGB JPEG encoder.
 
-The `0.3.3` writer encodes each globally ordered item exactly once and applies the batch
-byte threshold to the resulting payload size, rather than its conservative queue-
-admission estimate. This prevents small lifecycle events from forcing hundreds of
-unnecessary `fdatasync` calls. Online output uses FSR binary `1.1` and explicitly marks
-`fast-frame-sha256` in the index and footer, reducing FSR's RGB payload scans from three
-to one while retaining frame corruption, truncation, sequence, gap, index, footer, and
-atomic-commit checks. Full-file SHA validation remains post-seal. Record produces only
-the primary FSR artifact; derived video, evaluation, and upload workers consume the
-committed artifact outside simulation and Record threads.
+The default writer uses FSR binary `1.2` with `structural-validation`. It validates the
+container, canonical metadata, exact offsets and lengths, sequence and generation
+projections, index, footer, truncation, and atomic output transaction without hashing or
+rescanning payload bytes. This removes full-payload digest work from both recording and
+default post-seal readback. `integrity: fast` and `integrity: strong` remain explicit,
+tamper-evident compatibility modes and require Core `RunOutputPolicy(integrity="sha256")`.
+Record produces only the primary FSR artifact; derived video, evaluation, and upload
+workers consume the committed artifact outside simulation and Record threads.
 
 The `0.3.1` release changed package compatibility only; its recording hot path and
 persistence contract remained unchanged from `0.3.0`.
@@ -47,7 +46,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.5` for existing locks, while new compilation selects `0.3.6`.
+all manifests through `0.3.6` for existing locks, while new compilation selects `0.3.7`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -63,9 +62,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim==0.1.0a15" \
-  "fastsim-recording-format[images]==0.2.3" \
-  "fastsim-plugin-record==0.3.6"
+python -m pip install "fastsim>=0.1.0a17,<0.2" \
+  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-plugin-record==0.3.7"
 ```
 
 For a source checkout:
@@ -125,6 +124,7 @@ plugins:
   record:
     use: plugin://fastsim/record
     config:
+      integrity: structural
       output:
         name: episode.fsr
       streams:
@@ -201,7 +201,7 @@ representation. PNG uses lossless level 1 to favor sustained recording throughpu
 
 `lifecycle`, `events`, and `control` currently must remain `true`; the global capture
 source mask is compiled before plugin startup. Postprocessors and
-`preserve_incomplete: false` are rejected by the `0.3.6` component schema, with runtime
+`preserve_incomplete: false` are rejected by the `0.3.7` component schema, with runtime
 checks retained as defense in depth.
 
 Lossy policies (`degrade_recording`, `drop_oldest`, and `drop_newest`) are valid only
@@ -262,14 +262,17 @@ The intended output transaction is:
 ```text
 open write lease -> write/flush/close -> seal
   -> open exact opaque readback lease
-  -> full FSRReader validation + full-file SHA-256 on the worker
+  -> structural FSRReader validation; payload bytes are seek-skipped
   -> close readback lease
   -> confirm_validation(exact_lease, immutable_receipt)
   -> commit
 ```
 
 The validation receipt identifies the validator schema/profile, validated byte count,
-full-file SHA-256, FSR footer identity, and completion identity. Commit is never
+policy integrity, optional content SHA-256, FSR footer identity, and completion identity.
+The default structural receipt has no content digest. Explicit fast/strong modes compute
+one lazy full-file digest after sealing and can commit only under Core's SHA-256 output
+policy. Commit is never
 attempted after corruption, an unexplained global sequence hole, a missing terminal
 cut, encoder bound violation, worker timeout, or wrong readback-lease identity.
 

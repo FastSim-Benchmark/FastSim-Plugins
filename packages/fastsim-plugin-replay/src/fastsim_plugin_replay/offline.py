@@ -41,7 +41,9 @@ class ReplayReader:
         except FSRError as error:
             if owns_port:
                 port.close()
-            raise ReplayInputError("FSR input failed complete format and integrity validation") from error
+            raise ReplayInputError(
+                "FSR input failed format, structure, or selected digest-profile validation"
+            ) from error
         except BaseException:
             if owns_port:
                 port.close()
@@ -121,7 +123,7 @@ class ReplayReader:
 
     @property
     def file_sha256(self) -> str:
-        """Digest of the exact FSR bytes covered by full reader validation."""
+        """Lazily compute and cache the digest of the exact FSR bytes."""
 
         self._require_open()
         return self._typed_reader.file_sha256

@@ -6,7 +6,13 @@ import threading
 import time
 
 import pytest
-from fastsim_recording_format import FAST_INTEGRITY_PROFILE, FSRReader, FSRWriter
+from fastsim_recording_format import (
+    FAST_INTEGRITY_PROFILE,
+    STRONG_INTEGRITY_PROFILE,
+    STRUCTURAL_INTEGRITY_PROFILE,
+    FSRReader,
+    FSRWriter,
+)
 from fastsim_recording_format._binary import FRAME_STRUCT
 
 from fastsim_plugin_record import worker as worker_module
@@ -541,7 +547,7 @@ def test_manifest_is_detached_before_writer_thread_starts() -> None:
     assert reader.manifest == {"run_id": "run-frozen", "labels": ["a"]}
 
 
-def test_readback_receipt_covers_exact_sealed_bytes_and_footer_identity() -> None:
+def test_structural_readback_receipt_covers_structure_without_file_digest() -> None:
     critical = make_lane(LaneName.CRITICAL)
     critical.try_publish(item("control", 1, 1))
     lease = FakeWriteLease()
@@ -557,16 +563,17 @@ def test_readback_receipt_covers_exact_sealed_bytes_and_footer_identity() -> Non
     finish(worker, lease, cut=1)
     receipt = worker.validation_receipt
     assert receipt is not None
-    assert receipt.schema == "fastsim-run-output-validation/1"
+    assert receipt.schema == "fastsim-run-output-validation/2"
     assert receipt.validator_schema == "fastsim-fsr-validation/1"
-    assert receipt.validation_profile == "full-file-and-inventory"
+    assert receipt.validation_profile == "structural-container"
     assert receipt.validated_bytes == len(lease.buffer.getvalue())
-    assert receipt.content_sha256 == hashlib.sha256(lease.buffer.getvalue()).hexdigest()
+    assert receipt.integrity == "structural"
+    assert receipt.content_sha256 is None
     assert receipt.footer_identity.startswith("sha256:")
     assert len(receipt.footer_identity) == len("sha256:") + 64
 
 
-def test_record_readback_receipt_reuses_the_single_pass_reader_digest() -> None:
+def test_structural_record_readback_seeks_over_payload() -> None:
     critical = make_lane(LaneName.CRITICAL)
     critical.try_publish(item("control", 1, 1, b"payload-read-once"))
     lease = FakeWriteLease()
@@ -594,9 +601,44 @@ def test_record_readback_receipt_reuses_the_single_pass_reader_digest() -> None:
         max(0, min(end, payload_end) - max(start, payload_start)) for start, end in readback.read_ranges
     )
     assert worker.failure is None
-    assert payload_bytes_read == record.payload_length
+    assert payload_bytes_read == 0
     assert worker.validation_receipt is not None
-    assert worker.validation_receipt.content_sha256 == hashlib.sha256(data).hexdigest()
+    assert worker.validation_receipt.content_sha256 is None
+
+
+@pytest.mark.parametrize(
+    ("integrity", "profile", "fsr_profile"),
+    [
+        ("fast", "frame-and-file-sha256", FAST_INTEGRITY_PROFILE),
+        ("strong", "strong-inventory-and-file-sha256", STRONG_INTEGRITY_PROFILE),
+    ],
+)
+def test_explicit_digest_profiles_produce_a_sha256_receipt(
+    integrity: str,
+    profile: str,
+    fsr_profile: str,
+) -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1, b"explicit-digest"))
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": f"run-{integrity}"},
+        batching=batching(),
+        integrity=integrity,
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=1)
+
+    receipt = worker.validation_receipt
+    assert receipt is not None
+    assert receipt.integrity == "sha256"
+    assert receipt.validation_profile == profile
+    assert receipt.content_sha256 == hashlib.sha256(lease.buffer.getvalue()).hexdigest()
+    assert reader.footer.integrity_profile == fsr_profile
 
 
 def test_readback_port_supports_partial_readinto_and_rejects_unbounded_reads() -> None:
@@ -690,8 +732,8 @@ def test_batch_byte_threshold_uses_encoded_payload_not_conservative_admission_es
     reader = finish(worker, lease, cut=2)
     assert worker.summary is not None
     assert worker.summary.batch_count == 1
-    assert worker.summary.integrity_profile == FAST_INTEGRITY_PROFILE
-    assert reader.footer.integrity_profile == FAST_INTEGRITY_PROFILE
+    assert worker.summary.integrity_profile == STRUCTURAL_INTEGRITY_PROFILE
+    assert reader.footer.integrity_profile == STRUCTURAL_INTEGRITY_PROFILE
 
 
 def test_conservative_estimates_do_not_change_fsr_bytes() -> None:

@@ -60,4 +60,3 @@ def require_exact_keys(value: Mapping[str, Any], keys: set[str], *, field: str) 
         missing = sorted(keys - actual)
         extra = sorted(actual - keys)
         raise FSRFormatError(f"{field} has invalid keys; missing={missing}, extra={extra}")
-
