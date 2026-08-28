@@ -167,6 +167,7 @@ def encode_known_public(value: object) -> JsonValue | object:
             "sim_tick": item.sim_tick,
             "sim_time_s": item.sim_time_s,
             "drag_id": item.drag_id,
+            "attachment_id": item.attachment_id,
             "error_code": item.error_code,
             "message": item.message,
         }

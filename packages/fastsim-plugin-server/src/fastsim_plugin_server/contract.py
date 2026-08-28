@@ -81,6 +81,31 @@ class ApplicationSceneProtocol(Protocol):
         deadline_s: float | None = None,
     ) -> object: ...
 
+    async def attach(
+        self,
+        child_entity_id: str,
+        *,
+        parent_entity_id: str,
+        parent_link_name: str | None = None,
+        child_link_name: str | None = None,
+        parent_T_child_xyz_m: Sequence[float] | None = None,
+        parent_T_child_quat_xyzw: Sequence[float] = (0.0, 0.0, 0.0, 1.0),
+        generation: int | None = None,
+        command_id: str | None = None,
+        attachment_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
+    async def detach(
+        self,
+        child_entity_id: str,
+        attachment_id: str,
+        *,
+        generation: int | None = None,
+        command_id: str | None = None,
+        deadline_s: float | None = None,
+    ) -> object: ...
+
     async def begin_drag(
         self,
         entity_id: str,

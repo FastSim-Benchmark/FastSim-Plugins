@@ -181,6 +181,8 @@ provide a stable `command_id` when retrying the exact same command.
 | `fastsim_launch_catalog_run` | launch-root alias; safe relative `.yaml`, `.yml`, `.json`, or `.toml` config; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write capability and that the alias is published by `/api/v1/launch`; arbitrary host paths are impossible |
 | `fastsim_launch_config` | complete standalone YAML, JSON, or TOML text up to 1 MiB; portable filename; `target_state`: `open`, `prepared`, or `running` | Checks configuration-write and upload capabilities plus the Server-advertised byte limit; the normal FastSim compiler remains authoritative |
 | `fastsim_set_entity_pose` | existing `entity_id`; world `xyz_m`; identity-default `quat_xyzw`; optional `generation`, `command_id`, and deadline | Checks the public pose capability; MCP handles replaceable Server-slot fencing automatically |
+| `fastsim_attach_entity` | rigid child; rigid/articulated parent; optional parent/child link and relative pose | Creates one fixed physical relationship and returns its `attachment_id` |
+| `fastsim_detach_entity` | rigid child and returned `attachment_id` | Removes that relationship without teleporting or zeroing the child |
 | `fastsim_begin_entity_drag` | existing `entity_id`; world `grab_point_world_m`; optional `generation`, `command_id`, `drag_id`, and deadline | Returns the Core `drag_id`; checks the public drag capability and handles any Server-slot fence |
 | `fastsim_update_entity_drag` | existing `entity_id`; returned `drag_id`; world pose; optional generation, command identity, and deadline | Forwards one update to the same Core drag transaction |
 | `fastsim_end_entity_drag` | existing `entity_id`; returned `drag_id`; optional generation, command identity, and deadline | Ends the Core drag transaction |
@@ -206,7 +208,7 @@ authority, lifecycle, generation, resource, or controller validation.
 Scene tools only move existing entities. They do not spawn assets or reimplement
 drag physics. IK is a separate read-only compute tool and never moves the robot.
 Scene-command results directly include `status`, `run_id`,
-`generation`, `scene_sequence`, `sim_tick`, and any `drag_id` or rejection details.
+`generation`, `scene_sequence`, `sim_tick`, and any `attachment_id`, `drag_id`, or rejection details.
 
 ## Result contract
 
@@ -299,7 +301,7 @@ This release does not expose:
 These omissions are capability boundaries, not undocumented tools. Extend the
 public FastSim/Server contract first when a new operation is needed.
 In particular, a Server without `writes.entity_mutation` publishes it as false; this
-gateway therefore does not invent scene-spawn, move, delete, or attachment tools.
+gateway therefore does not invent scene-spawn or scene-delete tools.
 
 ## Development and verification
 

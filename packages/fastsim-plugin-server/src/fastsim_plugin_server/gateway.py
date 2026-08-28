@@ -34,7 +34,8 @@ _CORS_REQUEST_HEADERS = frozenset(
 )
 _CORS_EXPOSE_HEADERS = (
     "Accept-Ranges, Content-Disposition, Content-Range, Location, Retry-After, WWW-Authenticate, X-Request-Id, "
-    "X-FastSim-Artifact-Name, X-FastSim-Byte-Order, X-FastSim-Catalog-Revision, X-FastSim-Content-SHA256, "
+    "X-FastSim-Artifact-Name, X-FastSim-Attachment-Id, X-FastSim-Byte-Order, X-FastSim-Catalog-Revision, "
+    "X-FastSim-Content-SHA256, "
     "X-FastSim-Command-Id, X-FastSim-Drag-Id, X-FastSim-DType, X-FastSim-Encoding, X-FastSim-Entity-Id, "
     "X-FastSim-Generation, X-FastSim-JPEG-Quality, "
     "X-FastSim-Geometry-Format, X-FastSim-Geometry-Id, X-FastSim-Geometry-Revision, "

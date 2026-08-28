@@ -403,6 +403,8 @@ Server 不会删除已完成的代次目录；运维者需要自行负责输出�
 | `GET /api/v1/scene/catalog` | 可筛选的静态实体、link 和 articulation 目录 |
 | `GET /api/v1/scene/state` | 可筛选的动态场景状态 |
 | `POST /api/v1/scene/entities/{entity_id}/pose` | 设置一个已有实体的世界位姿 |
+| `POST /api/v1/scene/entities/{entity_id}/attachments` | 将刚体 child 固定到刚体或铰接 parent，并返回 `attachment_id` |
+| `POST /api/v1/scene/entities/{entity_id}/attachments/{attachment_id}/detach` | 解除固定，不传送物体也不清零速度 |
 | `POST /api/v1/scene/entities/{entity_id}/drags` | 开始一次拖拽并返回 `drag_id` |
 | `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/updates` | 把拖拽中的实体移动到世界位姿 |
 | `POST /api/v1/scene/entities/{entity_id}/drags/{drag_id}/end` | 正常结束拖拽 |

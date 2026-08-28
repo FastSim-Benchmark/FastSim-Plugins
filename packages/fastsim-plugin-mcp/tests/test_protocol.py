@@ -32,7 +32,7 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         listing = await client.list_tools()
     assert fake.requests == []
     names = [tool.name for tool in listing.tools]
-    assert len(names) == len(set(names)) == 34
+    assert len(names) == len(set(names)) == 36
     assert {
         "fastsim_health",
         "fastsim_capabilities",
@@ -43,6 +43,8 @@ async def test_mcp_tool_catalog_publishes_exact_bounded_schemas() -> None:
         "fastsim_inspect_entity",
         "fastsim_robot_state",
         "fastsim_set_entity_pose",
+        "fastsim_attach_entity",
+        "fastsim_detach_entity",
         "fastsim_begin_entity_drag",
         "fastsim_update_entity_drag",
         "fastsim_end_entity_drag",
@@ -483,6 +485,26 @@ async def test_scene_command_tools_are_beginner_first_fenced_audited_and_exact()
             "fastsim_set_entity_pose",
             {**common, "entity_id": "objects.block", "xyz_m": [0.2, 0.0, 0.5]},
         )
+        attached = await client.call_tool(
+            "fastsim_attach_entity",
+            {
+                **common,
+                "child_entity_id": "objects.block",
+                "parent_entity_id": "robots.droid",
+                "parent_link_name": "gripper_center",
+                "command_id": "attach-block-1",
+            },
+        )
+        attachment_id = attached.structured_content["data"]["attachment_id"]
+        detached = await client.call_tool(
+            "fastsim_detach_entity",
+            {
+                **common,
+                "child_entity_id": "objects.block",
+                "attachment_id": attachment_id,
+                "command_id": "detach-block-1",
+            },
+        )
         begun = await client.call_tool(
             "fastsim_begin_entity_drag",
             {
@@ -523,7 +545,7 @@ async def test_scene_command_tools_are_beginner_first_fenced_audited_and_exact()
             },
         )
 
-    for result in (pose, begun, updated, ended, cancelled):
+    for result in (pose, attached, detached, begun, updated, ended, cancelled):
         assert result.is_error is False
         data = result.structured_content["data"]
         assert data["run_id"] == "run-1"
@@ -536,6 +558,8 @@ async def test_scene_command_tools_are_beginner_first_fenced_audited_and_exact()
     posts = [request for request in fake.requests if request.method == "POST"]
     assert [request.path for request in posts] == [
         "/api/v1/scene/entities/objects.block/pose",
+        "/api/v1/scene/entities/objects.block/attachments",
+        f"/api/v1/scene/entities/objects.block/attachments/{attachment_id}/detach",
         "/api/v1/scene/entities/objects.block/drags",
         f"/api/v1/scene/entities/objects.block/drags/{drag_id}/updates",
         f"/api/v1/scene/entities/objects.block/drags/{drag_id}/end",
@@ -543,6 +567,13 @@ async def test_scene_command_tools_are_beginner_first_fenced_audited_and_exact()
     ]
     assert posts[0].json == {"xyz_m": [0.2, 0.0, 0.5], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]}
     assert posts[1].json == {
+        "parent_entity_id": "robots.droid",
+        "parent_link_name": "gripper_center",
+        "parent_T_child_quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "command_id": "attach-block-1",
+    }
+    assert posts[2].json == {"command_id": "detach-block-1"}
+    assert posts[3].json == {
         "generation": 7,
         "command_id": "drag-begin-1",
         "grab_point_world_m": [0.2, 0.0, 0.5],
@@ -550,7 +581,7 @@ async def test_scene_command_tools_are_beginner_first_fenced_audited_and_exact()
     assert all(request.headers["x-fastsim-slot-generation"] == "7" for request in posts)
     assert all("idempotency-key" not in request.headers for request in posts)
     records = [json.loads(line) for line in audit_output.getvalue().splitlines()]
-    assert [record["outcome"] for record in records] == ["requested", "accepted"] * 5
+    assert [record["outcome"] for record in records] == ["requested", "accepted"] * 7
     assert "idempotency_key_sha256" not in records[0]
     assert "idempotency_key_sha256" in records[2]
 

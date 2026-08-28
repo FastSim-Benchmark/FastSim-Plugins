@@ -172,6 +172,12 @@ class FakeScene:
     async def set_pose(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
         return self._command("set_pose", SceneCommandKind.SET_POSE, entity_id, (), kwargs)
 
+    async def attach(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("attach", SceneCommandKind.ATTACH, entity_id, (), kwargs)
+
+    async def detach(self, entity_id: str, attachment_id: str, **kwargs: object) -> SceneCommandResult:
+        return self._command("detach", SceneCommandKind.DETACH, entity_id, (attachment_id,), kwargs)
+
     async def begin_drag(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
         return self._command("begin_drag", SceneCommandKind.DRAG_BEGIN, entity_id, (), kwargs)
 
@@ -202,8 +208,18 @@ class FakeScene:
         generation = kwargs.get("generation")
         effective_generation = generation if type(generation) is int else 2
         drag_id = kwargs.get("drag_id")
-        if kind is not SceneCommandKind.SET_POSE and not isinstance(drag_id, str):
+        if kind in {
+            SceneCommandKind.DRAG_BEGIN,
+            SceneCommandKind.DRAG_UPDATE,
+            SceneCommandKind.DRAG_END,
+            SceneCommandKind.DRAG_CANCEL,
+        } and not isinstance(drag_id, str):
             drag_id = args[0] if args else f"drag-{effective_command_id}"
+        attachment_id = kwargs.get("attachment_id")
+        if kind is SceneCommandKind.ATTACH and not isinstance(attachment_id, str):
+            attachment_id = f"attachment-{effective_command_id}"
+        elif kind is SceneCommandKind.DETACH:
+            attachment_id = args[0]
         return SceneCommandResult(
             command_id=effective_command_id,
             entity_id=entity_id,
@@ -215,6 +231,7 @@ class FakeScene:
             sim_tick=18,
             sim_time_s=0.3,
             drag_id=drag_id if isinstance(drag_id, str) else None,
+            attachment_id=attachment_id if isinstance(attachment_id, str) else None,
             error_code=self.command_error_code,
             message=self.command_message,
         )
@@ -1835,6 +1852,7 @@ async def test_scene_commands_call_only_public_scene_facade_and_preserve_results
             "sim_tick": 18,
             "sim_time_s": 0.3,
             "drag_id": None,
+            "attachment_id": None,
             "error_code": None,
             "message": None,
         }
@@ -1883,6 +1901,48 @@ async def test_scene_commands_call_only_public_scene_facade_and_preserve_results
     }
     assert fake.scene.command_calls[1][2]["command_id"] is None
     assert fake.scene.command_calls[2][1] == (drag_id,)
+
+
+@pytest.mark.asyncio
+async def test_scene_attachment_routes_preserve_frames_identity_and_settlement(fake: FakeApplication) -> None:
+    assert fake.scene is not None
+    api = create_http_app(fake)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        await _prepare_run(client)
+        attached = await client.post(
+            "/api/v1/scene/entities/objects.block/attachments",
+            json={
+                "parent_entity_id": "robots.droid",
+                "parent_link_name": "gripper_center",
+                "attachment_id": "held-block",
+                "command_id": "attach-block",
+            },
+        )
+        detached = await client.post(
+            "/api/v1/scene/entities/objects.block/attachments/held-block/detach",
+            json={"command_id": "detach-block"},
+        )
+
+    assert attached.status_code == 200
+    assert attached.json()["kind"] == "attach"
+    assert attached.json()["attachment_id"] == "held-block"
+    assert attached.headers["x-fastsim-attachment-id"] == "held-block"
+    assert detached.status_code == 200
+    assert detached.json()["kind"] == "detach"
+    assert detached.json()["attachment_id"] == "held-block"
+    assert [call[0] for call in fake.scene.command_calls] == ["attach", "detach"]
+    assert fake.scene.command_calls[0][2] == {
+        "parent_entity_id": "robots.droid",
+        "parent_link_name": "gripper_center",
+        "child_link_name": None,
+        "parent_T_child_xyz_m": None,
+        "parent_T_child_quat_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "generation": None,
+        "command_id": "attach-block",
+        "attachment_id": "held-block",
+        "deadline_s": None,
+    }
+    assert fake.scene.command_calls[1][1] == ("held-block",)
 
 
 @pytest.mark.asyncio
@@ -2538,6 +2598,7 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
             "entity_mutation": True,
             "entity_pose": True,
             "entity_drag": True,
+            "entity_attachment": True,
         }
         assert capabilities["features"] | {
             "continuous_subscriptions": False,
@@ -2626,6 +2687,7 @@ async def test_scene_write_capabilities_respect_read_only_authority(fake: FakeAp
     assert writes["entity_mutation"] is False
     assert writes["entity_pose"] is False
     assert writes["entity_drag"] is False
+    assert writes["entity_attachment"] is False
 
 
 @pytest.mark.asyncio

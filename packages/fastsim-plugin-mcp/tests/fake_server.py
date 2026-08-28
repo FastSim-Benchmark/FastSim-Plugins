@@ -292,12 +292,25 @@ class FakeFastSimServer:
             if path.endswith("/pose"):
                 kind = "set_pose"
                 drag_id = None
+                attachment_id = None
+            elif path.endswith("/attachments"):
+                kind = "attach"
+                drag_id = None
+                attachment_id = request_body.get("attachment_id")
+                if not isinstance(attachment_id, str):
+                    attachment_id = f"attachment-{command_id}"
+            elif path.endswith("/detach") and "/attachments/" in path:
+                kind = "detach"
+                drag_id = None
+                attachment_id = segments[7]
             elif path.endswith("/drags"):
                 kind = "drag_begin"
+                attachment_id = None
                 drag_id = request_body.get("drag_id")
                 if not isinstance(drag_id, str):
                     drag_id = f"drag-{command_id}"
             else:
+                attachment_id = None
                 drag_id = segments[7]
                 if path.endswith("/updates"):
                     kind = "drag_update"
@@ -319,6 +332,7 @@ class FakeFastSimServer:
                     "sim_tick": 42,
                     "sim_time_s": 0.7,
                     "drag_id": drag_id,
+                    "attachment_id": attachment_id,
                     "error_code": "unsupported_capability" if rejected else None,
                     "message": "backend rejected scene command" if rejected else None,
                 }
@@ -403,6 +417,7 @@ def _capabilities() -> dict[str, object]:
             "entity_mutation": True,
             "entity_pose": True,
             "entity_drag": True,
+            "entity_attachment": True,
         },
         "computes": {
             "kinematics_descriptor": True,

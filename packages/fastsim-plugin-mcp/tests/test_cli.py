@@ -101,14 +101,14 @@ def test_doctor_reports_a_short_success_summary(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     async def doctor(_settings: Any) -> tuple[int, dict[str, object]]:
-        return 34, {"api_version": "fastsim-http/1", "authority": "operator"}
+        return 36, {"api_version": "fastsim-http/1", "authority": "operator"}
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(cli, "_doctor_gateway_and_http", doctor)
     main(["doctor", "--no-client-check"])
 
     output = capsys.readouterr().out
-    assert "[PASS] FastSim MCP 0.2.2 loaded 34 tool schemas" in output
+    assert "[PASS] FastSim MCP 0.2.2 loaded 36 tool schemas" in output
     assert "[PASS] Audit log is writable" in output
     assert "[PASS] Protocol fastsim-http/1" in output
     assert "[PASS] Authority operator" in output
@@ -121,7 +121,7 @@ def test_doctor_fails_when_codex_registration_is_not_ready(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     async def doctor(_settings: Any) -> tuple[int, dict[str, object]]:
-        return 34, {"api_version": "fastsim-http/1", "authority": "operator"}
+        return 36, {"api_version": "fastsim-http/1", "authority": "operator"}
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(cli, "_doctor_gateway_and_http", doctor)
@@ -147,7 +147,7 @@ def test_doctor_does_not_claim_codex_ready_when_cli_is_unavailable(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     async def doctor(_settings: Any) -> tuple[int, dict[str, object]]:
-        return 34, {"api_version": "fastsim-http/1", "authority": "operator"}
+        return 36, {"api_version": "fastsim-http/1", "authority": "operator"}
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(cli, "_doctor_gateway_and_http", doctor)

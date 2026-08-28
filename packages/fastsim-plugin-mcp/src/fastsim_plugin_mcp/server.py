@@ -19,12 +19,14 @@ from pydantic import ValidationError
 from .audit import AuditTrail, AuditWriteError, MutationAudit
 from .client import API_VERSION, BinaryResponse, FastSimClientError, FastSimHttpClient
 from .models import (
+    AttachEntityRequest,
     BeginEntityDragRequest,
     CameraScreenshotRequest,
     CancelOperationRequest,
     ControlStateRequest,
     DebugBundleRequest,
     DeformableStateRequest,
+    DetachEntityRequest,
     EmptyRequest,
     EntityRequest,
     FinishEntityDragRequest,
@@ -184,6 +186,24 @@ _BINDINGS: Final[tuple[ToolBinding[Any], ...]] = (
         "Move one existing scene entity to a world-space pose. This does not spawn objects or solve IK.",
         SetEntityPoseRequest,
         "set_entity_pose",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_attach_entity",
+        "Attach one existing rigid child to an existing parent or parent Link with a fixed physical constraint.",
+        AttachEntityRequest,
+        "attach_entity",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+    ),
+    ToolBinding(
+        "fastsim_detach_entity",
+        "Remove one runtime attachment without teleporting the child or clearing its velocity.",
+        DetachEntityRequest,
+        "detach_entity",
         read_only=False,
         destructive=True,
         idempotent=False,
@@ -746,6 +766,63 @@ class FastSimMcpGateway:
                     json_body=request.model_dump(
                         mode="json",
                         exclude={"confirm", "entity_id", "reason"},
+                        exclude_none=True,
+                    ),
+                    headers=headers,
+                )
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def attach_entity(self, request: AttachEntityRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_attach_entity",
+            target=f"{request.child_entity_id}->{request.parent_entity_id}",
+            reason=request.reason,
+            idempotency_key=request.command_id,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            capabilities = await self._require_capability("writes", "entity_attachment")
+            headers = await self._scene_mutation_headers(capabilities)
+            return _scene_command_result(
+                await self.client.request_json(
+                    "POST",
+                    f"/api/v1/scene/entities/{quote(request.child_entity_id, safe='')}/attachments",
+                    json_body=request.model_dump(
+                        mode="json",
+                        exclude={"child_entity_id", "confirm", "reason"},
+                        exclude_none=True,
+                    ),
+                    headers=headers,
+                )
+            )
+
+        return await self._audited_mutation(audit, mutate)
+
+    async def detach_entity(self, request: DetachEntityRequest) -> ToolPayload:
+        audit = self.audit.begin(
+            tool="fastsim_detach_entity",
+            target=f"{request.child_entity_id}:{request.attachment_id}",
+            reason=request.reason,
+            idempotency_key=request.command_id,
+            expected_generation=request.generation,
+        )
+
+        async def mutate() -> dict[str, object]:
+            capabilities = await self._require_capability("writes", "entity_attachment")
+            headers = await self._scene_mutation_headers(capabilities)
+            return _scene_command_result(
+                await self.client.request_json(
+                    "POST",
+                    (
+                        f"/api/v1/scene/entities/{quote(request.child_entity_id, safe='')}/attachments/"
+                        f"{quote(request.attachment_id, safe='')}/detach"
+                    ),
+                    json_body=request.model_dump(
+                        mode="json",
+                        exclude={"attachment_id", "child_entity_id", "confirm", "reason"},
                         exclude_none=True,
                     ),
                     headers=headers,
@@ -1382,6 +1459,7 @@ def _scene_command_result(value: dict[str, object]) -> dict[str, object]:
         "sim_tick",
         "sim_time_s",
         "drag_id",
+        "attachment_id",
         "error_code",
         "message",
     }
@@ -1395,7 +1473,7 @@ def _scene_command_result(value: dict[str, object]) -> dict[str, object]:
             "scene_command_protocol_error",
             "FastSim Server returned invalid scene command identity fields",
         )
-    if value["kind"] not in {"set_pose", "drag_begin", "drag_update", "drag_end", "drag_cancel"}:
+    if value["kind"] not in {"set_pose", "attach", "detach", "drag_begin", "drag_update", "drag_end", "drag_cancel"}:
         raise FastSimClientError("scene_command_protocol_error", "FastSim Server returned an invalid command kind")
     if value["status"] not in {"applied", "duplicate", "rejected"}:
         raise FastSimClientError("scene_command_protocol_error", "FastSim Server returned an invalid command status")
@@ -1426,7 +1504,7 @@ def _scene_command_result(value: dict[str, object]) -> dict[str, object]:
             "scene_command_protocol_error",
             "FastSim Server returned an invalid scene command simulation time",
         )
-    for field in ("drag_id", "error_code", "message"):
+    for field in ("drag_id", "attachment_id", "error_code", "message"):
         if value[field] is not None and type(value[field]) is not str:
             raise FastSimClientError(
                 "scene_command_protocol_error",

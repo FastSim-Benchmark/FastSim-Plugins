@@ -187,29 +187,50 @@ class ReferenceScene:
         }
 
     async def set_pose(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
-        return self._command(SceneCommandKind.SET_POSE, entity_id, None, kwargs)
+        return self._command(SceneCommandKind.SET_POSE, entity_id, None, None, kwargs)
+
+    async def attach(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
+        command_id = kwargs.get("command_id")
+        effective_command_id = command_id if isinstance(command_id, str) else "stdio-attach"
+        attachment_id = kwargs.get("attachment_id")
+        effective_attachment_id = (
+            attachment_id if isinstance(attachment_id, str) else f"attachment-{effective_command_id}"
+        )
+        return self._command(
+            SceneCommandKind.ATTACH,
+            entity_id,
+            None,
+            effective_attachment_id,
+            kwargs,
+        )
+
+    async def detach(
+        self, entity_id: str, attachment_id: str, **kwargs: object
+    ) -> SceneCommandResult:
+        return self._command(SceneCommandKind.DETACH, entity_id, None, attachment_id, kwargs)
 
     async def begin_drag(self, entity_id: str, **kwargs: object) -> SceneCommandResult:
         command_id = kwargs.get("command_id")
         effective_command_id = command_id if isinstance(command_id, str) else "stdio-drag-begin"
         drag_id = kwargs.get("drag_id")
         effective_drag_id = drag_id if isinstance(drag_id, str) else f"drag-{effective_command_id}"
-        return self._command(SceneCommandKind.DRAG_BEGIN, entity_id, effective_drag_id, kwargs)
+        return self._command(SceneCommandKind.DRAG_BEGIN, entity_id, effective_drag_id, None, kwargs)
 
     async def update_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
-        return self._command(SceneCommandKind.DRAG_UPDATE, entity_id, drag_id, kwargs)
+        return self._command(SceneCommandKind.DRAG_UPDATE, entity_id, drag_id, None, kwargs)
 
     async def end_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
-        return self._command(SceneCommandKind.DRAG_END, entity_id, drag_id, kwargs)
+        return self._command(SceneCommandKind.DRAG_END, entity_id, drag_id, None, kwargs)
 
     async def cancel_drag(self, entity_id: str, drag_id: str, **kwargs: object) -> SceneCommandResult:
-        return self._command(SceneCommandKind.DRAG_CANCEL, entity_id, drag_id, kwargs)
+        return self._command(SceneCommandKind.DRAG_CANCEL, entity_id, drag_id, None, kwargs)
 
     def _command(
         self,
         kind: SceneCommandKind,
         entity_id: str,
         drag_id: str | None,
+        attachment_id: str | None,
         kwargs: dict[str, object],
     ) -> SceneCommandResult:
         self.command_sequence += 1
@@ -229,6 +250,7 @@ class ReferenceScene:
             sim_tick=42,
             sim_time_s=0.7,
             drag_id=drag_id,
+            attachment_id=attachment_id,
         )
 
 
@@ -506,7 +528,7 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                     assert initialized.server_info.name == "fastsim"
                     listing = await session.list_tools()
                     names = {tool.name for tool in listing.tools}
-                    assert len(names) == 34
+                    assert len(names) == 36
 
                     called: set[str] = set()
 
@@ -595,6 +617,34 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
                         )
                     )
                     assert pose["status"] == "applied"
+                    attached = _tool_data(
+                        await invoke(
+                            "fastsim_attach_entity",
+                            {
+                                "child_entity_id": "objects.block",
+                                "parent_entity_id": "robots.droid",
+                                "parent_link_name": "base",
+                                "command_id": "stdio-attach-1",
+                                "reason": "attach the acceptance block",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    attachment_id = attached["attachment_id"]
+                    assert isinstance(attachment_id, str)
+                    detached = _tool_data(
+                        await invoke(
+                            "fastsim_detach_entity",
+                            {
+                                "child_entity_id": "objects.block",
+                                "attachment_id": attachment_id,
+                                "command_id": "stdio-detach-1",
+                                "reason": "release the acceptance block",
+                                "confirm": True,
+                            },
+                        )
+                    )
+                    assert detached["kind"] == "detach"
                     begun = _tool_data(
                         await invoke(
                             "fastsim_begin_entity_drag",
@@ -850,8 +900,10 @@ async def test_every_tool_over_compatible_server_http_and_real_mcp_stdio(tmp_pat
 
         audit_records = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
         assert {record["tool"] for record in audit_records} == {
+            "fastsim_attach_entity",
             "fastsim_begin_entity_drag",
             "fastsim_cancel_entity_drag",
+            "fastsim_detach_entity",
             "fastsim_launch_catalog_run",
             "fastsim_launch_config",
             "fastsim_end_entity_drag",

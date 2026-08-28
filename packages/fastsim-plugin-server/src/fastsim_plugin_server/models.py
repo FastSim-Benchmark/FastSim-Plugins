@@ -273,6 +273,41 @@ class SetEntityPoseRequest(SceneCommandRequest):
         return value
 
 
+class AttachEntityRequest(SceneCommandRequest):
+    """Create one fixed physical relation between already-loaded entities."""
+
+    parent_entity_id: SceneEntityId
+    parent_link_name: SceneCommandId | None = None
+    child_link_name: SceneCommandId | None = None
+    attachment_id: SceneCommandId | None = None
+    parent_T_child_xyz_m: list[float] | None = Field(default=None, min_length=3, max_length=3)
+    parent_T_child_quat_xyzw: list[float] = Field(
+        default=[0.0, 0.0, 0.0, 1.0],
+        min_length=4,
+        max_length=4,
+    )
+
+    @field_validator("parent_T_child_xyz_m")
+    @classmethod
+    def finite_relative_xyz(cls, value: list[float] | None) -> list[float] | None:
+        return None if value is None else _finite_vector(value, "parent_T_child_xyz_m")
+
+    @field_validator("parent_T_child_quat_xyzw")
+    @classmethod
+    def relative_unit_quaternion(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "parent_T_child_quat_xyzw")
+        norm = math.sqrt(sum(item * item for item in value))
+        if not math.isclose(norm, 1.0, rel_tol=1.0e-6, abs_tol=1.0e-6):
+            raise ValueError("parent_T_child_quat_xyzw must be a unit quaternion")
+        return value
+
+
+class DetachEntityRequest(SceneCommandRequest):
+    """Remove one runtime attachment while preserving the current child state."""
+
+    pass
+
+
 class BeginEntityDragRequest(SceneCommandRequest):
     grab_point_world_m: list[float] = Field(min_length=3, max_length=3)
     drag_id: SceneCommandId | None = Field(

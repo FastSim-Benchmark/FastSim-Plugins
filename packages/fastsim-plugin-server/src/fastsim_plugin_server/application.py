@@ -95,7 +95,9 @@ from .media_broker import CameraBrokerPool
 from .metrics import PROCESS_METRICS_SCHEMA, ProcessMetricsSampler
 from .models import (
     ApiErrorResponse,
+    AttachEntityRequest,
     BeginEntityDragRequest,
+    DetachEntityRequest,
     EmptyRequest,
     FinishEntityDragRequest,
     JointPathRequest,
@@ -2969,6 +2971,56 @@ def create_http_app(
         return _scene_command_response(result)
 
     @api.post(
+        "/api/v1/scene/entities/{entity_id}/attachments",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def attach_entity(
+        payload: AttachEntityRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "attach", slot_generation)
+        result = await scene(
+            entity_id,
+            parent_entity_id=payload.parent_entity_id,
+            parent_link_name=payload.parent_link_name,
+            child_link_name=payload.child_link_name,
+            parent_T_child_xyz_m=payload.parent_T_child_xyz_m,
+            parent_T_child_quat_xyzw=payload.parent_T_child_quat_xyzw,
+            generation=payload.generation,
+            command_id=command_id,
+            attachment_id=payload.attachment_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
+    @api.post(
+        "/api/v1/scene/entities/{entity_id}/attachments/{attachment_id:path}/detach",
+        response_model=dict[str, object],
+        dependencies=[Depends(data_plane_read_lease)],
+    )
+    async def detach_entity(
+        payload: DetachEntityRequest,
+        entity_id: str = Path(min_length=8, max_length=142, pattern=_SCENE_ENTITY_PATTERN),
+        attachment_id: str = Path(min_length=1, max_length=128, pattern=_SCENE_COMMAND_ID_PATTERN),
+        idempotency_key: _IdempotencyHeader = None,
+        slot_generation: _SlotGenerationHeader = None,
+    ) -> JSONResponse:
+        command_id = _scene_command_id(payload.command_id, idempotency_key)
+        scene = await _scene_command_facade(controller, "detach", slot_generation)
+        result = await scene(
+            entity_id,
+            attachment_id,
+            generation=payload.generation,
+            command_id=command_id,
+            deadline_s=payload.deadline_s,
+        )
+        return _scene_command_response(result)
+
+    @api.post(
         "/api/v1/scene/entities/{entity_id}/drags",
         response_model=dict[str, object],
         dependencies=[Depends(data_plane_read_lease)],
@@ -3315,6 +3367,9 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
         callable(getattr(scene, method, None))
         for method in ("begin_drag", "update_drag", "end_drag", "cancel_drag")
     )
+    attachment_writable = control_writable and all(
+        callable(getattr(scene, method, None)) for method in ("attach", "detach")
+    )
     kinematics = getattr(application, "kinematics", None)
     kinematics_descriptor = callable(getattr(kinematics, "descriptor", None))
     kinematics_solve = callable(getattr(kinematics, "solve", None))
@@ -3358,9 +3413,10 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
         "writes": {
             "control": control_writable,
             "configuration": controller._application_factory is not None,
-            "entity_mutation": pose_writable or drag_writable,
+            "entity_mutation": pose_writable or drag_writable or attachment_writable,
             "entity_pose": pose_writable,
             "entity_drag": drag_writable,
+            "entity_attachment": attachment_writable,
         },
         "computes": {
             "kinematics_descriptor": kinematics_descriptor,
@@ -3816,6 +3872,7 @@ def _scene_command_response(value: object) -> JSONResponse:
         "sim_tick",
         "sim_time_s",
         "drag_id",
+        "attachment_id",
         "error_code",
         "message",
     }
@@ -3832,6 +3889,9 @@ def _scene_command_response(value: object) -> JSONResponse:
     drag_id = encoded["drag_id"]
     if isinstance(drag_id, str):
         headers["X-FastSim-Drag-Id"] = drag_id
+    attachment_id = encoded["attachment_id"]
+    if isinstance(attachment_id, str):
+        headers["X-FastSim-Attachment-Id"] = attachment_id
     return _json_response(payload, headers=headers)
 
 

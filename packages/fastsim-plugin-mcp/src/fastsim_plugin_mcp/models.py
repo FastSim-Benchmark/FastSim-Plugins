@@ -579,6 +579,54 @@ class SetEntityPoseRequest(SceneMutationRequest):
         return value
 
 
+class AttachEntityRequest(SceneMutationRequest):
+    child_entity_id: SceneEntityId = Field(description="Existing rigid child entity to attach.")
+    parent_entity_id: SceneEntityId = Field(description="Existing rigid or articulated parent entity.")
+    parent_link_name: SceneCommandId | None = Field(
+        default=None,
+        description="Optional parent Link; omit to use the parent root body.",
+    )
+    child_link_name: SceneCommandId | None = Field(
+        default=None,
+        description="Optional child Link; omit for an ordinary rigid object.",
+    )
+    attachment_id: SceneCommandId | None = Field(
+        default=None,
+        description="Optional stable attachment identity; omit to let FastSim derive one.",
+    )
+    parent_T_child_xyz_m: list[float] | None = Field(
+        default=None,
+        min_length=3,
+        max_length=3,
+        description="Optional child position in the selected parent frame; omit to preserve the current pose.",
+    )
+    parent_T_child_quat_xyzw: list[float] = Field(
+        default=[0.0, 0.0, 0.0, 1.0],
+        min_length=4,
+        max_length=4,
+        description="Child orientation in the selected parent frame as [x, y, z, w].",
+    )
+
+    @field_validator("parent_T_child_xyz_m")
+    @classmethod
+    def finite_relative_xyz(cls, value: list[float] | None) -> list[float] | None:
+        return None if value is None else _finite_vector(value, "parent_T_child_xyz_m")
+
+    @field_validator("parent_T_child_quat_xyzw")
+    @classmethod
+    def relative_unit_quaternion(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "parent_T_child_quat_xyzw")
+        norm = math.sqrt(sum(item * item for item in value))
+        if not math.isclose(norm, 1.0, rel_tol=1.0e-6, abs_tol=1.0e-6):
+            raise ValueError("parent_T_child_quat_xyzw must be a unit quaternion")
+        return value
+
+
+class DetachEntityRequest(SceneMutationRequest):
+    child_entity_id: SceneEntityId = Field(description="Rigid child entity currently attached.")
+    attachment_id: SceneCommandId = Field(description="attachment_id returned by fastsim_attach_entity.")
+
+
 class BeginEntityDragRequest(SceneMutationRequest):
     entity_id: SceneEntityId = Field(description="Existing FastSim entity to drag.")
     grab_point_world_m: list[float] = Field(
