@@ -180,7 +180,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "9ae5658d473900e5f6dd9351ad9323ebcc573bd1ebf2c4e67b9ef051e94724c0"
+    assert digest == "ff35d56edcbdb3347894c6e67e93a7b97896b3e72a852829683001ce7fe1ab48"
     assert latest_stable_digest == "00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0"
     assert previous_stable_digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
     assert a14_archive_digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
@@ -229,7 +229,7 @@ def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
     assert "role: data_consumer" in text
     for service in ("control.audit", "event.subscribe", "run.lifecycle", "run.manifest", "run.output"):
         assert f"- {service}" in text
-    assert "optional: [observations]" in text
+    assert "optional: [media, observations]" in text
     parsed = load_config_file(manifest_path)
     manifest = ComponentManifest.from_mapping(
         parsed.data,
@@ -240,6 +240,7 @@ def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
     assert plugin["recording_sources"] == (
         "control.audit",
         "event.subscribe",
+        "media",
         "observations",
         "run.lifecycle",
     )

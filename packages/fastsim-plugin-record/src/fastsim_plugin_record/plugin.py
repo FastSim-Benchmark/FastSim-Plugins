@@ -31,10 +31,12 @@ from .pumps import (
     SOURCE_CONTROL,
     SOURCE_EVENTS,
     SOURCE_LIFECYCLE,
+    SOURCE_MEDIA,
     SOURCE_OBSERVATIONS,
     CapturePump,
     ControlTranslator,
     FailureLatch,
+    MediaTranslator,
     ObservationChannelTranslator,
     TerminalCutTracker,
     translate_event,
@@ -50,6 +52,7 @@ _SERVICE_IDS = {
     "run.manifest": "fastsim.run.manifest@1",
     "run.output": "fastsim.run.output@1",
     "observations": "fastsim.observations@1",
+    "media": "fastsim.media@1",
 }
 
 
@@ -115,15 +118,21 @@ class RecordPlugin:
             lifecycle = self._require_service(context, "run.lifecycle")
             manifest_service = self._require_service(context, "run.manifest")
             output = self._require_service(context, "run.output")
+            media = self._require_service(context, "media") if "media" in context.services else None
+            media_descriptors = () if media is None else tuple(media.descriptors)
+            encoded_media_channels = frozenset(
+                str(descriptor.source_channel) for descriptor in media_descriptors
+            )
             manifest_value = manifest_service.get()
             manifest = _manifest_mapping(manifest_value)
             capture_plan = build_observation_capture_plan(
                 config,
                 manifest,
                 locked_channels=_locked_observation_demand(self._binding),
+                encoded_media_channels=encoded_media_channels,
             )
             observations = None
-            if capture_plan.enabled:
+            if capture_plan.observation_channels:
                 observations = self._require_service(context, "observations")
                 _validate_observation_scope(observations, capture_plan)
 
@@ -159,6 +168,15 @@ class RecordPlugin:
                     from_record_sequence=1,
                 )
                 self._subscriptions.append(observation_subscription)
+            media_subscription = None
+            if media is not None:
+                media_subscription = media.subscribe(
+                    capacity=config.queues[LaneName.MEDIA].max_items,
+                    overflow=SubscriptionOverflowPolicy.DISCONNECT,
+                    replay_history=True,
+                    from_record_sequence=1,
+                )
+                self._subscriptions.append(media_subscription)
 
             transaction = output.begin_primary(
                 config.output_name,
@@ -224,6 +242,16 @@ class RecordPlugin:
                         observation_subscription,
                         observation_translator,
                         capacity_items=observation_capacity,
+                        max_item_bytes=None,
+                    )
+                )
+            if media_subscription is not None:
+                pumps.append(
+                    self._pump(
+                        SOURCE_MEDIA,
+                        media_subscription,
+                        MediaTranslator(capture_plan, media_descriptors),
+                        capacity_items=config.queues[LaneName.MEDIA].max_items,
                         max_item_bytes=None,
                     )
                 )
@@ -759,11 +787,12 @@ def _manifest_mapping(value: object) -> Mapping[str, Any]:
 
 
 def _channel_subscription_capacity(config: RecordConfig, plan: ObservationCapturePlan) -> int:
-    active_lanes = {route.lane for route in plan.routes.values()}
+    raw_routes = tuple(route for channel, route in plan.routes.items() if channel in plan.observation_channels)
+    active_lanes = {route.lane for route in raw_routes}
     capacities = [config.queues[lane].max_items for lane in active_lanes]
     if not capacities:
         raise ObservationChannelConfigurationError("observation capture plan has no active lanes")
-    bootstrap_floor = min(65_536, len(plan.routes) + 1)
+    bootstrap_floor = min(65_536, len(raw_routes) + 1)
     return max(bootstrap_floor, min(capacities))
 
 
@@ -771,7 +800,7 @@ def _validate_observation_scope(observations: object, plan: ObservationCapturePl
     channels = getattr(observations, "channels", None)
     if not isinstance(channels, tuple | list) or any(type(channel) is not str for channel in channels):
         raise ObservationChannelConfigurationError("observations service has no exact scoped channel catalog")
-    if len(channels) != len(set(channels)) or frozenset(channels) != plan.channels:
+    if len(channels) != len(set(channels)) or frozenset(channels) != plan.observation_channels:
         raise ObservationChannelConfigurationError(
             "Record capture plan differs from its locked observations service scope"
         )

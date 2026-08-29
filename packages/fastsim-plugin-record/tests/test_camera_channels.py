@@ -6,6 +6,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pytest
 from fastsim.runtime import (
+    EncodedMediaDescriptor,
+    EncodedMediaFrame,
     EntityId,
     Freshness,
     ObservationChannelEnvelope,
@@ -22,7 +24,7 @@ from fastsim_plugin_record.channels import (
 from fastsim_plugin_record.codecs import Float64LEEncoder, RGB24Encoder, RGBImageEncoder
 from fastsim_plugin_record.config import RecordConfig
 from fastsim_plugin_record.model import ImmutableEnvelope, LaneName
-from fastsim_plugin_record.pumps import ObservationChannelTranslator
+from fastsim_plugin_record.pumps import SOURCE_MEDIA, MediaTranslator, ObservationChannelTranslator
 from fastsim_plugin_record.streams import OBSERVATION_NUMERIC_STREAM_ID
 
 _DIGEST = "a" * 64
@@ -288,6 +290,48 @@ def test_camera_plan_defines_exact_rgb_and_calibration_streams() -> None:
     assert rgb.attributes["lossy"] is True
     assert isinstance(rgb.encoder, RGBImageEncoder)
     assert rgb.max_encoded_size_bytes == 64 << 20
+
+
+def test_preencoded_media_is_routed_without_reencoding() -> None:
+    plan = build_observation_capture_plan(
+        _config(cameras=_camera_selection()),
+        _manifest(_camera_descriptors()),
+        encoded_media_channels=frozenset({_RGB}),
+    )
+    descriptor = EncodedMediaDescriptor(
+        alias="overview",
+        source_channel=_RGB,
+        entity_id="sensors.overview",
+        width_px=3,
+        height_px=2,
+        media_type="image/jpeg",
+        encoding="jpeg",
+        quality=92,
+        color_space="srgb",
+        chroma_subsampling="4:4:4",
+        calibration_digest=_DIGEST,
+        required=True,
+    )
+    payload = b"\xff\xd8\xffencoded-on-gpu\xff\xd9"
+    frame = EncodedMediaFrame(
+        run_id="run-1",
+        generation=1,
+        sim_tick=2,
+        sim_time_s=2 / 60,
+        media_sequence=1,
+        record_sequence=7,
+        captured_monotonic_ns=1,
+        descriptor=descriptor,
+        payload=payload,
+    )
+
+    emission = MediaTranslator(plan, (descriptor,))(frame)
+    rgb = next(stream for stream in plan.streams if stream.stream_id == "cameras.overview.rgb")
+
+    assert emission.source == SOURCE_MEDIA
+    assert emission.source_sequence == 1
+    assert emission.capture.payload is payload
+    assert rgb.encoder(emission.capture.payload) is payload
 
 
 def test_png_opt_in_is_lossless_and_has_no_jpeg_quality_metadata() -> None:
