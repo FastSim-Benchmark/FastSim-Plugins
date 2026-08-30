@@ -67,6 +67,7 @@ class ObservationChannelRoute:
 class ObservationCapturePlan:
     routes: Mapping[str, ObservationChannelRoute]
     streams: tuple[StreamSpec, ...]
+    encoded_media_channels: frozenset[str] = frozenset()
 
     @property
     def channels(self) -> frozenset[str]:
@@ -75,6 +76,10 @@ class ObservationCapturePlan:
     @property
     def enabled(self) -> bool:
         return bool(self.routes)
+
+    @property
+    def observation_channels(self) -> frozenset[str]:
+        return self.channels - self.encoded_media_channels
 
     @property
     def has_media(self) -> bool:
@@ -86,6 +91,7 @@ def build_observation_capture_plan(
     manifest: Mapping[str, Any],
     *,
     locked_channels: tuple[str, ...] | None = None,
+    encoded_media_channels: frozenset[str] = frozenset(),
 ) -> ObservationCapturePlan:
     descriptors = _observation_descriptors(manifest)
     locked = None if locked_channels is None else _locked_channel_set(locked_channels, descriptors)
@@ -103,7 +109,12 @@ def build_observation_capture_plan(
                 f"camera selection {camera_name!r} every_n_samples must be 1; "
                 "capture cadence is locked by runtime.sensor_hz before global sequence allocation"
             )
-        camera_routes, camera_specs = _camera_capture(camera_name, selection, descriptors)
+        camera_routes, camera_specs = _camera_capture(
+            camera_name,
+            selection,
+            descriptors,
+            preencoded_rgb=selection.rgb in encoded_media_channels,
+        )
         for route in camera_routes:
             if route.channel in routes:
                 raise ObservationChannelConfigurationError(
@@ -128,18 +139,25 @@ def build_observation_capture_plan(
     if not routes:
         if locked:
             raise ObservationChannelConfigurationError("locked observation demand produced no Record routes")
-        return ObservationCapturePlan(MappingProxyType({}), ())
+        return ObservationCapturePlan(MappingProxyType({}), (), frozenset())
     if locked is not None and frozenset(routes) != locked:
         raise ObservationChannelConfigurationError("Record routes differ from locked observation demand")
     required_numeric_container = any(route.required for route in routes.values())
     result_streams = [numeric_observation_stream(required=required_numeric_container), *camera_stream_specs]
-    return ObservationCapturePlan(MappingProxyType(routes), tuple(result_streams))
+    if not encoded_media_channels.issubset(camera_channels):
+        unknown = sorted(encoded_media_channels - camera_channels)
+        raise ObservationChannelConfigurationError(
+            f"encoded media channels are not selected camera RGB channels: {unknown!r}"
+        )
+    return ObservationCapturePlan(MappingProxyType(routes), tuple(result_streams), encoded_media_channels)
 
 
 def _camera_capture(
     camera_name: str,
     selection: CameraSelection,
     descriptors: Mapping[str, Mapping[str, Any]],
+    *,
+    preencoded_rgb: bool,
 ) -> tuple[tuple[ObservationChannelRoute, ...], tuple[StreamSpec, ...]]:
     selected = {
         "rgb": selection.rgb,
@@ -234,6 +252,7 @@ def _camera_capture(
             calibration=calibration,
             codec=selection.encoding,
             quality=selection.quality,
+            preencoded=preencoded_rgb,
         ),
         camera_intrinsics_stream(
             camera_name,

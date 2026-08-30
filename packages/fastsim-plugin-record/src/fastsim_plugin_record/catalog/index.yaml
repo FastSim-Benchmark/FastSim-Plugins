@@ -41,4 +41,4 @@ components:
         sha256: 00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0
       0.3.7:
         manifest: record.yaml
-        sha256: 9ae5658d473900e5f6dd9351ad9323ebcc573bd1ebf2c4e67b9ef051e94724c0
+        sha256: ff35d56edcbdb3347894c6e67e93a7b97896b3e72a852829683001ce7fe1ab48

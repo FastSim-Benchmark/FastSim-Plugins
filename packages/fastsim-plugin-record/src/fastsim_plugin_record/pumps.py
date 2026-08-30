@@ -37,6 +37,7 @@ SOURCE_LIFECYCLE = "lifecycle"
 SOURCE_CONTROL = "control"
 SOURCE_EVENTS = "events"
 SOURCE_OBSERVATIONS = "observations"
+SOURCE_MEDIA = "media"
 OBSERVATION_CHANNEL_ENVELOPE_SCHEMA = "fastsim.observation-channel-envelope/v2"
 OBSERVATION_CHANNEL_BARRIER_SCHEMA = "fastsim.observation-channel-generation-barrier/v2"
 
@@ -58,7 +59,7 @@ class PumpEmission:
     terminal_cut: TerminalSemanticCut | None = None
 
     def __post_init__(self) -> None:
-        if self.source not in {SOURCE_LIFECYCLE, SOURCE_CONTROL, SOURCE_EVENTS, SOURCE_OBSERVATIONS}:
+        if self.source not in {SOURCE_LIFECYCLE, SOURCE_CONTROL, SOURCE_EVENTS, SOURCE_OBSERVATIONS, SOURCE_MEDIA}:
             raise ValueError("PumpEmission source is invalid")
         if type(self.source_sequence) is not int or self.source_sequence < 1:
             raise ValueError("PumpEmission source_sequence must be positive")
@@ -108,6 +109,7 @@ class TerminalCutTracker:
             SOURCE_CONTROL: 0,
             SOURCE_EVENTS: 0,
             SOURCE_OBSERVATIONS: 0,
+            SOURCE_MEDIA: 0,
         }
         self._cut: TerminalSemanticCut | None = None
         self._ready = threading.Event()
@@ -164,6 +166,7 @@ class TerminalCutTracker:
                         "control_audit_sequence": cut.control_audit_sequence,
                         "plugin_event_sequence": cut.plugin_event_sequence,
                         "observation_sequence": cut.observation_sequence,
+                        "media_sequence": cut.media_sequence,
                     }
                 ),
             }
@@ -671,6 +674,7 @@ class ObservationChannelTranslator:
         if unresolved:
             raise RuntimeError(f"camera calibration references were never declared by intrinsics: {unresolved!r}")
 
+
     def _accept_generation(self, generation: int) -> None:
         if self._generation is None:
             self._generation = generation
@@ -747,6 +751,77 @@ class ObservationChannelTranslator:
             )
 
 
+class MediaTranslator:
+    """Route backend-encoded JPEG frames directly into the matching FSR streams."""
+
+    def __init__(self, plan: ObservationCapturePlan, descriptors: tuple[object, ...]) -> None:
+        if not isinstance(plan, ObservationCapturePlan) or not plan.encoded_media_channels:
+            raise ValueError("MediaTranslator requires an encoded media capture plan")
+        self._routes = {channel: plan.routes[channel] for channel in sorted(plan.encoded_media_channels)}
+        self._descriptors: dict[str, object] = {}
+        for descriptor in descriptors:
+            channel = getattr(descriptor, "source_channel", None)
+            if type(channel) is not str or channel not in self._routes or channel in self._descriptors:
+                raise RuntimeError("media grant descriptors differ from the encoded capture plan")
+            route = self._routes[channel]
+            if route.camera_role != "rgb":
+                raise RuntimeError("encoded media demand must route only camera RGB channels")
+            if (
+                getattr(descriptor, "encoding", None) != "jpeg"
+                or getattr(descriptor, "media_type", None) != "image/jpeg"
+                or getattr(descriptor, "calibration_digest", None) != route.initial_calibration_digest
+            ):
+                raise RuntimeError("media descriptor differs from the locked camera stream contract")
+            self._descriptors[channel] = descriptor
+        if frozenset(self._descriptors) != plan.encoded_media_channels:
+            raise RuntimeError("media grant does not cover the exact encoded capture plan")
+        self._stream_sequences: dict[str, int] = {}
+
+    def __call__(self, value: object) -> PumpEmission:
+        channel_descriptor = getattr(value, "descriptor", None)
+        channel = getattr(channel_descriptor, "source_channel", None)
+        if type(channel) is not str or channel not in self._routes:
+            raise RuntimeError("media feed exposed an unselected source channel")
+        if channel_descriptor != self._descriptors[channel]:
+            raise RuntimeError("media frame descriptor changed after prepare")
+        payload = getattr(value, "payload", None)
+        if type(payload) is not bytes or not payload.startswith(b"\xff\xd8\xff") or not payload.endswith(b"\xff\xd9"):
+            raise RuntimeError("media feed exposed an invalid immutable JPEG payload")
+        record_sequence = _positive(getattr(value, "record_sequence", None), "media record_sequence")
+        media_sequence = _positive(getattr(value, "media_sequence", None), "media sequence")
+        generation = _positive(getattr(value, "generation", None), "media generation")
+        tick = _nonnegative(getattr(value, "sim_tick", None), "media tick")
+        sim_time = _optional_nonnegative_float(getattr(value, "sim_time_s", None))
+        if sim_time is None:
+            raise RuntimeError("media simulation time is unavailable")
+        route = self._routes[channel]
+        stream_sequence = self._stream_sequences.get(route.stream_id, 0) + 1
+        self._stream_sequences[route.stream_id] = stream_sequence
+        capture = CaptureItem(
+            stream_id=route.stream_id,
+            record_sequence=record_sequence,
+            source_sequence=stream_sequence,
+            generation=generation,
+            tick=tick,
+            sim_time_s=sim_time,
+            payload=payload,
+            estimated_size_bytes=len(payload) + 2048,
+            attributes={
+                "camera": str(route.camera_name),
+                "camera_role": "rgb",
+                "calibration_digest": str(route.initial_calibration_digest),
+                "captured_monotonic_ns": _positive(
+                    getattr(value, "captured_monotonic_ns", None),
+                    "media captured_monotonic_ns",
+                ),
+                "channel": channel,
+                "media_sequence": media_sequence,
+                "source_schema_version": str(getattr(value, "schema", "")),
+            },
+        )
+        return PumpEmission(capture, SOURCE_MEDIA, media_sequence)
+
+
 @dataclass(frozen=True, slots=True)
 class _CameraCalibrationFact:
     profile: CalibrationProfile
@@ -779,6 +854,7 @@ def translate_lifecycle(value: object) -> PumpEmission:
             observation_sequence=_nonnegative(
                 details.get("last_observation_sequence"), "cut last_observation_sequence"
             ),
+            media_sequence=_nonnegative(details.get("last_media_sequence", 0), "cut last_media_sequence"),
         )
     capture = CaptureItem(
         LIFECYCLE_STREAM_ID,
@@ -830,6 +906,7 @@ def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
         SOURCE_CONTROL: cut.control_audit_sequence,
         SOURCE_EVENTS: cut.plugin_event_sequence,
         SOURCE_OBSERVATIONS: cut.observation_sequence,
+        SOURCE_MEDIA: cut.media_sequence,
     }
     return targets[source]
 
@@ -1045,10 +1122,12 @@ __all__ = (
     "SOURCE_CONTROL",
     "SOURCE_EVENTS",
     "SOURCE_LIFECYCLE",
+    "SOURCE_MEDIA",
     "SOURCE_OBSERVATIONS",
     "CapturePump",
     "ControlTranslator",
     "FailureLatch",
+    "MediaTranslator",
     "ObservationChannelTranslator",
     "ObservationTranslator",
     "PumpEmission",

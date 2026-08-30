@@ -48,12 +48,13 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
-| `fastsim-plugin-mission` | `0.1.9` | Scenario `behavior.task` 接纳、有序 Mission 执行与原生带 profile 导航 |
+| `fastsim-plugin-mission` | `0.1.10` | Scenario `behavior.task` 接纳、有序 Mission 执行与原生带 profile 导航 |
 | `fastsim-recording-format` | `0.3.0` | 默认结构完整性以及 raw/JPEG/PNG 类型化读取的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.7` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.14` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
 | `fastsim-plugin-server` | `0.8.3` | 异步 HTTP、WebSocket、可选 WebRTC、公开 Kinematics、柔性体状态与可视化接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | 按需启用的 Watch、断点、实体检查、生命周期控制和场景相机截图 |
+| `fastsim-plugin-visualizer` | `0.1.0` | 仿真器原生叠加、规划几何检查、实时指标与任务事件可视化 |
 | `fastsim-plugin-liquid` | `0.1.0` | 声明式储液、世界/Link 绑定出口、重力倾倒触发、成簇连续流与锥形喷洒 |
 | `fastsim-plugin-mcp` | `0.2.3` | 可选 MCP stdio 网关，提供配置、启动、调试包、IK、可视化、截图与控制 |
 | `fastsim-plugin-tui` | `0.1.2` | 独立响应式终端工作台，覆盖 Server 生命周期、场景、相机、控制、插件、日志、操作与性能指标 |
@@ -70,7 +71,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | --- | --- | --- | --- |
 | Model Host `0.2.8` 与 Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
 | Record `0.3.7` 与托管 Replay `0.2.14` | `>=3.11,<3.13` | `>=0.1.0a17,<0.2` | 不需要 |
-| Mission `0.1.9` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | `>=0.2.8,<0.3` |
+| Mission `0.1.10` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | `>=0.2.8,<0.3` |
 | 安装态一致性检查 `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 可选 `kinematics` Extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
@@ -432,7 +433,7 @@ python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
 - Interactive Debug `0.1.3` 已对齐 Core `0.1.0a19`；真实可见 Isaac 验收使用
   已配置的 1280x720 场景相机，不是桌面截屏；
 - Model/Teleop `0.2.8` 与 conformance `0.1.8` 已对齐 Core `0.1.0a19`；
-- Mission `0.1.9` 已对齐 Core `>=0.1.0a19,<0.2` 与 Producer Kit `>=0.2.8,<0.3`；
+- Mission `0.1.10` 已对齐 Core `>=0.1.0a19,<0.2` 与 Producer Kit `>=0.2.8,<0.3`；
 - Portable IK `0.1.0` 是无碰撞的局部 DLS，不是生产级全局或碰撞感知 Planner；
 - 快速示例机器人是编译期元数据，不是物理资产；
 - 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。

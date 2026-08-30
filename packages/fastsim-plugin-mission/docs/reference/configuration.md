@@ -21,7 +21,7 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.9` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.10` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
 and the validation-only profiled cuRobo `kind: joints` boundary described
 below. `PoseMotion` remains unsupported, with or without a profile.

@@ -666,6 +666,49 @@ def test_simulation_contract_rejects_noncanonical_target_digest(bad_digest: obje
         verify_simulation_contract({"simulation_contract_digest": CONTRACT_DIGEST}, target)
 
 
+def test_simulation_contract_prefers_replay_contract_digest() -> None:
+    source = {
+        "simulation_contract_digest": "b" * 64,
+        "replay_contract_digest": CONTRACT_DIGEST,
+    }
+    target = SimpleNamespace(
+        simulation_contract_digest="c" * 64,
+        replay_contract_digest=CONTRACT_DIGEST,
+    )
+
+    verify_simulation_contract(source, target)
+
+
+def test_simulation_contract_rejects_replay_contract_difference() -> None:
+    source = {
+        "simulation_contract_digest": CONTRACT_DIGEST,
+        "replay_contract_digest": "b" * 64,
+    }
+    target = SimpleNamespace(
+        simulation_contract_digest=CONTRACT_DIGEST,
+        replay_contract_digest="c" * 64,
+    )
+
+    with pytest.raises(ReplayCompatibilityError, match="replay contracts differ"):
+        verify_simulation_contract(source, target)
+
+
+@pytest.mark.parametrize("missing_side", ["source", "target"])
+def test_simulation_contract_rejects_one_sided_replay_contract(missing_side: str) -> None:
+    source = {"simulation_contract_digest": CONTRACT_DIGEST, "replay_contract_digest": "b" * 64}
+    target = SimpleNamespace(
+        simulation_contract_digest=CONTRACT_DIGEST,
+        replay_contract_digest="b" * 64,
+    )
+    if missing_side == "source":
+        del source["replay_contract_digest"]
+    else:
+        delattr(target, "replay_contract_digest")
+
+    with pytest.raises(ReplayCompatibilityError, match=f"{missing_side} .* replay_contract_digest"):
+        verify_simulation_contract(source, target)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",

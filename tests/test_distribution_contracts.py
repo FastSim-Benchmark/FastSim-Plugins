@@ -61,7 +61,7 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        "0.1.9",
+        "0.1.10",
         "fastsim>=0.1.0a19,<0.2",
         (
             "control",
@@ -155,6 +155,7 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
         "fastsim-plugin-mcp",
         "fastsim-plugin-server",
         "fastsim-plugin-tui",
+        "fastsim-plugin-visualizer",
         "fastsim-teleop-driver-spi",
         "fastsim-teleop-mapping-spi",
         "fastsim-teleop-virtual-reference",
@@ -281,8 +282,8 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-server"
-    assert metadata["version"] == "0.8.2"
-    assert "fastsim>=0.1.0a18,<0.2" in metadata["dependencies"]
+    assert metadata["version"] == "0.8.3"
+    assert "fastsim>=0.1.0a19,<0.2" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
 
 
@@ -290,7 +291,7 @@ def test_companion_interface_distributions_track_the_current_server_contract() -
     mcp = tomllib.loads(
         (ROOT / "packages" / "fastsim-plugin-mcp" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
-    assert mcp["version"] == "0.2.2"
+    assert mcp["version"] == "0.2.3"
     assert mcp["scripts"] == {"fastsim-mcp": "fastsim_plugin_mcp.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in mcp["dependencies"])
 
@@ -307,7 +308,7 @@ def test_interactive_debug_distribution_tracks_the_public_application_contract()
         (ROOT / "packages" / "fastsim-plugin-interactive-debug" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-interactive-debug"
-    assert metadata["version"] == "0.1.2"
+    assert metadata["version"] == "0.1.3"
     assert metadata["dependencies"] == ["fastsim>=0.1.0a15,<0.2"]
     assert metadata["entry-points"] == {
         "fastsim.components": {
@@ -483,7 +484,7 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         "fastsim-control-producer-kit": ("0.2.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-control-source-conformance": ("0.1.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-plugin-mission": (
-            "0.1.9",
+            "0.1.10",
             ["fastsim>=0.1.0a19,<0.2", "fastsim-control-producer-kit>=0.2.8,<0.3", "PyYAML>=6.0,<7"],
         ),
         "fastsim-plugin-model": (
@@ -535,8 +536,8 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         (
             "fastsim-plugin-mission",
             "fastsim_plugin_mission",
-            "0.1.9",
-            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"),
+            "0.1.10",
+            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8", "0.1.9"),
         ),
         (
             "fastsim-plugin-model",

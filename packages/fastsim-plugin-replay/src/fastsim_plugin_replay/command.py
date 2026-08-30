@@ -275,6 +275,20 @@ def load_source_terminal_sim_time(
 
 
 def verify_simulation_contract(source_manifest: Mapping[str, Any], target_manifest: object) -> None:
+    source_replay_digest = source_manifest.get("replay_contract_digest")
+    if isinstance(target_manifest, Mapping):
+        target_replay_digest = target_manifest.get("replay_contract_digest")
+    else:
+        target_replay_digest = getattr(target_manifest, "replay_contract_digest", None)
+    if source_replay_digest is not None or target_replay_digest is not None:
+        if not _is_lowercase_sha256(source_replay_digest):
+            raise ReplayCompatibilityError("source FSR manifest has no valid replay_contract_digest")
+        if not _is_lowercase_sha256(target_replay_digest):
+            raise ReplayCompatibilityError("target run manifest has no valid replay_contract_digest")
+        if source_replay_digest != target_replay_digest:
+            raise ReplayCompatibilityError("source and target replay contracts differ")
+        return
+
     source_digest = source_manifest.get("simulation_contract_digest")
     if not _is_lowercase_sha256(source_digest):
         raise ReplayCompatibilityError("source FSR manifest has no valid simulation_contract_digest")

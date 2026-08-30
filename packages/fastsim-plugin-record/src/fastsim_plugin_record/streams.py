@@ -115,6 +115,7 @@ def camera_rgb_stream(
     calibration: Mapping[str, Any],
     codec: str = "jpeg",
     quality: int | None = 92,
+    preencoded: bool = False,
 ) -> StreamSpec:
     attributes = {
         "calibration_digest": calibration["calibration_digest"],
@@ -154,9 +155,19 @@ def camera_rgb_stream(
         media_type=media_type,
         payload_codec=payload_codec,
         attributes=attributes,
-        encoder=RGBImageEncoder(shape, codec=codec, quality=quality),
+        encoder=_encoded_image_payload if preencoded else RGBImageEncoder(shape, codec=codec, quality=quality),
         max_encoded_size_bytes=_MAX_FSR_PAYLOAD_BYTES,
     )
+
+
+def _encoded_image_payload(value: object) -> bytes:
+    if type(value) is not bytes:
+        raise TypeError("pre-encoded camera payload must be immutable bytes")
+    if not value.startswith(b"\xff\xd8\xff"):
+        raise ValueError("pre-encoded JPEG payload has no JPEG start marker")
+    if not value.endswith(b"\xff\xd9"):
+        raise ValueError("pre-encoded JPEG payload has no JPEG end marker")
+    return value
 
 
 def camera_intrinsics_stream(

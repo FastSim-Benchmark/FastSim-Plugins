@@ -164,7 +164,7 @@ mesh collision 或静默丢弃 mesh 仍会削弱已验收的碰撞合同，不�
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.9'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.10'
 python -m pip install -e '.[navigation]'
 ```
 

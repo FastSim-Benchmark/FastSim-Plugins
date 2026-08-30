@@ -145,7 +145,7 @@ from fastsim_plugin_mission.task.unisolver import (
     TriangleMesh,
 )
 
-__version__ = "0.1.9"
+__version__ = "0.1.10"
 
 __all__ = [
     "ACTION_DEFINITIONS",

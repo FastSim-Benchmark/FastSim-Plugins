@@ -44,7 +44,15 @@ semantics:
       expansion:
         selector: streams.observations.mode
         values: {none: none, explicit: none, all_numeric: all_numeric_scene_channels}
-    recording_sources: [control.audit, event.subscribe, observations, run.lifecycle]
+    media_demand:
+      collection: streams.cameras
+      source: rgb
+      encoding: encoding
+      quality: quality
+      required: required
+      default_encoding: jpeg
+      default_quality: 92
+    recording_sources: [control.audit, event.subscribe, media, observations, run.lifecycle]
     services:
       required:
         - control.audit
@@ -52,7 +60,7 @@ semantics:
         - run.lifecycle
         - run.manifest
         - run.output
-      optional: [observations]
+      optional: [media, observations]
 config_schema:
   type: object
   properties:
