@@ -55,12 +55,74 @@ def _mapping(urdf_path: str | Path) -> dict[str, object]:
                     "joint_mobile_forward": 1.0,
                     "selected_gripper_leader": 0.0,
                 },
-                "cspace": {
-                    "joint_names": ["joint_arm", "selected_gripper_leader"]
-                },
+                "cspace": {"joint_names": ["joint_arm", "selected_gripper_leader"]},
             }
         }
     }
+
+
+def _mapping_with_attachment(urdf_path: str | Path) -> dict[str, object]:
+    result = _mapping(urdf_path)
+    kinematics = result["robot_cfg"]["kinematics"]
+    kinematics["extra_links"] = {
+        "attached_object": {
+            "parent_link_name": "tool",
+            "link_name": "attached_object",
+            "fixed_transform": [0, 0, 0, 1, 0, 0, 0],
+            "joint_type": "FIXED",
+            "joint_name": "attachment_joint",
+        }
+    }
+    kinematics["extra_collision_spheres"] = {"attached_object": 8}
+    return result
+
+
+def test_attached_object_sphere_budget_is_positive_exact_int() -> None:
+    assert CuroboConfig(robot_config={"robot_cfg": {"kinematics": {}}}).attached_object_sphere_budget == 16
+    with pytest.raises(TypeError, match="must be an int"):
+        CuroboConfig(
+            robot_config={"robot_cfg": {"kinematics": {}}},
+            attached_object_sphere_budget=True,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="must be positive"):
+        CuroboConfig(
+            robot_config={"robot_cfg": {"kinematics": {}}},
+            attached_object_sphere_budget=0,
+        )
+
+
+def test_attachment_budget_overlays_declared_link_without_mutating_source(
+    tmp_path: Path,
+) -> None:
+    urdf_path = tmp_path / "robot.urdf"
+    urdf_path.write_text(_URDF, encoding="utf-8")
+    source = _mapping_with_attachment(urdf_path)
+
+    resolved = load_robot_config(
+        CuroboConfig(
+            robot_config=source,
+            attached_object_sphere_budget=18,
+        )
+    )
+
+    assert resolved["robot_cfg"]["kinematics"]["extra_collision_spheres"] == {"attached_object": 18}
+    assert resolved["robot_cfg"]["kinematics"]["tool_frames"] == [
+        "tool",
+        "attached_object",
+    ]
+    assert source["robot_cfg"]["kinematics"]["extra_collision_spheres"] == {"attached_object": 8}
+    assert "tool_frames" not in source["robot_cfg"]["kinematics"]
+
+
+def test_attachment_budget_does_not_allocate_an_undeclared_extra_link(
+    tmp_path: Path,
+) -> None:
+    urdf_path = tmp_path / "robot.urdf"
+    urdf_path.write_text(_URDF, encoding="utf-8")
+
+    resolved = load_robot_config(CuroboConfig(robot_config=_mapping(urdf_path)))
+
+    assert "extra_collision_spheres" not in resolved["robot_cfg"]["kinematics"]
 
 
 def test_overlay_accepts_reachable_independent_urdf_joints_and_wins_conflicts(

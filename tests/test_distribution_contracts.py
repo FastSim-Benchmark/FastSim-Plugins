@@ -61,8 +61,8 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        "0.1.10",
-        "fastsim>=0.1.0a19,<0.2",
+        "0.1.11",
+        "fastsim>=0.1.0a20,<0.2",
         (
             "control",
             "control.targets",
@@ -270,9 +270,7 @@ def test_portable_kinematics_solver_publishes_only_its_solver_factory() -> None:
     ]
     assert metadata["entry-points"] == {
         "fastsim.kinematics_solvers": {
-            "kinematics-solver://fastsim/portable": (
-                "fastsim_kinematics_solver_portable:solver_factory"
-            )
+            "kinematics-solver://fastsim/portable": ("fastsim_kinematics_solver_portable:solver_factory")
         }
     }
 
@@ -288,16 +286,16 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
 
 
 def test_companion_interface_distributions_track_the_current_server_contract() -> None:
-    mcp = tomllib.loads(
-        (ROOT / "packages" / "fastsim-plugin-mcp" / "pyproject.toml").read_text(encoding="utf-8")
-    )["project"]
+    mcp = tomllib.loads((ROOT / "packages" / "fastsim-plugin-mcp" / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
     assert mcp["version"] == "0.2.3"
     assert mcp["scripts"] == {"fastsim-mcp": "fastsim_plugin_mcp.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in mcp["dependencies"])
 
-    tui = tomllib.loads(
-        (ROOT / "packages" / "fastsim-plugin-tui" / "pyproject.toml").read_text(encoding="utf-8")
-    )["project"]
+    tui = tomllib.loads((ROOT / "packages" / "fastsim-plugin-tui" / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
     assert tui["version"] == "0.1.2"
     assert tui["scripts"] == {"fastsim-tui": "fastsim_plugin_tui.cli:main"}
     assert not any(requirement.startswith("fastsim") for requirement in tui["dependencies"])
@@ -484,8 +482,8 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         "fastsim-control-producer-kit": ("0.2.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-control-source-conformance": ("0.1.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-plugin-mission": (
-            "0.1.10",
-            ["fastsim>=0.1.0a19,<0.2", "fastsim-control-producer-kit>=0.2.8,<0.3", "PyYAML>=6.0,<7"],
+            "0.1.11",
+            ["fastsim>=0.1.0a20,<0.2", "fastsim-control-producer-kit>=0.2.8,<0.3", "PyYAML>=6.0,<7"],
         ),
         "fastsim-plugin-model": (
             "0.2.8",
@@ -536,8 +534,8 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         (
             "fastsim-plugin-mission",
             "fastsim_plugin_mission",
-            "0.1.10",
-            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8", "0.1.9"),
+            "0.1.11",
+            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8", "0.1.9", "0.1.10"),
         ),
         (
             "fastsim-plugin-model",

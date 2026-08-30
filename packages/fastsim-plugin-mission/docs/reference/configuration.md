@@ -21,10 +21,12 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.10` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.11` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
-and the validation-only profiled cuRobo `kind: joints` boundary described
-below. `PoseMotion` remains unsupported, with or without a profile.
+and profiled cuRobo `kind: joints` and `kind: pose` Motions. A PoseMotion must
+select a cuRobo arm profile; it is resolved through coherent captured frame
+facts and routed to the v2 pose planner. A PoseMotion without a profile is
+rejected.
 Joint values are absolute. The Action `robot` selects a compiled FastSim binding
 role; Motion `arm` selects a granted resource group. Every authored joint must
 exist in the target's `joint.position@1` command space. Omitted joints retain
@@ -37,9 +39,10 @@ Manifest-declared embedded-base group with `(m, m, rad)` physical joints and the
 group and does not perform obstacle-aware planning. For navigation, naming a
 profile selects the matching `config.solvers` entry, which must use role
 `navigation` and backend `fastsim_navigation`; Mission then runs the native
-Hybrid A* path. For joints, a profile must select role `arm` and backend
-`curobo`; that adapter currently performs same-state planning and world
-alignment acceptance without submitting arm control.
+Hybrid A* path. For joints or pose, a profile must select role `arm` and backend
+`curobo`. Stationary results provide alignment/planning evidence without
+control; non-stationary results use strict revalidation and a one-shot planning
+handle to submit a sealed multi-frame arm `ControlChunk`.
 
 Mission treats the navigation goal and captured collider transforms as world
 coordinates. FastSim poses use `quat_xyzw`; Mission applies the complete 3D
@@ -69,11 +72,13 @@ Core's controller-convergence terminal result and final observation. When a
 Motion submits control with world capture enabled—including profiled
 navigation—Mission also acquires a static post-motion capture, rejects any
 joint outside the configured unit-specific tolerance, and advances internal
-state from observed rather than commanded positions. A same-state profiled
-cuRobo `JointMotion` submits no control; its postprocess instead records the
-accepted alignment sample, real cspace plan, and verified stationary waypoints
-from the planning capture. No path uses an arbitrary sleep or fabricates a
-controller-convergence result.
+state from observed rather than commanded positions. A stationary profiled
+cuRobo arm Motion submits no control; its postprocess instead records the
+accepted alignment sample, real cspace/pose plan, selected pose candidate where
+applicable, and verified stationary waypoints from the planning capture. A
+non-stationary profiled arm Motion must reach controller convergence and pass
+the same observed-state postprocess boundary. No path uses an arbitrary sleep
+or fabricates a controller-convergence result.
 
 ## Optional coherent world capture
 
@@ -99,7 +104,7 @@ capture, even when both values above are `false`.
 Set both fields to `true` for a collision-aware capture. Mission reads the
 coherent scene catalog/state, entity/link/articulation poses, frame transforms,
 geometry catalog/transforms, and the complete resource-reference publication.
-FastSim `0.1.0a19` still returns this coherent full envelope on every capture;
+FastSim `0.1.0a20` still returns this coherent full envelope on every capture;
 the separate `scene.geometry@2` service supports ID-scoped transform reads and
 bounded deltas, but the current navigation path does not request it. Mission
 consumes captured dynamic state by ID and uses the public batch contract to
@@ -139,7 +144,10 @@ the optional service when it is available. If a deployment deliberately writes
 an exact restricted access block, that block must include `planning.capture`,
 `control`, and `control.targets`; otherwise `prepare` fails before simulation
 control begins. A selected cuRobo arm profile additionally requires the public
-`visualization` service for mandatory alignment overlays and metrics.
+`visualization` service for mandatory alignment overlays and metrics. Any Task
+with an attachment tail requires `scene.command`; Mission also requires
+collision-aware `planning.capture` to verify the settled physical attachment
+record before completing the Motion.
 
 `event.publish` is always required. Mission emits ordered, bounded progress and
 terminal events; the default access policy grants it automatically.
@@ -148,11 +156,13 @@ terminal outcome (`MISSION_COMPLETED`, `MISSION_FAILED`, or
 `MISSION_CANCELLED`) after its own terminal event is published.
 
 The following are rejected rather than downgraded: unknown `behavior` fields,
-empty Task, legacy Task envelope fields, pose Motions, a profile used across
+empty Task, legacy Task envelope fields, unprofiled pose Motions, a profile used across
 both arm and navigation roles, a missing or role-mismatched solver declaration,
 an arm profile whose model axes differ from the selected FastSim group,
-navigation without the exact embedded-base capability, attachment mutation,
-snapshot policy, external pose files, and evaluation input.
+navigation without the exact embedded-base capability, an attachment object or
+link that does not close against locked/captured facts, snapshot policy,
+relative local pose paths without an admission base path, invalid or oversized
+external pose payloads, and evaluation input.
 
 ## Solver declarations
 
@@ -193,10 +203,10 @@ The declaration path is exactly `plugins.mission.config.solvers`. A Scenario
 Motion contains only its `solver_profile` reference; backend configuration does
 not belong under `scenario`.
 
-### Profiled cuRobo JointMotion
+### Profiled cuRobo arm Motions
 
-The current public FastSim cuRobo adapter supports only profiled
-`kind: joints`. A typical declaration and its separate Scenario reference are:
+The public FastSim cuRobo adapter supports profiled `kind: joints` and
+`kind: pose`. A typical declaration and its separate Scenario reference are:
 
 ```yaml
 plugins:
@@ -213,6 +223,7 @@ plugins:
             robot_config: /path/to/split_left.yml
             device: cuda
             world_filter_radius: 3.0
+            attached_object_sphere_budget: 16
             publish_model_descriptor: true
 
 scenario:
@@ -231,6 +242,35 @@ scenario:
               idx31_gripper_l_inner_joint1: -0.7
 ```
 
+A profiled pose reference uses the same solver declaration:
+
+```yaml
+scenario:
+  behavior:
+    task:
+      - name: approach-dish
+        type: move_to_pose
+        robot: g2
+        motions:
+          approach:
+            kind: pose
+            arm: left_curobo
+            solver_profile: left_curobo
+            pose:
+              source: inline
+              frame: object
+              object: dish
+              data:
+                - name: grasp
+                  position: [0.0, 0.0, 0.08]
+                  quaternion: [1.0, 0.0, 0.0, 0.0]
+```
+
+Pose quaternions are WXYZ. `world`, `robot`, `object`, `object_link`, and `ee`
+frames are resolved against the coherent captured state. Multiple named
+candidates are passed to the v2 pose planner; its selected index is frozen into
+the Task pose-binding result.
+
 `world_filter_radius` must be exactly 3 m and
 `publish_model_descriptor` must be true. The selected resource group's ordered
 joint axes must exactly match the cuRobo model descriptor, and it must contain
@@ -239,7 +279,16 @@ no embedded-base axis. The G2 acceptance contains exactly four configurations:
 one inner-gripper joint held at `-0.7`), while `whole_body_left.yml` and
 `whole_body_right.yml` resolve to effective native twelve-axis upper-body
 descriptors (five body plus seven arm). Raw source-YAML cspace-list lengths are
-not planner-axis counts. Each G2 model declares 154 collision spheres.
+not planner-axis counts. Each G2 model declares 154 base collision spheres.
+
+When its robot file declares the fixed `attached_object` extra link, Mission
+overlays `extra_collision_spheres.attached_object` with
+`attached_object_sphere_budget` (default 16). The value is an explicit public
+fit budget and native capacity, not a required active count. CuRobo may return
+fewer spheres. Mission reads back and verifies exactly those active spheres and
+records coverage, surface-gap, protrusion, and volume metrics without requiring
+full surface coverage. Invalid/empty spheres or an actual count above capacity
+fail closed; the set is never silently truncated.
 
 `config.locked_joints` is an explicit overlay on the robot file's
 `robot_cfg.kinematics.lock_joints`; an overlay value wins on a name conflict.
@@ -280,7 +329,8 @@ updates reuse that mesh. Mission synchronizes and attests the same native
 materialization before running the alignment gate.
 
 Before each planner invocation, the fixed alignment gate compares exact
-model/layout and joint-state identity, native FK, all 154 G2 collision spheres,
+model/layout and joint-state identity, native FK, all 154 G2 base collision spheres,
+the actual attached-payload sphere set when present,
 and admitted obstacle meshes in world coordinates. The thresholds cannot be
 configured: root 1 µm and 1 µrad; link position 2 mm and angle 0.5 degrees;
 sphere center 2 mm and radius 1 µm; obstacle vertex 1 mm; exact obstacle ID,
@@ -302,12 +352,36 @@ cuRobo, and paired-overlay surface panels with `Poly3DCollection`. Public and
 offline rendering budgets affect only this visual witness. The alignment gate
 still compares all complete, unsampled facts.
 
-A same-state goal still calls the real cuRobo v2 `plan_cspace`. All returned
-waypoints must remain at the captured state, after which Mission records a
-successful validation without submitting control. A non-same-state request is
-planned but then fails closed because FastSim has no sealed arm-trajectory
-admission contract; no control is submitted. `PoseMotion` is rejected at the
-public adapter and is never silently translated to joints.
+A same-state goal still calls the real cuRobo v2 cspace or pose planner. All
+returned waypoints must remain at the captured state, after which Mission
+records a successful validation without submitting control. A non-same-state
+result is strictly revalidated, converted into an exact multi-frame arm
+`ControlChunk`, and submitted with the resulting one-shot public planning
+handle. The controller must converge; carrier axes remain frozen and no base
+control is submitted. `PoseMotion` is never silently translated to joints.
+
+### Attachment tail
+
+An attachment operation belongs to the Motion that establishes its physical
+precondition and executes only after that Motion converges and postprocesses:
+
+```yaml
+close:
+  kind: joints
+  arm: left_gripper
+  joints: {left_gripper_joint: -0.7}
+  attachment:
+    operation: attach
+    object: dish
+    link: left_gripper_link
+```
+
+`object` is a locked Scenario alias. Mission calls public `scene.command` with
+deterministic IDs, then captures and verifies the newer scene and collision
+attachment records before publishing Motion completion. Use
+`operation: detach` for release. Missing, ambiguous, stale, partial, or
+wrong-parent evidence fails closed. The resulting physical attachment record,
+not a second solver-owned registry, feeds the next navigation or cuRobo solve.
 
 The checked-out third-party cuRobo dependency has been repaired at the Warp
 1.13 compatibility boundary: legacy `wp.torch.device_from_torch` calls now use
@@ -350,7 +424,7 @@ is also applied automatically by canonical entity ID, including local and
 compound offsets. Neither cache behavior nor entity scale adds a configuration
 field; non-uniform root scale fails closed.
 
-Internally these facts remain keyed by geometry/entity ID. The current a19
+Internally these facts remain keyed by geometry/entity ID. The current a20
 capture nevertheless publishes a complete coherent world every time; there is
 no running Mission per-frame delta subscription or selective pose feeder. The
 existing `GeometryQuery(entity_ids=...)` and transform-delta services are

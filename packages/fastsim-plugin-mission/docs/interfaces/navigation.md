@@ -49,14 +49,14 @@ infinite halfspace intersecting it, unsupported geometry, or incomplete
 geometry fails closed. The derived moving minimum/maximum and both fixed margins
 are retained in navigation provenance. None is a YAML or solver setting.
 
-Resource-backed entries use FastSim `0.1.0a19`'s public batch geometry contract.
+Resource-backed entries use FastSim `0.1.0a20`'s public batch geometry contract.
 Mission batches descriptor resolution and bounded canonical-byte reads, checks
 the captured byte size, schema, and SHA-256, and parses only the supported mesh
 layouts. FastSim's resource catalog does not carry local geometric bounds.
 Mission computes local AABBs and conservative radii privately from the verified
 bytes. It retains the verified raw payload, never the expanded Python vertex or
 triangle tuples, in an entry- and byte-bounded LRU keyed by FastSim's immutable
-`resolution_key`. FastSim `0.1.0a19` collision-aware `planning.capture` still
+`resolution_key`. FastSim `0.1.0a20` collision-aware `planning.capture` still
 returns the complete coherent catalog, transforms, resource references, and
 dynamic state on every capture. The separate public `scene.geometry@2` service
 does provide `GeometryQuery(entity_ids=...)` transform reads and bounded delta
@@ -145,7 +145,7 @@ invalidates the planned world and makes the bounded outer loop acquire a new
 evidence. Contract, resource, solver, non-freshness authority, validation, or
 control failures fail closed rather than being reclassified as staleness.
 
-FastSim `0.1.0a19` strict revalidation is deliberately whole-publication: its
+FastSim `0.1.0a20` strict revalidation is deliberately whole-publication: its
 `expected_motion_entities` argument binds authorization evidence but does not
 scope the compared scene, frame, or collision facts. A scene whose unrelated
 dynamic facts change beyond the public tolerance between every `C1` and `C2`

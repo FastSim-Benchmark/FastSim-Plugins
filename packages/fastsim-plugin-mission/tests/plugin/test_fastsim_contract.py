@@ -80,6 +80,26 @@ def _pose() -> dict[str, object]:
     }
 
 
+def _release_action(*, object_alias: str = "cube") -> dict[str, object]:
+    return {
+        "name": "release",
+        "type": "release",
+        "robot": "arm",
+        "motions": {
+            "open": {
+                "kind": "joints",
+                "arm": "arm",
+                "joints": {"joint1": 0.0, "joint2": 0.0},
+                "attachment": {
+                    "operation": "detach",
+                    "object": object_alias,
+                    "link": "body",
+                },
+            }
+        },
+    }
+
+
 def _navigation_action(
     name: str,
     *,
@@ -333,7 +353,7 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
     }
     assert manifest["semantics"]["plugin"]["services"] == {
         "required": ["control", "control.targets", "event.publish", "run.lifecycle", "scenario.read"],
-        "optional": ["planning.capture", "visualization"],
+        "optional": ["planning.capture", "scene.command", "visualization"],
     }
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
     assert manifest["defaults"]["postprocess"] == {
@@ -381,10 +401,13 @@ def test_factory_decodes_inline_mission_solver_configuration() -> None:
     assert solver.config.allow_in_place_rotation is True
 
 
-def test_missing_fastsim_capabilities_are_rejected_during_admission() -> None:
+def test_attachment_is_admitted_while_unsupported_pose_motion_is_rejected() -> None:
     attachment = admit_behavior_task(freeze({"task": [_action(attachment=True)]}), task_name="mission")
     assert isinstance(attachment, Err)
-    assert attachment.error.code == "ATTACHMENT_SERVICE_UNAVAILABLE"
+    assert attachment.error.code == "MOTION_ADAPTER_UNAVAILABLE"
+
+    release = admit_behavior_task(freeze({"task": [_release_action()]}), task_name="mission")
+    assert isinstance(release, Ok)
 
     pose = admit_behavior_task(
         freeze(
@@ -436,7 +459,7 @@ def test_joint_solver_profile_is_admitted_for_runtime_resolution() -> None:
     assert admitted.value.task.actions[0].motion_list[0].solver_profile == "left_curobo"
 
 
-def test_pose_solver_profile_is_explicitly_rejected_until_v2_pose_mapping_exists() -> None:
+def test_pose_solver_profile_is_admitted_for_curobo_v2_pose_mapping() -> None:
     motion = _pose()
     motion["solver_profile"] = "left_curobo"
 
@@ -456,9 +479,49 @@ def test_pose_solver_profile_is_explicitly_rejected_until_v2_pose_mapping_exists
         task_name="mission",
     )
 
-    assert isinstance(admitted, Err)
-    assert admitted.error.code == "PLANNER_BINDING_UNAVAILABLE"
-    assert "cuRobo v2 pose API" in admitted.error.message
+    assert isinstance(admitted, Ok)
+    assert admitted.value.task.actions[0].motion_list[0].solver_profile == "left_curobo"
+
+
+def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
+    grasp = _pose()
+    grasp["solver_profile"] = "left_curobo"
+    lift = _pose()
+    lift["solver_profile"] = "left_curobo"
+    admitted = admit_behavior_task(
+        freeze(
+            {
+                "task": [
+                    {
+                        "name": "pick-cube",
+                        "type": "pick",
+                        "robot": "arm",
+                        "motions": {
+                            "pre_grasp": None,
+                            "grasp": grasp,
+                            "close": {
+                                "kind": "joints",
+                                "arm": "arm",
+                                "joints": {"joint1": 0.0, "joint2": 0.0},
+                                "attachment": {
+                                    "operation": "attach",
+                                    "object": "cube",
+                                    "link": "body",
+                                },
+                            },
+                            "lift": lift,
+                            "orient": None,
+                        },
+                    }
+                ]
+            }
+        ),
+        task_name="mission",
+    )
+
+    assert isinstance(admitted, Ok)
+    motions = admitted.value.task.actions[0].motion_list
+    assert [motion.name for motion in motions] == ["grasp", "close", "lift"]
 
 
 def test_direct_navigation_is_admitted_without_a_solver_profile() -> None:
@@ -644,6 +707,83 @@ async def _prepare_uses_public_services_without_starting_control() -> None:
     assert plugin.state is MissionPluginState.PREPARED
     await plugin.close()
     assert plugin.state is MissionPluginState.CLOSED
+
+
+def test_prepare_requires_scene_command_only_for_attachment_tasks() -> None:
+    async def scenario_case() -> None:
+        binding = _binding()
+        run_id = "run-mission"
+        plan_digest = "a" * 64
+        scenario = _Scenario(run_id, plan_digest)
+        scenario._values[ScenarioSection.SCENE] = freeze(
+            {
+                **dict(scenario._values[ScenarioSection.SCENE]),
+                "objects": {"cube": {"id": "objects.cube"}},
+            }
+        )
+        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_release_action()]})
+        services = PluginServices(
+            {
+                "scenario.read": scenario,
+                "control.targets": _Targets(),
+                "control": _Control(),
+                "event.publish": _Events(),
+                "run.lifecycle": _Lifecycle(),
+            }
+        )
+        plugin = plugin_factory().create(binding)
+        with pytest.raises(PluginContractError, match=r"scene\.command"):
+            await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
+
+    asyncio.run(scenario_case())
+
+
+def test_attachment_object_must_be_a_locked_scene_alias_not_an_arbitrary_entity_id() -> None:
+    admitted = admit_behavior_task(
+        freeze({"task": [_release_action(object_alias="objects.cube")]}),
+        task_name="mission",
+    )
+    assert isinstance(admitted, Ok)
+    scene = freeze({"objects": {"cube": {"id": "objects.cube"}}})
+
+    with pytest.raises(PluginContractError, match="no unique locked Scenario entity alias"):
+        mission_module.MissionPlugin._resolve_attachment_entity_ids(
+            scene,
+            mission_module.MissionPlugin._task_attachment_aliases(admitted.value),
+        )
+
+
+def test_prepare_rejects_incompatible_scene_command_service_identity() -> None:
+    async def scenario_case() -> None:
+        binding = _binding()
+        run_id = "run-mission"
+        plan_digest = "a" * 64
+        scenario = _Scenario(run_id, plan_digest)
+        scenario._values[ScenarioSection.SCENE] = freeze(
+            {
+                **dict(scenario._values[ScenarioSection.SCENE]),
+                "objects": {"cube": {"id": "objects.cube"}},
+            }
+        )
+        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_release_action()]})
+        services = PluginServices(
+            {
+                "scenario.read": scenario,
+                "control.targets": _Targets(),
+                "control": _Control(),
+                "scene.command": SimpleNamespace(
+                    service_id="fastsim.scene.command@wrong",
+                    execute=lambda _command, _deadline=None: None,
+                ),
+                "event.publish": _Events(),
+                "run.lifecycle": _Lifecycle(),
+            }
+        )
+        plugin = plugin_factory().create(binding)
+        with pytest.raises(PluginContractError, match="incompatible public contract"):
+            await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
+
+    asyncio.run(scenario_case())
 
 
 def test_prepare_rejects_incompatible_run_lifecycle_service() -> None:
@@ -876,6 +1016,8 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
         }
     )
     await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
+    assert plugin._scene_command is None
+    assert plugin._client is None
     await plugin.start()
     assert plugin._worker is not None
     await asyncio.wait_for(plugin._worker, timeout=1.0)
@@ -1157,6 +1299,8 @@ async def _start_executes_multiple_navigation_actions_in_order() -> None:
         }
     )
     await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
+    assert plugin._scene_command is None
+    assert plugin._client is None
     await plugin.start()
     assert plugin._worker is not None
     await asyncio.wait_for(plugin._worker, timeout=1.0)

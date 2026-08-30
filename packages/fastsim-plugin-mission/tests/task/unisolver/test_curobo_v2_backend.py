@@ -193,13 +193,7 @@ def _box_projection(
     return WorldMeshProjection(
         geometry_id,
         digest.hexdigest(),
-        tuple(
-            tuple(
-                center_world_m[index] + vertex[index]
-                for index in range(3)
-            )
-            for vertex in local_vertices
-        ),
+        tuple(tuple(center_world_m[index] + vertex[index] for index in range(3)) for vertex in local_vertices),
         _BOX_TRIANGLES,
     )
 
@@ -218,13 +212,7 @@ def _sphere_projection(
     return WorldMeshProjection(
         geometry_id,
         digest.hexdigest(),
-        tuple(
-            tuple(
-                center_world_m[index] + vertex[index]
-                for index in range(3)
-            )
-            for vertex in vertices
-        ),
+        tuple(tuple(center_world_m[index] + vertex[index] for index in range(3)) for vertex in vertices),
         triangles,
     )
 
@@ -232,9 +220,7 @@ def _sphere_projection(
 def _franka_config() -> dict[str, object]:
     import curobo
 
-    config_path = (
-        Path(curobo.__file__).parent / "content/configs/robot/franka.yml"
-    )
+    config_path = Path(curobo.__file__).parent / "content/configs/robot/franka.yml"
     with config_path.open("r", encoding="utf-8") as stream:
         config = yaml.safe_load(stream)
     assert isinstance(config, dict)
@@ -252,9 +238,7 @@ def test_model_bindings_use_only_the_curobo_v2_public_api() -> None:
 
     motion_bindings = load_motion_bindings()
     assert motion_bindings.motion_planner_cls.__module__.startswith("curobo._src.motion")
-    assert motion_bindings.motion_planner_config_cls.__module__.startswith(
-        "curobo._src.motion"
-    )
+    assert motion_bindings.motion_planner_config_cls.__module__.startswith("curobo._src.motion")
     assert motion_bindings.goal_tool_pose_cls.__module__ == "curobo._src.types.tool_pose"
     assert motion_bindings.scene_cls.__module__ == "curobo._src.geom.types"
     assert motion_bindings.warp.__name__ == "warp"
@@ -306,9 +290,7 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     cspace = backend.robot_config["robot_cfg"]["kinematics"]["cspace"]
     names = backend.plannable_joint_names
     assert "retract_config" not in cspace
-    declared_positions = dict(
-        zip(cspace["joint_names"], cspace["default_joint_position"], strict=True)
-    )
+    declared_positions = dict(zip(cspace["joint_names"], cspace["default_joint_position"], strict=True))
     positions = tuple(float(declared_positions[name]) for name in names)
     state = JointState(
         "g2",
@@ -317,9 +299,7 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
         positions,
     )
 
-    fk = backend.solve_fk(
-        FkRequest(state, (root_link, ee_link))
-    )
+    fk = backend.solve_fk(FkRequest(state, (root_link, ee_link)))
     spheres = backend.compute_collision_spheres(FkRequest(state))
     plan = backend.plan_to_joints(JointPlanRequest(state, state))
     mobile_plan = None
@@ -352,6 +332,11 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     assert set(fk.link_poses) == {root_link, ee_link}
     assert len(spheres) == 154
     assert len(backend.robot_alignment_source.sphere_templates) == 154
+    assert backend.robot_config["robot_cfg"]["kinematics"]["extra_collision_spheres"]["attached_object"] == 16
+    assert backend._motion is not None
+    attachment_manager = backend._motion.attachment_manager
+    assert attachment_manager.kinematics_params.get_number_of_spheres("attached_object") == 16
+    assert torch.all(attachment_manager.kinematics_params.get_link_spheres("attached_object")[:, 3] < 0)
     assert {item.link_id for item in spheres} == {
         item.link_id for item in backend.robot_alignment_source.sphere_templates
     }
@@ -367,10 +352,10 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
             )
         )
         assert mobile_goal_positions is not None
-        assert max(
-            abs(final_positions[name] - goal)
-            for name, goal in zip(names, mobile_goal_positions, strict=True)
-        ) < 1.0e-3
+        assert (
+            max(abs(final_positions[name] - goal) for name, goal in zip(names, mobile_goal_positions, strict=True))
+            < 1.0e-3
+        )
     assert set(locked_joints.items()) <= set(backend.locked_joint_positions)
     assert len(backend.arm_model_descriptor.model_sha256) == 64
     assert len(backend.robot_alignment_source.joint_layout_sha256) == 64
@@ -408,9 +393,7 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
             tuple(float(declared[name]) for name in names),
         )
         source = backend.robot_alignment_source
-        authored_links = tuple(
-            sorted({item.link_id for item in source.sphere_templates})
-        )
+        authored_links = tuple(sorted({item.link_id for item in source.sphere_templates}))
 
         def context(revision: int, radius: float, x: float) -> ArmPlanningContext:
             obstacle = CollisionObject(
@@ -481,9 +464,7 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
         )
         first_solver = backend._motion
         assert first_solver is not None
-        assert first_solver.scene_collision_checker.get_obstacle_names() == [
-            "mutable/geometry"
-        ]
+        assert first_solver.scene_collision_checker.get_obstacle_names() == ["mutable/geometry"]
 
         resized_context = context(2, 0.2, 2.0)
         assert backend.apply_arm_planning_context(resized_context).value is None
@@ -493,12 +474,8 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
         )
         resized_solver = backend._motion
         assert resized_solver is not first_solver
-        assert first_facts.obstacle_meshes[0].mesh_sha256 != (
-            resized_facts.obstacle_meshes[0].mesh_sha256
-        )
-        assert resized_solver.scene_collision_checker.get_obstacle_names() == [
-            "mutable/geometry"
-        ]
+        assert first_facts.obstacle_meshes[0].mesh_sha256 != (resized_facts.obstacle_meshes[0].mesh_sha256)
+        assert resized_solver.scene_collision_checker.get_obstacle_names() == ["mutable/geometry"]
 
         moved_context = context(3, 0.2, 2.2)
         assert backend.apply_arm_planning_context(moved_context).value is None
@@ -577,12 +554,8 @@ f 1 4 2
         )
         assert backend.apply_arm_planning_context(context).value is None
         source = backend.robot_alignment_source
-        authored_links = tuple(
-            sorted({item.link_id for item in source.sphere_templates})
-        )
-        link_poses = backend.solve_fk(
-            FkRequest(state, authored_links, robot_root=root)
-        ).link_poses
+        authored_links = tuple(sorted({item.link_id for item in source.sphere_templates}))
+        link_poses = backend.solve_fk(FkRequest(state, authored_links, robot_root=root)).link_poses
         source_vertices = (
             (2.0, 0.0, 0.0),
             (3.0, 0.0, 0.0),
@@ -629,24 +602,18 @@ f 1 4 2
             FkRequest(state, robot_root=root),
             simulation,
         )
-        report = evaluate_alignment(
-            AlignmentBatch((AlignmentSample("process-merged", simulation, facts),))
-        )
+        report = evaluate_alignment(AlignmentBatch((AlignmentSample("process-merged", simulation, facts),)))
 
         assert report.accepted
         assert report.issues == ()
-        assert tuple(item.code for item in report.diagnostics) == (
-            AlignmentIssueCode.OBSTACLE_TOPOLOGY_MISMATCH,
-        )
+        assert tuple(item.code for item in report.diagnostics) == (AlignmentIssueCode.OBSTACLE_TOPOLOGY_MISMATCH,)
         assert len(facts.obstacle_meshes[0].vertices_world_m) == 3
         assert facts.obstacle_meshes[0].triangles == (
             (0, 1, 2),
             (0, 1, 2),
             (0, 0, 1),
         )
-        assert facts.obstacle_meshes[0].content_sha256 == (
-            simulation.obstacle_meshes[0].content_sha256
-        )
+        assert facts.obstacle_meshes[0].content_sha256 == (simulation.obstacle_meshes[0].content_sha256)
     finally:
         backend.close()
 
@@ -671,22 +638,10 @@ def test_real_scene_mesh_cache_process_surfaces_close_within_one_micrometre_per_
             name=path.stem,
             file_path=str(path),
         ).get_mesh_data(process=True)
-        raw_vertices = tuple(
-            tuple(float(value) for value in row)
-            for row in raw_vertices_value.tolist()
-        )
-        raw_faces = tuple(
-            tuple(int(value) for value in row)
-            for row in raw_faces_value.tolist()
-        )
-        loaded_vertices = tuple(
-            tuple(float(value) for value in row)
-            for row in loaded_vertices_value.tolist()
-        )
-        loaded_faces = tuple(
-            tuple(int(value) for value in row)
-            for row in loaded_faces_value.tolist()
-        )
+        raw_vertices = tuple(tuple(float(value) for value in row) for row in raw_vertices_value.tolist())
+        raw_faces = tuple(tuple(int(value) for value in row) for row in raw_faces_value.tolist())
+        loaded_vertices = tuple(tuple(float(value) for value in row) for row in loaded_vertices_value.tolist())
+        loaded_faces = tuple(tuple(int(value) for value in row) for row in loaded_faces_value.tolist())
         if not oriented_triangle_surfaces_within_tolerance(
             raw_vertices,
             raw_faces,
@@ -714,9 +669,7 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
     names = backend.plannable_joint_names
     kinematics = robot_config["robot_cfg"]["kinematics"]
     cspace = kinematics["cspace"]
-    declared_position = dict(
-        zip(cspace["joint_names"], cspace["default_joint_position"], strict=True)
-    )
+    declared_position = dict(zip(cspace["joint_names"], cspace["default_joint_position"], strict=True))
     state = JointState(
         robot_id="franka",
         frame_id=FrameId.world(),
@@ -739,9 +692,7 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
 
     assert backend.arm_model_descriptor.root_link == "panda_link0"
     assert backend.arm_model_descriptor.joint_names == names
-    assert backend.robot_alignment_source.model_sha256 == (
-        backend.arm_model_descriptor.model_sha256
-    )
+    assert backend.robot_alignment_source.model_sha256 == (backend.arm_model_descriptor.model_sha256)
     assert backend.robot_alignment_source.joint_ids == names
     assert backend.robot_alignment_source.sphere_templates
     assert identity_fk.link_poses["panda_hand"] == identity_fk.end_effector_pose
@@ -768,14 +719,10 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
 
     x, y, z = identity_fk.end_effector_pose.position
     assert moved_fk.end_effector_pose.position == pytest.approx((1.0 - y, 2.0 + x, 3.0 + z))
-    assert [sphere.sphere_id for sphere in moved_spheres] == [
-        sphere.sphere_id for sphere in identity_spheres
-    ]
+    assert [sphere.sphere_id for sphere in moved_spheres] == [sphere.sphere_id for sphere in identity_spheres]
     first = identity_spheres[0]
     moved_first = moved_spheres[0]
-    assert moved_first.center == pytest.approx(
-        (1.0 - first.center[1], 2.0 + first.center[0], 3.0 + first.center[2])
-    )
+    assert moved_first.center == pytest.approx((1.0 - first.center[1], 2.0 + first.center[0], 3.0 + first.center[2]))
     assert moved_first.radius == pytest.approx(first.radius)
     assert moved_first.frame_id == FrameId.world()
 
@@ -808,9 +755,7 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
     assert backend.apply_arm_planning_context(context).value is None
     source = backend.robot_alignment_source
     authored_links = tuple(sorted({item.link_id for item in source.sphere_templates}))
-    simulated_links = backend.solve_fk(
-        FkRequest(state, authored_links, robot_root=root)
-    ).link_poses
+    simulated_links = backend.solve_fk(FkRequest(state, authored_links, robot_root=root)).link_poses
     simulation = SimulationAlignmentFacts(
         AlignmentIdentity(
             "world",
@@ -856,17 +801,13 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
         )
 
     facts = backend.capture_alignment_facts(moved_request, simulation)
-    report = evaluate_alignment(
-        AlignmentBatch((AlignmentSample("root-rotated", simulation, facts),))
-    )
+    report = evaluate_alignment(AlignmentBatch((AlignmentSample("root-rotated", simulation, facts),)))
 
     assert report.disposition is AlignmentDisposition.ACCEPT, report.issues
     assert {item.geometry_id for item in facts.obstacle_meshes} == {"near-geometry"}
     assert facts.admitted_obstacle_ids == ("near-geometry",)
     assert facts.excluded_obstacle_ids == ("far-geometry",)
-    assert {item.link_id for item in facts.collision_spheres} == {
-        item.link_id for item in source.sphere_templates
-    }
+    assert {item.link_id for item in facts.collision_spheres} == {item.link_id for item in source.sphere_templates}
 
     original_materialize = CuroboWorldMaterializer.materialize_with_facts
 

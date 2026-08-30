@@ -55,6 +55,7 @@ from fastsim_plugin_mission.task.unisolver.arm.model import ArmSolverModelDescri
 from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     AlignmentIdentity,
     CollisionSphereTemplate,
+    ExpectedAttachedObject,
     LinkPoseFact,
     SimulationAlignmentFacts,
     WorldMeshProjection,
@@ -66,6 +67,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
 from fastsim_plugin_mission.task.unisolver.core.attachments import (
     AttachedObject,
     RobotAttachmentState,
+    attached_object_geometry_sha256,
 )
 from fastsim_plugin_mission.task.unisolver.core.collision_world import (
     CollisionElement,
@@ -437,8 +439,11 @@ def _moving_entities(
             parent_id = next(iter(parent_ids))
             if parent_id not in moving:
                 continue
+            payload_collision_ids = collision_ids.get(child_id)
+            if not payload_collision_ids:
+                raise _fail(f"attached entity {child_id!r} has no collision geometry")
             covered = {geometry_id for record in records for geometry_id in record.geometry_ids}
-            if not collision_ids.get(child_id, set()) <= covered:
+            if not payload_collision_ids <= covered:
                 raise _fail(f"attachment records do not cover payload {child_id!r} collision geometry")
             if parent_id == robot_entity_id:
                 link_ids = {record.parent_link_id for record in records}
@@ -452,6 +457,24 @@ def _moving_entities(
             changed = True
     payload_ids = tuple(sorted(moving - {robot_entity_id}))
     return payload_ids, anchor_by_entity
+
+
+def _authored_attachment_links(
+    planning: PlanningCaptureView,
+    robot_entity_id: str,
+    anchor_by_entity: dict[str, str],
+) -> dict[str, str]:
+    robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == robot_entity_id)
+    authored_by_payload: dict[str, str] = {}
+    for payload_id in sorted(anchor_by_entity):
+        anchor_id = anchor_by_entity[payload_id]
+        matches = tuple(item for item in robot_links if item.link_id == anchor_id)
+        if len(matches) != 1:
+            raise _fail(
+                f"payload {payload_id!r} robot-link anchor {anchor_id!r} does not map uniquely through SceneCatalog"
+            )
+        authored_by_payload[payload_id] = matches[0].authored_name
+    return authored_by_payload
 
 
 def _interacts(left: CollisionFilterMetadata, right: CollisionFilterMetadata) -> bool:
@@ -867,9 +890,11 @@ def robot_joint_state_sha256(
 
 def _assemble_projection(
     planning: PlanningCaptureView,
-    selected: tuple[_EffectiveEntry, ...],
+    world_entries: tuple[_EffectiveEntry, ...],
+    obstacle_geometry_ids: frozenset[str],
     payload_ids: tuple[str, ...],
     anchor_by_entity: dict[str, str],
+    authored_anchor_by_entity: dict[str, str],
     robot_entity_id: str,
     alignment_source: RobotAlignmentSource,
     mesh_store: MeshArtifactStore,
@@ -901,11 +926,18 @@ def _assemble_projection(
         if payload_state is None or anchor_state is None:
             raise _fail(f"payload {payload_id!r} lacks an entity pose or robot-link anchor pose")
         relative = _core_transform(anchor_state.pose).inverse().compose(_core_transform(payload_state.pose))
-        attachments.append(AttachedObject(payload_id, robot_entity_id, anchor_id, relative))
+        attachments.append(
+            AttachedObject(
+                payload_id,
+                robot_entity_id,
+                authored_anchor_by_entity[payload_id],
+                relative,
+            )
+        )
     attachment_state = RobotAttachmentState(robot_entity_id, transforms.attachment_revision, tuple(attachments))
 
     by_entity: dict[str, list[_EffectiveEntry]] = {}
-    for item in selected:
+    for item in world_entries:
         by_entity.setdefault(item.entry.entity_id, []).append(item)
     objects: list[CollisionObject] = []
     projections: list[WorldMeshProjection] = []
@@ -929,24 +961,25 @@ def _assemble_projection(
                     collisions.append(
                         CollisionElement(collision_id, shape, link_from_geometry.compose(geometry_from_shape))
                     )
-                    if isinstance(shape, TriangleMesh):
-                        shape_mesh = local_mesh
-                        shape_digest = mesh_digest
-                    else:
-                        shape_mesh = _primitive_mesh(shape)
-                        shape_digest = _mesh_digest(shape_mesh)
-                    world_mesh = _transform_mesh(
-                        shape_mesh,
-                        _core_transform(item.world_pose).compose(geometry_from_shape),
-                    )
-                    projections.append(
-                        WorldMeshProjection(
-                            collision_id,
-                            shape_digest,
-                            world_mesh.vertices,
-                            world_mesh.triangles,
+                    if item.entry.geometry_id in obstacle_geometry_ids:
+                        if isinstance(shape, TriangleMesh):
+                            shape_mesh = local_mesh
+                            shape_digest = mesh_digest
+                        else:
+                            shape_mesh = _primitive_mesh(shape)
+                            shape_digest = _mesh_digest(shape_mesh)
+                        world_mesh = _transform_mesh(
+                            shape_mesh,
+                            _core_transform(item.world_pose).compose(geometry_from_shape),
                         )
-                    )
+                        projections.append(
+                            WorldMeshProjection(
+                                collision_id,
+                                shape_digest,
+                                world_mesh.vertices,
+                                world_mesh.triangles,
+                            )
+                        )
                 evidence.append(
                     CapturedGeometryEvidence(
                         item.entry.geometry_id,
@@ -966,12 +999,42 @@ def _assemble_projection(
             CollisionObject(entity_id, _core_pose(frame_id, entity_state.pose), tuple(links), transforms.sequence)
         )
     world = CollisionWorld(frame_id, transforms.sequence, tuple(objects))
-
+    objects_by_id = {item.object_id: item for item in world.objects}
     robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == robot_entity_id)
     robot_link_by_authored_name = {item.authored_name: item for item in robot_links}
+    expected_attachments: list[ExpectedAttachedObject] = []
+    for attachment in sorted(
+        attachment_state.attachments,
+        key=lambda item: item.object_id,
+    ):
+        payload = objects_by_id.get(attachment.object_id)
+        if payload is None:
+            raise _fail(f"attached payload {attachment.object_id!r} is absent from the Mission collision world")
+        anchor = robot_link_by_authored_name.get(attachment.robot_link)
+        anchor_state = None if anchor is None else link_states.get(anchor.link_id)
+        if anchor_state is None:
+            raise _fail(f"attached payload anchor {attachment.robot_link!r} has no captured Stage link pose")
+        expected_attachments.append(
+            ExpectedAttachedObject(
+                object_id=attachment.object_id,
+                geometry_sha256=attached_object_geometry_sha256(
+                    payload,
+                    attachment,
+                ),
+                attachment_revision=attachment_state.revision,
+                anchor_link_id=attachment.robot_link,
+                anchor_world_pose=_world_pose(anchor_state.pose),
+                link_from_object=WorldPose(
+                    attachment.link_from_object.position,
+                    attachment.link_from_object.quaternion,
+                ),
+            )
+        )
+
     required_links = {
         alignment_source.root_link,
         *(sphere.link_id for sphere in alignment_source.sphere_templates),
+        *(attachment.robot_link for attachment in attachment_state.attachments),
     }
     if not required_links <= set(robot_link_by_authored_name):
         raise _fail("sphere templates reference links absent from captured authored link names")
@@ -995,6 +1058,7 @@ def _assemble_projection(
         sphere_templates=alignment_source.sphere_templates,
         expected_obstacle_ids=tuple(sorted(item.geometry_id for item in projections)),
         obstacle_meshes=tuple(sorted(projections, key=lambda item: item.geometry_id)),
+        expected_attachments=tuple(expected_attachments),
     )
     return CuroboCaptureProjection(
         world,
@@ -1034,6 +1098,18 @@ async def capture_curobo_projection(
     payload_ids, anchor_by_entity = _moving_entities(planning, robot_entity_id, collision_entries)
     moving_ids = frozenset((robot_entity_id, *payload_ids))
     selected = _selected_obstacles(collision_entries, moving_ids)
+    obstacle_geometry_ids = frozenset(item.entry.geometry_id for item in selected)
+    payload_entity_ids = frozenset(payload_ids)
+    world_entries = tuple(
+        item
+        for item in collision_entries
+        if item.entry.geometry_id in obstacle_geometry_ids or item.entry.entity_id in payload_entity_ids
+    )
+    authored_anchor_by_entity = _authored_attachment_links(
+        planning,
+        robot_entity_id,
+        anchor_by_entity,
+    )
     robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == robot_entity_id)
     robot_link_by_authored_name = {item.authored_name: item for item in robot_links}
     if len(robot_link_by_authored_name) != len(robot_links):
@@ -1046,14 +1122,16 @@ async def capture_curobo_projection(
         robot_entity_id,
         alignment_source.joint_ids,
     )
-    resource_meshes = await _resource_meshes(planning, resolver, selected, timeout)
+    resource_meshes = await _resource_meshes(planning, resolver, world_entries, timeout)
     return await _run_blocking(
         "projection-assembly",
         _assemble_projection,
         planning,
-        selected,
+        world_entries,
+        obstacle_geometry_ids,
         payload_ids,
         anchor_by_entity,
+        authored_anchor_by_entity,
         robot_entity_id,
         alignment_source,
         mesh_store,

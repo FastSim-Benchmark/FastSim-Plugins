@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   plugin://fastsim/mission:
-    stable: 0.1.10
+    stable: 0.1.11
     releases:
       0.1.2:
         manifest: mission-0.1.2.yaml
@@ -28,5 +28,8 @@ components:
         manifest: mission-0.1.9.yaml
         sha256: 933fd613304feafcbc7dd28dc1001627b2453c5100a8df5b4ffc7ea600531c45
       0.1.10:
-        manifest: mission.yaml
+        manifest: mission-0.1.10.yaml
         sha256: dc403664ee5bb33eb5947240e37de4118e93a173d3cc355d2fc5d49ae2f98d6d
+      0.1.11:
+        manifest: mission.yaml
+        sha256: cebfea7e33ae13c60f72b4bfe5fc118bf35e0065c6c7420fd2ad6f804e5b3eff

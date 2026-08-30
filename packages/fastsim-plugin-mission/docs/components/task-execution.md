@@ -102,8 +102,11 @@ backends idempotently; `cancel()` coordinates Task and solver cancellation.
 low-level migration and test surface. Target FastSim integration is defined by
 the adapter/storage boundary in the
 [Plugin contract](../interfaces/fastsim-plugin.md). The installed Plugin path
-uses Core public services for control, optional world capture, events, and Run
-completion.
+uses Core public services for control, optional/solver-required world capture,
+sealed planned-trajectory submission, attachment-tail `scene.command`, events,
+and Run completion. Its physical attachment settlement is captured back into
+the central Task-owned collision/attachment facts rather than stored as a
+second cuRobo-owned state.
 
 `load_task()` returns `Result[TaskConfig, ConfigurationError]`. On success it
 performs strict decoding and compiles named slots against the

@@ -189,10 +189,7 @@ class FakeSceneChecker:
         cuboid_items = tuple(sorted(self._world.get("cuboid", {}).items()))
         cuboids = None
         if cuboid_items:
-            cuboid_dims = [
-                (*tuple(float(value) for value in spec["dims"]), 0.0)
-                for _, spec in cuboid_items
-            ]
+            cuboid_dims = [(*tuple(float(value) for value in spec["dims"]), 0.0) for _, spec in cuboid_items]
             cuboids = SimpleNamespace(
                 count=torch.tensor([len(cuboid_items)], dtype=torch.int32),
                 enable=torch.ones((1, len(cuboid_items)), dtype=torch.uint8),
@@ -228,8 +225,7 @@ class FakeSceneChecker:
                 mesh_dims.append(
                     (
                         *(
-                            max(vertex[axis] for vertex in vertices)
-                            - min(vertex[axis] for vertex in vertices)
+                            max(vertex[axis] for vertex in vertices) - min(vertex[axis] for vertex in vertices)
                             for axis in range(3)
                         ),
                         0.0,
@@ -288,11 +284,7 @@ class FakeV2MotionSolver:
 
     def update_world(self, world):
         self.worlds.append(world)
-        names = sorted(
-            collision_id
-            for bucket in world.values()
-            for collision_id in bucket
-        )
+        names = sorted(collision_id for bucket in world.values() for collision_id in bucket)
         if self.omit_last_obstacle and names:
             names.pop()
         self.scene_collision_checker.names = names
@@ -317,11 +309,7 @@ class FakeV2MotionSolver:
 
 class PersistentWorldChecker:
     def __init__(self, world):
-        self.obstacles = {
-            collision_id
-            for bucket in world.values()
-            for collision_id in bucket
-        }
+        self.obstacles = {collision_id for bucket in world.values() for collision_id in bucket}
 
     def clear_cache(self):
         self.obstacles.clear()
@@ -334,11 +322,7 @@ class PersistentWorldMotionSolver(FakeMotionSolver):
 
     def update_world(self, world):
         super().update_world(world)
-        self.world_coll_checker.obstacles.update(
-            collision_id
-            for bucket in world.values()
-            for collision_id in bucket
-        )
+        self.world_coll_checker.obstacles.update(collision_id for bucket in world.values() for collision_id in bucket)
 
     def plan_single(self, start, goal, plan_config):
         if self.world_coll_checker.obstacles:
@@ -622,9 +606,7 @@ def test_v2_motion_reuses_pose_only_mesh_and_rebuilds_same_name_geometry() -> No
     )
     assert pose_only is first
     assert not first.destroy_called
-    assert first.scene_collision_checker.get_obstacle_names() == [
-        "mesh/collision/0"
-    ]
+    assert first.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
     _, resized = backend._ensure_motion(
         _single_native_mesh_world(3, Sphere(0.2), pose_x=1.0),
@@ -633,9 +615,7 @@ def test_v2_motion_reuses_pose_only_mesh_and_rebuilds_same_name_geometry() -> No
     )
     assert resized is not first
     assert first.reset_called and first.destroy_called
-    assert resized.scene_collision_checker.get_obstacle_names() == [
-        "mesh/collision/0"
-    ]
+    assert resized.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
 
 def test_v2_motion_rebuilds_same_name_obj_scale_and_source_digest() -> None:
@@ -685,9 +665,7 @@ def test_v2_motion_rebuilds_same_name_obj_scale_and_source_digest() -> None:
     )
     assert replaced is not rescaled
     assert rescaled.reset_called and rescaled.destroy_called
-    assert replaced.scene_collision_checker.get_obstacle_names() == [
-        "mesh/collision/0"
-    ]
+    assert replaced.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
 
 def test_v2_motion_bounds_name_churn_against_native_mesh_cache() -> None:
@@ -861,9 +839,7 @@ def test_robot_root_moves_goal_world_and_fk_across_curobo_origin() -> None:
         )
     )
     assert result.success
-    assert backend._motion.config.world["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx(
-        (1.0, 0.0, 0.0)
-    )
+    assert backend._motion.config.world["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx((1.0, 0.0, 0.0))
 
     moved_root = RobotRootState(
         "robot",
@@ -880,9 +856,7 @@ def test_robot_root_moves_goal_world_and_fk_across_curobo_origin() -> None:
             (Pose(frame, (11.4, 0.1, 0.5), (1.0, 0.0, 0.0, 0.0)),),
         )
     )
-    assert backend._motion.worlds[-1]["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx(
-        (0.0, 0.0, 0.0)
-    )
+    assert backend._motion.worlds[-1]["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx((0.0, 0.0, 0.0))
 
     fk_state = JointState(
         robot_id="robot",
@@ -922,10 +896,10 @@ def _arm_context(
                 object_id="box",
                 robot_id="robot",
                 robot_link="wrist",
-                    link_from_object=Transform(
-                        (0.0, 0.0, 0.0),
-                        (1.0, 0.0, 0.0, 0.0),
-                    ),
+                link_from_object=Transform(
+                    (0.0, 0.0, 0.0),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
             ),
         )
         if attached
@@ -959,7 +933,7 @@ def test_arm_context_update_is_atomic_and_rejects_unsupported_attachments() -> N
     assert backend.arm_planning_context == accepted
     assert backend.collision_world == accepted.collision_world
     assert backend.robot_root_state == accepted.robot_root
-    assert not backend.supports(Capability.WORLD_ATTACHMENT_CONTROL)
+    assert backend.supports(Capability.WORLD_ATTACHMENT_CONTROL)
 
     stale = backend.apply_arm_planning_context(_arm_context(1))
     assert isinstance(stale, Err)
@@ -971,7 +945,8 @@ def test_arm_context_update_is_atomic_and_rejects_unsupported_attachments() -> N
 
     unsupported = backend.apply_arm_planning_context(_arm_context(3, attached=True))
     assert isinstance(unsupported, Err)
-    assert unsupported.error.code is ArmContextErrorCode.UNSUPPORTED_ATTACHMENTS
+    assert unsupported.error.code is ArmContextErrorCode.ATTACHMENT_SLOT_CAPACITY
+    assert "positive" in unsupported.error.message
 
     assert backend.arm_planning_context == accepted
     assert backend.collision_world == accepted.collision_world
@@ -1081,37 +1056,25 @@ def test_alignment_capture_uses_attested_private_checker_readback(
     assert first_solver is not None
     assert len(snapshots) == 1
     assert first_solver.worlds[-1] is snapshots[-1].native_world
-    assert first_facts.obstacle_meshes[0].mesh_sha256 == (
-        snapshots[-1].geometries[0].mesh_sha256
-    )
+    assert first_facts.obstacle_meshes[0].mesh_sha256 == (snapshots[-1].geometries[0].mesh_sha256)
     assert first_facts.source == "curobo-loaded-collision-checker"
     assert first_facts.scale_baked is True
     pose_attestation = first_facts.loaded_pose_attestation
     assert pose_attestation is not None
     assert pose_attestation.obstacle_count == 1
     assert pose_attestation.position_float32_ulp_multiplier == 32
-    assert pose_attestation.position_linf_error_max_m == pytest.approx(
-        1.004847e-6
-    )
-    assert pose_attestation.position_axis_abs_max_m == pytest.approx(
-        (0.0173e-6, 0.67985e-6, 1.004847e-6)
-    )
+    assert pose_attestation.position_linf_error_max_m == pytest.approx(1.004847e-6)
+    assert pose_attestation.position_axis_abs_max_m == pytest.approx((0.0173e-6, 0.67985e-6, 1.004847e-6))
     assert pose_attestation.worst_position_scale_m == pytest.approx(130.06)
-    assert pose_attestation.worst_position_float32_ulp_m == pytest.approx(
-        2.0**-16
-    )
-    assert pose_attestation.worst_position_limit_m == pytest.approx(
-        32 * 2.0**-16
-    )
+    assert pose_attestation.worst_position_float32_ulp_m == pytest.approx(2.0**-16)
+    assert pose_attestation.worst_position_limit_m == pytest.approx(32 * 2.0**-16)
     assert len(first_facts.obstacle_meshes[0].content_sha256) == 64
     assert first_facts.obstacle_meshes[0].vertices_world_m[0][0] == pytest.approx(
         snapshots[-1].geometries[0].vertices_geometry_m[0][0]
         + snapshots[-1].geometries[0].robot_root_from_geometry.position[0]
         + 0.0173e-6
     )
-    assert first_solver.scene_collision_checker.get_obstacle_names() == [
-        "mesh/collision/0"
-    ]
+    assert first_solver.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
     second_context = context(2, 0.2)
     assert backend.apply_arm_planning_context(second_context) == Ok(None)
@@ -1121,12 +1084,8 @@ def test_alignment_capture_uses_attested_private_checker_readback(
     assert first_solver.reset_called and first_solver.destroy_called
     assert len(snapshots) == 2
     assert second_solver.worlds[-1] is snapshots[-1].native_world
-    assert second_facts.obstacle_meshes[0].mesh_sha256 == (
-        snapshots[-1].geometries[0].mesh_sha256
-    )
-    assert first_facts.obstacle_meshes[0].mesh_sha256 != (
-        second_facts.obstacle_meshes[0].mesh_sha256
-    )
+    assert second_facts.obstacle_meshes[0].mesh_sha256 == (snapshots[-1].geometries[0].mesh_sha256)
+    assert first_facts.obstacle_meshes[0].mesh_sha256 != (second_facts.obstacle_meshes[0].mesh_sha256)
     # The bound uses one vector-wide scale, so a near-zero Y axis inherits the
     # finite float32 round-trip envelope dictated by the large X coordinate.
     position_limit = 32 * 2.0**-16

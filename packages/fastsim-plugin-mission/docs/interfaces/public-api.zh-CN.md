@@ -23,9 +23,10 @@ Task 进入终态后，Mission 通过 Core 公共 `run.lifecycle` 服务，以
 ## 公共 cuRobo 验收证据
 
 应用只在 `plugins.mission.config.solvers` 配置 cuRobo solver，并由
-`JointMotion` 的 `solver_profile` 选择；应用不直接构造或调用内部 alignment、capture、
-materializer 或 backend 模块。`PoseMotion` 不属于该 adapter；FastSim 提供 sealed
-arm-trajectory admission contract 之前，非同状态手臂轨迹不能提交。
+`JointMotion` 或 `PoseMotion` 的 `solver_profile` 选择；应用不直接构造或调用内部
+alignment、capture、materializer 或 backend 模块。Mission 会在 cuRobo v2 pose 调用前
+闭合 pose candidate 与实时 frame 事实。非同状态手臂轨迹只有在标准 strict revalidation
+为精确多帧 `ControlChunk` 生成 one-shot 公共 planning handle 后才会提交。
 
 Mission 获取 coherent planning view 后、解析任何 geometry resource 或 materialize
 collision world 之前，会在 backend-resolved file+overlay 最终锁定状态精确闭合后发布
@@ -50,3 +51,17 @@ policy、collision count、captured geometry count、payload exclusion 与 captu
 world pose。alignment sample 和 visualization metric metadata 携带 admitted/excluded
 obstacle partition。这些事件与 overlay 只是观察接口，不授予 control authority，也不能
 替代 sealed submission handle。
+
+存在物理 attached payload 时，alignment event 的 `attached_sphere_fits` 会记录请求预算
+（默认 16）、实际 active 数量、配置容量、sphere-set digest、公共 fitter mode/seed，以及
+coverage/gap/protrusion/volume metric。实际数量可以少于预算，且不要求全覆盖；缺失、无效或
+超容量的 sphere fact 会 fail closed。
+
+## 公共 attachment settlement
+
+attachment tail 只在所属 Motion 成功后调用可选公共 `scene.command` 服务。
+`mission.attachment.settled` 报告确定性的 command/attachment identity，以及闭合 scene
+和 collision-geometry record 的更新 capture。`mission.attachment.failed` 与
+`mission.attachment.settlement_unknown` 保留失败或取消边界证据。这些事件只是公共
+authority 结果的镜像；Mission 不维护第二份物理 attachment registry。经校验的事实会进入
+后续导航与 cuRobo 规划所用的中心 `CollisionWorld`/`RobotAttachmentState` projection。

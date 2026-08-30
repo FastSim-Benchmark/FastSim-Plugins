@@ -26,9 +26,9 @@ define:
 
 The implemented hierarchical collision model, pose-only object/link updates,
 and cuRobo robot-origin conversion are specified in
-[collision-world interface](../interfaces/collision-world.md). `CollisionWorld` and
-`RobotRootState` are the only environment and robot-root inputs; the former
-flat scene API has been removed.
+[collision-world interface](../interfaces/collision-world.md). `CollisionWorld`,
+`RobotRootState`, and `RobotAttachmentState` are the central environment,
+robot-root, and payload facts; the former flat scene API has been removed.
 
 A solver changes persistent state only after an explicit `build`, `rebuild`,
 `update_*`, or collision-mutation operation. Solve and MPC-step
@@ -48,25 +48,30 @@ contract validation happen during `create`; navigation backends build during
 and is idempotent. Expected backend failures and boundary exceptions are
 translated into `SolverSessionError`.
 
-cuRobo currently accepts only empty attachment state and does not advertise
-`world.attachment_control`; non-empty attachment contexts fail explicitly.
-The installed FastSim Plugin routes either a Navigation Motion or a Joint
-Motion's `solver_profile` through this Task-owned session. Profiled navigation
+cuRobo advertises `world.attachment_control` for its MotionPlanner path and
+accepts at most one payload from the exact Task-owned attachment context. It
+fits and synchronizes payload collision spheres through cuRobo's public APIs;
+IK and MPC remain fail-closed while an attachment is active because they do not
+share that native synchronization boundary. The installed FastSim Plugin routes
+Navigation, Joint, or Pose Motion `solver_profile` values through this
+Task-owned session. Profiled navigation
 pushes a capture-derived navigation context and preserves the returned
 `NavigationPath` as a multi-frame `ControlTrack`; navigation without a profile
-remains the separate direct embedded-base path. The cuRobo Joint-Motion path is
-currently a same-state alignment/planning acceptance path, not an arm-command
-path.
+remains the separate direct embedded-base path. Profiled cuRobo Joint/Pose
+Motions submit non-stationary results only through FastSim's sealed planning
+submission contract.
 
 ## cuRobo FastSim acceptance boundary
 
 A cuRobo profile is declared under `plugins.mission.config.solvers` with
 `backend: curobo`, `role: arm`, exactly `world_filter_radius: 3.0`, and
-`publish_model_descriptor: true`. A `JointMotion` selects that declaration by
+`publish_model_descriptor: true`. A `JointMotion` or `PoseMotion` selects that declaration by
 key through `solver_profile`; solver configuration is never embedded in
 `scenario.behavior.task`. The selected FastSim resource group must exactly
-match the model descriptor's ordered cspace. `PoseMotion` is rejected because
-the public Plugin adapter does not map it into the cuRobo v2 pose API.
+match the model descriptor's ordered cspace. Pose candidates are frozen at
+admission; `world`, `robot`, `object`, `object_link`, and `ee` frames resolve
+from the coherent capture before the public adapter calls cuRobo v2
+`plan_to_pose`.
 
 The G2 matrix contains exactly `split_left.yml`, `split_right.yml`,
 `whole_body_left.yml`, and `whole_body_right.yml`. The split models have eight
@@ -97,8 +102,8 @@ Split models use captured `mobile_base_link` as root; whole-body models use
 captured `base_link`. A non-zero world root pose remains a frame fact, while a
 whole-body embedded carrier remains exactly zero. All four acceptance profiles
 use a frozen carrier and submit no physical base control. The current production
-path does not admit an already-moved embedded carrier, periodic carrier lift, or
-any non-same-state arm command, and it does not call the generic periodic
+path does not admit an already-moved embedded carrier or periodic carrier lift,
+and it does not call the generic periodic
 projection/restoration path. Unit tests around `-pi`/`+pi` or complete turns
 therefore do not claim those capabilities for Mission runtime.
 
@@ -123,6 +128,14 @@ freezes the same solver's active slots and Warp BVH into Mission-owned
 projections. No cuRobo snapshot type crosses the backend boundary, and
 `CollisionWorld` remains the central representation.
 
+If the robot config declares the fixed `attached_object` extra link,
+`attached_object_sphere_budget` overlays its native sphere capacity and defaults
+to 16. Mission calls public `fit_spheres_to_mesh` with that explicit budget;
+the actual active count may be lower. It verifies the exact finite positive
+set through link-local readback, public FK, and a digest. Coverage, surface-gap,
+protrusion, and volume metrics remain evidence rather than a full-coverage
+acceptance gate. An actual count above capacity fails closed without truncation.
+
 Before every `plan_cspace` call, Mission compares the captured world with
 native cuRobo facts. Model/layout identity and the ordered joint-state digest
 must match exactly. Fixed, non-configurable thresholds are:
@@ -131,7 +144,7 @@ must match exactly. Fixed, non-configurable thresholds are:
 | --- | ---: | ---: |
 | robot root | 1 µm | 1 µrad |
 | FK links | 2 mm | 0.5 degrees |
-| 154 G2 collision spheres | 2 mm | 1 µm radius |
+| 154 G2 base collision spheres plus the actual attached set | 2 mm | 1 µm radius |
 | admitted obstacle meshes | 1 mm symmetric nearest surface | exact ID/source-asset digest; loaded local surface at 1 µm per coordinate; pose translation at a per-object float32 ULP bound and angle at 1 µrad |
 
 Oriented triangle-surface identity uses float32 coordinates quantized to 1 µm.
@@ -183,12 +196,13 @@ over the complete PLY and uses the artifact's filled-surface PNG; raw PLY
 topology is diagnostic and it never substitutes the sampled `LINE_LIST` image
 for the loaded collision checker.
 
-An accepted same-state `JointMotion` still calls the real cuRobo v2
-`plan_cspace`; every returned waypoint must remain at the captured state.
-Mission then records validation success without submitting a control chunk. A
-non-same-state request is planned but rejected afterward because FastSim does
-not yet expose a sealed arm-trajectory admission contract. No arm control is
-submitted on that path.
+An accepted same-state Joint/Pose Motion still calls the real cuRobo v2 planner;
+every returned waypoint must remain at the captured state. Mission then records
+validation success without submitting a control chunk. A non-same-state result
+is strictly revalidated, lowered to an exact multi-frame arm `ControlChunk`,
+and submitted through the scoped control session with the one-shot public
+planning handle. Controller convergence is required; frozen carrier joints are
+never submitted.
 
 The checked-out third-party cuRobo dependency now uses Warp 1.13's public
 `wp.device_from_torch` API in place of legacy
@@ -204,7 +218,7 @@ Install Mission with the native navigation solver, for either a regular or an
 editable installation:
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.10'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.11'
 python -m pip install -e '.[navigation]'
 ```
 
@@ -222,6 +236,5 @@ source of Run-level evidence because it uses public planning capture, Mission's
 fixed alignment gate, public visualization, and the real v2 cspace planner.
 
 Direct construction through `examples/real_user_smoke.py` is an internal
-backend-development probe. It exercises additional pose/IK surfaces that the
-installed FastSim Plugin does not route and is not evidence for arm control
-admission or the G2 world-alignment acceptance.
+backend-development probe. It is not evidence for the installed Plugin's
+sealed arm-control admission or the G2 world-alignment acceptance.

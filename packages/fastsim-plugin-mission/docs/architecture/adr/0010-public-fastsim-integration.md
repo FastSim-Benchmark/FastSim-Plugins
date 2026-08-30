@@ -33,6 +33,14 @@ Scenario pose/initial-joint state plus the scoped control context. This keeps
 direct joint and embedded-base navigation independent of collision-geometry
 admission; planned Motions still require a future planner grant.
 
+Version 0.1.11 closes the previously recorded pose/arm-submission and
+attachment-mutation gaps without weakening this decision. Mission-owned cuRobo
+planning uses Core's standard strict revalidation and one-shot planning
+submission handle; attachment tails use only the granted public
+`scene.command` service and authoritative post-command capture. Checkpoint,
+general planner discovery/resource grants, and dynamic object bindings remain
+gaps.
+
 ## 决策
 
 产品和插件统一命名为 FastSim Mission。唯一安装后的顶层 import package 是
@@ -55,3 +63,9 @@ Core internal 或修改 Core。
 0.1.1 把直接 Motion 的 capture 依赖替换为锁定后的 Scenario pose/初始关节状态与
 scoped control context，使直接 joint 和 embedded-base navigation 不再依赖碰撞几何
 admission；规划 Motion 仍需未来的 planner grant。
+
+0.1.11 在不削弱本决策的前提下闭合了此前记录的 pose/手臂提交与 attachment mutation
+缺口。Mission-owned cuRobo 规划使用 Core 标准 strict revalidation 与 one-shot planning
+submission handle；attachment tail 只使用已授权的公共 `scene.command` 服务与权威
+post-command capture。checkpoint、通用 planner discovery/resource grant 与 dynamic
+object binding 仍是缺口。

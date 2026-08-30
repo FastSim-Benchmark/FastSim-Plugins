@@ -22,8 +22,8 @@ backend 实现者与维护者，而不是提供面向应用的 composition root 
 
 已经实现的分层碰撞模型、只更新 pose 的 object/link 接口，以及 cuRobo
 机器人原点转换见 [collision-world 接口](../interfaces/collision-world.zh-CN.md)。
-`CollisionWorld` 和 `RobotRootState` 是唯一的环境与机器人根输入；原有扁平
-scene API 已删除。
+`CollisionWorld`、`RobotRootState` 与 `RobotAttachmentState` 是中心环境、机器人根与
+payload 事实；原有扁平 scene API 已删除。
 
 求解器只在收到明确的 `build`、`rebuild`、`update_*` 或 collision
 mutation 操作后改变持久状态。solve 与 MPC step 不读取仿真场景，也不隐式更新
@@ -42,22 +42,25 @@ session 生命周期为 `created -> prepared -> closed`。`create` 创建 backen
 backend，并且幂等。预期 backend 失败和边界异常统一转成
 `SolverSessionError`。
 
-cuRobo 当前只接受空 attachment state，也不声明
-`world.attachment_control`；非空 attachment context 会明确失败。已安装的 FastSim
-Plugin 会通过该 Task-owned session 路由 Navigation Motion 或 Joint Motion 的
-`solver_profile`。带 profile 的导航会推入由 capture 动态生成的 navigation context，
+cuRobo 在 MotionPlanner 路径声明 `world.attachment_control`，并从精确的 Task-owned
+attachment context 接受至多一个 payload。它通过 cuRobo 公共 API 拟合并同步 payload
+collision sphere；attachment active 时 IK 与 MPC 仍 fail closed，因为它们不共享这条
+native synchronization 边界。已安装的 FastSim Plugin 会通过该 Task-owned session
+路由 Navigation、Joint 或 Pose Motion 的 `solver_profile`。带 profile 的导航会推入由
+capture 动态生成的 navigation context，
 并把返回的 `NavigationPath` 保留为多帧 `ControlTrack`；不带 profile 的导航仍走独立的
-direct embedded-base 路径。cuRobo Joint-Motion 路径当前只用于同状态 alignment/planning
-验收，不是手臂命令路径。
+direct embedded-base 路径。带 profile 的 cuRobo Joint/Pose Motion 仅通过 FastSim sealed
+planning submission contract 提交非静止结果。
 
 ## cuRobo FastSim 验收边界
 
 cuRobo profile 在 `plugins.mission.config.solvers` 下声明，使用 `backend: curobo`、
 `role: arm`、精确的 `world_filter_radius: 3.0` 与
-`publish_model_descriptor: true`。`JointMotion` 通过 `solver_profile` key 选择该声明；
+`publish_model_descriptor: true`。`JointMotion` 或 `PoseMotion` 通过 `solver_profile` key 选择该声明；
 solver 配置绝不会嵌入 `scenario.behavior.task`。所选 FastSim resource group 必须与 model
-descriptor 的有序 cspace 精确一致。`PoseMotion` 会被拒绝，因为公共 Plugin adapter 尚未
-把它映射到 cuRobo v2 pose API。
+descriptor 的有序 cspace 精确一致。pose candidate 在 admission 时冻结；公共 adapter
+依据 coherent capture 解析 `world`、`robot`、`object`、`object_link` 与 `ee` frame 后，
+调用 cuRobo v2 `plan_to_pose`。
 
 G2 矩阵精确包含 `split_left.yml`、`split_right.yml`、`whole_body_left.yml` 与
 `whole_body_right.yml`。split model 有八个规划轴；whole-body model 应用 lock overlay
@@ -81,8 +84,8 @@ ID/digest 以及 frozen-carrier ID/unit/digest。solver trajectory 只包含原�
 split model 使用 captured `mobile_base_link` 作为 root；whole-body model 使用 captured
 `base_link`。非零 world root pose 仍是 frame fact，而 whole-body embedded carrier 保持
 精确零。四个验收 profile 都使用 frozen carrier，且不下发任何物理 base control。当前
-production 路径不接纳已经移动的 embedded carrier、periodic carrier lift 或任何非同状态
-arm command，也不会调用通用 periodic projection/restoration 路径。因此 `-pi`/`+pi`
+production 路径不接纳已经移动的 embedded carrier 或 periodic carrier lift，也不会调用
+通用 periodic projection/restoration 路径。因此 `-pi`/`+pi`
 附近或完整转圈的单测不代表 Mission runtime 已支持这些能力。
 
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
@@ -101,6 +104,13 @@ mesh。alignment 会先同步并 attest native materialization，再由 Mission 
 checker-data adapter 冻结同一 solver 的 active slot 与 Warp BVH，并立即转换成 Mission
 自有 projection。cuRobo snapshot 类型不会越过 backend，`CollisionWorld` 中心结构保持不变。
 
+robot config 声明 fixed `attached_object` extra link 时，
+`attached_object_sphere_budget` 会覆盖其 native sphere 容量，默认值为 16。Mission 以该
+显式预算调用公共 `fit_spheres_to_mesh`；实际 active 数量可以更少。它通过 link-local
+readback、公共 FK 与 digest 校验精确的有限正 sphere 集合。coverage、surface gap、
+protrusion 与 volume metric 只作为证据，不构成全覆盖 acceptance gate。实际数量超过
+容量时 fail closed，绝不截断。
+
 每次调用 `plan_cspace` 前，Mission 都会比较 captured world 与原生 cuRobo fact。
 model/layout identity 与有序 joint-state digest 必须精确相等。固定且不可配置的阈值如下：
 
@@ -108,7 +118,7 @@ model/layout identity 与有序 joint-state digest 必须精确相等。固定�
 | --- | ---: | ---: |
 | robot root | 1 µm | 1 µrad |
 | FK link | 2 mm | 0.5 度 |
-| 154 个 G2 collision sphere | 2 mm | radius 1 µm |
+| 154 个 G2 基础 collision sphere 加实际 attached 集合 | 2 mm | radius 1 µm |
 | admitted obstacle mesh | 1 mm 对称 nearest surface | ID/source-asset digest 精确相等；loaded local surface 按每坐标 1 µm attest；pose 平移按逐 object float32 ULP 上界、姿态角按 1 µrad attest |
 
 oriented triangle-surface identity 先按 float32 语义将坐标量化到 1 µm，仅对每个三角形
@@ -148,10 +158,11 @@ diagnostics。离线验收会对完整 PLY 验证 oriented triangle-surface cont
 artifact 中的填充 surface PNG；raw PLY topology 只用于 diagnostics，绝不会用抽样
 `LINE_LIST` 图替代真实 loaded collision checker。
 
-通过 gate 的同状态 `JointMotion` 仍会真实调用 cuRobo v2 `plan_cspace`；返回的每个
+通过 gate 的同状态 Joint/Pose Motion 仍会真实调用 cuRobo v2 planner；返回的每个
 waypoint 都必须保持 captured state。随后 Mission 在不提交 control chunk 的情况下记录
-验收成功。非同状态请求会完成规划，但因 FastSim 尚未提供 sealed arm-trajectory admission
-contract 而在规划后被拒绝；该路径不会提交任何手臂控制。
+验收成功。非同状态结果会执行 strict revalidation，转换成精确多帧手臂
+`ControlChunk`，并用 one-shot 公共 planning handle 通过 scoped control session 提交。
+必须达到 controller convergence；frozen carrier joint 绝不会下发。
 
 当前 checkout 中的第三方 cuRobo 已改用 Warp 1.13 的公共
 `wp.device_from_torch` API，替换旧的 `wp.torch.device_from_torch` 调用。CPU 与真实
@@ -164,7 +175,7 @@ mesh collision 或静默丢弃 mesh 仍会削弱已验收的碰撞合同，不�
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.10'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.11'
 python -m pip install -e '.[navigation]'
 ```
 
@@ -179,6 +190,5 @@ registry id 为 `fastsim_navigation`，声明 `navigation.path_planning` 能力�
 `isaac6` 命令、依赖兼容边界与证据状态。该路径通过公共 planning capture、Mission
 固定 alignment gate、公共 visualization 与真实 v2 cspace planner 产生 Run 级证据。
 
-直接构造 `examples/real_user_smoke.py` 只是内部 backend 开发 probe。它会调用 installed
-FastSim Plugin 未路由的额外 pose/IK surface，不能作为手臂 control admission 或 G2
-world-alignment 验收证据。
+直接构造 `examples/real_user_smoke.py` 只是内部 backend 开发 probe，不能作为 installed
+Plugin 的 sealed 手臂 control admission 或 G2 world-alignment 验收证据。

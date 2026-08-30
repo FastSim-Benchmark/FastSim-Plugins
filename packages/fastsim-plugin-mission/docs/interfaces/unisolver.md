@@ -510,10 +510,13 @@ retained field. Granular world/root mutations invalidate the accepted
 envelope, preventing later code from treating a partially updated state as an
 exact Task snapshot.
 
-The cuRobo backend currently rejects a non-empty `RobotAttachmentState` with
-`unsupported_attachments` and does not advertise
-`world.attachment_control`. This is a deliberate safety boundary, not an
-ignored input.
+The cuRobo backend advertises `world.attachment_control` for MotionPlanner and
+accepts zero or one payload in `RobotAttachmentState`. It preserves the payload
+inside the central `CollisionWorld`, fits a bounded sphere set through cuRobo's
+public API, and verifies native readback/FK before planning. More than one
+payload, invalid geometry, anchor mismatch, or capacity overflow fails closed.
+IK and MPC still reject an active attachment because only MotionPlanner owns
+the synchronized native attachment manager.
 
 cuRobo delays CUDA/native solver creation until the first corresponding IK,
 MotionGen, or MPC operation. `fastsim_navigation` uses explicit `build`,

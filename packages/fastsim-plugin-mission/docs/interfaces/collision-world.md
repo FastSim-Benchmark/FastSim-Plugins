@@ -21,7 +21,7 @@ as a second navigation-owned robot model.
 
 ## FastSim Geometry snapshot source
 
-FastSim `0.1.0a19` supplies one complete coherent planning-capture view: scene
+FastSim `0.1.0a20` supplies one complete coherent planning-capture view: scene
 catalog/state, entity/link/articulation state, frames, geometry catalog and
 transforms, resource references, and attachment state share one authority
 revision. The current API republishes that full envelope for every capture; it
@@ -32,7 +32,7 @@ Mission consumes dynamic state by entity/geometry ID. For navigation it caches
 verified immutable mesh bytes in an entry- and byte-bounded LRU keyed by the
 public `resolution_key`, so a later capture with the same key does not
 resolve/read that payload again. It does not cache an expanded Python mesh or
-claim that a later a19 capture contains poses only. Navigation projects the
+claim that a later a20 capture contains poses only. Navigation projects the
 selected public collision publication directly to its 2D adapter input; an arm
 adapter may instead materialize the canonical `CollisionWorld` before calling
 its planner. In both cases the FastSim service client stays outside UniSolver.
@@ -49,6 +49,12 @@ which objects move with the robot and must not be treated as ordinary world
 obstacles. For navigation those selected collision elements are projected into
 the request footprint; for arm planning the adapter can partition them from the
 environment world according to the planner's robot-model contract.
+
+The authoritative physical attachment record is projected into
+`RobotAttachmentState` alongside this same `CollisionWorld`. CuRobo's fitted
+payload spheres are a digest-bound, FK-verified derivative of those facts, not
+a replacement world or attachment registry. Detach removes the physical record
+first; later planning capture then drives removal of the derived native spheres.
 
 ## Immutable collision hierarchy
 

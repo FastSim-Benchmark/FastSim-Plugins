@@ -9,8 +9,9 @@ public scoped services. Coherent live world capture is opt-in, so the default
 direct-joint path does not pay for planning or collision-geometry capture. Any
 Motion with `solver_profile`, however, forces a collision-aware planning
 capture. Profiled navigation uses FastSim's standard strict revalidation before
-its control track is admitted; the current profiled cuRobo arm path is the
-validation-only boundary described below.
+its control track is admitted. Profiled cuRobo `JointMotion` and `PoseMotion`
+use the same public revalidation seal before any non-stationary arm trajectory
+is admitted.
 
 The distribution identity is `fastsim-plugin-mission`; the component identity is
 `plugin://fastsim/mission`. The wheel publishes exactly the two FastSim entry
@@ -94,13 +95,13 @@ colliders, plus attached payload colliders, are transformed into the robot-local
 forming a fixed 5 mm L∞ safety envelope. This is Mission runtime policy,
 not a configuration field.
 
-Digest-pinned mesh resources are obtained through FastSim `0.1.0a19`'s public
+Digest-pinned mesh resources are obtained through FastSim `0.1.0a20`'s public
 batch geometry resolve/read contract. The catalog supplies identity,
 provenance, schema, byte-size, and digest evidence; it does not supply a
 Mission-specific `local_bounds` field. Mission verifies the canonical resource
 bytes, parses the supported mesh schema, and privately computes the local
 bounds used for projection and conservative selection. Verified raw payloads
-are held in a bounded digest-keyed LRU. FastSim `0.1.0a19` still publishes a
+are held in a bounded digest-keyed LRU. FastSim `0.1.0a20` still publishes a
 complete coherent catalog, transforms, references, and dynamic state on every
 capture. The separate `scene.geometry@2` API supports ID-scoped transform reads
 and bounded deltas, but this navigation path does not subscribe to it today.
@@ -144,7 +145,7 @@ exit, and the Task-owned solver session is closed at the run terminal state. Pla
 debug generation, bounded whole-plan retries, and controller settlement share
 one end-to-end `motion_timeout_s`.
 
-FastSim `0.1.0a19` strict revalidation compares the complete planning
+FastSim `0.1.0a20` strict revalidation compares the complete planning
 publication; `expected_motion_entities` does not scope that comparison. A world
 with unrelated facts changing beyond tolerance on every handoff therefore
 fails closed after the bounded retries and submits no control. Selective
@@ -166,11 +167,13 @@ mandatory atomic evidence step with no configuration switch.
 
 ## Profiled cuRobo arm alignment
 
-The FastSim cuRobo adapter currently accepts only a `JointMotion` that names an
-arm-role solver profile. The solver declaration belongs at
+The FastSim cuRobo adapter accepts `JointMotion` and `PoseMotion` values that
+name an arm-role solver profile. The solver declaration belongs at
 `plugins.mission.config.solvers`; the Scenario Motion contains only the
-`solver_profile` key that selects it. `PoseMotion` is rejected at admission and
-is not routed to cuRobo's v2 pose API.
+`solver_profile` key that selects it. A profiled `PoseMotion` freezes its named
+candidate set at admission, resolves `world`, `robot`, `object`, `object_link`,
+or `ee` against the coherent planning capture, and calls cuRobo v2
+`plan_to_pose`. The returned selected-goal index closes the Task pose binding.
 
 Each profiled arm Motion takes one complete collision-aware capture and derives
 the world collision set, captured joints, and solver root from it. The root is
@@ -218,6 +221,19 @@ solver's active collision slots and Warp BVH into Mission-owned
 `WorldMeshProjection` values. No cuRobo snapshot type crosses the backend
 boundary, and `CollisionWorld` remains the central planning representation.
 
+The same central `CollisionWorld` and `RobotAttachmentState` facts drive
+payload collision. For one attached payload, Mission preserves its complete
+captured collision geometry, excludes it from the environment obstacle set,
+and invokes cuRobo's public `fit_spheres_to_mesh` and attachment-manager APIs.
+`attached_object_sphere_budget` is a positive explicit fit budget and native
+slot allocation; it defaults to 16 when the robot file declares the
+`attached_object` extra link. CuRobo may return fewer active spheres than the
+budget. Mission validates the exact returned count, finite positive radii,
+link-local readback, public FK, and sphere-set digest. It records coverage,
+surface-gap, protrusion, and volume metrics as evidence but does not impose a
+full-coverage threshold. A fit that exceeds the available capacity is rejected
+rather than truncated.
+
 Before every planning call, Mission fail-closes on a fixed alignment gate. It
 compares exact model/layout and joint-state digests, native FK link poses, all
 configured collision spheres, and every admitted mesh in world coordinates.
@@ -236,9 +252,10 @@ vertex merging do not affect that identity; reversed winding remains distinct.
 World-space comparison then uses a symmetric 1 mm nearest-surface gate. The
 loaded world content digest is evidence; an unequal source-world digest and raw
 indexed-topology differences are diagnostics only. The G2 left and right
-acceptance profiles each expose 154 collision spheres and eight planned
+acceptance profiles each expose 154 base-robot collision spheres and eight planned
 axes (seven arm joints plus the corresponding inner-gripper joint). Mission
-publishes every sample and its overlay through the public visualization API,
+also includes the actual active attached-payload spheres in the alignment
+sample. Mission publishes every sample and its overlay through the public visualization API,
 plus a transition-only alarm: rejection is immediate and recovery requires
 three consecutive accepted samples.
 
@@ -258,11 +275,15 @@ streams every PLY vertex and face, recomputes oriented triangle-surface object
 and aggregate content digests, and uses that filled PNG for acceptance; raw PLY
 topology is diagnostic and it never falls back to the sampled lines.
 
-An accepted same-state request still invokes the real cuRobo v2
-`plan_cspace`; Mission verifies that every returned waypoint remains at the
-captured state and records success without submitting control. A non-same-state
-request is also planned, but then fails closed with no control submission
-because FastSim does not yet expose a sealed arm-trajectory admission contract.
+An accepted same-state request still invokes the real cuRobo v2 planner;
+Mission verifies that every returned waypoint remains at the captured state and
+records success without submitting control. For a non-same-state cspace or pose
+plan, Mission strictly revalidates the planning capture, binds the exact
+multi-frame arm `ControlChunk` to the resulting one-shot
+`PlanningSubmissionHandle`, submits through the scoped control session, and
+requires controller convergence. Carrier joints remain frozen and no physical
+base control is submitted. Stale handoff evidence retries within the fixed
+bound; other authority, alignment, trajectory, or control failures fail closed.
 
 The companion G2 acceptance matrix contains exactly four configurations:
 `split_left.yml`, `split_right.yml`, `whole_body_left.yml`, and
@@ -307,6 +328,34 @@ scenario:
 FastSim keeps `behavior` as a mapping and locks it into the ExecutionPlan. The
 Mission plugin rejects unknown `behavior` fields and empty Task lists.
 
+An attachment operation is a tail on its owning Motion. It runs only after the
+motion has converged and postprocessing has succeeded:
+
+```yaml
+scenario:
+  behavior:
+    task:
+      - name: acquire
+        type: acquire
+        robot: g2
+        motions:
+          close:
+            kind: joints
+            arm: left_gripper
+            joints: {left_gripper_joint: -0.7}
+            attachment:
+              operation: attach
+              object: dish
+              link: left_gripper_link
+```
+
+The object name is resolved only through the locked Scenario alias map. Mission
+derives deterministic command and attachment IDs, calls the granted public
+`scene.command` service, then verifies the settled scene and geometry
+attachment records in a newer coherent capture. A detach tail uses the same
+shape with `operation: detach`; absent, ambiguous, stale, or partial physical
+evidence fails the Motion.
+
 ## Implemented FastSim path
 
 - static `fastsim-component/2` catalog and digest-checked component index;
@@ -316,7 +365,8 @@ Mission plugin rejects unknown `behavior` fields and empty Task lists.
 - compile-derived dynamic robot/articulation bindings and scoped control grants;
 - required `control`, `control.targets`, `event.publish`, `run.lifecycle`, and
   `scenario.read` services, plus catalog-optional `planning.capture` and
-  `visualization` dependencies that become mandatory for a selected solver as
+  `scene.command` and `visualization` dependencies that become mandatory for a selected solver or
+  attachment tail as
   applicable (`visualization` is required by profiled cuRobo arm alignment);
 - deterministic direct-motion state seeded from the locked Scenario pose and
   initial joints, plus an authoritative control-session context for each
@@ -329,9 +379,12 @@ Mission plugin rejects unknown `behavior` fields and empty Task lists.
   Motions and forced collision-aware for profiled navigation or arm solving;
 - live collision projection, native Hybrid A* planning, deterministic debug
   evidence, and multi-frame navigation control;
-- validation-only profiled cuRobo `JointMotion`, with native v2 cspace
-  planning, fixed world-alignment gating, public overlays, and no arm control
-  submission;
+- profiled cuRobo `JointMotion` and `PoseMotion`, with native v2 cspace/pose
+  planning, fixed world-alignment gating, public overlays, strict planning
+  revalidation, and sealed multi-frame arm control for non-stationary results;
+- post-Motion attach/detach tails through public `scene.command`, followed by an
+  authoritative collision-aware capture that verifies the complete attachment
+  record before `mission.motion.completed`;
 - bounded progress, capture, and terminal events for public completion evidence;
 - exactly one terminal `run.lifecycle` request: success after every Action and
   resource cleanup completes, or failed/cancelled when execution cannot finish;
@@ -345,26 +398,25 @@ Hybrid A* path above. Only controller-converged segments advance Mission's
 commanded state.
 Unsupported Task content fails during `prepare`; it is never silently downgraded.
 
-## Core interface gaps
+## Remaining Core interface gaps
 
-The current FastSim public plugin surface does not provide:
+The current FastSim public plugin surface still does not provide:
 
-- attachment/detachment mutation;
 - plugin checkpoint/restore;
 - planner discovery and a locked planner grant;
 - a general Task/pose resource grant;
 - object bindings for dynamic plugins.
 
-Mission reports these as explicit admission failures. Pose, sealed arm
-trajectory submission, general planned trajectory, retry/rollback, and attachment mutation remain unavailable until
-the required public contracts exist or a public adapter can close the same
-provenance and authority guarantees. Native profiled navigation does not depend
-on a Core planner grant because Mission owns its declared UniSolver session. No
-FastSim source patch is used.
+Mission reports the remaining cases as explicit admission failures. Inline
+profiled pose planning, sealed cuRobo arm submission, and attachment mutation
+do not depend on those gaps: Mission owns its declared UniSolver session, uses
+Core's standard planning submission handle, and executes attachment tails only
+through the granted `scene.command` service. Native profiled navigation remains
+unchanged and does not depend on a Core planner grant.
 
 ## Install and verify
 
-Use Python 3.11 or 3.12 with FastSim `>=0.1.0a19,<0.2` and Producer Kit
+Use Python 3.11 or 3.12 with FastSim `>=0.1.0a20,<0.2` and Producer Kit
 `>=0.2.8,<0.3`:
 
 ```bash

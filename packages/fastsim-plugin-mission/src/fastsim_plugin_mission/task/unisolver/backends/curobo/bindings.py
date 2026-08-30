@@ -18,6 +18,10 @@ class CuroboBindings:
     device_config_cls: Any | None = None
     kinematics_config_cls: Any | None = None
     kinematics_cls: Any | None = None
+    trimesh: Any | None = None
+    fit_spheres_to_mesh: Any | None = None
+    sphere_fit_type_cls: Any | None = None
+    numpy: Any | None = None
     scene_cls: Any | None = None
     motion_planner_cls: Any | None = None
     motion_planner_config_cls: Any | None = None
@@ -45,9 +49,7 @@ def _base() -> dict[str, Any]:
             Pose,
         )
     except ImportError as exc:
-        raise BackendNotAvailableError(
-            "cuRobo backend requires torch and the cuRobo v2 public Python API"
-        ) from exc
+        raise BackendNotAvailableError("cuRobo backend requires torch and the cuRobo v2 public Python API") from exc
     return {
         "torch": torch,
         "world_config_cls": None,
@@ -70,22 +72,27 @@ def load_model_bindings() -> CuroboBindings:
 def load_motion_bindings() -> CuroboBindings:
     values = _base()
     try:
+        import numpy as np
+        import trimesh
         import warp as wp
         from curobo.motion_planner import (
             MotionPlanner,
             MotionPlannerCfg,
         )
         from curobo.scene import Scene
+        from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
     except ImportError as exc:
-        raise BackendNotAvailableError(
-            "cuRobo v2 MotionPlanner public API is unavailable"
-        ) from exc
+        raise BackendNotAvailableError("cuRobo v2 MotionPlanner public API is unavailable") from exc
     return CuroboBindings(
         **values,
         warp=wp,
         scene_cls=Scene,
         motion_planner_cls=MotionPlanner,
         motion_planner_config_cls=MotionPlannerCfg,
+        trimesh=trimesh,
+        fit_spheres_to_mesh=fit_spheres_to_mesh,
+        sphere_fit_type_cls=SphereFitType,
+        numpy=np,
     )
 
 

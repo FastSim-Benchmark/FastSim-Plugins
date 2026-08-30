@@ -40,12 +40,12 @@ world-Z 最小值与最大值派生高度查询区间。下界在 moving minimum
 geometry 会 fail closed。派生的 moving 最小/最大高度及两个固定余量均写入 navigation
 provenance，但都不是 YAML 或 solver 配置。
 
-resource-backed entry 使用 FastSim `0.1.0a19` 的公共 batch geometry 契约。Mission
+resource-backed entry 使用 FastSim `0.1.0a20` 的公共 batch geometry 契约。Mission
 批量解析 descriptor 并有界读取规范化 bytes，校验 capture 中的 byte size、schema 与
 SHA-256，且只解析受支持的 mesh layout。FastSim resource catalog 不携带局部几何
 bounds；Mission 从经过校验的 bytes 私有计算 local AABB 与保守半径，并把校验后的原始
 payload 保存在同时受条目数与字节数约束、按 FastSim immutable `resolution_key` 索引的
-LRU 中；不会缓存展开后体积更大的 Python 顶点/三角形 tuple。FastSim `0.1.0a19` 的
+LRU 中；不会缓存展开后体积更大的 Python 顶点/三角形 tuple。FastSim `0.1.0a20` 的
 collision-aware `planning.capture` 每次仍返回完整 coherent catalog、transforms、resource
 refs 与动态状态。独立公共服务 `scene.geometry@2` 已提供
 `GeometryQuery(entity_ids=...)` transform 读取和有界 delta subscription，但 Mission 当前
@@ -111,7 +111,7 @@ Hybrid A*，也不重写 `C0` debug 图。只有 focused stale 才会让有界�
 solver、非 freshness authority、validation 或 control failure 均 fail closed，不会被误归类
 为 stale。
 
-FastSim `0.1.0a19` 的 strict revalidation 会比较完整 publication；
+FastSim `0.1.0a20` 的 strict revalidation 会比较完整 publication；
 `expected_motion_entities` 只绑定授权证据，不会缩小 scene、frame 或 collision facts 的比较
 范围。因此，如果无关动态事实在每个 `C1` 与 `C2` 之间都持续超出公共容差，有界 handoff
 循环会耗尽且不会提交控制。选择性 `scene.geometry@2` 读取能降低监视与 mesh 工作量，却不能

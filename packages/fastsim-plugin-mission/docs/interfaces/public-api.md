@@ -26,11 +26,12 @@ termination interface.
 ## Public cuRobo acceptance evidence
 
 Applications configure a cuRobo solver only at
-`plugins.mission.config.solvers` and select it from a `JointMotion` with
+`plugins.mission.config.solvers` and select it from a `JointMotion` or `PoseMotion` with
 `solver_profile`. They do not construct or call the internal alignment,
-capture, materializer, or backend modules. `PoseMotion` is not part of this
-adapter, and a non-same-state arm trajectory cannot be submitted until FastSim
-provides a sealed arm-trajectory admission contract.
+capture, materializer, or backend modules. Pose candidates and live frame facts
+are closed by Mission before the cuRobo v2 pose call. A non-same-state arm
+trajectory is submitted only after standard strict revalidation yields the
+one-shot public planning handle for the exact multi-frame `ControlChunk`.
 
 Immediately after the coherent planning view is acquired—and before any
 geometry resource or collision-world materialization—Mission publishes
@@ -60,3 +61,22 @@ exclusions, and captured robot-root world pose. The admitted/excluded obstacle
 partition is carried by the alignment sample and visualization metric metadata.
 These events and overlays are observation interfaces; they do not grant control
 authority or replace a sealed submission handle.
+
+When a physical payload is attached, the alignment event's
+`attached_sphere_fits` records the requested budget (default 16), actual active
+count, configured capacity, sphere-set digest, public fitter mode/seed, and
+coverage/gap/protrusion/volume metrics. The actual count may be lower than the
+budget and full coverage is not an acceptance requirement. Missing, invalid,
+or over-capacity sphere facts fail closed.
+
+## Public attachment settlement
+
+An attachment tail uses the optional public `scene.command` service only after
+its owning Motion succeeds. `mission.attachment.settled` reports the
+deterministic command/attachment identities and the newer capture that closed
+the scene and collision-geometry records. `mission.attachment.failed` and
+`mission.attachment.settlement_unknown` preserve failed or cancellation-boundary
+evidence. These events mirror public authority results; Mission does not keep a
+second physical attachment registry. The verified attachment facts feed the
+central `CollisionWorld`/`RobotAttachmentState` projection used by later
+navigation and cuRobo planning.

@@ -1,6 +1,6 @@
 # FastSim Mission public interface
 
-This document is the authoritative integration contract for version `0.1.10`.
+This document is the authoritative integration contract for version `0.1.11`.
 Older ADRs and internal runtime documents describe imported implementation
 history; they do not add public FastSim fields or compatibility paths.
 
@@ -8,8 +8,8 @@ history; they do not add public FastSim fields or compatibility paths.
 
 | Contract | Value |
 | --- | --- |
-| Distribution | `fastsim-plugin-mission==0.1.10` |
-| Component | `plugin://fastsim/mission@0.1.10` |
+| Distribution | `fastsim-plugin-mission==0.1.11` |
+| Component | `plugin://fastsim/mission@0.1.11` |
 | Component schema | `fastsim-component/2` |
 | Runtime API | `fastsim-plugin-runtime/1` |
 | Component entry point | `fastsim.mission -> fastsim_plugin_mission.catalog:component_index` |
@@ -19,11 +19,14 @@ history; they do not add public FastSim fields or compatibility paths.
 The catalog requires `scene` and `behavior`, rejects `evaluation`, accepts
 dynamic robot/articulation bindings, and requires these public services:
 `control`, `control.targets`, `event.publish`, `run.lifecycle`, and
-`scenario.read`. It declares `planning.capture` as optional at the static
-catalog boundary. The runtime requests that service when
-`config.world_capture.enabled` is true or when an admitted Navigation Motion
-names `solver_profile`. In the latter case the capture is always
-collision-aware; a missing service fails `prepare`.
+`scenario.read`. It declares `planning.capture`, `scene.command`, and
+`visualization` as optional at the static catalog boundary. The runtime
+requests planning capture when `config.world_capture.enabled` is true, when an
+admitted Motion names `solver_profile`, or when the Task has an attachment
+tail. A profiled or attachment-verification capture is collision-aware.
+`scene.command` is required only for Tasks with attach/detach tails, while
+profiled cuRobo arm motions require `visualization`; a missing conditional
+service fails `prepare`.
 
 Mission publishes bounded `mission.motion.*`, `mission.capture.completed`,
 `mission.navigation.*`, and terminal Mission events. It submits exactly one idempotent
@@ -63,10 +66,15 @@ authored joint names, a unique convergent hold-capable controller,
 direct-navigation embedded-base declaration, and—on the default direct
 path—complete initial positions for each used target group. A profiled
 Navigation Motion must select an existing `config.solvers` declaration with
-role `navigation` and backend `fastsim_navigation`. Mission prepares one
-Task-owned `UniSolverSession`; it still captures no live state during `prepare`. When world
-capture is enabled or navigation is profiled, locked initial joint positions
-are not required because execution starts from captured live physical state.
+role `navigation` and backend `fastsim_navigation`; a profiled Joint/Pose Motion
+must select role `arm` and backend `curobo`, close its model axes and frozen
+carrier contract, and use an admitted frozen pose candidate set when
+applicable. Attachment object aliases are resolved against the locked Scenario
+during this phase. Mission prepares one Task-owned `UniSolverSession`; it still
+captures no live state during `prepare`. When world capture is enabled, a
+solver is selected, or attachment verification is required, locked initial
+joint positions are not required because execution starts from captured live
+physical state.
 
 During `start`, one Host-owned task executes Action and Motion recipe order.
 Mission seeds each used target from the locked Scenario pose and
@@ -108,7 +116,7 @@ For every Navigation Motion with `solver_profile`, Mission forces the same
 public capture with `geometry: true`, independently of `world_capture` config.
 The capture is one coherent authority for live joints, scene state, frames,
 collision catalog, world transforms, attachment state, and digest-pinned mesh
-resources. Mission uses FastSim `0.1.0a19`'s public batch resolve/read contract,
+resources. Mission uses FastSim `0.1.0a20`'s public batch resolve/read contract,
 then privately derives mesh bounds from the verified canonical bytes; the
 catalog and YAML carry no `local_bounds` field. Mission selects
 actual `collision` entries whose collision filters
@@ -122,7 +130,7 @@ world-frame `NavigationCostmap`. Unsupported, incomplete, stale, or
 digest-invalid geometry fails closed.
 
 Verified rigid mesh bytes are retained only in a fixed-size, digest-keyed raw
-payload LRU; expanded Python meshes are attempt-local. FastSim a19 still
+payload LRU; expanded Python meshes are attempt-local. FastSim a20 still
 publishes the complete coherent catalog, transforms, references, and dynamic
 state on every capture. The separate public `scene.geometry@2` service supports
 ID-scoped transform reads and bounded deltas, but this navigation path does not
@@ -160,6 +168,28 @@ Strict or authority freshness reacquires `C1`/`C2` within a bounded same-plan
 retry; only focused stale evidence rebuilds from a new `C0`. Other failures fail
 closed.
 
+For a profiled cuRobo `JointMotion` or `PoseMotion`, Mission applies the same
+central capture to its Task-owned `CollisionWorld`, `RobotRootState`, and
+`RobotAttachmentState`. Pose candidates are frozen at admission and their
+`world`, `robot`, `object`, `object_link`, or `ee` frame is resolved from live
+captured facts before the v2 pose call. After fixed alignment acceptance, a
+stationary result is recorded without control. A non-stationary trajectory is
+strictly revalidated and lowered to an exact multi-frame arm `ControlChunk`
+bound to the one-shot planning submission handle; control must converge before
+postprocessing succeeds. Solver carrier axes stay frozen and are never placed
+in the physical control chunk.
+
+An authored attachment is a post-Motion success condition. Mission resolves
+its object through the locked Scenario alias map, invokes the granted public
+`scene.command` attach/detach operation with deterministic IDs, then requires a
+newer coherent capture whose scene and collision-geometry attachment records
+close exactly. This physical record becomes the sole input to the next solver
+capture. For cuRobo, one attached payload is removed from environment obstacles
+and represented through the public sphere fitter and attachment manager. The
+default explicit budget/capacity is 16; the fitter may return fewer spheres.
+Fit metrics are preserved as evidence without a full-coverage gate, while an
+invalid set or actual count above capacity fails closed without truncation.
+
 ## Fail-closed capability table
 
 | Mission feature | FastSim public contract | Status |
@@ -168,13 +198,14 @@ closed.
 | Direct navigation target | locked entity pose + manifest-declared holonomic embedded base + `joint.position@1` | Implemented |
 | Live coherent state for direct Motion | optional `planning.capture` + public `PluginClient` revalidation | Implemented, opt-in |
 | Motion completion | `CONTROLLER_DONE` + final observation + bounded postprocess | Implemented, required |
-| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented; opt-in for direct Motion, required for profiled navigation |
-| Pose/EE target | low-level command space exists, but Mission pose/resource/frame closure is incomplete | Rejected |
+| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented; opt-in for direct Motion, required for profiled and attachment-aware Motion |
+| Profiled pose/EE target | frozen pose candidates + coherent frame closure + cuRobo v2 pose plan + sealed arm submission | Implemented |
 | Profiled native navigation path | forced collision-aware `planning.capture` + Mission projection + `fastsim_navigation` + multi-frame `ControlTrack` + revalidation | Implemented |
-| Planned trajectory | no public planner discovery/locked planner grant | Rejected |
-| Attachment mutation | no public plugin service | Rejected |
+| Mission-owned arm trajectory | standard strict revalidation + one-shot planning submission handle + scoped `ControlChunk` | Implemented |
+| Attachment mutation | optional public `scene.command` + authoritative post-command capture | Implemented |
+| General external planned trajectory | no public planner discovery/locked planner grant | Rejected |
 | Snapshot retry/rollback | no public plugin checkpoint/restore service | Rejected |
-| External Task/pose resource | no general resource grant for this plugin | Not accepted |
+| Core-granted external Task/pose resource | no general resource grant for this plugin | Not accepted |
 | Object binding | dynamic plugin bindings allow only robot/articulation | Not accepted |
 
 No internal Core object, backend SDK, repository path, manual factory

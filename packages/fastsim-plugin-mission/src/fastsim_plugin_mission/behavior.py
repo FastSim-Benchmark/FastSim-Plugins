@@ -23,28 +23,14 @@ def _error(code: str, path: str, message: str) -> Err[MissionBehaviorError]:
     return Err(MissionBehaviorError(code, path, message))
 
 
-def _unsupported_attachment(motion: MotionConfig, path: str) -> MissionBehaviorError | None:
-    if motion.attachment is not None:
-        return MissionBehaviorError(
-            "ATTACHMENT_SERVICE_UNAVAILABLE",
-            f"{path}.attachment",
-            "FastSim does not expose a plugin attachment mutation service",
-        )
-    return None
-
-
 def _unsupported_motion(motion: MotionConfig, path: str) -> MissionBehaviorError | None:
     if isinstance(motion, PoseMotion):
         if motion.solver_profile is not None:
-            return MissionBehaviorError(
-                "PLANNER_BINDING_UNAVAILABLE",
-                f"{path}.solver_profile",
-                "the public FastSim Mission adapter does not yet map PoseMotion into the cuRobo v2 pose API",
-            )
+            return None
         return MissionBehaviorError(
             "MOTION_ADAPTER_UNAVAILABLE",
             path,
-            "the current public FastSim Mission adapter supports direct joint and navigation Motions only",
+            "direct PoseMotion has no public FastSim end-effector control adapter; select an arm solver_profile",
         )
     if not isinstance(motion, (JointMotion, NavigationMotion)):
         return MissionBehaviorError(
@@ -110,12 +96,6 @@ def admit_behavior_task(
         for action_index, action in enumerate(task.actions)
         for motion in action.motion_list
     )
-    # Attachment mutation is a hard Core capability gap, independent of the
-    # motion adapter needed by the same Action. Report the root blocker first.
-    for motion, path in indexed_motions:
-        unsupported = _unsupported_attachment(motion, path)
-        if unsupported is not None:
-            return Err(unsupported)
     for motion, path in indexed_motions:
         unsupported = _unsupported_motion(motion, path)
         if unsupported is not None:

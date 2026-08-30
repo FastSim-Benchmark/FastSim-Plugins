@@ -7,6 +7,9 @@ import pytest
 from fastsim_plugin_mission.task.unisolver.arm import ArmSolverModelDescriptorProvider
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
 from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import CuroboBindings
+from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+    alignment_source_from_model_descriptor,
+)
 from fastsim_plugin_mission.task.unisolver.core import (
     CollisionPolicy,
     FrameId,
@@ -55,6 +58,22 @@ def _robot_config(*, metadata: str = "stable") -> dict[str, object]:
             },
         }
     }
+
+
+def _attachment_robot_config(*, slots: int) -> dict[str, object]:
+    config = _robot_config()
+    kinematics = config["robot_cfg"]["kinematics"]
+    kinematics["extra_links"] = {
+        "attached_object": {
+            "parent_link_name": "tool",
+            "link_name": "attached_object",
+            "fixed_transform": [0, 0, 0, 1, 0, 0, 0],
+            "joint_type": "FIXED",
+            "joint_name": "attachment_joint",
+        }
+    }
+    kinematics["extra_collision_spheres"] = {"attached_object": slots}
+    return config
 
 
 def _model_bindings(
@@ -272,6 +291,26 @@ def test_descriptor_digest_is_deterministic_and_binds_native_model_facts() -> No
     assert first.model_sha256 == second.model_sha256
     assert changed_native.model_sha256 != first.model_sha256
     assert changed_resolved_config.model_sha256 != first.model_sha256
+
+
+def test_attachment_budget_changes_model_digest_but_not_joint_layout() -> None:
+    descriptors = tuple(
+        CuroboBackend(
+            CuroboConfig(
+                robot_config=_attachment_robot_config(slots=8),
+                device="cpu",
+                publish_model_descriptor=True,
+                attached_object_sphere_budget=budget,
+            ),
+            model_bindings_loader=_model_bindings,
+        ).arm_model_descriptor
+        for budget in (8, 16)
+    )
+    sources = tuple(alignment_source_from_model_descriptor(descriptor, ()) for descriptor in descriptors)
+
+    assert descriptors[0].model_sha256 != descriptors[1].model_sha256
+    assert sources[0].joint_layout_sha256 == sources[1].joint_layout_sha256
+    assert descriptors[0].joint_names == descriptors[1].joint_names
 
 
 def test_incomplete_native_model_does_not_publish_a_malformed_descriptor() -> None:

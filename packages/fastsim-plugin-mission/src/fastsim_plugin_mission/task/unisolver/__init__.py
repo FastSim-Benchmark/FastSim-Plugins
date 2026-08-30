@@ -61,7 +61,7 @@ from fastsim_plugin_mission.task.unisolver.session import (
     UniSolverSession,
 )
 
-__version__ = "0.1.10"
+__version__ = "0.1.11"
 
 __all__ = [
     "ArmContextError",

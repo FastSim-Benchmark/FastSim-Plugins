@@ -38,6 +38,7 @@ from fastsim.api.planning import PlanningGeometryResourceRef
 from fastsim.api.scene import ArticulationState, EntityState, LinkState, Pose, Twist
 
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
+from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
 from fastsim_plugin_mission.task.unisolver.arm.model import (
     ArmSolverModelDescriptor,
     ArmSolverReferenceLink,
@@ -56,6 +57,10 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
 from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
     CuroboWorldMaterializer,
 )
+from fastsim_plugin_mission.task.unisolver.core.attachments import (
+    attached_object_geometry_sha256,
+)
+from fastsim_plugin_mission.task.unisolver.core.collision_world import CollisionWorld
 from fastsim_plugin_mission.task.unisolver.core.geometry import Cuboid, TriangleMesh
 from fastsim_plugin_mission.task.unisolver.core.models import Transform
 
@@ -452,15 +457,21 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
     )
 
     assert {item.object_id for item in result.collision_world.objects} == {
-        "objects.scaled-box",
         "objects.far-mesh",
+        "objects.payload-a",
+        "objects.payload-b",
+        "objects.scaled-box",
     }
     assert result.excluded_payload_entity_ids == ("objects.payload-a", "objects.payload-b")
     assert {item.object_id for item in result.attachments.attachments} == {
         "objects.payload-a",
         "objects.payload-b",
     }
-    assert {item.robot_link for item in result.attachments.attachments} == {LINK}
+    assert {item.robot_link for item in result.attachments.attachments} == {ROOT_LINK}
+    assert {item.object_id: item.link_from_object.position for item in result.attachments.attachments} == {
+        "objects.payload-a": pytest.approx((-0.1, 0.0, 0.0)),
+        "objects.payload-b": pytest.approx((0.1, 0.0, 0.0)),
+    }
     assert result.robot_root.pose.position == (0.3, 0.0, 0.0)
     assert result.simulator_alignment.solver_root_world_pose.position_m == (0.3, 0.0, 0.0)
     assert tuple(item.link_id for item in result.simulator_alignment.link_world_poses) == (ROOT_LINK,)
@@ -468,7 +479,62 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
         "geometry.far-mesh",
         "geometry.scaled-box",
     )
+    assert tuple(item.geometry_id for item in result.simulator_alignment.obstacle_meshes) == (
+        "geometry.far-mesh",
+        "geometry.scaled-box",
+    )
     assert result.simulator_alignment.identity.model_sha256 == MODEL
+    payload_objects = {
+        item.object_id: item for item in result.collision_world.objects if item.object_id.startswith("objects.payload-")
+    }
+    expected_attachments = result.simulator_alignment.expected_attachments
+    assert tuple(item.object_id for item in expected_attachments) == (
+        "objects.payload-a",
+        "objects.payload-b",
+    )
+    attachment_by_id = {item.object_id: item for item in result.attachments.attachments}
+    for expected in expected_attachments:
+        attachment = attachment_by_id[expected.object_id]
+        assert expected.geometry_sha256 == attached_object_geometry_sha256(
+            payload_objects[expected.object_id],
+            attachment,
+        )
+        assert expected.attachment_revision == result.attachments.revision == 13
+        assert expected.anchor_link_id == attachment.robot_link == ROOT_LINK
+        assert expected.anchor_world_pose.position_m == pytest.approx((0.3, 0.0, 0.0))
+        assert expected.link_from_object.position_m == pytest.approx(attachment.link_from_object.position)
+        assert expected.link_from_object.quaternion_wxyz == pytest.approx(attachment.link_from_object.quaternion)
+    assert tuple(
+        collision.collision_id
+        for payload in payload_objects.values()
+        for link in payload.links
+        for collision in link.collisions
+    ) == ("geometry.payload-a", "geometry.payload-b")
+    assert all(
+        isinstance(collision.geometry, Cuboid)
+        for payload in payload_objects.values()
+        for link in payload.links
+        for collision in link.collisions
+    )
+    context = ArmPlanningContext(
+        result.collision_world.revision,
+        result.collision_world,
+        result.robot_root,
+        result.attachments,
+    )
+    assert context.collision_world is result.collision_world
+    environment_only = CollisionWorld(
+        result.collision_world.frame_id,
+        result.collision_world.revision,
+        tuple(item for item in result.collision_world.objects if item.object_id not in payload_objects),
+    )
+    with pytest.raises(ValueError, match="attachments reference unknown collision objects"):
+        ArmPlanningContext(
+            result.collision_world.revision,
+            environment_only,
+            result.robot_root,
+            result.attachments,
+        )
     box_object = next(item for item in result.collision_world.objects if item.object_id == "objects.scaled-box")
     box = box_object.links[0].collisions[0]
     assert isinstance(box.geometry, Cuboid)
@@ -481,6 +547,227 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
     assert (tmp_path / f"{ref.sha256}.obj").is_file()
     assert resolver.calls == [("geometry.far-mesh",)]
     assert resolver.batch is not None and resolver.batch.closed
+
+
+def test_attachment_anchor_pose_is_captured_without_base_sphere_reference(
+    tmp_path,
+) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    first, second = planning.geometry_transforms.attachments
+    carrier_frame = f"frame.{CARRIER_LINK}"
+    planning.geometry_transforms.attachments = (
+        replace(
+            first,
+            parent_frame_id=carrier_frame,
+            parent_T_child=_pose(0.1, 0.0, 0.0, frame=carrier_frame),
+            parent_link_id=CARRIER_LINK,
+        ),
+        second,
+    )
+    resolver = _Resolver(
+        (_descriptor(ref, payload, schema),),
+        {ref.geometry_id: payload},
+    )
+
+    result = asyncio.run(
+        capture_curobo_projection(
+            planning,
+            resolver,
+            NavigationEntityScales({}),
+            robot_entity_id=ROBOT,
+            alignment_source=_source(),
+            mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        )
+    )
+
+    expected = result.simulator_alignment.expected_attachments
+    assert {item.anchor_link_id for item in expected} == {"base_x_link"}
+    assert all(item.anchor_world_pose.position_m == pytest.approx((0.1, 0.0, 0.0)) for item in expected)
+    assert "base_x_link" not in {sphere.link_id for sphere in result.simulator_alignment.sphere_templates}
+    assert {item.link_id for item in result.simulator_alignment.link_world_poses} == {
+        ROOT_LINK,
+        "base_x_link",
+    }
+
+
+def test_capture_resolves_attached_mesh_and_keeps_payload_out_of_simulation_obstacles(tmp_path) -> None:
+    planning, environment_ref, environment_payload, environment_schema = _planning()
+    assert environment_ref is not None and environment_payload is not None and environment_schema is not None
+    payload_entry, payload_ref, payload_bytes, payload_schema = _mesh(
+        "geometry.payload-b",
+        "objects.payload-b",
+        _filter("robot", "world"),
+    )
+    planning.geometry_catalog.entries = tuple(
+        payload_entry if entry.geometry_id == payload_entry.geometry_id else entry
+        for entry in planning.geometry_catalog.entries
+    )
+    planning.geometry_resources = (environment_ref, payload_ref)
+    resolver = _Resolver(
+        (
+            _descriptor(environment_ref, environment_payload, environment_schema),
+            _descriptor(payload_ref, payload_bytes, payload_schema),
+        ),
+        {
+            environment_ref.geometry_id: environment_payload,
+            payload_ref.geometry_id: payload_bytes,
+        },
+    )
+
+    result = asyncio.run(
+        capture_curobo_projection(
+            planning,
+            resolver,
+            NavigationEntityScales({}),
+            robot_entity_id=ROBOT,
+            alignment_source=_source(),
+            mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        )
+    )
+
+    payload_objects = {
+        item.object_id: item for item in result.collision_world.objects if item.object_id.startswith("objects.payload-")
+    }
+    payload_a_shape = payload_objects["objects.payload-a"].links[0].collisions[0].geometry
+    payload_b_shape = payload_objects["objects.payload-b"].links[0].collisions[0].geometry
+    assert isinstance(payload_a_shape, Cuboid)
+    assert isinstance(payload_b_shape, TriangleMesh)
+    assert payload_b_shape.bounding_radius == pytest.approx(0.2)
+    assert resolver.calls == [("geometry.far-mesh", "geometry.payload-b")]
+    assert "geometry.payload-b" not in result.simulator_alignment.expected_obstacle_ids
+    assert "geometry.payload-b" not in {item.geometry_id for item in result.simulator_alignment.obstacle_meshes}
+    expected_by_id = {item.object_id: item for item in result.simulator_alignment.expected_attachments}
+    attachment_by_id = {item.object_id: item for item in result.attachments.attachments}
+    assert expected_by_id["objects.payload-b"].geometry_sha256 == (
+        attached_object_geometry_sha256(
+            payload_objects["objects.payload-b"],
+            attachment_by_id["objects.payload-b"],
+        )
+    )
+
+
+def test_capture_without_attachments_preserves_environment_world_and_mesh_bytes(tmp_path) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    planning.geometry_transforms.attachments = ()
+    resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
+
+    result = asyncio.run(
+        capture_curobo_projection(
+            planning,
+            resolver,
+            NavigationEntityScales({}),
+            robot_entity_id=ROBOT,
+            alignment_source=_source(),
+            mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        )
+    )
+
+    expected_obstacle_ids = ("geometry.far-mesh", "geometry.scaled-box")
+    assert tuple(item.object_id for item in result.collision_world.objects) == (
+        "objects.far-mesh",
+        "objects.scaled-box",
+    )
+    assert result.attachments.attachments == ()
+    assert result.excluded_payload_entity_ids == ()
+    assert result.simulator_alignment.expected_attachments == ()
+    assert result.simulator_alignment.expected_obstacle_ids == expected_obstacle_ids
+    assert tuple(item.geometry_id for item in result.simulator_alignment.obstacle_meshes) == expected_obstacle_ids
+    assert tuple(item.geometry_id for item in result.geometry_evidence) == expected_obstacle_ids
+    assert resolver.calls == [("geometry.far-mesh",)]
+    assert (tmp_path / f"{ref.sha256}.obj").read_bytes() == (
+        b"# FastSim digest-verified canonical mesh\n"
+        b"v 0 0 0\n"
+        b"v 0.20000000298023224 0 0\n"
+        b"v 0 0.20000000298023224 0\n"
+        b"f 1 2 3\n"
+    )
+
+
+@pytest.mark.parametrize("mapping", ("missing", "ambiguous"))
+def test_attachment_anchor_must_map_uniquely_to_scene_catalog_authored_link(mapping, tmp_path) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    if mapping == "missing":
+        planning.scene_catalog.links = tuple(item for item in planning.scene_catalog.links if item.link_id != LINK)
+    else:
+        planning.scene_catalog.links += (
+            SimpleNamespace(
+                entity_id=ROBOT,
+                link_id=LINK,
+                authored_name="duplicate_root_link",
+            ),
+        )
+    resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
+
+    with pytest.raises(CuroboCaptureError, match="does not map uniquely through SceneCatalog"):
+        asyncio.run(
+            capture_curobo_projection(
+                planning,
+                resolver,
+                NavigationEntityScales({}),
+                robot_entity_id=ROBOT,
+                alignment_source=_source(),
+                mesh_store=DirectoryMeshArtifactStore(tmp_path),
+            )
+        )
+
+    assert resolver.calls == []
+
+
+def test_multiple_attachment_records_jointly_cover_complete_payload_geometry(tmp_path) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    extra = _inline(
+        "geometry.payload-a-extra",
+        "objects.payload-a",
+        InlineBox((0.05, 0.06, 0.07)),
+        _filter("robot", "world"),
+    )
+    planning.geometry_catalog.entries = tuple(
+        sorted(
+            (*planning.geometry_catalog.entries, extra),
+            key=lambda item: item.geometry_id,
+        )
+    )
+    transforms_by_id = {item.geometry_id: item for item in planning.geometry_transforms.transforms}
+    transforms_by_id[extra.geometry_id] = GeometryTransform(extra.geometry_id, _pose(0.25, 0.0, 0.0))
+    planning.geometry_transforms.transforms = tuple(
+        transforms_by_id[entry.geometry_id] for entry in planning.geometry_catalog.entries
+    )
+    direct, transitive = planning.geometry_transforms.attachments
+    planning.geometry_transforms.attachments = (
+        direct,
+        replace(
+            direct,
+            attachment_id="attachment-a-extra",
+            geometry_ids=(extra.geometry_id,),
+        ),
+        transitive,
+    )
+
+    result = asyncio.run(
+        capture_curobo_projection(
+            planning,
+            _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload}),
+            NavigationEntityScales({}),
+            robot_entity_id=ROBOT,
+            alignment_source=_source(),
+            mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        )
+    )
+
+    payload_a = next(item for item in result.collision_world.objects if item.object_id == "objects.payload-a")
+    assert tuple(collision.collision_id for link in payload_a.links for collision in link.collisions) == (
+        "geometry.payload-a",
+        "geometry.payload-a-extra",
+    )
+    assert {item.robot_link for item in result.attachments.attachments} == {ROOT_LINK}
+    assert result.simulator_alignment.expected_obstacle_ids == (
+        "geometry.far-mesh",
+        "geometry.scaled-box",
+    )
 
 
 @pytest.mark.parametrize("scale", (0.1, 0.12))
@@ -759,6 +1046,7 @@ def test_compound_collision_parts_keep_exact_ids_through_radius_materialization(
         for entry in planning.geometry_catalog.entries
     )
     planning.geometry_catalog.entries = entries
+    planning.geometry_transforms.attachments = ()
     resolver = _Resolver(
         (_descriptor(ref, payload, schema),),
         {ref.geometry_id: payload},
@@ -871,6 +1159,34 @@ def test_attachment_collision_coverage_is_required(tmp_path) -> None:
                 mesh_store=DirectoryMeshArtifactStore(tmp_path),
             )
         )
+
+
+def test_attached_entity_without_collision_geometry_fails_closed(tmp_path) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    planning.geometry_catalog.entries = tuple(
+        entry for entry in planning.geometry_catalog.entries if entry.entity_id != "objects.payload-b"
+    )
+    planning.geometry_transforms.transforms = tuple(
+        transform
+        for transform in planning.geometry_transforms.transforms
+        if transform.geometry_id != "geometry.payload-b"
+    )
+    resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
+
+    with pytest.raises(CuroboCaptureError, match="has no collision geometry"):
+        asyncio.run(
+            capture_curobo_projection(
+                planning,
+                resolver,
+                NavigationEntityScales({}),
+                robot_entity_id=ROBOT,
+                alignment_source=_source(),
+                mesh_store=DirectoryMeshArtifactStore(tmp_path),
+            )
+        )
+
+    assert resolver.calls == []
 
 
 def test_captured_joint_order_must_match_digest_pinned_solver_layout(tmp_path) -> None:

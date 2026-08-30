@@ -5,13 +5,21 @@ import math
 from types import SimpleNamespace
 
 import pytest
+from fastsim.api.frames import FrameKind
 from fastsim.api.planning import PLANNING_CAPTURE_SERVICE_ID
 from fastsim.api.visualization import VISUALIZATION_SERVICE_ID
+from fastsim.control import (
+    ChunkStatus,
+    ControlObservationRef,
+    ControlValidationError,
+    WorldDependencyStamp,
+)
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
-from fastsim_plugin_mission.task.motions import JointMotion, MotionKind
+from fastsim_plugin_mission.task.motions import JointMotion, MotionKind, PoseMotion
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
 from fastsim_plugin_mission.task.solver import (
     TaskSolverBackend,
     TaskSolverConfiguration,
@@ -170,14 +178,35 @@ def _planning(
     )
     return SimpleNamespace(
         capture_id="capture-curobo-same-state",
+        run_id="run-curobo",
+        plan_digest="a" * 64,
         generation=1,
+        plugin_instance_id="mission",
+        session_id="session-curobo",
         profile="collision-aware",
         publication=SimpleNamespace(sim_tick=7),
+        dependency=WorldDependencyStamp(
+            1,
+            "scene-7",
+            "collision-7",
+            (("geometry", "geometry-7"),),
+        ),
+        observation_ref=ControlObservationRef(
+            run_id="run-curobo",
+            generation=1,
+            sim_tick=7,
+            sim_time_s=0.07,
+            sequence=7,
+            captured_monotonic_ns=7,
+            schema_version="fastsim.observation/1",
+        ),
         targets=(target.descriptor,),
         scene_catalog=SimpleNamespace(
             articulations=(SimpleNamespace(entity_id="robots.arm", joints=joints),),
+            links=(),
         ),
         scene_state=scene_state,
+        frame_catalog=SimpleNamespace(frames=()),
         frame_transforms=(),
         geometry_catalog=SimpleNamespace(geometry_revision=5),
         geometry_transforms=SimpleNamespace(transform_revision=6, transforms=()),
@@ -242,12 +271,65 @@ def _curobo_facts(
     )
 
 
+class _RevalidationLease:
+    expires_at_monotonic_ns = 10**18
+
+    def __init__(self, planned, validated) -> None:
+        self.validated_at = validated
+        self.submission = SimpleNamespace(
+            handle_id="arm-submission-1",
+            run_id=planned.run_id,
+            generation=planned.generation,
+            session_id=planned.session_id,
+            plugin_instance_id=planned.plugin_instance_id,
+        )
+        self.result = SimpleNamespace(
+            run_id=planned.run_id,
+            generation=planned.generation,
+            session_id=planned.session_id,
+            planned_from_capture_id=planned.capture_id,
+            validated_at_capture_id=validated.capture_id,
+            expected_motion_entities=("robots.arm",),
+            dependency=validated.dependency,
+            validated_observation_ref=validated.observation_ref,
+            revalidation_digest="e" * 64,
+        )
+        self.provenance_details = {
+            "schema_version": "fastsim-planning-dependency/1",
+            "revalidation_digest": self.result.revalidation_digest,
+        }
+        self.closed = False
+
+    async def heartbeat(self) -> int:
+        return self.expires_at_monotonic_ns
+
+    async def resolve_resource(self, ref, *, timeout=None):
+        raise AssertionError((ref, timeout))
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 class _Lease:
     expires_at_monotonic_ns = 10**18
 
     def __init__(self, planning) -> None:
         self.view = planning
         self.closed = False
+        self.revalidation_calls = []
+        validated = SimpleNamespace(**vars(planning))
+        validated.capture_id = "capture-curobo-validated"
+        validated.publication = SimpleNamespace(sim_tick=8)
+        validated.observation_ref = ControlObservationRef(
+            run_id=planning.run_id,
+            generation=planning.generation,
+            sim_tick=8,
+            sim_time_s=0.08,
+            sequence=8,
+            captured_monotonic_ns=8,
+            schema_version="fastsim.observation/1",
+        )
+        self.revalidation = _RevalidationLease(planning, validated)
 
     async def heartbeat(self) -> int:
         return self.expires_at_monotonic_ns
@@ -259,7 +341,8 @@ class _Lease:
         raise AssertionError((refs, timeout))
 
     async def revalidate(self, *, expected_motion_entities=(), timeout=None):
-        raise AssertionError((expected_motion_entities, timeout))
+        self.revalidation_calls.append((expected_motion_entities, timeout))
+        return self.revalidation
 
     async def close(self) -> None:
         self.closed = True
@@ -275,6 +358,131 @@ class _PlanningService:
     async def capture(self, *, session_id: str, geometry=None, timeout=None):
         self.calls.append((session_id, geometry, timeout))
         return self.lease
+
+
+class _ControlSubmission:
+    def __init__(self, result) -> None:
+        self.result = result
+        self.execution = SimpleNamespace(done=True, chunk_id=result.chunk_id)
+
+    async def wait_admitted_async(self, timeout=None):
+        return SimpleNamespace(timeout=timeout)
+
+    async def wait_result_async(self, timeout=None):
+        return self.result
+
+
+class _ControlSession:
+    session_id = "session-curobo"
+    run_id = "run-curobo"
+
+    def __init__(self) -> None:
+        self.submissions = []
+
+    async def submit(self, chunk, *, planning_submission=None):
+        self.submissions.append((chunk, planning_submission))
+        observation = ControlObservationRef(
+            run_id=chunk.run_id,
+            generation=chunk.generation,
+            sim_tick=9,
+            sim_time_s=0.09,
+            sequence=9,
+            captured_monotonic_ns=9,
+            schema_version="fastsim.observation/1",
+        )
+        return _ControlSubmission(
+            SimpleNamespace(
+                chunk_id=chunk.chunk_id,
+                status=ChunkStatus.SUCCEEDED,
+                reason_code="control.controller_converged",
+                final_observation=observation,
+            )
+        )
+
+
+class _CancellationTicket:
+    async def async_result(self, timeout=None):
+        return timeout
+
+
+class _CancellationSubmission:
+    def __init__(self) -> None:
+        self.execution = SimpleNamespace(done=False, chunk_id="mission-arm-cancel")
+        self.drained = False
+
+    async def wait_admitted_async(self, timeout=None):
+        return timeout
+
+    async def wait_result_async(self, timeout=None):
+        self.drained = True
+        return SimpleNamespace(
+            chunk_id=self.execution.chunk_id,
+            status=ChunkStatus.CANCELLED,
+            reason_code="control.cancelled",
+            final_observation=None,
+        )
+
+
+class _CancellationSession:
+    session_id = "session-curobo"
+
+    def __init__(self) -> None:
+        self.submit_started = asyncio.Event()
+        self.submit_release = asyncio.Event()
+        self.submission = _CancellationSubmission()
+        self.cancel_calls = []
+
+    async def submit(self, chunk, *, planning_submission=None):
+        self.submit_started.set()
+        await self.submit_release.wait()
+        self.chunk = chunk
+        self.planning_submission = planning_submission
+        return self.submission
+
+    async def cancel(self, chunk_id, timeout=None):
+        self.cancel_calls.append((chunk_id, timeout))
+        self.submission.execution.done = True
+        return _CancellationTicket()
+
+
+class _AdmissionDrainCancellationSubmission:
+    def __init__(self) -> None:
+        self.execution = SimpleNamespace(done=False, chunk_id="mission-arm-admission-drain")
+        self.drain_started = asyncio.Event()
+        self.result_calls = 0
+        self.drained = False
+
+    async def wait_admitted_async(self, timeout=None):
+        raise ControlValidationError("authority rejected the arm chunk")
+
+    async def wait_result_async(self, timeout=None):
+        self.result_calls += 1
+        if self.result_calls == 1:
+            self.drain_started.set()
+            await asyncio.Event().wait()
+        self.drained = True
+        return SimpleNamespace(
+            chunk_id=self.execution.chunk_id,
+            status=ChunkStatus.CANCELLED,
+            reason_code="control.cancelled",
+            final_observation=None,
+        )
+
+
+class _AdmissionDrainCancellationSession:
+    session_id = "session-curobo"
+
+    def __init__(self) -> None:
+        self.submission = _AdmissionDrainCancellationSubmission()
+        self.cancel_calls = []
+
+    async def submit(self, chunk, *, planning_submission=None):
+        return self.submission
+
+    async def cancel(self, chunk_id, timeout=None):
+        self.cancel_calls.append((chunk_id, timeout))
+        self.submission.execution.done = True
+        return _CancellationTicket()
 
 
 class _Visualization:
@@ -348,6 +556,26 @@ class _SolverSession:
         )
         self.trajectories.append(trajectory)
         return SolverOk(MotionPlanResult(PlanStatus.SUCCESS, trajectory))
+
+    def plan_to_pose(self, profile, request):
+        self.calls.append("plan_to_pose")
+        self.requests.append((profile, request))
+        if self.failure:
+            return SolverErr(SimpleNamespace(message="pose failed", backend_code="infeasible"))
+        trajectory = JointTrajectory(
+            request.start_state.frame_id,
+            request.start_state.joint_names,
+            (request.start_state.position, (0.6, request.start_state.position[1])),
+            dt=0.1,
+        )
+        self.trajectories.append(trajectory)
+        return SolverOk(
+            MotionPlanResult(
+                PlanStatus.SUCCESS,
+                trajectory,
+                selected_goal_index=0,
+            )
+        )
 
     def capture_arm_alignment_facts(self, profile, request, simulation):
         self.calls.append("capture_alignment_facts")
@@ -446,7 +674,7 @@ async def _configured_plugin(
 
     monkeypatch.setattr(mission_module, "capture_curobo_projection", capture_projection)
     plugin._planning = service
-    plugin._session = SimpleNamespace(session_id="session-curobo")
+    plugin._session = _ControlSession()
     plugin._solver_session = solver
     locks = dict(locked_joints or {})
     solver.locked_joint_positions = tuple(sorted(locks.items()))
@@ -825,7 +1053,7 @@ def test_profiled_arm_rejects_non_carrier_position_outside_fixed_si_closure(
     tmp_path,
 ) -> None:
     async def scenario() -> None:
-        gripper_position = -0.6998
+        gripper_position = -0.6994
         gripper_velocity = 0.0
         plugin, target, lease, _service, solver = await _configured_plugin(
             monkeypatch,
@@ -853,7 +1081,7 @@ def test_profiled_arm_rejects_non_carrier_position_outside_fixed_si_closure(
         assert "expected_position=-0.7 rad" in message
         assert f"observed_position={gripper_position!r} rad" in message
         assert "position_abs_delta=" in message
-        assert "position_abs_tolerance=0.0001 rad" in message
+        assert "position_abs_tolerance=0.0005 rad" in message
         assert f"observed_velocity={gripper_velocity!r} rad/s" in message
         assert "velocity_abs_delta=" in message
         assert "velocity_abs_tolerance=0.001 rad/s" in message
@@ -988,7 +1216,10 @@ def test_profiled_arm_solver_failure_is_fail_closed_and_closes_capture(monkeypat
     asyncio.run(scenario())
 
 
-def test_profiled_arm_non_same_state_goal_is_planned_but_not_submitted(monkeypatch, tmp_path) -> None:
+def test_profiled_arm_non_same_state_is_revalidated_and_submitted_with_sealed_authority(
+    monkeypatch,
+    tmp_path,
+) -> None:
     async def scenario() -> None:
         plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
         motion = JointMotion(
@@ -999,18 +1230,385 @@ def test_profiled_arm_non_same_state_goal_is_planned_but_not_submitted(monkeypat
             solver_profile="left_curobo",
         )
 
-        with pytest.raises(mission_module.PluginContractError, match="sealed arm-trajectory admission"):
-            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+        )
 
+        assert outcome.positions == (0.6, 0.5)
+        assert outcome.control_observation is not None
+        assert outcome.postprocess_payload is not None
+        assert outcome.postprocess_payload["control_submission"] == "fastsim_sealed_arm_trajectory"
+        assert outcome.postprocess_payload["physical_base_control_submission"] == "none"
         assert solver.requests[0][1].start_state.position == (0.4, 0.5)
         assert solver.requests[0][1].goal_state.position == (0.6, 0.5)
+        assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
+        session = plugin._session
+        assert isinstance(session, _ControlSession)
+        assert len(session.submissions) == 1
+        chunk, handle = session.submissions[0]
+        assert handle is lease.revalidation.submission
+        assert chunk.run_id == lease.view.run_id
+        assert chunk.session_id == lease.view.session_id
+        assert chunk.generation == lease.view.generation
+        assert chunk.tracks[0].resource.entity_id.value == "robots.arm"
+        assert chunk.tracks[0].resource.group.value == "arm"
+        assert chunk.tracks[0].frames[0].axes == ("joint1", "joint2")
+        assert tuple(frame.values for frame in chunk.tracks[0].frames) == (
+            (0.4, 0.5),
+            (0.6, 0.5),
+        )
+        assert set(chunk.tracks[0].frames[0].axes).isdisjoint(
+            {"base_x", "base_y", "base_yaw"}
+        )
+        assert (
+            chunk.provenance.details["fastsim.planning_dependency"]
+            == lease.revalidation.provenance_details
+        )
         assert lease.closed is True
+        assert lease.revalidation.closed is True
         assert [topic for topic, _ in plugin._events.events] == [
             "mission.curobo.locked_state.verified",
             "mission.curobo.alignment.sample",
             "mission.curobo.alignment.artifact",
             "mission.curobo.alignment.alarm",
+            "mission.capture.completed",
+            "mission.curobo.capture.completed",
         ]
+
+    asyncio.run(scenario())
+
+
+def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candidate(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        candidate = PoseEntry(
+            "lift-target",
+            (0.75, -0.2, 1.1),
+            (1.0, 0.0, 0.0, 0.0),
+        )
+        motion = PoseMotion(
+            "lift",
+            MotionKind.POSE,
+            "arm",
+            PoseConfig(
+                PoseSource.INLINE,
+                PoseFrame.WORLD,
+                (candidate,),
+            ),
+            solver_profile="left_curobo",
+        )
+
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+            pose_candidates=(candidate,),
+        )
+
+        assert outcome.positions == (0.6, 0.5)
+        assert outcome.selected_pose_candidate == "lift-target"
+        assert outcome.postprocess_payload is not None
+        assert outcome.postprocess_payload["solver_operation"] == "plan_to_pose"
+        assert outcome.postprocess_payload["selected_pose_candidate"] == "lift-target"
+        assert solver.calls == [
+            "alignment_source",
+            "apply_context",
+            "capture_alignment_facts",
+            "plan_to_pose",
+        ]
+        request = solver.requests[0][1]
+        assert request.goals == (
+            Pose(
+                FrameId("frame.world"),
+                candidate.position,
+                candidate.quaternion,
+            ),
+        )
+        assert request.robot_root == solver.contexts[0][1].robot_root
+        assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
+        session = plugin._session
+        assert isinstance(session, _ControlSession)
+        chunk = session.submissions[0][0]
+        assert chunk.tracks[0].frames[-1].values == (0.6, 0.5)
+        assert chunk.provenance.details["physical_base_control_submission"] == "none"
+        assert lease.closed is True
+        assert lease.revalidation.closed is True
+
+    asyncio.run(scenario())
+
+
+def test_pose_goal_robot_frame_uses_captured_solver_root_not_entity_root(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        planning = lease.view
+        planning.scene_state.entity_states = (
+            SimpleNamespace(
+                entity_id="robots.arm",
+                pose=_pose((100.0, 200.0, 300.0)),
+            ),
+        )
+        candidate = PoseEntry(
+            "robot-relative",
+            (0.1, 0.0, 0.0),
+            (1.0, 0.0, 0.0, 0.0),
+        )
+        motion = PoseMotion(
+            "approach",
+            MotionKind.POSE,
+            "arm",
+            PoseConfig(
+                PoseSource.INLINE,
+                PoseFrame.ROBOT,
+                (candidate,),
+            ),
+            solver_profile="left_curobo",
+        )
+        projection = _projection(solver.source, carrier_yaw=0.0)
+
+        goals = plugin._captured_pose_goals(
+            planning,
+            projection,
+            target,
+            motion,
+            (candidate,),
+        )
+
+        assert goals[0].position == pytest.approx(
+            (
+                _ROOT_POSITION_M[0] + 0.1,
+                _ROOT_POSITION_M[1],
+                _ROOT_POSITION_M[2],
+            )
+        )
+        assert goals[0].position != (100.1, 200.0, 300.0)
+        assert goals[0].frame_id == FrameId("frame.world")
+
+    asyncio.run(scenario())
+
+
+def test_pose_goal_ee_frame_uses_captured_world_transform(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        planning = lease.view
+        quaternion = _yaw_quaternion_wxyz(math.pi * 0.5)
+        ee_frame_id = "frames.robots.arm.ee"
+        planning.frame_catalog.frames = (
+            SimpleNamespace(
+                owner_entity_id="robots.arm",
+                kind=FrameKind.EE,
+                name="arm",
+                frame_id=ee_frame_id,
+            ),
+        )
+        planning.frame_transforms = (
+            SimpleNamespace(
+                target_frame="frame.world",
+                source_frame=ee_frame_id,
+                target_T_source=_pose((1.0, 2.0, 3.0), quaternion),
+            ),
+        )
+        candidate = PoseEntry(
+            "ee-relative",
+            (0.1, 0.0, 0.0),
+            (1.0, 0.0, 0.0, 0.0),
+        )
+        motion = PoseMotion(
+            "retreat",
+            MotionKind.POSE,
+            "arm",
+            PoseConfig(
+                PoseSource.INLINE,
+                PoseFrame.EE,
+                (candidate,),
+            ),
+            solver_profile="left_curobo",
+        )
+
+        goals = plugin._captured_pose_goals(
+            planning,
+            _projection(solver.source),
+            target,
+            motion,
+            (candidate,),
+        )
+
+        assert goals[0].position == pytest.approx((1.0, 2.1, 3.0))
+        assert goals[0].quaternion == pytest.approx(quaternion)
+        assert goals[0].frame_id == FrameId("frame.world")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("pose_frame", "link_name", "expected_position"),
+    (
+        (PoseFrame.OBJECT, None, (1.0, 2.1, 3.0)),
+        (PoseFrame.OBJECT_LINK, "handle", (4.0, 5.1, 6.0)),
+    ),
+)
+def test_pose_goal_is_resolved_from_same_public_capture_object_frame(
+    monkeypatch,
+    tmp_path,
+    pose_frame,
+    link_name,
+    expected_position,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        planning = lease.view
+        yaw = math.pi * 0.5
+        quaternion = _yaw_quaternion_wxyz(yaw)
+        planning.scene_state.entity_states = (
+            *planning.scene_state.entity_states,
+            SimpleNamespace(
+                entity_id="objects.dish",
+                pose=_pose((1.0, 2.0, 3.0), quaternion),
+            ),
+        )
+        planning.scene_catalog.links = (
+            SimpleNamespace(
+                entity_id="objects.dish",
+                authored_name="handle",
+                link_id="links.objects.dish.handle",
+            ),
+        )
+        planning.scene_state.link_states = (
+            *planning.scene_state.link_states,
+            SimpleNamespace(
+                link_id="links.objects.dish.handle",
+                pose=_pose((4.0, 5.0, 6.0), quaternion),
+            ),
+        )
+        plugin._pose_entity_ids = {"dish": "objects.dish"}
+        candidate = PoseEntry(
+            "grasp",
+            (0.1, 0.0, 0.0),
+            (1.0, 0.0, 0.0, 0.0),
+        )
+        motion = PoseMotion(
+            "grasp",
+            MotionKind.POSE,
+            "arm",
+            PoseConfig(
+                PoseSource.INLINE,
+                pose_frame,
+                (candidate,),
+                object="dish",
+                link=link_name,
+            ),
+            solver_profile="left_curobo",
+        )
+
+        goals = plugin._captured_pose_goals(
+            planning,
+            _projection(solver.source),
+            target,
+            motion,
+            (candidate,),
+        )
+
+        assert goals[0].position == pytest.approx(expected_position)
+        assert goals[0].quaternion == pytest.approx(quaternion)
+        assert goals[0].frame_id == FrameId("frame.world")
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_moving_trajectory_rejects_nonstationary_locked_joint_before_submit(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, _solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            gripper_velocity=2.0e-3,
+            locked_joints={"gripper_leader": -0.7},
+        )
+        motion = JointMotion(
+            "reject-moving-lock",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.6},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match="non-carrier locked joint to be stationary",
+        ):
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=1,
+            )
+
+        session = plugin._session
+        assert isinstance(session, _ControlSession)
+        assert session.submissions == []
+        assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
+        assert lease.revalidation.closed is True
+        assert lease.closed is True
+        assert "mission.capture.completed" not in [topic for topic, _ in plugin._events.events]
+
+    asyncio.run(scenario())
+
+
+def test_sealed_arm_submit_cancellation_settles_retained_submission_before_propagating() -> None:
+    async def scenario() -> None:
+        plugin = plugin_factory().create(_binding())
+        session = _CancellationSession()
+        task = asyncio.create_task(
+            plugin._submit_sealed_arm_control(
+                session,
+                SimpleNamespace(chunk_id="mission-arm-cancel"),
+                planning_submission=object(),
+                motion_name="lift",
+            )
+        )
+        await session.submit_started.wait()
+        task.cancel()
+        session.submit_release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert session.cancel_calls == [("mission-arm-cancel", 30.0)]
+        assert session.submission.execution.done is True
+        assert session.submission.drained is True
+
+    asyncio.run(scenario())
+
+
+def test_sealed_arm_admission_drain_cancellation_cancels_and_settles_submission() -> None:
+    async def scenario() -> None:
+        plugin = plugin_factory().create(_binding())
+        session = _AdmissionDrainCancellationSession()
+        task = asyncio.create_task(
+            plugin._submit_sealed_arm_control(
+                session,
+                SimpleNamespace(chunk_id="mission-arm-admission-drain"),
+                planning_submission=object(),
+                motion_name="lift",
+            )
+        )
+        await session.submission.drain_started.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert session.cancel_calls == [("mission-arm-admission-drain", 30.0)]
+        assert session.submission.execution.done is True
+        assert session.submission.drained is True
 
     asyncio.run(scenario())
 

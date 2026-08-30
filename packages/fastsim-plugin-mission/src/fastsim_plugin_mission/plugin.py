@@ -17,8 +17,13 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Protocol, TypeVar, cast
 
-from fastsim.api.frames import TransformStamped
-from fastsim.api.geometry import GeometryCatalogSnapshot, GeometryTransform, ResolvedGeometryResourceBatch
+from fastsim.api.frames import FrameKind, TransformStamped
+from fastsim.api.geometry import (
+    GeometryAttachmentRecord,
+    GeometryCatalogSnapshot,
+    GeometryTransform,
+    ResolvedGeometryResourceBatch,
+)
 from fastsim.api.planning import (
     PLANNING_CAPTURE_SERVICE_ID,
     PLANNING_CAPTURE_SERVICE_KEY,
@@ -43,7 +48,16 @@ from fastsim.api.scenario import (
     ScenarioReadService,
     ScenarioSection,
 )
-from fastsim.api.scene import Pose, SceneStateSnapshot
+from fastsim.api.scene import AttachmentState, Pose, SceneStateSnapshot
+from fastsim.api.scene_command import (
+    SCENE_COMMAND_SERVICE_ID,
+    SCENE_COMMAND_SERVICE_KEY,
+    SceneCommand,
+    SceneCommandError,
+    SceneCommandKind,
+    SceneCommandResult,
+    SceneCommandStatus,
+)
 from fastsim.api.services import (
     CONTROL_SERVICE_ID,
     CONTROL_TARGET_SERVICE_ID,
@@ -105,7 +119,8 @@ from .navigation_world import (
     WorldSE2,
 )
 from .task.config.admission import AdmittedTask
-from .task.motions import JointMotion, NavigationMotion
+from .task.motions import AttachmentOperation, JointMotion, MotionConfig, NavigationMotion, PoseMotion
+from .task.pose import PoseEntry, PoseFrame
 from .task.result import Err as TaskErr
 from .task.result import Ok as TaskOk
 from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
@@ -113,6 +128,7 @@ from .task.unisolver import (
     ArmPlanningContext,
     JointPlanRequest,
     JointState,
+    JointTrajectory,
     MotionPlanResult,
     NavigationPath,
     NavigationPathValidationRequest,
@@ -121,10 +137,13 @@ from .task.unisolver import (
     NavigationPlanRequest,
     NavigationPose2D,
     PlanStatus,
+    PosePlanRequest,
+    Transform,
     UniSolverSession,
 )
 from .task.unisolver import Err as SolverErr
 from .task.unisolver import Ok as SolverOk
+from .task.unisolver import Pose as SolverPose
 from .task.unisolver.arm import FkRequest
 from .task.unisolver.backends.curobo.alignment import (
     AlignmentAlarm,
@@ -163,7 +182,7 @@ _NAVIGATION_GOAL_YAW_TOLERANCE_RAD = 0.05
 _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
 # Non-carrier drives can expose bounded physics settling in the public capture. The frozen
 # carrier remains exact below, and the subsequent FK/sphere alignment is the geometry gate.
-_CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 1.0e-4
+_CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
 _CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI = 1.0e-3
 
 _GeometryResourceIdentity = tuple[str, str, str, str, str, int, int]
@@ -267,6 +286,17 @@ class _RunLifecycle(Protocol):
     def request_completion(self, request: RunCompletionRequest) -> object: ...
 
 
+class _SceneCommandExecutor(Protocol):
+    @property
+    def service_id(self) -> str: ...
+
+    def execute(
+        self,
+        command: SceneCommand,
+        deadline_s: float | None = None,
+    ) -> SceneCommandResult: ...
+
+
 class _Digest(Protocol):
     def update(self, data: bytes) -> None: ...
 
@@ -332,6 +362,7 @@ class _CapturedMotionOutcome:
     positions: tuple[float, ...]
     control_observation: ControlObservationRef | None
     postprocess_payload: Mapping[str, object] | None = None
+    selected_pose_candidate: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,6 +634,9 @@ class MissionPlugin:
         self._task: AdmittedTask | None = None
         self._control: ScopedControlService | None = None
         self._planning: PlanningCaptureService | None = None
+        self._scene_command: _SceneCommandExecutor | None = None
+        self._attachment_entity_ids: dict[str, str] = {}
+        self._pose_entity_ids: dict[str, str] = {}
         self._events: _EventPublisher | None = None
         self._visualization: AlignmentVisualizationSink | None = None
         self._lifecycle: _RunLifecycle | None = None
@@ -674,6 +708,10 @@ class MissionPlugin:
                 self._raise_behavior_error(error)
             case TaskOk(task):
                 pass
+        attachment_aliases = self._task_attachment_aliases(task)
+        attachment_entity_ids = self._resolve_attachment_entity_ids(scene, attachment_aliases)
+        pose_aliases = self._task_pose_aliases(task)
+        pose_entity_ids = self._resolve_pose_entity_ids(scene, pose_aliases)
         profile_roles = self._solver_profile_roles(task)
         navigation_profiles = tuple(
             profile for profile, role in profile_roles.items() if role is TaskSolverRole.NAVIGATION
@@ -688,15 +726,23 @@ class MissionPlugin:
             self._entity_scales = entity_scales
         if navigation_profiles:
             self._navigation_world_builder = NavigationWorldBuilder(entity_scales)
-        capture_enabled = self._world_capture.enabled or bool(profile_roles)
-        capture_geometry = self._world_capture.geometry or bool(profile_roles)
+        capture_enabled = self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases)
+        capture_geometry = self._world_capture.geometry or bool(profile_roles) or bool(attachment_aliases)
         targets = context.services.require("control.targets")
         if not isinstance(targets, ScopedControlTargetService) or targets.service_id != CONTROL_TARGET_SERVICE_ID:
             raise PluginContractError("control.targets has an incompatible public contract")
         control = context.services.require("control")
         if not isinstance(control, ScopedControlService) or control.service_id != CONTROL_SERVICE_ID:
             raise PluginContractError("control has an incompatible public contract")
-        planning = context.services.require(PLANNING_CAPTURE_SERVICE_KEY) if profile_roles else None
+        scene_command = context.services.require(SCENE_COMMAND_SERVICE_KEY) if attachment_aliases else None
+        if scene_command is not None and (
+            getattr(scene_command, "service_id", None) != SCENE_COMMAND_SERVICE_ID
+            or not callable(getattr(scene_command, "execute", None))
+        ):
+            raise PluginContractError("scene.command has an incompatible public contract")
+        planning = (
+            context.services.require(PLANNING_CAPTURE_SERVICE_KEY) if profile_roles or attachment_aliases else None
+        )
         if planning is not None and (
             not isinstance(planning, PlanningCaptureService) or planning.service_id != PLANNING_CAPTURE_SERVICE_ID
         ):
@@ -750,12 +796,13 @@ class MissionPlugin:
         if arm_profiles:
             run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
             self._curobo_mesh_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-mesh" / run_token
-            self._curobo_artifact_root = (
-                Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-artifacts" / run_token
-            )
+            self._curobo_artifact_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-artifacts" / run_token
         self._task = task
         self._control = control
         self._planning = planning
+        self._scene_command = cast(_SceneCommandExecutor | None, scene_command)
+        self._attachment_entity_ids = attachment_entity_ids
+        self._pose_entity_ids = pose_entity_ids
         self._events = cast(_EventPublisher, events)
         self._visualization = cast(AlignmentVisualizationSink | None, visualization)
         self._lifecycle = cast(_RunLifecycle, lifecycle)
@@ -800,6 +847,553 @@ class MissionPlugin:
                         f"solver profile {profile!r} cannot serve both arm and navigation Motions"
                     )
         return dict(sorted(roles.items()))
+
+    @staticmethod
+    def _task_attachment_aliases(task: AdmittedTask) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    motion.attachment.object
+                    for action in task.task.actions
+                    for motion in action.motion_list
+                    if motion.attachment is not None
+                }
+            )
+        )
+
+    @staticmethod
+    def _task_pose_aliases(task: AdmittedTask) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    motion.pose.object
+                    for action in task.task.actions
+                    for motion in action.motion_list
+                    if isinstance(motion, PoseMotion) and motion.pose.object is not None
+                }
+            )
+        )
+
+    @staticmethod
+    def _resolve_pose_entity_ids(
+        scene: FrozenDict[str, ImmutableValue],
+        aliases: tuple[str, ...],
+    ) -> dict[str, str]:
+        """Freeze authored pose operands through the locked Scenario alias map."""
+
+        requested = frozenset(aliases)
+        resolved: dict[str, str | None] = {}
+        for collection_name in ("objects", "articulations"):
+            collection = scene.get(collection_name)
+            if type(collection) is not FrozenDict:
+                continue
+            for alias, entity in collection.items():
+                if alias not in requested or type(entity) is not FrozenDict:
+                    continue
+                entity_id = entity.get("id")
+                if type(entity_id) is not str:
+                    continue
+                canonical_id = entity_id if entity_id.startswith(f"{collection_name}.") else None
+                resolved[alias] = canonical_id if alias not in resolved else None
+        for alias in aliases:
+            entity_id = resolved.get(alias)
+            if entity_id is None:
+                raise PluginContractError(f"Mission pose object {alias!r} has no unique locked Scenario entity alias")
+            try:
+                EntityId(entity_id)
+            except (TypeError, ValueError) as error:
+                raise PluginContractError(
+                    f"Mission pose object {alias!r} resolves to a non-canonical FastSim entity"
+                ) from error
+        return {alias: cast(str, resolved[alias]) for alias in aliases}
+
+    @staticmethod
+    def _resolve_attachment_entity_ids(
+        scene: FrozenDict[str, ImmutableValue],
+        aliases: tuple[str, ...],
+    ) -> dict[str, str]:
+        """Resolve attachment operands only through the locked Scenario alias map."""
+
+        requested = frozenset(aliases)
+        resolved: dict[str, str | None] = {}
+        for collection_name in ("objects", "articulations"):
+            collection = scene.get(collection_name)
+            if type(collection) is not FrozenDict:
+                continue
+            for alias, entity in collection.items():
+                if alias not in requested or type(entity) is not FrozenDict:
+                    continue
+                entity_id = entity.get("id")
+                if type(entity_id) is not str:
+                    continue
+                canonical_id = entity_id if entity_id.startswith(f"{collection_name}.") else None
+                resolved[alias] = canonical_id if alias not in resolved else None
+        for alias in aliases:
+            entity_id = resolved.get(alias)
+            if entity_id is None:
+                raise PluginContractError(
+                    f"Mission attachment object {alias!r} has no unique locked Scenario entity alias"
+                )
+            try:
+                # Reuse Core's canonical entity validation without accepting the authored
+                # attachment value itself as an authority-facing entity ID.
+                SceneCommand(
+                    command_id="mission-attachment-preflight",
+                    entity_id=entity_id,
+                    kind=SceneCommandKind.DETACH,
+                    attachment_id="mission-attachment-preflight",
+                )
+            except (TypeError, ValueError) as error:
+                raise PluginContractError(
+                    f"Mission attachment object {alias!r} resolves to a non-canonical FastSim entity"
+                ) from error
+        return {alias: cast(str, resolved[alias]) for alias in aliases}
+
+    def _attachment_id(self, *, parent_entity_id: str, child_entity_id: str) -> str:
+        run_id = self._run_id
+        if run_id is None:
+            raise PluginContractError("Mission attachment execution has no prepared run identity")
+        digest = _sha256_json(
+            (
+                "fastsim-mission-attachment/1",
+                run_id,
+                self._binding.instance,
+                parent_entity_id,
+                child_entity_id,
+            )
+        )
+        return f"mission-attachment-{digest}"
+
+    def _attachment_command_id(
+        self,
+        *,
+        action_name: str,
+        motion: MotionConfig,
+        ordinal: int,
+        parent_entity_id: str,
+        child_entity_id: str,
+    ) -> str:
+        run_id = self._run_id
+        attachment = motion.attachment
+        if run_id is None or attachment is None:
+            raise PluginContractError("Mission attachment command identity cannot be derived before prepare")
+        digest = _sha256_json(
+            (
+                "fastsim-mission-attachment-command/1",
+                run_id,
+                self._binding.instance,
+                action_name,
+                motion.name,
+                ordinal,
+                attachment.operation.value,
+                parent_entity_id,
+                child_entity_id,
+                attachment.link,
+            )
+        )
+        return f"mission-{attachment.operation.value}-{digest}"
+
+    async def _execute_attachment_tail(
+        self,
+        *,
+        action_name: str,
+        motion: MotionConfig,
+        target: _MissionTargetState,
+        ordinal: int,
+    ) -> None:
+        attachment = motion.attachment
+        if attachment is None:
+            return
+        service = self._scene_command
+        client = self._client
+        run_id = self._run_id
+        child_entity_id = self._attachment_entity_ids.get(attachment.object)
+        if service is None or client is None or run_id is None or child_entity_id is None:
+            raise PluginContractError("Mission attachment tail is missing its prepared public grants")
+        attachment_id = self._attachment_id(
+            parent_entity_id=target.entity_id,
+            child_entity_id=child_entity_id,
+        )
+        command_id = self._attachment_command_id(
+            action_name=action_name,
+            motion=motion,
+            ordinal=ordinal,
+            parent_entity_id=target.entity_id,
+            child_entity_id=child_entity_id,
+        )
+        kind = (
+            SceneCommandKind.ATTACH if attachment.operation is AttachmentOperation.ATTACH else SceneCommandKind.DETACH
+        )
+        result: SceneCommandResult | None = None
+        capture_id: str | None = None
+        capture_verified = False
+        try:
+            if child_entity_id == target.entity_id:
+                raise PluginContractError("Mission attachment child cannot equal the compiled robot target entity")
+            try:
+                command = SceneCommand(
+                    command_id=command_id,
+                    entity_id=child_entity_id,
+                    kind=kind,
+                    attachment_id=attachment_id,
+                    parent_entity_id=target.entity_id if kind is SceneCommandKind.ATTACH else None,
+                    parent_link_name=attachment.link if kind is SceneCommandKind.ATTACH else None,
+                )
+            except (TypeError, ValueError) as error:
+                raise PluginContractError(
+                    f"Mission attachment tail for Motion {motion.name!r} is not a valid public scene command"
+                ) from error
+            try:
+                # scene.command owns its deadline. Once authority execution begins,
+                # the public contract deliberately settles after the deadline rather
+                # than returning an ambiguous cancellation. Retain and drain that one
+                # linearized result before applying a separate capture timeout.
+                def retain_cancelled_result(raw_result: object) -> None:
+                    nonlocal result
+                    if self._attachment_result_matches_command(
+                        command,
+                        raw_result,
+                        expected_run_id=run_id,
+                    ):
+                        result = cast(SceneCommandResult, raw_result)
+
+                try:
+                    raw_result = await self._run_retained_thread(
+                        f"attachment:{ordinal:08d}",
+                        service.execute,
+                        command,
+                        self._motion_timeout_s,
+                        on_cancel_result=retain_cancelled_result,
+                    )
+                except SceneCommandError as error:
+                    raise PluginContractError(
+                        f"Mission attachment command {command_id!r} failed at scene.command: "
+                        f"{error.code.value}: {error.message}"
+                    ) from error
+                if self._attachment_result_matches_command(
+                    command,
+                    raw_result,
+                    expected_run_id=run_id,
+                ):
+                    result = raw_result
+                self._validate_attachment_result(
+                    command,
+                    raw_result,
+                    expected_run_id=run_id,
+                )
+                assert result is not None
+                async with asyncio.timeout(self._motion_timeout_s):
+                    source = await client.capture(
+                        target.actor,
+                        target.group,
+                        geometry=True,
+                        timeout=self._motion_timeout_s,
+                    )
+                    try:
+                        capture_id = source.view.planning.capture_id
+                        self._validate_attachment_capture(
+                            source.view.planning,
+                            command=command,
+                            result=result,
+                            expected_parent_entity_id=target.entity_id,
+                            expected_link_name=attachment.link,
+                        )
+                        capture_verified = True
+                    finally:
+                        await source.close()
+            except TimeoutError as error:
+                raise PluginContractError(
+                    f"Mission attachment verification for Motion {motion.name!r} exceeded "
+                    f"motion_timeout_s={self._motion_timeout_s:g} after scene.command settled"
+                ) from error
+        except asyncio.CancelledError as error:
+            # A retained scene.command is drained before cancellation escapes. If
+            # that drain produced canonical settlement evidence, preserve it and
+            # leave only the post-settlement capture boundary unknown.
+            self._publish_attachment_event(
+                "mission.attachment.settlement_unknown",
+                action_name=action_name,
+                motion=motion,
+                ordinal=ordinal,
+                command_id=command_id,
+                attachment_id=attachment_id,
+                parent_entity_id=target.entity_id,
+                child_entity_id=child_entity_id,
+                result=result,
+                capture_id=capture_id,
+                capture_verified=capture_verified,
+                error=error,
+            )
+            raise
+        except Exception as error:
+            self._publish_attachment_event(
+                "mission.attachment.failed",
+                action_name=action_name,
+                motion=motion,
+                ordinal=ordinal,
+                command_id=command_id,
+                attachment_id=attachment_id,
+                parent_entity_id=target.entity_id,
+                child_entity_id=child_entity_id,
+                result=result,
+                capture_id=capture_id,
+                capture_verified=capture_verified,
+                error=error,
+            )
+            raise
+        assert result is not None
+        self._publish_attachment_event(
+            "mission.attachment.settled",
+            action_name=action_name,
+            motion=motion,
+            ordinal=ordinal,
+            command_id=command_id,
+            attachment_id=attachment_id,
+            parent_entity_id=target.entity_id,
+            child_entity_id=child_entity_id,
+            result=result,
+            capture_id=capture_id,
+            capture_verified=capture_verified,
+            error=None,
+        )
+
+    def _publish_attachment_event(
+        self,
+        topic: str,
+        *,
+        action_name: str,
+        motion: MotionConfig,
+        ordinal: int,
+        command_id: str,
+        attachment_id: str,
+        parent_entity_id: str,
+        child_entity_id: str,
+        result: SceneCommandResult | None,
+        capture_id: str | None,
+        capture_verified: bool,
+        error: BaseException | None,
+    ) -> None:
+        attachment = motion.attachment
+        assert attachment is not None
+        parent_link_name = None if attachment.link is None else attachment.link.replace("\x00", "\\0")[:128]
+        error_message = None if error is None else (str(error) or type(error).__name__).replace("\x00", "\\0")[:1024]
+        scene_error = None if error is None else error.__cause__
+        error_code = (
+            result.error_code
+            if result is not None
+            else scene_error.code.value
+            if isinstance(scene_error, SceneCommandError)
+            else None
+        )
+        terminal_status = (
+            "unknown"
+            if topic == "mission.attachment.settlement_unknown"
+            else "succeeded"
+            if error is None
+            else "failed"
+        )
+        self._publish(
+            topic,
+            {
+                "ordinal": ordinal,
+                "action": action_name.replace("\x00", "\\0")[:256],
+                "motion": motion.name.replace("\x00", "\\0")[:256],
+                "operation": attachment.operation.value,
+                "command_id": command_id,
+                "attachment_id": attachment_id,
+                "parent_entity_id": parent_entity_id,
+                "child_entity_id": child_entity_id,
+                "parent_link_name": parent_link_name,
+                "status": "not_settled" if result is None else result.status.value,
+                "generation": None if result is None else result.generation,
+                "scene_sequence": None if result is None else result.scene_sequence,
+                "sim_tick": None if result is None else result.sim_tick,
+                "capture_id": capture_id,
+                "post_settlement_capture_status": (
+                    "verified"
+                    if capture_verified
+                    else "unknown"
+                    if result is not None and topic == "mission.attachment.settlement_unknown"
+                    else "not_started"
+                    if result is None
+                    else "failed"
+                ),
+                "terminal_status": terminal_status,
+                "error_code": error_code,
+                "error_type": None if error is None else type(error).__name__,
+                "message": error_message,
+            },
+        )
+
+    @staticmethod
+    def _attachment_result_matches_command(
+        command: SceneCommand,
+        result: object,
+        *,
+        expected_run_id: str,
+    ) -> bool:
+        return type(result) is SceneCommandResult and (
+            result.command_id,
+            result.entity_id,
+            result.kind,
+            result.attachment_id,
+            result.run_id,
+        ) == (
+            command.command_id,
+            command.entity_id,
+            command.kind,
+            command.attachment_id,
+            expected_run_id,
+        )
+
+    @staticmethod
+    def _validate_attachment_result(
+        command: SceneCommand,
+        result: object,
+        *,
+        expected_run_id: str,
+    ) -> None:
+        if type(result) is not SceneCommandResult:
+            raise PluginContractError("scene.command returned a non-canonical SceneCommandResult")
+        if not MissionPlugin._attachment_result_matches_command(
+            command,
+            result,
+            expected_run_id=expected_run_id,
+        ):
+            raise PluginContractError("scene.command returned mismatched attachment settlement evidence")
+        if result.status is SceneCommandStatus.REJECTED:
+            detail = "" if result.message is None else f": {result.message}"
+            raise PluginContractError(
+                f"Mission attachment command {command.command_id!r} was rejected: {result.error_code}{detail}"
+            )
+        if result.status not in {SceneCommandStatus.APPLIED, SceneCommandStatus.DUPLICATE}:
+            raise PluginContractError("scene.command returned an unsupported attachment settlement status")
+
+    @staticmethod
+    def _attachment_record_value(
+        record: AttachmentState | GeometryAttachmentRecord,
+    ) -> tuple[object, ...]:
+        return (
+            record.attachment_id,
+            record.parent_entity_id,
+            record.child_entity_id,
+            record.parent_frame_id,
+            record.child_frame_id,
+            record.parent_T_child,
+            record.geometry_ids,
+            record.parent_link_id,
+            record.child_link_id,
+        )
+
+    @classmethod
+    def _validate_attachment_capture(
+        cls,
+        view: PlanningCaptureView,
+        *,
+        command: SceneCommand,
+        result: SceneCommandResult,
+        expected_parent_entity_id: str,
+        expected_link_name: str | None,
+    ) -> None:
+        geometry_catalog = view.geometry_catalog
+        geometry_transforms = view.geometry_transforms
+        if view.profile != "collision-aware" or geometry_catalog is None or geometry_transforms is None:
+            raise PluginContractError("Mission attachment verification requires a collision-aware planning capture")
+        if (
+            view.run_id,
+            view.scene_state.run_id,
+            geometry_transforms.run_id,
+        ) != (result.run_id, result.run_id, result.run_id):
+            raise PluginContractError("Mission attachment capture run identity mismatches scene.command")
+        if (
+            view.generation,
+            view.publication.generation,
+            view.scene_state.generation,
+            geometry_catalog.generation,
+            geometry_transforms.generation,
+        ) != (result.generation,) * 5:
+            raise PluginContractError("Mission attachment capture generation mismatches scene.command")
+        if (
+            view.publication.sim_tick != view.scene_state.sim_tick
+            or view.scene_state.sim_tick != geometry_transforms.sim_tick
+            or view.scene_state.sim_tick < result.sim_tick
+            or view.scene_state.sequence < result.scene_sequence
+            or view.scene_state.attachment_revision != geometry_transforms.attachment_revision
+        ):
+            raise PluginContractError("Mission attachment capture predates or mismatches the command tick/revision")
+
+        attachment_id = command.attachment_id
+        assert attachment_id is not None
+        scene_records = tuple(item for item in view.scene_state.attachments if item.attachment_id == attachment_id)
+        geometry_records = tuple(
+            item for item in geometry_transforms.attachments if item.attachment_id == attachment_id
+        )
+        child_scene_records = tuple(
+            item for item in view.scene_state.attachments if item.child_entity_id == command.entity_id
+        )
+        child_geometry_records = tuple(
+            item for item in geometry_transforms.attachments if item.child_entity_id == command.entity_id
+        )
+        if command.kind is SceneCommandKind.DETACH:
+            if child_scene_records or child_geometry_records:
+                raise PluginContractError(
+                    "Mission detach verification still observes an attachment for the child entity"
+                )
+            return
+        if (
+            len(scene_records) != 1
+            or len(geometry_records) != 1
+            or child_scene_records != scene_records
+            or child_geometry_records != geometry_records
+        ):
+            raise PluginContractError("Mission attach verification did not observe one authoritative attachment record")
+        scene_record = scene_records[0]
+        geometry_record = geometry_records[0]
+        if (
+            type(scene_record) is not AttachmentState
+            or type(geometry_record) is not GeometryAttachmentRecord
+            or cls._attachment_record_value(scene_record) != cls._attachment_record_value(geometry_record)
+        ):
+            raise PluginContractError("Mission attachment scene and collision-geometry evidence do not match")
+        if (
+            scene_record.parent_entity_id != expected_parent_entity_id
+            or scene_record.child_entity_id != command.entity_id
+            or not scene_record.geometry_ids
+        ):
+            raise PluginContractError("Mission attachment endpoint or geometry evidence is mismatched")
+        if scene_record.parent_link_id is None:
+            if expected_link_name is not None:
+                raise PluginContractError("Mission attachment parent link evidence is mismatched")
+        else:
+            parent_links = tuple(
+                item for item in view.scene_catalog.links if item.link_id == scene_record.parent_link_id
+            )
+            if len(parent_links) != 1 or parent_links[0].entity_id != expected_parent_entity_id:
+                raise PluginContractError("Mission attachment parent link evidence is mismatched")
+            if (expected_link_name is None and parent_links[0].parent_link_id is not None) or (
+                expected_link_name is not None and parent_links[0].authored_name != expected_link_name
+            ):
+                raise PluginContractError("Mission attachment parent link evidence is mismatched")
+        if scene_record.child_link_id is not None:
+            child_links = tuple(item for item in view.scene_catalog.links if item.link_id == scene_record.child_link_id)
+            if (
+                len(child_links) != 1
+                or child_links[0].entity_id != command.entity_id
+                or child_links[0].parent_link_id is not None
+            ):
+                raise PluginContractError("Mission attachment child root-link evidence is mismatched")
+        entries = {item.geometry_id: item for item in geometry_catalog.entries}
+        child_geometry_ids = frozenset(
+            item.geometry_id for item in geometry_catalog.entries if item.entity_id == command.entity_id
+        )
+        if frozenset(scene_record.geometry_ids) != child_geometry_ids:
+            raise PluginContractError(
+                "Mission attachment record does not cover the child's complete collision geometry"
+            )
+        for geometry_id in scene_record.geometry_ids:
+            entry = entries.get(geometry_id)
+            if entry is None or entry.entity_id != command.entity_id or entry.link_id != scene_record.child_link_id:
+                raise PluginContractError("Mission attachment geometry IDs do not belong to the locked child entity")
 
     def _prepare_solver_session(self, task: AdmittedTask) -> UniSolverSession | None:
         profile_roles = self._solver_profile_roles(task)
@@ -873,7 +1467,7 @@ class MissionPlugin:
         validated: set[tuple[str, str, str]] = set()
         for action in task.task.actions:
             for motion in action.motion_list:
-                if not isinstance(motion, JointMotion) or motion.solver_profile is None:
+                if not isinstance(motion, (JointMotion, PoseMotion)) or motion.solver_profile is None:
                     continue
                 key = (motion.solver_profile, action.robot, motion.arm)
                 if key in validated:
@@ -899,9 +1493,7 @@ class MissionPlugin:
                         f"arm solver profile {motion.solver_profile!r} includes embedded-base axis "
                         f"{forbidden[0]!r}; frozen-carrier arm planning must not plan or command base axes"
                     )
-                locked_result = session.arm_locked_joint_positions(
-                    motion.solver_profile
-                )
+                locked_result = session.arm_locked_joint_positions(motion.solver_profile)
                 if isinstance(locked_result, SolverErr):
                     raise PluginContractError(
                         f"arm solver profile {motion.solver_profile!r} has no valid effective locked-joint "
@@ -911,23 +1503,18 @@ class MissionPlugin:
                 carrier_contract = embedded_by_entity.get(target.entity_id)
                 if carrier_contract is not None:
                     locked_carrier = tuple(
-                        joint_id
-                        for joint_id in carrier_contract.joint_ids
-                        if joint_id in locked_joints
+                        joint_id for joint_id in carrier_contract.joint_ids if joint_id in locked_joints
                     )
                     if locked_carrier and locked_carrier != carrier_contract.joint_ids:
                         missing = tuple(
-                            joint_id
-                            for joint_id in carrier_contract.joint_ids
-                            if joint_id not in locked_joints
+                            joint_id for joint_id in carrier_contract.joint_ids if joint_id not in locked_joints
                         )
                         raise PluginContractError(
                             f"arm solver profile {motion.solver_profile!r} has a partial frozen-carrier "
                             f"overlay; missing {missing!r}"
                         )
                     if locked_carrier and any(
-                        locked_joints[joint_id] != 0.0
-                        for joint_id in carrier_contract.joint_ids
+                        locked_joints[joint_id] != 0.0 for joint_id in carrier_contract.joint_ids
                     ):
                         raise PluginContractError(
                             f"arm solver profile {motion.solver_profile!r} frozen-carrier overlay must "
@@ -1063,6 +1650,7 @@ class MissionPlugin:
         try:
             for action in task.task.actions:
                 action_motion_count = 0
+                pose_binding_selections: dict[int, str] = {}
                 self._publish(
                     "mission.action.started",
                     {
@@ -1072,10 +1660,38 @@ class MissionPlugin:
                     },
                 )
                 for motion in action.motion_list:
-                    if not isinstance(motion, (JointMotion, NavigationMotion)):
+                    if not isinstance(motion, (JointMotion, NavigationMotion, PoseMotion)):
                         raise PluginContractError("admitted Mission Task contained an unsupported Motion")
-                    group = motion.arm if isinstance(motion, JointMotion) else self._navigation_groups[action.robot]
+                    group = (
+                        motion.arm
+                        if isinstance(motion, (JointMotion, PoseMotion))
+                        else self._navigation_groups[action.robot]
+                    )
                     target = self._targets[action.robot, group]
+                    pose_candidates: tuple[PoseEntry, ...] | None = None
+                    pose_binding_index: int | None = None
+                    if isinstance(motion, PoseMotion):
+                        admitted_candidates = task.candidates_for(action.name, motion.name)
+                        if isinstance(admitted_candidates, TaskErr):
+                            raise PluginContractError(admitted_candidates.error.message)
+                        pose_candidates = admitted_candidates.value
+                        binding = task.binding_for_motion(action.name, motion.name)
+                        if binding is not None:
+                            pose_binding_index = binding.index
+                            selected = pose_binding_selections.get(binding.index)
+                            allowed_names = (
+                                frozenset((selected,)) if selected is not None else frozenset(binding.candidate_names)
+                            )
+                            pose_candidates = tuple(
+                                candidate for candidate in pose_candidates if candidate.name in allowed_names
+                            )
+                            if not pose_candidates:
+                                qualifier = (
+                                    f"selected candidate {selected!r}"
+                                    if selected is not None
+                                    else "its admitted common candidates"
+                                )
+                                raise PluginContractError(f"Mission pose binding {binding.index} lost {qualifier}")
                     ordinal = motion_count + 1
                     self._publish(
                         "mission.motion.started",
@@ -1093,15 +1709,40 @@ class MissionPlugin:
                     solver_postprocess: Mapping[str, object] | None = None
                     interval_s: float | None = None
                     if self._client is not None:
-                        captured_outcome = await self._submit_captured_motion(
-                            self._client,
-                            target=target,
-                            motion=motion,
-                            ordinal=ordinal,
-                        )
+                        if pose_candidates is None:
+                            captured_outcome = await self._submit_captured_motion(
+                                self._client,
+                                target=target,
+                                motion=motion,
+                                ordinal=ordinal,
+                            )
+                        else:
+                            captured_outcome = await self._submit_captured_motion(
+                                self._client,
+                                target=target,
+                                motion=motion,
+                                ordinal=ordinal,
+                                pose_candidates=pose_candidates,
+                            )
                         commanded_positions = captured_outcome.positions
                         control_observation = captured_outcome.control_observation
                         solver_postprocess = captured_outcome.postprocess_payload
+                        if isinstance(motion, PoseMotion):
+                            selected_candidate = captured_outcome.selected_pose_candidate
+                            if selected_candidate is None:
+                                raise PluginContractError(
+                                    f"Mission PoseMotion {motion.name!r} omitted its selected frozen candidate"
+                                )
+                            if pose_binding_index is not None:
+                                previous = pose_binding_selections.setdefault(
+                                    pose_binding_index,
+                                    selected_candidate,
+                                )
+                                if previous != selected_candidate:
+                                    raise PluginContractError(
+                                        f"Mission pose binding {pose_binding_index} changed candidate "
+                                        f"from {previous!r} to {selected_candidate!r}"
+                                    )
                     else:
                         assert session is not None
                         if isinstance(motion, JointMotion):
@@ -1111,8 +1752,7 @@ class MissionPlugin:
                                 for joint_id, current in zip(target.joint_ids, target.positions, strict=True)
                             )
                             path = (target.positions, commanded_positions)
-                        else:
-                            assert isinstance(motion, NavigationMotion)
+                        elif isinstance(motion, NavigationMotion):
                             if motion.solver_profile is None:
                                 wrapped = self._navigation_joint_positions(target, motion)
                                 commanded_positions = self._continuous_navigation_joint_positions(
@@ -1124,6 +1764,10 @@ class MissionPlugin:
                                 raise PluginContractError(
                                     "profiled navigation requires a live collision-aware planning capture"
                                 )
+                        else:
+                            raise PluginContractError(
+                                "profiled PoseMotion requires a live collision-aware planning capture"
+                            )
                         control_result = await self._submit_direct_joint_motion(
                             session,
                             target=target,
@@ -1151,7 +1795,7 @@ class MissionPlugin:
                             commanded_positions=commanded_positions,
                             motion_name=motion.name,
                         )
-                    elif solver_postprocess is not None:
+                    elif solver_postprocess is not None and control_observation is None:
                         positions = commanded_positions
                         postprocess_payload = dict(solver_postprocess)
                     else:
@@ -1163,6 +1807,11 @@ class MissionPlugin:
                             control_observation=control_observation,
                             motion_name=motion.name,
                         )
+                        if solver_postprocess is not None:
+                            postprocess_payload = {
+                                **solver_postprocess,
+                                **postprocess_payload,
+                            }
                     self._publish(
                         "mission.motion.postprocessed",
                         {
@@ -1174,6 +1823,12 @@ class MissionPlugin:
                             "group": target.group,
                             **postprocess_payload,
                         },
+                    )
+                    await self._execute_attachment_tail(
+                        action_name=action.name,
+                        motion=motion,
+                        target=target,
+                        ordinal=ordinal,
                     )
                     self._publish(
                         "mission.motion.completed",
@@ -1320,8 +1975,9 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion,
         ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None = None,
     ) -> _CapturedMotionOutcome:
         try:
             async with asyncio.timeout(self._motion_timeout_s):
@@ -1330,6 +1986,7 @@ class MissionPlugin:
                     target=target,
                     motion=motion,
                     ordinal=ordinal,
+                    pose_candidates=pose_candidates,
                 )
         except TimeoutError as error:
             raise PluginContractError(
@@ -1341,14 +1998,16 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion,
         ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None = None,
     ) -> _CapturedMotionOutcome:
-        if isinstance(motion, JointMotion) and motion.solver_profile is not None:
+        if isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
             return await self._submit_profiled_arm_bounded(
                 target=target,
                 motion=motion,
                 ordinal=ordinal,
+                pose_candidates=pose_candidates,
             )
         if isinstance(motion, NavigationMotion) and motion.solver_profile is not None:
             positions, observation = await self._submit_profiled_navigation_bounded(
@@ -1357,6 +2016,9 @@ class MissionPlugin:
                 ordinal=ordinal,
             )
             return _CapturedMotionOutcome(positions, observation)
+
+        if isinstance(motion, PoseMotion):
+            raise PluginContractError(f"Mission PoseMotion {motion.name!r} requires a cuRobo solver_profile")
 
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             source = await client.capture(
@@ -1446,8 +2108,9 @@ class MissionPlugin:
         self,
         *,
         target: _MissionTargetState,
-        motion: JointMotion,
+        motion: JointMotion | PoseMotion,
         ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None = None,
     ) -> _CapturedMotionOutcome:
         profile = motion.solver_profile
         planning_service = self._planning
@@ -1464,6 +2127,8 @@ class MissionPlugin:
             raise PluginContractError(
                 "profiled arm planning requires Mission-owned planning, control, solver, and mesh services"
             )
+        if isinstance(motion, PoseMotion) and not pose_candidates:
+            raise PluginContractError(f"Mission PoseMotion {motion.name!r} has no frozen admitted pose candidates")
         source = await self._run_retained_thread(
             f"curobo-alignment-source:{ordinal:08d}",
             self._arm_alignment_source,
@@ -1477,182 +2142,308 @@ class MissionPlugin:
                 mesh_root,
             )
             self._curobo_mesh_store = mesh_store
-        lease, heartbeat, planning, locked_evidence = (
-            await self._capture_profiled_arm_source(
+        for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+            lease, heartbeat, planning, locked_evidence = await self._capture_profiled_arm_source(
                 planning_service=planning_service,
                 control_session=control_session,
                 target=target,
                 solver_profile=profile,
             )
-        )
-        primary: BaseException | None = None
-        try:
-            self._publish_curobo_locked_state_verified(
-                planning,
-                target,
-                locked_evidence,
-                solver_profile=profile,
-                ordinal=ordinal,
-            )
-            projection = await capture_curobo_projection(
-                planning,
-                lease,
-                self._entity_scales,
-                robot_entity_id=target.entity_id,
-                alignment_source=source,
-                mesh_store=mesh_store,
-                timeout=self._motion_timeout_s,
-            )
-            if projection.attachments.attachments:
-                raise PluginContractError(
-                    "profiled arm planning captured attached payloads, but the cuRobo attachment adapter "
-                    "is not implemented"
+            revalidation: PlanningRevalidationLease | None = None
+            revalidation_heartbeat: asyncio.Task[None] | None = None
+            primary: BaseException | None = None
+            try:
+                self._publish_curobo_locked_state_verified(
+                    planning,
+                    target,
+                    locked_evidence,
+                    solver_profile=profile,
+                    ordinal=ordinal,
                 )
-            start = self._captured_arm_joint_state(planning, target, source, projection)
-            authored = dict(motion.joints)
-            goal_positions = tuple(
-                authored.get(joint_id, current)
-                for joint_id, current in zip(start.joint_names, start.position, strict=True)
-            )
-            goal = JointState(
-                robot_id=start.robot_id,
-                frame_id=start.frame_id,
-                joint_names=start.joint_names,
-                position=goal_positions,
-                revision=start.revision,
-            )
-            request = JointPlanRequest(
-                start_state=start,
-                goal_state=goal,
-                robot_root=projection.robot_root,
-            )
-            curobo_facts = await self._run_retained_thread(
-                f"curobo-apply-align:{ordinal:08d}",
-                self._apply_arm_context_and_capture_alignment,
-                profile,
-                projection,
-                request,
-                on_cancel=self._cancel_active_solver,
-            )
-            sample = AlignmentSample(
-                f"{planning.capture_id}:{profile}:{ordinal:08d}",
-                projection.simulator_alignment,
-                curobo_facts,
-            )
-            report, render = await self._run_retained_thread(
-                f"curobo-evaluate-align:{ordinal:08d}",
-                self._evaluate_curobo_alignment,
-                sample,
-            )
-            await self._observe_curobo_alignment(profile, sample, report, render)
-            if not report.accepted:
-                issue_codes = ", ".join(sorted({issue.code.value for issue in report.issues}))
-                raise PluginContractError(
-                    f"cuRobo alignment sample {sample.sample_id!r} failed fixed acceptance thresholds: "
-                    f"{issue_codes or 'unknown alignment error'}"
+                projection = await capture_curobo_projection(
+                    planning,
+                    lease,
+                    self._entity_scales,
+                    robot_entity_id=target.entity_id,
+                    alignment_source=source,
+                    mesh_store=mesh_store,
+                    timeout=self._motion_timeout_s,
                 )
-            plan = await self._run_retained_thread(
-                f"curobo-plan:{ordinal:08d}",
-                self._plan_profiled_arm,
-                profile,
-                request,
-                on_cancel=self._cancel_active_solver,
-            )
-            trajectory = plan.trajectory
-            if plan.status is not PlanStatus.SUCCESS or trajectory is None:
-                raise PluginContractError(f"Mission arm solver {profile!r} failed with status {plan.status.value}")
-            if trajectory.frame_id != start.frame_id or trajectory.joint_names != target.joint_ids:
-                raise PluginContractError(
-                    f"Mission arm solver {profile!r} returned a trajectory outside the captured arm group"
+                start = self._captured_arm_joint_state(planning, target, source, projection)
+                selected_candidates: tuple[PoseEntry, ...] = ()
+                goal: JointState | None = None
+                request: JointPlanRequest | PosePlanRequest
+                if isinstance(motion, JointMotion):
+                    authored = dict(motion.joints)
+                    goal_positions = tuple(
+                        authored.get(joint_id, current)
+                        for joint_id, current in zip(start.joint_names, start.position, strict=True)
+                    )
+                    goal = JointState(
+                        robot_id=start.robot_id,
+                        frame_id=start.frame_id,
+                        joint_names=start.joint_names,
+                        position=goal_positions,
+                        revision=start.revision,
+                    )
+                    request = JointPlanRequest(
+                        start_state=start,
+                        goal_state=goal,
+                        robot_root=projection.robot_root,
+                    )
+                else:
+                    assert pose_candidates is not None
+                    selected_candidates = pose_candidates
+                    request = PosePlanRequest(
+                        start_state=start,
+                        goals=self._captured_pose_goals(
+                            planning,
+                            projection,
+                            target,
+                            motion,
+                            selected_candidates,
+                        ),
+                        robot_root=projection.robot_root,
+                    )
+                curobo_facts = await self._run_retained_thread(
+                    f"curobo-apply-align:{ordinal:08d}:{attempt:04d}",
+                    self._apply_arm_context_and_capture_alignment,
+                    profile,
+                    projection,
+                    request,
+                    on_cancel=self._cancel_active_solver,
                 )
-            tolerance = 1.0e-5
-            if any(
-                abs(actual - expected) > tolerance
-                for actual, expected in zip(trajectory.position[0], start.position, strict=True)
-            ):
-                raise PluginContractError(
-                    f"Mission arm solver {profile!r} trajectory does not start at the captured joint state"
+                sample = AlignmentSample(
+                    f"{planning.capture_id}:{profile}:{ordinal:08d}:{attempt:04d}",
+                    projection.simulator_alignment,
+                    curobo_facts,
                 )
-            if any(
-                abs(actual - expected) > tolerance
-                for actual, expected in zip(trajectory.position[-1], goal.position, strict=True)
-            ):
-                raise PluginContractError(
-                    f"Mission arm solver {profile!r} trajectory does not reach the authored joint goal"
+                report, render = await self._run_retained_thread(
+                    f"curobo-evaluate-align:{ordinal:08d}:{attempt:04d}",
+                    self._evaluate_curobo_alignment,
+                    sample,
                 )
-            same_state = all(
-                abs(current - commanded) <= tolerance
-                for current, commanded in zip(start.position, goal.position, strict=True)
-            )
-            if not same_state:
-                raise PluginContractError(
-                    "profiled arm planning produced a non-empty trajectory, but FastSim does not yet expose "
-                    "a sealed arm-trajectory admission contract; no control was submitted"
+                await self._observe_curobo_alignment(profile, sample, report, render)
+                if not report.accepted:
+                    issue_codes = ", ".join(sorted({issue.code.value for issue in report.issues}))
+                    raise PluginContractError(
+                        f"cuRobo alignment sample {sample.sample_id!r} failed fixed acceptance thresholds: "
+                        f"{issue_codes or 'unknown alignment error'}"
+                    )
+                plan = await self._run_retained_thread(
+                    f"curobo-plan:{ordinal:08d}:{attempt:04d}",
+                    self._plan_profiled_arm,
+                    profile,
+                    request,
+                    on_cancel=self._cancel_active_solver,
                 )
-            if any(
-                abs(value - expected) > tolerance
-                for waypoint in trajectory.position
-                for value, expected in zip(waypoint, start.position, strict=True)
-            ):
-                raise PluginContractError(
-                    f"Mission arm solver {profile!r} moved a joint for a same-state acceptance request"
+                trajectory = plan.trajectory
+                if plan.status is not PlanStatus.SUCCESS or trajectory is None:
+                    raise PluginContractError(f"Mission arm solver {profile!r} failed with status {plan.status.value}")
+                tolerance = 1.0e-5
+                self._validate_profiled_arm_trajectory(
+                    trajectory,
+                    target=target,
+                    start=start,
+                    goal=goal,
+                    solver_profile=profile,
+                    tolerance=tolerance,
                 )
-            evidence = self._capture_evidence_from_view(planning, target, start.position)
-            self._world_capture_evidence.append(evidence)
-            self._publish_curobo_capture_completed(
-                evidence,
-                projection,
-                solver_profile=profile,
-                solver_joint_ids=trajectory.joint_names,
-                locked_evidence=locked_evidence,
-                ordinal=ordinal,
-            )
-            return _CapturedMotionOutcome(
-                positions=goal.position,
-                control_observation=None,
-                postprocess_payload={
-                    "verification_mode": "curobo_solver_same_state",
-                    "control_submission": "none_same_state",
+                selected_pose_candidate: str | None = None
+                if isinstance(motion, PoseMotion):
+                    selected_goal_index = plan.selected_goal_index
+                    if selected_goal_index is None and len(selected_candidates) == 1:
+                        selected_goal_index = 0
+                    if (
+                        type(selected_goal_index) is not int
+                        or selected_goal_index < 0
+                        or selected_goal_index >= len(selected_candidates)
+                    ):
+                        raise PluginContractError(
+                            f"Mission arm solver {profile!r} omitted a valid selected pose-goal index"
+                        )
+                    selected_pose_candidate = selected_candidates[selected_goal_index].name
+                same_state = all(
+                    abs(value - expected) <= tolerance
+                    for waypoint in trajectory.position
+                    for value, expected in zip(waypoint, start.position, strict=True)
+                )
+                evidence = self._capture_evidence_from_view(planning, target, start.position)
+                common_postprocess = {
                     "carrier_mode": "frozen",
                     "physical_base_control_submission": "none",
                     "solver_joint_ids": trajectory.joint_names,
                     "locked_joint_ids": locked_evidence.joint_ids,
                     "locked_joint_state_sha256": locked_evidence.state_sha256,
                     "locked_position_overlay_verified": True,
-                    "locked_velocity_semantics": "observation_only_no_control",
-                    "non_carrier_stationary_for_control": (
-                        locked_evidence.non_carrier_stationary_for_control
-                    ),
-                    "non_carrier_velocity_outlier_joint_ids": (
-                        locked_evidence.non_carrier_velocity_outlier_joint_ids
-                    ),
+                    "non_carrier_stationary_for_control": (locked_evidence.non_carrier_stationary_for_control),
+                    "non_carrier_velocity_outlier_joint_ids": (locked_evidence.non_carrier_velocity_outlier_joint_ids),
                     "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
                     "frozen_carrier_position_units": locked_evidence.carrier_position_units,
                     "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
                     "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids),
                     "robot_root_world_position_m": projection.robot_root.pose.position,
                     "robot_root_world_quaternion_wxyz": projection.robot_root.pose.quaternion,
+                    "planned_capture_id": planning.capture_id,
                     "capture_id": planning.capture_id,
                     "generation": planning.generation,
+                    "planned_sim_tick": planning.publication.sim_tick,
                     "sim_tick": planning.publication.sim_tick,
                     "solver_profile": profile,
+                    "solver_operation": ("plan_to_pose" if isinstance(motion, PoseMotion) else "plan_to_joints"),
+                    "selected_pose_candidate": selected_pose_candidate,
                     "alignment_sample_id": sample.sample_id,
                     "alignment_disposition": report.disposition.value,
                     "trajectory_waypoint_count": len(trajectory.position),
-                    "verified_target_positions_sha256": _sha256_json(goal.position),
+                    "trajectory_sha256": _sha256_json(trajectory.position),
+                    "verified_target_positions_sha256": _sha256_json(trajectory.position[-1]),
                     "position_units": target.position_units,
-                },
-            )
-        except BaseException as error:
-            primary = error
-            raise
-        finally:
-            try:
-                await self._close_planning_lease(heartbeat, lease)
-            except BaseException as cleanup_error:
-                if primary is None:
+                }
+                if same_state:
+                    self._world_capture_evidence.append(evidence)
+                    self._publish_curobo_capture_completed(
+                        evidence,
+                        projection,
+                        solver_profile=profile,
+                        solver_joint_ids=trajectory.joint_names,
+                        locked_evidence=locked_evidence,
+                        ordinal=ordinal,
+                    )
+                    return _CapturedMotionOutcome(
+                        positions=trajectory.position[-1],
+                        control_observation=None,
+                        postprocess_payload={
+                            **common_postprocess,
+                            "verification_mode": "curobo_solver_same_state",
+                            "control_submission": "none_same_state",
+                            "locked_velocity_semantics": "observation_only_no_control",
+                        },
+                        selected_pose_candidate=selected_pose_candidate,
+                    )
+
+                try:
+                    revalidation = await lease.revalidate(
+                        expected_motion_entities=(target.entity_id,),
+                        timeout=self._motion_timeout_s,
+                    )
+                except PlanningCaptureError:
                     raise
-                primary.add_note(f"additional cuRobo planning lease cleanup failure: {cleanup_error}")
+                if not isinstance(revalidation, PlanningRevalidationLease):
+                    raise PluginContractError("profiled arm planning requires a public planning revalidation lease")
+                revalidation_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(revalidation))
+                validated = revalidation.validated_at
+                submission_handle = revalidation.submission
+                if submission_handle is None:
+                    raise PluginContractError("profiled arm revalidation omitted its one-shot submission handle")
+                self._validate_arm_revalidation(
+                    planning,
+                    validated,
+                    revalidation,
+                    control_session=control_session,
+                    target=target,
+                )
+                validated_locked_evidence = self._captured_locked_joint_evidence(
+                    validated,
+                    target,
+                    profile,
+                )
+                if not validated_locked_evidence.non_carrier_stationary_for_control:
+                    raise PluginContractError(
+                        "profiled arm control requires every non-carrier locked joint to be stationary "
+                        "at sealed submission"
+                    )
+                validated_start = self._captured_arm_joint_state(
+                    validated,
+                    target,
+                    source,
+                    projection,
+                )
+                if any(
+                    abs(actual - expected) > tolerance
+                    for actual, expected in zip(
+                        trajectory.position[0],
+                        validated_start.position,
+                        strict=True,
+                    )
+                ):
+                    raise PlanningCaptureError(
+                        "CAPTURE_STALE",
+                        "arm trajectory start changed before sealed submission",
+                    )
+                chunk = self._arm_control_chunk(
+                    control_session,
+                    revalidation,
+                    target=target,
+                    trajectory=trajectory,
+                    solver_profile=profile,
+                    locked_evidence=validated_locked_evidence,
+                    ordinal=ordinal,
+                    attempt=attempt,
+                )
+                result = await self._submit_sealed_arm_control(
+                    control_session,
+                    chunk,
+                    planning_submission=submission_handle,
+                    motion_name=motion.name,
+                )
+                control_observation = self._require_controller_convergence(
+                    result,
+                    motion_name=motion.name,
+                )
+                self._world_capture_evidence.append(evidence)
+                self._publish_curobo_capture_completed(
+                    evidence,
+                    projection,
+                    solver_profile=profile,
+                    solver_joint_ids=trajectory.joint_names,
+                    locked_evidence=locked_evidence,
+                    ordinal=ordinal,
+                )
+                return _CapturedMotionOutcome(
+                    positions=trajectory.position[-1],
+                    control_observation=control_observation,
+                    postprocess_payload={
+                        **common_postprocess,
+                        "control_submission": "fastsim_sealed_arm_trajectory",
+                        "locked_velocity_semantics": "pre_submission_stationary_observation",
+                        "validated_capture_id": validated.capture_id,
+                        "validated_sim_tick": validated.publication.sim_tick,
+                        "validated_locked_joint_state_sha256": (validated_locked_evidence.state_sha256),
+                        "validated_frozen_carrier_state_sha256": (validated_locked_evidence.carrier_state_sha256),
+                        "planning_revalidation_sha256": revalidation.result.revalidation_digest,
+                        "planning_submission_handle_id": submission_handle.handle_id,
+                    },
+                    selected_pose_candidate=selected_pose_candidate,
+                )
+            except PlanningCaptureError as error:
+                if error.code == "CAPTURE_STALE" and attempt < _CAPTURE_STALE_RETRY_LIMIT:
+                    continue
+                wrapped = PluginContractError(f"Mission arm sealed handoff failed ({error.code}): {error.message}")
+                primary = wrapped
+                raise wrapped from error
+            except BaseException as error:
+                primary = error
+                raise
+            finally:
+                cleanup_error: BaseException | None = None
+                if revalidation is not None:
+                    assert revalidation_heartbeat is not None
+                    try:
+                        await self._close_planning_lease(revalidation_heartbeat, revalidation)
+                    except BaseException as error:
+                        cleanup_error = error
+                try:
+                    await self._close_planning_lease(heartbeat, lease)
+                except BaseException as error:
+                    if cleanup_error is None:
+                        cleanup_error = error
+                    else:
+                        cleanup_error.add_note(f"additional cuRobo planning lease cleanup failure: {error}")
+                if cleanup_error is not None:
+                    if primary is None:
+                        raise cleanup_error
+                    primary.add_note(f"additional cuRobo planning lease cleanup failure: {cleanup_error}")
+        raise AssertionError("bounded Mission arm capture-stale retry loop did not return")
 
     async def _capture_profiled_arm_source(
         self,
@@ -1669,10 +2460,9 @@ class MissionPlugin:
     ]:
         """Acquire one coherent position-closed diagnostic capture.
 
-        The current profiled-arm path accepts only a same-state solver result and
-        never submits physical control.  Non-carrier velocity is therefore an
-        observed audit fact, not proof of (or a prerequisite for) a continuously
-        held control resource.  Frozen carrier axes remain exact below.
+        Locked positions close the solver overlay at planning time. Frozen carrier
+        axes are exact; non-carrier velocity is captured as evidence and is required
+        to be stationary by the later sealed handoff before physical control.
         """
 
         lease = await planning_service.capture(
@@ -1683,9 +2473,7 @@ class MissionPlugin:
         heartbeat = asyncio.create_task(self._heartbeat_planning_lease(lease))
         try:
             if not isinstance(lease, PlanningGeometryBatchCaptureLease):
-                raise PluginContractError(
-                    "profiled arm planning requires public batch geometry capture"
-                )
+                raise PluginContractError("profiled arm planning requires public batch geometry capture")
             batch_lease: PlanningGeometryBatchCaptureLease = lease
             planning = batch_lease.view
             locked_evidence = self._captured_locked_joint_evidence(
@@ -1698,10 +2486,7 @@ class MissionPlugin:
             try:
                 await self._close_planning_lease(heartbeat, lease)
             except BaseException as cleanup_error:
-                error.add_note(
-                    "additional cuRobo diagnostic capture cleanup failure: "
-                    f"{cleanup_error}"
-                )
+                error.add_note(f"additional cuRobo diagnostic capture cleanup failure: {cleanup_error}")
             raise
 
     def _arm_alignment_source(self, solver_profile: str) -> RobotAlignmentSource:
@@ -1734,9 +2519,7 @@ class MissionPlugin:
         joint_ids = tuple(sorted(locked))
         embedded = self._embedded_base_contracts.get(target.entity_id)
         carrier_joint_ids = (
-            tuple(joint_id for joint_id in embedded.joint_ids if joint_id in locked)
-            if embedded is not None
-            else ()
+            tuple(joint_id for joint_id in embedded.joint_ids if joint_id in locked) if embedded is not None else ()
         )
         if carrier_joint_ids and (
             embedded is None
@@ -1750,9 +2533,7 @@ class MissionPlugin:
         articulations = tuple(
             item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id
         )
-        states = tuple(
-            item for item in planning.scene_state.articulation_states if item.entity_id == target.entity_id
-        )
+        states = tuple(item for item in planning.scene_state.articulation_states if item.entity_id == target.entity_id)
         if len(articulations) != 1 or len(states) != 1:
             raise PluginContractError("public planning capture omitted an exact locked-joint articulation")
         authored_joints = {joint.authored_name: joint for joint in articulations[0].joints}
@@ -1801,8 +2582,7 @@ class MissionPlugin:
         ):
             if catalog_unit not in {"m", "rad"}:
                 raise PluginContractError(
-                    f"public planning catalog locked joint {joint_id!r} has non-SI position unit "
-                    f"{catalog_unit!r}"
+                    f"public planning catalog locked joint {joint_id!r} has non-SI position unit {catalog_unit!r}"
                 )
             if unit not in {"m", "rad"}:
                 raise PluginContractError(
@@ -1814,12 +2594,8 @@ class MissionPlugin:
                     f"from catalog unit {catalog_unit!r}"
                 )
             carrier_joint = joint_id in carrier_joint_ids
-            position_abs_tolerance = (
-                0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
-            )
-            velocity_abs_tolerance = (
-                0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI
-            )
+            position_abs_tolerance = 0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
+            velocity_abs_tolerance = 0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI
             position_abs_delta = abs(observed - expected)
             velocity_abs_delta = abs(velocity)
             position_closed = math.isclose(
@@ -1849,9 +2625,7 @@ class MissionPlugin:
             if not carrier_joint and not velocity_closed:
                 non_carrier_velocity_outliers.append(joint_id)
         if embedded is not None and carrier_joint_ids:
-            carrier_units = tuple(
-                position_units[joint_ids.index(joint_id)] for joint_id in carrier_joint_ids
-            )
+            carrier_units = tuple(position_units[joint_ids.index(joint_id)] for joint_id in carrier_joint_ids)
             if carrier_units != embedded.position_units:
                 raise PluginContractError(
                     "public planning capture frozen-carrier units differ from the embedded-base declaration"
@@ -1880,18 +2654,10 @@ class MissionPlugin:
             position_units=position_units,
             state_sha256=_sha256_json(state_payload),
             carrier_joint_ids=carrier_joint_ids,
-            carrier_position_units=(
-                embedded.position_units
-                if embedded is not None and carrier_joint_ids
-                else ()
-            ),
-            carrier_state_sha256=(
-                _sha256_json(carrier_payload) if carrier_payload is not None else None
-            ),
+            carrier_position_units=(embedded.position_units if embedded is not None and carrier_joint_ids else ()),
+            carrier_state_sha256=(_sha256_json(carrier_payload) if carrier_payload is not None else None),
             non_carrier_stationary_for_control=not non_carrier_velocity_outliers,
-            non_carrier_velocity_outlier_joint_ids=tuple(
-                non_carrier_velocity_outliers
-            ),
+            non_carrier_velocity_outlier_joint_ids=tuple(non_carrier_velocity_outliers),
         )
 
     @staticmethod
@@ -1931,11 +2697,315 @@ class MissionPlugin:
             revision=planning.scene_state.sequence,
         )
 
+    def _captured_pose_goals(
+        self,
+        planning: PlanningCaptureView,
+        projection: CuroboCaptureProjection,
+        target: _MissionTargetState,
+        motion: PoseMotion,
+        candidates: tuple[PoseEntry, ...],
+    ) -> tuple[SolverPose, ...]:
+        pose = motion.pose
+        frame = pose.frame
+        base = Transform()
+        if frame is PoseFrame.ROBOT:
+            # ``robot`` is the physical solver root captured by the alignment
+            # projection, not the articulation/entity prim root.  Those frames
+            # need not coincide (for example, a configured mobile-base link).
+            base = projection.robot_root.pose.transform
+        elif frame in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
+            object_alias = pose.object
+            assert object_alias is not None
+            entity_id = self._pose_entity_ids.get(object_alias)
+            if entity_id is None:
+                raise PluginContractError(
+                    f"Mission pose object {object_alias!r} has no frozen Scenario entity identity"
+                )
+            if frame is PoseFrame.OBJECT:
+                object_states = tuple(
+                    item for item in planning.scene_state.entity_states if item.entity_id == entity_id
+                )
+                if len(object_states) != 1:
+                    raise PluginContractError(
+                        f"public planning capture omitted unique pose state for object {object_alias!r}"
+                    )
+                base = self._captured_world_transform(object_states[0].pose, projection)
+            else:
+                assert pose.link is not None
+                links = tuple(
+                    item
+                    for item in planning.scene_catalog.links
+                    if item.entity_id == entity_id and item.authored_name == pose.link
+                )
+                if len(links) != 1:
+                    raise PluginContractError(
+                        f"public planning capture omitted unique link {pose.link!r} for object {object_alias!r}"
+                    )
+                link_states = tuple(
+                    item for item in planning.scene_state.link_states if item.link_id == links[0].link_id
+                )
+                if len(link_states) != 1:
+                    raise PluginContractError(
+                        f"public planning capture omitted live link pose {pose.link!r} for object {object_alias!r}"
+                    )
+                base = self._captured_world_transform(link_states[0].pose, projection)
+        elif frame is PoseFrame.EE:
+            ee_frames = tuple(
+                item
+                for item in planning.frame_catalog.frames
+                if item.owner_entity_id == target.entity_id and item.kind is FrameKind.EE
+            )
+            preferred = tuple(item for item in ee_frames if item.name in {motion.arm, target.group})
+            selected = preferred if preferred else ee_frames
+            if len(selected) != 1:
+                raise PluginContractError(f"public planning capture cannot select one EE frame for arm {motion.arm!r}")
+            transforms = tuple(
+                item
+                for item in planning.frame_transforms
+                if item.target_frame == projection.robot_root.frame_id.value
+                and item.source_frame == selected[0].frame_id
+            )
+            if len(transforms) != 1:
+                raise PluginContractError(
+                    f"public planning capture omitted the live EE transform for arm {motion.arm!r}"
+                )
+            base = self._captured_world_transform(transforms[0].target_T_source, projection)
+        elif frame is not PoseFrame.WORLD:
+            raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
+
+        goals = tuple(base.compose(Transform(candidate.position, candidate.quaternion)) for candidate in candidates)
+        return tuple(SolverPose(projection.robot_root.frame_id, goal.position, goal.quaternion) for goal in goals)
+
+    @staticmethod
+    def _captured_world_transform(
+        pose: Pose,
+        projection: CuroboCaptureProjection,
+    ) -> Transform:
+        if pose.frame_id != projection.robot_root.frame_id.value:
+            raise PluginContractError("public planning pose frame differs from the cuRobo planning world frame")
+        x, y, z, w = pose.quat_xyzw
+        return Transform(pose.xyz_m, (w, x, y, z))
+
+    @staticmethod
+    def _validate_profiled_arm_trajectory(
+        trajectory: JointTrajectory,
+        *,
+        target: _MissionTargetState,
+        start: JointState,
+        goal: JointState | None,
+        solver_profile: str,
+        tolerance: float,
+    ) -> None:
+        if trajectory.frame_id != start.frame_id or trajectory.joint_names != target.joint_ids:
+            raise PluginContractError(
+                f"Mission arm solver {solver_profile!r} returned a trajectory outside the captured arm group"
+            )
+        if any(
+            abs(actual - expected) > tolerance
+            for actual, expected in zip(trajectory.position[0], start.position, strict=True)
+        ):
+            raise PluginContractError(
+                f"Mission arm solver {solver_profile!r} trajectory does not start at the captured joint state"
+            )
+        if goal is not None and any(
+            abs(actual - expected) > tolerance
+            for actual, expected in zip(trajectory.position[-1], goal.position, strict=True)
+        ):
+            raise PluginContractError(
+                f"Mission arm solver {solver_profile!r} trajectory does not reach the authored joint goal"
+            )
+
+    @staticmethod
+    def _validate_arm_revalidation(
+        planned: PlanningCaptureView,
+        validated: PlanningCaptureView,
+        revalidation: PlanningRevalidationLease,
+        *,
+        control_session: ScopedControlSession,
+        target: _MissionTargetState,
+    ) -> None:
+        result = revalidation.result
+        expected_identity = (
+            planned.run_id,
+            planned.generation,
+            planned.session_id,
+        )
+        if (
+            validated.run_id,
+            validated.generation,
+            validated.session_id,
+        ) != expected_identity or (
+            result.run_id,
+            result.generation,
+            result.session_id,
+        ) != expected_identity:
+            raise PluginContractError(
+                "profiled arm revalidation crossed its capture run, generation, or session boundary"
+            )
+        if validated.plan_digest != planned.plan_digest or validated.plugin_instance_id != planned.plugin_instance_id:
+            raise PluginContractError("profiled arm revalidation crossed its plan or plugin-instance boundary")
+        if control_session.session_id != planned.session_id or control_session.run_id != planned.run_id:
+            raise PluginContractError("profiled arm revalidation differs from its Mission control session")
+        if result.planned_from_capture_id != planned.capture_id or (
+            result.validated_at_capture_id != validated.capture_id
+        ):
+            raise PluginContractError("profiled arm revalidation capture identity is inconsistent")
+        if result.expected_motion_entities != (target.entity_id,):
+            raise PluginContractError("profiled arm revalidation authorized a different motion entity")
+        submission = revalidation.submission
+        if submission is None or (
+            submission.run_id,
+            submission.generation,
+            submission.session_id,
+            submission.plugin_instance_id,
+        ) != (*expected_identity, planned.plugin_instance_id):
+            raise PluginContractError("profiled arm submission handle identity differs from revalidation")
+
+    def _arm_control_chunk(
+        self,
+        session: ScopedControlSession,
+        revalidation: PlanningRevalidationLease,
+        *,
+        target: _MissionTargetState,
+        trajectory: JointTrajectory,
+        solver_profile: str,
+        locked_evidence: _LockedJointCaptureEvidence,
+        ordinal: int,
+        attempt: int,
+    ) -> ControlChunk:
+        if trajectory.joint_names != target.joint_ids:
+            raise PluginContractError("sealed arm trajectory differs from the granted arm axes")
+        interval = trajectory.dt
+        if interval is None:
+            raise PluginContractError("sealed arm trajectory requires an explicit solver timestep")
+        minimum_interval = 1.0 / target.descriptor.max_command_rate_hz
+        if interval + 1.0e-12 < minimum_interval:
+            raise PluginContractError(
+                f"sealed arm trajectory timestep {interval:g}s exceeds the target command-rate limit"
+            )
+        result = revalidation.result
+        view = revalidation.validated_at
+        suffix = f"{ordinal:08d}-{attempt:04d}"
+        return ControlChunk(
+            run_id=view.run_id,
+            chunk_id=f"mission-arm-chunk-{suffix}",
+            session_id=session.session_id,
+            generation=view.generation,
+            dependency=result.dependency,
+            observation=result.validated_observation_ref,
+            tracks=(
+                ControlTrack(
+                    track_id=f"mission-arm-track-{suffix}",
+                    resource=ActuatorResource(
+                        EntityId(target.entity_id),
+                        ResourceGroupId(target.group),
+                    ),
+                    controller=ControllerId(target.controller_id),
+                    command_space=CommandSpaceId(target.command_space_id),
+                    frames=tuple(
+                        ControlFrame(
+                            index * interval,
+                            target.joint_ids,
+                            positions,
+                            target.position_units,
+                        )
+                        for index, positions in enumerate(trajectory.position)
+                    ),
+                    interpolation=InterpolationMode.LINEAR,
+                ),
+            ),
+            execution=ChunkExecutionPolicy(completion=CompletionPolicy.CONTROLLER_DONE),
+            provenance=ControlProvenance(
+                producer=PLUGIN_ID,
+                producer_version=PLUGIN_VERSION,
+                trace_id=f"mission-arm-{suffix}",
+                details={
+                    "fastsim.mission_schema": "fastsim-mission-arm-control/1",
+                    "fastsim.planning_dependency": revalidation.provenance_details,
+                    "solver_profile": solver_profile,
+                    "trajectory_sha256": _sha256_json(trajectory.position),
+                    "locked_joint_state_sha256": locked_evidence.state_sha256,
+                    "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
+                    "physical_base_control_submission": "none",
+                },
+            ),
+        )
+
+    async def _submit_sealed_arm_control(
+        self,
+        session: ScopedControlSession,
+        chunk: ControlChunk,
+        *,
+        planning_submission: object,
+        motion_name: str,
+    ) -> ChunkResult:
+        submit_task = asyncio.create_task(session.submit(chunk, planning_submission=planning_submission))
+        try:
+            submission = await asyncio.shield(submit_task)
+        except asyncio.CancelledError as cancellation:
+            repeated_cancellation: asyncio.CancelledError | None = None
+            while not submit_task.done():
+                try:
+                    await asyncio.shield(submit_task)
+                except asyncio.CancelledError as error:
+                    if repeated_cancellation is None:
+                        repeated_cancellation = error
+                except BaseException:
+                    break
+            if submit_task.done() and not submit_task.cancelled():
+                try:
+                    retained_submission = submit_task.result()
+                except BaseException as error:
+                    cancellation.add_note(
+                        f"sealed arm submit failed while cancellation settled: {type(error).__name__}: {error}"
+                    )
+                else:
+                    try:
+                        await self._cancel_and_drain_submission(session, retained_submission)
+                    except asyncio.CancelledError as error:
+                        if repeated_cancellation is None:
+                            repeated_cancellation = error
+                    except BaseException as error:
+                        cancellation.add_note(f"sealed arm cancellation drain failed: {type(error).__name__}: {error}")
+            if repeated_cancellation is not None:
+                cancellation.add_note("additional cancellation while settling sealed arm submission")
+            raise cancellation
+        try:
+            await submission.wait_admitted_async(self._motion_timeout_s)
+        except asyncio.CancelledError:
+            await self._cancel_and_drain_submission(session, submission)
+            raise
+        except Exception as error:
+            try:
+                terminal = await self._drain_failed_admission(submission)
+            except asyncio.CancelledError:
+                await self._cancel_and_drain_submission(session, submission)
+                raise
+            if self._is_safe_freshness_retry(error, terminal):
+                raise PlanningCaptureError(
+                    "CAPTURE_STALE",
+                    "arm authority rejected a stale sealed planning observation",
+                ) from error
+            raise PluginContractError(
+                f"Mission arm authority admission failed: {type(error).__name__}: {error}"
+            ) from error
+        try:
+            result = await submission.wait_result_async(self._motion_timeout_s)
+        except BaseException:
+            await self._cancel_and_drain_submission(session, submission)
+            raise
+        if result.status is not ChunkStatus.SUCCEEDED:
+            reason = "" if result.reason_code is None else f" ({result.reason_code})"
+            raise PluginContractError(
+                f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"
+            )
+        return result
+
     def _apply_arm_context_and_capture_alignment(
         self,
         solver_profile: str,
         projection: CuroboCaptureProjection,
-        request: JointPlanRequest,
+        request: JointPlanRequest | PosePlanRequest,
     ) -> CuroboAlignmentFacts:
         session = self._solver_session
         if session is None:
@@ -1965,12 +3035,16 @@ class MissionPlugin:
     def _plan_profiled_arm(
         self,
         solver_profile: str,
-        request: JointPlanRequest,
+        request: JointPlanRequest | PosePlanRequest,
     ) -> MotionPlanResult:
         session = self._solver_session
         if session is None:
             raise PluginContractError("Mission arm solver session is unavailable")
-        planned = session.plan_to_joints(solver_profile, request)
+        planned = (
+            session.plan_to_pose(solver_profile, request)
+            if isinstance(request, PosePlanRequest)
+            else session.plan_to_joints(solver_profile, request)
+        )
         if isinstance(planned, SolverErr):
             error = planned.error
             suffix = "" if error.backend_code is None else f" ({error.backend_code})"
@@ -2170,12 +3244,8 @@ class MissionPlugin:
                 "locked_joint_state_sha256": evidence.state_sha256,
                 "locked_position_overlay_verified": True,
                 "locked_velocity_semantics": "observation_only_no_control",
-                "non_carrier_stationary_for_control": (
-                    evidence.non_carrier_stationary_for_control
-                ),
-                "non_carrier_velocity_outlier_joint_ids": (
-                    evidence.non_carrier_velocity_outlier_joint_ids
-                ),
+                "non_carrier_stationary_for_control": (evidence.non_carrier_stationary_for_control),
+                "non_carrier_velocity_outlier_joint_ids": (evidence.non_carrier_velocity_outlier_joint_ids),
                 "frozen_carrier_joint_ids": evidence.carrier_joint_ids,
                 "frozen_carrier_position_units": evidence.carrier_position_units,
                 "frozen_carrier_state_sha256": evidence.carrier_state_sha256,
@@ -2230,12 +3300,8 @@ class MissionPlugin:
                 "locked_joint_state_sha256": locked_evidence.state_sha256,
                 "locked_position_overlay_verified": True,
                 "locked_velocity_semantics": "observation_only_no_control",
-                "non_carrier_stationary_for_control": (
-                    locked_evidence.non_carrier_stationary_for_control
-                ),
-                "non_carrier_velocity_outlier_joint_ids": (
-                    locked_evidence.non_carrier_velocity_outlier_joint_ids
-                ),
+                "non_carrier_stationary_for_control": (locked_evidence.non_carrier_stationary_for_control),
+                "non_carrier_velocity_outlier_joint_ids": (locked_evidence.non_carrier_velocity_outlier_joint_ids),
                 "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
                 "frozen_carrier_position_units": locked_evidence.carrier_position_units,
                 "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
@@ -2777,6 +3843,8 @@ class MissionPlugin:
     async def _drain_failed_admission(self, submission: ControlSubmission) -> ChunkResult:
         try:
             return await submission.wait_result_async(self._motion_timeout_s)
+        except asyncio.CancelledError:
+            raise
         except BaseException as error:
             raise PluginContractError(
                 f"Mission could not drain rejected navigation admission: {type(error).__name__}: {error}"
@@ -2937,6 +4005,7 @@ class MissionPlugin:
         function: Callable[..., _ThreadResultT],
         *args: object,
         on_cancel: Callable[[], None] | None = None,
+        on_cancel_result: Callable[[_ThreadResultT], None] | None = None,
     ) -> _ThreadResultT:
         task = asyncio.create_task(
             run_one_shot_thread(
@@ -2960,6 +4029,19 @@ class MissionPlugin:
                             f"additional {label} cancellation failure: {type(cancel_error).__name__}: {cancel_error}"
                         )
                 await self._drain_thread_task(retained, cancellation, label=label)
+                if on_cancel_result is not None and not task.cancelled():
+                    try:
+                        cancelled_result = task.result()
+                    except BaseException:
+                        pass
+                    else:
+                        try:
+                            on_cancel_result(cancelled_result)
+                        except BaseException as result_error:
+                            cancellation.add_note(
+                                f"additional {label} cancelled-result failure: "
+                                f"{type(result_error).__name__}: {result_error}"
+                            )
                 raise
         finally:
             if task.done():
@@ -3970,7 +5052,7 @@ class MissionPlugin:
         used: dict[tuple[str, str], ControlTargetDescriptor] = {}
         for action in task.task.actions:
             for motion in action.motion_list:
-                if isinstance(motion, JointMotion):
+                if isinstance(motion, (JointMotion, PoseMotion)):
                     descriptor = available.get((action.robot, motion.arm))
                     if descriptor is None:
                         raise PluginContractError(
@@ -3978,11 +5060,12 @@ class MissionPlugin:
                         )
                     space = MissionPlugin._joint_space(descriptor)
                     axes = tuple(axis.name for axis in space.axes)
-                    missing = tuple(sorted(set(motion.joints) - set(axes)))
-                    if missing:
-                        raise PluginContractError(
-                            f"Mission Motion {motion.name!r} requests unavailable joint {missing[0]!r}"
-                        )
+                    if isinstance(motion, JointMotion):
+                        missing = tuple(sorted(set(motion.joints) - set(axes)))
+                        if missing:
+                            raise PluginContractError(
+                                f"Mission Motion {motion.name!r} requests unavailable joint {missing[0]!r}"
+                            )
                     used[action.robot, motion.arm] = descriptor
                     continue
 

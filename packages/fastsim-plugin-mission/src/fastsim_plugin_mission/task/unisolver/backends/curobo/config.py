@@ -19,9 +19,8 @@ class CuroboConfig:
     warmup_graph: bool = True
     seed: int = 0
     ik_num_seeds: int = 32
-    collision_cache: Mapping[str, int] = field(
-        default_factory=lambda: {"obb": 30, "mesh": 100}
-    )
+    collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 30, "mesh": 100})
+    attached_object_sphere_budget: int = 16
     locked_joints: Mapping[str, float] = field(default_factory=dict)
     world_filter_radius: float | None = 4.0
     mpc_use_mppi: bool = True
@@ -31,14 +30,8 @@ class CuroboConfig:
     publish_model_descriptor: bool = False
 
     def __post_init__(self) -> None:
-        if (
-            not isinstance(self.robot_config, (str, Path, Mapping))
-            or type(self.publish_model_descriptor) is not bool
-        ):
-            raise TypeError(
-                "robot_config must be a path or mapping and "
-                "publish_model_descriptor must be a bool"
-            )
+        if not isinstance(self.robot_config, (str, Path, Mapping)) or type(self.publish_model_descriptor) is not bool:
+            raise TypeError("robot_config must be a path or mapping and publish_model_descriptor must be a bool")
         if self.device not in ("cpu", "cuda"):
             raise ValueError("device must be 'cpu' or 'cuda'")
         for name in (
@@ -60,6 +53,10 @@ class CuroboConfig:
             if value < 1:
                 raise ValueError(f"{name} must be positive")
             object.__setattr__(self, name, value)
+        if type(self.attached_object_sphere_budget) is not int:
+            raise TypeError("attached_object_sphere_budget must be an int")
+        if self.attached_object_sphere_budget < 1:
+            raise ValueError("attached_object_sphere_budget must be positive")
         locked = {str(name): float(value) for name, value in self.locked_joints.items()}
         if any(not name or not math.isfinite(value) for name, value in locked.items()):
             raise ValueError("locked_joints requires non-empty names and finite values")

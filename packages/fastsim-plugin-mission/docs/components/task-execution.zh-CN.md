@@ -76,7 +76,9 @@ Task 与 solver 的取消。
 接口。目标 FastSim 接入由
 [Plugin 契约](../interfaces/fastsim-plugin.md#fastsim-plugin-契约)中的 adapter/storage
 边界定义；已安装的 Plugin 路径使用 Core 公共服务完成控制、可选 world capture、
-事件发布与 Run 结束。
+solver-required world capture、sealed planned-trajectory submission、attachment-tail
+`scene.command`、事件发布与 Run 结束。物理 attachment settlement 会重新 capture 到
+Task-owned 中心 collision/attachment 事实，而不会保存在第二份 cuRobo-owned state 中。
 
 ## 验证
 

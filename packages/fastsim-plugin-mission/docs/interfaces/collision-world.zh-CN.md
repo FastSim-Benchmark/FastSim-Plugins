@@ -17,7 +17,7 @@ cuRobo 的 YAML/URDF 配置。用于投影导航 footprint 的真实机器人 co
 
 ## FastSim Geometry snapshot 来源
 
-FastSim `0.1.0a19` 提供一份完整 coherent planning-capture view：scene catalog/state、
+FastSim `0.1.0a20` 提供一份完整 coherent planning-capture view：scene catalog/state、
 entity/link/articulation state、frames、geometry catalog/transforms、resource refs 与
 attachment state 共用同一 authority revision。当前接口每次 capture 都重新发布这份完整
 envelope；它与公共 `scene.geometry@2` 的按 ID transform 读取和 delta subscription API
@@ -25,7 +25,7 @@ envelope；它与公共 `scene.geometry@2` 的按 ID transform 读取和 delta s
 
 Mission 按 entity/geometry ID 消费动态状态。导航把校验过的 immutable mesh bytes 存入按
 公共 `resolution_key` 索引、同时受条目数与字节数约束的 LRU；后续 capture 若 key 相同，
-无需再次 resolve/read payload。Mission 不缓存展开后的 Python mesh，也不声称后续 a19
+无需再次 resolve/read payload。Mission 不缓存展开后的 Python mesh，也不声称后续 a20
 capture 只包含 pose。导航会把选中的公共 collision publication 直接投影为二维 adapter
 输入；arm adapter 则可以在调用 planner 前物化规范的 `CollisionWorld`。两条路径都不会
 让 FastSim service client 进入 UniSolver。
@@ -40,6 +40,11 @@ Plugin snapshot 可以同时包含当前机器人、环境与 Task-bound object�
 不得把它们当作普通 world obstacle。导航会把这些选中的 collision element 投影进
 请求 footprint；arm 规划 adapter 则根据 planner 的 robot-model 契约把它们与环境
 world 分开。
+
+权威物理 attachment record 会与同一 `CollisionWorld` 一起投影到
+`RobotAttachmentState`。cuRobo 拟合的 payload sphere 只是这些事实经过 digest 绑定与 FK
+校验的派生物，不会替换中心 world 或 attachment registry。detach 会先移除物理 record；
+后续 planning capture 再驱动清除派生 native sphere。
 
 ## 不可变碰撞层级
 

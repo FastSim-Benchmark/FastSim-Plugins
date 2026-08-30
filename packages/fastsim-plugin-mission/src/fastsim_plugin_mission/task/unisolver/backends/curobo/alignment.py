@@ -166,15 +166,255 @@ class WorldCollisionSphere:
         object.__setattr__(self, "radius_m", radius)
 
 
+def collision_sphere_set_sha256(
+    spheres: tuple[CollisionSphereTemplate, ...],
+) -> str:
+    """Digest ordered link-local sphere values without CuRobo tensor identity."""
+
+    values = tuple(spheres)
+    if any(not isinstance(item, CollisionSphereTemplate) for item in values):
+        raise TypeError("sphere digest requires CollisionSphereTemplate values")
+    digest = hashlib.sha256(b"fastsim-curobo-attached-sphere-set-v1\0")
+    digest.update(len(values).to_bytes(8, "big"))
+    for sphere in values:
+        _update_digest_text(digest, sphere.sphere_id)
+        _update_digest_text(digest, sphere.link_id)
+        digest.update(struct.pack(">4d", *sphere.center_link_m, sphere.radius_m))
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ExpectedAttachedObject:
+    """Mission-side identity expected from central attachment/world facts."""
+
+    object_id: str
+    geometry_sha256: str
+    attachment_revision: int
+    anchor_link_id: str
+    anchor_world_pose: WorldPose
+    link_from_object: WorldPose
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "object_id", _name(self.object_id, "expected attached object_id"))
+        object.__setattr__(
+            self,
+            "geometry_sha256",
+            _sha256(self.geometry_sha256, "expected attached geometry_sha256"),
+        )
+        revision = int(self.attachment_revision)
+        if revision < 0:
+            raise ValueError("expected attachment revision must be non-negative")
+        object.__setattr__(self, "attachment_revision", revision)
+        object.__setattr__(
+            self,
+            "anchor_link_id",
+            _name(self.anchor_link_id, "expected attached anchor_link_id"),
+        )
+        if not isinstance(self.anchor_world_pose, WorldPose):
+            raise TypeError("expected anchor_world_pose must be a typed pose fact")
+        if not isinstance(self.link_from_object, WorldPose):
+            raise TypeError("expected link_from_object must be a typed transform fact")
+
+
+@dataclass(frozen=True, slots=True)
+class AttachedCollisionSphereAttestation:
+    """Mission-owned proof for one fitted payload sphere set.
+
+    Base robot spheres remain in :class:`CuroboAlignmentFacts.collision_spheres`.
+    Keeping attached spheres in this separate, digest-bound fact prevents a
+    payload from being silently counted as authored robot geometry.
+    """
+
+    object_id: str
+    geometry_sha256: str
+    fit_mesh_sha256: str
+    attachment_revision: int
+    world_frame_id: str
+    anchor_link_id: str
+    sphere_link_id: str
+    link_from_object: WorldPose
+    anchor_world_pose: WorldPose
+    sphere_link_world_pose: WorldPose
+    requested_mode: str
+    requested_budget: int | None
+    actual_count: int
+    configured_capacity: int
+    fallback_used: bool
+    used_convex_hull: bool
+    fit_type: str
+    seed: int
+    local_spheres: tuple[CollisionSphereTemplate, ...]
+    world_spheres: tuple[WorldCollisionSphere, ...]
+    sphere_set_sha256: str
+    coverage: float
+    protrusion: float
+    protrusion_mean_m: float
+    max_uncovered_gap_m: float
+    protrusion_p95_m: float
+    surface_gap_mean_m: float
+    surface_gap_p95_m: float
+    volume_ratio: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "object_id", _name(self.object_id, "attached object_id"))
+        object.__setattr__(
+            self,
+            "geometry_sha256",
+            _sha256(self.geometry_sha256, "attached geometry_sha256"),
+        )
+        object.__setattr__(
+            self,
+            "fit_mesh_sha256",
+            _sha256(self.fit_mesh_sha256, "attached fit_mesh_sha256"),
+        )
+        revision = int(self.attachment_revision)
+        if revision < 0:
+            raise ValueError("attached attachment_revision must be non-negative")
+        object.__setattr__(self, "attachment_revision", revision)
+        object.__setattr__(
+            self,
+            "world_frame_id",
+            _name(self.world_frame_id, "attached world_frame_id"),
+        )
+        object.__setattr__(
+            self,
+            "anchor_link_id",
+            _name(self.anchor_link_id, "attached anchor_link_id"),
+        )
+        object.__setattr__(
+            self,
+            "sphere_link_id",
+            _name(self.sphere_link_id, "attached sphere_link_id"),
+        )
+        if not isinstance(self.anchor_world_pose, WorldPose) or not isinstance(
+            self.sphere_link_world_pose,
+            WorldPose,
+        ):
+            raise TypeError("attached anchor and sphere-link poses must be WorldPose values")
+        if not isinstance(self.link_from_object, WorldPose):
+            raise TypeError("attached link_from_object must be a typed transform fact")
+        requested_mode = _name(
+            self.requested_mode,
+            "attached requested_mode",
+        )
+        requested_budget = self.requested_budget
+        if requested_mode == "auto":
+            if requested_budget is not None:
+                raise ValueError("auto-fit attachment attestation cannot declare a requested budget")
+        elif requested_mode == "explicit_budget":
+            if type(requested_budget) is not int or requested_budget < 1:
+                raise ValueError("explicit-budget attachment attestation requires a positive requested budget")
+        else:
+            raise ValueError("attached sphere attestation requested_mode is unsupported")
+        actual_count = int(self.actual_count)
+        configured_capacity = int(self.configured_capacity)
+        if (
+            type(self.actual_count) is not int
+            or type(self.configured_capacity) is not int
+            or actual_count < 1
+            or configured_capacity < actual_count
+        ):
+            raise ValueError("attached sphere count/capacity attestation is invalid")
+        if requested_mode == "explicit_budget":
+            assert requested_budget is not None
+            if actual_count > requested_budget or configured_capacity != requested_budget:
+                raise ValueError("explicit-budget attachment count must fit and equal its configured capacity")
+        if type(self.fallback_used) is not bool or type(self.used_convex_hull) is not bool:
+            raise TypeError("attached sphere algorithm flags must be bool values")
+        fit_type = _name(self.fit_type, "attached fit_type")
+        if fit_type != "morphit":
+            raise ValueError("attached sphere attestation must identify MorphIt")
+        if type(self.seed) is not int:
+            raise TypeError("attached sphere seed must be an int")
+        local = tuple(self.local_spheres)
+        world = tuple(self.world_spheres)
+        if len(local) != actual_count or len(world) != actual_count:
+            raise ValueError("attached sphere attestation count must match local/world spheres")
+        if any(not isinstance(item, CollisionSphereTemplate) for item in local) or any(
+            not isinstance(item, WorldCollisionSphere) for item in world
+        ):
+            raise TypeError("attached sphere attestation contains invalid sphere facts")
+        local_by_id = {item.sphere_id: item for item in local}
+        world_by_id = {item.sphere_id: item for item in world}
+        if len(local_by_id) != len(local) or set(local_by_id) != set(world_by_id):
+            raise ValueError("attached local/world sphere IDs must close exactly")
+        if any(item.link_id != self.sphere_link_id for item in local) or any(
+            item.link_id != self.sphere_link_id for item in world
+        ):
+            raise ValueError("attached spheres must belong only to the configured sphere link")
+        object.__setattr__(
+            self,
+            "sphere_set_sha256",
+            _sha256(self.sphere_set_sha256, "attached sphere_set_sha256"),
+        )
+        if self.sphere_set_sha256 != collision_sphere_set_sha256(local):
+            raise ValueError("attached sphere_set_sha256 does not match local sphere facts")
+        anchor_position_error = _distance(
+            self.anchor_world_pose.position_m,
+            self.sphere_link_world_pose.position_m,
+        )
+        anchor_angle_error = _quaternion_angle(
+            self.anchor_world_pose.quaternion_wxyz,
+            self.sphere_link_world_pose.quaternion_wxyz,
+        )
+        if anchor_position_error > 1.0e-5 or anchor_angle_error > 1.0e-6:
+            raise ValueError("attached_object FK does not close against its authored anchor")
+        for sphere_id, template in local_by_id.items():
+            observed = world_by_id[sphere_id]
+            expected_center = self.sphere_link_world_pose.transform_point(template.center_link_m)
+            if (
+                _distance(expected_center, observed.center_world_m) > 1.0e-5
+                or abs(template.radius_m - observed.radius_m) > 1.0e-6
+            ):
+                raise ValueError("attached link-local spheres do not close through public FK")
+        coverage = float(self.coverage)
+        protrusion = float(self.protrusion)
+        protrusion_mean = float(self.protrusion_mean_m)
+        max_gap = float(self.max_uncovered_gap_m)
+        protrusion_p95 = float(self.protrusion_p95_m)
+        surface_gap_mean = float(self.surface_gap_mean_m)
+        surface_gap_p95 = float(self.surface_gap_p95_m)
+        volume_ratio = float(self.volume_ratio)
+        if (
+            not math.isfinite(coverage)
+            or not 0.0 <= coverage <= 1.0
+            or not math.isfinite(protrusion)
+            or not 0.0 <= protrusion <= 1.0
+            or not math.isfinite(protrusion_mean)
+            or protrusion_mean < 0.0
+            or not math.isfinite(max_gap)
+            or max_gap < 0.0
+            or not math.isfinite(protrusion_p95)
+            or protrusion_p95 < 0.0
+            or not math.isfinite(surface_gap_mean)
+            or surface_gap_mean < 0.0
+            or not math.isfinite(surface_gap_p95)
+            or surface_gap_p95 < 0.0
+            or not math.isfinite(volume_ratio)
+            or volume_ratio < 0.0
+        ):
+            raise ValueError("attached sphere fit metrics are invalid")
+        object.__setattr__(self, "local_spheres", local)
+        object.__setattr__(self, "world_spheres", world)
+        object.__setattr__(self, "requested_mode", requested_mode)
+        object.__setattr__(self, "requested_budget", requested_budget)
+        object.__setattr__(self, "actual_count", actual_count)
+        object.__setattr__(self, "configured_capacity", configured_capacity)
+        object.__setattr__(self, "fit_type", fit_type)
+        object.__setattr__(self, "coverage", coverage)
+        object.__setattr__(self, "protrusion", protrusion)
+        object.__setattr__(self, "protrusion_mean_m", protrusion_mean)
+        object.__setattr__(self, "max_uncovered_gap_m", max_gap)
+        object.__setattr__(self, "protrusion_p95_m", protrusion_p95)
+        object.__setattr__(self, "surface_gap_mean_m", surface_gap_mean)
+        object.__setattr__(self, "surface_gap_p95_m", surface_gap_p95)
+        object.__setattr__(self, "volume_ratio", volume_ratio)
+
+
 def _quantized_surface_point(vertex: Vector3) -> QuantizedPoint:
     try:
-        float32 = tuple(
-            struct.unpack("<f", struct.pack("<f", float(value)))[0]
-            for value in vertex
-        )
-        point = tuple(
-            round(value * _SURFACE_QUANTIZATION_PER_M) for value in float32
-        )
+        float32 = tuple(struct.unpack("<f", struct.pack("<f", float(value)))[0] for value in vertex)
+        point = tuple(round(value * _SURFACE_QUANTIZATION_PER_M) for value in float32)
         struct.pack(">3q", *point)
     except (OverflowError, struct.error) as error:
         raise ValueError("mesh values exceed canonical surface bounds") from error
@@ -240,10 +480,7 @@ def _oriented_triangle_distance_q(
     best = 2**63 - 1
     for offset in range(3):
         distance = max(
-            abs(
-                expected[vertex_index][axis]
-                - observed[(vertex_index + offset) % 3][axis]
-            )
+            abs(expected[vertex_index][axis] - observed[(vertex_index + offset) % 3][axis])
             for axis in range(3)
             for vertex_index in range(3)
         )
@@ -257,10 +494,7 @@ def _triangle_centroid_cell(
 ) -> QuantizedPoint:
     return cast(
         QuantizedPoint,
-        tuple(
-            sum(point[axis] for point in triangle) // cell_width_q
-            for axis in range(3)
-        ),
+        tuple(sum(point[axis] for point in triangle) // cell_width_q for axis in range(3)),
     )
 
 
@@ -334,20 +568,15 @@ class WorldMeshProjection:
         object.__setattr__(self, "geometry_id", _name(self.geometry_id, "geometry_id"))
         object.__setattr__(self, "mesh_sha256", _sha256(self.mesh_sha256, "mesh_sha256"))
         vertices = tuple(
-            cast(Vector3, finite_tuple(vertex, length=3, name="mesh vertex"))
-            for vertex in self.vertices_world_m
+            cast(Vector3, finite_tuple(vertex, length=3, name="mesh vertex")) for vertex in self.vertices_world_m
         )
-        triangles = tuple(
-            cast(Triangle, tuple(int(index) for index in triangle))
-            for triangle in self.triangles
-        )
+        triangles = tuple(cast(Triangle, tuple(int(index) for index in triangle)) for triangle in self.triangles)
         if not vertices or len(vertices) > _MAX_VERTICES_PER_MESH:
             raise ValueError("mesh vertices must be non-empty and bounded")
         if not triangles or len(triangles) > _MAX_TRIANGLES_PER_MESH:
             raise ValueError("mesh triangles must be non-empty and bounded")
         if any(
-            len(triangle) != 3
-            or any(index < 0 or index >= len(vertices) for index in triangle)
+            len(triangle) != 3 or any(index < 0 or index >= len(vertices) for index in triangle)
             for triangle in triangles
         ):
             raise ValueError("mesh triangles contain invalid vertex indices")
@@ -369,6 +598,7 @@ class SimulationAlignmentFacts:
     sphere_templates: tuple[CollisionSphereTemplate, ...]
     expected_obstacle_ids: tuple[str, ...]
     obstacle_meshes: tuple[WorldMeshProjection, ...]
+    expected_attachments: tuple[ExpectedAttachedObject, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, AlignmentIdentity):
@@ -405,6 +635,13 @@ class SimulationAlignmentFacts:
         available = {mesh.geometry_id for mesh in self.obstacle_meshes}
         if not set(expected) <= available:
             raise ValueError("expected obstacle IDs require simulation mesh facts")
+        expected_attachments = tuple(self.expected_attachments)
+        if any(not isinstance(item, ExpectedAttachedObject) for item in expected_attachments):
+            raise TypeError("expected_attachments must contain Mission attachment facts")
+        object_ids = tuple(item.object_id for item in expected_attachments)
+        if object_ids != tuple(sorted(set(object_ids))):
+            raise ValueError("expected_attachments must be sorted and unique by object_id")
+        object.__setattr__(self, "expected_attachments", expected_attachments)
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,10 +668,7 @@ class LoadedObstaclePoseAttestation:
     def __post_init__(self) -> None:
         if type(self.obstacle_count) is not int or self.obstacle_count <= 0:
             raise ValueError("loaded pose attestation obstacle_count must be positive")
-        if (
-            type(self.position_float32_ulp_multiplier) is not int
-            or self.position_float32_ulp_multiplier <= 0
-        ):
+        if type(self.position_float32_ulp_multiplier) is not int or self.position_float32_ulp_multiplier <= 0:
             raise ValueError("loaded pose attestation ULP multiplier must be positive")
         axis_maxima = finite_tuple(
             self.position_axis_abs_max_m,
@@ -470,9 +704,7 @@ class LoadedObstaclePoseAttestation:
         )
         for field_name in (*nonnegative, *positive):
             value = float(getattr(self, field_name))
-            minimum_invalid = (
-                value < 0.0 if field_name in nonnegative else value <= 0.0
-            )
+            minimum_invalid = value < 0.0 if field_name in nonnegative else value <= 0.0
             if not math.isfinite(value) or minimum_invalid:
                 raise ValueError(f"loaded pose attestation {field_name} is invalid")
             object.__setattr__(self, field_name, value)
@@ -522,6 +754,7 @@ class CuroboAlignmentFacts:
     source: str = CUROBO_LOADED_COLLISION_SOURCE
     scale_baked: bool = True
     loaded_pose_attestation: LoadedObstaclePoseAttestation | None = None
+    attached_spheres: AttachedCollisionSphereAttestation | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, AlignmentIdentity):
@@ -533,13 +766,8 @@ class CuroboAlignmentFacts:
         )
         if not isinstance(self.solver_root_world_pose, WorldPose):
             raise TypeError("CuRobo solver root must be a WorldPose")
-        if (
-            type(self.source) is not str
-            or self.source != CUROBO_LOADED_COLLISION_SOURCE
-        ):
-            raise ValueError(
-                "CuRobo obstacle facts must come from the loaded collision checker"
-            )
+        if type(self.source) is not str or self.source != CUROBO_LOADED_COLLISION_SOURCE:
+            raise ValueError("CuRobo obstacle facts must come from the loaded collision checker")
         if self.scale_baked is not True:
             raise ValueError("CuRobo loaded obstacle vertices must have scale baked")
         _validate_fact_tuple(self.link_world_poses, LinkPoseFact, "CuRobo links", _MAX_LINKS, "link_id")
@@ -550,6 +778,18 @@ class CuroboAlignmentFacts:
             _MAX_SPHERES,
             "sphere_id",
         )
+        if self.attached_spheres is not None:
+            if not isinstance(
+                self.attached_spheres,
+                AttachedCollisionSphereAttestation,
+            ):
+                raise TypeError("attached_spheres must be an attachment attestation")
+            base_ids = {item.sphere_id for item in self.collision_spheres}
+            attached_ids = {item.sphere_id for item in self.attached_spheres.world_spheres}
+            if base_ids & attached_ids:
+                raise ValueError("base and attached collision-sphere IDs must be disjoint")
+            if len(base_ids) + len(attached_ids) > _MAX_SPHERES:
+                raise ValueError("combined base and attached sphere facts exceed the fixed bound")
         _validate_fact_tuple(
             self.obstacle_meshes,
             WorldMeshProjection,
@@ -575,9 +815,7 @@ class CuroboAlignmentFacts:
             )
             or self.loaded_pose_attestation.obstacle_count != len(self.obstacle_meshes)
         ):
-            raise ValueError(
-                "loaded pose attestation must cover every CuRobo obstacle mesh"
-            )
+            raise ValueError("loaded pose attestation must cover every CuRobo obstacle mesh")
         object.__setattr__(self, "admitted_obstacle_ids", admitted)
         object.__setattr__(self, "excluded_obstacle_ids", excluded)
 
@@ -661,6 +899,10 @@ class AlignmentIssueCode(StrEnum):
     SPHERE_FACTS_MISSING = "sphere_facts_missing"
     SPHERE_LINK_MISSING = "sphere_link_missing"
     SPHERE_MISMATCH = "sphere_mismatch"
+    ATTACHMENT_FACTS_MISSING = "attachment_facts_missing"
+    ATTACHMENT_IDENTITY_MISMATCH = "attachment_identity_mismatch"
+    ATTACHMENT_ANCHOR_POSE_MISMATCH = "attachment_anchor_pose_mismatch"
+    ATTACHED_SPHERE_MISMATCH = "attached_sphere_mismatch"
     OBSTACLE_SET_MISMATCH = "obstacle_set_mismatch"
     OBSTACLE_DIGEST_MISMATCH = "obstacle_digest_mismatch"
     OBSTACLE_CONTENT_DIGEST_MISMATCH = "obstacle_content_digest_mismatch"
@@ -721,9 +963,8 @@ class AlignmentReport:
     model_sha256: str
     joint_layout_sha256: str
     curobo_obstacle_content_sha256: str
-    loaded_pose_attestations: tuple[
-        tuple[str, LoadedObstaclePoseAttestation], ...
-    ]
+    loaded_pose_attestations: tuple[tuple[str, LoadedObstaclePoseAttestation], ...]
+    attached_sphere_fit_attestations: tuple[tuple[str, AttachedCollisionSphereAttestation], ...]
 
     @property
     def accepted(self) -> bool:
@@ -764,6 +1005,11 @@ def evaluate_alignment(batch: AlignmentBatch) -> AlignmentReport:
         joint_layout_sha256=simulation_identity.joint_layout_sha256,
         curobo_obstacle_content_sha256=_curobo_obstacle_content_sha256(batch),
         loaded_pose_attestations=_loaded_pose_attestations(batch),
+        attached_sphere_fit_attestations=tuple(
+            (sample.sample_id, sample.curobo.attached_spheres)
+            for sample in batch.samples
+            if sample.curobo.attached_spheres is not None
+        ),
     )
 
 
@@ -772,9 +1018,7 @@ def _curobo_obstacle_content_sha256(batch: AlignmentBatch) -> str:
     digest.update(len(batch.samples).to_bytes(8, "big"))
     for sample in batch.samples:
         _update_digest_text(digest, sample.sample_id)
-        meshes = tuple(
-            sorted(sample.curobo.obstacle_meshes, key=lambda item: item.geometry_id)
-        )
+        meshes = tuple(sorted(sample.curobo.obstacle_meshes, key=lambda item: item.geometry_id))
         digest.update(len(meshes).to_bytes(8, "big"))
         for mesh in meshes:
             _update_digest_text(digest, mesh.geometry_id)
@@ -793,16 +1037,10 @@ def _loaded_pose_attestations(
     if not attestations:
         return ()
     if len(attestations) != len(batch.samples):
-        raise ValueError(
-            "loaded pose attestation must be present for every alignment sample"
-        )
-    multipliers = {
-        item.position_float32_ulp_multiplier for _, item in attestations
-    }
+        raise ValueError("loaded pose attestation must be present for every alignment sample")
+    multipliers = {item.position_float32_ulp_multiplier for _, item in attestations}
     if len(multipliers) != 1:
-        raise ValueError(
-            "loaded pose attestations use different float32 ULP multipliers"
-        )
+        raise ValueError("loaded pose attestations use different float32 ULP multipliers")
     return attestations
 
 
@@ -819,6 +1057,78 @@ def _evaluate_sample(
         issues.append(_issue(sample, AlignmentIssueCode.IDENTITY_MISMATCH, "basis"))
     if simulation.joint_state_sha256 != curobo.joint_state_sha256:
         issues.append(_issue(sample, AlignmentIssueCode.JOINT_STATE_MISMATCH, "joint_state"))
+
+    expected_attachments = {item.object_id: item for item in simulation.expected_attachments}
+    actual_attachments = (
+        {} if curobo.attached_spheres is None else {curobo.attached_spheres.object_id: curobo.attached_spheres}
+    )
+    missing_attachment_ids = tuple(sorted(set(expected_attachments) ^ set(actual_attachments)))
+    for subject in missing_attachment_ids:
+        issues.append(
+            _issue(
+                sample,
+                AlignmentIssueCode.ATTACHMENT_FACTS_MISSING,
+                subject,
+            )
+        )
+    for object_id in sorted(set(expected_attachments) & set(actual_attachments)):
+        expected_attachment = expected_attachments[object_id]
+        actual_attachment = actual_attachments[object_id]
+        link_position_error = _distance(
+            expected_attachment.link_from_object.position_m,
+            actual_attachment.link_from_object.position_m,
+        )
+        link_angle_error = _quaternion_angle(
+            expected_attachment.link_from_object.quaternion_wxyz,
+            actual_attachment.link_from_object.quaternion_wxyz,
+        )
+        if (
+            expected_attachment.object_id != actual_attachment.object_id
+            or expected_attachment.geometry_sha256 != actual_attachment.geometry_sha256
+            or expected_attachment.attachment_revision != actual_attachment.attachment_revision
+            or expected_attachment.anchor_link_id != actual_attachment.anchor_link_id
+            or link_position_error > 1.0e-9
+            or link_angle_error > 1.0e-9
+        ):
+            issues.append(
+                _issue(
+                    sample,
+                    AlignmentIssueCode.ATTACHMENT_IDENTITY_MISMATCH,
+                    expected_attachment.object_id,
+                    max(link_position_error, link_angle_error),
+                    1.0e-9,
+                )
+            )
+        anchor_position_error = _distance(
+            expected_attachment.anchor_world_pose.position_m,
+            actual_attachment.anchor_world_pose.position_m,
+        )
+        anchor_angle_error = _quaternion_angle(
+            expected_attachment.anchor_world_pose.quaternion_wxyz,
+            actual_attachment.anchor_world_pose.quaternion_wxyz,
+        )
+        maxima[2] = max(maxima[2], anchor_position_error)
+        maxima[3] = max(maxima[3], anchor_angle_error)
+        if anchor_position_error > ALIGNMENT_THRESHOLDS.link_position_m:
+            issues.append(
+                _issue(
+                    sample,
+                    AlignmentIssueCode.ATTACHMENT_ANCHOR_POSE_MISMATCH,
+                    f"{object_id}:position",
+                    anchor_position_error,
+                    ALIGNMENT_THRESHOLDS.link_position_m,
+                )
+            )
+        if anchor_angle_error > ALIGNMENT_THRESHOLDS.link_angle_rad:
+            issues.append(
+                _issue(
+                    sample,
+                    AlignmentIssueCode.ATTACHMENT_ANCHOR_POSE_MISMATCH,
+                    f"{object_id}:orientation",
+                    anchor_angle_error,
+                    ALIGNMENT_THRESHOLDS.link_angle_rad,
+                )
+            )
 
     root_position = _distance(
         simulation.solver_root_world_pose.position_m,
@@ -929,6 +1239,42 @@ def _evaluate_sample(
                 )
             )
 
+    attached = curobo.attached_spheres
+    if attached is not None:
+        if attached.world_frame_id != simulation.identity.world_frame_id:
+            issues.append(
+                _issue(
+                    sample,
+                    AlignmentIssueCode.ATTACHED_SPHERE_MISMATCH,
+                    attached.object_id,
+                )
+            )
+        local_by_id = {item.sphere_id: item for item in attached.local_spheres}
+        for sphere in attached.world_spheres:
+            template = local_by_id[sphere.sphere_id]
+            expected_center = attached.sphere_link_world_pose.transform_point(template.center_link_m)
+            center_error = _distance(expected_center, sphere.center_world_m)
+            radius_error = abs(template.radius_m - sphere.radius_m)
+            maxima[4] = max(maxima[4], center_error)
+            maxima[5] = max(maxima[5], radius_error)
+            counts[1] += 1
+            if (
+                center_error > ALIGNMENT_THRESHOLDS.sphere_center_m
+                or radius_error > ALIGNMENT_THRESHOLDS.sphere_radius_m
+            ):
+                issues.append(
+                    _issue(
+                        sample,
+                        AlignmentIssueCode.ATTACHED_SPHERE_MISMATCH,
+                        sphere.sphere_id,
+                        max(center_error, radius_error),
+                        max(
+                            ALIGNMENT_THRESHOLDS.sphere_center_m,
+                            ALIGNMENT_THRESHOLDS.sphere_radius_m,
+                        ),
+                    )
+                )
+
     source_meshes = {mesh.geometry_id: mesh for mesh in simulation.obstacle_meshes}
     curobo_meshes = {mesh.geometry_id: mesh for mesh in curobo.obstacle_meshes}
     expected_ids = set(simulation.expected_obstacle_ids)
@@ -998,10 +1344,7 @@ def _canonical_surface_vertex_error(
     observed_points = points(observed)
     if set(expected_points) == set(observed_points):
         return 0.0
-    limit_q = round(
-        ALIGNMENT_THRESHOLDS.obstacle_vertex_m
-        * _SURFACE_QUANTIZATION_PER_M
-    )
+    limit_q = round(ALIGNMENT_THRESHOLDS.obstacle_vertex_m * _SURFACE_QUANTIZATION_PER_M)
 
     def directed(
         source: tuple[QuantizedPoint, ...],
@@ -1035,10 +1378,7 @@ def _canonical_surface_vertex_error(
                 if candidate_count > _MAX_SURFACE_POINT_CANDIDATES:
                     return (limit_q + 1) / _SURFACE_QUANTIZATION_PER_M
                 for candidate in candidates:
-                    squared = sum(
-                        (point[axis] - candidate[axis]) ** 2
-                        for axis in range(3)
-                    )
+                    squared = sum((point[axis] - candidate[axis]) ** 2 for axis in range(3))
                     if nearest_squared is None or squared < nearest_squared:
                         nearest_squared = squared
             if nearest_squared is None or nearest_squared > limit_q * limit_q:
@@ -1086,9 +1426,7 @@ def alignment_event_payload(report: AlignmentReport) -> AlignmentEventPayload:
     if not isinstance(report, AlignmentReport):
         raise TypeError("alignment event requires an AlignmentReport")
     failed_codes = tuple(sorted({issue.code.value for issue in report.issues}))
-    diagnostic_codes = tuple(
-        sorted({diagnostic.code.value for diagnostic in report.diagnostics})
-    )
+    diagnostic_codes = tuple(sorted({diagnostic.code.value for diagnostic in report.diagnostics}))
     accepted = report.accepted
     return AlignmentEventPayload(
         event_id="curobo.alignment.accepted" if accepted else "curobo.alignment.rejected",
@@ -1111,6 +1449,43 @@ def alignment_event_payload(report: AlignmentReport) -> AlignmentEventPayload:
                         **attestation.to_dict(),
                     }
                     for sample_id, attestation in report.loaded_pose_attestations
+                ),
+            ),
+            (
+                "attached_sphere_fits",
+                tuple(
+                    {
+                        "sample_id": sample_id,
+                        "object_id": attestation.object_id,
+                        "geometry_sha256": attestation.geometry_sha256,
+                        "fit_mesh_sha256": attestation.fit_mesh_sha256,
+                        "sphere_set_sha256": attestation.sphere_set_sha256,
+                        "requested_mode": attestation.requested_mode,
+                        "requested_budget": attestation.requested_budget,
+                        "actual_count": attestation.actual_count,
+                        "configured_capacity": attestation.configured_capacity,
+                        "fallback_used": attestation.fallback_used,
+                        "used_convex_hull": attestation.used_convex_hull,
+                        "fit_type": attestation.fit_type,
+                        "seed": attestation.seed,
+                        "coverage": attestation.coverage,
+                        "protrusion": attestation.protrusion,
+                        "protrusion_mean_m": attestation.protrusion_mean_m,
+                        "protrusion_p95_m": attestation.protrusion_p95_m,
+                        "surface_gap_mean_m": attestation.surface_gap_mean_m,
+                        "surface_gap_p95_m": attestation.surface_gap_p95_m,
+                        "max_uncovered_gap_m": attestation.max_uncovered_gap_m,
+                        "volume_ratio": attestation.volume_ratio,
+                        "sphere_sample": tuple(
+                            {
+                                "sphere_id": sphere.sphere_id,
+                                "center_link_m": sphere.center_link_m,
+                                "radius_m": sphere.radius_m,
+                            }
+                            for sphere in attestation.local_spheres[:4]
+                        ),
+                    }
+                    for sample_id, attestation in report.attached_sphere_fit_attestations
                 ),
             ),
             ("sample_count", report.metrics.sample_count),
@@ -1392,6 +1767,11 @@ def alignment_render_data(sample: AlignmentSample) -> AlignmentRenderData:
     sphere_segments = tuple(
         segment for sphere in sample.curobo.collision_spheres for segment in _sphere_wireframe(sphere)
     )
+    attached_sphere_segments = tuple(
+        segment
+        for sphere in (() if sample.curobo.attached_spheres is None else sample.curobo.attached_spheres.world_spheres)
+        for segment in _sphere_wireframe(sphere)
+    )
     simulation_links = {link.link_id: link for link in sample.simulation.link_world_poses}
     error_segments = tuple(
         (
@@ -1414,6 +1794,11 @@ def alignment_render_data(sample: AlignmentSample) -> AlignmentRenderData:
             RenderLayer("curobo_alignment.sim_obstacles", (0.0, 0.85, 1.0, 1.0), simulation_meshes),
             RenderLayer("curobo_alignment.curobo_obstacles", (1.0, 0.1, 0.75, 1.0), curobo_meshes),
             RenderLayer("curobo_alignment.curobo_spheres", (1.0, 0.55, 0.0, 1.0), sphere_segments),
+            RenderLayer(
+                "curobo_alignment.curobo_attached_spheres",
+                (0.35, 1.0, 0.25, 1.0),
+                attached_sphere_segments,
+            ),
             RenderLayer("curobo_alignment.link_errors", (1.0, 0.0, 0.0, 1.0), error_segments),
         ),
         triangle_witness=triangle_witness,
@@ -1462,8 +1847,10 @@ __all__ = [
     "AlignmentReport",
     "AlignmentSample",
     "AlignmentThresholds",
+    "AttachedCollisionSphereAttestation",
     "CollisionSphereTemplate",
     "CuroboAlignmentFacts",
+    "ExpectedAttachedObject",
     "LinkPoseFact",
     "LoadedObstaclePoseAttestation",
     "PairedTriangleMesh",
@@ -1477,5 +1864,6 @@ __all__ = [
     "alignment_event_payload",
     "alignment_render_data",
     "canonical_triangle_surface_sha256",
+    "collision_sphere_set_sha256",
     "evaluate_alignment",
 ]

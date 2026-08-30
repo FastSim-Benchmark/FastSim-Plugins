@@ -453,9 +453,12 @@ envelope 拒绝 revision 回退和同 revision 内容冲突。backend 必须先�
 再修改任何保留字段。粒度较细的 world/root mutation 会使已接受 envelope 失效，
 避免后续代码把部分更新状态误认为精确 Task snapshot。
 
-cuRobo 当前以 `unsupported_attachments` 明确拒绝非空
-`RobotAttachmentState`，且不声明 `world.attachment_control`。这是有意的安全
-边界，不是静默忽略输入。
+cuRobo backend 在 MotionPlanner 路径声明 `world.attachment_control`，并在
+`RobotAttachmentState` 中接受零或一个 payload。payload 保留在中心
+`CollisionWorld` 内，通过 cuRobo 公共 API 拟合有界 sphere set，并在规划前校验 native
+readback/FK。多个 payload、无效 geometry、anchor mismatch 或 capacity overflow 都会
+fail closed。active attachment 下 IK 与 MPC 仍会拒绝，因为只有 MotionPlanner 持有已同步
+的 native attachment manager。
 
 cuRobo 将 CUDA/原生 solver 创建延迟到第一次对应的 IK、MotionGen 或 MPC 操作。
 `fastsim_navigation` 使用显式 `build`、`rebuild`、`update_costmap` 和 `close`。
