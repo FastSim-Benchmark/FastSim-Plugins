@@ -149,6 +149,7 @@ _ATTACHED_SPHERE_LINK = "attached_object"
 _ATTACHED_FK_CENTER_TOLERANCE_M = 1.0e-5
 _ATTACHED_RADIUS_TOLERANCE_M = 1.0e-6
 _ATTACHED_ANCHOR_ANGLE_TOLERANCE_RAD = 1.0e-6
+_NATIVE_TRAJECTORY_PROJECTION_TOLERANCE = 1.0e-6
 _ATTACHED_FIT_LOCK = RLock()
 
 
@@ -601,6 +602,26 @@ def _matrix(value: Any) -> tuple[tuple[float, ...], ...] | None:
     if value and not isinstance(value[0], list):
         value = [value]
     return tuple(tuple(float(item) for item in row) for row in value)
+
+
+def _project_trajectory_matrix(
+    value: Any,
+    *,
+    native_names: tuple[str, ...],
+    requested_names: tuple[str, ...],
+) -> tuple[tuple[float, ...], ...] | None:
+    matrix = (
+        tuple(tuple(float(item) for item in row) for row in value)
+        if isinstance(value, tuple) and all(isinstance(row, tuple) for row in value)
+        else _matrix(value)
+    )
+    if matrix is None:
+        return None
+    indices = tuple(native_names.index(name) for name in requested_names)
+    for row in matrix:
+        if len(row) != len(native_names):
+            raise RuntimeError(f"cuRobo returned trajectory width {len(row)}, expected {len(native_names)}")
+    return tuple(tuple(row[index] for index in indices) for row in matrix)
 
 
 def _successful(result: Any) -> bool:
@@ -3374,17 +3395,77 @@ class CuroboBackend:
                 },
             )
         trajectory = result.get_interpolated_plan()
-        names = tuple(str(name) for name in trajectory.joint_names)
+        native_names = tuple(str(name) for name in trajectory.joint_names)
+        if not native_names or len(native_names) != len(set(native_names)):
+            raise RuntimeError("cuRobo returned duplicate or empty trajectory joint names")
+        requested_names = tuple(state.joint_names)
+        missing_names = tuple(name for name in requested_names if name not in native_names)
+        if missing_names:
+            raise RuntimeError(f"cuRobo trajectory omitted requested joints: {missing_names}")
         positions = _matrix(trajectory.position)
         if positions is None:
             raise RuntimeError("cuRobo returned a successful plan without positions")
+        for row in positions:
+            if len(row) != len(native_names):
+                raise RuntimeError(f"cuRobo returned trajectory width {len(row)}, expected {len(native_names)}")
+        omitted_names = tuple(name for name in native_names if name not in requested_names)
+        locked_joints = self.locked_joints
+        uncontrolled_names = tuple(name for name in omitted_names if name not in locked_joints)
+        if uncontrolled_names:
+            raise RuntimeError(
+                f"cuRobo trajectory contains uncontrolled joints outside the requested group: {uncontrolled_names}"
+            )
+        native_indices = {name: index for index, name in enumerate(native_names)}
+        for name in omitted_names:
+            index = native_indices[name]
+            expected = locked_joints[name]
+            if not math.isfinite(expected) or any(
+                not math.isfinite(row[index]) or abs(row[index] - expected) > _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE
+                for row in positions
+            ):
+                raise RuntimeError(f"cuRobo trajectory moved uncontrolled joint {name!r} outside the captured group")
+        derivative_matrices = {
+            field_name: _matrix(getattr(trajectory, field_name, None))
+            for field_name in ("velocity", "acceleration", "jerk")
+        }
+        for field_name, matrix in derivative_matrices.items():
+            if matrix is None:
+                continue
+            for row in matrix:
+                if len(row) != len(native_names):
+                    raise RuntimeError(f"cuRobo returned {field_name} width {len(row)}, expected {len(native_names)}")
+                if any(
+                    not math.isfinite(row[native_indices[name]])
+                    or abs(row[native_indices[name]]) > _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE
+                    for name in omitted_names
+                ):
+                    raise RuntimeError(f"cuRobo trajectory returned non-zero {field_name} for a locked joint")
+        projected_positions = _project_trajectory_matrix(
+            positions,
+            native_names=native_names,
+            requested_names=requested_names,
+        )
+        if projected_positions is None:
+            raise RuntimeError("cuRobo returned a successful plan without projected positions")
         typed_trajectory = JointTrajectory(
             frame_id=state.frame_id,
-            joint_names=names,
-            position=positions,
-            velocity=_matrix(getattr(trajectory, "velocity", None)),
-            acceleration=_matrix(getattr(trajectory, "acceleration", None)),
-            jerk=_matrix(getattr(trajectory, "jerk", None)),
+            joint_names=requested_names,
+            position=projected_positions,
+            velocity=_project_trajectory_matrix(
+                derivative_matrices["velocity"],
+                native_names=native_names,
+                requested_names=requested_names,
+            ),
+            acceleration=_project_trajectory_matrix(
+                derivative_matrices["acceleration"],
+                native_names=native_names,
+                requested_names=requested_names,
+            ),
+            jerk=_project_trajectory_matrix(
+                derivative_matrices["jerk"],
+                native_names=native_names,
+                requested_names=requested_names,
+            ),
             dt=self.config.interpolation_dt,
         )
         return MotionPlanResult(

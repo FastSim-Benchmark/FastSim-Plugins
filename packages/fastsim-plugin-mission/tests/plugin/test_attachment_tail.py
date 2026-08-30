@@ -270,13 +270,23 @@ def _planning_view(
     generation = result.generation + int(mismatch == "generation")
     scene_revision = 5
     geometry_revision = scene_revision + int(mismatch == "revision")
+    planning_sequence = 5
+    capture_tick = result.sim_tick - int(mismatch == "stale_tick")
     return SimpleNamespace(
         schema_version="fastsim-planning-capture/1",
         capture_id="capture-after-attachment",
         run_id=result.run_id,
         generation=generation,
         profile="collision-aware",
-        publication=SimpleNamespace(generation=generation, sim_tick=result.sim_tick),
+        publication=SimpleNamespace(
+            generation=generation,
+            sim_tick=capture_tick,
+            raw_sequence=planning_sequence + int(mismatch == "publication_sequence"),
+        ),
+        observation_ref=SimpleNamespace(
+            sim_tick=capture_tick,
+            sequence=planning_sequence + int(mismatch == "observation_sequence"),
+        ),
         scene_catalog=SimpleNamespace(
             links=(
                 SimpleNamespace(
@@ -296,8 +306,8 @@ def _planning_view(
         scene_state=SimpleNamespace(
             run_id=result.run_id,
             generation=generation,
-            sim_tick=result.sim_tick,
-            sequence=result.scene_sequence,
+            sim_tick=capture_tick,
+            sequence=planning_sequence,
             attachment_revision=scene_revision,
             attachments=records,
         ),
@@ -315,7 +325,8 @@ def _planning_view(
         geometry_transforms=SimpleNamespace(
             run_id=result.run_id,
             generation=generation,
-            sim_tick=result.sim_tick,
+            sim_tick=capture_tick + int(mismatch == "geometry_tick"),
+            sequence=planning_sequence + int(mismatch == "geometry_sequence"),
             attachment_revision=geometry_revision,
             attachments=geometry_records,
         ),
@@ -471,7 +482,18 @@ def test_attach_without_authored_link_verifies_the_resolved_parent_root_link() -
 
 @pytest.mark.parametrize(
     "mismatch",
-    ["generation", "record", "revision", "coverage", "other_attachment"],
+    [
+        "generation",
+        "record",
+        "revision",
+        "coverage",
+        "other_attachment",
+        "stale_tick",
+        "geometry_tick",
+        "geometry_sequence",
+        "publication_sequence",
+        "observation_sequence",
+    ],
 )
 def test_attachment_tail_fails_closed_on_authoritative_evidence_mismatch(
     mismatch: str,

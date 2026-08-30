@@ -74,12 +74,14 @@ fail closed。最终有效的 whole-body 原生 descriptor 精确为十二轴。
 
 在解析 geometry resource 或 materialize collision world 之前，Mission 通过
 `UniSolverSession` 读取 backend-authored、排序后的 file+overlay 最终锁定表。每个名称都
-必须通过 captured catalog 与物理状态精确闭合，位置必须等于配置值、速度必须为零，位置
-单位必须是 SI `m`/`rad`。若锁定表包含 mobile axis，就必须按 x/y/yaw 完整包含三轴、单位
-为 `(m, m, rad)` 且值精确为零。成功后会立即发布
-`mission.curobo.locked_state.verified`，携带 capture identity、最终 locked-joint
-ID/digest 以及 frozen-carrier ID/unit/digest。solver trajectory 只包含原生 model axis，
-不会提交 base control。
+必须通过 captured catalog 与物理状态闭合，位置单位必须是 SI `m`/`rad`。mobile carrier
+axis 必须按 x/y/yaw 完整包含三轴，位置与速度都精确为零。其他 locked joint 的 backend
+velocity 只作为有限诊断证据；initial 与 sealed 两次 capture 都必须在固定 `5e-4` SI
+position overlay 内，并且把两次位置的 observed secant drift 投影一个最小 target command
+interval 后仍不得越出同一包络。这是有界 sealed handoff 校验，不是整段 trajectory 的
+物理 hold 证明。成功后会立即发布 `mission.curobo.locked_state.verified`，携带 capture
+identity、最终 locked-joint ID/digest 以及 frozen-carrier ID/unit/digest。solver
+trajectory 只包含原生 model axis，不会提交 base control。
 
 split model 使用 captured `mobile_base_link` 作为 root；whole-body model 使用 captured
 `base_link`。非零 world root pose 仍是 frame fact，而 whole-body embedded carrier 保持

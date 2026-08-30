@@ -745,6 +745,140 @@ def test_typed_motion_ik_and_fk_results() -> None:
     assert set(fk.link_poses) == {"wrist"}
 
 
+def _native_trajectory_result(
+    *,
+    joint_names: tuple[str, ...],
+    position: tuple[tuple[float, ...], ...],
+    velocity: tuple[tuple[float, ...], ...] | None = None,
+) -> SimpleNamespace:
+    width = len(joint_names)
+    native_position = torch.tensor(position).unsqueeze(0).unsqueeze(0)
+    native_velocity = None if velocity is None else torch.tensor(velocity).unsqueeze(0).unsqueeze(0)
+    trajectory = SimpleNamespace(
+        joint_names=list(joint_names),
+        position=native_position,
+        velocity=native_velocity,
+        acceleration=torch.zeros((1, 1, len(position), width)),
+        jerk=torch.zeros((1, 1, len(position), width)),
+    )
+    return SimpleNamespace(
+        success=torch.tensor([True]),
+        status="success",
+        goalset_index=None,
+        get_interpolated_plan=lambda: trajectory,
+    )
+
+
+def test_motion_result_projects_locked_native_joints_to_requested_group() -> None:
+    config = robot_config()
+    config["robot_cfg"]["kinematics"]["lock_joints"] = {"locked_joint": 0.75}
+    backend = CuroboBackend(
+        CuroboConfig(robot_config=config, device="cpu"),
+        motion_bindings_loader=motion_bindings,
+    )
+    frame = FrameId.planning("robot", 1, "runtime")
+    state = JointState(
+        robot_id="robot",
+        frame_id=frame,
+        joint_names=("joint_b", "joint_a"),
+        position=(0.1, 0.0),
+    )
+    result = _native_trajectory_result(
+        joint_names=("locked_joint", "joint_a", "joint_b"),
+        position=((0.75, 0.0, 0.1), (0.75, 0.2, 0.3)),
+        velocity=((0.0, 0.0, 0.0), (0.0, 0.1, 0.2)),
+    )
+
+    motion = backend._motion_result(state, result, 0.01)
+
+    assert motion.success
+    assert motion.trajectory is not None
+    assert motion.trajectory.joint_names == ("joint_b", "joint_a")
+    assert motion.trajectory.position[0] == pytest.approx((0.1, 0.0))
+    assert motion.trajectory.position[1] == pytest.approx((0.3, 0.2))
+    assert motion.trajectory.velocity is not None
+    assert motion.trajectory.velocity[0] == pytest.approx((0.0, 0.0))
+    assert motion.trajectory.velocity[1] == pytest.approx((0.2, 0.1))
+
+
+@pytest.mark.parametrize(
+    ("joint_names", "position", "velocity", "message"),
+    (
+        (
+            ("locked_joint", "joint_a"),
+            ((0.75, 0.0), (0.75, 0.2)),
+            None,
+            "omitted requested joints",
+        ),
+        (
+            ("unknown_joint", "joint_a", "joint_b"),
+            ((0.75, 0.0, 0.1), (0.75, 0.2, 0.3)),
+            None,
+            "uncontrolled joints outside the requested group",
+        ),
+        (
+            ("locked_joint", "joint_a", "joint_b"),
+            ((0.75, 0.0, 0.1), (0.76, 0.2, 0.3)),
+            None,
+            "moved uncontrolled joint",
+        ),
+        (
+            ("locked_joint", "joint_a", "joint_b"),
+            ((0.75, 0.0, 0.1), (math.nan, 0.2, 0.3)),
+            None,
+            "moved uncontrolled joint",
+        ),
+        (
+            ("locked_joint", "joint_a", "joint_b"),
+            ((0.75, 0.0, 0.1), (0.75, 0.2, 0.3)),
+            ((0.0, 0.0, 0.0), (0.01, 0.1, 0.2)),
+            "non-zero velocity",
+        ),
+        (
+            ("locked_joint", "joint_a", "joint_b"),
+            ((0.75, 0.0, 0.1), (0.75, 0.2, 0.3)),
+            ((0.0, 0.0, 0.0), (math.nan, 0.1, 0.2)),
+            "non-zero velocity",
+        ),
+        (
+            ("locked_joint", "joint_a", "joint_a", "joint_b"),
+            ((0.75, 0.0, 0.0, 0.1), (0.75, 0.2, 0.2, 0.3)),
+            None,
+            "duplicate or empty trajectory joint names",
+        ),
+    ),
+)
+def test_motion_result_rejects_unsafe_native_projection(
+    joint_names: tuple[str, ...],
+    position: tuple[tuple[float, ...], ...],
+    velocity: tuple[tuple[float, ...], ...] | None,
+    message: str,
+) -> None:
+    config = robot_config()
+    config["robot_cfg"]["kinematics"]["lock_joints"] = {"locked_joint": 0.75}
+    backend = CuroboBackend(
+        CuroboConfig(robot_config=config, device="cpu"),
+        motion_bindings_loader=motion_bindings,
+    )
+    state = JointState(
+        robot_id="robot",
+        frame_id=FrameId.planning("robot", 1, "runtime"),
+        joint_names=("joint_a", "joint_b"),
+        position=(0.0, 0.1),
+    )
+
+    with pytest.raises(RuntimeError, match=message):
+        backend._motion_result(
+            state,
+            _native_trajectory_result(
+                joint_names=joint_names,
+                position=position,
+                velocity=velocity,
+            ),
+            0.01,
+        )
+
+
 def test_collision_policy_clears_disabled_obstacle_from_native_cache() -> None:
     backend = CuroboBackend(
         CuroboConfig(robot_config=robot_config(), device="cpu"),

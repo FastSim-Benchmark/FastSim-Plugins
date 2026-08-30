@@ -341,6 +341,9 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
         item.link_id for item in backend.robot_alignment_source.sphere_templates
     }
     assert plan.success
+    assert plan.trajectory is not None
+    assert plan.trajectory.joint_names == expected_joints
+    assert all(len(row) == len(expected_joints) for row in plan.trajectory.position)
     if mobile_plan is not None:
         assert mobile_plan.success
         assert mobile_plan.trajectory is not None

@@ -298,10 +298,15 @@ configured `base_link`. This allows a G2 whole-body profile to lock
 `joint_mobile_forward`, `joint_mobile_side`, and `joint_mobile_yaw` at exactly
 `0.0`, plus the selected gripper leader at `-0.7`, producing the native
 twelve-axis body-plus-arm descriptor. Mission validates the backend's final
-merged lock map against captured positions, zero velocities, and SI units
-before any geometry materialization, then publishes
-`mission.curobo.locked_state.verified`. It does not accept a non-zero embedded
-carrier or treat periodic-projection unit tests as runtime carrier support.
+merged lock map against captured positions and SI units before any geometry
+materialization, then publishes `mission.curobo.locked_state.verified`. Frozen
+carrier axes require exact zero position and velocity. Other locked-joint
+backend velocities must be finite but are diagnostic only; initial and sealed
+captures must stay in the fixed `5e-4` SI position overlay, including the
+observed secant drift projected over one minimum target command interval. This
+is a bounded handoff envelope, not a trajectory-long hold claim. Mission does
+not accept a non-zero embedded carrier or treat periodic-projection unit tests
+as runtime carrier support.
 
 Mission takes a complete collision-aware capture before every plan. The solver
 root is the captured world pose of the model's physical root link

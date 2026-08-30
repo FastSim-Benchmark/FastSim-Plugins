@@ -183,7 +183,7 @@ _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
 # Non-carrier drives can expose bounded physics settling in the public capture. The frozen
 # carrier remains exact below, and the subsequent FK/sphere alignment is the geometry gate.
 _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
-_CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI = 1.0e-3
+_CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI = 1.0e-3
 
 _GeometryResourceIdentity = tuple[str, str, str, str, str, int, int]
 _GeometrySampleIdentity = tuple[str, str, int, int, int, str, str]
@@ -374,6 +374,7 @@ class _EmbeddedBaseContract:
 @dataclass(frozen=True, slots=True)
 class _LockedJointCaptureEvidence:
     joint_ids: tuple[str, ...]
+    overlay_positions: tuple[float, ...]
     positions: tuple[float, ...]
     velocities: tuple[float, ...]
     position_units: tuple[str, ...]
@@ -381,8 +382,23 @@ class _LockedJointCaptureEvidence:
     carrier_joint_ids: tuple[str, ...]
     carrier_position_units: tuple[str, ...]
     carrier_state_sha256: str | None
-    non_carrier_stationary_for_control: bool
-    non_carrier_velocity_outlier_joint_ids: tuple[str, ...]
+    non_carrier_velocity_diagnostic_outlier_joint_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _LockedJointHandoffEvidence:
+    elapsed_s: float
+    projection_horizon_s: float
+    position_abs_tolerance_si: float
+    maximum_position_drift_si: float
+    maximum_observed_secant_drift_rate_si_per_s: float
+    maximum_projected_position_envelope_si: float
+    outlier_joint_ids: tuple[str, ...]
+    evidence_sha256: str
+
+    @property
+    def verified(self) -> bool:
+        return not self.outlier_joint_ids
 
 
 class _NavigationSamePlanRetry(RuntimeError):
@@ -1316,8 +1332,11 @@ class MissionPlugin:
         if (
             view.publication.sim_tick != view.scene_state.sim_tick
             or view.scene_state.sim_tick != geometry_transforms.sim_tick
+            or view.scene_state.sim_tick != view.observation_ref.sim_tick
             or view.scene_state.sim_tick < result.sim_tick
-            or view.scene_state.sequence < result.scene_sequence
+            or view.publication.raw_sequence != view.scene_state.sequence
+            or view.scene_state.sequence != view.observation_ref.sequence
+            or view.scene_state.sequence != geometry_transforms.sequence
             or view.scene_state.attachment_revision != geometry_transforms.attachment_revision
         ):
             raise PluginContractError("Mission attachment capture predates or mismatches the command tick/revision")
@@ -2276,8 +2295,13 @@ class MissionPlugin:
                     "locked_joint_ids": locked_evidence.joint_ids,
                     "locked_joint_state_sha256": locked_evidence.state_sha256,
                     "locked_position_overlay_verified": True,
-                    "non_carrier_stationary_for_control": (locked_evidence.non_carrier_stationary_for_control),
-                    "non_carrier_velocity_outlier_joint_ids": (locked_evidence.non_carrier_velocity_outlier_joint_ids),
+                    "backend_reported_velocity_semantics": "diagnostic_only",
+                    "non_carrier_velocity_diagnostic_abs_tolerance_si_per_s": (
+                        _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
+                    ),
+                    "non_carrier_velocity_diagnostic_outlier_joint_ids": (
+                        locked_evidence.non_carrier_velocity_diagnostic_outlier_joint_ids
+                    ),
                     "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
                     "frozen_carrier_position_units": locked_evidence.carrier_position_units,
                     "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
@@ -2316,7 +2340,6 @@ class MissionPlugin:
                             **common_postprocess,
                             "verification_mode": "curobo_solver_same_state",
                             "control_submission": "none_same_state",
-                            "locked_velocity_semantics": "observation_only_no_control",
                         },
                         selected_pose_candidate=selected_pose_candidate,
                     )
@@ -2347,10 +2370,22 @@ class MissionPlugin:
                     target,
                     profile,
                 )
-                if not validated_locked_evidence.non_carrier_stationary_for_control:
+                locked_handoff_evidence = self._locked_joint_handoff_evidence(
+                    planning,
+                    validated,
+                    locked_evidence,
+                    validated_locked_evidence,
+                    target=target,
+                )
+                if not locked_handoff_evidence.verified:
                     raise PluginContractError(
-                        "profiled arm control requires every non-carrier locked joint to be stationary "
-                        "at sealed submission"
+                        "profiled arm sealed handoff projects a non-carrier locked joint outside "
+                        "its fixed position overlay over one target command interval: "
+                        f"joint_ids={locked_handoff_evidence.outlier_joint_ids!r}, "
+                        "maximum_projected_position_envelope_si="
+                        f"{locked_handoff_evidence.maximum_projected_position_envelope_si!r}, "
+                        "position_abs_tolerance_si="
+                        f"{locked_handoff_evidence.position_abs_tolerance_si!r}"
                     )
                 validated_start = self._captured_arm_joint_state(
                     validated,
@@ -2377,6 +2412,7 @@ class MissionPlugin:
                     trajectory=trajectory,
                     solver_profile=profile,
                     locked_evidence=validated_locked_evidence,
+                    locked_handoff_evidence=locked_handoff_evidence,
                     ordinal=ordinal,
                     attempt=attempt,
                 )
@@ -2405,7 +2441,22 @@ class MissionPlugin:
                     postprocess_payload={
                         **common_postprocess,
                         "control_submission": "fastsim_sealed_arm_trajectory",
-                        "locked_velocity_semantics": "pre_submission_stationary_observation",
+                        "non_carrier_handoff_envelope_verified": (locked_handoff_evidence.verified),
+                        "non_carrier_handoff_elapsed_s": locked_handoff_evidence.elapsed_s,
+                        "non_carrier_handoff_projection_horizon_s": (locked_handoff_evidence.projection_horizon_s),
+                        "non_carrier_handoff_position_abs_tolerance_si": (
+                            locked_handoff_evidence.position_abs_tolerance_si
+                        ),
+                        "non_carrier_handoff_maximum_position_drift_si": (
+                            locked_handoff_evidence.maximum_position_drift_si
+                        ),
+                        "non_carrier_handoff_maximum_observed_secant_drift_rate_si_per_s": (
+                            locked_handoff_evidence.maximum_observed_secant_drift_rate_si_per_s
+                        ),
+                        "non_carrier_handoff_maximum_projected_position_envelope_si": (
+                            locked_handoff_evidence.maximum_projected_position_envelope_si
+                        ),
+                        "non_carrier_handoff_evidence_sha256": (locked_handoff_evidence.evidence_sha256),
                         "validated_capture_id": validated.capture_id,
                         "validated_sim_tick": validated.publication.sim_tick,
                         "validated_locked_joint_state_sha256": (validated_locked_evidence.state_sha256),
@@ -2570,6 +2621,7 @@ class MissionPlugin:
         positions = tuple(position_by_id[joint_id] for joint_id in canonical_ids)
         velocities = tuple(velocity_by_id[joint_id] for joint_id in canonical_ids)
         position_units = tuple(unit_by_id[joint_id] for joint_id in canonical_ids)
+        overlay_positions = tuple(locked[name] for name in joint_ids)
         non_carrier_velocity_outliers: list[str] = []
         for joint_id, expected, observed, velocity, unit, catalog_unit in zip(
             joint_ids,
@@ -2593,9 +2645,17 @@ class MissionPlugin:
                     f"public planning capture locked joint {joint_id!r} position unit {unit!r} differs "
                     f"from catalog unit {catalog_unit!r}"
                 )
+            if not math.isfinite(expected) or not math.isfinite(observed) or not math.isfinite(velocity):
+                raise PluginContractError(
+                    f"public planning capture locked joint {joint_id!r} has non-finite solver or physical state"
+                )
             carrier_joint = joint_id in carrier_joint_ids
             position_abs_tolerance = 0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
-            velocity_abs_tolerance = 0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI
+            velocity_abs_tolerance = (
+                0.0
+                if carrier_joint
+                else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
+            )
             position_abs_delta = abs(observed - expected)
             velocity_abs_delta = abs(velocity)
             position_closed = math.isclose(
@@ -2649,6 +2709,7 @@ class MissionPlugin:
         )
         return _LockedJointCaptureEvidence(
             joint_ids=joint_ids,
+            overlay_positions=overlay_positions,
             positions=positions,
             velocities=velocities,
             position_units=position_units,
@@ -2656,8 +2717,121 @@ class MissionPlugin:
             carrier_joint_ids=carrier_joint_ids,
             carrier_position_units=(embedded.position_units if embedded is not None and carrier_joint_ids else ()),
             carrier_state_sha256=(_sha256_json(carrier_payload) if carrier_payload is not None else None),
-            non_carrier_stationary_for_control=not non_carrier_velocity_outliers,
-            non_carrier_velocity_outlier_joint_ids=tuple(non_carrier_velocity_outliers),
+            non_carrier_velocity_diagnostic_outlier_joint_ids=tuple(
+                non_carrier_velocity_outliers
+            ),
+        )
+
+    @staticmethod
+    def _locked_joint_handoff_evidence(
+        planned: PlanningCaptureView,
+        validated: PlanningCaptureView,
+        planned_evidence: _LockedJointCaptureEvidence,
+        validated_evidence: _LockedJointCaptureEvidence,
+        *,
+        target: _MissionTargetState,
+    ) -> _LockedJointHandoffEvidence:
+        if (
+            planned_evidence.joint_ids != validated_evidence.joint_ids
+            or planned_evidence.overlay_positions != validated_evidence.overlay_positions
+            or planned_evidence.position_units != validated_evidence.position_units
+            or planned_evidence.carrier_joint_ids != validated_evidence.carrier_joint_ids
+            or planned_evidence.carrier_position_units != validated_evidence.carrier_position_units
+        ):
+            raise PluginContractError("profiled arm sealed handoff changed the effective locked-joint declaration")
+        planned_time_s = float(planned.observation_ref.sim_time_s)
+        validated_time_s = float(validated.observation_ref.sim_time_s)
+        elapsed_s = validated_time_s - planned_time_s
+        command_rate_hz = float(target.descriptor.max_command_rate_hz)
+        if (
+            not math.isfinite(planned_time_s)
+            or not math.isfinite(validated_time_s)
+            or elapsed_s < 0.0
+            or validated.publication.sim_tick < planned.publication.sim_tick
+            or not math.isfinite(command_rate_hz)
+            or command_rate_hz <= 0.0
+        ):
+            raise PluginContractError(
+                "profiled arm sealed handoff has invalid capture time or target command-rate evidence"
+            )
+        projection_horizon_s = 1.0 / command_rate_hz
+        carrier_joint_ids = set(planned_evidence.carrier_joint_ids)
+        records: list[dict[str, object]] = []
+        outlier_joint_ids: list[str] = []
+        maximum_position_drift_si = 0.0
+        maximum_observed_secant_drift_rate_si_per_s = 0.0
+        maximum_projected_position_envelope_si = 0.0
+        for joint_id, overlay, planned_position, validated_position, position_unit in zip(
+            planned_evidence.joint_ids,
+            planned_evidence.overlay_positions,
+            planned_evidence.positions,
+            validated_evidence.positions,
+            planned_evidence.position_units,
+            strict=True,
+        ):
+            if joint_id in carrier_joint_ids:
+                continue
+            position_drift_si = abs(validated_position - planned_position)
+            if elapsed_s == 0.0:
+                if position_drift_si != 0.0:
+                    raise PluginContractError(
+                        "profiled arm sealed handoff changed a locked joint at the same observation time"
+                    )
+                observed_secant_drift_rate_si_per_s = 0.0
+            else:
+                observed_secant_drift_rate_si_per_s = position_drift_si / elapsed_s
+            validated_position_error_si = abs(validated_position - overlay)
+            projected_position_envelope_si = (
+                validated_position_error_si + observed_secant_drift_rate_si_per_s * projection_horizon_s
+            )
+            closed = (
+                math.isfinite(observed_secant_drift_rate_si_per_s)
+                and math.isfinite(projected_position_envelope_si)
+                and projected_position_envelope_si <= _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
+            )
+            if not closed:
+                outlier_joint_ids.append(joint_id)
+            maximum_position_drift_si = max(maximum_position_drift_si, position_drift_si)
+            maximum_observed_secant_drift_rate_si_per_s = max(
+                maximum_observed_secant_drift_rate_si_per_s,
+                observed_secant_drift_rate_si_per_s,
+            )
+            maximum_projected_position_envelope_si = max(
+                maximum_projected_position_envelope_si,
+                projected_position_envelope_si,
+            )
+            records.append(
+                {
+                    "joint_id": joint_id,
+                    "position_unit": position_unit,
+                    "overlay_position": overlay,
+                    "planned_position": planned_position,
+                    "validated_position": validated_position,
+                    "position_drift_si": position_drift_si,
+                    "observed_secant_drift_rate_si_per_s": (observed_secant_drift_rate_si_per_s),
+                    "validated_position_error_si": validated_position_error_si,
+                    "projected_position_envelope_si": projected_position_envelope_si,
+                    "closed": closed,
+                }
+            )
+        payload = {
+            "schema_version": "fastsim-mission-locked-joint-handoff/1",
+            "planned_capture_id": planned.capture_id,
+            "validated_capture_id": validated.capture_id,
+            "elapsed_s": elapsed_s,
+            "projection_horizon_s": projection_horizon_s,
+            "position_abs_tolerance_si": _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI,
+            "joints": records,
+        }
+        return _LockedJointHandoffEvidence(
+            elapsed_s=elapsed_s,
+            projection_horizon_s=projection_horizon_s,
+            position_abs_tolerance_si=_CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI,
+            maximum_position_drift_si=maximum_position_drift_si,
+            maximum_observed_secant_drift_rate_si_per_s=(maximum_observed_secant_drift_rate_si_per_s),
+            maximum_projected_position_envelope_si=maximum_projected_position_envelope_si,
+            outlier_joint_ids=tuple(outlier_joint_ids),
+            evidence_sha256=_sha256_json(payload),
         )
 
     @staticmethod
@@ -2870,6 +3044,7 @@ class MissionPlugin:
         trajectory: JointTrajectory,
         solver_profile: str,
         locked_evidence: _LockedJointCaptureEvidence,
+        locked_handoff_evidence: _LockedJointHandoffEvidence,
         ordinal: int,
         attempt: int,
     ) -> ControlChunk:
@@ -2925,6 +3100,11 @@ class MissionPlugin:
                     "solver_profile": solver_profile,
                     "trajectory_sha256": _sha256_json(trajectory.position),
                     "locked_joint_state_sha256": locked_evidence.state_sha256,
+                    "locked_joint_handoff_evidence_sha256": (locked_handoff_evidence.evidence_sha256),
+                    "locked_joint_handoff_projection_horizon_s": (locked_handoff_evidence.projection_horizon_s),
+                    "locked_joint_handoff_maximum_projected_position_envelope_si": (
+                        locked_handoff_evidence.maximum_projected_position_envelope_si
+                    ),
                     "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
                     "physical_base_control_submission": "none",
                 },
@@ -3226,7 +3406,7 @@ class MissionPlugin:
         self._publish(
             "mission.curobo.locked_state.verified",
             {
-                "schema_version": "fastsim-mission-curobo-locked-state/1",
+                "schema_version": "fastsim-mission-curobo-locked-state/2",
                 "ordinal": ordinal,
                 "solver_profile": solver_profile,
                 "capture_id": planning.capture_id,
@@ -3243,9 +3423,13 @@ class MissionPlugin:
                 "locked_joint_position_units": evidence.position_units,
                 "locked_joint_state_sha256": evidence.state_sha256,
                 "locked_position_overlay_verified": True,
-                "locked_velocity_semantics": "observation_only_no_control",
-                "non_carrier_stationary_for_control": (evidence.non_carrier_stationary_for_control),
-                "non_carrier_velocity_outlier_joint_ids": (evidence.non_carrier_velocity_outlier_joint_ids),
+                "backend_reported_velocity_semantics": "diagnostic_only",
+                "non_carrier_velocity_diagnostic_abs_tolerance_si_per_s": (
+                    _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
+                ),
+                "non_carrier_velocity_diagnostic_outlier_joint_ids": (
+                    evidence.non_carrier_velocity_diagnostic_outlier_joint_ids
+                ),
                 "frozen_carrier_joint_ids": evidence.carrier_joint_ids,
                 "frozen_carrier_position_units": evidence.carrier_position_units,
                 "frozen_carrier_state_sha256": evidence.carrier_state_sha256,
@@ -3287,7 +3471,7 @@ class MissionPlugin:
             "mission.curobo.capture.completed",
             {
                 **common,
-                "schema_version": "fastsim-mission-curobo-capture/1",
+                "schema_version": "fastsim-mission-curobo-capture/2",
                 "solver_profile": solver_profile,
                 "carrier_mode": "frozen",
                 "physical_base_control_submission": "none",
@@ -3299,9 +3483,13 @@ class MissionPlugin:
                 "locked_joint_position_units": locked_evidence.position_units,
                 "locked_joint_state_sha256": locked_evidence.state_sha256,
                 "locked_position_overlay_verified": True,
-                "locked_velocity_semantics": "observation_only_no_control",
-                "non_carrier_stationary_for_control": (locked_evidence.non_carrier_stationary_for_control),
-                "non_carrier_velocity_outlier_joint_ids": (locked_evidence.non_carrier_velocity_outlier_joint_ids),
+                "backend_reported_velocity_semantics": "diagnostic_only",
+                "non_carrier_velocity_diagnostic_abs_tolerance_si_per_s": (
+                    _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
+                ),
+                "non_carrier_velocity_diagnostic_outlier_joint_ids": (
+                    locked_evidence.non_carrier_velocity_diagnostic_outlier_joint_ids
+                ),
                 "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
                 "frozen_carrier_position_units": locked_evidence.carrier_position_units,
                 "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,

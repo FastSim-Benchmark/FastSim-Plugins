@@ -193,11 +193,19 @@ over same-name file locks;
 outside-cspace names must be independent non-fixed/non-mimic joints reachable
 from the resolved URDF's configured root. Before geometry materialization,
 Mission verifies the backend-authored final file-plus-overlay lock state against
-captured positions, zero velocities, and SI units, then publishes
-`mission.curobo.locked_state.verified`. An already-moved embedded carrier and
-periodic carrier lift remain unsupported by this production path. This Mission
-arm path does not call the generic projection/restoration periodic-lift or turn
-code, so its unit tests are not production `+/-pi` or multi-turn evidence.
+captured positions and SI units, then publishes
+`mission.curobo.locked_state.verified`. Frozen carrier axes still require exact
+zero position and velocity. For other locked joints, backend-reported velocity
+must be finite but is diagnostic only because PhysX/TGS can report non-zero
+instantaneous velocity for position-stable joints. Before sealed control
+submission, both coherent captures must remain inside the fixed `5e-4` SI
+position overlay; Mission also projects their observed secant position drift
+over one minimum target command interval and requires that envelope to remain
+inside the same bound. This proves the handoff envelope, not a trajectory-long
+physical hold contract. An already-moved embedded carrier and periodic carrier
+lift remain unsupported by this production path. This Mission arm path does not
+call the generic projection/restoration periodic-lift or turn code, so its unit
+tests are not production `+/-pi` or multi-turn evidence.
 
 Capture does not pre-apply the configured radius. It closes the complete set of
 eligible `COLLISION` geometry exposed by FastSim's public composed-Stage

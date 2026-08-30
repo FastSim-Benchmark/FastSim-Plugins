@@ -89,14 +89,17 @@ axes.
 
 Before geometry resources are resolved or a collision world is materialized,
 Mission reads the backend-authored, sorted effective file-plus-overlay lock map
-through `UniSolverSession`. Every named joint must close exactly through the
-captured catalog and physical state, with the configured position, zero
-velocity, and an SI `m`/`rad` position unit. If mobile axes occur in that map,
-all three must be present in x/y/yaw order, use `(m, m, rad)`, and be exactly
-zero. Success immediately publishes `mission.curobo.locked_state.verified`
-with the capture identity, effective locked-joint IDs/digest, and frozen-carrier
-IDs/units/digest. The selected solver trajectory contains only its native model
-axes, and no base control is submitted.
+through `UniSolverSession`. Every named joint must close through the captured
+catalog and physical state with an SI `m`/`rad` position unit. Mobile carrier
+axes must be complete in x/y/yaw order and have exact zero position and velocity.
+For other locked joints, backend velocity is finite diagnostic evidence only;
+both the initial and sealed captures must remain in the fixed `5e-4` SI position
+overlay, and their observed secant drift projected over one minimum target
+command interval must remain in that same envelope. This is a bounded sealed
+handoff check, not proof of a trajectory-long physical hold. Success publishes
+`mission.curobo.locked_state.verified` with the capture identity, effective
+locked-joint IDs/digest, and frozen-carrier IDs/units/digest. The selected solver
+trajectory contains only its native model axes, and no base control is submitted.
 
 Split models use captured `mobile_base_link` as root; whole-body models use
 captured `base_link`. A non-zero world root pose remains a frame fact, while a

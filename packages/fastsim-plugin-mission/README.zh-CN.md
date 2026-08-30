@@ -157,11 +157,16 @@ whole-body profile 通过公共 `locked_joints` overlay 把 mobile x/y/yaw 精�
 不会把 source YAML 中 raw cspace 声明的长度当作规划轴数。overlay 会覆盖 file 中的同名
 lock；cspace 外名称必须是 resolved URDF 中从 configured root 可达、非 fixed、无 mimic
 的独立关节。在 geometry materialization 前，Mission 会把 backend-authored 的
-file+overlay 最终锁定状态与 captured position、零 velocity 和 SI unit 精确比较，然后
-发布 `mission.curobo.locked_state.verified`。当前 production 路径仍不支持已经移动的
-embedded carrier 或 periodic carrier lift。该 Mission 手臂路径不会调用通用
-projection/restoration 的 periodic lift 或 turn 代码，因此其单测不能作为 production
-`+/-pi` 或多圈能力证据。
+file+overlay 最终锁定状态与 captured position 和 SI unit 闭合，然后发布
+`mission.curobo.locked_state.verified`。frozen carrier axis 的位置与速度仍必须精确为零；
+其他 locked joint 的 backend-reported velocity 必须有限，但只作为诊断，因为 PhysX/TGS
+可能为位置稳定的关节报告非零瞬时速度。sealed control 提交前，两次 coherent capture
+都必须保持在固定 `5e-4` SI position overlay 内；Mission 还会把两次位置的 observed
+secant drift 投影一个最小 target command interval，并要求投影包络仍在同一边界内。
+这证明的是 handoff envelope，而不是整段 trajectory 的物理 hold 合同。当前 production
+路径仍不支持已经移动的 embedded carrier 或 periodic carrier lift。该 Mission 手臂
+路径不会调用通用 projection/restoration 的 periodic lift 或 turn 代码，因此其单测
+不能作为 production `+/-pi` 或多圈能力证据。
 
 capture 不会预先应用配置半径。它在 collision filter 与运动 robot/payload exclusion
 之后，闭合 FastSim 公开 composed-Stage collision capture 暴露的完整合格
