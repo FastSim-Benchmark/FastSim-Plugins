@@ -1,6 +1,6 @@
 # FastSim Mission public interface
 
-This document is the authoritative integration contract for version `0.1.11`.
+This document is the authoritative integration contract for version `0.1.12`.
 Older ADRs and internal runtime documents describe imported implementation
 history; they do not add public FastSim fields or compatibility paths.
 
@@ -8,8 +8,8 @@ history; they do not add public FastSim fields or compatibility paths.
 
 | Contract | Value |
 | --- | --- |
-| Distribution | `fastsim-plugin-mission==0.1.11` |
-| Component | `plugin://fastsim/mission@0.1.11` |
+| Distribution | `fastsim-plugin-mission==0.1.12` |
+| Component | `plugin://fastsim/mission@0.1.12` |
 | Component schema | `fastsim-component/2` |
 | Runtime API | `fastsim-plugin-runtime/1` |
 | Component entry point | `fastsim.mission -> fastsim_plugin_mission.catalog:component_index` |
@@ -19,14 +19,18 @@ history; they do not add public FastSim fields or compatibility paths.
 The catalog requires `scene` and `behavior`, rejects `evaluation`, accepts
 dynamic robot/articulation bindings, and requires these public services:
 `control`, `control.targets`, `event.publish`, `run.lifecycle`, and
-`scenario.read`. It declares `planning.capture`, `scene.command`, and
-`visualization` as optional at the static catalog boundary. The runtime
+`scenario.read`. It declares `fluid.emitters`, `planning.capture`,
+`scene.command`, and `visualization` as optional at the static catalog boundary. The runtime
 requests planning capture when `config.world_capture.enabled` is true, when an
-admitted Motion names `solver_profile`, or when the Task has an attachment
-tail. A profiled or attachment-verification capture is collision-aware.
+admitted Motion names `solver_profile`, or when the Task has an attachment or
+fill tail. A profiled, attachment-verification, or fill capture is
+collision-aware.
 `scene.command` is required only for Tasks with attach/detach tails, while
 profiled cuRobo arm motions require `visualization`; a missing conditional
-service fails `prepare`.
+service fails `prepare`. A `fill` Action always requires a geometry-enabled
+planning capture. Its required explicit renderer conditionally selects
+`fluid.emitters` for `particle_emitter` or `visualization` for
+`visualization_overlay`; no fallback renderer is inferred during `prepare`.
 
 Mission publishes bounded `mission.motion.*`, `mission.capture.completed`,
 `mission.navigation.*`, and terminal Mission events. It submits exactly one idempotent
@@ -190,6 +194,33 @@ default explicit budget/capacity is 16; the fitter may return fewer spheres.
 Fit metrics are preserved as evidence without a full-coverage gate, while an
 invalid set or actual count above capacity fails closed without truncation.
 
+A `fill` Action owns the exact `pre_fill? -> fill -> retreat?` pose recipe and
+requires a closed `special.liquid` value with `verification: visual_only`, an
+explicit `renderer`, and exactly one finite completion budget. After the
+`fill` pose settles, Mission obtains a fresh geometry capture, proves that the
+receiver is attached to the executing robot, and resolves the source
+entity/link from the locked Scenario and captured catalog.
+
+`particle_emitter` accepts volume, duration, or particle budgets and uses the
+public `fluid.emitters` start/status/stop/set-enabled operations. In contrast,
+`visualization_overlay` accepts only volume or duration, treats `fluid` as a
+semantic label, and does not resolve a Scenario fluid alias or call
+`fluid.emitters`. It rejects source velocity inheritance, incorporates the
+authored spray half-angle into a bounded lateral spread, and publishes one
+bounded point stream through the public
+`visualization` service, requires a complete publish receipt, holds it for the
+requested duration (or `volume / rate`), and strictly clears the same
+digest-keyed primitive. Cancellation and failures drain in-flight calls and
+attempt clear without replacing the original exception.
+
+`mission.liquid.requested`, `mission.liquid.started`, and
+`mission.liquid.settled` cross-bind renderer/evidence mode, operation/request
+digest, capture generation/tick, attachment/source/receiver identity, and the
+renderer-specific public receipts. Overlay events state that they make no
+particle, reservoir, or received-volume claim. This evidence proves only a
+completed visual effect; it never represents measured liquid received or
+retained by the cup.
+
 ## Fail-closed capability table
 
 | Mission feature | FastSim public contract | Status |
@@ -203,6 +234,7 @@ invalid set or actual count above capacity fails closed without truncation.
 | Profiled native navigation path | forced collision-aware `planning.capture` + Mission projection + `fastsim_navigation` + multi-frame `ControlTrack` + revalidation | Implemented |
 | Mission-owned arm trajectory | standard strict revalidation + one-shot planning submission handle + scoped `ControlChunk` | Implemented |
 | Attachment mutation | optional public `scene.command` + authoritative post-command capture | Implemented |
+| Visual-only cup fill | explicit `fluid.emitters` or `visualization` renderer + fresh receiver/source/attachment capture + bounded terminal receipts | Implemented |
 | General external planned trajectory | no public planner discovery/locked planner grant | Rejected |
 | Snapshot retry/rollback | no public plugin checkpoint/restore service | Rejected |
 | Core-granted external Task/pose resource | no general resource grant for this plugin | Not accepted |

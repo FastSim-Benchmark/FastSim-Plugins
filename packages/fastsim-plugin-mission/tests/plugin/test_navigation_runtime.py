@@ -18,6 +18,7 @@ from fastsim.control import (
     ActuatorResource,
     ChunkStatus,
     CommandSpaceId,
+    ControlContext,
     ControlFrame,
     ControllerId,
     ControlObservationRef,
@@ -31,7 +32,14 @@ from fastsim.control import (
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
 from fastsim.plugins.easy import PluginControlStatus
-from fastsim.runtime import EntityId
+from fastsim.runtime import (
+    EntityId,
+    Freshness,
+    ObservationKey,
+    ObservationSample,
+    ObservationSnapshot,
+    WorldStateSnapshot,
+)
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.factory import plugin_factory
@@ -279,6 +287,85 @@ def _observation(sim_tick: int) -> ControlObservationRef:
     )
 
 
+def _control_context(
+    sim_tick: int,
+    positions: tuple[float, float, float],
+    velocities: tuple[float, float, float],
+) -> ControlContext:
+    channels: dict[str, ObservationSample] = {}
+    for joint_id, position, velocity, position_unit, velocity_unit in zip(
+        ("base_x", "base_y", "base_yaw"),
+        positions,
+        velocities,
+        ("m", "m", "rad"),
+        ("m/s", "m/s", "rad/s"),
+        strict=True,
+    ):
+        for channel, value, schema, unit in (
+            (
+                f"robot.joint_position.{joint_id}",
+                position,
+                "robot.joint-position-axis@1",
+                position_unit,
+            ),
+            (
+                f"robot.joint_velocity.{joint_id}",
+                velocity,
+                "robot.joint-velocity-axis@1",
+                velocity_unit,
+            ),
+        ):
+            channels[channel] = ObservationSample(
+                key=ObservationKey(channel),
+                entity_id=EntityId(_ROBOT_ENTITY_ID),
+                value=(value,),
+                schema=schema,
+                schema_version="1",
+                shape=(1,),
+                dtype="float64",
+                frame="none",
+                unit=unit,
+                provider="provider.test",
+                provider_version="1",
+                run_id=_RUN_ID,
+                generation=1,
+                sim_tick=sim_tick,
+                sim_time_s=sim_tick * 0.01,
+                sequence=sim_tick,
+                captured_monotonic_ns=sim_tick,
+                provenance={},
+                freshness=Freshness.FRESH,
+            )
+    observation = ObservationSnapshot(
+        run_id=_RUN_ID,
+        generation=1,
+        sim_tick=sim_tick,
+        sim_time_s=sim_tick * 0.01,
+        sequence=sim_tick,
+        captured_monotonic_ns=sim_tick,
+        schema_version="fastsim.observation/1",
+        values=channels,
+    )
+    world_state = WorldStateSnapshot(
+        run_id=_RUN_ID,
+        generation=1,
+        sim_tick=sim_tick,
+        sim_time_s=sim_tick * 0.01,
+        sequence=sim_tick,
+        captured_monotonic_ns=sim_tick,
+        schema_version="fastsim.world-state/1",
+        values={},
+    )
+    return ControlContext(
+        run_id=_RUN_ID,
+        generation=1,
+        world_state=world_state,
+        observation=observation,
+        dependency=WorldDependencyStamp(1, f"scene-{sim_tick}", f"collision-{sim_tick}"),
+        allowed_channels=tuple(channels),
+    )
+
+
 class _CaptureView:
     def __init__(self, planning: SimpleNamespace, positions: tuple[float, float, float]) -> None:
         self.planning = planning
@@ -374,6 +461,7 @@ class _NavigationClient:
         statuses: list[PluginControlStatus],
         *,
         strict_revalidation_captures: list[_Capture | PlanningCaptureError] | None = None,
+        terminal_context: ControlContext | BaseException | None = None,
     ) -> None:
         self._captures = captures
         self.strict_revalidation_captures = list(strict_revalidation_captures or ())
@@ -384,6 +472,8 @@ class _NavigationClient:
         self.submitted_paths: list[tuple[tuple[float, ...], ...]] = []
         self.control_calls: list[tuple[object, float, tuple[str, ...], bool, float]] = []
         self.submitted_control_calls: list[tuple[object, float, tuple[str, ...], bool, float]] = []
+        self.terminal_context = terminal_context
+        self.observe_calls = 0
         self.control = _NavigationControlClient(self)
         self.closed = False
 
@@ -499,20 +589,42 @@ class _PublicSubmission:
 
     async def wait_result_async(self, timeout=None):
         succeeded = self._status is PluginControlStatus.SUCCEEDED
+        admitted = self._status is not PluginControlStatus.CAPTURE_STALE
         self.execution.done = True
         if succeeded:
             self._owner.submitted_paths.append(self._path)
             self._owner.submitted_control_calls.append(self._owner.control_calls[-1])
         track = self._chunk.tracks[0]
+        status = (
+            ChunkStatus.SUCCEEDED
+            if succeeded
+            else ChunkStatus.FAILED
+            if self._status is PluginControlStatus.CONTROL_FAILED
+            else ChunkStatus.REJECTED
+        )
+        reason_code = (
+            "control.controller_converged"
+            if succeeded
+            else "control.controller_settle_timeout"
+            if self._status is PluginControlStatus.CONTROL_FAILED
+            else "control.validation_rejected"
+        )
+        terminal_tick = self._chunk.observation.sim_tick + (120 if status is ChunkStatus.FAILED else 0)
         return SimpleNamespace(
-            status=ChunkStatus.SUCCEEDED if succeeded else ChunkStatus.REJECTED,
-            reason_code="control.controller_converged" if succeeded else "control.validation_rejected",
-            accepted_sequence=1 if succeeded else None,
-            accepted_tick=self._chunk.observation.sim_tick if succeeded else None,
-            started_tick=self._chunk.observation.sim_tick if succeeded else None,
-            applied_batches=len(track.frames) if succeeded else 0,
-            applied_frames=len(track.frames) if succeeded else 0,
-            final_observation=self._chunk.observation if succeeded else None,
+            chunk_id=self._chunk.chunk_id,
+            session_id=self._chunk.session_id,
+            status=status,
+            reason_code=reason_code,
+            accepted_sequence=1 if admitted else None,
+            accepted_tick=self._chunk.observation.sim_tick if admitted else None,
+            started_tick=self._chunk.observation.sim_tick if admitted else None,
+            finished_tick=terminal_tick if admitted else None,
+            planned_frames=len(track.frames),
+            applied_batches=len(track.frames) if admitted else 0,
+            applied_frames=len(track.frames) if admitted else 0,
+            track_results=(),
+            final_observation=_observation(terminal_tick) if admitted else None,
+            diagnostics={"max_settle_ticks": 120} if status is ChunkStatus.FAILED else {},
         )
 
 
@@ -534,6 +646,15 @@ class _PublicControlSession:
 
     async def heartbeat(self, timeout=None):
         return SimpleNamespace(async_result=lambda _timeout=None: _async_value(None))
+
+    async def observe(self, timeout=None):
+        self._owner.observe_calls += 1
+        context = self._owner.terminal_context
+        if isinstance(context, BaseException):
+            raise context
+        if context is None:
+            raise RuntimeError("test terminal observation is unavailable")
+        return context
 
     async def close(self, timeout=None):
         self.closed = True
@@ -941,6 +1062,7 @@ def test_profile_forces_collision_capture_and_drives_world_solver_multiframe_con
         solver = _SolverSession(_path)
         _install_runtime(monkeypatch, builder=builder, solver=solver, client=client)
         monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
+
         events = _Events()
         lifecycle = _Lifecycle()
         binding = _binding(config=_config())
@@ -1146,6 +1268,172 @@ def test_authority_freshness_rejection_retries_new_handoff_without_replanning(
         assert stale[0]["code"] == "capture_stale"
         assert stale[0]["strict_elapsed_ms"] >= 0.0
         assert all(capture.closed for capture in (c0, c1_stale, c2_stale, c1_fresh, c2_fresh, post))
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_navigation_control_failure_publishes_observed_base_error_without_masking_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        planned = _Capture(
+            _planning("capture-failure-plan", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=10),
+            (0.0, 0.0, 0.0),
+        )
+        submission = _Capture(
+            _planning("capture-failure-submit", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=11),
+            (0.0, 0.0, 0.0),
+        )
+        admitted = _Capture(
+            _planning("capture-failure-admit", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=12),
+            (0.0, 0.0, 0.0),
+        )
+        terminal_context = _control_context(
+            140,
+            (0.793, 0.004, 0.061),
+            (0.003, -0.002, 0.025),
+        )
+        client = _NavigationClient(
+            [planned, submission],
+            [PluginControlStatus.CONTROL_FAILED],
+            strict_revalidation_captures=[admitted],
+            terminal_context=terminal_context,
+        )
+        builder = _WorldBuilder()
+        solver = _SolverSession(_path)
+        _install_runtime(monkeypatch, builder=builder, solver=solver, client=client)
+        monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
+
+        class _EvidencePublishFailsAfterRecording(_Events):
+            def publish(self, topic: str, payload=None):
+                published = super().publish(topic, payload)
+                if topic == "mission.navigation.control.failed":
+                    raise RuntimeError("failure evidence event transport failed")
+                return published
+
+        events = _EvidencePublishFailsAfterRecording()
+        lifecycle = _Lifecycle()
+        binding = _binding(config=_config())
+        plugin = plugin_factory().create(binding)
+
+        await plugin.prepare(
+            PluginRuntimeContext(
+                _RUN_ID,
+                _PLAN_DIGEST,
+                binding,
+                _services(_NavigationScenario(), events, lifecycle),
+            )
+        )
+        await plugin.start()
+        assert plugin._worker is not None
+        with pytest.raises(
+            PluginContractError,
+            match=r"control finished with failed \(control\.controller_settle_timeout\)",
+        ) as raised:
+            await asyncio.wait_for(plugin._worker, timeout=2.0)
+        assert any(
+            "additional Mission navigation control failure evidence error: RuntimeError: "
+            "failure evidence event transport failed" in note
+            for note in getattr(raised.value, "__notes__", ())
+        )
+
+        failures = [
+            payload for topic, payload in events.events if topic == "mission.navigation.control.failed"
+        ]
+        assert len(failures) == 1
+        failure = failures[0]
+        assert failure["schema_version"] == "fastsim-mission-navigation-control-failure/1"
+        assert failure["control_status"] == "failed"
+        assert failure["reason_code"] == "control.controller_settle_timeout"
+        assert failure["result_diagnostics"] == {"max_settle_ticks": 120}
+        assert failure["observation_status"] == "captured"
+        assert failure["joint_ids"] == ("base_x", "base_y", "base_yaw")
+        assert failure["commanded_positions"] == pytest.approx((0.8, 0.0, 0.0))
+        assert failure["observed_positions"] == pytest.approx((0.793, 0.004, 0.061))
+        assert failure["observed_velocities"] == pytest.approx((0.003, -0.002, 0.025))
+        assert failure["position_errors"] == pytest.approx((-0.007, 0.004, 0.061))
+        assert failure["maximum_position_error_m"] == pytest.approx(0.007)
+        assert failure["maximum_position_error_rad"] == pytest.approx(0.061)
+        assert failure["maximum_velocity_m_s"] == pytest.approx(0.003)
+        assert failure["maximum_velocity_rad_s"] == pytest.approx(0.025)
+        assert failure["commanded_world_se2"] == pytest.approx((0.8, 0.0, 0.0))
+        assert failure["observed_world_se2"] == pytest.approx((0.793, 0.004, 0.061))
+        assert failure["world_position_error_m"] == pytest.approx(math.hypot(0.007, 0.004))
+        assert failure["world_yaw_error_rad"] == pytest.approx(0.061)
+        assert failure["observation_sim_tick"] == 140
+        assert failure["finished_tick"] == 132
+        assert client.observe_calls == 1
+        topics = [topic for topic, _ in events.events]
+        assert topics.index("mission.navigation.control.failed") < topics.index("mission.failed")
+        assert all(capture.closed for capture in (planned, submission, admitted))
+        assert solver.closed is True
+        assert client.closed is True
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_navigation_control_failure_marks_observation_unavailable_without_masking_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        planned = _Capture(
+            _planning("capture-no-observation-plan", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=20),
+            (0.0, 0.0, 0.0),
+        )
+        submission = _Capture(
+            _planning("capture-no-observation-submit", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=21),
+            (0.0, 0.0, 0.0),
+        )
+        admitted = _Capture(
+            _planning("capture-no-observation-admit", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=22),
+            (0.0, 0.0, 0.0),
+        )
+        client = _NavigationClient(
+            [planned, submission],
+            [PluginControlStatus.CONTROL_FAILED],
+            strict_revalidation_captures=[admitted],
+            terminal_context=RuntimeError("terminal observation transport failed"),
+        )
+        _install_runtime(
+            monkeypatch,
+            builder=_WorldBuilder(),
+            solver=_SolverSession(_path),
+            client=client,
+        )
+        monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
+        events = _Events()
+        lifecycle = _Lifecycle()
+        binding = _binding(config=_config())
+        plugin = plugin_factory().create(binding)
+        await plugin.prepare(
+            PluginRuntimeContext(
+                _RUN_ID,
+                _PLAN_DIGEST,
+                binding,
+                _services(_NavigationScenario(), events, lifecycle),
+            )
+        )
+        await plugin.start()
+        assert plugin._worker is not None
+        with pytest.raises(
+            PluginContractError,
+            match=r"control finished with failed \(control\.controller_settle_timeout\)",
+        ):
+            await asyncio.wait_for(plugin._worker, timeout=2.0)
+
+        failure = next(
+            payload for topic, payload in events.events if topic == "mission.navigation.control.failed"
+        )
+        assert failure["observation_status"] == "unavailable"
+        assert failure["observation_error_type"] == "RuntimeError"
+        assert failure["observation_error"] == "terminal observation transport failed"
+        assert "observed_positions" not in failure
+        assert client.observe_calls == 1
+        assert all(capture.closed for capture in (planned, submission, admitted))
         await plugin.close()
 
     asyncio.run(scenario())

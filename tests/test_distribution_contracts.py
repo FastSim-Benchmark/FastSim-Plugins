@@ -61,7 +61,7 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        "0.1.11",
+        "0.1.12",
         "fastsim>=0.1.0a20,<0.2",
         (
             "control",
@@ -482,7 +482,7 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         "fastsim-control-producer-kit": ("0.2.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-control-source-conformance": ("0.1.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-plugin-mission": (
-            "0.1.11",
+            "0.1.12",
             ["fastsim>=0.1.0a20,<0.2", "fastsim-control-producer-kit>=0.2.8,<0.3", "PyYAML>=6.0,<7"],
         ),
         "fastsim-plugin-model": (
@@ -534,8 +534,19 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         (
             "fastsim-plugin-mission",
             "fastsim_plugin_mission",
-            "0.1.11",
-            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8", "0.1.9", "0.1.10"),
+            "0.1.12",
+            (
+                "0.1.2",
+                "0.1.3",
+                "0.1.4",
+                "0.1.5",
+                "0.1.6",
+                "0.1.7",
+                "0.1.8",
+                "0.1.9",
+                "0.1.10",
+                "0.1.11",
+            ),
         ),
         (
             "fastsim-plugin-model",

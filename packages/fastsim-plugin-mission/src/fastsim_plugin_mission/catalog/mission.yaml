@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.11
+version: 0.1.12
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -19,7 +19,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.11
+      distribution_version: 0.1.12
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -34,7 +34,7 @@ semantics:
       evaluation: none
     services:
       required: [control, control.targets, event.publish, run.lifecycle, scenario.read]
-      optional: [planning.capture, scene.command, visualization]
+      optional: [fluid.emitters, planning.capture, scene.command, visualization]
     session:
       defaults:
         freshness: {max_observation_age_sim_s: 0.25}

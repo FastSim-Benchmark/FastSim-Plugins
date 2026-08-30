@@ -21,7 +21,7 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.11` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.12` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
 and profiled cuRobo `kind: joints` and `kind: pose` Motions. A PoseMotion must
 select a cuRobo arm profile; it is resolved through coherent captured frame
@@ -43,6 +43,19 @@ Hybrid A* path. For joints or pose, a profile must select role `arm` and backend
 `curobo`. Stationary results provide alignment/planning evidence without
 control; non-stationary results use strict revalidation and a one-shot planning
 handle to submit a sealed multi-frame arm `ControlChunk`.
+
+Version `0.1.12` also adds the `fill` Action recipe
+`pre_fill? -> fill -> retreat?`. It requires a closed `special.liquid` effect
+with `verification: visual_only` and an explicit `renderer`; missing or unknown
+renderers fail closed. `particle_emitter` accepts exactly one volume, duration,
+or particle budget and uses public `fluid.emitters`. `visualization_overlay`
+accepts volume or duration, uses `fluid` only as a semantic label, and performs
+a strict publish/hold/clear operation through public `visualization` without
+requesting `fluid.emitters`. Its entity/link source must set
+`inherit_velocity: false`; spray half-angle contributes to a bounded visual
+spread. Both run only after the `fill` pose and fresh
+receiver-attachment/source capture validation succeed. Neither resulting
+evidence mode claims measured liquid retention by the receiver.
 
 Mission treats the navigation goal and captured collider transforms as world
 coordinates. FastSim poses use `quat_xyzw`; Mission applies the complete 3D

@@ -41,6 +41,7 @@ from fastsim_plugin_mission.task.ports.solver import SolverPort
 from fastsim_plugin_mission.task.pose.models import PoseEntry
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 from fastsim_plugin_mission.task.runtime.cancellation import CancellationToken
+from fastsim_plugin_mission.task.runtime.effect_guard import find_unsupported_effect
 from fastsim_plugin_mission.task.runtime.results import (
     ActionExecutionResult,
     ExecutionStatus,
@@ -136,6 +137,16 @@ class TaskExecutionEngine:
         self.state = EngineState.VALIDATING
         self._emit(TraceEventKind.TASK_STARTED)
 
+        unsupported_effect = find_unsupported_effect(self.task.actions)
+        if unsupported_effect is not None:
+            return Ok(
+                self._finish_without_action(
+                    ExecutionStatus.FAILED,
+                    unsupported_effect.error_code,
+                    unsupported_effect.message,
+                )
+            )
+
         try:
             initial_state = self.simulator.read_state()
             context = DefinitionValidationContext(
@@ -226,6 +237,7 @@ class TaskExecutionEngine:
                 action_name=action.name,
                 attempt=1,
                 state_revision=snapshot.state_revision,
+                checkpoint_id=snapshot.id,
             )
 
         all_records: list[MotionExecutionRecord] = []
@@ -293,6 +305,7 @@ class TaskExecutionEngine:
                 action_name=action.name,
                 attempt=attempt,
                 state_revision=restored_state.revision,
+                checkpoint_id=snapshot.id,
                 message="attempt-local pose, candidate, and trajectory values discarded",
             )
             attempt += 1
@@ -1115,6 +1128,7 @@ class TaskExecutionEngine:
         attempt: int | None = None,
         candidate_name: str | None = None,
         state_revision: StateRevision | None = None,
+        checkpoint_id: str | None = None,
         error_code: str | None = None,
         message: str | None = None,
     ) -> None:
@@ -1127,6 +1141,7 @@ class TaskExecutionEngine:
                 attempt=attempt,
                 candidate_name=candidate_name,
                 state_revision=state_revision,
+                checkpoint_id=checkpoint_id,
                 error_code=error_code,
                 message=message,
             )

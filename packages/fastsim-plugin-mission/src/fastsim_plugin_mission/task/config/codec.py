@@ -10,6 +10,7 @@ import yaml
 from fastsim_plugin_mission.task.actions.definitions import (
     authored_motion_slots,
     compile_motion_slots,
+    validate_action,
 )
 from fastsim_plugin_mission.task.actions.special import decode_special, encode_special
 from fastsim_plugin_mission.task.config._validation import (
@@ -64,21 +65,21 @@ def _task_from_dict(value: object) -> TaskConfig:
         if "special" in action:
             special = decode_special(action["special"], child_path(action_path, "special"))
         try:
-            actions.append(
-                ActionConfig(
-                    name=as_non_empty_string(
-                        action["name"], child_path(action_path, "name")
-                    ),
-                    type=action_type,
-                    robot=as_non_empty_string(
-                        action["robot"], child_path(action_path, "robot")
-                    ),
-                    motion_list=motions,
-                    special=special,
-                )
+            action_config = ActionConfig(
+                name=as_non_empty_string(
+                    action["name"], child_path(action_path, "name")
+                ),
+                type=action_type,
+                robot=as_non_empty_string(
+                    action["robot"], child_path(action_path, "robot")
+                ),
+                motion_list=motions,
+                special=special,
             )
         except (TypeError, ValueError) as error:
             raise ConfigurationError(action_path, str(error)) from error
+        validate_action(action_config, path=action_path)
+        actions.append(action_config)
 
     policy = policy_from_dict(root["policy"]) if "policy" in root else TaskPolicy()
     try:

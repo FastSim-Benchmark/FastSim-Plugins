@@ -23,6 +23,7 @@ class ActionType(StrEnum):
     CLICK = "click"
     TWIST = "twist"
     POUR = "pour"
+    FILL = "fill"
     PULL_REVOLUTE = "pull_revolute"
     PUSH_REVOLUTE = "push_revolute"
     PULL_AND_PUSH_REVOLUTE = "pull_and_push_revolute"

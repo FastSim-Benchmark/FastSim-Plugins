@@ -353,7 +353,7 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
     }
     assert manifest["semantics"]["plugin"]["services"] == {
         "required": ["control", "control.targets", "event.publish", "run.lifecycle", "scenario.read"],
-        "optional": ["planning.capture", "scene.command", "visualization"],
+        "optional": ["fluid.emitters", "planning.capture", "scene.command", "visualization"],
     }
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
     assert manifest["defaults"]["postprocess"] == {

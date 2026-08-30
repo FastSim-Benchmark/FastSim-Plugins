@@ -111,6 +111,19 @@ Hybrid A*，也不重写 `C0` debug 图。只有 focused stale 才会让有界�
 solver、非 freshness authority、validation 或 control failure 均 fail closed，不会被误归类
 为 stale。
 
+authority 已接纳的 navigation Chunk 进入非成功终态后，Mission 会先发布
+`mission.navigation.control.failed`，再继续传播原始 control error。该事件保留公共
+`ChunkResult` 的 status、reason、生命周期 tick、applied-frame 计数、diagnostics、物理
+base 指令目标与 submission digest。随后 Mission 只通过同一个公共
+`ScopedControlSession.observe()` 取样；只有三根 position/velocity 逐轴 channel 的 target
+entity、schema、unit、shape、fresh 同 generation envelope 与有限数值全部匹配时，才接受为
+真实 base 状态。成功捕获的证据包含 commanded/observed `(base_x, base_y, base_yaw)`、速度、
+带符号与绝对逐轴误差、转换后的 world SE(2) 以及 position/yaw 误差，并同时记录终态与取样
+observation 的 identity 和 tick。取样可能晚于精确终态 observation，这两组 identity 会显式
+保留该顺序。如果 observation 调用或严格解码失败，事件会报告
+`observation_status: unavailable` 与有界错误证据，不会伪造实际状态。诊断收集或事件发布
+失败也不会替换原始 control terminal error。
+
 FastSim `0.1.0a20` 的 strict revalidation 会比较完整 publication；
 `expected_motion_entities` 只绑定授权证据，不会缩小 scene、frame 或 collision facts 的比较
 范围。因此，如果无关动态事实在每个 `C1` 与 `C2` 之间都持续超出公共容差，有界 handoff

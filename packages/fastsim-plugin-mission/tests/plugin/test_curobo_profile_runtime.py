@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import math
 from types import SimpleNamespace
 
@@ -602,6 +603,22 @@ class _BaseAxisTrajectorySolverSession(_SolverSession):
                 ),
             )
         )
+
+
+class _MotionPlanFailureSolverSession(_SolverSession):
+    def __init__(self, source, root_pose, result: MotionPlanResult) -> None:
+        super().__init__(source, root_pose)
+        self.result = result
+
+    def plan_to_joints(self, profile, request):
+        self.calls.append("plan_to_joints")
+        self.requests.append((profile, request))
+        return SolverOk(self.result)
+
+    def plan_to_pose(self, profile, request):
+        self.calls.append("plan_to_pose")
+        self.requests.append((profile, request))
+        return SolverOk(self.result)
 
 
 def _target(
@@ -1213,6 +1230,239 @@ def test_profiled_arm_solver_failure_is_fail_closed_and_closes_capture(monkeypat
             "mission.curobo.alignment.artifact",
             "mission.curobo.alignment.alarm",
         ]
+
+    asyncio.run(scenario())
+
+
+def test_profiled_joint_plan_result_failure_publishes_json_safe_evidence_and_preserves_error(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        failure_solver = _MotionPlanFailureSolverSession(
+            solver.source,
+            solver.root_pose,
+            MotionPlanResult(
+                PlanStatus.INFEASIBLE,
+                planning_time_s=0.75,
+                position_error=0.02,
+                rotation_error=0.1,
+                diagnostics={
+                    "backend_status": "IK_FAIL",
+                    "nested": {
+                        "not_finite": float("nan"),
+                        "opaque": object(),
+                    },
+                },
+            ),
+        )
+        plugin._solver_session = failure_solver
+        motion = JointMotion(
+            "blocked-left",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.6},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match="Mission arm solver 'left_curobo' failed with status infeasible",
+        ):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=17)
+
+        assert lease.closed is True
+        assert failure_solver.calls == [
+            "alignment_source",
+            "apply_context",
+            "capture_alignment_facts",
+            "plan_to_joints",
+        ]
+        assert plugin._events.events[-1][0] == "mission.curobo.plan.failed"
+        payload = plugin._events.events[-1][1]
+        assert payload["schema_version"] == "fastsim-mission-curobo-plan-failure/1"
+        assert payload["ordinal"] == 17
+        assert payload["motion"] == "blocked-left"
+        assert payload["solver_profile"] == "left_curobo"
+        assert payload["solver_operation"] == "plan_to_joints"
+        assert payload["capture_id"] == "capture-curobo-same-state"
+        assert payload["generation"] == 1
+        assert payload["sim_tick"] == 7
+        assert payload["start_joint_names"] == ("joint1", "joint2")
+        assert payload["start_positions"] == (0.4, 0.5)
+        assert payload["goal_type"] == "joints"
+        assert payload["joint_goal"] == {
+            "frame_id": "frame.world",
+            "joint_names": ("joint1", "joint2"),
+            "positions": (0.6, 0.5),
+        }
+        assert payload["pose_goals"] == ()
+        assert payload["pose_goal_count"] == 0
+        assert payload["pose_goal_sample_truncated"] is False
+        assert payload["pose_goals_sha256"] == mission_module._sha256_json(())
+        assert payload["plan_status"] == "infeasible"
+        assert payload["trajectory_present"] is False
+        assert payload["planning_time_s"] == 0.75
+        assert payload["position_error"] == 0.02
+        assert payload["rotation_error"] == 0.1
+        assert payload["diagnostics"] == {
+            "backend_status": "IK_FAIL",
+            "nested": {
+                "not_finite": "nan",
+                "opaque": {"unsupported_type": "object"},
+            },
+        }
+        assert payload["diagnostics_json_normalized"] is True
+        assert payload["collision_world"] == {
+            "frame_id": "frame.world",
+            "revision": 7,
+            "object_count": 0,
+            "link_count": 0,
+            "collision_element_count": 0,
+            "object_ids": (),
+            "object_id_sample_truncated": False,
+            "object_ids_sha256": mission_module._sha256_json(()),
+            "excluded_payload_entity_count": 0,
+            "excluded_payload_entity_ids": (),
+            "excluded_payload_entity_sample_truncated": False,
+            "excluded_payload_entity_ids_sha256": mission_module._sha256_json(()),
+        }
+        assert payload["attachments"] == {
+            "robot_id": "robots.arm",
+            "revision": 7,
+            "attachment_count": 0,
+            "object_ids": (),
+            "robot_links": (),
+            "attachment_sample_truncated": False,
+            "attachment_state_sha256": mission_module._sha256_json(()),
+        }
+        json.dumps(payload, allow_nan=False)
+
+    asyncio.run(scenario())
+
+
+def test_profiled_plan_failure_publication_error_is_only_an_added_note(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._solver_session = _MotionPlanFailureSolverSession(
+            solver.source,
+            solver.root_pose,
+            MotionPlanResult(PlanStatus.INFEASIBLE, diagnostics={"backend_status": "IK_FAIL"}),
+        )
+        recorded_events = plugin._events
+        assert recorded_events is not None
+
+        class FailingPlanFailurePublisher:
+            service_id = recorded_events.service_id
+            events = recorded_events.events
+
+            def publish(self, topic, payload=None):
+                if topic == "mission.curobo.plan.failed":
+                    raise RuntimeError("injected plan failure evidence publication error")
+                return recorded_events.publish(topic, payload)
+
+        plugin._events = FailingPlanFailurePublisher()
+        motion = JointMotion(
+            "blocked-left",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.6},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match="Mission arm solver 'left_curobo' failed with status infeasible",
+        ) as caught:
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=19)
+
+        assert lease.closed is True
+        assert str(caught.value) == "Mission arm solver 'left_curobo' failed with status infeasible"
+        assert any(
+            note
+            == (
+                "additional Mission cuRobo planning failure evidence error: RuntimeError: "
+                "injected plan failure evidence publication error"
+            )
+            for note in caught.value.__notes__
+        )
+        assert all(topic != "mission.curobo.plan.failed" for topic, _ in recorded_events.events)
+
+    asyncio.run(scenario())
+
+
+def test_profiled_pose_plan_result_failure_publishes_exact_frozen_pose_goals(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        failure_solver = _MotionPlanFailureSolverSession(
+            solver.source,
+            solver.root_pose,
+            MotionPlanResult(
+                PlanStatus.TIMEOUT,
+                planning_time_s=2.0,
+                diagnostics={"backend_status": "TIMEOUT"},
+            ),
+        )
+        plugin._solver_session = failure_solver
+        candidates = (
+            PoseEntry("primary", (0.75, -0.2, 1.1), (1.0, 0.0, 0.0, 0.0)),
+            PoseEntry("alternate", (0.7, -0.15, 1.0), (0.0, 0.0, 0.0, 1.0)),
+        )
+        motion = PoseMotion(
+            "blocked-pose",
+            MotionKind.POSE,
+            "arm",
+            PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, candidates),
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match="Mission arm solver 'left_curobo' failed with status timeout",
+        ):
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=18,
+                pose_candidates=candidates,
+            )
+
+        assert lease.closed is True
+        payload = plugin._events.events[-1][1]
+        assert plugin._events.events[-1][0] == "mission.curobo.plan.failed"
+        assert payload["ordinal"] == 18
+        assert payload["motion"] == "blocked-pose"
+        assert payload["solver_operation"] == "plan_to_pose"
+        assert payload["goal_type"] == "poses"
+        assert payload["joint_goal"] is None
+        assert payload["pose_goals"] == (
+            {
+                "frame_id": "frame.world",
+                "position_m": candidates[0].position,
+                "quaternion_wxyz": candidates[0].quaternion,
+            },
+            {
+                "frame_id": "frame.world",
+                "position_m": candidates[1].position,
+                "quaternion_wxyz": candidates[1].quaternion,
+            },
+        )
+        assert payload["pose_goal_count"] == 2
+        assert payload["pose_goal_sample_truncated"] is False
+        assert payload["pose_goals_sha256"] == mission_module._sha256_json(
+            tuple(("frame.world", item.position, item.quaternion) for item in candidates)
+        )
+        assert payload["plan_status"] == "timeout"
+        assert payload["trajectory_present"] is False
+        assert payload["diagnostics_json_normalized"] is False
+        json.dumps(payload, allow_nan=False)
 
     asyncio.run(scenario())
 

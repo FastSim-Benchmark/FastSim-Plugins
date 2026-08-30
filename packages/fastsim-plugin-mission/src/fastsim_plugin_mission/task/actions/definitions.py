@@ -82,6 +82,7 @@ class ActionDefinition:
         self._validate_arm_consistency(action, path)
         self._validate_attachment_identity(action, path)
         self._validate_pose_bindings(action, path)
+        self._validate_liquid_effect(action, path)
         self._validate_joint_capability(action, path, context)
 
     def compile_slots(
@@ -353,6 +354,22 @@ class ActionDefinition:
                 "pick_and_place requires one pose binding containing 'grasp' and 'place'",
             )
 
+    @staticmethod
+    def _validate_liquid_effect(action: ActionConfig, path: str) -> None:
+        liquid = None if action.special is None else action.special.liquid
+        if action.type is ActionType.FILL:
+            if liquid is None:
+                raise ConfigurationError(
+                    f"{path}.special.liquid",
+                    "fill requires exactly one visual liquid effect",
+                )
+            return
+        if liquid is not None:
+            raise ConfigurationError(
+                f"{path}.special.liquid",
+                "visual liquid effects are only valid for fill actions",
+            )
+
     def _validate_joint_capability(
         self,
         action: ActionConfig,
@@ -524,6 +541,14 @@ _DEFINITIONS = {
     ActionType.POUR: ActionDefinition(
         ActionType.POUR,
         (_step(C, "pre_pour", optional=True), _series(C, "pour")),
+    ),
+    ActionType.FILL: ActionDefinition(
+        ActionType.FILL,
+        (
+            _step(C, "pre_fill", optional=True),
+            _step(C, "fill"),
+            _step(C, "retreat", optional=True),
+        ),
     ),
     ActionType.PULL_REVOLUTE: ActionDefinition(
         ActionType.PULL_REVOLUTE,

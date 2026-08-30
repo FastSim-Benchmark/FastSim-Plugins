@@ -77,6 +77,7 @@ from fastsim.control import (
     CommandSpaceId,
     CompletionPolicy,
     ControlChunk,
+    ControlContext,
     ControlFrame,
     ControllerId,
     ControlObservationRef,
@@ -96,9 +97,22 @@ from fastsim.plugins.easy import (
     PluginControlStatus,
     PluginTargetView,
 )
-from fastsim.runtime import EntityId
+from fastsim.runtime import (
+    FLUID_EMITTER_SERVICE_ID,
+    FLUID_EMITTER_SERVICE_KEY,
+    EntityId,
+    Freshness,
+)
 
 from ._contract import PLUGIN_ID, PLUGIN_VERSION
+from ._fluid_overlay import (
+    MissionVisualizationOverlayAdmission,
+    MissionVisualizationOverlayTail,
+    VisualizationOverlayExecutionError,
+    VisualizationOverlayPort,
+    admit_visualization_overlay_effect,
+)
+from ._fluid_tail import MissionFluidAuthorization, MissionFluidTail, capture_visual_fill_evidence
 from ._thread_runner import run_one_shot_thread
 from .behavior import MissionBehaviorError, admit_behavior_task
 from .curobo_artifacts import (
@@ -119,6 +133,7 @@ from .navigation_world import (
     WorldSE2,
 )
 from .task.config.admission import AdmittedTask
+from .task.effects import FluidEffectRenderer, FluidEmitterPort, VisualFillEffect
 from .task.motions import AttachmentOperation, JointMotion, MotionConfig, NavigationMotion, PoseMotion
 from .task.pose import PoseEntry, PoseFrame
 from .task.result import Err as TaskErr
@@ -184,6 +199,12 @@ _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
 # carrier remains exact below, and the subsequent FK/sphere alignment is the geometry gate.
 _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
 _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI = 1.0e-3
+_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT = 32
+_CUROBO_PLAN_FAILURE_DIAGNOSTIC_DEPTH_LIMIT = 6
+_CUROBO_PLAN_FAILURE_DIAGNOSTIC_ITEM_LIMIT = 64
+_CUROBO_PLAN_FAILURE_DIAGNOSTIC_NODE_LIMIT = 256
+_CUROBO_PLAN_FAILURE_DIAGNOSTIC_TEXT_BYTE_LIMIT = 2_048
+_CUROBO_PLAN_FAILURE_DIAGNOSTIC_TOTAL_TEXT_BYTE_LIMIT = 16_384
 
 _GeometryResourceIdentity = tuple[str, str, str, str, str, int, int]
 _GeometrySampleIdentity = tuple[str, str, int, int, int, str, str]
@@ -405,6 +426,13 @@ class _NavigationSamePlanRetry(RuntimeError):
     """Officially unexecuted strict handoff became stale before admission."""
 
 
+@dataclass(slots=True)
+class _DiagnosticSanitizationBudget:
+    nodes: int = 0
+    text_bytes: int = 0
+    normalized: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class _PublicNavigationSource:
     planning: PlanningCaptureView
@@ -467,10 +495,127 @@ def _postprocess_config(value: object) -> _PostprocessConfig:
     )
 
 
+def _portable_diagnostic_text(value: str, budget: _DiagnosticSanitizationBudget) -> str:
+    encoded = value.encode("utf-8", errors="replace")
+    available = max(0, _CUROBO_PLAN_FAILURE_DIAGNOSTIC_TOTAL_TEXT_BYTE_LIMIT - budget.text_bytes)
+    limit = min(_CUROBO_PLAN_FAILURE_DIAGNOSTIC_TEXT_BYTE_LIMIT, available)
+    if not limit:
+        budget.normalized = True
+        return "<text-budget-exceeded>"
+    if len(encoded) <= limit:
+        budget.text_bytes += len(encoded)
+        if encoded.decode("utf-8") != value:
+            budget.normalized = True
+        return encoded.decode("utf-8")
+    budget.normalized = True
+    prefix = encoded[:limit].decode("utf-8", errors="ignore")
+    budget.text_bytes += len(prefix.encode("utf-8"))
+    return f"{prefix}<truncated>"
+
+
+def _json_safe_diagnostic_value(
+    value: object,
+    *,
+    depth: int,
+    budget: _DiagnosticSanitizationBudget,
+) -> object:
+    if depth > _CUROBO_PLAN_FAILURE_DIAGNOSTIC_DEPTH_LIMIT:
+        budget.normalized = True
+        return "<maximum-depth-exceeded>"
+    if budget.nodes >= _CUROBO_PLAN_FAILURE_DIAGNOSTIC_NODE_LIMIT:
+        budget.normalized = True
+        return "<node-budget-exceeded>"
+    budget.nodes += 1
+
+    value_type = type(value)
+    if value is None or value_type is bool:
+        return value
+    if value_type is int:
+        integer = cast(int, value)
+        if integer.bit_length() <= 4_096:
+            return integer
+        budget.normalized = True
+        return f"<integer-bit-length:{integer.bit_length()}>"
+    if value_type is float:
+        number = cast(float, value)
+        if math.isfinite(number):
+            return number
+        budget.normalized = True
+        if math.isnan(number):
+            return "nan"
+        return "infinity" if number > 0.0 else "-infinity"
+    if value_type is str:
+        return _portable_diagnostic_text(cast(str, value), budget)
+    if isinstance(value, StrEnum):
+        budget.normalized = True
+        return _portable_diagnostic_text(value.value, budget)
+    if isinstance(value, Mapping):
+        result: dict[str, object] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= _CUROBO_PLAN_FAILURE_DIAGNOSTIC_ITEM_LIMIT:
+                budget.normalized = True
+                break
+            if type(key) is str:
+                portable_key = _portable_diagnostic_text(key, budget)
+            else:
+                budget.normalized = True
+                portable_key = f"<non-string-key:{type(key).__name__}>"
+            if portable_key in result:
+                budget.normalized = True
+                portable_key = f"{portable_key}#{index}"
+            result[portable_key] = _json_safe_diagnostic_value(
+                item,
+                depth=depth + 1,
+                budget=budget,
+            )
+        return result
+    if value_type in {list, tuple}:
+        values = cast(list[object] | tuple[object, ...], value)
+        if len(values) > _CUROBO_PLAN_FAILURE_DIAGNOSTIC_ITEM_LIMIT:
+            budget.normalized = True
+        return tuple(
+            _json_safe_diagnostic_value(
+                item,
+                depth=depth + 1,
+                budget=budget,
+            )
+            for item in values[:_CUROBO_PLAN_FAILURE_DIAGNOSTIC_ITEM_LIMIT]
+        )
+
+    budget.normalized = True
+    return {"unsupported_type": _portable_diagnostic_text(value_type.__name__, budget)}
+
+
+def _json_safe_diagnostics(diagnostics: Mapping[str, object]) -> tuple[dict[str, object], bool]:
+    budget = _DiagnosticSanitizationBudget()
+    value = _json_safe_diagnostic_value(diagnostics, depth=0, budget=budget)
+    if type(value) is not dict:
+        raise AssertionError("MotionPlanResult diagnostics did not normalize to a mapping")
+    return cast(dict[str, object], value), budget.normalized
+
+
 def _sha256_json(value: object) -> str:
     digest = hashlib.sha256()
     _update_sha256_json(digest, value)
     return digest.hexdigest()
+
+
+def _mission_liquid_operation_scope(
+    run_id: str,
+    plugin_instance: str,
+    action_ordinal: int,
+    action_name: str,
+) -> str:
+    scope_digest = _sha256_json(
+        (
+            "fastsim-mission-liquid-scope/1",
+            run_id,
+            plugin_instance,
+            action_ordinal,
+            action_name,
+        )
+    )
+    return f"mission-fill-{scope_digest}"
 
 
 def _update_sha256_json(digest: _Digest, value: object) -> None:
@@ -653,6 +798,10 @@ class MissionPlugin:
         self._scene_command: _SceneCommandExecutor | None = None
         self._attachment_entity_ids: dict[str, str] = {}
         self._pose_entity_ids: dict[str, str] = {}
+        self._liquid_entity_ids: dict[str, str] = {}
+        self._overlay_admissions: dict[int, MissionVisualizationOverlayAdmission] = {}
+        self._fluid_tail: MissionFluidTail | None = None
+        self._overlay_tail: MissionVisualizationOverlayTail | None = None
         self._events: _EventPublisher | None = None
         self._visualization: AlignmentVisualizationSink | None = None
         self._lifecycle: _RunLifecycle | None = None
@@ -728,6 +877,43 @@ class MissionPlugin:
         attachment_entity_ids = self._resolve_attachment_entity_ids(scene, attachment_aliases)
         pose_aliases = self._task_pose_aliases(task)
         pose_entity_ids = self._resolve_pose_entity_ids(scene, pose_aliases)
+        liquid_aliases = self._task_liquid_aliases(task)
+        liquid_entity_ids = self._resolve_liquid_entity_ids(scene, liquid_aliases)
+        liquid_effects = tuple(
+            action.special.liquid
+            for action in task.task.actions
+            if action.special is not None and action.special.liquid is not None
+        )
+        uses_particle_emitter = any(
+            effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER for effect in liquid_effects
+        )
+        uses_visualization_overlay = any(
+            effect.renderer is FluidEffectRenderer.VISUALIZATION_OVERLAY for effect in liquid_effects
+        )
+        overlay_admissions: dict[int, MissionVisualizationOverlayAdmission] = {}
+        for action_ordinal, action in enumerate(task.task.actions, start=1):
+            effect = None if action.special is None else action.special.liquid
+            if effect is None or effect.renderer is not FluidEffectRenderer.VISUALIZATION_OVERLAY:
+                continue
+            try:
+                admission = admit_visualization_overlay_effect(
+                    effect,
+                    action_name=action.name,
+                    action_ordinal=action_ordinal,
+                    operation_scope=_mission_liquid_operation_scope(
+                        context.run_id,
+                        self._binding.instance,
+                        action_ordinal,
+                        action.name,
+                    ),
+                    entity_aliases=liquid_entity_ids,
+                    timeout_s=self._motion_timeout_s,
+                )
+            except (TypeError, ValueError, VisualizationOverlayExecutionError) as error:
+                raise PluginContractError(
+                    f"Mission visualization overlay for Action {action.name!r} failed admission: {error}"
+                ) from error
+            overlay_admissions[action_ordinal] = admission
         profile_roles = self._solver_profile_roles(task)
         navigation_profiles = tuple(
             profile for profile, role in profile_roles.items() if role is TaskSolverRole.NAVIGATION
@@ -742,14 +928,27 @@ class MissionPlugin:
             self._entity_scales = entity_scales
         if navigation_profiles:
             self._navigation_world_builder = NavigationWorldBuilder(entity_scales)
-        capture_enabled = self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases)
-        capture_geometry = self._world_capture.geometry or bool(profile_roles) or bool(attachment_aliases)
+        capture_enabled = (
+            self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(liquid_aliases)
+        )
+        capture_geometry = (
+            self._world_capture.geometry or bool(profile_roles) or bool(attachment_aliases) or bool(liquid_aliases)
+        )
         targets = context.services.require("control.targets")
         if not isinstance(targets, ScopedControlTargetService) or targets.service_id != CONTROL_TARGET_SERVICE_ID:
             raise PluginContractError("control.targets has an incompatible public contract")
         control = context.services.require("control")
         if not isinstance(control, ScopedControlService) or control.service_id != CONTROL_SERVICE_ID:
             raise PluginContractError("control has an incompatible public contract")
+        fluid_emitters = context.services.require(FLUID_EMITTER_SERVICE_KEY) if uses_particle_emitter else None
+        if fluid_emitters is not None and (
+            getattr(fluid_emitters, "service_id", None) != FLUID_EMITTER_SERVICE_ID
+            or not callable(getattr(fluid_emitters, "start", None))
+            or not callable(getattr(fluid_emitters, "status", None))
+            or not callable(getattr(fluid_emitters, "stop", None))
+            or not callable(getattr(fluid_emitters, "set_enabled", None))
+        ):
+            raise PluginContractError("fluid.emitters has an incompatible public contract")
         scene_command = context.services.require(SCENE_COMMAND_SERVICE_KEY) if attachment_aliases else None
         if scene_command is not None and (
             getattr(scene_command, "service_id", None) != SCENE_COMMAND_SERVICE_ID
@@ -757,7 +956,9 @@ class MissionPlugin:
         ):
             raise PluginContractError("scene.command has an incompatible public contract")
         planning = (
-            context.services.require(PLANNING_CAPTURE_SERVICE_KEY) if profile_roles or attachment_aliases else None
+            context.services.require(PLANNING_CAPTURE_SERVICE_KEY)
+            if profile_roles or attachment_aliases or liquid_aliases
+            else None
         )
         if planning is not None and (
             not isinstance(planning, PlanningCaptureService) or planning.service_id != PLANNING_CAPTURE_SERVICE_ID
@@ -768,14 +969,25 @@ class MissionPlugin:
             getattr(events, "publish", None)
         ):
             raise PluginContractError("event.publish has an incompatible public contract")
-        visualization = context.services.require(VISUALIZATION_SERVICE_KEY) if arm_profiles else None
-        if visualization is not None and (
-            getattr(visualization, "service_id", None) != VISUALIZATION_SERVICE_ID
-            or not callable(getattr(visualization, "publish", None))
-            or not callable(getattr(visualization, "metric", None))
-            or not callable(getattr(visualization, "event", None))
-        ):
-            raise PluginContractError("visualization has an incompatible public contract")
+        visualization = (
+            context.services.require(VISUALIZATION_SERVICE_KEY)
+            if arm_profiles or uses_visualization_overlay
+            else None
+        )
+        if visualization is not None:
+            invalid_visualization = getattr(
+                visualization, "service_id", None
+            ) != VISUALIZATION_SERVICE_ID or not callable(getattr(visualization, "publish", None))
+            if arm_profiles:
+                invalid_visualization = (
+                    invalid_visualization
+                    or not callable(getattr(visualization, "metric", None))
+                    or not callable(getattr(visualization, "event", None))
+                )
+            if uses_visualization_overlay:
+                invalid_visualization = invalid_visualization or not callable(getattr(visualization, "clear", None))
+            if invalid_visualization:
+                raise PluginContractError("visualization has an incompatible public contract")
         lifecycle = context.services.require(RUN_LIFECYCLE_SERVICE_KEY)
         if getattr(lifecycle, "service_id", None) != RUN_LIFECYCLE_SERVICE_ID or not callable(
             getattr(lifecycle, "request_completion", None)
@@ -819,7 +1031,17 @@ class MissionPlugin:
         self._scene_command = cast(_SceneCommandExecutor | None, scene_command)
         self._attachment_entity_ids = attachment_entity_ids
         self._pose_entity_ids = pose_entity_ids
+        self._liquid_entity_ids = liquid_entity_ids
+        self._overlay_admissions = overlay_admissions
         self._events = cast(_EventPublisher, events)
+        self._fluid_tail = (
+            None if fluid_emitters is None else MissionFluidTail(cast(FluidEmitterPort, fluid_emitters), self._publish)
+        )
+        self._overlay_tail = (
+            None
+            if not uses_visualization_overlay
+            else MissionVisualizationOverlayTail(cast(VisualizationOverlayPort, visualization), self._publish)
+        )
         self._visualization = cast(AlignmentVisualizationSink | None, visualization)
         self._lifecycle = cast(_RunLifecycle, lifecycle)
         self._state = MissionPluginState.PREPARED
@@ -888,6 +1110,160 @@ class MissionPlugin:
                     if isinstance(motion, PoseMotion) and motion.pose.object is not None
                 }
             )
+        )
+
+    @staticmethod
+    def _task_liquid_aliases(task: AdmittedTask) -> tuple[str, ...]:
+        aliases: set[str] = set()
+        for action in task.task.actions:
+            effect = None if action.special is None else action.special.liquid
+            if effect is None:
+                continue
+            aliases.add(effect.receiver_alias)
+            if effect.source.entity_alias is not None:
+                aliases.add(effect.source.entity_alias)
+        return tuple(sorted(aliases))
+
+    @staticmethod
+    def _resolve_liquid_entity_ids(
+        scene: FrozenDict[str, ImmutableValue],
+        aliases: tuple[str, ...],
+    ) -> dict[str, str]:
+        """Resolve visual-effect aliases only from the immutable Scenario."""
+
+        requested = frozenset(aliases)
+        resolved: dict[str, str | None] = {}
+        for collection_name in ("objects", "articulations", "robots"):
+            collection = scene.get(collection_name)
+            if type(collection) is not FrozenDict:
+                continue
+            for alias, entity in collection.items():
+                if alias not in requested or type(entity) is not FrozenDict:
+                    continue
+                entity_id = entity.get("id")
+                if type(entity_id) is not str:
+                    continue
+                canonical_id = entity_id if entity_id.startswith(f"{collection_name}.") else None
+                resolved[alias] = canonical_id if alias not in resolved else None
+        for alias in aliases:
+            entity_id = resolved.get(alias)
+            if entity_id is None:
+                raise PluginContractError(f"Mission liquid entity {alias!r} has no unique locked Scenario alias")
+            try:
+                EntityId(entity_id)
+            except (TypeError, ValueError) as error:
+                raise PluginContractError(
+                    f"Mission liquid entity {alias!r} resolves to a non-canonical FastSim entity"
+                ) from error
+        return {alias: cast(str, resolved[alias]) for alias in aliases}
+
+    async def _execute_liquid_tail(
+        self,
+        *,
+        action_name: str,
+        action_ordinal: int,
+        effect: VisualFillEffect,
+        target: _MissionTargetState,
+    ) -> None:
+        overlay_admission: MissionVisualizationOverlayAdmission | None = None
+        tail: MissionFluidTail | MissionVisualizationOverlayTail | None
+        if effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER:
+            tail = self._fluid_tail
+            receiver_entity_id = self._liquid_entity_ids.get(effect.receiver_alias)
+            source_entity_id = (
+                None if effect.source.entity_alias is None else self._liquid_entity_ids.get(effect.source.entity_alias)
+            )
+        elif effect.renderer is FluidEffectRenderer.VISUALIZATION_OVERLAY:
+            tail = self._overlay_tail
+            overlay_admission = self._overlay_admissions.get(action_ordinal)
+            if (
+                overlay_admission is None
+                or overlay_admission.action_name != action_name
+                or overlay_admission.effect != effect
+            ):
+                raise PluginContractError(
+                    "Mission visualization overlay differs from its prepared Action admission"
+                )
+            receiver_entity_id = overlay_admission.plan.receiver_entity_id
+            source_entity_id = overlay_admission.plan.source_entity_id
+        else:  # exact enum validation should make this unreachable
+            raise PluginContractError("Mission liquid effect selected an unsupported renderer")
+        client = self._client
+        run_id = self._run_id
+        if tail is None or client is None or run_id is None or receiver_entity_id is None:
+            raise PluginContractError("Mission liquid tail is missing its prepared public grants")
+        if effect.source.entity_alias is not None and source_entity_id is None:
+            raise PluginContractError("Mission liquid source lost its locked Scenario identity")
+
+        async def acquire_authorization() -> MissionFluidAuthorization:
+            try:
+                async with asyncio.timeout(self._motion_timeout_s):
+                    source = await client.capture(
+                        target.actor,
+                        target.group,
+                        geometry=True,
+                        timeout=self._motion_timeout_s,
+                    )
+            except TimeoutError as error:
+                raise PluginContractError(
+                    f"Mission liquid capture for Action {action_name!r} exceeded "
+                    f"motion_timeout_s={self._motion_timeout_s:g}"
+                ) from error
+
+            try:
+                capture = capture_visual_fill_evidence(
+                    source.view.planning,
+                    expected_run_id=run_id,
+                    robot_entity_id=target.entity_id,
+                    receiver_entity_id=receiver_entity_id,
+                    source_entity_id=source_entity_id,
+                    source_link_name=effect.source.link_name,
+                )
+            except (TypeError, ValueError) as error:
+                contract_error = PluginContractError(
+                    f"Mission liquid capture for Action {action_name!r} "
+                    "failed public identity and attachment validation"
+                )
+                try:
+                    async with asyncio.timeout(self._motion_timeout_s):
+                        await source.close()
+                except BaseException as close_error:
+                    contract_error.add_note(
+                        f"invalid liquid capture lease close also failed: {type(close_error).__name__}: {close_error}"
+                    )
+                raise contract_error from error
+
+            async def close() -> None:
+                try:
+                    async with asyncio.timeout(self._motion_timeout_s):
+                        await source.close()
+                except TimeoutError as error:
+                    raise PluginContractError(
+                        f"Mission liquid capture lease close for Action {action_name!r} exceeded "
+                        f"motion_timeout_s={self._motion_timeout_s:g}"
+                    ) from error
+
+            return MissionFluidAuthorization(evidence=capture, close=close)
+        if effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER:
+            await cast(MissionFluidTail, tail).execute(
+                effect,
+                action_name=action_name,
+                action_ordinal=action_ordinal,
+                operation_scope=_mission_liquid_operation_scope(
+                    run_id,
+                    self._binding.instance,
+                    action_ordinal,
+                    action_name,
+                ),
+                entity_aliases=self._liquid_entity_ids,
+                acquire_authorization=acquire_authorization,
+                timeout_s=self._motion_timeout_s,
+            )
+            return
+        assert overlay_admission is not None
+        await cast(MissionVisualizationOverlayTail, tail).execute(
+            overlay_admission,
+            acquire_authorization=acquire_authorization,
         )
 
     @staticmethod
@@ -1667,9 +2043,11 @@ class MissionPlugin:
             )
         primary: BaseException | None = None
         try:
-            for action in task.task.actions:
+            for action_ordinal, action in enumerate(task.task.actions, start=1):
                 action_motion_count = 0
                 pose_binding_selections: dict[int, str] = {}
+                liquid_effect = None if action.special is None else action.special.liquid
+                liquid_executed = False
                 self._publish(
                     "mission.action.started",
                     {
@@ -1866,6 +2244,18 @@ class MissionPlugin:
                     motion_count += 1
                     action_motion_count += 1
                     self._execution_state = MissionExecutionState.RUNNING
+                    if liquid_effect is not None and motion.name == "fill":
+                        await self._execute_liquid_tail(
+                            action_name=action.name,
+                            action_ordinal=action_ordinal,
+                            effect=liquid_effect,
+                            target=target,
+                        )
+                        liquid_executed = True
+                if liquid_effect is not None and not liquid_executed:
+                    raise PluginContractError(
+                        f"Mission liquid Action {action.name!r} did not execute its required fill Motion tail"
+                    )
                 self._publish(
                     "mission.action.completed",
                     {
@@ -2258,7 +2648,27 @@ class MissionPlugin:
                 )
                 trajectory = plan.trajectory
                 if plan.status is not PlanStatus.SUCCESS or trajectory is None:
-                    raise PluginContractError(f"Mission arm solver {profile!r} failed with status {plan.status.value}")
+                    failure = PluginContractError(
+                        f"Mission arm solver {profile!r} failed with status {plan.status.value}"
+                    )
+                    try:
+                        self._publish_curobo_plan_failure(
+                            planning,
+                            projection,
+                            request,
+                            plan,
+                            target=target,
+                            motion=motion,
+                            solver_profile=profile,
+                            ordinal=ordinal,
+                            alignment_sample_id=sample.sample_id,
+                        )
+                    except Exception as evidence_error:
+                        failure.add_note(
+                            "additional Mission cuRobo planning failure evidence error: "
+                            f"{type(evidence_error).__name__}: {evidence_error}"
+                        )
+                    raise failure
                 tolerance = 1.0e-5
                 self._validate_profiled_arm_trajectory(
                     trajectory,
@@ -3438,6 +3848,147 @@ class MissionPlugin:
             },
         )
 
+    def _publish_curobo_plan_failure(
+        self,
+        planning: PlanningCaptureView,
+        projection: CuroboCaptureProjection,
+        request: JointPlanRequest | PosePlanRequest,
+        plan: MotionPlanResult,
+        *,
+        target: _MissionTargetState,
+        motion: JointMotion | PoseMotion,
+        solver_profile: str,
+        ordinal: int,
+        alignment_sample_id: str,
+    ) -> None:
+        diagnostics, diagnostics_json_normalized = _json_safe_diagnostics(plan.diagnostics)
+        world = projection.collision_world
+        collision_object_ids = tuple(item.object_id for item in world.objects)
+        collision_link_count = sum(len(item.links) for item in world.objects)
+        collision_element_count = sum(
+            len(link.collisions)
+            for item in world.objects
+            for link in item.links
+        )
+        attachments = projection.attachments
+        attachment_object_ids = tuple(item.object_id for item in attachments.attachments)
+        attachment_robot_links = tuple(item.robot_link for item in attachments.attachments)
+        excluded_payload_entity_ids = projection.excluded_payload_entity_ids
+        pose_goals: tuple[dict[str, object], ...] = ()
+        pose_goal_count = 0
+        pose_goal_sample_truncated = False
+        pose_goals_sha256 = _sha256_json(())
+        joint_goal: dict[str, object] | None = None
+        if isinstance(request, PosePlanRequest):
+            goal_type = "poses"
+            pose_goal_count = len(request.goals)
+            pose_goal_sample_truncated = pose_goal_count > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT
+            pose_goals_sha256 = _sha256_json(
+                tuple((item.frame_id.value, item.position, item.quaternion) for item in request.goals)
+            )
+            pose_goals = tuple(
+                {
+                    "frame_id": item.frame_id.value,
+                    "position_m": item.position,
+                    "quaternion_wxyz": item.quaternion,
+                }
+                for item in request.goals[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT]
+            )
+        else:
+            goal_type = "joints"
+            joint_goal = {
+                "frame_id": request.goal_state.frame_id.value,
+                "joint_names": request.goal_state.joint_names,
+                "positions": request.goal_state.position,
+            }
+        self._publish(
+            "mission.curobo.plan.failed",
+            {
+                "schema_version": "fastsim-mission-curobo-plan-failure/1",
+                "ordinal": ordinal,
+                "motion": motion.name,
+                "solver_profile": solver_profile,
+                "solver_operation": ("plan_to_pose" if isinstance(request, PosePlanRequest) else "plan_to_joints"),
+                "actor": target.actor,
+                "entity_id": target.entity_id,
+                "group": target.group,
+                "capture_id": planning.capture_id,
+                "generation": planning.generation,
+                "sim_tick": planning.publication.sim_tick,
+                "alignment_sample_id": alignment_sample_id,
+                "start_frame_id": request.start_state.frame_id.value,
+                "start_joint_names": request.start_state.joint_names,
+                "start_positions": request.start_state.position,
+                "goal_type": goal_type,
+                "joint_goal": joint_goal,
+                "pose_goals": pose_goals,
+                "pose_goal_count": pose_goal_count,
+                "pose_goal_sample_truncated": pose_goal_sample_truncated,
+                "pose_goals_sha256": pose_goals_sha256,
+                "plan_status": plan.status.value,
+                "trajectory_present": plan.trajectory is not None,
+                "planning_time_s": _json_safe_diagnostic_value(
+                    plan.planning_time_s,
+                    depth=0,
+                    budget=_DiagnosticSanitizationBudget(),
+                ),
+                "position_error": _json_safe_diagnostic_value(
+                    plan.position_error,
+                    depth=0,
+                    budget=_DiagnosticSanitizationBudget(),
+                ),
+                "rotation_error": _json_safe_diagnostic_value(
+                    plan.rotation_error,
+                    depth=0,
+                    budget=_DiagnosticSanitizationBudget(),
+                ),
+                "diagnostics": diagnostics,
+                "diagnostics_json_normalized": diagnostics_json_normalized,
+                "collision_world": {
+                    "frame_id": world.frame_id.value,
+                    "revision": world.revision,
+                    "object_count": len(world.objects),
+                    "link_count": collision_link_count,
+                    "collision_element_count": collision_element_count,
+                    "object_ids": collision_object_ids[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT],
+                    "object_id_sample_truncated": (
+                        len(collision_object_ids) > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT
+                    ),
+                    "object_ids_sha256": _sha256_json(collision_object_ids),
+                    "excluded_payload_entity_count": len(excluded_payload_entity_ids),
+                    "excluded_payload_entity_ids": (
+                        excluded_payload_entity_ids[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT]
+                    ),
+                    "excluded_payload_entity_sample_truncated": (
+                        len(excluded_payload_entity_ids) > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT
+                    ),
+                    "excluded_payload_entity_ids_sha256": _sha256_json(excluded_payload_entity_ids),
+                },
+                "attachments": {
+                    "robot_id": attachments.robot_id,
+                    "revision": attachments.revision,
+                    "attachment_count": len(attachments.attachments),
+                    "object_ids": attachment_object_ids[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT],
+                    "robot_links": attachment_robot_links[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT],
+                    "attachment_sample_truncated": (
+                        len(attachments.attachments) > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT
+                    ),
+                    "attachment_state_sha256": _sha256_json(
+                        tuple(
+                            (
+                                item.object_id,
+                                item.robot_id,
+                                item.robot_link,
+                                item.link_from_object.position,
+                                item.link_from_object.quaternion,
+                            )
+                            for item in attachments.attachments
+                        )
+                    ),
+                },
+            },
+        )
+
     def _publish_curobo_capture_completed(
         self,
         evidence: MissionWorldCaptureEvidence,
@@ -3858,9 +4409,29 @@ class MissionPlugin:
                     raise
                 if result.status is not ChunkStatus.SUCCEEDED:
                     reason = "" if result.reason_code is None else f" ({result.reason_code})"
-                    raise PluginContractError(
+                    failure = PluginContractError(
                         f"Mission Motion {planned.motion_name!r} control finished with {result.status.value}{reason}"
                     )
+                    try:
+                        await self._publish_navigation_control_failure(
+                            session,
+                            planned=planned,
+                            target=target,
+                            goal_world=goal_world,
+                            result=result,
+                            commanded_positions=submission_path[-1],
+                            submission_path=submission_path,
+                            submission_timeline_s=submission_timeline_s,
+                            source_capture_id=source_capture_id,
+                            validated_capture_id=validated_capture_id,
+                            handoff_attempt=handoff_attempt,
+                        )
+                    except Exception as evidence_error:
+                        failure.add_note(
+                            "additional Mission navigation control failure evidence error: "
+                            f"{type(evidence_error).__name__}: {evidence_error}"
+                        )
+                    raise failure
             evidence = self._navigation_submission_evidence(
                 planned,
                 source_capture_id=source_capture_id,
@@ -3907,6 +4478,284 @@ class MissionPlugin:
                 if primary is None:
                     raise cleanup_failure
                 primary.add_note(f"additional navigation planning lease cleanup failure: {cleanup_failure}")
+
+    async def _publish_navigation_control_failure(
+        self,
+        session: ScopedControlSession,
+        *,
+        planned: _PlannedNavigation,
+        target: _MissionTargetState,
+        goal_world: WorldSE2,
+        result: ChunkResult,
+        commanded_positions: tuple[float, ...],
+        submission_path: tuple[tuple[float, ...], ...],
+        submission_timeline_s: tuple[float, ...],
+        source_capture_id: str,
+        validated_capture_id: str,
+        handoff_attempt: int,
+    ) -> None:
+        terminal_observation = result.final_observation
+        payload: dict[str, object] = {
+            "schema_version": "fastsim-mission-navigation-control-failure/1",
+            "ordinal": planned.ordinal,
+            "motion": planned.motion_name,
+            "solver_profile": planned.solver_profile,
+            "actor": target.actor,
+            "entity_id": target.entity_id,
+            "group": target.group,
+            "planning_attempt": planned.attempt,
+            "handoff_attempt": handoff_attempt,
+            "source_capture_id": source_capture_id,
+            "validated_capture_id": validated_capture_id,
+            "chunk_id": result.chunk_id,
+            "session_id": result.session_id,
+            "control_status": result.status.value,
+            "reason_code": result.reason_code,
+            "accepted_sequence": result.accepted_sequence,
+            "accepted_tick": result.accepted_tick,
+            "started_tick": result.started_tick,
+            "finished_tick": result.finished_tick,
+            "planned_frames": result.planned_frames,
+            "applied_batches": result.applied_batches,
+            "applied_frames": result.applied_frames,
+            "result_diagnostics": dict(result.diagnostics),
+            "terminal_observation_id": (
+                None if terminal_observation is None else terminal_observation.observation_id
+            ),
+            "terminal_observation_generation": (
+                None if terminal_observation is None else terminal_observation.generation
+            ),
+            "terminal_observation_sim_tick": (
+                None if terminal_observation is None else terminal_observation.sim_tick
+            ),
+            "joint_ids": target.joint_ids,
+            "position_units": target.position_units,
+            "commanded_positions": commanded_positions,
+            "commanded_positions_sha256": _sha256_json(commanded_positions),
+            "submission_path_sha256": _sha256_json(submission_path),
+            "submission_timeline_sha256": _sha256_json(submission_timeline_s),
+            "planned_path_sha256": planned.path_sha256,
+            "authored_goal_world_se2": (goal_world.x_m, goal_world.y_m, goal_world.yaw_rad),
+        }
+        try:
+            context = await session.observe(self._motion_timeout_s)
+            observed = self._navigation_failure_observation_payload(
+                session,
+                context,
+                target=target,
+                result=result,
+                commanded_positions=commanded_positions,
+            )
+        except Exception as error:
+            payload.update(
+                {
+                    "observation_status": "unavailable",
+                    "observation_error_type": type(error).__name__,
+                    "observation_error": (str(error) or type(error).__name__)[:1024],
+                }
+            )
+        else:
+            payload.update(observed)
+        self._publish("mission.navigation.control.failed", payload)
+
+    @staticmethod
+    def _navigation_failure_observation_payload(
+        session: ScopedControlSession,
+        context: ControlContext,
+        *,
+        target: _MissionTargetState,
+        result: ChunkResult,
+        commanded_positions: tuple[float, ...],
+    ) -> dict[str, object]:
+        if not isinstance(context, ControlContext):
+            raise PluginContractError("Mission navigation failure observation is not a public ControlContext")
+        if len(commanded_positions) != len(target.joint_ids):
+            raise PluginContractError("Mission navigation failure target positions differ from its physical axes")
+        final_observation = result.final_observation
+        if final_observation is None:
+            raise PluginContractError("Mission navigation failure result omitted its terminal observation")
+        if context.run_id != session.run_id or context.run_id != final_observation.run_id:
+            raise PluginContractError("Mission navigation failure observation belongs to a different run")
+        if (
+            context.generation != final_observation.generation
+            or context.observation.sim_tick < final_observation.sim_tick
+            or (result.finished_tick is not None and context.observation.sim_tick < result.finished_tick)
+        ):
+            raise PluginContractError("Mission navigation failure observation predates its terminal control result")
+
+        velocity_units = tuple("m/s" if unit == "m" else "rad/s" for unit in target.position_units)
+        observed_positions = MissionPlugin._navigation_failure_axis_values(
+            context,
+            target=target,
+            prefix="robot.joint_position.",
+            schema="robot.joint-position-axis@1",
+            units=target.position_units,
+        )
+        observed_velocities = MissionPlugin._navigation_failure_axis_values(
+            context,
+            target=target,
+            prefix="robot.joint_velocity.",
+            schema="robot.joint-velocity-axis@1",
+            units=velocity_units,
+        )
+        position_errors = tuple(
+            observed - commanded
+            for observed, commanded in zip(observed_positions, commanded_positions, strict=True)
+        )
+        absolute_position_errors = tuple(abs(error) for error in position_errors)
+        absolute_velocities = tuple(abs(value) for value in observed_velocities)
+        commanded_world = MissionPlugin._world_navigation_pose(target, commanded_positions)
+        observed_world = MissionPlugin._world_navigation_pose(target, observed_positions)
+        world_yaw_error = math.atan2(
+            math.sin(observed_world[2] - commanded_world[2]),
+            math.cos(observed_world[2] - commanded_world[2]),
+        )
+        axis_evidence = tuple(
+            {
+                "joint_id": joint_id,
+                "commanded_position": commanded,
+                "observed_position": observed,
+                "position_error": error,
+                "absolute_position_error": absolute_error,
+                "position_unit": position_unit,
+                "observed_velocity": velocity,
+                "absolute_velocity": absolute_velocity,
+                "velocity_unit": velocity_unit,
+            }
+            for (
+                joint_id,
+                commanded,
+                observed,
+                error,
+                absolute_error,
+                position_unit,
+                velocity,
+                absolute_velocity,
+                velocity_unit,
+            ) in zip(
+                target.joint_ids,
+                commanded_positions,
+                observed_positions,
+                position_errors,
+                absolute_position_errors,
+                target.position_units,
+                observed_velocities,
+                absolute_velocities,
+                velocity_units,
+                strict=True,
+            )
+        )
+        return {
+            "observation_status": "captured",
+            "observation_id": context.observation_ref.observation_id,
+            "observation_generation": context.generation,
+            "observation_sim_tick": context.observation.sim_tick,
+            "observation_sim_time_s": context.observation.sim_time_s,
+            "observed_positions": observed_positions,
+            "observed_velocities": observed_velocities,
+            "velocity_units": velocity_units,
+            "position_errors": position_errors,
+            "absolute_position_errors": absolute_position_errors,
+            "absolute_velocities": absolute_velocities,
+            "maximum_position_error_m": max(
+                (
+                    error
+                    for error, unit in zip(absolute_position_errors, target.position_units, strict=True)
+                    if unit == "m"
+                ),
+                default=0.0,
+            ),
+            "maximum_position_error_rad": max(
+                (
+                    error
+                    for error, unit in zip(absolute_position_errors, target.position_units, strict=True)
+                    if unit == "rad"
+                ),
+                default=0.0,
+            ),
+            "maximum_velocity_m_s": max(
+                (value for value, unit in zip(absolute_velocities, velocity_units, strict=True) if unit == "m/s"),
+                default=0.0,
+            ),
+            "maximum_velocity_rad_s": max(
+                (
+                    value
+                    for value, unit in zip(absolute_velocities, velocity_units, strict=True)
+                    if unit == "rad/s"
+                ),
+                default=0.0,
+            ),
+            "commanded_world_se2": commanded_world,
+            "observed_world_se2": observed_world,
+            "world_position_error_m": math.hypot(
+                observed_world[0] - commanded_world[0],
+                observed_world[1] - commanded_world[1],
+            ),
+            "world_yaw_error_rad": world_yaw_error,
+            "axis_evidence": axis_evidence,
+            "observed_state_sha256": _sha256_json((observed_positions, observed_velocities)),
+        }
+
+    @staticmethod
+    def _navigation_failure_axis_values(
+        context: ControlContext,
+        *,
+        target: _MissionTargetState,
+        prefix: str,
+        schema: str,
+        units: tuple[str, ...],
+    ) -> tuple[float, ...]:
+        values: list[float] = []
+        for joint_id, unit in zip(target.joint_ids, units, strict=True):
+            channel = f"{prefix}{joint_id}"
+            sample = context.observation.values.get(channel)
+            if sample is None:
+                raise PluginContractError(
+                    f"Mission navigation failure observation omitted required channel {channel!r}"
+                )
+            if (
+                sample.key.value != channel
+                or sample.entity_id != EntityId(target.entity_id)
+                or sample.schema != schema
+                or sample.shape != (1,)
+                or sample.dtype != "float64"
+                or sample.frame != "none"
+                or sample.unit != unit
+                or sample.freshness is not Freshness.FRESH
+                or sample.age_ticks != 0
+                or sample.error_code is not None
+                or sample.error_message is not None
+            ):
+                raise PluginContractError(
+                    f"Mission navigation failure observation channel {channel!r} has invalid evidence"
+                )
+            sample_value = sample.value
+            try:
+                if len(sample_value) != 1:  # type: ignore[arg-type]
+                    raise PluginContractError(
+                        f"Mission navigation failure observation channel {channel!r} has invalid shape"
+                    )
+                raw = sample_value[0]  # type: ignore[index]
+            except (TypeError, IndexError) as error:
+                raise PluginContractError(
+                    f"Mission navigation failure observation channel {channel!r} has invalid value"
+                ) from error
+            if isinstance(raw, bool):
+                raise PluginContractError(
+                    f"Mission navigation failure observation channel {channel!r} has a non-numeric value"
+                )
+            try:
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise PluginContractError(
+                    f"Mission navigation failure observation channel {channel!r} has a non-numeric value"
+                ) from error
+            if not math.isfinite(value):
+                raise PluginContractError(
+                    f"Mission navigation failure observation channel {channel!r} has a non-finite value"
+                )
+            values.append(value)
+        return tuple(values)
 
     @staticmethod
     async def _heartbeat_planning_lease(

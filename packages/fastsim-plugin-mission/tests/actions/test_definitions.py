@@ -19,6 +19,14 @@ from fastsim_plugin_mission.task.config import (
     task_from_dict,
     task_to_dict,
 )
+from fastsim_plugin_mission.task.effects import (
+    FluidCompletionBudget,
+    FluidEffectRenderer,
+    FluidEffectVerification,
+    FluidSource,
+    FluidSourceKind,
+    VisualFillEffect,
+)
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions import (
     AttachmentConfig,
@@ -41,6 +49,16 @@ POSE = PoseConfig(
             quaternion=(1.0, 0.0, 0.0, 0.0),
         ),
     ),
+)
+
+FILL_EFFECT = VisualFillEffect(
+    verification=FluidEffectVerification.VISUAL_ONLY,
+    renderer=FluidEffectRenderer.PARTICLE_EMITTER,
+    receiver_alias="cup",
+    source=FluidSource(kind=FluidSourceKind.WORLD),
+    fluid_id="water",
+    rate_ml_s=40.0,
+    completion=FluidCompletionBudget(volume_ml=20.0),
 )
 
 
@@ -163,6 +181,11 @@ VALID_ACTIONS = {
         ActionType.POUR,
         (c("pour_001"), c("pour_002")),
     ),
+    ActionType.FILL: action(
+        ActionType.FILL,
+        (c("fill"),),
+        special=ActionSpecial(liquid=FILL_EFFECT),
+    ),
     ActionType.PULL_REVOLUTE: action(
         ActionType.PULL_REVOLUTE,
         (
@@ -208,9 +231,9 @@ VALID_ACTIONS = {
 }
 
 
-def test_registry_is_closed_and_covers_all_21_actions() -> None:
+def test_registry_is_closed_and_covers_all_22_actions() -> None:
     assert set(ACTION_DEFINITIONS) == set(ActionType)
-    assert len(ACTION_DEFINITIONS) == 21
+    assert len(ACTION_DEFINITIONS) == 22
 
 
 @pytest.mark.parametrize("action_type", list(ActionType))
@@ -247,7 +270,12 @@ def test_optional_recipe_segments_validate_when_present() -> None:
             c("retreat"),
         ),
     )
-    for value in (pick, place, insert):
+    fill = action(
+        ActionType.FILL,
+        (c("pre_fill"), c("fill"), c("retreat")),
+        special=ActionSpecial(liquid=FILL_EFFECT),
+    )
+    for value in (pick, place, insert, fill):
         validate_action(value)
 
 

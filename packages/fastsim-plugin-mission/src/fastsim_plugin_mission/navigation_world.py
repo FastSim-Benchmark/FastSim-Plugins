@@ -88,6 +88,13 @@ _RESOURCE_PAYLOAD_CACHE_BYTE_LIMIT = _MAX_TOTAL_RESOURCE_BYTES
 # the footprint only when the entire collider's possible point displacement is
 # no greater than this already-published safety envelope.
 _FOOTPRINT_MOTION_MARGIN_M = 0.005
+# Native fixed constraints can report sub-micron pose noise between adjacent
+# coherent captures even though their attachment identity and geometry closure
+# are unchanged.  Keep this tolerance far below the independently enforced
+# moving-footprint safety margin; larger local-transform changes still force a
+# rebuild before control admission.
+_ATTACHMENT_TRANSLATION_TOLERANCE_M = 1.0e-5
+_ATTACHMENT_ROTATION_TOLERANCE_RAD = 1.0e-5
 
 _Point2 = tuple[float, float]
 _Point3 = tuple[float, float, float]
@@ -1332,6 +1339,55 @@ def _relevant_attachments(
         for attachment in transforms.attachments
         if attachment.parent_entity_id in moving_entity_ids or attachment.child_entity_id in moving_entity_ids
     )
+
+
+def _attachment_metadata_equivalent(
+    planned: tuple[object, ...],
+    fresh: tuple[object, ...],
+) -> bool:
+    if len(planned) != len(fresh):
+        return False
+    identity_fields = (
+        "attachment_id",
+        "parent_entity_id",
+        "child_entity_id",
+        "parent_frame_id",
+        "child_frame_id",
+        "geometry_ids",
+        "parent_link_id",
+        "child_link_id",
+    )
+    for planned_record, fresh_record in zip(planned, fresh, strict=True):
+        if any(
+            getattr(planned_record, field_name, None)
+            != getattr(fresh_record, field_name, None)
+            for field_name in identity_fields
+        ):
+            return False
+        planned_pose = getattr(planned_record, "parent_T_child", None)
+        fresh_pose = getattr(fresh_record, "parent_T_child", None)
+        if planned_pose is None and fresh_pose is None:
+            continue
+        if type(planned_pose) is not Pose or type(fresh_pose) is not Pose:
+            return False
+        if planned_pose.frame_id != fresh_pose.frame_id:
+            return False
+        if math.dist(planned_pose.xyz_m, fresh_pose.xyz_m) > _ATTACHMENT_TRANSLATION_TOLERANCE_M:
+            return False
+        quaternion_dot = abs(
+            sum(
+                planned_value * fresh_value
+                for planned_value, fresh_value in zip(
+                    planned_pose.quat_xyzw,
+                    fresh_pose.quat_xyzw,
+                    strict=True,
+                )
+            )
+        )
+        rotation_delta = 2.0 * math.acos(min(1.0, quaternion_dot))
+        if rotation_delta > _ATTACHMENT_ROTATION_TOLERANCE_RAD:
+            return False
+    return True
 
 
 def _point_in_rectangle(point: _Point2, bounds: tuple[float, float, float, float]) -> bool:
@@ -2812,9 +2868,9 @@ class NavigationWorldBuilder:
                 entity_id=provenance.robot_entity_id,
             )
         moving_entity_ids = frozenset((provenance.robot_entity_id, *planned_payload_ids))
-        if _relevant_attachments(planned, moving_entity_ids) != _relevant_attachments(
-            fresh,
-            moving_entity_ids,
+        if not _attachment_metadata_equivalent(
+            _relevant_attachments(planned, moving_entity_ids),
+            _relevant_attachments(fresh, moving_entity_ids),
         ):
             return _revalidation(
                 NavigationWorldRevalidationDisposition.STALE,

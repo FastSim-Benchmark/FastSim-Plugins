@@ -1535,6 +1535,61 @@ def test_revalidate_requires_rebuild_when_target_attachment_closure_changes() ->
     assert outcome.code is NavigationWorldRevalidationCode.ATTACHMENT_CHANGED
 
 
+def test_attachment_metadata_allows_only_sub_margin_native_pose_noise() -> None:
+    identity = {
+        "attachment_id": "attachment.payload",
+        "parent_entity_id": _ROBOT,
+        "child_entity_id": "objects.payload",
+        "parent_frame_id": "frame.robot.tool",
+        "child_frame_id": "frame.payload",
+        "geometry_ids": ("geometry.payload",),
+        "parent_link_id": "link.robot.tool",
+        "child_link_id": "link.payload",
+    }
+    planned = SimpleNamespace(
+        **identity,
+        parent_T_child=Pose(
+            "frame.robot.tool",
+            (0.1325, 0.0, -0.0656),
+            (0.0, 0.0, 0.0, 1.0),
+        ),
+    )
+    half_angle = 2.0e-6
+    native_jitter = SimpleNamespace(
+        **identity,
+        parent_T_child=Pose(
+            "frame.robot.tool",
+            (0.1325003, -0.0000001, -0.0655997),
+            (0.0, 0.0, math.sin(half_angle), math.cos(half_angle)),
+        ),
+    )
+    translated = SimpleNamespace(
+        **identity,
+        parent_T_child=Pose(
+            "frame.robot.tool",
+            (0.13252, 0.0, -0.0656),
+            (0.0, 0.0, 0.0, 1.0),
+        ),
+    )
+    rebound = SimpleNamespace(
+        **{**identity, "attachment_id": "attachment.rebound"},
+        parent_T_child=planned.parent_T_child,
+    )
+
+    assert navigation_world_module._attachment_metadata_equivalent(
+        (planned,),
+        (native_jitter,),
+    )
+    assert not navigation_world_module._attachment_metadata_equivalent(
+        (planned,),
+        (translated,),
+    )
+    assert not navigation_world_module._attachment_metadata_equivalent(
+        (planned,),
+        (rebound,),
+    )
+
+
 @pytest.mark.parametrize(
     "boundary",
     (

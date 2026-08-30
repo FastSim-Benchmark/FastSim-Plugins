@@ -364,6 +364,103 @@ attachment records in a newer coherent capture. A detach tail uses the same
 shape with `operation: detach`; absent, ambiguous, stale, or partial physical
 evidence fails the Motion.
 
+A visual cup-fill is a separate `fill` Action. Its exact recipe is
+`pre_fill? -> fill -> retreat?`; the liquid tail runs after the `fill` pose
+completes and before an authored `retreat`:
+
+```yaml
+- name: fill-cup
+  type: fill
+  robot: mobile_manipulator
+  motions:
+    pre_fill: null
+    fill:
+      kind: pose
+      arm: left_curobo
+      solver_profile: left_curobo
+      pose: {source: inline, frame: world, data: [...]}
+    retreat: null
+  special:
+    liquid:
+      verification: visual_only
+      renderer: visualization_overlay
+      receiver: cup
+      source:
+        kind: entity
+        entity: faucet
+        position_m: [0.0, 0.0, 0.8]
+        direction: [0.0, 0.0, -1.0]
+        inherit_velocity: false
+      fluid: water
+      rate_ml_s: 40.0
+      volume_ml: 24.0
+      seed: 23
+```
+
+`renderer` is required and has no implicit fallback. Select
+`visualization_overlay` for a visual-only water stream through FastSim's public
+`visualization` service, or `particle_emitter` for the public
+`fluid.emitters` path. The overlay renderer accepts `volume_ml` or `duration_s`
+(not `particle_count`); volume is converted to display time as
+`volume_ml / rate_ml_s`. Mission compiles and budget-checks that plan during
+prepare, rejecting a display duration greater than or equal to
+`motion_timeout_s` before any control or effect-service side effect. Its
+`fluid: water` value is a semantic label, not a Scenario fluid alias. Only the
+receiver and an optional entity/link source are resolved from the locked
+Scenario. Because the overlay is a static point layer,
+entity/link sources must explicitly set `inherit_velocity: false`; the authored
+`spray_half_angle_deg` expands the stream laterally within a fixed bound.
+
+The overlay publishes one bounded, digest-keyed point stream in the freshly
+captured source frame, requires a complete no-loss publish receipt, holds it on
+a bounded clock, and clears that exact primitive with a strict clear receipt.
+It never requests `fluid.emitters`, creates particles, consumes a reservoir, or
+claims measured volume received by the cup. Cancellation and failure drain any
+in-flight public call and attempt the same exact clear before propagating the
+original error.
+
+For `particle_emitter`, exactly one of `volume_ml`, `duration_s`, or
+`particle_count` bounds the emitter. Mission requires `fluid.emitters`
+(including `set_enabled`) and derives an idempotent emitter ID from the stable
+Action scope. A first run registers that emitter as disabled/manual and
+requires a zero-counter, non-flowing `PAUSED` result. Mission then takes a fresh
+geometry planning capture that proves the receiver is still attached to the
+executing robot and that an optional source link has one authored identity. The
+capture lease stays open while Mission publishes `mission.liquid.requested` and
+synchronously calls `set_enabled(..., true)`; no await boundary occurs before
+the service returns an `ACTIVE`, flowing, same-generation, same-identity,
+unchanged-counter status. Locally owned active retries are synchronously paused
+before this gate. A pre-existing non-terminal emitter without local ownership
+is rejected and stopped; an unowned terminal emitter is not mutated.
+
+Requested, started, settled, failed, and settlement-unknown events retain the
+renderer/evidence mode, request digest, capture identity, generation/tick,
+source/receiver and attachment identity. Every particle-emitter event explicitly
+sets `claims_particle_state: true` because its public emitter status and counters
+are particle-state evidence, while keeping `claims_reservoir_state: false` and
+`claims_received_volume: false`. Overlay started/settled events also retain the
+complete publish receipt, and settled events retain the clear receipt; overlay
+events set all three claim flags to false. For the particle renderer,
+cancellation and failures synchronously request stop. A
+`mission.liquid.failed` event is emitted only when stop returns a verified
+same-generation, same-identity terminal non-flowing status, including its final
+counters. A missing, failed, malformed, counter-regressing, or non-terminal
+stop response emits `mission.liquid.settlement_unknown` instead. Failure-event
+publication is best effort and never replaces the original cancellation or
+execution exception.
+
+The current public capture and fluid-emitter services do not share an authority
+token that can be passed to `set_enabled`. Keeping the fresh capture lease open
+and making activation synchronous closes Mission's await-level TOCTOU window,
+but it cannot formally exclude an independent concurrent attachment writer
+between capture validation and activation. Such cross-service atomicity needs a
+future Core authority-token extension.
+
+`visual_only` is deliberate: an overlay proves only accepted-and-cleared
+developer visualization, while emitter counters prove only bounded visual
+dispensing. Neither proves measured liquid received or retained by the cup.
+`pour` remains a pose recipe and is not an alias for this effect.
+
 ## Implemented FastSim path
 
 - static `fastsim-component/2` catalog and digest-checked component index;
@@ -372,10 +469,12 @@ evidence fails the Motion.
 - exact locked Scenario identity and `scene`/`behavior` reads;
 - compile-derived dynamic robot/articulation bindings and scoped control grants;
 - required `control`, `control.targets`, `event.publish`, `run.lifecycle`, and
-  `scenario.read` services, plus catalog-optional `planning.capture` and
-  `scene.command` and `visualization` dependencies that become mandatory for a selected solver or
-  attachment tail as
-  applicable (`visualization` is required by profiled cuRobo arm alignment);
+  `scenario.read` services, plus catalog-optional `fluid.emitters`,
+  `planning.capture`, `scene.command`, and `visualization` dependencies that
+  become mandatory for a selected fill renderer, solver, or attachment tail as
+  applicable (`particle_emitter` requires `fluid.emitters`, while
+  `visualization_overlay` and profiled cuRobo arm alignment require
+  `visualization`);
 - deterministic direct-motion state seeded from the locked Scenario pose and
   initial joints, plus an authoritative control-session context for each
   `joint.position@1` submission;
@@ -393,6 +492,10 @@ evidence fails the Motion.
 - post-Motion attach/detach tails through public `scene.command`, followed by an
   authoritative collision-aware capture that verifies the complete attachment
   record before `mission.motion.completed`;
+- a typed visual-only `fill` effect with an explicit public renderer: either a
+  strict publish/hold/clear `visualization` overlay or a paused, capture-gated
+  `fluid.emitters` operation, completed before optional retreat or Action
+  completion;
 - bounded progress, capture, and terminal events for public completion evidence;
 - exactly one terminal `run.lifecycle` request: success after every Action and
   resource cleanup completes, or failed/cancelled when execution cannot finish;

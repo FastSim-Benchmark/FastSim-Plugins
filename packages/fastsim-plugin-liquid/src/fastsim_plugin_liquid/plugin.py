@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast, overload
 
 from fastsim.runtime import (
+    FLUID_EMITTER_SERVICE_ID,
+    FLUID_EMITTER_SERVICE_KEY,
     FluidAttachment,
     FluidEmitterRequest,
     FluidEmitterStatus,
@@ -18,6 +19,7 @@ from fastsim.runtime import (
 )
 
 from ._contract import PLUGIN_ID, PLUGIN_VERSION
+from .controller import LiquidEmitterController, _validate_reservoir_status
 
 
 class _BindingPort(Protocol):
@@ -32,11 +34,19 @@ class _ServicesPort(Protocol):
 
 
 class _FluidServicePort(Protocol):
+    service_id: str
+
     def create_reservoir(self, spec: FluidReservoirSpec) -> FluidReservoirStatus: ...
 
     def start(self, request: FluidEmitterRequest) -> FluidEmitterStatus: ...
 
     def stop(self, emitter_id: str) -> FluidEmitterStatus: ...
+
+    def status(self, emitter_id: str) -> FluidEmitterStatus: ...
+
+    def set_enabled(self, emitter_id: str, enabled: bool) -> FluidEmitterStatus: ...
+
+    def reservoir_status(self, reservoir_id: str) -> FluidReservoirStatus: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +56,7 @@ class _ParsedConfig:
 
 
 class LiquidPlugin:
-    """Create reservoirs during prepare and start configured outlets on start."""
+    """Create reservoirs and register configured outlets with Core."""
 
     def __init__(self, binding: object) -> None:
         if (
@@ -58,12 +68,14 @@ class LiquidPlugin:
         self._binding = cast(_BindingPort, binding)
         self._service: _FluidServicePort | None = None
         self._parsed: _ParsedConfig | None = None
-        self._started_ids: list[str] = []
+        self._controller: LiquidEmitterController | None = None
         self._prepared = False
         self._started = False
         self._closed = False
 
     async def prepare(self, context: object) -> None:
+        if self._closed:
+            raise RuntimeError("Liquid plugin is closed")
         if self._prepared:
             raise RuntimeError("Liquid plugin prepare may run exactly once")
         if getattr(context, "binding", None) != self._binding:
@@ -71,40 +83,100 @@ class LiquidPlugin:
         services = getattr(context, "services", None)
         if services is None or not callable(getattr(services, "require", None)):
             raise TypeError("Liquid plugin requires the public PluginServices catalog")
-        service = cast(_FluidServicePort, cast(_ServicesPort, services).require("fluid.emitters"))
+        service_value = cast(_ServicesPort, services).require(FLUID_EMITTER_SERVICE_KEY)
+        if getattr(service_value, "service_id", None) != FLUID_EMITTER_SERVICE_ID or any(
+            not callable(getattr(service_value, operation, None))
+            for operation in (
+                "create_reservoir",
+                "reservoir_status",
+                "start",
+                "stop",
+                "status",
+                "set_enabled",
+            )
+        ):
+            raise TypeError("Liquid plugin requires the public fluid.emitters@1 service contract")
+        service = cast(_FluidServicePort, service_value)
         parsed = _parse_config(self._binding.config)
+        reservoir_generation: int | None = None
         for reservoir in parsed.reservoirs:
-            service.create_reservoir(reservoir)
+            status = _validate_reservoir_status(
+                service.create_reservoir(reservoir),
+                reservoir,
+                require_initial_volume=True,
+            )
+            if reservoir_generation is None:
+                reservoir_generation = status.generation
+            elif status.generation != reservoir_generation:
+                raise RuntimeError("configured fluid reservoirs returned mixed runtime generations")
+        controller = LiquidEmitterController(
+            service,
+            parsed.emitters,
+            reservoirs=parsed.reservoirs,
+            generation=reservoir_generation,
+        )
         self._service = service
         self._parsed = parsed
+        self._controller = controller
         self._prepared = True
 
     async def start(self) -> None:
-        if not self._prepared or self._service is None or self._parsed is None:
+        """Register the authored batch once; a failed attempt is not retryable."""
+
+        if self._closed:
+            raise RuntimeError("Liquid plugin is closed")
+        if not self._prepared or self._controller is None:
             raise RuntimeError("Liquid plugin must be prepared before start")
         if self._started:
             raise RuntimeError("Liquid plugin start may run exactly once")
-        for request in self._parsed.emitters:
-            status = self._service.start(request)
-            self._started_ids.append(status.emitter_id)
+        self._controller.register_all()
         self._started = True
 
     async def stop(self, reason: object) -> None:
-        service = self._service
-        if service is None:
+        controller = self._controller
+        if controller is None:
             return
-        for emitter_id in reversed(self._started_ids):
-            with suppress(KeyError, RuntimeError):
-                service.stop(emitter_id)
-        self._started_ids.clear()
+        controller.close()
+
+    def start_emitter(self, emitter_id: str) -> FluidEmitterStatus:
+        """Activate one configured emitter after plugin lifecycle start."""
+
+        return self._running_controller().start_emitter(emitter_id)
+
+    def pause_emitter(self, emitter_id: str) -> FluidEmitterStatus:
+        """Pause one configured emitter without destroying its schedule."""
+
+        return self._running_controller().pause_emitter(emitter_id)
+
+    def stop_emitter(self, emitter_id: str) -> FluidEmitterStatus:
+        """Permanently stop the current generation's configured schedule.
+
+        Core reset may recreate the authored request as a distinct schedule in a
+        strictly newer generation; the stopped schedule itself never resumes.
+        """
+
+        return self._running_controller().stop_emitter(emitter_id)
+
+    def emitter_status(self, emitter_id: str) -> FluidEmitterStatus:
+        """Return one configured emitter's current Core status."""
+
+        return self._running_controller().emitter_status(emitter_id)
 
     async def close(self) -> None:
         if self._closed:
             return
         await self.stop("plugin_closed")
+        self._closed = True
+        self._controller = None
         self._service = None
         self._parsed = None
-        self._closed = True
+
+    def _running_controller(self) -> LiquidEmitterController:
+        if not self._started or self._controller is None:
+            raise RuntimeError("Liquid plugin must be started before emitter operations")
+        if self._closed:
+            raise RuntimeError("Liquid plugin is closed")
+        return self._controller
 
 
 def _parse_config(value: Mapping[str, Any]) -> _ParsedConfig:
@@ -124,8 +196,11 @@ def _parse_reservoir(name: str, value: Any) -> FluidReservoirSpec:
     return FluidReservoirSpec(
         reservoir_id=name,
         fluid_id=_fluid_id(raw.get("fluid")),
-        capacity_ml=raw.get("capacity_ml"),
-        initial_volume_ml=raw.get("initial_volume_ml"),
+        capacity_ml=_number(raw.get("capacity_ml"), f"config.reservoirs.{name}.capacity_ml"),
+        initial_volume_ml=_number(
+            raw.get("initial_volume_ml"),
+            f"config.reservoirs.{name}.initial_volume_ml",
+        ),
     )
 
 
@@ -250,7 +325,21 @@ def _fields(value: Mapping[str, Any], allowed: set[str], path: str) -> None:
         raise ValueError(f"{path} contains unsupported fields: {', '.join(sorted(unknown))}")
 
 
-def _vector(value: Any, width: int, path: str) -> tuple[float, ...]:
+def _number(value: Any, path: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{path} must be a number")
+    return float(value)
+
+
+@overload
+def _vector(value: Any, width: Literal[3], path: str) -> tuple[float, float, float]: ...
+
+
+@overload
+def _vector(value: Any, width: Literal[4], path: str) -> tuple[float, float, float, float]: ...
+
+
+def _vector(value: Any, width: Literal[3, 4], path: str) -> tuple[float, ...]:
     if not isinstance(value, (tuple, list)) or len(value) != width:
         raise TypeError(f"{path} must contain {width} numbers")
     return tuple(float(item) for item in value)

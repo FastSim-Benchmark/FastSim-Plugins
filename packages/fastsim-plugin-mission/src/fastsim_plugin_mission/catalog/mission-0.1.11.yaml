@@ -1,0 +1,140 @@
+schema: fastsim-component/2
+id: plugin://fastsim/mission
+version: 0.1.11
+kind: plugin
+capabilities: [plugin.control_producer]
+defaults:
+  motion_duration_s: 0.1
+  motion_timeout_s: 30.0
+  solvers: {}
+  world_capture:
+    enabled: false
+    geometry: false
+  postprocess:
+    position_tolerance_m: 0.001
+    position_tolerance_rad: 0.05
+semantics:
+  plugin:
+    role: control_producer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.11
+      entry_point: fastsim.mission
+      value: fastsim_plugin_mission.factory:plugin_factory
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    control:
+      target_discovery: bound_entities
+    scenario_inputs:
+      scene: required
+      behavior: required
+      evaluation: none
+    services:
+      required: [control, control.targets, event.publish, run.lifecycle, scenario.read]
+      optional: [planning.capture, scene.command, visualization]
+    session:
+      defaults:
+        freshness: {max_observation_age_sim_s: 0.25}
+        heartbeat: {timeout_s: 2.0}
+        lease: {timeout_s: 5.0}
+config_schema:
+  type: object
+  properties:
+    motion_duration_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 60
+    motion_timeout_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 3600
+    solvers:
+      type: object
+      additionalProperties:
+        type: object
+        required: [backend, role, config]
+        properties:
+          backend:
+            type: string
+            enum: [curobo, fastsim_navigation, lula]
+          role:
+            type: string
+            enum: [arm, navigation]
+          config:
+            type: object
+            properties:
+              robot_config: {type: string}
+              device: {type: string, enum: [cpu, cuda]}
+              interpolation_dt: {type: number, exclusiveMinimum: 0}
+              collision_activation_distance: {type: number, exclusiveMinimum: 0}
+              use_cuda_graph: {type: boolean}
+              warmup: {type: boolean}
+              warmup_js_trajopt: {type: boolean}
+              warmup_graph: {type: boolean}
+              seed: {type: integer}
+              ik_num_seeds: {type: integer, minimum: 1}
+              collision_cache:
+                type: object
+                additionalProperties: {type: integer, minimum: 0}
+              locked_joints:
+                type: object
+                additionalProperties: {type: number}
+              world_filter_radius: {type: number, minimum: 0}
+              attached_object_sphere_budget: {type: integer, minimum: 1}
+              mpc_use_mppi: {type: boolean}
+              mpc_use_lbfgs: {type: boolean}
+              mpc_collision_activation_distance: {type: number, exclusiveMinimum: 0}
+              mpc_step_max_attempts: {type: integer, minimum: 1}
+              publish_model_descriptor: {type: boolean}
+              robot_description_path: {type: string}
+              urdf_path: {type: string}
+              end_effector_frame: {type: string}
+              meters_per_stage_unit: {type: number, exclusiveMinimum: 0}
+              position_tolerance: {type: number, minimum: 0}
+              orientation_tolerance: {type: number, minimum: 0}
+              minimum_turning_radius: {type: number, minimum: 0}
+              allow_in_place_rotation: {type: boolean}
+              allow_reverse: {type: boolean}
+              angle_bins: {type: integer, minimum: 8}
+              yaw_tolerance: {type: number, minimum: 0}
+              collision_check_step: {type: number, exclusiveMinimum: 0}
+              path_output_spacing: {type: number, exclusiveMinimum: 0}
+              cost_penalty: {type: number, minimum: 0}
+              non_straight_penalty: {type: number, minimum: 0}
+              reverse_penalty: {type: number, minimum: 0}
+              direction_switch_penalty: {type: number, minimum: 0}
+              steering_change_penalty: {type: number, minimum: 0}
+              retrospective_penalty: {type: number, minimum: 0}
+              max_expanded_nodes: {type: integer, minimum: 1}
+              max_planning_time_seconds: {type: number, exclusiveMinimum: 0}
+              terminal_check_interval: {type: integer, minimum: 1}
+              allow_unknown: {type: boolean}
+              cache_obstacle_heuristic: {type: boolean}
+              analytic_expansion_ratio: {type: number, exclusiveMinimum: 0}
+              analytic_expansion_max_length: {type: number, exclusiveMinimum: 0}
+              analytic_expansion_max_cost: {type: integer, minimum: 0, maximum: 255}
+              smooth_path: {type: boolean}
+              smoother_max_iterations: {type: integer, minimum: 1}
+              smoother_weight_data: {type: number, minimum: 0}
+              smoother_weight_smooth: {type: number, minimum: 0}
+              smoother_tolerance: {type: number, exclusiveMinimum: 0}
+            additionalProperties: false
+        additionalProperties: false
+    world_capture:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        geometry: {type: boolean}
+      additionalProperties: false
+    postprocess:
+      type: object
+      properties:
+        position_tolerance_m: {type: number, exclusiveMinimum: 0, maximum: 1}
+        position_tolerance_rad: {type: number, exclusiveMinimum: 0, maximum: 3.141592653589793}
+      additionalProperties: false
+  additionalProperties: false
+variants:
+  "*": {}

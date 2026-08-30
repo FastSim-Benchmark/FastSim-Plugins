@@ -5,7 +5,14 @@ from dataclasses import fields
 import pytest
 
 import fastsim_plugin_mission.task.unisolver.core as core
-from fastsim_plugin_mission.task.unisolver.arm import ArmMpcStartRequest, ArmMpcStepRequest, IkRequest, PosePlanRequest
+from fastsim_plugin_mission.task.unisolver.arm import (
+    ArmMpcStartRequest,
+    ArmMpcStepRequest,
+    IkRequest,
+    MotionPlanResult,
+    PlanStatus,
+    PosePlanRequest,
+)
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend
 from fastsim_plugin_mission.task.unisolver.core import (
     CollisionElement,
@@ -47,6 +54,11 @@ def test_pose_plan_rejects_cross_frame_goal() -> None:
             start_state=state(planning),
             goals=(Pose(FrameId.world(), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         )
+
+
+def test_successful_motion_plan_result_requires_a_trajectory_at_construction() -> None:
+    with pytest.raises(ValueError, match="successful motion result requires a trajectory"):
+        MotionPlanResult(PlanStatus.SUCCESS)
 
 
 def test_collision_world_requires_all_objects_in_its_frame() -> None:

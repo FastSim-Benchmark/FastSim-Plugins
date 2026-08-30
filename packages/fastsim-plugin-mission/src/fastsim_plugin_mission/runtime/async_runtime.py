@@ -49,6 +49,7 @@ from fastsim_plugin_mission.task.pose.models import PoseEntry
 from fastsim_plugin_mission.task.recovery.retry import decide_retry
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 from fastsim_plugin_mission.task.runtime.cancellation import CancellationToken
+from fastsim_plugin_mission.task.runtime.effect_guard import find_unsupported_effect
 from fastsim_plugin_mission.task.runtime.results import (
     ActionExecutionResult,
     ExecutionStatus,
@@ -123,6 +124,16 @@ class AsyncTaskRuntime:
         self._state = AsyncTaskRuntimeState.RUNNING
         self._storage = storage
         self._emit(TraceEventKind.TASK_STARTED)
+        unsupported_effect = find_unsupported_effect(self.plan.task.task.actions)
+        if unsupported_effect is not None:
+            return Ok(
+                self._finish(
+                    [],
+                    ExecutionStatus.FAILED,
+                    unsupported_effect.error_code,
+                    unsupported_effect.message,
+                )
+            )
         action_results: list[ActionExecutionResult] = []
         for action in self.plan.task.task.actions:
             action_result = await self._execute_action_with_recovery(
@@ -271,6 +282,7 @@ class AsyncTaskRuntime:
                         action_name=action.name,
                         attempt=1,
                         state_revision=value.basis.world_revision,
+                        checkpoint_id=value.id,
                     )
         records: list[MotionExecutionRecord] = []
         attempt = 1
@@ -347,6 +359,7 @@ class AsyncTaskRuntime:
                         action_name=action.name,
                         attempt=attempt,
                         state_revision=observation.basis.world_revision,
+                        checkpoint_id=snapshot.id,
                         message=(
                             "attempt-local pose, candidate, and trajectory values "
                             "discarded"
@@ -1193,6 +1206,7 @@ class AsyncTaskRuntime:
         attempt: int | None = None,
         candidate_name: str | None = None,
         state_revision: StateRevision | None = None,
+        checkpoint_id: str | None = None,
         error_code: str | None = None,
         message: str | None = None,
     ) -> None:
@@ -1205,6 +1219,7 @@ class AsyncTaskRuntime:
                 attempt=attempt,
                 candidate_name=candidate_name,
                 state_revision=state_revision,
+                checkpoint_id=checkpoint_id,
                 error_code=error_code,
                 message=message,
             )

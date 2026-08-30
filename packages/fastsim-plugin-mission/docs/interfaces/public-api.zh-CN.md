@@ -52,6 +52,14 @@ world pose。alignment sample 和 visualization metric metadata 携带 admitted/
 obstacle partition。这些事件与 overlay 只是观察接口，不授予 control authority，也不能
 替代 sealed submission handle。
 
+如果强类型 cuRobo `MotionPlanResult` 不是成功终态，Mission 会在继续传播原始契约错误前
+发布 schema 为 `fastsim-mission-curobo-plan-failure/1` 的
+`mission.curobo.plan.failed`。有界且 JSON-safe 的 payload 会绑定 motion
+ordinal/profile/operation、capture identity、精确起始关节、joint goal 或采样 pose goal 与
+goal digest、plan status/timing/error/diagnostics、collision-world 计数与 object digest、
+payload exclusion，以及 attachment revision/state digest。附加证据发布失败只会作为 note
+附着，绝不会替换原 planning error。
+
 存在物理 attached payload 时，alignment event 的 `attached_sphere_fits` 会记录请求预算
 （默认 16）、实际 active 数量、配置容量、sphere-set digest、公共 fitter mode/seed，以及
 coverage/gap/protrusion/volume metric。实际数量可以少于预算，且不要求全覆盖；缺失、无效或

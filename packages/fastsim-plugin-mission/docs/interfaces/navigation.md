@@ -145,6 +145,24 @@ invalidates the planned world and makes the bounded outer loop acquire a new
 evidence. Contract, resource, solver, non-freshness authority, validation, or
 control failures fail closed rather than being reclassified as staleness.
 
+After an authority-admitted navigation Chunk reaches a non-success terminal
+status, Mission publishes `mission.navigation.control.failed` before propagating
+the original control error. The event preserves the public `ChunkResult`
+status, reason, lifecycle ticks, applied-frame counts, diagnostics, commanded
+physical base target, and submission digests. Mission then samples the same
+public `ScopedControlSession.observe()` surface. It accepts actual base state
+only when all three per-axis position and velocity channels match the target
+entity, schemas, units, shape, fresh same-generation envelope, and finite
+values. Captured evidence reports commanded and observed `(base_x, base_y,
+base_yaw)`, velocities, signed and absolute axis errors, transformed world
+SE(2), and position/yaw errors, together with both terminal and sampled
+observation identities and ticks. The sample can be later than the exact
+terminal observation, so those identities make that ordering explicit. If the
+observation call or strict decoding fails, the event reports
+`observation_status: unavailable` and bounded error evidence without inventing
+actual state. Diagnostic collection or event-publication failure never replaces
+the original control terminal error.
+
 FastSim `0.1.0a20` strict revalidation is deliberately whole-publication: its
 `expected_motion_entities` argument binds authorization evidence but does not
 scope the compared scene, frame, or collision facts. A scene whose unrelated

@@ -296,6 +296,87 @@ attachment ID，调用已授权的公共 `scene.command` 服务，再用更新�
 校验已 settle 的 scene/geometry attachment record。detach tail 使用相同结构并把
 `operation` 设为 `detach`；缺失、歧义、过期或不完整的物理证据都会使 Motion 失败。
 
+用水杯视觉打水是独立的 `fill` Action。精确配方为
+`pre_fill? -> fill -> retreat?`；液体 tail 在 `fill` pose 完成后、已声明的
+`retreat` 之前运行：
+
+```yaml
+- name: fill-cup
+  type: fill
+  robot: mobile_manipulator
+  motions:
+    pre_fill: null
+    fill:
+      kind: pose
+      arm: left_curobo
+      solver_profile: left_curobo
+      pose: {source: inline, frame: world, data: [...]}
+    retreat: null
+  special:
+    liquid:
+      verification: visual_only
+      renderer: visualization_overlay
+      receiver: cup
+      source:
+        kind: entity
+        entity: faucet
+        position_m: [0.0, 0.0, 0.8]
+        direction: [0.0, 0.0, -1.0]
+        inherit_velocity: false
+      fluid: water
+      rate_ml_s: 40.0
+      volume_ml: 24.0
+      seed: 23
+```
+
+`renderer` 必须显式填写，不存在隐式回退。`visualization_overlay` 通过 FastSim 公共
+`visualization` 服务显示纯视觉水流；`particle_emitter` 则使用公共 `fluid.emitters`。
+overlay 只接受 `volume_ml` 或 `duration_s`，不接受 `particle_count`；volume 会按
+`volume_ml / rate_ml_s` 换算为显示时长。Mission 会在 prepare 阶段编译并检查该计划的
+预算；显示时长大于或等于 `motion_timeout_s` 时，会在任何 control 或 effect-service
+副作用之前拒绝。其 `fluid: water` 只是语义标签，不是 Scenario 液体 alias。Mission
+只从锁定 Scenario 解析 receiver 和可选的 entity/link source。由于
+overlay 是静态点层，entity/link source 必须显式设置 `inherit_velocity: false`；作者配置的
+`spray_half_angle_deg` 会在固定边界内扩大水流的横向散射。
+
+overlay 会在新鲜 capture 的 source frame 中发布一条有界、由请求摘要确定的点流，要求
+publish 回执完整且无丢失，在有界时钟内保持显示，再凭严格 clear 回执清除完全相同的
+primitive。它不会申请 `fluid.emitters`、创建粒子、消耗 reservoir，也不会声称水杯收到
+了可测体积。取消或失败会先 drain 正在执行的公共调用，并尝试清除同一 primitive，然后
+继续传播原始异常。
+
+使用 `particle_emitter` 时，`volume_ml`、`duration_s` 与 `particle_count` 必须且只能
+选择一个，作为 emitter 的有限预算。Mission 按需申请包含 `set_enabled` 的公共
+`fluid.emitters` 服务，并由稳定 Action scope 派生幂等 emitter ID。首次执行先以
+disabled/manual 注册 emitter，并要求得到零计数、不出水的 `PAUSED` 状态。随后 Mission
+获取新鲜 geometry planning capture，证明 receiver 仍附着在执行机器人上，而且可选
+source link 只有一个 authored identity。Mission 在发布 `mission.liquid.requested` 并
+同步调用 `set_enabled(..., true)` 时保持 capture lease 打开；在服务返回同 generation、
+同 identity、计数未变的 `ACTIVE` 出水状态前没有 await 边界。本地拥有的 ACTIVE 重试
+也会先同步暂停，再通过这个 gate。没有本地 ownership 的既存非终态 emitter 会被拒绝并
+停止；未拥有的终态 emitter 不会被修改。
+
+requested、started、settled、failed 与 settlement-unknown 事件保留 renderer/evidence
+mode、请求摘要、capture identity、generation/tick、source/receiver 和 attachment
+identity。每个 particle-emitter 事件都显式设置 `claims_particle_state: true`，因为公共
+emitter 状态与计数构成粒子状态证据；同时保持 `claims_reservoir_state: false` 与
+`claims_received_volume: false`。overlay 的 started/settled 还保留完整 publish 回执，
+settled 保留 clear 回执，且 overlay 事件的三项 claim flag 均为 false。对 particle
+renderer，取消或失败会同步请求 stop。只有 stop 返回同 generation、同 identity、终态且
+不出水的已验证状态时，Mission 才发布
+`mission.liquid.failed`，并附带终态计数；stop 缺失、失败、畸形、计数倒退或仍非终态时，
+改为发布 `mission.liquid.settlement_unknown`。失败事件发布是 best effort，绝不会覆盖
+原始取消或执行异常。
+
+当前公共 capture 与 fluid-emitter 服务没有可传给 `set_enabled` 的共享 authority token。
+保持 fresh capture lease 打开并同步激活，可关闭 Mission 层面的 await 级 TOCTOU 窗口，
+但无法从形式上排除另一个独立写入者在 capture 校验与激活之间并发修改 attachment；真正
+的跨服务原子性仍需要未来的 Core authority-token 扩展。
+
+`visual_only` 是有意限定：overlay 只证明 developer visualization 已被接受并清除，
+emitter 计数也只证明有界视觉出水；二者都不能证明水杯实际接收或保存了可测体积。原有
+`pour` 仍只是 pose 配方，不是该 effect 的别名。
+
 ## 已完成的 FastSim 对接
 
 - 静态 `fastsim-component/2` catalog 与摘要校验的 component index；
@@ -305,8 +386,10 @@ attachment ID，调用已授权的公共 `scene.command` 服务，再用更新�
 - 使用编译期生成的动态 robot/articulation binding 与 scoped control grant；
 - 必需的 `control`、`control.targets`、`event.publish`、`run.lifecycle`、
   `scenario.read` 公共服务，以及 catalog 中可选、但在 Motion 选择 solver 后按需
-  必须可用的 `planning.capture`、`scene.command` 与 `visualization` 依赖（带 profile 的 cuRobo 手臂
-  alignment 必须使用 `visualization`）；
+  必须可用的 `fluid.emitters`、`planning.capture`、`scene.command` 与
+  `visualization` 依赖（`particle_emitter` fill 需要 `fluid.emitters`，
+  `visualization_overlay` fill 与带 profile 的 cuRobo 手臂 alignment 需要
+  `visualization`）；
 - 从锁定后的 Scenario pose 与初始关节状态建立确定性的直接 Motion 状态，并用权威
   control-session context 提交每一个 `joint.position@1`；
 - 每个 Motion 必须到达控制器收敛终态，并在 Mission 终态收尾前完成显式的 Motion 与
@@ -322,6 +405,9 @@ attachment ID，调用已授权的公共 `scene.command` 服务，再用更新�
   结果的 sealed 多帧手臂 control；
 - 通过公共 `scene.command` 执行 Motion 后置 attach/detach tail，并在
   `mission.motion.completed` 前用权威 collision-aware capture 校验完整 attachment record；
+- 使用显式公共 renderer 执行类型化的纯视觉 `fill` effect：选择严格
+  publish/hold/clear 的 `visualization` overlay，或选择先 PAUSED 预留、再通过 capture
+  gate 激活的 `fluid.emitters` 操作；两种模式都在可选 retreat 或 Action 完成前结束；
 - 发布有界的进度、capture 和终态事件，供应用通过公共接口验证完成状态；
 - 通过 `run.lifecycle` 精确提交一次终态请求：所有 Action 与资源清理成功后提交成功，
   执行无法完成时提交失败或取消；

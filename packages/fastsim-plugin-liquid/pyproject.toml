@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-liquid"
-version = "0.1.0"
+version = "0.1.1"
 description = "Declarative liquid reservoirs and bound emitters for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
-dependencies = ["fastsim>=0.1.0a18,<0.2"]
+dependencies = ["fastsim>=0.1.0a20,<0.2"]
 
 [project.optional-dependencies]
 dev = ["build>=1.2,<2", "pytest>=8,<10", "ruff>=0.12,<1"]

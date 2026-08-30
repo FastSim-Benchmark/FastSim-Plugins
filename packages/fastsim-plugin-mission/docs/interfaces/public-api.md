@@ -62,6 +62,15 @@ partition is carried by the alignment sample and visualization metric metadata.
 These events and overlays are observation interfaces; they do not grant control
 authority or replace a sealed submission handle.
 
+If a typed cuRobo `MotionPlanResult` is non-successful, Mission publishes
+`mission.curobo.plan.failed` with schema
+`fastsim-mission-curobo-plan-failure/1` before propagating the original contract
+error. The bounded, JSON-safe payload binds the motion ordinal/profile/operation,
+capture identity, exact start joints, joint or sampled pose goals and goal digest,
+plan status/timing/errors/diagnostics, collision-world counts and object digest,
+payload exclusions, and attachment revision/state digest. Failure to publish this
+additional observation is attached as a note and never replaces the planning error.
+
 When a physical payload is attached, the alignment event's
 `attached_sphere_fits` records the requested budget (default 16), actual active
 count, configured capacity, sphere-set digest, public fitter mode/seed, and

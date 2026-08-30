@@ -52,8 +52,15 @@ class TraceEvent:
     attempt: int | None = None
     candidate_name: str | None = None
     state_revision: StateRevision | None = None
+    checkpoint_id: str | None = None
     error_code: str | None = None
     message: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.checkpoint_id is not None and (
+            not isinstance(self.checkpoint_id, str) or not self.checkpoint_id.strip()
+        ):
+            raise ValueError("checkpoint_id must be a non-empty string when present")
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +149,7 @@ def execution_result_to_dict(result: TaskExecutionResult) -> dict[str, object]:
                 "attempt": event.attempt,
                 "candidate_name": event.candidate_name,
                 "state_revision": event.state_revision,
+                "checkpoint_id": event.checkpoint_id,
                 "error_code": event.error_code,
                 "message": event.message,
             }

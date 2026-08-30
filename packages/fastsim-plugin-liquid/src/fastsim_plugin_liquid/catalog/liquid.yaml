@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/liquid
-version: 0.1.0
+version: 0.1.1
 kind: plugin
 capabilities: []
 defaults: {reservoirs: {}, emitters: {}}
@@ -14,7 +14,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-liquid
-      distribution_version: 0.1.0
+      distribution_version: 0.1.1
       entry_point: fastsim.liquid
       value: fastsim_plugin_liquid.factory:plugin_factory
     services:

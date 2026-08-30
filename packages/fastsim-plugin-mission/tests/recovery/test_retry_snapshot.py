@@ -32,6 +32,7 @@ from fastsim_plugin_mission.task.runtime import (
     FailureOrigin,
     TaskExecutionEngine,
     TraceEventKind,
+    execution_result_to_dict,
 )
 
 
@@ -127,6 +128,10 @@ def test_default_policy_snapshots_once_before_each_successful_action() -> None:
         event for event in result.trace if event.kind is TraceEventKind.SNAPSHOT_CREATED
     ]
     assert [event.action_name for event in snapshot_events] == ["move_a", "move_b"]
+    assert [event.checkpoint_id for event in snapshot_events] == [
+        "snapshot-1",
+        "snapshot-2",
+    ]
 
 
 def test_retryable_simulator_failure_restores_and_restarts_action_first_motion() -> None:
@@ -170,7 +175,23 @@ def test_retryable_simulator_failure_restores_and_restarts_action_first_motion()
     assert len(simulator.created_snapshots) == 1
     assert len(simulator.restored) == 1
     assert [record.attempt for record in result.actions[0].motions] == [1, 1, 2, 2, 2, 2]
-    assert any(event.kind is TraceEventKind.SNAPSHOT_RESTORED for event in result.trace)
+    recovery_events = [
+        event
+        for event in result.trace
+        if event.kind
+        in {TraceEventKind.SNAPSHOT_CREATED, TraceEventKind.SNAPSHOT_RESTORED}
+    ]
+    assert [event.checkpoint_id for event in recovery_events] == [
+        "snapshot-1",
+        "snapshot-1",
+    ]
+    encoded_trace = execution_result_to_dict(result)["trace"]
+    assert isinstance(encoded_trace, list)
+    assert [
+        event["checkpoint_id"]
+        for event in encoded_trace
+        if event["kind"] in {"snapshot_created", "snapshot_restored"}
+    ] == ["snapshot-1", "snapshot-1"]
     assert any(event.kind is TraceEventKind.RETRY_STARTED for event in result.trace)
 
 
