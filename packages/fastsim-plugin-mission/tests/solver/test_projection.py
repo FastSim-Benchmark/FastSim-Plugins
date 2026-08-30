@@ -455,6 +455,62 @@ def test_frozen_projection_rejects_any_solver_carrier_motion() -> None:
     assert restored.error.code is ProjectionErrorCode.FROZEN_CARRIER_MOVED
 
 
+def test_frozen_virtual_carrier_zero_restores_limits_and_near_negative_pi() -> None:
+    model = _mobile_model()
+    spec = _compile_frozen(
+        model,
+        ("carrier_x", "carrier_y", "carrier_yaw", "arm_joint"),
+    )
+    projected = project_robot_state(
+        "request-frozen-boundary",
+        _snapshot(
+            model,
+            x=20.0,
+            y=-20.0,
+            yaw=-math.pi + 1e-6,
+        ),
+        "robot-1",
+        spec,
+    )
+    assert isinstance(projected, Ok)
+    assert projected.value.planning_state.joints.position == (
+        0.0,
+        0.0,
+        0.0,
+        0.25,
+    )
+    context = projected.value.context
+
+    restored = restore_trajectory(
+        spec,
+        SolverJointTrajectory(
+            request_id=context.request_id,
+            solver_input_digest=context.solver_input_digest,
+            joint_names=spec.solver_joint_layout,
+            position=(
+                (0.0, 0.0, 0.0, 0.25),
+                (0.0, 0.0, 0.0, 0.30),
+            ),
+            velocity=(
+                (0.0, 0.0, 0.0, 0.0),
+                (0.0, 0.0, 0.0, 0.5),
+            ),
+            dt=0.1,
+        ),
+        context,
+    )
+
+    assert isinstance(restored, Ok)
+    assert restored.value.position[0][:3] == pytest.approx(
+        (20.0, -20.0, -math.pi + 1e-6)
+    )
+    assert restored.value.position[1][:3] == pytest.approx(
+        (20.0, -20.0, -math.pi + 1e-6)
+    )
+    assert restored.value.velocity is not None
+    assert restored.value.velocity[1][:3] == (0.0, 0.0, 0.0)
+
+
 def test_projection_rejects_stale_revision_and_model_but_canonicalizes_order() -> None:
     model = _mobile_model()
     spec = _compile_frozen(model)
@@ -836,6 +892,21 @@ def test_wrapped_planned_yaw_requires_exact_lift() -> None:
             ),
         ),
     )
+    incongruent = project_robot_state(
+        "request-wrapped-incongruent",
+        snapshot,
+        "robot-1",
+        spec,
+        capabilities=capabilities,
+        periodic_lifts=(
+            PeriodicJointLift(
+                joint_id="carrier_yaw",
+                unwrapped_position=0.0,
+                state_revision="world-7",
+                controller_epoch="controller-2",
+            ),
+        ),
+    )
 
     assert isinstance(missing, Err)
     assert missing.error.code is ProjectionErrorCode.PERIODIC_LIFT_REQUIRED
@@ -844,6 +915,29 @@ def test_wrapped_planned_yaw_requires_exact_lift() -> None:
         -3.13 + 2.0 * math.pi
     )
     assert lifted.value.context.yaw_lift_branch == 1
+    assert isinstance(incongruent, Err)
+    assert incongruent.error.code is ProjectionErrorCode.PERIODIC_LIFT_MISMATCH
+
+    context = lifted.value.context
+    restored = restore_trajectory(
+        spec,
+        SolverJointTrajectory(
+            request_id=context.request_id,
+            solver_input_digest=context.solver_input_digest,
+            joint_names=spec.solver_joint_layout,
+            position=(
+                (0.0, 0.0, 0.0, 0.25),
+                (0.0, 0.0, -0.04, 0.25),
+            ),
+        ),
+        context,
+        capabilities=capabilities,
+    )
+    assert isinstance(restored, Ok)
+    start_yaw, end_yaw = (row[2] for row in restored.value.position)
+    assert start_yaw == pytest.approx(-3.13 + 2.0 * math.pi)
+    assert end_yaw == pytest.approx(start_yaw - 0.04)
+    assert start_yaw > math.pi > end_yaw
 
 
 def test_planned_restore_rejects_unintended_complete_turn() -> None:
@@ -951,3 +1045,84 @@ def test_exact_half_period_uses_deterministic_positive_direction() -> None:
 
     assert isinstance(restored, Ok)
     assert restored.value.position[-1][2] == pytest.approx(math.pi)
+
+
+def test_planned_restore_requires_explicit_two_turn_intent() -> None:
+    model = _mobile_model()
+    spec = _compile_planned(model)
+    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    projected = project_robot_state(
+        "request-two-turns",
+        _snapshot(model, yaw=0.0),
+        "robot-1",
+        spec,
+        capabilities=capabilities,
+    )
+    assert isinstance(projected, Ok)
+    context = projected.value.context
+    yaws = (*(float(index) for index in range(13)), 4.0 * math.pi)
+    trajectory = SolverJointTrajectory(
+        request_id=context.request_id,
+        solver_input_digest=context.solver_input_digest,
+        joint_names=spec.solver_joint_layout,
+        position=tuple((0.0, 0.0, yaw, 0.25) for yaw in yaws),
+    )
+
+    implicit = restore_trajectory(
+        spec,
+        trajectory,
+        context,
+        capabilities=capabilities,
+    )
+    explicit = restore_trajectory(
+        spec,
+        trajectory,
+        context,
+        capabilities=capabilities,
+        periodic_turns=(PeriodicTurnIntent("carrier_yaw", 2),),
+    )
+
+    assert isinstance(implicit, Err)
+    assert implicit.error.code is ProjectionErrorCode.IMPLICIT_FULL_TURN
+    assert isinstance(explicit, Ok)
+    assert explicit.value.position[-1][2] == pytest.approx(4.0 * math.pi)
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "end"),
+    [
+        (_snapshot(_mobile_model(), x=19.9, yaw=0.0), (0.2, 0.0, 0.0, 0.25)),
+        (_snapshot(_mobile_model(), yaw=0.0), (0.0, 0.0, 0.0, 2.1)),
+    ],
+)
+def test_planned_restore_rejects_restored_physical_joint_limit_violation(
+    snapshot: PhysicalRobotSnapshot,
+    end: tuple[float, float, float, float],
+) -> None:
+    model = _mobile_model()
+    spec = _compile_planned(model)
+    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    projected = project_robot_state(
+        "request-limit",
+        snapshot,
+        "robot-1",
+        spec,
+        capabilities=capabilities,
+    )
+    assert isinstance(projected, Ok)
+    context = projected.value.context
+
+    restored = restore_trajectory(
+        spec,
+        SolverJointTrajectory(
+            request_id=context.request_id,
+            solver_input_digest=context.solver_input_digest,
+            joint_names=spec.solver_joint_layout,
+            position=((0.0, 0.0, 0.0, 0.25), end),
+        ),
+        context,
+        capabilities=capabilities,
+    )
+
+    assert isinstance(restored, Err)
+    assert restored.error.code is ProjectionErrorCode.TRAJECTORY_LIMIT_EXCEEDED

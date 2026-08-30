@@ -1002,6 +1002,24 @@ def _selected_yaw_position(
             "project_robot_state",
             robot_instance_id=state.robot_instance_id,
         )
+    if (
+        joint_model.periodicity.reported_as
+        is PhysicalJointPositionReporting.WRAPPED
+        and lift is not None
+        and abs(
+            _principal_periodic_delta(
+                lift.unwrapped_position - joint_state.position,
+                spec.yaw_period,
+            )
+        )
+        > _FLOAT_TOLERANCE
+    ):
+        return _error(
+            ProjectionErrorCode.PERIODIC_LIFT_MISMATCH,
+            "wrapped yaw lift must be congruent with the published coordinate",
+            "project_robot_state",
+            robot_instance_id=state.robot_instance_id,
+        )
     selected = lift.unwrapped_position if lift is not None else joint_state.position
     branch = (
         _periodic_branch(selected, spec.yaw_period)

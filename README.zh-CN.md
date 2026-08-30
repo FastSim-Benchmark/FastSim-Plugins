@@ -48,7 +48,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
-| `fastsim-plugin-mission` | `0.1.8` | Scenario `behavior.task` 接纳与有序 Mission 执行 |
+| `fastsim-plugin-mission` | `0.1.9` | Scenario `behavior.task` 接纳、有序 Mission 执行与原生带 profile 导航 |
 | `fastsim-recording-format` | `0.3.0` | 默认结构完整性以及 raw/JPEG/PNG 类型化读取的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.7` | 有序数值、默认 JPEG 相机 RGB、标定采集和异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.14` | 无 SDK raw/JPEG/PNG 相机/数据读取和新 Session 命令回放 |
@@ -70,7 +70,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | --- | --- | --- | --- |
 | Model Host `0.2.8` 与 Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
 | Record `0.3.7` 与托管 Replay `0.2.14` | `>=3.11,<3.13` | `>=0.1.0a17,<0.2` | 不需要 |
-| Mission `0.1.8` | `>=3.11,<3.13` | `0.1.0a12` | `0.2.6` |
+| Mission `0.1.9` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | `>=0.2.8,<0.3` |
 | 安装态一致性检查 `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 可选 `kinematics` Extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
@@ -80,7 +80,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | 不需要 | 不需要 |
 
 兼容范围不会跨越下一个破坏性次版本。表中所有非 Mission 运行时包均已对齐 FastSim Core
-`0.1.0a19`；Mission 由外部维护，仍位于独立的 `0.1.0a12` 版本线。MCP 与 TUI 是
+`0.1.0a19`；Mission 由外部维护，并使用公开的 `0.1.0a19` planning geometry batch 契约。MCP 与 TUI 是
 轻量 Server 客户端，Kinematics 两个包不导入 FastSim Core 或仿真器 SDK。Record 使用
 Core 分配的采集顺序和终止围栏，保证相机与数值流的确定性。
 
@@ -432,7 +432,7 @@ python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
 - Interactive Debug `0.1.3` 已对齐 Core `0.1.0a19`；真实可见 Isaac 验收使用
   已配置的 1280x720 场景相机，不是桌面截屏；
 - Model/Teleop `0.2.8` 与 conformance `0.1.8` 已对齐 Core `0.1.0a19`；
-- Mission `0.1.8` 由外部维护，仍对齐 Core `0.1.0a12` 与 Producer Kit `0.2.6`；
+- Mission `0.1.9` 已对齐 Core `>=0.1.0a19,<0.2` 与 Producer Kit `>=0.2.8,<0.3`；
 - Portable IK `0.1.0` 是无碰撞的局部 DLS，不是生产级全局或碰撞感知 Planner；
 - 快速示例机器人是编译期元数据，不是物理资产；
 - 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。

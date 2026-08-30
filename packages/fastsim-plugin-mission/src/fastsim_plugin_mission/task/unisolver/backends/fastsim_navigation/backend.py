@@ -20,6 +20,8 @@ from fastsim_plugin_mission.task.unisolver.navigation.types import (
     NavigationError,
     NavigationErrorCode,
     NavigationPath,
+    NavigationPathValidationRequest,
+    NavigationPathValidationResult,
     NavigationPlanRequest,
     NavigationPose2D,
     PolygonFootprint,
@@ -166,11 +168,35 @@ def _validate_polygon(points: tuple[tuple[float, float], ...]) -> bool:
     return abs(twice_area) > 1e-12
 
 
+def _valid_footprint(footprint: object) -> bool:
+    if isinstance(footprint, CircleFootprint):
+        valid = _finite_number(footprint.radius) and footprint.radius > 0
+    elif isinstance(footprint, PolygonFootprint):
+        valid = _validate_polygon(footprint.points)
+    elif isinstance(footprint, MultiPolygonFootprint):
+        valid = bool(footprint.polygons) and all(
+            _validate_polygon(polygon) for polygon in footprint.polygons
+        )
+    else:
+        return False
+    return (
+        valid
+        and isinstance(footprint.revision, int)
+        and not isinstance(footprint.revision, bool)
+        and footprint.revision >= 0
+    )
+
+
 class FastSimNavigationBackend:
     descriptor = SolverDescriptor(
         backend_id="fastsim_navigation",
         backend_version="0.1",
-        capabilities=frozenset({Capability.NAVIGATION_PATH_PLANNING}),
+        capabilities=frozenset(
+            {
+                Capability.NAVIGATION_PATH_PLANNING,
+                Capability.NAVIGATION_PATH_VALIDATION,
+            }
+        ),
         thread_safe=False,
     )
 
@@ -285,6 +311,77 @@ class FastSimNavigationBackend:
             self._planner = planner
             return Ok(None)
 
+    def validate_path(
+        self,
+        request: NavigationPathValidationRequest,
+    ) -> Result[NavigationPathValidationResult, NavigationError]:
+        with self._lock:
+            state_error = self._state_error()
+            if state_error is not None:
+                return Err(state_error)
+            if self._planning:
+                return _error(NavigationErrorCode.BUSY, "planning is in progress")
+            validation_error = self._validate_path_validation_request(request)
+            if validation_error is not None:
+                return Err(validation_error)
+            bindings = self._bindings
+            if bindings is None:
+                return _error(
+                    NavigationErrorCode.BACKEND_FAILURE,
+                    "native bindings were lost after build",
+                )
+            try:
+                cells = self._cells_factory(request.costmap.cells)
+                native_costmap = bindings.Costmap(
+                    cells,
+                    request.costmap.resolution,
+                    request.costmap.origin_x,
+                    request.costmap.origin_y,
+                )
+                checker = bindings.CollisionChecker(
+                    native_costmap,
+                    self.config.allow_unknown,
+                )
+                native_result = checker.validate_path(
+                    tuple(bindings.Pose2D(pose.x, pose.y, pose.yaw) for pose in request.poses),
+                    self._native_footprint(request.footprint),
+                    self.config.collision_check_step,
+                )
+            except ValueError as error:
+                return _error(
+                    NavigationErrorCode.INVALID_REQUEST,
+                    f"native path validation rejected the request: {error}",
+                    diagnostics={"exception_type": type(error).__name__},
+                )
+            except Exception as error:
+                return _error(
+                    NavigationErrorCode.BACKEND_FAILURE,
+                    "fastsim-navigation path validation failed",
+                    diagnostics={"exception_type": type(error).__name__},
+                )
+            collision = getattr(native_result, "collision", None)
+            outside_map = getattr(native_result, "outside_map", None)
+            max_cost = getattr(native_result, "max_cost", None)
+            if (
+                not isinstance(collision, bool)
+                or not isinstance(outside_map, bool)
+                or not isinstance(max_cost, int)
+                or isinstance(max_cost, bool)
+                or not 0 <= max_cost <= 255
+            ):
+                return _error(
+                    NavigationErrorCode.BACKEND_FAILURE,
+                    "fastsim-navigation returned an invalid path-validation result",
+                )
+            return Ok(
+                NavigationPathValidationResult(
+                    collision=collision,
+                    outside_map=outside_map,
+                    max_cost=max_cost,
+                    map_revision=request.costmap.revision,
+                )
+            )
+
     def plan_path(
         self, request: NavigationPlanRequest
     ) -> Result[NavigationPath, NavigationError]:
@@ -394,6 +491,53 @@ class FastSimNavigationBackend:
             )
         return None
 
+    def _validate_path_validation_request(
+        self,
+        request: NavigationPathValidationRequest,
+    ) -> NavigationError | None:
+        if not isinstance(request, NavigationPathValidationRequest):
+            return NavigationError(
+                NavigationErrorCode.INVALID_REQUEST,
+                "request must be a NavigationPathValidationRequest",
+            )
+        if not isinstance(request.costmap, NavigationCostmap):
+            return NavigationError(
+                NavigationErrorCode.INVALID_REQUEST,
+                "costmap must be a NavigationCostmap",
+            )
+        costmap_error = _validate_costmap(request.costmap)
+        if costmap_error is not None:
+            return costmap_error
+        if (
+            not isinstance(request.poses, tuple)
+            or not request.poses
+            or any(not isinstance(pose, NavigationPose2D) for pose in request.poses)
+        ):
+            return NavigationError(
+                NavigationErrorCode.INVALID_REQUEST,
+                "path poses must be a non-empty tuple of NavigationPose2D values",
+            )
+        if any(pose.frame_id != request.costmap.frame_id for pose in request.poses):
+            return NavigationError(
+                NavigationErrorCode.FRAME_MISMATCH,
+                "path poses and costmap must use the same frame",
+            )
+        if any(
+            not _finite_number(value)
+            for pose in request.poses
+            for value in (pose.x, pose.y, pose.yaw)
+        ):
+            return NavigationError(
+                NavigationErrorCode.INVALID_REQUEST,
+                "path pose values must be finite",
+            )
+        if not _valid_footprint(request.footprint):
+            return NavigationError(
+                NavigationErrorCode.INVALID_REQUEST,
+                "footprint geometry and revision are invalid",
+            )
+        return None
+
     def _validate_request(
         self, request: NavigationPlanRequest
     ) -> NavigationError | None:
@@ -448,23 +592,7 @@ class FastSimNavigationBackend:
                 NavigationErrorCode.INVALID_REQUEST,
                 "request revisions must be non-negative",
             )
-        footprint = request.footprint
-        if isinstance(footprint, CircleFootprint):
-            valid = _finite_number(footprint.radius) and footprint.radius > 0
-        elif isinstance(footprint, PolygonFootprint):
-            valid = _validate_polygon(footprint.points)
-        elif isinstance(footprint, MultiPolygonFootprint):
-            valid = bool(footprint.polygons) and all(
-                _validate_polygon(polygon) for polygon in footprint.polygons
-            )
-        else:
-            valid = False
-        if (
-            not valid
-            or not isinstance(getattr(footprint, "revision", None), int)
-            or isinstance(footprint.revision, bool)
-            or footprint.revision < 0
-        ):
+        if not _valid_footprint(request.footprint):
             return NavigationError(
                 NavigationErrorCode.INVALID_REQUEST,
                 "footprint geometry and revision are invalid",
@@ -483,19 +611,23 @@ class FastSimNavigationBackend:
         native.goal = bindings.Pose2D(
             request.goal.x, request.goal.y, request.goal.yaw
         )
-        footprint = request.footprint
-        if isinstance(footprint, CircleFootprint):
-            native.footprint = bindings.CircleFootprint(footprint.radius)
-        elif isinstance(footprint, PolygonFootprint):
-            native.footprint = self._native_polygon(footprint.points)
-        else:
-            native.footprint = bindings.MultiPolygonFootprint(
-                tuple(self._native_polygon(polygon) for polygon in footprint.polygons)
-            )
+        native.footprint = self._native_footprint(request.footprint)
         native.map_revision = costmap.revision
         native.robot_revision = request.robot_revision
         native.goal_revision = request.goal_revision
         return native
+
+    def _native_footprint(self, footprint: object) -> Any:
+        bindings = self._required_bindings()
+        if isinstance(footprint, CircleFootprint):
+            return bindings.CircleFootprint(footprint.radius)
+        if isinstance(footprint, PolygonFootprint):
+            return self._native_polygon(footprint.points)
+        if isinstance(footprint, MultiPolygonFootprint):
+            return bindings.MultiPolygonFootprint(
+                tuple(self._native_polygon(polygon) for polygon in footprint.polygons)
+            )
+        raise TypeError("unsupported navigation footprint")
 
     def _native_polygon(self, points: tuple[tuple[float, float], ...]) -> Any:
         bindings = self._required_bindings()

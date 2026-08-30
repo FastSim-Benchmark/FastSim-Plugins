@@ -6,6 +6,7 @@ from ._contract import PLUGIN_API_VERSION, PLUGIN_ID, PLUGIN_VERSION
 from .behavior import MissionBehaviorError, admit_behavior_task
 from .factory import MissionPluginFactory, plugin_factory
 from .plugin import (
+    MissionExecutionState,
     MissionExecutionSummary,
     MissionGeometryResourceEvidence,
     MissionPlugin,
@@ -20,6 +21,7 @@ __all__ = (
     "PLUGIN_ID",
     "PLUGIN_VERSION",
     "MissionBehaviorError",
+    "MissionExecutionState",
     "MissionExecutionSummary",
     "MissionGeometryResourceEvidence",
     "MissionPlugin",

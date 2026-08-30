@@ -61,9 +61,17 @@ RUNTIME_PACKAGES = (
         "fastsim.mission",
         "fastsim_plugin_mission.factory:plugin_factory",
         mission_factory,
-        "0.1.8",
-        "fastsim==0.1.0a12",
-        ("control", "control.targets", "event.publish", "planning.capture", "scenario.read"),
+        "0.1.9",
+        "fastsim>=0.1.0a19,<0.2",
+        (
+            "control",
+            "control.targets",
+            "event.publish",
+            "planning.capture",
+            "run.lifecycle",
+            "scenario.read",
+            "visualization",
+        ),
         {
             "task": [
                 {
@@ -85,6 +93,10 @@ RUNTIME_PACKAGES = (
             "motion_timeout_s": 30.0,
             "solvers": {},
             "world_capture": {"enabled": False, "geometry": False},
+            "postprocess": {
+                "position_tolerance_m": 0.001,
+                "position_tolerance_rad": 0.05,
+            },
         },
         direct_conformance=False,
     ),
@@ -471,8 +483,8 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         "fastsim-control-producer-kit": ("0.2.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-control-source-conformance": ("0.1.8", ["fastsim>=0.1.0a15,<0.2"]),
         "fastsim-plugin-mission": (
-            "0.1.8",
-            ["fastsim==0.1.0a12", "fastsim-control-producer-kit==0.2.6", "PyYAML>=6.0,<7"],
+            "0.1.9",
+            ["fastsim>=0.1.0a19,<0.2", "fastsim-control-producer-kit>=0.2.8,<0.3", "PyYAML>=6.0,<7"],
         ),
         "fastsim-plugin-model": (
             "0.2.8",
@@ -523,8 +535,8 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         (
             "fastsim-plugin-mission",
             "fastsim_plugin_mission",
-            "0.1.8",
-            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"),
+            "0.1.9",
+            ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"),
         ),
         (
             "fastsim-plugin-model",

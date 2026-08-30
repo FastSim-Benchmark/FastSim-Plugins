@@ -6,15 +6,37 @@ import asyncio
 import hashlib
 import json
 import math
-from collections.abc import Iterable, Mapping
+import tempfile
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol, cast
+from itertools import pairwise
+from pathlib import Path
+from typing import Protocol, TypeVar, cast
 
 from fastsim.api.frames import TransformStamped
-from fastsim.api.geometry import GeometryCatalogSnapshot, GeometryTransform
-from fastsim.api.planning import PlanningGeometryResourceRef
+from fastsim.api.geometry import GeometryCatalogSnapshot, GeometryTransform, ResolvedGeometryResourceBatch
+from fastsim.api.planning import (
+    PLANNING_CAPTURE_SERVICE_ID,
+    PLANNING_CAPTURE_SERVICE_KEY,
+    PlanningCaptureError,
+    PlanningCaptureLease,
+    PlanningCaptureService,
+    PlanningCaptureView,
+    PlanningGeometryBatchCaptureLease,
+    PlanningGeometryBatchRevalidationLease,
+    PlanningGeometryResourceRef,
+    PlanningRevalidationLease,
+)
+from fastsim.api.recording import (
+    RUN_LIFECYCLE_SERVICE_ID,
+    RUN_LIFECYCLE_SERVICE_KEY,
+    RunCompletionOutcome,
+    RunCompletionRequest,
+)
 from fastsim.api.scenario import (
     SCENARIO_READ_SERVICE_ID,
     SCENARIO_READ_SERVICE_KEY,
@@ -36,35 +58,117 @@ from fastsim.api.services import (
 from fastsim.control import (
     ActuatorResource,
     ChunkExecutionPolicy,
+    ChunkResult,
     ChunkStatus,
     CommandSpaceId,
+    CompletionPolicy,
     ControlChunk,
     ControlFrame,
     ControllerId,
+    ControlObservationRef,
     ControlProvenance,
+    ControlSessionError,
+    ControlSubmission,
     ControlTrack,
+    ControlValidationError,
     InterpolationMode,
     ResourceGroupId,
 )
 from fastsim.plan import FrozenDict, ImmutableValue
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
-from fastsim.plugins.easy import PluginCapture, PluginClient, PluginControlStatus, PluginTargetView
+from fastsim.plugins.easy import (
+    PluginCapture,
+    PluginClient,
+    PluginControlStatus,
+    PluginTargetView,
+)
 from fastsim.runtime import EntityId
 
 from ._contract import PLUGIN_ID, PLUGIN_VERSION
+from ._thread_runner import run_one_shot_thread
 from .behavior import MissionBehaviorError, admit_behavior_task
+from .curobo_artifacts import (
+    CuroboCollisionArtifactEvidence,
+    write_curobo_collision_artifact,
+)
+from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
+from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_png
+from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
+from .navigation_world import (
+    NavigationWorld,
+    NavigationWorldBuilder,
+    NavigationWorldError,
+    NavigationWorldRevalidation,
+    NavigationWorldRevalidationCode,
+    NavigationWorldRevalidationDisposition,
+    NavigationWorldSource,
+    WorldSE2,
+)
 from .task.config.admission import AdmittedTask
 from .task.motions import JointMotion, NavigationMotion
-from .task.result import Err, Ok
-from .task.solver import TaskSolverConfiguration, decode_solver_configuration
+from .task.result import Err as TaskErr
+from .task.result import Ok as TaskOk
+from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
+from .task.unisolver import (
+    ArmPlanningContext,
+    JointPlanRequest,
+    JointState,
+    MotionPlanResult,
+    NavigationPath,
+    NavigationPathValidationRequest,
+    NavigationPathValidationResult,
+    NavigationPlanningContext,
+    NavigationPlanRequest,
+    NavigationPose2D,
+    PlanStatus,
+    UniSolverSession,
+)
+from .task.unisolver import Err as SolverErr
+from .task.unisolver import Ok as SolverOk
+from .task.unisolver.arm import FkRequest
+from .task.unisolver.backends.curobo.alignment import (
+    AlignmentAlarm,
+    AlignmentBatch,
+    AlignmentRenderData,
+    AlignmentReport,
+    AlignmentSample,
+    CuroboAlignmentFacts,
+    alignment_event_payload,
+    alignment_render_data,
+    evaluate_alignment,
+)
+from .task.unisolver.backends.curobo.capture import (
+    CuroboCaptureProjection,
+    DirectoryMeshArtifactStore,
+    RobotAlignmentSource,
+    capture_curobo_projection,
+)
+from .task.unisolver.backends.curobo.visualization import (
+    AlignmentVisualizationSink,
+    publish_alignment_snapshot,
+    publish_alignment_transition,
+)
 
 _CAPTURE_STALE_RETRY_LIMIT = 16
+_STRICT_HANDOFF_RETRY_LIMIT = 16
 _GEOMETRY_RESOURCE_SAMPLE_LIMIT = 8
+_CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT = 32
 _JSON_HASH_BATCH_SIZE = 1_024
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+_NAVIGATION_MAX_LINEAR_SPEED_M_S = 0.5
+_NAVIGATION_MAX_ANGULAR_SPEED_RAD_S = 1.0
+_NAVIGATION_PATH_START_TOLERANCE = 1.0e-6
+_NAVIGATION_GOAL_POSITION_TOLERANCE_M = 0.025
+_NAVIGATION_GOAL_YAW_TOLERANCE_RAD = 0.05
+_NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
+# Non-carrier drives can expose bounded physics settling in the public capture. The frozen
+# carrier remains exact below, and the subsequent FK/sphere alignment is the geometry gate.
+_CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 1.0e-4
+_CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI = 1.0e-3
 
 _GeometryResourceIdentity = tuple[str, str, str, str, str, int, int]
 _GeometrySampleIdentity = tuple[str, str, int, int, int, str, str]
+_ThreadResultT = TypeVar("_ThreadResultT")
 
 
 class MissionPluginState(StrEnum):
@@ -73,6 +177,17 @@ class MissionPluginState(StrEnum):
     STARTED = "started"
     STOPPED = "stopped"
     CLOSED = "closed"
+
+
+class MissionExecutionState(StrEnum):
+    IDLE = "idle"
+    READY = "ready"
+    RUNNING = "running"
+    POSTPROCESSING = "postprocessing"
+    FINALIZING = "finalizing"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +243,12 @@ class _WorldCaptureConfig:
     geometry: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _PostprocessConfig:
+    position_tolerance_m: float = 1.0e-3
+    position_tolerance_rad: float = 5.0e-2
+
+
 class _EventPublisher(Protocol):
     @property
     def service_id(self) -> str: ...
@@ -137,6 +258,13 @@ class _EventPublisher(Protocol):
         topic: str,
         payload: Mapping[str, object] | None = None,
     ) -> PublishedPluginEvent: ...
+
+
+class _RunLifecycle(Protocol):
+    @property
+    def service_id(self) -> str: ...
+
+    def request_completion(self, request: RunCompletionRequest) -> object: ...
 
 
 class _Digest(Protocol):
@@ -156,6 +284,92 @@ class _MissionTargetState:
     descriptor: ControlTargetDescriptor
     spawn_xyz_m: tuple[float, float, float]
     spawn_yaw: float
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedNavigation:
+    path: NavigationPath
+    request: NavigationPlanRequest
+    world: NavigationWorld
+    debug: NavigationDebugEvidence
+    waypoint_count: int
+    path_sha256: str
+    solver_profile: str
+    motion_name: str
+    ordinal: int
+    attempt: int
+    world_build_ms: float
+    solver_plan_ms: float
+    debug_write_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class _NavigationSubmissionEvidence:
+    path_sha256: str
+    timeline_sha256: str
+    timed_path_sha256: str
+    navigation_path_sha256: str
+    revalidation_sha256: str
+    duration_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class _NavigationControlAttempt:
+    result: ChunkResult | None
+    revalidation: NavigationWorldRevalidation
+    evidence: _NavigationSubmissionEvidence
+    source_capture_id: str
+    validated_capture_id: str
+    final_positions: tuple[float, ...]
+    strict_handoff_ms: float
+    strict_elapsed_ms: float
+    focused_revalidation_ms: float
+    authority_admission_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class _CapturedMotionOutcome:
+    positions: tuple[float, ...]
+    control_observation: ControlObservationRef | None
+    postprocess_payload: Mapping[str, object] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _EmbeddedBaseContract:
+    joint_ids: tuple[str, str, str]
+    position_units: tuple[str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _LockedJointCaptureEvidence:
+    joint_ids: tuple[str, ...]
+    positions: tuple[float, ...]
+    velocities: tuple[float, ...]
+    position_units: tuple[str, ...]
+    state_sha256: str
+    carrier_joint_ids: tuple[str, ...]
+    carrier_position_units: tuple[str, ...]
+    carrier_state_sha256: str | None
+    non_carrier_stationary_for_control: bool
+    non_carrier_velocity_outlier_joint_ids: tuple[str, ...]
+
+
+class _NavigationSamePlanRetry(RuntimeError):
+    """Officially unexecuted strict handoff became stale before admission."""
+
+
+@dataclass(frozen=True, slots=True)
+class _PublicNavigationSource:
+    planning: PlanningCaptureView
+    lease: PlanningGeometryBatchCaptureLease | PlanningGeometryBatchRevalidationLease
+
+    async def resolve_many(
+        self,
+        refs: tuple[PlanningGeometryResourceRef, ...] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> ResolvedGeometryResourceBatch:
+        return await self.lease.resolve_many(refs, timeout=timeout)
 
 
 def _number_config(value: object, name: str, *, maximum: float) -> float:
@@ -182,6 +396,28 @@ def _world_capture_config(value: object) -> _WorldCaptureConfig:
     if geometry and not enabled:
         raise PluginContractError("world_capture.geometry requires world_capture.enabled: true")
     return _WorldCaptureConfig(enabled=enabled, geometry=geometry)
+
+
+def _postprocess_config(value: object) -> _PostprocessConfig:
+    if value is None:
+        return _PostprocessConfig()
+    if not isinstance(value, Mapping):
+        raise PluginContractError("postprocess must be a mapping")
+    unknown = sorted(set(value) - {"position_tolerance_m", "position_tolerance_rad"})
+    if unknown:
+        raise PluginContractError(f"postprocess contains unknown field {unknown[0]!r}")
+    return _PostprocessConfig(
+        position_tolerance_m=_number_config(
+            value.get("position_tolerance_m", 1.0e-3),
+            "postprocess.position_tolerance_m",
+            maximum=1.0,
+        ),
+        position_tolerance_rad=_number_config(
+            value.get("position_tolerance_rad", 5.0e-2),
+            "postprocess.position_tolerance_rad",
+            maximum=math.pi,
+        ),
+    )
 
 
 def _sha256_json(value: object) -> str:
@@ -352,22 +588,47 @@ class MissionPlugin:
         except ValueError as error:
             raise PluginContractError(f"invalid Mission solver configuration: {error}") from error
         world_capture = _world_capture_config(binding.config.get("world_capture"))
+        postprocess = _postprocess_config(binding.config.get("postprocess"))
         self._binding = binding
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
         self._solver_configuration = solver_configuration
         self._world_capture = world_capture
+        self._postprocess = postprocess
+        self._capture_geometry = world_capture.geometry
+        self._run_id: str | None = None
+        self._navigation_debug_root: Path | None = None
         self._state = MissionPluginState.CREATED
+        self._execution_state = MissionExecutionState.IDLE
         self._task: AdmittedTask | None = None
         self._control: ScopedControlService | None = None
+        self._planning: PlanningCaptureService | None = None
         self._events: _EventPublisher | None = None
+        self._visualization: AlignmentVisualizationSink | None = None
+        self._lifecycle: _RunLifecycle | None = None
         self._navigation_groups: dict[str, str] = {}
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
+        self._embedded_base_contracts: dict[str, _EmbeddedBaseContract] = {}
         self._session: ScopedControlSession | None = None
         self._heartbeat: asyncio.Task[None] | None = None
         self._client: PluginClient | None = None
+        self._solver_session: UniSolverSession | None = None
+        self._entity_scales = NavigationEntityScales({})
+        self._curobo_mesh_root: Path | None = None
+        self._curobo_mesh_store: DirectoryMeshArtifactStore | None = None
+        self._curobo_artifact_root: Path | None = None
+        self._curobo_alignment_alarms: dict[str, AlignmentAlarm] = {}
+        self._curobo_alignment_hook: Callable[
+            [str, AlignmentSample, AlignmentReport, AlignmentRenderData],
+            None,
+        ] = self._publish_curobo_alignment_sample
+        self._navigation_world_builder = NavigationWorldBuilder()
+        self._next_navigation_context_revision = 0
         self._worker: asyncio.Task[MissionExecutionSummary] | None = None
+        self._retained_thread_tasks: set[asyncio.Task[object]] = set()
         self._summary: MissionExecutionSummary | None = None
+        self._completion_requested = False
+        self._stop_reason: PluginStopReason | None = None
         self._world_capture_evidence: list[MissionWorldCaptureEvidence] = []
         self._geometry_sample_identity: _GeometrySampleIdentity | None = None
         self._geometry_sample_refs: tuple[PlanningGeometryResourceRef, ...] = ()
@@ -375,6 +636,10 @@ class MissionPlugin:
     @property
     def state(self) -> MissionPluginState:
         return self._state
+
+    @property
+    def execution_state(self) -> MissionExecutionState:
+        return self._execution_state
 
     @property
     def summary(self) -> MissionExecutionSummary | None:
@@ -405,65 +670,380 @@ class MissionPlugin:
             raise PluginContractError("FastSim Mission requires locked scene and behavior mappings")
         admitted = admit_behavior_task(behavior, task_name=self._binding.instance)
         match admitted:
-            case Err(error):
+            case TaskErr(error):
                 self._raise_behavior_error(error)
-            case Ok(task):
+            case TaskOk(task):
                 pass
+        profile_roles = self._solver_profile_roles(task)
+        navigation_profiles = tuple(
+            profile for profile, role in profile_roles.items() if role is TaskSolverRole.NAVIGATION
+        )
+        arm_profiles = tuple(profile for profile, role in profile_roles.items() if role is TaskSolverRole.ARM)
+        if profile_roles:
+            try:
+                entity_scales = decode_navigation_entity_scales(scene)
+            except NavigationScaleError as error:
+                qualifier = "navigation" if navigation_profiles else "cuRobo"
+                raise PluginContractError(f"invalid locked Scene {qualifier} scale facts: {error}") from error
+            self._entity_scales = entity_scales
+        if navigation_profiles:
+            self._navigation_world_builder = NavigationWorldBuilder(entity_scales)
+        capture_enabled = self._world_capture.enabled or bool(profile_roles)
+        capture_geometry = self._world_capture.geometry or bool(profile_roles)
         targets = context.services.require("control.targets")
         if not isinstance(targets, ScopedControlTargetService) or targets.service_id != CONTROL_TARGET_SERVICE_ID:
             raise PluginContractError("control.targets has an incompatible public contract")
         control = context.services.require("control")
         if not isinstance(control, ScopedControlService) or control.service_id != CONTROL_SERVICE_ID:
             raise PluginContractError("control has an incompatible public contract")
+        planning = context.services.require(PLANNING_CAPTURE_SERVICE_KEY) if profile_roles else None
+        if planning is not None and (
+            not isinstance(planning, PlanningCaptureService) or planning.service_id != PLANNING_CAPTURE_SERVICE_ID
+        ):
+            raise PluginContractError("planning.capture has an incompatible public contract")
         events = context.services.require("event.publish")
         if getattr(events, "service_id", None) != EVENT_PUBLISH_SERVICE_ID or not callable(
             getattr(events, "publish", None)
         ):
             raise PluginContractError("event.publish has an incompatible public contract")
+        visualization = context.services.require(VISUALIZATION_SERVICE_KEY) if arm_profiles else None
+        if visualization is not None and (
+            getattr(visualization, "service_id", None) != VISUALIZATION_SERVICE_ID
+            or not callable(getattr(visualization, "publish", None))
+            or not callable(getattr(visualization, "metric", None))
+            or not callable(getattr(visualization, "event", None))
+        ):
+            raise PluginContractError("visualization has an incompatible public contract")
+        lifecycle = context.services.require(RUN_LIFECYCLE_SERVICE_KEY)
+        if getattr(lifecycle, "service_id", None) != RUN_LIFECYCLE_SERVICE_ID or not callable(
+            getattr(lifecycle, "request_completion", None)
+        ):
+            raise PluginContractError("run.lifecycle has an incompatible public contract")
         self._navigation_groups, self._targets = self._preflight_targets(
             task,
             targets,
             scene,
-            require_locked_positions=not self._world_capture.enabled,
+            require_locked_positions=not capture_enabled,
         )
-        if self._world_capture.enabled:
+        solver_session = self._prepare_solver_session(task)
+        if solver_session is not None:
+            try:
+                self._validate_arm_solver_targets(task, solver_session, targets)
+            except BaseException:
+                solver_session.close()
+                raise
+        if capture_enabled:
             try:
                 self._client = PluginClient(context)
             except Exception as error:
+                if solver_session is not None:
+                    solver_session.close()
                 raise PluginContractError(
-                    "world_capture requires the public planning.capture, control, and control.targets services"
+                    "Mission live planning requires the public planning.capture, control, and control.targets services"
                 ) from error
+        self._solver_session = solver_session
+        self._capture_geometry = capture_geometry
+        self._run_id = context.run_id
+        if navigation_profiles:
+            run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
+            self._navigation_debug_root = Path(tempfile.gettempdir()).resolve() / "fastsim-navigation-debug" / run_token
+        if arm_profiles:
+            run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
+            self._curobo_mesh_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-mesh" / run_token
+            self._curobo_artifact_root = (
+                Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-artifacts" / run_token
+            )
         self._task = task
         self._control = control
+        self._planning = planning
         self._events = cast(_EventPublisher, events)
+        self._visualization = cast(AlignmentVisualizationSink | None, visualization)
+        self._lifecycle = cast(_RunLifecycle, lifecycle)
         self._state = MissionPluginState.PREPARED
+        self._execution_state = MissionExecutionState.READY
 
     async def start(self) -> None:
         if self._state is not MissionPluginState.PREPARED or self._task is None or self._control is None:
             raise PluginContractError("FastSim Mission start requires successful prepare")
         self._state = MissionPluginState.STARTED
+        self._execution_state = MissionExecutionState.RUNNING
         self._worker = asyncio.create_task(
-            self._execute_task(self._task, self._control),
+            self._run_task(self._task, self._control),
             name=f"fastsim-mission:{self._binding.instance}:task",
         )
+
+    @staticmethod
+    def _navigation_solver_profiles(task: AdmittedTask) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    motion.solver_profile
+                    for action in task.task.actions
+                    for motion in action.motion_list
+                    if isinstance(motion, NavigationMotion) and motion.solver_profile is not None
+                }
+            )
+        )
+
+    @staticmethod
+    def _solver_profile_roles(task: AdmittedTask) -> dict[str, TaskSolverRole]:
+        roles: dict[str, TaskSolverRole] = {}
+        for action in task.task.actions:
+            for motion in action.motion_list:
+                profile = motion.solver_profile
+                if profile is None:
+                    continue
+                role = TaskSolverRole.NAVIGATION if isinstance(motion, NavigationMotion) else TaskSolverRole.ARM
+                previous = roles.setdefault(profile, role)
+                if previous is not role:
+                    raise PluginContractError(
+                        f"solver profile {profile!r} cannot serve both arm and navigation Motions"
+                    )
+        return dict(sorted(roles.items()))
+
+    def _prepare_solver_session(self, task: AdmittedTask) -> UniSolverSession | None:
+        profile_roles = self._solver_profile_roles(task)
+        if not profile_roles:
+            return None
+        solver_by_key = {solver.key: solver for solver in self._solver_configuration.solvers}
+        selected = []
+        for profile, expected_role in profile_roles.items():
+            solver = solver_by_key.get(profile)
+            if solver is None:
+                raise PluginContractError(f"solver profile {profile!r} has no matching solver declaration")
+            if solver.role is not expected_role:
+                raise PluginContractError(
+                    f"{expected_role.value} solver profile {profile!r} does not select an {expected_role.value} backend"
+                )
+            if expected_role is TaskSolverRole.ARM:
+                if solver.backend != "curobo":
+                    raise PluginContractError(
+                        f"arm solver profile {profile!r} must select the curobo backend for the public "
+                        "collision/alignment adapter"
+                    )
+                if getattr(solver.config, "world_filter_radius", None) != 3.0:
+                    raise PluginContractError(
+                        f"arm solver profile {profile!r} must set world_filter_radius to exactly 3.0 metres"
+                    )
+                if getattr(solver.config, "publish_model_descriptor", None) is not True:
+                    raise PluginContractError(
+                        f"arm solver profile {profile!r} must enable publish_model_descriptor for "
+                        "model-bound capture alignment"
+                    )
+            selected.append(solver.to_unisolver_spec())
+        created = UniSolverSession.create(
+            tuple(selected),
+            backend_registry=self._solver_configuration.backend_registry,
+        )
+        if isinstance(created, SolverErr):
+            raise PluginContractError(f"failed to create Mission solver session: {created.error.message}")
+        session = created.value
+        prepared = session.prepare()
+        if isinstance(prepared, SolverErr):
+            session.close()
+            raise PluginContractError(f"failed to prepare Mission solver session: {prepared.error.message}")
+        return session
+
+    def _validate_arm_solver_targets(
+        self,
+        task: AdmittedTask,
+        session: UniSolverSession,
+        targets: ScopedControlTargetService,
+    ) -> None:
+        embedded_by_entity: dict[str, _EmbeddedBaseContract] = {}
+        for descriptor in targets.descriptors:
+            embedded = descriptor.embedded_base_joints
+            if embedded is None:
+                continue
+            contract = _EmbeddedBaseContract(
+                embedded.physical_joint_names,
+                embedded.units,
+            )
+            previous = embedded_by_entity.setdefault(descriptor.entity_id, contract)
+            if previous != contract:
+                raise PluginContractError(
+                    f"Mission robot {descriptor.binding_role!r} has conflicting embedded-base declarations"
+                )
+        embedded_base_axes = {
+            (descriptor.binding_role, joint_id)
+            for descriptor in targets.descriptors
+            if descriptor.embedded_base_joints is not None
+            for joint_id in descriptor.embedded_base_joints.physical_joint_names
+        }
+        validated: set[tuple[str, str, str]] = set()
+        for action in task.task.actions:
+            for motion in action.motion_list:
+                if not isinstance(motion, JointMotion) or motion.solver_profile is None:
+                    continue
+                key = (motion.solver_profile, action.robot, motion.arm)
+                if key in validated:
+                    continue
+                model_result = session.arm_model_descriptor(motion.solver_profile)
+                if isinstance(model_result, SolverErr):
+                    raise PluginContractError(
+                        f"arm solver profile {motion.solver_profile!r} has no valid loaded model descriptor: "
+                        f"{model_result.error.message}"
+                    )
+                model = model_result.value
+                target = self._targets[action.robot, motion.arm]
+                if model.joint_names != target.joint_ids:
+                    raise PluginContractError(
+                        f"arm solver profile {motion.solver_profile!r} joint layout differs from Mission target "
+                        f"{action.robot!r}/{motion.arm!r}"
+                    )
+                forbidden = tuple(
+                    joint_id for joint_id in model.joint_names if (action.robot, joint_id) in embedded_base_axes
+                )
+                if forbidden:
+                    raise PluginContractError(
+                        f"arm solver profile {motion.solver_profile!r} includes embedded-base axis "
+                        f"{forbidden[0]!r}; frozen-carrier arm planning must not plan or command base axes"
+                    )
+                locked_result = session.arm_locked_joint_positions(
+                    motion.solver_profile
+                )
+                if isinstance(locked_result, SolverErr):
+                    raise PluginContractError(
+                        f"arm solver profile {motion.solver_profile!r} has no valid effective locked-joint "
+                        f"state: {locked_result.error.message}"
+                    )
+                locked_joints = dict(locked_result.value)
+                carrier_contract = embedded_by_entity.get(target.entity_id)
+                if carrier_contract is not None:
+                    locked_carrier = tuple(
+                        joint_id
+                        for joint_id in carrier_contract.joint_ids
+                        if joint_id in locked_joints
+                    )
+                    if locked_carrier and locked_carrier != carrier_contract.joint_ids:
+                        missing = tuple(
+                            joint_id
+                            for joint_id in carrier_contract.joint_ids
+                            if joint_id not in locked_joints
+                        )
+                        raise PluginContractError(
+                            f"arm solver profile {motion.solver_profile!r} has a partial frozen-carrier "
+                            f"overlay; missing {missing!r}"
+                        )
+                    if locked_carrier and any(
+                        locked_joints[joint_id] != 0.0
+                        for joint_id in carrier_contract.joint_ids
+                    ):
+                        raise PluginContractError(
+                            f"arm solver profile {motion.solver_profile!r} frozen-carrier overlay must "
+                            "lock x/y/yaw exactly at zero"
+                        )
+                validated.add(key)
+        self._embedded_base_contracts = embedded_by_entity
 
     async def stop(self, reason: PluginStopReason) -> None:
         if not isinstance(reason, PluginStopReason):
             raise PluginContractError("FastSim Mission stop reason is invalid")
         if self._state in {MissionPluginState.STOPPED, MissionPluginState.CLOSED}:
             return
-        await self._cancel_worker()
-        await self._close_control_session()
-        await self._close_plugin_client()
+        self._stop_reason = reason
+        was_running = self._execution_state in {
+            MissionExecutionState.RUNNING,
+            MissionExecutionState.POSTPROCESSING,
+            MissionExecutionState.FINALIZING,
+        }
+        await self._cleanup_owned_resources()
+        if was_running and self._execution_state not in {
+            MissionExecutionState.SUCCEEDED,
+            MissionExecutionState.FAILED,
+            MissionExecutionState.CANCELLED,
+        }:
+            self._complete_unscheduled_cancellation(reason.value)
+        elif self._execution_state in {MissionExecutionState.IDLE, MissionExecutionState.READY}:
+            self._execution_state = MissionExecutionState.CANCELLED
         self._state = MissionPluginState.STOPPED
 
     async def close(self) -> None:
         if self._state is MissionPluginState.CLOSED:
             return
-        await self._cancel_worker()
-        await self._close_control_session()
-        await self._close_plugin_client()
+        was_running = self._execution_state in {
+            MissionExecutionState.RUNNING,
+            MissionExecutionState.POSTPROCESSING,
+            MissionExecutionState.FINALIZING,
+        }
+        await self._cleanup_owned_resources()
+        if was_running and self._execution_state not in {
+            MissionExecutionState.SUCCEEDED,
+            MissionExecutionState.FAILED,
+            MissionExecutionState.CANCELLED,
+        }:
+            self._complete_unscheduled_cancellation("runtime_stopped")
+        elif self._execution_state in {MissionExecutionState.IDLE, MissionExecutionState.READY}:
+            self._execution_state = MissionExecutionState.CANCELLED
         self._state = MissionPluginState.CLOSED
+
+    async def _run_task(
+        self,
+        task: AdmittedTask,
+        control: ScopedControlService,
+    ) -> MissionExecutionSummary:
+        try:
+            self._publish(
+                "mission.started",
+                {
+                    "action_count": len(task.task.actions),
+                    "terminal_status": "running",
+                },
+            )
+            summary = await self._execute_task(task, control)
+            self._execution_state = MissionExecutionState.FINALIZING
+            self._publish(
+                "mission.completed",
+                {
+                    "action_count": summary.action_count,
+                    "motion_count": summary.motion_count,
+                    "world_capture_count": summary.world_capture_count,
+                    "geometry_resource_count": summary.geometry_resource_count,
+                    "terminal_status": "succeeded",
+                },
+            )
+            self._request_run_completion(
+                outcome=RunCompletionOutcome.SUCCEEDED,
+                reason_code="MISSION_COMPLETED",
+                summary={
+                    "action_count": summary.action_count,
+                    "motion_count": summary.motion_count,
+                    "world_capture_count": summary.world_capture_count,
+                    "geometry_resource_count": summary.geometry_resource_count,
+                },
+            )
+        except asyncio.CancelledError as error:
+            self._execution_state = MissionExecutionState.CANCELLED
+            stop_reason = "cancelled" if self._stop_reason is None else self._stop_reason.value
+            self._publish_execution_terminal(
+                "mission.cancelled",
+                "cancelled",
+                error,
+                details={"stop_reason": stop_reason},
+            )
+            self._request_completion_after_error(
+                outcome=RunCompletionOutcome.CANCELLED,
+                reason_code="MISSION_CANCELLED",
+                summary={"stop_reason": stop_reason},
+                error=error,
+            )
+            raise
+        except BaseException as error:
+            self._execution_state = MissionExecutionState.FAILED
+            self._publish_execution_terminal("mission.failed", "failed", error)
+            self._request_completion_after_error(
+                outcome=RunCompletionOutcome.FAILED,
+                reason_code="MISSION_FAILED",
+                summary={
+                    "error_type": type(error).__name__,
+                    "message": (str(error) or type(error).__name__)[:1024],
+                },
+                error=error,
+            )
+            raise
+        self._summary = summary
+        self._execution_state = MissionExecutionState.SUCCEEDED
+        return summary
 
     async def _execute_task(
         self,
@@ -472,7 +1052,7 @@ class MissionPlugin:
     ) -> MissionExecutionSummary:
         motion_count = 0
         session: ScopedControlSession | None = None
-        if self._client is None:
+        if self._client is None or self._solver_session is not None:
             session = await control.open_session(self._motion_timeout_s)
             self._session = session
             self._heartbeat = asyncio.create_task(
@@ -482,6 +1062,15 @@ class MissionPlugin:
         primary: BaseException | None = None
         try:
             for action in task.task.actions:
+                action_motion_count = 0
+                self._publish(
+                    "mission.action.started",
+                    {
+                        "action": action.name,
+                        "robot": action.robot,
+                        "terminal_status": "running",
+                    },
+                )
                 for motion in action.motion_list:
                     if not isinstance(motion, (JointMotion, NavigationMotion)):
                         raise PluginContractError("admitted Mission Task contained an unsupported Motion")
@@ -499,31 +1088,93 @@ class MissionPlugin:
                             "group": target.group,
                         },
                     )
+                    control_result: ChunkResult | None = None
+                    control_observation: ControlObservationRef | None = None
+                    solver_postprocess: Mapping[str, object] | None = None
+                    interval_s: float | None = None
                     if self._client is not None:
-                        positions = await self._submit_captured_motion(
+                        captured_outcome = await self._submit_captured_motion(
                             self._client,
                             target=target,
                             motion=motion,
                             ordinal=ordinal,
                         )
+                        commanded_positions = captured_outcome.positions
+                        control_observation = captured_outcome.control_observation
+                        solver_postprocess = captured_outcome.postprocess_payload
                     else:
                         assert session is not None
                         if isinstance(motion, JointMotion):
                             authored = dict(motion.joints)
-                            positions = tuple(
+                            commanded_positions = tuple(
                                 authored.get(joint_id, current)
                                 for joint_id, current in zip(target.joint_ids, target.positions, strict=True)
                             )
+                            path = (target.positions, commanded_positions)
                         else:
                             assert isinstance(motion, NavigationMotion)
-                            positions = self._navigation_joint_positions(target, motion)
-                        await self._submit_direct_joint_motion(
+                            if motion.solver_profile is None:
+                                wrapped = self._navigation_joint_positions(target, motion)
+                                commanded_positions = self._continuous_navigation_joint_positions(
+                                    target.positions,
+                                    (wrapped,),
+                                )[0]
+                                path = (target.positions, commanded_positions)
+                            else:
+                                raise PluginContractError(
+                                    "profiled navigation requires a live collision-aware planning capture"
+                                )
+                        control_result = await self._submit_direct_joint_motion(
                             session,
                             target=target,
-                            positions=positions,
+                            path=path,
                             ordinal=ordinal,
                             motion_name=motion.name,
+                            interval_s=interval_s,
                         )
+                    self._execution_state = MissionExecutionState.POSTPROCESSING
+                    self._publish(
+                        "mission.motion.postprocess.started",
+                        {
+                            "ordinal": ordinal,
+                            "action": action.name,
+                            "motion": motion.name,
+                            "actor": target.actor,
+                            "group": target.group,
+                        },
+                    )
+                    if self._client is None:
+                        assert control_result is not None
+                        positions, postprocess_payload = self._postprocess_direct_motion(
+                            control_result,
+                            target=target,
+                            commanded_positions=commanded_positions,
+                            motion_name=motion.name,
+                        )
+                    elif solver_postprocess is not None:
+                        positions = commanded_positions
+                        postprocess_payload = dict(solver_postprocess)
+                    else:
+                        assert control_observation is not None
+                        positions, postprocess_payload = await self._postprocess_captured_motion(
+                            self._client,
+                            target=target,
+                            commanded_positions=commanded_positions,
+                            control_observation=control_observation,
+                            motion_name=motion.name,
+                        )
+                    self._publish(
+                        "mission.motion.postprocessed",
+                        {
+                            "ordinal": ordinal,
+                            "action": action.name,
+                            "motion": motion.name,
+                            "actor": target.actor,
+                            "entity_id": target.entity_id,
+                            "group": target.group,
+                            **postprocess_payload,
+                        },
+                    )
                     self._publish(
                         "mission.motion.completed",
                         {
@@ -539,30 +1190,34 @@ class MissionPlugin:
                     )
                     target.positions = positions
                     motion_count += 1
+                    action_motion_count += 1
+                    self._execution_state = MissionExecutionState.RUNNING
+                self._publish(
+                    "mission.action.completed",
+                    {
+                        "action": action.name,
+                        "robot": action.robot,
+                        "motion_count": action_motion_count,
+                        "terminal_status": "succeeded",
+                    },
+                )
             summary = MissionExecutionSummary(
                 len(task.task.actions),
                 motion_count,
                 len(self._world_capture_evidence),
                 sum(len(item.resources) for item in self._world_capture_evidence),
             )
-            self._summary = summary
-            self._publish(
-                "mission.completed",
-                {
-                    "action_count": summary.action_count,
-                    "motion_count": summary.motion_count,
-                    "world_capture_count": summary.world_capture_count,
-                    "geometry_resource_count": summary.geometry_resource_count,
-                    "terminal_status": "succeeded",
-                },
-            )
-            return summary
         except BaseException as error:
             primary = error
             raise
         finally:
             cleanup_failures: list[BaseException] = []
-            for cleanup in (self._close_control_session, self._close_plugin_client):
+            for cleanup in (
+                self._close_control_session,
+                self._drain_retained_thread_tasks,
+                self._close_plugin_client,
+                self._close_solver_session_async,
+            ):
                 try:
                     await cleanup()
                 except BaseException as caught_cleanup_error:
@@ -575,6 +1230,90 @@ class MissionPlugin:
                 for extra in cleanup_failures[1:]:
                     cleanup_failure.add_note(f"additional Mission cleanup failure: {extra}")
                 raise cleanup_failure
+        return summary
+
+    def _publish_execution_terminal(
+        self,
+        topic: str,
+        status: str,
+        error: BaseException,
+        *,
+        details: Mapping[str, object] | None = None,
+    ) -> None:
+        try:
+            self._publish(
+                topic,
+                {
+                    "terminal_status": status,
+                    "error_type": type(error).__name__,
+                    "message": (str(error) or type(error).__name__)[:1024],
+                    **({} if details is None else details),
+                },
+            )
+        except BaseException as publish_error:
+            error.add_note(
+                f"additional Mission terminal-event publication failure: "
+                f"{type(publish_error).__name__}: {publish_error}"
+            )
+
+    def _request_run_completion(
+        self,
+        *,
+        outcome: RunCompletionOutcome,
+        reason_code: str,
+        summary: Mapping[str, object],
+    ) -> None:
+        if self._completion_requested:
+            return
+        lifecycle = self._lifecycle
+        if lifecycle is None:
+            raise PluginContractError("FastSim Mission run.lifecycle service is unavailable")
+        lifecycle.request_completion(
+            RunCompletionRequest(
+                request_id=f"{self._binding.instance}:mission-terminal",
+                outcome=outcome,
+                reason_code=reason_code,
+                summary=summary,
+            )
+        )
+        self._completion_requested = True
+
+    def _request_completion_after_error(
+        self,
+        *,
+        outcome: RunCompletionOutcome,
+        reason_code: str,
+        summary: Mapping[str, object],
+        error: BaseException,
+    ) -> None:
+        try:
+            self._request_run_completion(
+                outcome=outcome,
+                reason_code=reason_code,
+                summary=summary,
+            )
+        except BaseException as completion_error:
+            error.add_note(
+                f"additional Mission run-completion failure: {type(completion_error).__name__}: {completion_error}"
+            )
+
+    def _complete_unscheduled_cancellation(self, stop_reason: str) -> None:
+        error = asyncio.CancelledError(
+            f"Mission stopped before its worker entered cancellation handling: {stop_reason}"
+        )
+        self._execution_state = MissionExecutionState.CANCELLED
+        self._publish_execution_terminal(
+            "mission.cancelled",
+            "cancelled",
+            error,
+            details={"stop_reason": stop_reason},
+        )
+        self._request_completion_after_error(
+            outcome=RunCompletionOutcome.CANCELLED,
+            reason_code="MISSION_CANCELLED",
+            summary={"stop_reason": stop_reason},
+            error=error,
+        )
 
     async def _submit_captured_motion(
         self,
@@ -583,30 +1322,76 @@ class MissionPlugin:
         target: _MissionTargetState,
         motion: JointMotion | NavigationMotion,
         ordinal: int,
-    ) -> tuple[float, ...]:
+    ) -> _CapturedMotionOutcome:
+        try:
+            async with asyncio.timeout(self._motion_timeout_s):
+                return await self._submit_captured_motion_bounded(
+                    client,
+                    target=target,
+                    motion=motion,
+                    ordinal=ordinal,
+                )
+        except TimeoutError as error:
+            raise PluginContractError(
+                f"Mission Motion {motion.name!r} exceeded its end-to-end motion_timeout_s={self._motion_timeout_s:g}"
+            ) from error
+
+    async def _submit_captured_motion_bounded(
+        self,
+        client: PluginClient,
+        *,
+        target: _MissionTargetState,
+        motion: JointMotion | NavigationMotion,
+        ordinal: int,
+    ) -> _CapturedMotionOutcome:
+        if isinstance(motion, JointMotion) and motion.solver_profile is not None:
+            return await self._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=ordinal,
+            )
+        if isinstance(motion, NavigationMotion) and motion.solver_profile is not None:
+            positions, observation = await self._submit_profiled_navigation_bounded(
+                target=target,
+                motion=motion,
+                ordinal=ordinal,
+            )
+            return _CapturedMotionOutcome(positions, observation)
+
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             source = await client.capture(
                 target.actor,
                 target.group,
-                geometry=self._world_capture.geometry,
+                geometry=self._capture_geometry,
                 timeout=self._motion_timeout_s,
             )
             try:
                 live = source.view.target(target.actor, target.group)
                 self._validate_captured_target(target, live)
-                evidence = await self._capture_evidence(source, live)
+                evidence = await self._capture_evidence(
+                    source,
+                    live,
+                )
+                path: tuple[tuple[float, ...], ...]
                 if isinstance(motion, JointMotion):
                     authored = dict(motion.joints)
                     positions = tuple(
                         authored.get(joint_id, current)
                         for joint_id, current in zip(live.joint_ids, live.positions, strict=True)
                     )
+                    path = (live.positions, positions)
                 else:
-                    positions = self._navigation_joint_positions(target, motion)
+                    wrapped = self._navigation_joint_positions(target, motion)
+                    positions = self._continuous_navigation_joint_positions(
+                        live.positions,
+                        (wrapped,),
+                    )[0]
+                    path = (live.positions, positions)
+                dt = self._motion_duration_s / (len(path) - 1)
                 result = await client.control.joints(
-                    (live.positions, positions),
+                    path,
                     source=source,
-                    dt=self._motion_duration_s,
+                    dt=dt,
                     expected_motion_entities=(target.entity_id,),
                     wait_until_settled=True,
                     timeout=self._motion_timeout_s,
@@ -625,6 +1410,10 @@ class MissionPlugin:
                     raise PluginContractError(
                         f"Mission Motion {motion.name!r} public capture/control failed with {status}: {result.message}"
                     )
+                control_observation = self._require_controller_convergence(
+                    result.raw.terminal,
+                    motion_name=motion.name,
+                )
                 self._world_capture_evidence.append(evidence)
                 self._publish(
                     "mission.capture.completed",
@@ -647,11 +1436,2166 @@ class MissionPlugin:
                         "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
                     },
                 )
-                return positions
+                return _CapturedMotionOutcome(positions, control_observation)
             finally:
                 if not source.closed:
                     await source.close()
         raise AssertionError("bounded Mission capture-stale retry loop did not return")
+
+    async def _submit_profiled_arm_bounded(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: JointMotion,
+        ordinal: int,
+    ) -> _CapturedMotionOutcome:
+        profile = motion.solver_profile
+        planning_service = self._planning
+        control_session = self._session
+        solver_session = self._solver_session
+        mesh_root = self._curobo_mesh_root
+        if (
+            profile is None
+            or planning_service is None
+            or control_session is None
+            or solver_session is None
+            or mesh_root is None
+        ):
+            raise PluginContractError(
+                "profiled arm planning requires Mission-owned planning, control, solver, and mesh services"
+            )
+        source = await self._run_retained_thread(
+            f"curobo-alignment-source:{ordinal:08d}",
+            self._arm_alignment_source,
+            profile,
+        )
+        mesh_store = self._curobo_mesh_store
+        if mesh_store is None:
+            mesh_store = await self._run_retained_thread(
+                f"curobo-mesh-store:{ordinal:08d}",
+                DirectoryMeshArtifactStore,
+                mesh_root,
+            )
+            self._curobo_mesh_store = mesh_store
+        lease, heartbeat, planning, locked_evidence = (
+            await self._capture_profiled_arm_source(
+                planning_service=planning_service,
+                control_session=control_session,
+                target=target,
+                solver_profile=profile,
+            )
+        )
+        primary: BaseException | None = None
+        try:
+            self._publish_curobo_locked_state_verified(
+                planning,
+                target,
+                locked_evidence,
+                solver_profile=profile,
+                ordinal=ordinal,
+            )
+            projection = await capture_curobo_projection(
+                planning,
+                lease,
+                self._entity_scales,
+                robot_entity_id=target.entity_id,
+                alignment_source=source,
+                mesh_store=mesh_store,
+                timeout=self._motion_timeout_s,
+            )
+            if projection.attachments.attachments:
+                raise PluginContractError(
+                    "profiled arm planning captured attached payloads, but the cuRobo attachment adapter "
+                    "is not implemented"
+                )
+            start = self._captured_arm_joint_state(planning, target, source, projection)
+            authored = dict(motion.joints)
+            goal_positions = tuple(
+                authored.get(joint_id, current)
+                for joint_id, current in zip(start.joint_names, start.position, strict=True)
+            )
+            goal = JointState(
+                robot_id=start.robot_id,
+                frame_id=start.frame_id,
+                joint_names=start.joint_names,
+                position=goal_positions,
+                revision=start.revision,
+            )
+            request = JointPlanRequest(
+                start_state=start,
+                goal_state=goal,
+                robot_root=projection.robot_root,
+            )
+            curobo_facts = await self._run_retained_thread(
+                f"curobo-apply-align:{ordinal:08d}",
+                self._apply_arm_context_and_capture_alignment,
+                profile,
+                projection,
+                request,
+                on_cancel=self._cancel_active_solver,
+            )
+            sample = AlignmentSample(
+                f"{planning.capture_id}:{profile}:{ordinal:08d}",
+                projection.simulator_alignment,
+                curobo_facts,
+            )
+            report, render = await self._run_retained_thread(
+                f"curobo-evaluate-align:{ordinal:08d}",
+                self._evaluate_curobo_alignment,
+                sample,
+            )
+            await self._observe_curobo_alignment(profile, sample, report, render)
+            if not report.accepted:
+                issue_codes = ", ".join(sorted({issue.code.value for issue in report.issues}))
+                raise PluginContractError(
+                    f"cuRobo alignment sample {sample.sample_id!r} failed fixed acceptance thresholds: "
+                    f"{issue_codes or 'unknown alignment error'}"
+                )
+            plan = await self._run_retained_thread(
+                f"curobo-plan:{ordinal:08d}",
+                self._plan_profiled_arm,
+                profile,
+                request,
+                on_cancel=self._cancel_active_solver,
+            )
+            trajectory = plan.trajectory
+            if plan.status is not PlanStatus.SUCCESS or trajectory is None:
+                raise PluginContractError(f"Mission arm solver {profile!r} failed with status {plan.status.value}")
+            if trajectory.frame_id != start.frame_id or trajectory.joint_names != target.joint_ids:
+                raise PluginContractError(
+                    f"Mission arm solver {profile!r} returned a trajectory outside the captured arm group"
+                )
+            tolerance = 1.0e-5
+            if any(
+                abs(actual - expected) > tolerance
+                for actual, expected in zip(trajectory.position[0], start.position, strict=True)
+            ):
+                raise PluginContractError(
+                    f"Mission arm solver {profile!r} trajectory does not start at the captured joint state"
+                )
+            if any(
+                abs(actual - expected) > tolerance
+                for actual, expected in zip(trajectory.position[-1], goal.position, strict=True)
+            ):
+                raise PluginContractError(
+                    f"Mission arm solver {profile!r} trajectory does not reach the authored joint goal"
+                )
+            same_state = all(
+                abs(current - commanded) <= tolerance
+                for current, commanded in zip(start.position, goal.position, strict=True)
+            )
+            if not same_state:
+                raise PluginContractError(
+                    "profiled arm planning produced a non-empty trajectory, but FastSim does not yet expose "
+                    "a sealed arm-trajectory admission contract; no control was submitted"
+                )
+            if any(
+                abs(value - expected) > tolerance
+                for waypoint in trajectory.position
+                for value, expected in zip(waypoint, start.position, strict=True)
+            ):
+                raise PluginContractError(
+                    f"Mission arm solver {profile!r} moved a joint for a same-state acceptance request"
+                )
+            evidence = self._capture_evidence_from_view(planning, target, start.position)
+            self._world_capture_evidence.append(evidence)
+            self._publish_curobo_capture_completed(
+                evidence,
+                projection,
+                solver_profile=profile,
+                solver_joint_ids=trajectory.joint_names,
+                locked_evidence=locked_evidence,
+                ordinal=ordinal,
+            )
+            return _CapturedMotionOutcome(
+                positions=goal.position,
+                control_observation=None,
+                postprocess_payload={
+                    "verification_mode": "curobo_solver_same_state",
+                    "control_submission": "none_same_state",
+                    "carrier_mode": "frozen",
+                    "physical_base_control_submission": "none",
+                    "solver_joint_ids": trajectory.joint_names,
+                    "locked_joint_ids": locked_evidence.joint_ids,
+                    "locked_joint_state_sha256": locked_evidence.state_sha256,
+                    "locked_position_overlay_verified": True,
+                    "locked_velocity_semantics": "observation_only_no_control",
+                    "non_carrier_stationary_for_control": (
+                        locked_evidence.non_carrier_stationary_for_control
+                    ),
+                    "non_carrier_velocity_outlier_joint_ids": (
+                        locked_evidence.non_carrier_velocity_outlier_joint_ids
+                    ),
+                    "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
+                    "frozen_carrier_position_units": locked_evidence.carrier_position_units,
+                    "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
+                    "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids),
+                    "robot_root_world_position_m": projection.robot_root.pose.position,
+                    "robot_root_world_quaternion_wxyz": projection.robot_root.pose.quaternion,
+                    "capture_id": planning.capture_id,
+                    "generation": planning.generation,
+                    "sim_tick": planning.publication.sim_tick,
+                    "solver_profile": profile,
+                    "alignment_sample_id": sample.sample_id,
+                    "alignment_disposition": report.disposition.value,
+                    "trajectory_waypoint_count": len(trajectory.position),
+                    "verified_target_positions_sha256": _sha256_json(goal.position),
+                    "position_units": target.position_units,
+                },
+            )
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            try:
+                await self._close_planning_lease(heartbeat, lease)
+            except BaseException as cleanup_error:
+                if primary is None:
+                    raise
+                primary.add_note(f"additional cuRobo planning lease cleanup failure: {cleanup_error}")
+
+    async def _capture_profiled_arm_source(
+        self,
+        *,
+        planning_service: PlanningCaptureService,
+        control_session: ScopedControlSession,
+        target: _MissionTargetState,
+        solver_profile: str,
+    ) -> tuple[
+        PlanningGeometryBatchCaptureLease,
+        asyncio.Task[None],
+        PlanningCaptureView,
+        _LockedJointCaptureEvidence,
+    ]:
+        """Acquire one coherent position-closed diagnostic capture.
+
+        The current profiled-arm path accepts only a same-state solver result and
+        never submits physical control.  Non-carrier velocity is therefore an
+        observed audit fact, not proof of (or a prerequisite for) a continuously
+        held control resource.  Frozen carrier axes remain exact below.
+        """
+
+        lease = await planning_service.capture(
+            session_id=control_session.session_id,
+            geometry=True,
+            timeout=self._motion_timeout_s,
+        )
+        heartbeat = asyncio.create_task(self._heartbeat_planning_lease(lease))
+        try:
+            if not isinstance(lease, PlanningGeometryBatchCaptureLease):
+                raise PluginContractError(
+                    "profiled arm planning requires public batch geometry capture"
+                )
+            batch_lease: PlanningGeometryBatchCaptureLease = lease
+            planning = batch_lease.view
+            locked_evidence = self._captured_locked_joint_evidence(
+                planning,
+                target,
+                solver_profile,
+            )
+            return batch_lease, heartbeat, planning, locked_evidence
+        except BaseException as error:
+            try:
+                await self._close_planning_lease(heartbeat, lease)
+            except BaseException as cleanup_error:
+                error.add_note(
+                    "additional cuRobo diagnostic capture cleanup failure: "
+                    f"{cleanup_error}"
+                )
+            raise
+
+    def _arm_alignment_source(self, solver_profile: str) -> RobotAlignmentSource:
+        session = self._solver_session
+        if session is None:
+            raise PluginContractError("Mission arm solver session is unavailable")
+        result = session.arm_alignment_source(solver_profile)
+        if isinstance(result, SolverErr):
+            raise PluginContractError(
+                f"Mission arm solver {solver_profile!r} has no valid alignment source: {result.error.message}"
+            )
+        return result.value
+
+    def _captured_locked_joint_evidence(
+        self,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        solver_profile: str,
+    ) -> _LockedJointCaptureEvidence:
+        session = self._solver_session
+        if session is None:
+            raise PluginContractError("Mission arm solver session is unavailable")
+        locked_result = session.arm_locked_joint_positions(solver_profile)
+        if isinstance(locked_result, SolverErr):
+            raise PluginContractError(
+                f"Mission arm solver profile {solver_profile!r} has no valid effective locked-joint "
+                f"state: {locked_result.error.message}"
+            )
+        locked = dict(locked_result.value)
+        joint_ids = tuple(sorted(locked))
+        embedded = self._embedded_base_contracts.get(target.entity_id)
+        carrier_joint_ids = (
+            tuple(joint_id for joint_id in embedded.joint_ids if joint_id in locked)
+            if embedded is not None
+            else ()
+        )
+        if carrier_joint_ids and (
+            embedded is None
+            or carrier_joint_ids != embedded.joint_ids
+            or any(locked[joint_id] != 0.0 for joint_id in carrier_joint_ids)
+        ):
+            raise PluginContractError(
+                f"Mission arm solver profile {solver_profile!r} lost its exact zero frozen-carrier overlay"
+            )
+
+        articulations = tuple(
+            item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id
+        )
+        states = tuple(
+            item for item in planning.scene_state.articulation_states if item.entity_id == target.entity_id
+        )
+        if len(articulations) != 1 or len(states) != 1:
+            raise PluginContractError("public planning capture omitted an exact locked-joint articulation")
+        authored_joints = {joint.authored_name: joint for joint in articulations[0].joints}
+        if len(authored_joints) != len(articulations[0].joints):
+            raise PluginContractError("public planning capture locked-joint names are ambiguous")
+        missing_catalog = tuple(name for name in joint_ids if name not in authored_joints)
+        if missing_catalog:
+            raise PluginContractError(
+                f"public planning capture omitted locked joint {missing_catalog[0]!r} from the catalog"
+            )
+        state = states[0]
+        if not (
+            len(state.joint_ids)
+            == len(state.positions)
+            == len(state.velocities)
+            == len(state.position_units)
+            == len(set(state.joint_ids))
+        ):
+            raise PluginContractError("public planning capture locked-joint state is ambiguous or incomplete")
+        position_by_id = dict(zip(state.joint_ids, state.positions, strict=True))
+        velocity_by_id = dict(zip(state.joint_ids, state.velocities, strict=True))
+        unit_by_id = dict(zip(state.joint_ids, state.position_units, strict=True))
+        canonical_ids = tuple(authored_joints[name].joint_id for name in joint_ids)
+        catalog_position_units = tuple(authored_joints[name].position_unit for name in joint_ids)
+        missing_state = tuple(
+            name
+            for name, canonical_id in zip(joint_ids, canonical_ids, strict=True)
+            if canonical_id not in position_by_id
+        )
+        if missing_state:
+            raise PluginContractError(
+                f"public planning capture omitted locked joint {missing_state[0]!r} from physical state"
+            )
+        positions = tuple(position_by_id[joint_id] for joint_id in canonical_ids)
+        velocities = tuple(velocity_by_id[joint_id] for joint_id in canonical_ids)
+        position_units = tuple(unit_by_id[joint_id] for joint_id in canonical_ids)
+        non_carrier_velocity_outliers: list[str] = []
+        for joint_id, expected, observed, velocity, unit, catalog_unit in zip(
+            joint_ids,
+            (locked[name] for name in joint_ids),
+            positions,
+            velocities,
+            position_units,
+            catalog_position_units,
+            strict=True,
+        ):
+            if catalog_unit not in {"m", "rad"}:
+                raise PluginContractError(
+                    f"public planning catalog locked joint {joint_id!r} has non-SI position unit "
+                    f"{catalog_unit!r}"
+                )
+            if unit not in {"m", "rad"}:
+                raise PluginContractError(
+                    f"public planning capture locked joint {joint_id!r} has non-SI position unit {unit!r}"
+                )
+            if unit != catalog_unit:
+                raise PluginContractError(
+                    f"public planning capture locked joint {joint_id!r} position unit {unit!r} differs "
+                    f"from catalog unit {catalog_unit!r}"
+                )
+            carrier_joint = joint_id in carrier_joint_ids
+            position_abs_tolerance = (
+                0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
+            )
+            velocity_abs_tolerance = (
+                0.0 if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_ABS_TOL_SI
+            )
+            position_abs_delta = abs(observed - expected)
+            velocity_abs_delta = abs(velocity)
+            position_closed = math.isclose(
+                observed,
+                expected,
+                rel_tol=0.0,
+                abs_tol=position_abs_tolerance,
+            )
+            velocity_closed = math.isclose(
+                velocity,
+                0.0,
+                rel_tol=0.0,
+                abs_tol=velocity_abs_tolerance,
+            )
+            if not position_closed or (carrier_joint and not velocity_closed):
+                message = (
+                    f"public planning capture locked joint {joint_id!r} differs from its solver "
+                    f"position overlay: expected_position={expected!r} {unit}, "
+                    f"observed_position={observed!r} {unit}, "
+                    f"position_abs_delta={position_abs_delta!r} {unit}, "
+                    f"position_abs_tolerance={position_abs_tolerance!r} {unit}, "
+                    f"expected_velocity=0.0 {unit}/s, observed_velocity={velocity!r} {unit}/s, "
+                    f"velocity_abs_delta={velocity_abs_delta!r} {unit}/s, "
+                    f"velocity_abs_tolerance={velocity_abs_tolerance!r} {unit}/s"
+                )
+                raise PluginContractError(message)
+            if not carrier_joint and not velocity_closed:
+                non_carrier_velocity_outliers.append(joint_id)
+        if embedded is not None and carrier_joint_ids:
+            carrier_units = tuple(
+                position_units[joint_ids.index(joint_id)] for joint_id in carrier_joint_ids
+            )
+            if carrier_units != embedded.position_units:
+                raise PluginContractError(
+                    "public planning capture frozen-carrier units differ from the embedded-base declaration"
+                )
+
+        state_payload = {
+            "joint_ids": joint_ids,
+            "positions": positions,
+            "velocities": velocities,
+            "position_units": position_units,
+        }
+        carrier_payload = (
+            {
+                "joint_ids": carrier_joint_ids,
+                "positions": tuple(0.0 for _ in carrier_joint_ids),
+                "velocities": tuple(0.0 for _ in carrier_joint_ids),
+                "position_units": embedded.position_units,
+            }
+            if embedded is not None and carrier_joint_ids
+            else None
+        )
+        return _LockedJointCaptureEvidence(
+            joint_ids=joint_ids,
+            positions=positions,
+            velocities=velocities,
+            position_units=position_units,
+            state_sha256=_sha256_json(state_payload),
+            carrier_joint_ids=carrier_joint_ids,
+            carrier_position_units=(
+                embedded.position_units
+                if embedded is not None and carrier_joint_ids
+                else ()
+            ),
+            carrier_state_sha256=(
+                _sha256_json(carrier_payload) if carrier_payload is not None else None
+            ),
+            non_carrier_stationary_for_control=not non_carrier_velocity_outliers,
+            non_carrier_velocity_outlier_joint_ids=tuple(
+                non_carrier_velocity_outliers
+            ),
+        )
+
+    @staticmethod
+    def _captured_arm_joint_state(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        source: RobotAlignmentSource,
+        projection: CuroboCaptureProjection,
+    ) -> JointState:
+        if target.descriptor not in planning.targets:
+            raise PluginContractError("public planning capture target catalog differs from Mission preflight")
+        articulations = tuple(
+            item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id
+        )
+        states = tuple(item for item in planning.scene_state.articulation_states if item.entity_id == target.entity_id)
+        if len(articulations) != 1 or len(states) != 1:
+            raise PluginContractError("public planning capture omitted an exact arm articulation")
+        joint_by_name = {joint.authored_name: joint for joint in articulations[0].joints}
+        if len(joint_by_name) != len(articulations[0].joints) or not set(source.joint_ids) <= set(joint_by_name):
+            raise PluginContractError("public planning capture arm joint names are ambiguous or incomplete")
+        state = states[0]
+        positions = dict(zip(state.joint_ids, state.positions, strict=True))
+        velocities = dict(zip(state.joint_ids, state.velocities, strict=True))
+        units = dict(zip(state.joint_ids, state.position_units, strict=True))
+        canonical_ids = tuple(joint_by_name[name].joint_id for name in source.joint_ids)
+        if not set(canonical_ids) <= set(positions):
+            raise PluginContractError("public planning capture arm state does not close the solver joint layout")
+        captured_units = tuple(units[joint_id] for joint_id in canonical_ids)
+        if source.joint_ids != target.joint_ids or captured_units != target.position_units:
+            raise PluginContractError("public planning capture arm axes or units differ from Mission preflight")
+        return JointState(
+            robot_id=target.entity_id,
+            frame_id=projection.robot_root.frame_id,
+            joint_names=source.joint_ids,
+            position=tuple(positions[joint_id] for joint_id in canonical_ids),
+            velocity=tuple(velocities[joint_id] for joint_id in canonical_ids),
+            revision=planning.scene_state.sequence,
+        )
+
+    def _apply_arm_context_and_capture_alignment(
+        self,
+        solver_profile: str,
+        projection: CuroboCaptureProjection,
+        request: JointPlanRequest,
+    ) -> CuroboAlignmentFacts:
+        session = self._solver_session
+        if session is None:
+            raise PluginContractError("Mission arm solver session is unavailable")
+        context = ArmPlanningContext(
+            revision=projection.collision_world.revision,
+            collision_world=projection.collision_world,
+            robot_root=projection.robot_root,
+            attachments=projection.attachments,
+        )
+        applied = session.apply_arm_context(solver_profile, context)
+        if isinstance(applied, SolverErr):
+            raise PluginContractError(f"Mission arm context update failed: {applied.error.message}")
+        facts = session.capture_arm_alignment_facts(
+            solver_profile,
+            FkRequest(
+                request.start_state,
+                tuple(fact.link_id for fact in projection.simulator_alignment.link_world_poses),
+                projection.robot_root,
+            ),
+            projection.simulator_alignment,
+        )
+        if isinstance(facts, SolverErr):
+            raise PluginContractError(f"Mission arm alignment capture failed: {facts.error.message}")
+        return facts.value
+
+    def _plan_profiled_arm(
+        self,
+        solver_profile: str,
+        request: JointPlanRequest,
+    ) -> MotionPlanResult:
+        session = self._solver_session
+        if session is None:
+            raise PluginContractError("Mission arm solver session is unavailable")
+        planned = session.plan_to_joints(solver_profile, request)
+        if isinstance(planned, SolverErr):
+            error = planned.error
+            suffix = "" if error.backend_code is None else f" ({error.backend_code})"
+            raise PluginContractError(f"Mission arm planning failed{suffix}: {error.message}")
+        return planned.value
+
+    @staticmethod
+    def _evaluate_curobo_alignment(
+        sample: AlignmentSample,
+    ) -> tuple[AlignmentReport, AlignmentRenderData]:
+        return evaluate_alignment(AlignmentBatch((sample,))), alignment_render_data(sample)
+
+    async def _observe_curobo_alignment(
+        self,
+        solver_profile: str,
+        sample: AlignmentSample,
+        report: AlignmentReport,
+        render: AlignmentRenderData,
+    ) -> None:
+        self._curobo_alignment_hook(solver_profile, sample, report, render)
+        artifact_root = self._curobo_artifact_root
+        if artifact_root is None:
+            raise PluginContractError("profiled cuRobo alignment artifact root is unavailable")
+        artifact = await self._run_retained_thread(
+            f"curobo-artifact:{sample.sample_id}",
+            write_curobo_collision_artifact,
+            sample,
+            artifact_root,
+        )
+        self._publish_curobo_collision_artifact(solver_profile, artifact)
+        visualization = self._visualization
+        if visualization is None:
+            raise PluginContractError("profiled cuRobo alignment requires the public visualization service")
+        await self._run_retained_thread(
+            f"curobo-visualization:{sample.sample_id}",
+            publish_alignment_snapshot,
+            visualization,
+            sample,
+            report,
+            render,
+        )
+        alarm = self._curobo_alignment_alarms.setdefault(solver_profile, AlignmentAlarm())
+        transition = alarm.observe(report)
+        if transition is not None:
+            await self._run_retained_thread(
+                f"curobo-alarm:{sample.sample_id}",
+                publish_alignment_transition,
+                visualization,
+                transition,
+            )
+            self._publish(
+                "mission.curobo.alignment.alarm",
+                {
+                    "solver_profile": solver_profile,
+                    "sample_id": sample.sample_id,
+                    "alarm_state": alarm.state.value,
+                    **transition.to_dict(),
+                },
+            )
+
+    def _publish_curobo_alignment_sample(
+        self,
+        solver_profile: str,
+        sample: AlignmentSample,
+        report: AlignmentReport,
+        render: AlignmentRenderData,
+    ) -> None:
+        event = alignment_event_payload(report)
+        metrics = report.metrics
+        self._publish(
+            "mission.curobo.alignment.sample",
+            {
+                "schema_version": "fastsim-mission-curobo-alignment/1",
+                "solver_profile": solver_profile,
+                "sample_id": sample.sample_id,
+                "world_frame_id": render.world_frame_id,
+                "curobo_obstacle_content_sha256": report.curobo_obstacle_content_sha256,
+                "event": event.to_dict(),
+                "accepted": report.accepted,
+                "model_sha256": report.model_sha256,
+                "joint_layout_sha256": report.joint_layout_sha256,
+                "max_root_position_error_m": metrics.max_root_position_error_m,
+                "max_root_angle_error_rad": metrics.max_root_angle_error_rad,
+                "max_link_position_error_m": metrics.max_link_position_error_m,
+                "max_link_angle_error_rad": metrics.max_link_angle_error_rad,
+                "max_sphere_center_error_m": metrics.max_sphere_center_error_m,
+                "max_sphere_radius_error_m": metrics.max_sphere_radius_error_m,
+                "max_obstacle_vertex_error_m": metrics.max_obstacle_vertex_error_m,
+                "link_count": metrics.link_count,
+                "sphere_count": metrics.sphere_count,
+                "obstacle_count": metrics.obstacle_count,
+                "expected_obstacle_count": len(sample.simulation.expected_obstacle_ids),
+                "admitted_obstacle_count": len(sample.curobo.admitted_obstacle_ids),
+                "excluded_obstacle_count": len(sample.curobo.excluded_obstacle_ids),
+                "admitted_obstacle_ids": sample.curobo.admitted_obstacle_ids[:_CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT],
+                "excluded_obstacle_ids": sample.curobo.excluded_obstacle_ids[:_CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT],
+                "obstacle_id_sample_truncated": (
+                    len(sample.curobo.admitted_obstacle_ids) > _CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT
+                    or len(sample.curobo.excluded_obstacle_ids) > _CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT
+                ),
+                "issues": tuple(
+                    {
+                        "code": issue.code.value,
+                        "subject_id": issue.subject_id,
+                        "measured": issue.measured,
+                        "limit": issue.limit,
+                    }
+                    for issue in report.issues[:32]
+                ),
+                "render_layers": tuple(
+                    {
+                        "layer": layer.layer,
+                        "color_rgba": layer.color_rgba,
+                        "segment_count": len(layer.segments_world_m),
+                    }
+                    for layer in render.layers
+                ),
+            },
+        )
+
+    def _publish_curobo_collision_artifact(
+        self,
+        solver_profile: str,
+        artifact: CuroboCollisionArtifactEvidence,
+    ) -> None:
+        self._publish(
+            "mission.curobo.alignment.artifact",
+            {
+                "schema_version": "fastsim-mission-curobo-collision-artifact-event/1",
+                "source": artifact.source,
+                "scale_baked": True,
+                "complete": True,
+                "solver_profile": solver_profile,
+                "sample_id": artifact.sample_id,
+                "world_frame_id": artifact.world_frame_id,
+                "artifact_directory": artifact.artifact_directory,
+                "curobo_obstacle_content_sha256": artifact.obstacle_content_sha256,
+                "object_count": artifact.object_count,
+                "vertex_count": artifact.vertex_count,
+                "triangle_count": artifact.triangle_count,
+                "surface_asset": {
+                    "role": "complete_numeric_authority",
+                    "format": "binary_little_endian_ply",
+                    "path": artifact.surface_path,
+                    "sha256": artifact.surface_sha256,
+                    "byte_size": artifact.surface_byte_size,
+                    "complete": True,
+                },
+                "filled_surface_preview": {
+                    "role": "human_readable_view",
+                    "path": artifact.preview_path,
+                    "sha256": artifact.preview_sha256,
+                    "byte_size": artifact.preview_byte_size,
+                    "width_px": artifact.preview_width_px,
+                    "height_px": artifact.preview_height_px,
+                    "numeric_authority": False,
+                },
+                "manifest": {
+                    "path": artifact.manifest_path,
+                    "sha256": artifact.manifest_sha256,
+                    "byte_size": artifact.manifest_byte_size,
+                },
+                "public_live_overlay": {
+                    "role": "diagnostics_only",
+                    "complete_numeric_authority": False,
+                },
+            },
+        )
+
+    def _publish_curobo_locked_state_verified(
+        self,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        evidence: _LockedJointCaptureEvidence,
+        *,
+        solver_profile: str,
+        ordinal: int,
+    ) -> None:
+        self._publish(
+            "mission.curobo.locked_state.verified",
+            {
+                "schema_version": "fastsim-mission-curobo-locked-state/1",
+                "ordinal": ordinal,
+                "solver_profile": solver_profile,
+                "capture_id": planning.capture_id,
+                "generation": planning.generation,
+                "sim_tick": planning.publication.sim_tick,
+                "actor": target.actor,
+                "entity_id": target.entity_id,
+                "group": target.group,
+                "locked_joint_source": "backend_resolved_file_plus_overlay",
+                "locked_joint_ids": evidence.joint_ids,
+                "locked_joint_count": len(evidence.joint_ids),
+                "locked_joint_positions": evidence.positions,
+                "locked_joint_velocities": evidence.velocities,
+                "locked_joint_position_units": evidence.position_units,
+                "locked_joint_state_sha256": evidence.state_sha256,
+                "locked_position_overlay_verified": True,
+                "locked_velocity_semantics": "observation_only_no_control",
+                "non_carrier_stationary_for_control": (
+                    evidence.non_carrier_stationary_for_control
+                ),
+                "non_carrier_velocity_outlier_joint_ids": (
+                    evidence.non_carrier_velocity_outlier_joint_ids
+                ),
+                "frozen_carrier_joint_ids": evidence.carrier_joint_ids,
+                "frozen_carrier_position_units": evidence.carrier_position_units,
+                "frozen_carrier_state_sha256": evidence.carrier_state_sha256,
+                "frozen_carrier_exact_zero": bool(evidence.carrier_joint_ids),
+                "physical_base_control_submission": "none",
+            },
+        )
+
+    def _publish_curobo_capture_completed(
+        self,
+        evidence: MissionWorldCaptureEvidence,
+        projection: CuroboCaptureProjection,
+        *,
+        solver_profile: str,
+        solver_joint_ids: tuple[str, ...],
+        locked_evidence: _LockedJointCaptureEvidence,
+        ordinal: int,
+    ) -> None:
+        common = {
+            "ordinal": ordinal,
+            "capture_id": evidence.capture_id,
+            "actor": evidence.actor,
+            "group": evidence.group,
+            "generation": evidence.generation,
+            "sim_tick": evidence.sim_tick,
+            "world_revision": evidence.world_revision,
+            "catalog_revision": evidence.catalog_revision,
+            "geometry_revision": evidence.geometry_revision,
+            "geometry_transform_revision": evidence.geometry_transform_revision,
+            "geometry_transform_count": evidence.geometry_transform_count,
+            "geometry_resource_reference_count": evidence.geometry_resource_reference_count,
+            "geometry_resource_count": len(evidence.resources),
+            "scene_state_sha256": evidence.scene_state_sha256,
+            "frame_transforms_sha256": evidence.frame_transforms_sha256,
+            "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
+        }
+        self._publish("mission.capture.completed", common)
+        self._publish(
+            "mission.curobo.capture.completed",
+            {
+                **common,
+                "schema_version": "fastsim-mission-curobo-capture/1",
+                "solver_profile": solver_profile,
+                "carrier_mode": "frozen",
+                "physical_base_control_submission": "none",
+                "solver_joint_ids": solver_joint_ids,
+                "locked_joint_ids": locked_evidence.joint_ids,
+                "locked_joint_count": len(locked_evidence.joint_ids),
+                "locked_joint_positions": locked_evidence.positions,
+                "locked_joint_velocities": locked_evidence.velocities,
+                "locked_joint_position_units": locked_evidence.position_units,
+                "locked_joint_state_sha256": locked_evidence.state_sha256,
+                "locked_position_overlay_verified": True,
+                "locked_velocity_semantics": "observation_only_no_control",
+                "non_carrier_stationary_for_control": (
+                    locked_evidence.non_carrier_stationary_for_control
+                ),
+                "non_carrier_velocity_outlier_joint_ids": (
+                    locked_evidence.non_carrier_velocity_outlier_joint_ids
+                ),
+                "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
+                "frozen_carrier_position_units": locked_evidence.carrier_position_units,
+                "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
+                "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids),
+                "world_filter_radius_m": 3.0,
+                "collision_object_count": len(projection.collision_world.objects),
+                "captured_geometry_count": len(projection.geometry_evidence),
+                "excluded_payload_entity_ids": projection.excluded_payload_entity_ids,
+                "robot_root_world_position_m": projection.robot_root.pose.position,
+                "robot_root_world_quaternion_wxyz": projection.robot_root.pose.quaternion,
+            },
+        )
+
+    async def _submit_profiled_navigation_bounded(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: NavigationMotion,
+        ordinal: int,
+    ) -> tuple[tuple[float, ...], ControlObservationRef]:
+        planning_service = self._planning
+        session = self._session
+        if planning_service is None or session is None:
+            raise PluginContractError("profiled navigation requires Mission-owned planning and control services")
+        retry_count = 0
+        replan_count = 0
+        planning_attempt = 0
+        while True:
+            planned_lease = await planning_service.capture(
+                session_id=session.session_id,
+                geometry=True,
+                timeout=self._motion_timeout_s,
+            )
+            planned_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(planned_lease))
+            planned_primary: BaseException | None = None
+            try:
+                if not isinstance(planned_lease, PlanningGeometryBatchCaptureLease):
+                    raise PluginContractError("profiled navigation requires public batch geometry capture")
+                planned_view = planned_lease.view
+                planned_positions = self._planning_target_positions(planned_view, target)
+                planned_source = _PublicNavigationSource(planned_view, planned_lease)
+                planned = await self._planned_navigation_positions(
+                    target,
+                    motion,
+                    source=planned_source,
+                    current_positions=planned_positions,
+                    ordinal=ordinal,
+                    attempt=planning_attempt,
+                )
+            except BaseException as error:
+                planned_primary = error
+                raise
+            finally:
+                try:
+                    await self._close_planning_lease(planned_heartbeat, planned_lease)
+                except BaseException as cleanup_error:
+                    if planned_primary is None:
+                        raise
+                    planned_primary.add_note(f"additional C0 planning lease cleanup failure: {cleanup_error}")
+
+            goal_world = WorldSE2(motion.pose.x, motion.pose.y, motion.pose.yaw)
+            same_plan_retries = 0
+            strict_cycle_started_ns = time.monotonic_ns()
+            while True:
+                try:
+                    attempt = await self._submit_navigation_control_attempt(
+                        planning_service,
+                        session,
+                        planned=planned,
+                        planned_view=planned_view,
+                        target=target,
+                        goal_world=goal_world,
+                        handoff_attempt=same_plan_retries,
+                        strict_cycle_started_ns=strict_cycle_started_ns,
+                    )
+                except _NavigationSamePlanRetry as stale:
+                    if same_plan_retries >= _STRICT_HANDOFF_RETRY_LIMIT:
+                        raise PluginContractError(
+                            f"Mission navigation {motion.name!r} remained stale during strict handoff "
+                            f"after {_STRICT_HANDOFF_RETRY_LIMIT} same-plan retries: {stale}"
+                        ) from stale
+                    same_plan_retries += 1
+                    retry_count += 1
+                    continue
+                revalidation = attempt.revalidation
+                result = attempt.result
+                self._publish_navigation_revalidation(
+                    planned,
+                    source_capture_id=attempt.source_capture_id,
+                    validated_capture_id=attempt.validated_capture_id,
+                    revalidation_evidence_sha256=attempt.evidence.revalidation_sha256,
+                    stage="focused_revalidation",
+                    disposition=revalidation.disposition.value,
+                    code=revalidation.code.value,
+                    message=revalidation.message,
+                    retry_count=retry_count,
+                    control_status=None if result is None else result.status.value,
+                    strict_handoff_ms=attempt.strict_handoff_ms,
+                    strict_elapsed_ms=attempt.strict_elapsed_ms,
+                    focused_revalidation_ms=attempt.focused_revalidation_ms,
+                    authority_admission_ms=attempt.authority_admission_ms,
+                )
+                if revalidation.rebuild_required:
+                    if replan_count >= _CAPTURE_STALE_RETRY_LIMIT:
+                        raise PluginContractError(
+                            f"Mission navigation {motion.name!r} remained stale during focused revalidation "
+                            f"after {_CAPTURE_STALE_RETRY_LIMIT} retries: {revalidation.message}"
+                        )
+                    retry_count += 1
+                    replan_count += 1
+                    planning_attempt += 1
+                    break
+                if revalidation.rejected:
+                    raise PluginContractError(
+                        f"Mission navigation {motion.name!r} focused revalidation was rejected "
+                        f"({revalidation.code.value}): {revalidation.message}"
+                    )
+                if result is None:
+                    raise AssertionError("current navigation revalidation did not submit control")
+                control_observation = self._require_controller_convergence(result, motion_name=motion.name)
+                evidence = self._capture_evidence_from_view(planned_view, target, planned_positions)
+                self._world_capture_evidence.append(evidence)
+                self._publish_planned_navigation(
+                    planned,
+                    source_capture_id=attempt.source_capture_id,
+                    validated_capture_id=attempt.validated_capture_id,
+                    evidence=attempt.evidence,
+                    stage="control_admitted",
+                    timings={
+                        "strict_handoff_ms": attempt.strict_handoff_ms,
+                        "strict_elapsed_ms": attempt.strict_elapsed_ms,
+                        "focused_revalidation_ms": attempt.focused_revalidation_ms,
+                        "authority_admission_ms": attempt.authority_admission_ms,
+                    },
+                )
+                self._publish(
+                    "mission.capture.completed",
+                    {
+                        "ordinal": ordinal,
+                        "capture_id": evidence.capture_id,
+                        "planned_capture_id": evidence.capture_id,
+                        "source_capture_id": attempt.source_capture_id,
+                        "validated_capture_id": attempt.validated_capture_id,
+                        "submission_capture_id": attempt.validated_capture_id,
+                        "admission_mode": "fastsim_sealed_planning_submission",
+                        "pre_submission_revalidation_sha256": attempt.evidence.revalidation_sha256,
+                        "stage": "control_admitted",
+                        "actor": evidence.actor,
+                        "group": evidence.group,
+                        "generation": evidence.generation,
+                        "sim_tick": evidence.sim_tick,
+                        "world_revision": evidence.world_revision,
+                        "catalog_revision": evidence.catalog_revision,
+                        "geometry_revision": evidence.geometry_revision,
+                        "geometry_transform_revision": evidence.geometry_transform_revision,
+                        "geometry_transform_count": evidence.geometry_transform_count,
+                        "geometry_resource_reference_count": evidence.geometry_resource_reference_count,
+                        "geometry_resource_count": len(evidence.resources),
+                        "scene_state_sha256": evidence.scene_state_sha256,
+                        "frame_transforms_sha256": evidence.frame_transforms_sha256,
+                        "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
+                    },
+                )
+                return attempt.final_positions, control_observation
+
+    async def _submit_navigation_control_attempt(
+        self,
+        planning_service: PlanningCaptureService,
+        session: ScopedControlSession,
+        *,
+        planned: _PlannedNavigation,
+        planned_view: PlanningCaptureView,
+        target: _MissionTargetState,
+        goal_world: WorldSE2,
+        handoff_attempt: int,
+        strict_cycle_started_ns: int,
+    ) -> _NavigationControlAttempt:
+        strict_started_ns = time.monotonic_ns()
+        try:
+            submission_source = await planning_service.capture(
+                session_id=session.session_id,
+                geometry=True,
+                timeout=self._motion_timeout_s,
+            )
+        except PlanningCaptureError as error:
+            if error.code == "CAPTURE_STALE":
+                raise _NavigationSamePlanRetry(error.message) from error
+            raise PluginContractError(
+                f"Mission navigation handoff capture failed ({error.code}): {error.message}"
+            ) from error
+        validated_source: PlanningRevalidationLease | None = None
+        submission_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(submission_source))
+        validated_heartbeat: asyncio.Task[None] | None = None
+        primary: BaseException | None = None
+        try:
+            source_capture_id = submission_source.view.capture_id
+            try:
+                validated_source = await submission_source.revalidate(
+                    expected_motion_entities=(target.entity_id,),
+                    timeout=self._motion_timeout_s,
+                )
+            except PlanningCaptureError as error:
+                if error.code == "CAPTURE_STALE":
+                    self._publish_navigation_revalidation(
+                        planned,
+                        source_capture_id=source_capture_id,
+                        validated_capture_id=None,
+                        revalidation_evidence_sha256=None,
+                        stage="strict_handoff",
+                        disposition=NavigationWorldRevalidationDisposition.STALE.value,
+                        code="capture_stale",
+                        message=error.message,
+                        retry_count=handoff_attempt,
+                        strict_elapsed_ms=(time.monotonic_ns() - strict_cycle_started_ns) / 1_000_000.0,
+                    )
+                    raise _NavigationSamePlanRetry(error.message) from error
+                raise PluginContractError(
+                    f"Mission navigation strict handoff failed ({error.code}): {error.message}"
+                ) from error
+            strict_handoff_ms = (time.monotonic_ns() - strict_started_ns) / 1_000_000.0
+            strict_elapsed_ms = (time.monotonic_ns() - strict_cycle_started_ns) / 1_000_000.0
+            if not isinstance(validated_source, PlanningGeometryBatchRevalidationLease):
+                raise PluginContractError("profiled navigation requires public revalidation batch geometry")
+            validated_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(validated_source))
+            submission_handle = validated_source.submission
+            if submission_handle is None:
+                raise PluginContractError("profiled navigation revalidation omitted its one-shot submission handle")
+            validated_view = validated_source.validated_at
+            validated_capture_id = validated_view.capture_id
+            self._publish_navigation_revalidation(
+                planned,
+                source_capture_id=source_capture_id,
+                validated_capture_id=validated_capture_id,
+                revalidation_evidence_sha256=None,
+                stage="strict_handoff",
+                disposition=NavigationWorldRevalidationDisposition.CURRENT.value,
+                code=NavigationWorldRevalidationCode.CURRENT.value,
+                message="FastSim planning authority issued a sealed revalidation lease",
+                retry_count=handoff_attempt,
+                strict_handoff_ms=strict_handoff_ms,
+                strict_elapsed_ms=strict_elapsed_ms,
+            )
+            submission_positions = self._planning_target_positions(validated_view, target)
+            source_x, source_y, source_yaw = self._world_navigation_pose(
+                target,
+                submission_positions,
+            )
+            source_base = WorldSE2(source_x, source_y, source_yaw)
+            submission_navigation_path, submission_path = self._navigation_submission_paths(
+                target,
+                planned.path,
+                submission_positions,
+                source_base,
+            )
+            submission_timeline_s = self._planned_navigation_timeline(
+                submission_path,
+                max_command_rate_hz=target.descriptor.max_command_rate_hz,
+            )
+            focused_started_ns = time.monotonic_ns()
+            try:
+                original_validation = await self._validate_navigation_path_bounded(
+                    planned,
+                    NavigationPathValidationRequest(
+                        costmap=planned.world.costmap,
+                        poses=submission_navigation_path.poses,
+                        footprint=planned.world.footprint,
+                    ),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                revalidation = NavigationWorldRevalidation(
+                    NavigationWorldRevalidationDisposition.REJECTED,
+                    NavigationWorldRevalidationCode.PATH_VALIDATION_FAILED,
+                    f"submission path validation against the planned world failed: {error}",
+                )
+            else:
+                if original_validation.map_revision != planned.world.costmap.revision:
+                    revalidation = NavigationWorldRevalidation(
+                        NavigationWorldRevalidationDisposition.REJECTED,
+                        NavigationWorldRevalidationCode.PATH_VALIDATION_FAILED,
+                        "submission path validator returned stale map-revision evidence",
+                    )
+                elif original_validation.collision or original_validation.outside_map:
+                    revalidation = NavigationWorldRevalidation(
+                        NavigationWorldRevalidationDisposition.STALE,
+                        NavigationWorldRevalidationCode.OBSTACLE_GEOMETRY_CHANGED,
+                        "submission path intersects or leaves the planned navigation costmap",
+                    )
+                else:
+
+                    async def validate_path(
+                        request: NavigationPathValidationRequest,
+                    ) -> NavigationPathValidationResult:
+                        return await self._validate_navigation_path_bounded(planned, request)
+
+                    try:
+                        revalidation = await self._navigation_world_builder.revalidate(
+                            planned.world,
+                            planned_view,
+                            _PublicNavigationSource(validated_view, validated_source),
+                            base_world=source_base,
+                            goal_world=goal_world,
+                            path=submission_navigation_path,
+                            validate_path=validate_path,
+                            resource_timeout_s=self._motion_timeout_s,
+                        )
+                    except NavigationWorldError as error:
+                        revalidation = NavigationWorldRevalidation(
+                            NavigationWorldRevalidationDisposition.REJECTED,
+                            NavigationWorldRevalidationCode.PATH_VALIDATION_FAILED,
+                            f"pre-submission navigation revalidation failed ({error.code.value}): {error}",
+                            geometry_id=error.geometry_id,
+                            entity_id=error.entity_id,
+                        )
+            focused_revalidation_ms = (time.monotonic_ns() - focused_started_ns) / 1_000_000.0
+
+            result: ChunkResult | None = None
+            authority_admission_ms = 0.0
+            if revalidation.is_current:
+                chunk = self._navigation_control_chunk(
+                    session,
+                    validated_source,
+                    target=target,
+                    path=submission_path,
+                    timeline_s=submission_timeline_s,
+                    ordinal=planned.ordinal,
+                    planning_attempt=planned.attempt,
+                    handoff_attempt=handoff_attempt,
+                )
+                admission_started_ns = time.monotonic_ns()
+                submission = await session.submit(chunk, planning_submission=submission_handle)
+                try:
+                    await submission.wait_admitted_async(self._motion_timeout_s)
+                except asyncio.CancelledError:
+                    await self._cancel_and_drain_submission(session, submission)
+                    raise
+                except Exception as error:
+                    terminal = await self._drain_failed_admission(submission)
+                    if self._is_safe_freshness_retry(error, terminal):
+                        self._publish_navigation_revalidation(
+                            planned,
+                            source_capture_id=source_capture_id,
+                            validated_capture_id=validated_capture_id,
+                            revalidation_evidence_sha256=None,
+                            stage="authority_admission",
+                            disposition=NavigationWorldRevalidationDisposition.STALE.value,
+                            code="capture_stale",
+                            message=str(error) or type(error).__name__,
+                            retry_count=handoff_attempt,
+                            control_status=terminal.status.value,
+                            strict_handoff_ms=strict_handoff_ms,
+                            strict_elapsed_ms=(time.monotonic_ns() - strict_cycle_started_ns) / 1_000_000.0,
+                            focused_revalidation_ms=focused_revalidation_ms,
+                            authority_admission_ms=(time.monotonic_ns() - admission_started_ns) / 1_000_000.0,
+                        )
+                        raise _NavigationSamePlanRetry(str(error) or type(error).__name__) from error
+                    raise PluginContractError(
+                        f"Mission navigation authority admission failed: {type(error).__name__}: {error}"
+                    ) from error
+                authority_admission_ms = (time.monotonic_ns() - admission_started_ns) / 1_000_000.0
+                try:
+                    result = await submission.wait_result_async(self._motion_timeout_s)
+                except BaseException:
+                    await self._cancel_and_drain_submission(session, submission)
+                    raise
+                if result.status is not ChunkStatus.SUCCEEDED:
+                    reason = "" if result.reason_code is None else f" ({result.reason_code})"
+                    raise PluginContractError(
+                        f"Mission Motion {planned.motion_name!r} control finished with {result.status.value}{reason}"
+                    )
+            evidence = self._navigation_submission_evidence(
+                planned,
+                source_capture_id=source_capture_id,
+                validated_capture_id=validated_capture_id,
+                authority_revalidation_digest=validated_source.result.revalidation_digest,
+                validated_publication_sha256=(validated_source.result.validated_publication.publication_sha256),
+                submission_handle_id=submission_handle.handle_id,
+                submission_navigation_path=submission_navigation_path,
+                submission_path=submission_path,
+                submission_timeline_s=submission_timeline_s,
+                revalidation=revalidation,
+            )
+            return _NavigationControlAttempt(
+                result,
+                revalidation,
+                evidence,
+                source_capture_id,
+                validated_capture_id,
+                submission_path[-1],
+                strict_handoff_ms,
+                strict_elapsed_ms,
+                focused_revalidation_ms,
+                authority_admission_ms,
+            )
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            cleanup_failure: BaseException | None = None
+            if validated_source is not None:
+                assert validated_heartbeat is not None
+                try:
+                    await self._close_planning_lease(validated_heartbeat, validated_source)
+                except BaseException as error:
+                    cleanup_failure = error
+            try:
+                await self._close_planning_lease(submission_heartbeat, submission_source)
+            except BaseException as error:
+                if cleanup_failure is None:
+                    cleanup_failure = error
+                else:
+                    cleanup_failure.add_note(f"additional C1 planning lease close failure: {error}")
+            if cleanup_failure is not None:
+                if primary is None:
+                    raise cleanup_failure
+                primary.add_note(f"additional navigation planning lease cleanup failure: {cleanup_failure}")
+
+    @staticmethod
+    async def _heartbeat_planning_lease(
+        lease: PlanningCaptureLease | PlanningRevalidationLease,
+    ) -> None:
+        while True:
+            await asyncio.sleep(0.25)
+            await lease.heartbeat()
+
+    @staticmethod
+    async def _close_planning_lease(
+        heartbeat: asyncio.Task[None],
+        lease: PlanningCaptureLease | PlanningRevalidationLease,
+    ) -> None:
+        heartbeat_failure: BaseException | None = None
+        heartbeat.cancel()
+        try:
+            await heartbeat
+        except asyncio.CancelledError:
+            pass
+        except BaseException as error:
+            heartbeat_failure = error
+        try:
+            await lease.close()
+        except BaseException as close_error:
+            if heartbeat_failure is None:
+                raise
+            heartbeat_failure.add_note(f"additional planning lease close failure: {close_error}")
+        if heartbeat_failure is not None:
+            raise heartbeat_failure
+
+    @staticmethod
+    def _planning_target_positions(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+    ) -> tuple[float, ...]:
+        descriptors = tuple(
+            item
+            for item in planning.targets
+            if (item.binding_role, item.entity_id, item.resource_group)
+            == (target.actor, target.entity_id, target.group)
+        )
+        if len(descriptors) != 1 or descriptors[0] != target.descriptor:
+            raise PluginContractError("public planning capture target catalog differs from Mission preflight")
+        states = tuple(item for item in planning.scene_state.articulation_states if item.entity_id == target.entity_id)
+        articulations = tuple(
+            item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id
+        )
+        if len(states) != 1 or len(articulations) != 1:
+            raise PluginContractError("public planning capture omitted the navigation articulation state")
+        state = states[0]
+        articulation = articulations[0]
+        state_index = {joint_id: index for index, joint_id in enumerate(state.joint_ids)}
+        joint_by_id = {joint.joint_id: joint for joint in articulation.joints}
+        authored_counts = Counter(joint.authored_name for joint in articulation.joints)
+        joint_by_authored = {joint.authored_name: joint for joint in articulation.joints}
+        indices: list[int] = []
+        for axis, expected_unit in zip(target.joint_ids, target.position_units, strict=True):
+            by_id = joint_by_id.get(axis)
+            by_authored = joint_by_authored.get(axis) if authored_counts[axis] == 1 else None
+            if by_id is not None and by_authored is not None and by_id.joint_id != by_authored.joint_id:
+                raise PluginContractError("public planning capture navigation axis is ambiguous")
+            joint = by_id if by_id is not None else by_authored
+            if joint is None or joint.joint_id not in state_index:
+                raise PluginContractError("public planning capture navigation axis has no live state")
+            index = state_index[joint.joint_id]
+            if state.position_units[index] != expected_unit:
+                raise PluginContractError("public planning capture navigation units changed")
+            indices.append(index)
+        positions = tuple(float(state.positions[index]) for index in indices)
+        if len(positions) != len(target.joint_ids) or not all(math.isfinite(value) for value in positions):
+            raise PluginContractError("public planning capture navigation positions are invalid")
+        return positions
+
+    def _navigation_control_chunk(
+        self,
+        session: ScopedControlSession,
+        revalidation: PlanningRevalidationLease,
+        *,
+        target: _MissionTargetState,
+        path: tuple[tuple[float, ...], ...],
+        timeline_s: tuple[float, ...],
+        ordinal: int,
+        planning_attempt: int,
+        handoff_attempt: int,
+    ) -> ControlChunk:
+        result = revalidation.result
+        view = revalidation.validated_at
+        suffix = f"{ordinal:08d}-{planning_attempt:04d}-{handoff_attempt:04d}"
+        return ControlChunk(
+            run_id=view.run_id,
+            chunk_id=f"mission-navigation-chunk-{suffix}",
+            session_id=session.session_id,
+            generation=view.generation,
+            dependency=result.dependency,
+            observation=result.validated_observation_ref,
+            tracks=(
+                ControlTrack(
+                    track_id=f"mission-navigation-track-{suffix}",
+                    resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.group)),
+                    controller=ControllerId(target.controller_id),
+                    command_space=CommandSpaceId(target.command_space_id),
+                    frames=tuple(
+                        ControlFrame(frame_time, target.joint_ids, positions, target.position_units)
+                        for frame_time, positions in zip(timeline_s, path, strict=True)
+                    ),
+                    interpolation=InterpolationMode.LINEAR,
+                ),
+            ),
+            execution=ChunkExecutionPolicy(completion=CompletionPolicy.CONTROLLER_DONE),
+            provenance=ControlProvenance(
+                producer=PLUGIN_ID,
+                producer_version=PLUGIN_VERSION,
+                trace_id=f"mission-navigation-{suffix}",
+                details={
+                    "fastsim.mission_schema": "fastsim-mission-navigation-control/1",
+                    "fastsim.planning_dependency": revalidation.provenance_details,
+                },
+            ),
+        )
+
+    async def _drain_failed_admission(self, submission: ControlSubmission) -> ChunkResult:
+        try:
+            return await submission.wait_result_async(self._motion_timeout_s)
+        except BaseException as error:
+            raise PluginContractError(
+                f"Mission could not drain rejected navigation admission: {type(error).__name__}: {error}"
+            ) from error
+
+    @staticmethod
+    def _is_safe_freshness_retry(error: BaseException, terminal: ChunkResult) -> bool:
+        message = str(error).lower()
+        return (
+            isinstance(error, ControlValidationError)
+            and (
+                "observation is stale for an exact-freshness session" in message
+                or "observation exceeds session freshness window" in message
+            )
+            and terminal.status is ChunkStatus.REJECTED
+            and terminal.accepted_sequence is None
+            and terminal.accepted_tick is None
+            and terminal.started_tick is None
+            and terminal.applied_batches == 0
+            and terminal.applied_frames == 0
+            and terminal.final_observation is None
+        )
+
+    async def _cancel_and_drain_submission(
+        self,
+        session: ScopedControlSession,
+        submission: ControlSubmission,
+    ) -> None:
+        async def drain() -> None:
+            if not submission.execution.done:
+                with suppress(Exception):
+                    cancellation = await session.cancel(
+                        submission.execution.chunk_id,
+                        self._motion_timeout_s,
+                    )
+                    await cancellation.async_result(self._motion_timeout_s)
+            with suppress(Exception):
+                await submission.wait_admitted_async(self._motion_timeout_s)
+            if not submission.execution.done:
+                with suppress(Exception):
+                    cancellation = await session.cancel(
+                        submission.execution.chunk_id,
+                        self._motion_timeout_s,
+                    )
+                    await cancellation.async_result(self._motion_timeout_s)
+            with suppress(Exception):
+                await submission.wait_result_async(self._motion_timeout_s)
+
+        drain_task = asyncio.create_task(drain())
+        repeated_cancellation: asyncio.CancelledError | None = None
+        while not drain_task.done():
+            try:
+                await asyncio.shield(drain_task)
+            except asyncio.CancelledError as error:
+                if repeated_cancellation is None:
+                    repeated_cancellation = error
+        await drain_task
+        if repeated_cancellation is not None:
+            raise repeated_cancellation
+
+    @staticmethod
+    def _capture_evidence_from_view(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        positions: tuple[float, ...],
+    ) -> MissionWorldCaptureEvidence:
+        scene = planning.scene_state
+        geometry = planning.geometry_transforms
+        catalog = planning.geometry_catalog
+        return MissionWorldCaptureEvidence(
+            capture_id=planning.capture_id,
+            actor=target.actor,
+            group=target.group,
+            generation=planning.generation,
+            sim_tick=planning.publication.sim_tick,
+            scene_sequence=scene.sequence,
+            world_revision=scene.world_revision,
+            catalog_revision=scene.catalog_revision,
+            attachment_revision=scene.attachment_revision,
+            live_joint_positions=positions,
+            entity_state_count=len(scene.entity_states),
+            link_state_count=len(scene.link_states),
+            articulation_state_count=len(scene.articulation_states),
+            attachment_count=len(scene.attachments),
+            frame_transform_count=len(planning.frame_transforms),
+            geometry_revision=None if catalog is None else catalog.geometry_revision,
+            geometry_transform_revision=None if geometry is None else geometry.transform_revision,
+            geometry_transform_count=0 if geometry is None else len(geometry.transforms),
+            geometry_resource_reference_count=len(planning.geometry_resources),
+            scene_state_sha256=_scene_state_sha256(scene),
+            frame_transforms_sha256=_frame_transforms_sha256(planning.frame_transforms),
+            geometry_transforms_sha256=(None if geometry is None else _geometry_transforms_sha256(geometry.transforms)),
+            resources=(),
+        )
+
+    @staticmethod
+    def _navigation_submission_evidence(
+        planned: _PlannedNavigation,
+        *,
+        source_capture_id: str,
+        validated_capture_id: str,
+        authority_revalidation_digest: str,
+        validated_publication_sha256: str,
+        submission_handle_id: str,
+        submission_navigation_path: NavigationPath,
+        submission_path: tuple[tuple[float, ...], ...],
+        submission_timeline_s: tuple[float, ...],
+        revalidation: NavigationWorldRevalidation,
+    ) -> _NavigationSubmissionEvidence:
+        """Hash submission evidence once, after the freshness-critical control call."""
+
+        path_sha256 = _sha256_json(submission_path)
+        timeline_sha256 = _sha256_json(submission_timeline_s)
+        timed_path_sha256 = _sha256_json_array(zip(submission_timeline_s, submission_path, strict=True))
+        navigation_path_sha256 = _sha256_json(
+            {
+                "poses": tuple(
+                    (pose.frame_id.value, pose.x, pose.y, pose.yaw) for pose in submission_navigation_path.poses
+                ),
+                "directions": tuple(int(direction) for direction in submission_navigation_path.directions),
+            }
+        )
+        revalidation_sha256 = _sha256_json(
+            {
+                "schema_version": "fastsim-mission-navigation-revalidation-evidence/3",
+                "planned_capture_id": planned.world.provenance.capture_id,
+                "source_capture_id": source_capture_id,
+                "validated_capture_id": validated_capture_id,
+                "authority_revalidation_digest": authority_revalidation_digest,
+                "validated_publication_sha256": validated_publication_sha256,
+                "submission_handle_id": submission_handle_id,
+                "path_sha256": path_sha256,
+                "timeline_sha256": timeline_sha256,
+                "timed_path_sha256": timed_path_sha256,
+                "navigation_path_sha256": navigation_path_sha256,
+                "path_map_revision": submission_navigation_path.map_revision,
+                "footprint_revision": planned.world.footprint.revision,
+                "catalog_content_sha256": planned.world.provenance.catalog_content_sha256,
+                "solver_profile": planned.solver_profile,
+                "disposition": revalidation.disposition.value,
+                "code": revalidation.code.value,
+                "geometry_id": revalidation.geometry_id,
+                "entity_id": revalidation.entity_id,
+            }
+        )
+        return _NavigationSubmissionEvidence(
+            path_sha256=path_sha256,
+            timeline_sha256=timeline_sha256,
+            timed_path_sha256=timed_path_sha256,
+            navigation_path_sha256=navigation_path_sha256,
+            revalidation_sha256=revalidation_sha256,
+            duration_s=submission_timeline_s[-1],
+        )
+
+    async def _run_retained_thread(
+        self,
+        label: str,
+        function: Callable[..., _ThreadResultT],
+        *args: object,
+        on_cancel: Callable[[], None] | None = None,
+    ) -> _ThreadResultT:
+        task = asyncio.create_task(
+            run_one_shot_thread(
+                f"fastsim-mission:{self._binding.instance}:{label}",
+                function,
+                *args,
+            ),
+            name=f"fastsim-mission:{self._binding.instance}:{label}",
+        )
+        retained = cast(asyncio.Task[object], task)
+        self._retained_thread_tasks.add(retained)
+        try:
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError as cancellation:
+                if on_cancel is not None:
+                    try:
+                        on_cancel()
+                    except BaseException as cancel_error:
+                        cancellation.add_note(
+                            f"additional {label} cancellation failure: {type(cancel_error).__name__}: {cancel_error}"
+                        )
+                await self._drain_thread_task(retained, cancellation, label=label)
+                raise
+        finally:
+            if task.done():
+                self._retained_thread_tasks.discard(retained)
+
+    @staticmethod
+    async def _drain_thread_task(
+        task: asyncio.Task[object],
+        cancellation: asyncio.CancelledError,
+        *,
+        label: str,
+    ) -> None:
+        repeated_cancellations = 0
+        while True:
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as repeated:
+                if task.cancelled():
+                    cancellation.add_note(f"{label} wrapper task was cancelled before its thread drained")
+                    return
+                repeated_cancellations += 1
+                cancellation.add_note(
+                    f"additional cancellation received while draining {label}: {type(repeated).__name__}"
+                )
+                continue
+            except BaseException as worker_error:
+                cancellation.add_note(
+                    f"{label} finished during cancellation with: {type(worker_error).__name__}: {worker_error}"
+                )
+                return
+            else:
+                if repeated_cancellations:
+                    cancellation.add_note(
+                        f"{label} drained after {repeated_cancellations} additional cancellation request(s)"
+                    )
+                return
+
+    async def _planned_navigation_positions(
+        self,
+        target: _MissionTargetState,
+        motion: NavigationMotion,
+        *,
+        source: NavigationWorldSource,
+        current_positions: tuple[float, ...],
+        ordinal: int,
+        attempt: int,
+    ) -> _PlannedNavigation:
+        solver_profile = motion.solver_profile
+        if solver_profile is None:
+            raise AssertionError("planned navigation requires a solver profile")
+        start_x, start_y, start_yaw = self._world_navigation_pose(target, current_positions)
+        context_revision = self._next_navigation_context_revision
+
+        world_started_ns = time.monotonic_ns()
+
+        def report_world_progress(phase: str, processed: int, total: int) -> None:
+            self._publish(
+                "mission.navigation.world.progress",
+                {
+                    "ordinal": ordinal,
+                    "motion": motion.name,
+                    "solver_profile": solver_profile,
+                    "capture_id": source.planning.capture_id,
+                    "attempt": attempt,
+                    "phase": phase,
+                    "processed": processed,
+                    "total": total,
+                    "elapsed_ms": (time.monotonic_ns() - world_started_ns) / 1_000_000.0,
+                },
+            )
+
+        try:
+            world = await self._navigation_world_builder.build(
+                source,
+                source.planning,
+                robot_entity_id=target.entity_id,
+                base_world=WorldSE2(start_x, start_y, start_yaw),
+                goal_world=WorldSE2(motion.pose.x, motion.pose.y, motion.pose.yaw),
+                context_revision=context_revision,
+                resource_timeout_s=self._motion_timeout_s,
+                progress=report_world_progress,
+            )
+        except NavigationWorldError as error:
+            location = ""
+            if error.geometry_id is not None:
+                location = f" for geometry {error.geometry_id!r}"
+            elif error.entity_id is not None:
+                location = f" for entity {error.entity_id!r}"
+            raise PluginContractError(
+                f"Mission navigation world build failed ({error.code.value}){location}: {error}"
+            ) from error
+        world_build_ms = (time.monotonic_ns() - world_started_ns) / 1_000_000.0
+        self._next_navigation_context_revision = context_revision + 1
+        request = NavigationPlanRequest(
+            start=NavigationPose2D(world.costmap.frame_id, start_x, start_y, start_yaw),
+            goal=NavigationPose2D(
+                world.costmap.frame_id,
+                motion.pose.x,
+                motion.pose.y,
+                motion.pose.yaw,
+            ),
+            footprint=world.footprint,
+            robot_revision=context_revision,
+            goal_revision=ordinal,
+        )
+        solver_started_ns = time.monotonic_ns()
+        path = await self._run_retained_thread(
+            f"navigation-plan:{ordinal:08d}:{attempt:04d}",
+            self._plan_navigation,
+            solver_profile,
+            world,
+            request,
+            on_cancel=self._cancel_active_solver,
+        )
+        solver_plan_ms = (time.monotonic_ns() - solver_started_ns) / 1_000_000.0
+        if any(
+            pose.frame_id != world.costmap.frame_id
+            or not all(math.isfinite(value) for value in (pose.x, pose.y, pose.yaw))
+            for pose in path.poses
+        ):
+            raise PluginContractError(
+                f"Mission navigation solver {solver_profile!r} returned invalid world-frame poses"
+            )
+        if not path.poses:
+            raise PluginContractError(f"Mission navigation solver {solver_profile!r} returned an empty path")
+        first_pose = path.poses[0]
+        if (
+            math.hypot(first_pose.x - request.start.x, first_pose.y - request.start.y)
+            > _NAVIGATION_PATH_START_TOLERANCE
+            or abs(
+                math.atan2(
+                    math.sin(first_pose.yaw - request.start.yaw),
+                    math.cos(first_pose.yaw - request.start.yaw),
+                )
+            )
+            > _NAVIGATION_PATH_START_TOLERANCE
+        ):
+            raise PluginContractError(
+                f"Mission navigation solver {solver_profile!r} path does not start at the captured pose"
+            )
+        final_pose = path.poses[-1]
+        if (
+            math.hypot(final_pose.x - request.goal.x, final_pose.y - request.goal.y)
+            > _NAVIGATION_GOAL_POSITION_TOLERANCE_M
+            or abs(
+                math.atan2(
+                    math.sin(final_pose.yaw - request.goal.yaw),
+                    math.cos(final_pose.yaw - request.goal.yaw),
+                )
+            )
+            > _NAVIGATION_GOAL_YAW_TOLERANCE_RAD
+        ):
+            raise PluginContractError(
+                f"Mission navigation solver {solver_profile!r} path does not reach the authored goal"
+            )
+        wrapped_positions = tuple(
+            self._navigation_joint_positions_for_pose(
+                target,
+                pose.x,
+                pose.y,
+                pose.yaw,
+            )
+            for pose in path.poses
+        )
+        positions = self._continuous_navigation_joint_positions(
+            current_positions,
+            wrapped_positions,
+        )
+        first_matches_current = (
+            math.hypot(
+                positions[0][0] - current_positions[0],
+                positions[0][1] - current_positions[1],
+            )
+            <= 1.0e-6
+            and abs(positions[0][2] - current_positions[2]) <= 1.0e-6
+        )
+        if not first_matches_current:
+            raise PluginContractError(
+                f"Mission navigation solver {solver_profile!r} path cannot be mapped to the captured joints"
+            )
+        waypoint_count = max(2, len(positions))
+        if waypoint_count > 4096:
+            raise PluginContractError(
+                f"Mission navigation solver {solver_profile!r} requires more than 4096 control frames"
+            )
+        path_sha256 = _sha256_json_array(
+            current_positions if index == 0 else positions[min(index, len(positions) - 1)]
+            for index in range(waypoint_count)
+        )
+        debug_started_ns = time.monotonic_ns()
+        debug = await self._run_retained_thread(
+            f"navigation-debug:{ordinal:08d}:{attempt:04d}",
+            self._write_navigation_debug,
+            world,
+            path,
+            request,
+            solver_profile,
+            motion.name,
+            ordinal,
+            attempt,
+        )
+        debug_write_ms = (time.monotonic_ns() - debug_started_ns) / 1_000_000.0
+        planned = _PlannedNavigation(
+            path=path,
+            request=request,
+            world=world,
+            debug=debug,
+            waypoint_count=waypoint_count,
+            path_sha256=path_sha256,
+            solver_profile=solver_profile,
+            motion_name=motion.name,
+            ordinal=ordinal,
+            attempt=attempt,
+            world_build_ms=world_build_ms,
+            solver_plan_ms=solver_plan_ms,
+            debug_write_ms=debug_write_ms,
+        )
+        self._publish_navigation_debug(planned, final=False, stage="planned_attempt")
+        return planned
+
+    def _planned_navigation_timeline(
+        self,
+        path: tuple[tuple[float, ...], ...],
+        *,
+        max_command_rate_hz: float,
+    ) -> tuple[float, ...]:
+        if len(path) < 2 or any(len(positions) != 3 for positions in path):
+            raise PluginContractError(
+                "Mission planned navigation control path must contain at least two SE(2) waypoints"
+            )
+        minimum_interval = self._motion_duration_s / (len(path) - 1)
+        interval = minimum_interval
+        for previous, current in pairwise(path):
+            linear_seconds = (
+                math.hypot(
+                    current[0] - previous[0],
+                    current[1] - previous[1],
+                )
+                / _NAVIGATION_MAX_LINEAR_SPEED_M_S
+            )
+            angular_seconds = abs(current[2] - previous[2]) / _NAVIGATION_MAX_ANGULAR_SPEED_RAD_S
+            interval = max(interval, linear_seconds, angular_seconds)
+        if (
+            type(max_command_rate_hz) not in (int, float)
+            or not math.isfinite(float(max_command_rate_hz))
+            or float(max_command_rate_hz) <= 0.0
+            or not math.isfinite(interval)
+            or interval <= 0.0
+        ):
+            raise PluginContractError(
+                "Mission navigation target has an invalid control cadence: "
+                "interval and max_command_rate_hz must be finite and positive"
+            )
+        command_rate_hz = float(max_command_rate_hz)
+        raw_ticks = interval * command_rate_hz
+        if not math.isfinite(raw_ticks):
+            raise PluginContractError(
+                "Mission navigation target has an invalid control cadence: cadence product overflowed"
+            )
+        tick_count = math.ceil(raw_ticks)
+        if tick_count <= 0:
+            raise PluginContractError(
+                "Mission navigation target has an invalid control cadence: cadence tick count is not positive"
+            )
+        interval = tick_count / command_rate_hz
+        if not math.isfinite(interval) or interval <= 0.0:
+            raise PluginContractError(
+                "Mission navigation target has an invalid control cadence: quantized interval is invalid"
+            )
+        timeline_s = tuple(index * interval for index in range(len(path)))
+        total_duration = timeline_s[-1]
+        if total_duration > self._motion_timeout_s:
+            raise PluginContractError(
+                "Mission planned navigation path requires "
+                f"{total_duration:g}s, exceeding motion_timeout_s={self._motion_timeout_s:g}"
+            )
+        return timeline_s
+
+    def _plan_navigation(
+        self,
+        solver_profile: str,
+        world: NavigationWorld,
+        request: NavigationPlanRequest,
+    ) -> NavigationPath:
+        session = self._solver_session
+        if session is None:
+            raise PluginContractError("Mission navigation solver is unavailable")
+        context = NavigationPlanningContext(
+            revision=world.costmap.revision,
+            costmap=world.costmap,
+        )
+        applied = session.apply_navigation_context(solver_profile, context)
+        if isinstance(applied, SolverErr):
+            raise PluginContractError(f"Mission navigation costmap update failed: {applied.error.message}")
+        planned = session.plan_navigation(solver_profile, request)
+        if isinstance(planned, SolverErr):
+            error = planned.error
+            suffix = "" if error.backend_code is None else f" ({error.backend_code})"
+            raise PluginContractError(f"Mission navigation planning failed{suffix}: {error.message}")
+        path = planned.value
+        if (
+            path.map_revision != world.costmap.revision
+            or path.robot_revision != request.robot_revision
+            or path.goal_revision != request.goal_revision
+            or len(path.poses) != len(path.directions)
+        ):
+            raise PluginContractError(
+                f"Mission navigation solver {solver_profile!r} returned stale or misaligned path evidence"
+            )
+        return path
+
+    async def _validate_navigation_path_bounded(
+        self,
+        planned: _PlannedNavigation,
+        request: NavigationPathValidationRequest,
+    ) -> NavigationPathValidationResult:
+        return await self._run_retained_thread(
+            f"navigation-validation:{planned.ordinal:08d}:{planned.attempt:04d}",
+            self._validate_navigation_path,
+            planned.solver_profile,
+            request,
+        )
+
+    def _validate_navigation_path(
+        self,
+        solver_profile: str,
+        request: NavigationPathValidationRequest,
+    ) -> NavigationPathValidationResult:
+        session = self._solver_session
+        if session is None:
+            raise PluginContractError("Mission navigation solver is unavailable")
+        validated = session.validate_navigation_path(solver_profile, request)
+        if isinstance(validated, SolverErr):
+            error = validated.error
+            suffix = "" if error.backend_code is None else f" ({error.backend_code})"
+            raise PluginContractError(f"Mission navigation path validation failed{suffix}: {error.message}")
+        result = validated.value
+        if not isinstance(result, NavigationPathValidationResult):
+            raise PluginContractError("Mission navigation solver returned an invalid path-validation result")
+        if result.map_revision != request.costmap.revision:
+            raise PluginContractError("Mission navigation solver returned stale path-validation evidence")
+        return result
+
+    def _write_navigation_debug(
+        self,
+        world: NavigationWorld,
+        path: NavigationPath,
+        request: NavigationPlanRequest,
+        solver_profile: str,
+        motion_name: str,
+        ordinal: int,
+        attempt: int,
+    ) -> NavigationDebugEvidence:
+        root = self._navigation_debug_root
+        if root is None:
+            raise PluginContractError("Mission navigation debug output directory is unavailable")
+        root.mkdir(parents=True, exist_ok=True)
+        provenance = world.provenance
+        return write_navigation_debug_png(
+            costmap=world.costmap,
+            path=path,
+            start=request.start,
+            goal=request.goal,
+            output_path=(root / f"mission-navigation-ordinal-{ordinal:08d}-attempt-{attempt:04d}.png"),
+            footprint=request.footprint,
+            pixels_per_cell=_NAVIGATION_DEBUG_PIXELS_PER_CELL,
+            metadata={
+                "attached_payload_entity_ids": provenance.attached_payload_entity_ids,
+                "attachment_revision": provenance.attachment_revision,
+                "attempt": attempt,
+                "capture_id": provenance.capture_id,
+                "catalog_content_sha256": provenance.catalog_content_sha256,
+                "catalog_revision": provenance.catalog_revision,
+                "context_revision": provenance.context_revision,
+                "generation": provenance.generation,
+                "geometry_ids": provenance.geometry_ids,
+                "geometry_revision": provenance.geometry_revision,
+                "moving_max_z_m": provenance.moving_max_z_m,
+                "moving_min_z_m": provenance.moving_min_z_m,
+                "motion": motion_name,
+                "ordinal": ordinal,
+                "plan_digest": provenance.plan_digest,
+                "resources": tuple(
+                    {
+                        "byte_size": resource.byte_size,
+                        "geometry_id": resource.geometry_id,
+                        "representation": resource.representation,
+                        "sha256": resource.sha256,
+                    }
+                    for resource in provenance.resources
+                ),
+                "robot_entity_id": provenance.robot_entity_id,
+                "run_id": provenance.run_id,
+                "scene_sequence": provenance.scene_sequence,
+                "sim_tick": provenance.sim_tick,
+                "solver_profile": solver_profile,
+                "transform_revision": provenance.transform_revision,
+                "vertical_contact_epsilon_m": provenance.vertical_contact_epsilon_m,
+                "vertical_upward_allowance_m": provenance.vertical_upward_allowance_m,
+                "world_frame_id": provenance.world_frame_id,
+                "world_revision": provenance.world_revision,
+            },
+        )
+
+    def _publish_navigation_revalidation(
+        self,
+        planned: _PlannedNavigation,
+        *,
+        source_capture_id: str,
+        validated_capture_id: str | None,
+        revalidation_evidence_sha256: str | None,
+        stage: str,
+        disposition: str,
+        code: str,
+        message: str,
+        retry_count: int,
+        control_status: str | None = None,
+        strict_handoff_ms: float | None = None,
+        strict_elapsed_ms: float | None = None,
+        focused_revalidation_ms: float | None = None,
+        authority_admission_ms: float | None = None,
+    ) -> None:
+        provenance = planned.world.provenance
+        self._publish(
+            "mission.navigation.revalidated",
+            {
+                "ordinal": planned.ordinal,
+                "motion": planned.motion_name,
+                "solver_profile": planned.solver_profile,
+                "planned_capture_id": provenance.capture_id,
+                "source_capture_id": source_capture_id,
+                "validated_capture_id": validated_capture_id,
+                "submission_capture_id": validated_capture_id,
+                "admission_mode": "fastsim_sealed_planning_submission",
+                "pre_submission_revalidation_sha256": revalidation_evidence_sha256,
+                "attempt": planned.attempt,
+                "retry_count": retry_count,
+                "stage": stage,
+                "disposition": disposition,
+                "code": code,
+                "message": message,
+                "control_status": control_status,
+                "strict_handoff_ms": strict_handoff_ms,
+                "strict_elapsed_ms": strict_elapsed_ms,
+                "focused_revalidation_ms": focused_revalidation_ms,
+                "authority_admission_ms": authority_admission_ms,
+            },
+        )
+
+    def _publish_navigation_debug(
+        self,
+        planned: _PlannedNavigation,
+        *,
+        final: bool,
+        stage: str,
+        source_capture_id: str | None = None,
+        validated_capture_id: str | None = None,
+        revalidation_evidence_sha256: str | None = None,
+    ) -> None:
+        provenance = planned.world.provenance
+        debug = planned.debug
+        self._publish(
+            "mission.navigation.debug" if final else "mission.navigation.debug.attempt",
+            {
+                "ordinal": planned.ordinal,
+                "motion": planned.motion_name,
+                "solver_profile": planned.solver_profile,
+                "capture_id": provenance.capture_id,
+                "planned_capture_id": provenance.capture_id,
+                "source_capture_id": source_capture_id,
+                "validated_capture_id": validated_capture_id,
+                "submission_capture_id": validated_capture_id,
+                "admission_mode": "fastsim_sealed_planning_submission",
+                "pre_submission_revalidation_sha256": revalidation_evidence_sha256,
+                "stage": stage,
+                "attempt": planned.attempt,
+                "final": final,
+                "output_path": debug.output_path,
+                "sha256": debug.sha256,
+                "byte_size": debug.byte_size,
+                "width_px": debug.width_px,
+                "height_px": debug.height_px,
+                "costmap_revision": debug.costmap_revision,
+                "path_map_revision": debug.path_map_revision,
+                "metadata_sha256": debug.metadata_sha256,
+                "world_build_ms": planned.world_build_ms,
+                "solver_plan_ms": planned.solver_plan_ms,
+                "debug_write_ms": planned.debug_write_ms,
+            },
+        )
+
+    def _publish_planned_navigation(
+        self,
+        planned: _PlannedNavigation,
+        *,
+        source_capture_id: str,
+        validated_capture_id: str,
+        evidence: _NavigationSubmissionEvidence,
+        stage: str,
+        timings: Mapping[str, float],
+    ) -> None:
+        provenance = planned.world.provenance
+        self._publish(
+            "mission.navigation.planned",
+            {
+                "ordinal": planned.ordinal,
+                "motion": planned.motion_name,
+                "solver_profile": planned.solver_profile,
+                "capture_id": provenance.capture_id,
+                "planned_capture_id": provenance.capture_id,
+                "source_capture_id": source_capture_id,
+                "validated_capture_id": validated_capture_id,
+                "submission_capture_id": validated_capture_id,
+                "admission_mode": "fastsim_sealed_planning_submission",
+                "pre_submission_revalidation_sha256": evidence.revalidation_sha256,
+                "stage": stage,
+                "attempt": planned.attempt,
+                "map_revision": planned.path.map_revision,
+                "robot_revision": planned.path.robot_revision,
+                "goal_revision": planned.path.goal_revision,
+                "waypoint_count": planned.waypoint_count,
+                "path_sha256": planned.path_sha256,
+                "submission_path_sha256": evidence.path_sha256,
+                "submission_timeline_sha256": evidence.timeline_sha256,
+                "submission_timed_path_sha256": evidence.timed_path_sha256,
+                "submission_navigation_path_sha256": evidence.navigation_path_sha256,
+                "submission_duration_s": evidence.duration_s,
+                "geometry_count": len(provenance.geometry_ids),
+                "attached_payload_entity_ids": provenance.attached_payload_entity_ids,
+                "world_build_ms": planned.world_build_ms,
+                "solver_plan_ms": planned.solver_plan_ms,
+                "debug_write_ms": planned.debug_write_ms,
+                **timings,
+            },
+        )
+        self._publish_navigation_debug(
+            planned,
+            final=True,
+            stage=stage,
+            source_capture_id=source_capture_id,
+            validated_capture_id=validated_capture_id,
+            revalidation_evidence_sha256=evidence.revalidation_sha256,
+        )
+
+    @staticmethod
+    def _require_controller_convergence(
+        result: object,
+        *,
+        motion_name: str,
+    ) -> ControlObservationRef:
+        if result is None or getattr(result, "status", None) is not ChunkStatus.SUCCEEDED:
+            raise PluginContractError(f"Mission Motion {motion_name!r} has no successful terminal control result")
+        if getattr(result, "reason_code", None) != "control.controller_converged":
+            raise PluginContractError(
+                f"Mission Motion {motion_name!r} did not finish at a controller convergence boundary"
+            )
+        observation = getattr(result, "final_observation", None)
+        if not isinstance(observation, ControlObservationRef):
+            raise PluginContractError(
+                f"Mission Motion {motion_name!r} controller convergence omitted its final observation"
+            )
+        return observation
+
+    def _postprocess_direct_motion(
+        self,
+        result: ChunkResult,
+        *,
+        target: _MissionTargetState,
+        commanded_positions: tuple[float, ...],
+        motion_name: str,
+    ) -> tuple[tuple[float, ...], dict[str, object]]:
+        observation = self._require_controller_convergence(result, motion_name=motion_name)
+        return commanded_positions, {
+            "verification_mode": "controller_converged",
+            "generation": observation.generation,
+            "sim_tick": observation.sim_tick,
+            "observation_id": observation.observation_id,
+            "verified_target_positions_sha256": _sha256_json(commanded_positions),
+            "position_units": target.position_units,
+        }
+
+    async def _postprocess_captured_motion(
+        self,
+        client: PluginClient,
+        *,
+        target: _MissionTargetState,
+        commanded_positions: tuple[float, ...],
+        control_observation: ControlObservationRef,
+        motion_name: str,
+    ) -> tuple[tuple[float, ...], dict[str, object]]:
+        source = await client.capture(
+            target.actor,
+            target.group,
+            geometry=False,
+            timeout=self._motion_timeout_s,
+        )
+        try:
+            live = source.view.target(target.actor, target.group)
+            self._validate_captured_target(target, live)
+            planning = source.view.planning
+            if planning.profile != "static":
+                raise PluginContractError("Mission postprocess capture must use the static profile")
+            if (
+                planning.generation != control_observation.generation
+                or planning.publication.sim_tick < control_observation.sim_tick
+            ):
+                raise PluginContractError(
+                    f"Mission Motion {motion_name!r} postprocess capture predates its control convergence"
+                )
+            errors = tuple(
+                abs(observed - commanded)
+                for observed, commanded in zip(live.positions, commanded_positions, strict=True)
+            )
+            tolerances = tuple(
+                self._postprocess.position_tolerance_m if unit == "m" else self._postprocess.position_tolerance_rad
+                for unit in target.position_units
+            )
+            for joint_id, error, tolerance in zip(target.joint_ids, errors, tolerances, strict=True):
+                if error > tolerance:
+                    raise PluginContractError(
+                        f"Mission Motion {motion_name!r} postprocess joint {joint_id!r} "
+                        f"error {error:g} exceeds tolerance {tolerance:g}"
+                    )
+            return live.positions, {
+                "verification_mode": "captured_state",
+                "capture_id": planning.capture_id,
+                "generation": planning.generation,
+                "sim_tick": planning.publication.sim_tick,
+                "observation_id": control_observation.observation_id,
+                "observed_positions_sha256": _sha256_json(live.positions),
+                "maximum_position_error": max(errors, default=0.0),
+                "position_units": target.position_units,
+            }
+        finally:
+            if not source.closed:
+                await source.close()
 
     def _publish(self, topic: str, payload: Mapping[str, object]) -> PublishedPluginEvent:
         publisher = self._events
@@ -670,9 +3614,11 @@ class MissionPlugin:
         self,
         source: PluginCapture,
         live: PluginTargetView,
+        *,
+        sample_geometry_resources: bool = True,
     ) -> MissionWorldCaptureEvidence:
         planning = source.view.planning
-        expected_profile = "collision-aware" if self._world_capture.geometry else "static"
+        expected_profile = "collision-aware" if self._capture_geometry else "static"
         if planning.profile != expected_profile:
             raise PluginContractError(
                 f"public planning capture returned profile {planning.profile!r}, expected {expected_profile!r}"
@@ -680,9 +3626,13 @@ class MissionPlugin:
         scene = planning.scene_state
         geometry = planning.geometry_transforms
         catalog = planning.geometry_catalog
-        if self._world_capture.geometry and (catalog is None or geometry is None):
+        if self._capture_geometry and (catalog is None or geometry is None):
             raise PluginContractError("collision-aware planning capture omitted geometry catalog or transforms")
-        sampled_refs = self._sample_geometry_resource_refs(catalog, planning.geometry_resources)
+        sampled_refs = (
+            self._sample_geometry_resource_refs(catalog, planning.geometry_resources)
+            if sample_geometry_resources
+            else ()
+        )
         resolved_resources: list[MissionGeometryResourceEvidence] = []
         for ref in sampled_refs:
             resolved_resources.append(await self._resolve_geometry_resource(source, ref))
@@ -805,12 +3755,16 @@ class MissionPlugin:
         session: ScopedControlSession,
         *,
         target: _MissionTargetState,
-        positions: tuple[float, ...],
+        path: tuple[tuple[float, ...], ...],
         ordinal: int,
         motion_name: str,
-    ) -> None:
+        interval_s: float | None = None,
+    ) -> ChunkResult:
         context = await session.observe(self._motion_timeout_s)
         axes = target.joint_ids
+        if len(path) < 2:
+            raise PluginContractError("Mission control path must contain at least two waypoints")
+        interval = self._motion_duration_s / (len(path) - 1) if interval_s is None else interval_s
         track_id = f"mission-track-{ordinal:08d}"
         chunk = ControlChunk(
             run_id=context.run_id,
@@ -825,14 +3779,14 @@ class MissionPlugin:
                     resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.group)),
                     controller=ControllerId(target.controller_id),
                     command_space=CommandSpaceId(target.command_space_id),
-                    frames=(
-                        ControlFrame(0.0, axes, target.positions, target.position_units),
-                        ControlFrame(self._motion_duration_s, axes, positions, target.position_units),
+                    frames=tuple(
+                        ControlFrame(index * interval, axes, positions, target.position_units)
+                        for index, positions in enumerate(path)
                     ),
                     interpolation=InterpolationMode.LINEAR,
                 ),
             ),
-            execution=ChunkExecutionPolicy(),
+            execution=ChunkExecutionPolicy(completion=CompletionPolicy.CONTROLLER_DONE),
             provenance=ControlProvenance(
                 producer=PLUGIN_ID,
                 producer_version=PLUGIN_VERSION,
@@ -847,6 +3801,8 @@ class MissionPlugin:
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"
             )
+        self._require_controller_convergence(result, motion_name=motion_name)
+        return result
 
     async def _heartbeat_session(self, session: ScopedControlSession) -> None:
         while True:
@@ -857,14 +3813,32 @@ class MissionPlugin:
     async def _close_control_session(self) -> None:
         heartbeat = self._heartbeat
         self._heartbeat = None
+        heartbeat_failure: BaseException | None = None
         if heartbeat is not None:
             heartbeat.cancel()
-            with suppress(asyncio.CancelledError):
+            try:
                 await heartbeat
+            except asyncio.CancelledError:
+                pass
+            except BaseException as error:
+                heartbeat_failure = error
         session = self._session
-        self._session = None
-        if session is not None and not session.closed:
-            await session.close(self._motion_timeout_s)
+        remote_closed = False
+        try:
+            if session is not None and not session.closed:
+                await session.close(self._motion_timeout_s)
+        except BaseException as close_error:
+            remote_closed = (
+                isinstance(close_error, ControlSessionError) and str(close_error) == "control session is closed"
+            )
+            if heartbeat_failure is None:
+                raise
+            heartbeat_failure.add_note(f"additional control session close failure: {close_error}")
+        finally:
+            if session is None or session.closed or remote_closed:
+                self._session = None
+        if heartbeat_failure is not None:
+            raise heartbeat_failure
 
     async def _close_plugin_client(self) -> None:
         client = self._client
@@ -872,19 +3846,111 @@ class MissionPlugin:
         if client is not None and not client.closed:
             await client.close()
 
+    async def _close_solver_session_async(self) -> None:
+        self._close_solver_session()
+
+    async def _drain_retained_thread_tasks(self) -> None:
+        cancellation: asyncio.CancelledError | None = None
+        failures: list[BaseException] = []
+        while self._retained_thread_tasks:
+            for task in tuple(self._retained_thread_tasks):
+                while True:
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError as error:
+                        if task.cancelled():
+                            break
+                        if cancellation is None:
+                            cancellation = error
+                        else:
+                            cancellation.add_note(
+                                "additional cancellation while draining retained Mission thread tasks"
+                            )
+                        continue
+                    except BaseException as error:
+                        failures.append(error)
+                        break
+                    else:
+                        break
+                self._retained_thread_tasks.discard(task)
+        if cancellation is not None:
+            for failure in failures:
+                cancellation.add_note(
+                    f"retained Mission thread task failed during cancellation: {type(failure).__name__}: {failure}"
+                )
+            raise cancellation
+        if failures:
+            primary = failures[0]
+            for extra in failures[1:]:
+                primary.add_note(f"additional retained Mission thread task failure: {extra}")
+            raise primary
+
+    def _close_solver_session(self) -> None:
+        session = self._solver_session
+        self._solver_session = None
+        if session is None:
+            return
+        match session.close():
+            case SolverErr(error):
+                raise PluginContractError(f"failed to close Mission solver session: {error.message}")
+            case SolverOk():
+                pass
+
+    def _cancel_active_solver(self) -> None:
+        session = self._solver_session
+        if session is None:
+            return
+        match session.cancel_active():
+            case SolverErr(error):
+                raise PluginContractError(f"failed to cancel Mission solver session: {error.message}")
+            case SolverOk():
+                pass
+
     async def _cancel_worker(self) -> None:
         worker = self._worker
         if worker is None:
             return
         if not worker.done():
             worker.cancel()
-        try:
-            await worker
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+        own_cancellation: asyncio.CancelledError | None = None
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError as error:
+                if worker.done():
+                    break
+                if own_cancellation is None:
+                    own_cancellation = error
+                else:
+                    own_cancellation.add_note("additional cancellation while waiting for the Mission worker to stop")
+                continue
+            except Exception:
+                break
+        if worker.done() and not worker.cancelled():
+            with suppress(Exception):
+                worker.exception()
         self._worker = None
+        if own_cancellation is not None:
+            raise own_cancellation
+
+    async def _cleanup_owned_resources(self) -> None:
+        failures: list[BaseException] = []
+        for cleanup in (
+            self._cancel_worker,
+            self._close_control_session,
+            self._drain_retained_thread_tasks,
+            self._close_plugin_client,
+            self._close_solver_session_async,
+        ):
+            try:
+                await cleanup()
+            except BaseException as error:
+                failures.append(error)
+        if failures:
+            primary = failures[0]
+            for extra in failures[1:]:
+                primary.add_note(f"additional Mission cleanup failure: {extra}")
+            raise primary
 
     @staticmethod
     def _raise_behavior_error(error: MissionBehaviorError) -> None:
@@ -1013,12 +4079,20 @@ class MissionPlugin:
         controllers = tuple(
             execution.controller_id
             for execution in descriptor.controller_executions
-            if execution.controller_id in space.controller_ids and "hold" in execution.terminal_policies
+            if execution.controller_id in space.controller_ids
+            and "hold" in execution.terminal_policies
+            and execution.supports_convergence
         )
         if len(controllers) != 1:
             raise PluginContractError(
                 f"Mission target {descriptor.binding_role!r}/{descriptor.resource_group!r} "
-                "must have exactly one safe joint position controller"
+                "must have exactly one convergent hold-capable joint position controller"
+            )
+        embedded = descriptor.embedded_base_joints
+        if embedded is not None and controllers[0] != embedded.controller_id:
+            raise PluginContractError(
+                f"Mission navigation target {descriptor.binding_role!r}/{descriptor.resource_group!r} "
+                "must use its declared embedded-base controller"
             )
         positions: list[float] = []
         units: list[str] = []
@@ -1070,26 +4144,131 @@ class MissionPlugin:
         target: _MissionTargetState,
         motion: NavigationMotion,
     ) -> tuple[float, ...]:
+        return MissionPlugin._navigation_joint_positions_for_pose(
+            target,
+            motion.pose.x,
+            motion.pose.y,
+            motion.pose.yaw,
+        )
+
+    @staticmethod
+    def _navigation_joint_positions_for_pose(
+        target: _MissionTargetState,
+        world_x: float,
+        world_y: float,
+        world_yaw: float,
+    ) -> tuple[float, ...]:
         embedded = target.descriptor.embedded_base_joints
         if embedded is None or target.joint_ids != embedded.physical_joint_names:
             raise PluginContractError(
                 f"Mission navigation target {target.actor!r}/{target.group!r} lost its embedded-base declaration"
             )
-        delta_world_x = motion.pose.x - target.spawn_xyz_m[0]
-        delta_world_y = motion.pose.y - target.spawn_xyz_m[1]
+        if any(not math.isfinite(value) for value in (world_x, world_y, world_yaw)):
+            raise PluginContractError("Mission navigation pose must contain finite world coordinates")
+        delta_world_x = world_x - target.spawn_xyz_m[0]
+        delta_world_y = world_y - target.spawn_xyz_m[1]
         cosine = math.cos(target.spawn_yaw)
         sine = math.sin(target.spawn_yaw)
         delta_joint_x = cosine * delta_world_x + sine * delta_world_y
         delta_joint_y = -sine * delta_world_x + cosine * delta_world_y
         target_yaw = math.atan2(
-            math.sin(motion.pose.yaw - target.spawn_yaw),
-            math.cos(motion.pose.yaw - target.spawn_yaw),
+            math.sin(world_yaw - target.spawn_yaw),
+            math.cos(world_yaw - target.spawn_yaw),
         )
         return (
             delta_joint_x,
             delta_joint_y,
             target_yaw,
         )
+
+    @staticmethod
+    def _continuous_navigation_joint_positions(
+        current_positions: tuple[float, ...],
+        wrapped_positions: tuple[tuple[float, ...], ...],
+    ) -> tuple[tuple[float, ...], ...]:
+        """Lift wrapped solver yaw samples onto one continuous control branch."""
+
+        if len(current_positions) != 3 or any(len(positions) != 3 for positions in wrapped_positions):
+            raise PluginContractError("Mission planned navigation positions must contain exact SE(2) samples")
+        previous_yaw = current_positions[2]
+        continuous: list[tuple[float, ...]] = []
+        for x_position, y_position, wrapped_yaw in wrapped_positions:
+            yaw_delta = math.atan2(
+                math.sin(wrapped_yaw - previous_yaw),
+                math.cos(wrapped_yaw - previous_yaw),
+            )
+            previous_yaw += yaw_delta
+            continuous.append((x_position, y_position, previous_yaw))
+        return tuple(continuous)
+
+    @staticmethod
+    def _navigation_submission_paths(
+        target: _MissionTargetState,
+        planned_path: NavigationPath,
+        source_positions: tuple[float, ...],
+        source_base: WorldSE2,
+    ) -> tuple[NavigationPath, tuple[tuple[float, ...], ...]]:
+        """Re-anchor and re-lift one solver path from the exact C1 raw joint branch."""
+
+        if not planned_path.poses or len(planned_path.poses) != len(planned_path.directions):
+            raise PluginContractError("Mission navigation submission requires aligned path evidence")
+        source_pose = NavigationPose2D(
+            planned_path.poses[0].frame_id,
+            source_base.x_m,
+            source_base.y_m,
+            source_base.yaw_rad,
+        )
+        submission_navigation_path = NavigationPath(
+            poses=(source_pose, *planned_path.poses[1:]),
+            directions=planned_path.directions,
+            map_revision=planned_path.map_revision,
+            robot_revision=planned_path.robot_revision,
+            goal_revision=planned_path.goal_revision,
+            diagnostics=planned_path.diagnostics,
+        )
+        wrapped_tail = tuple(
+            MissionPlugin._navigation_joint_positions_for_pose(
+                target,
+                pose.x,
+                pose.y,
+                pose.yaw,
+            )
+            for pose in submission_navigation_path.poses[1:]
+        )
+        continuous_tail = MissionPlugin._continuous_navigation_joint_positions(
+            source_positions,
+            wrapped_tail,
+        )
+        submission_path = (source_positions, *continuous_tail)
+        if len(submission_path) == 1:
+            submission_path = (source_positions, source_positions)
+        return submission_navigation_path, submission_path
+
+    @staticmethod
+    def _world_navigation_pose(
+        target: _MissionTargetState,
+        positions: tuple[float, ...],
+    ) -> tuple[float, float, float]:
+        embedded = target.descriptor.embedded_base_joints
+        if (
+            embedded is None
+            or target.joint_ids != embedded.physical_joint_names
+            or len(positions) != 3
+            or any(not math.isfinite(value) for value in positions)
+        ):
+            raise PluginContractError(
+                f"Mission navigation target {target.actor!r}/{target.group!r} has an invalid embedded-base state"
+            )
+        joint_x, joint_y, joint_yaw = positions
+        cosine = math.cos(target.spawn_yaw)
+        sine = math.sin(target.spawn_yaw)
+        world_x = target.spawn_xyz_m[0] + cosine * joint_x - sine * joint_y
+        world_y = target.spawn_xyz_m[1] + sine * joint_x + cosine * joint_y
+        world_yaw = math.atan2(
+            math.sin(target.spawn_yaw + joint_yaw),
+            math.cos(target.spawn_yaw + joint_yaw),
+        )
+        return world_x, world_y, world_yaw
 
     @staticmethod
     def _joint_space(descriptor: ControlTargetDescriptor) -> ControlCommandSpaceDescriptor:
@@ -1103,6 +4282,7 @@ class MissionPlugin:
 
 
 __all__ = (
+    "MissionExecutionState",
     "MissionExecutionSummary",
     "MissionGeometryResourceEvidence",
     "MissionPlugin",

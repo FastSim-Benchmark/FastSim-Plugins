@@ -41,10 +41,16 @@ from fastsim_plugin_mission.task.unisolver.core import (
     registry,
 )
 from fastsim_plugin_mission.task.unisolver.navigation import (
+    CircleFootprint,
+    MultiPolygonFootprint,
     NavigationCostmap,
     NavigationPath,
+    NavigationPathValidationRequest,
+    NavigationPathValidationResult,
     NavigationPlanningContext,
     NavigationPlanRequest,
+    NavigationPose2D,
+    PolygonFootprint,
 )
 from fastsim_plugin_mission.task.unisolver.session import (
     SolverRole,
@@ -55,7 +61,7 @@ from fastsim_plugin_mission.task.unisolver.session import (
     UniSolverSession,
 )
 
-__version__ = "0.1.8"
+__version__ = "0.1.9"
 
 __all__ = [
     "ArmContextError",
@@ -68,6 +74,7 @@ __all__ = [
     "BackendRegistry",
     "Capability",
     "Capsule",
+    "CircleFootprint",
     "CollisionElement",
     "CollisionLink",
     "CollisionObject",
@@ -83,12 +90,17 @@ __all__ = [
     "JointTrajectory",
     "MotionPlanOptions",
     "MotionPlanResult",
+    "MultiPolygonFootprint",
     "NavigationCostmap",
     "NavigationPath",
+    "NavigationPathValidationRequest",
+    "NavigationPathValidationResult",
     "NavigationPlanRequest",
     "NavigationPlanningContext",
+    "NavigationPose2D",
     "Ok",
     "PlanStatus",
+    "PolygonFootprint",
     "Pose",
     "PosePlanRequest",
     "Result",

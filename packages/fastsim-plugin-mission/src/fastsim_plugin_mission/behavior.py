@@ -8,7 +8,7 @@ from fastsim.plan import FrozenDict, thaw
 
 from .task.config.admission import AdmittedTask, admit_task
 from .task.config.codec import task_from_dict
-from .task.motions import JointMotion, MotionConfig, NavigationMotion
+from .task.motions import JointMotion, MotionConfig, NavigationMotion, PoseMotion
 from .task.result import Err, Ok, Result
 
 
@@ -34,11 +34,17 @@ def _unsupported_attachment(motion: MotionConfig, path: str) -> MissionBehaviorE
 
 
 def _unsupported_motion(motion: MotionConfig, path: str) -> MissionBehaviorError | None:
-    if motion.solver_profile is not None:
+    if isinstance(motion, PoseMotion):
+        if motion.solver_profile is not None:
+            return MissionBehaviorError(
+                "PLANNER_BINDING_UNAVAILABLE",
+                f"{path}.solver_profile",
+                "the public FastSim Mission adapter does not yet map PoseMotion into the cuRobo v2 pose API",
+            )
         return MissionBehaviorError(
-            "PLANNER_BINDING_UNAVAILABLE",
-            f"{path}.solver_profile",
-            "FastSim does not expose a plugin planner-discovery or planner-lock service",
+            "MOTION_ADAPTER_UNAVAILABLE",
+            path,
+            "the current public FastSim Mission adapter supports direct joint and navigation Motions only",
         )
     if not isinstance(motion, (JointMotion, NavigationMotion)):
         return MissionBehaviorError(

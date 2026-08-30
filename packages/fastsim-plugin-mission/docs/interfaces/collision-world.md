@@ -15,18 +15,33 @@ does not become the authoritative simulator state.
 Robot topology, joint limits, planning joints, locked joints, self-collision,
 end-effector links, and the arm planner's robot collision model remain backend
 configuration. For cuRobo they come from its YAML/URDF configuration. The
-rough robot geometry used to project a navigation footprint instead comes from
-FastSim Geometry Service and is not retained as a second navigation-owned robot
-model.
+actual robot collision geometry used to project a navigation footprint instead
+comes from FastSim's public collision-aware planning capture and is not retained
+as a second navigation-owned robot model.
 
 ## FastSim Geometry snapshot source
 
-`scenario` requests static entity/link collision models plus complete
-live root/link poses at the exact Observation revision used for a solve. Static
-models are cached by entity ID, geometry revision, and SHA-256; live poses are
-requested again before every profiled solve. The adapter validates the response
-and materializes a complete immutable `CollisionWorld` before calling the
-Planner. The service client never crosses into UniSolver.
+FastSim `0.1.0a19` supplies one complete coherent planning-capture view: scene
+catalog/state, entity/link/articulation state, frames, geometry catalog and
+transforms, resource references, and attachment state share one authority
+revision. The current API republishes that full envelope for every capture; it
+is distinct from the public `scene.geometry@2` ID-scoped transform read and
+delta-subscription APIs, which Mission navigation does not currently request.
+
+Mission consumes dynamic state by entity/geometry ID. For navigation it caches
+verified immutable mesh bytes in an entry- and byte-bounded LRU keyed by the
+public `resolution_key`, so a later capture with the same key does not
+resolve/read that payload again. It does not cache an expanded Python mesh or
+claim that a later a19 capture contains poses only. Navigation projects the
+selected public collision publication directly to its 2D adapter input; an arm
+adapter may instead materialize the canonical `CollisionWorld` before calling
+its planner. In both cases the FastSim service client stays outside UniSolver.
+
+The cache and dynamic tables remain individually addressable by
+entity/geometry ID. `GeometryQuery(entity_ids=...)` and transform deltas are
+future adapter seams for a selective upstream feeder, not the current Mission
+runtime path. A later deformable-shape provider must publish separately
+revisioned shape updates; pose deltas alone are valid only for rigid geometry.
 
 The Plugin snapshot can include the selected robot as well as environment and
 Task-bound objects. Its `robot_entity_id` and attachment set tell the Planner
@@ -181,9 +196,11 @@ world, root revision and pose, collision policy, and backend filter config.
 
 ## Navigation boundary
 
-The canonical UniSolver source remains the 3D `CollisionWorld`. Projection,
-height filtering, rasterization, inflation and footprint policy belong to the
-navigation solver layer. The `fastsim_navigation` backend accepts
-`NavigationCostmap` as its current public solver input; the upstream navigation
-adapter produces it. A future direct 3D input may be added to that backend
-without moving projection into `fastsim_plugin_mission.task.unisolver.core`.
+The canonical UniSolver 3D environment type remains `CollisionWorld` for
+backends that consume a 3D world. The `fastsim_navigation` backend instead
+accepts `NavigationCostmap`, footprint, start/goal, and revisions as its
+navigation-only public solver input. Projection, vertical-envelope filtering,
+rasterization, fixed footprint envelope, and bounded-map policy belong to the
+upstream Mission navigation adapter, not to the concrete solver and not to
+`fastsim_plugin_mission.task.unisolver.core`. A future direct 3D navigation
+input may be added without duplicating an authoritative world model.

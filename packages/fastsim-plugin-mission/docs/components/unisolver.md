@@ -50,8 +50,153 @@ translated into `SolverSessionError`.
 
 cuRobo currently accepts only empty attachment state and does not advertise
 `world.attachment_control`; non-empty attachment contexts fail explicitly.
-Task-integrated navigation execution is also held back until its command path
-can preserve `NavigationPath` rather than pretending base poses are joints.
+The installed FastSim Plugin routes either a Navigation Motion or a Joint
+Motion's `solver_profile` through this Task-owned session. Profiled navigation
+pushes a capture-derived navigation context and preserves the returned
+`NavigationPath` as a multi-frame `ControlTrack`; navigation without a profile
+remains the separate direct embedded-base path. The cuRobo Joint-Motion path is
+currently a same-state alignment/planning acceptance path, not an arm-command
+path.
+
+## cuRobo FastSim acceptance boundary
+
+A cuRobo profile is declared under `plugins.mission.config.solvers` with
+`backend: curobo`, `role: arm`, exactly `world_filter_radius: 3.0`, and
+`publish_model_descriptor: true`. A `JointMotion` selects that declaration by
+key through `solver_profile`; solver configuration is never embedded in
+`scenario.behavior.task`. The selected FastSim resource group must exactly
+match the model descriptor's ordered cspace. `PoseMotion` is rejected because
+the public Plugin adapter does not map it into the cuRobo v2 pose API.
+
+The G2 matrix contains exactly `split_left.yml`, `split_right.yml`,
+`whole_body_left.yml`, and `whole_body_right.yml`. The split models have eight
+planned axes; the whole-body models have an effective native twelve-axis
+upper-body layout (five body plus seven arm) after the lock overlay. A raw
+cspace-list length in the source YAML is not an accepted planner layout.
+For either whole-body model, `CuroboConfig.locked_joints` explicitly sets the
+three mobile x/y/yaw joints to `0.0` and the selected gripper leader to `-0.7`.
+The overlay wins over a same-name `lock_joints` value in the robot YAML. An
+overlay name outside cspace is accepted only when the resolved URDF proves that
+it is a non-fixed, non-mimic movable joint reachable from the configured
+`base_link`; fixed, mimic, unreachable, misspelled, or unresolved names fail
+closed. The resulting effective native whole-body descriptor is exactly twelve
+axes.
+
+Before geometry resources are resolved or a collision world is materialized,
+Mission reads the backend-authored, sorted effective file-plus-overlay lock map
+through `UniSolverSession`. Every named joint must close exactly through the
+captured catalog and physical state, with the configured position, zero
+velocity, and an SI `m`/`rad` position unit. If mobile axes occur in that map,
+all three must be present in x/y/yaw order, use `(m, m, rad)`, and be exactly
+zero. Success immediately publishes `mission.curobo.locked_state.verified`
+with the capture identity, effective locked-joint IDs/digest, and frozen-carrier
+IDs/units/digest. The selected solver trajectory contains only its native model
+axes, and no base control is submitted.
+
+Split models use captured `mobile_base_link` as root; whole-body models use
+captured `base_link`. A non-zero world root pose remains a frame fact, while a
+whole-body embedded carrier remains exactly zero. All four acceptance profiles
+use a frozen carrier and submit no physical base control. The current production
+path does not admit an already-moved embedded carrier, periodic carrier lift, or
+any non-same-state arm command, and it does not call the generic periodic
+projection/restoration path. Unit tests around `-pi`/`+pi` or complete turns
+therefore do not claim those capabilities for Mission runtime.
+
+One collision-aware planning capture supplies the full eligible `COLLISION`
+set from FastSim's public composed-Stage collision capture after collision
+filtering and robot/attached-payload exclusion. This is not a legacy `UsdHelper`
+Stage scan. The capture adapter deliberately performs no 3 m spatial prefilter. The cuRobo world
+materializer admits a collider exactly when its conservative shape bound
+intersects the closed 3D ball of radius 3 m around the captured robot root. Its
+`admitted_obstacle_ids` and `excluded_obstacle_ids` must be disjoint and close
+exactly over the captured expected IDs; the admitted IDs must also exactly
+match the materialized mesh facts.
+
+cuRobo v2 does not load analytic primitive buckets in this Scene path. Cuboids
+remain native; spheres, cylinders, and capsules are materialized as
+deterministic conservative outer triangle meshes, not shrinking inscribed
+approximations. Per-`collision_id` native-mesh signatures force a solver/Warp
+cache rebuild when shape content, scale, or source changes, while pose-only
+updates reuse the mesh. Alignment first synchronizes and attests the native
+materialization, then a Mission-private, version-pinned checker-data adapter
+freezes the same solver's active slots and Warp BVH into Mission-owned
+projections. No cuRobo snapshot type crosses the backend boundary, and
+`CollisionWorld` remains the central representation.
+
+Before every `plan_cspace` call, Mission compares the captured world with
+native cuRobo facts. Model/layout identity and the ordered joint-state digest
+must match exactly. Fixed, non-configurable thresholds are:
+
+| Fact | Position/center/vertex | Orientation/radius |
+| --- | ---: | ---: |
+| robot root | 1 µm | 1 µrad |
+| FK links | 2 mm | 0.5 degrees |
+| 154 G2 collision spheres | 2 mm | 1 µm radius |
+| admitted obstacle meshes | 1 mm symmetric nearest surface | exact ID/source-asset digest; loaded local surface at 1 µm per coordinate; pose translation at a per-object float32 ULP bound and angle at 1 µrad |
+
+Oriented triangle-surface identity uses float32 coordinates quantized to 1 µm.
+It canonicalizes only cyclic vertex rotations, sorts the triangle set, and
+ignores vertex IDs, face order, same-winding duplicate faces, and
+collision-degenerate faces. Reversed winding remains distinct because collision
+sign can depend on it. CuRobo `process=True` may merge duplicate vertices or
+reindex faces within the fixed per-coordinate 1 µm local attestation bound;
+larger surface changes fail closed. The loaded world `content_sha256` remains
+actual-checker evidence. Its difference from the source-world digest and raw
+indexed-topology differences are diagnostics; the symmetric 1 mm world-space
+nearest-surface gate remains blocking.
+
+For each loaded obstacle, the pose translation gate is L-infinity distance at
+`32 * float32_ulp(max(1 m, max(abs(expected_position))))`; it uses one scale for
+the complete position vector, including axes near zero. The 1 µrad orientation
+gate is unchanged. Every alignment event retains separate per-sample
+p50/p95/p99/max translation errors, axis/L2/angle maxima, bound range, and the
+worst object's delta, scale, float32 ULP, multiplier, and resulting bound.
+
+Any missing fact or threshold violation rejects the Motion before planning.
+Every sample is published as `mission.curobo.alignment.sample`, rendered through
+the public visualization service as world-coordinate roots, captured/materialized
+meshes, cuRobo spheres, and link-error segments, and reported in the
+`mission.curobo.alignment` metric series. The transition-only alarm rejects
+immediately and reports recovery only after three consecutive accepted samples.
+
+After the private adapter freezes loaded-checker facts into Mission-owned
+projections, Mission also writes a one-shot
+`mission.curobo.alignment.artifact`. Its atomically published directory contains
+a complete binary PLY (float64 world vertices, exact triangle indices, and a
+per-face object index), an object/range manifest, and a deterministic filled
+surface PNG. The manifest records both source-asset `mesh_sha256` and recomputed
+world-projection `content_sha256` values. The event, manifest, PLY, preview, and
+alignment report share the `curobo-loaded-collision-checker` source and the same
+aggregate obstacle-content digest.
+
+FastSim's public composed-Stage collision capture and the world passed to cuRobo
+are complete indexed triangle surfaces, not line meshes. Final geometry evidence
+is read from the actual loaded collision checker rather than reconstructed from
+the materializer input. Lines exist only at the public debug
+transport boundary because the available primitive is `LINE_LIST`. Each sampled
+triangle is encoded as a closed ordered three-edge loop, with the same
+deterministic `geometry_id`/triangle-index sample used for the FastSim and
+cuRobo layers. This replaces the former independent edge sampling that could
+create a false visual offset. This bounded public overlay is live diagnostics
+only. Offline acceptance validates oriented triangle-surface content digests
+over the complete PLY and uses the artifact's filled-surface PNG; raw PLY
+topology is diagnostic and it never substitutes the sampled `LINE_LIST` image
+for the loaded collision checker.
+
+An accepted same-state `JointMotion` still calls the real cuRobo v2
+`plan_cspace`; every returned waypoint must remain at the captured state.
+Mission then records validation success without submitting a control chunk. A
+non-same-state request is planned but rejected afterward because FastSim does
+not yet expose a sealed arm-trajectory admission contract. No arm control is
+submitted on that path.
+
+The checked-out third-party cuRobo dependency now uses Warp 1.13's public
+`wp.device_from_torch` API in place of legacy
+`wp.torch.device_from_torch` calls. CPU and real-CUDA mesh-cache regressions pass,
+so that specific dependency boundary is repaired in the current checkout. This
+is not a claim that the complete eight-case G2 acceptance matrix passes end to
+end. OBB conversion, disabling mesh collision, or silently dropping meshes
+would still weaken the accepted collision contract and remain unsupported.
 
 ## Navigation backend
 
@@ -59,7 +204,7 @@ Install Mission with the native navigation solver, for either a regular or an
 editable installation:
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.8'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.9'
 python -m pip install -e '.[navigation]'
 ```
 
@@ -67,20 +212,16 @@ The registry id is `fastsim_navigation`; it advertises
 `navigation.path_planning`. A complete Result-based example is in
 [navigation interface](../interfaces/navigation.md).
 
-## Real cuRobo smoke test
+## Real cuRobo acceptance entry point
 
-From the repository root, install the project and use the Franka asset
-configuration to call the registry outside the repository and verify FK, IK,
-MotionGen, and final-pose FK:
+The supported installed-path acceptance is the companion FastSim-Demo
+`task/scenario_type_1/1b/run-curobo-alignment.yaml`, driven by
+`curobo_alignment_observer.py`; its colocated `CUROBO-ALIGNMENT.md` contains the
+exact `isaac6` command, dependency-compatibility boundary, and evidence status. This path is the
+source of Run-level evidence because it uses public planning capture, Mission's
+fixed alignment gate, public visualization, and the real v2 cspace planner.
 
-```bash
-python -m pip install -e . --no-deps
-cd /tmp
-python /path/to/repository/examples/real_user_smoke.py
-```
-
-The script emits staged JSON and exits nonzero if IK or planning fails, the
-trajectory start is inconsistent, or the final position error exceeds 1 mm.
-Override the robot configuration with `--robot-config` when needed.
-Use `--root-x 10` to exercise the world-to-cuRobo origin conversion with a
-non-identity robot root.
+Direct construction through `examples/real_user_smoke.py` is an internal
+backend-development probe. It exercises additional pose/IK surfaces that the
+installed FastSim Plugin does not route and is not evidence for arm control
+admission or the G2 world-alignment acceptance.

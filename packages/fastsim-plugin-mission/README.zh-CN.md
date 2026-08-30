@@ -6,14 +6,17 @@ FastSim Mission 是一个可独立安装的 FastSim `control_producer` 插件。
 FastSim 公共 `scenario.read` 服务读取不可变 Scenario，接纳
 `scenario.behavior.task`，并通过公共 scoped 服务提交有界控制。连贯的实时 world
 capture 必须显式开启，因此默认 direct-joint 路径不会承担 planning 或碰撞几何
-capture 的额外开销。
+capture 的额外开销。但任何带 `solver_profile` 的 Motion 都会强制使用
+collision-aware planning capture。带 profile 的导航会在提交控制轨迹前使用 FastSim
+标准 strict revalidation；当前带 profile 的 cuRobo 手臂路径只提供下述验收边界。
 
 distribution 为 `fastsim-plugin-mission`，组件 URI 为
 `plugin://fastsim/mission`。wheel 只发布 Core 要求的两组 entry point：
 `fastsim.components` 与 `fastsim.plugins`。
 
-Task 持有的求解器在 Mission 插件私有 `config.solvers` mapping 中声明。原生导航
-backend 默认允许后退和原地旋转，因此通常不需要调整参数：
+Task 持有的求解器在 Mission 插件私有
+`plugins.mission.config.solvers` mapping 中声明。原生导航 backend 默认允许后退和
+原地旋转，因此通常不需要调整参数：
 
 ```yaml
 plugins:
@@ -27,7 +30,27 @@ plugins:
           config: {}
 ```
 
-需要接规划器或验收公共合同时，可显式开启可选 world-capture 路径：
+Motion 通过 key 选择该声明；目标是 captured world frame 下的绝对位姿：
+
+```yaml
+scenario:
+  behavior:
+    task:
+      - name: navigate
+        type: navigate
+        robot: mobile_robot
+        motions:
+          navigate:
+            kind: navigation
+            solver_profile: navigation
+            pose: {x: 4.85, y: 2.30, yaw: 0.0}
+```
+
+不存在导航 world 配置块。Mission 通过固定运行时策略从 captured world 派生机器人
+垂向碰撞区间、costmap 尺寸、栅格化、footprint、时间参数化与 debug 输出；不存在
+floor、costmap 或 footprint YAML。
+
+若要诊断 direct Motion 或验收公共合同，仍可显式开启可选 world-capture 路径：
 
 ```yaml
 plugins:
@@ -39,11 +62,168 @@ plugins:
         geometry: true
 ```
 
-开启后，每个 Motion 都通过 FastSim 公共 `PluginClient` 捕获实时关节、entity、link、
-articulation 和 frame 状态。`geometry: true` 还会捕获几何变换，并以有界 bytes 解析
-所有摘要固定的资源。提交现有 direct joint Motion 前会重新验证同一个一次性 capture；
-reset 或 world change 会 fail closed，不会提交旧命令。该接线不是 motion solver，也不会
-伪装成 solver。
+开启后，每个 direct Motion 都通过 FastSim 公共 `PluginClient` 捕获实时关节、entity、link、
+articulation 和 frame 状态。`geometry: true` 还会捕获几何变换，并通过公共 batch 契约
+以有界 bytes 解析摘要固定的资源。提交现有 direct joint Motion 前会重新验证同一个一次性 capture；
+reset 或 world change 会 fail closed，不会提交旧命令。控制器收敛后，Mission 会再获取
+一个 static capture，验证最终关节状态，并把观测值提交为下一 Motion 的内部状态。
+该可选设置不会选择 solver，也不能关闭带 profile Motion 所必需的 capture。
+
+## 带 profile 的原生导航
+
+每个带 profile 的 Navigation Motion 规划前，Mission 都会获取一次连贯的
+collision-aware planning capture（`C0`）。它选择能与运动机器人相互碰撞的真实
+`collision` geometry，从障碍物集合中剔除目标机器人及其 attached payload，并
+从它们完整的 captured collision assembly 派生 world-Z 查询区间。下界增加 0.1 mm
+contact epsilon 以剔除支撑地板，上界增加 5 cm 余量；只有与该区间严格正重叠的障碍物
+才会投影并栅格化为有界二维 `NavigationCostmap`。目标机器人的真实 collider 与 attached
+payload collider 则转换到机器人局部坐标，组成 `MultiPolygonFootprint`。实际 moving
+`COLLISION` 集合中的每个 polygon 在投影后都会与轴对齐的 5 mm 正方形执行精确
+Minkowski sum，形成固定的 5 mm L∞ 安全包络；这是 Mission 运行时策略，不是配置字段。
+
+Mission 通过 FastSim `0.1.0a19` 的公共 batch geometry resolve/read 契约获取由摘要固定
+的 mesh resource。catalog 提供 identity、provenance、schema、byte size 与 digest 证据，
+不提供 Mission 专用的 `local_bounds` 字段。Mission 校验规范化 resource bytes，解析受
+支持的 mesh schema，并在自身内部计算投影和保守筛选所需的局部 bounds。校验后的原始
+payload 存入有界 digest-keyed LRU。FastSim `0.1.0a19` 每次 capture 仍会发布完整 coherent
+catalog、transforms、resource refs 与动态状态。独立的 `scene.geometry@2` API 已支持按 ID
+读取 transform 与有界 delta，但当前导航链没有订阅该服务。Mission 按 ID 消费 capture 事实，
+而不变刚体 mesh payload 只会按缓存
+`resolution_key` resolve/read 一次；冷缓存且被选中的障碍在同一次 decode 中完成 metadata 与栅格化，展开后的
+Python mesh 不会常驻。Mission 还会按 canonical entity ID 从 locked Scenario 一次读取
+entity-root scale，与 capture 中 collider scale 相乘，并一致处理 local/compound offset；
+因此缩放后的 Scene object 无需新增导航 scale 或 bounds 字段即可正确投影。非均匀 root
+scale 会 fail closed，避免静默引入 shear。这些策略不会修改 FastSim、UniRoboSim、solver
+或 YAML 契约。
+
+Mission 把这些不可变值推入选中的 `fastsim_navigation` session，并调用 Hybrid A*
+规划器。返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
+压缩成一个 base-joint target。segment 速度上限与 `motion_duration_s` 共同确定最小
+间隔；Mission 从公共 target descriptor 读取 `max_command_rate_hz`，并在内部把间隔向上
+取整为 cadence 的整数倍，不依赖公共 cadence helper，也不需要新增时序配置。
+
+规划与 debug 生成完成后，Mission 获取 fresh collision-aware handoff capture（`C1`），
+立即调用公共标准 strict revalidation。成功后得到 validated `C2` capture 与一次性公共
+`PlanningSubmissionHandle`。Mission 把 world path 重锚到真实 `C2` embedded-base 状态并
+保留 raw yaw winding，在原 `C0` costmap 上验证完整路径，再利用 immutable-payload cache
+与公共 `C2` batch lease 针对实际 submission path 执行 focused `C0`→`C2` delta 检查。
+
+focused evidence 为 current 时，Mission 将精确 `ControlChunk` 封闭绑定到 `C2`
+dependency/observation，并携带一次性 handle 通过公共 scoped control session 直接提交。
+导航链不使用 Easy 私有接口、自定义 revalidation callback 或借用的 validation candidate。
+strict `CAPTURE_STALE` 或 authority admission 的纯 freshness 拒绝会在有界次数内重取
+`C1`/`C2` 并复用同一 plan；只有 focused stale 才从新 `C0` 重建实时地图、footprint、
+Hybrid A* 路径、timeline 与 debug 证据。其他 resource、contract、solver、authority、
+validation 或 control failure 均 fail closed。所有 capture/resource lease 会在每条退出
+路径关闭，Task 持有的 solver session 则在 run 终态关闭。规划、debug 生成、有界整轮
+重试与控制器收敛共同受一个端到端 `motion_timeout_s` 约束。
+
+FastSim `0.1.0a19` 的 strict revalidation 会比较完整 planning publication；
+`expected_motion_entities` 不会缩小该比较范围。如果无关事实在每次 handoff 都持续超出
+容差，Mission 会在有界重试后 fail closed，且不会提交控制；选择性 geometry 读取不能
+替代一次性 authority seal。
+
+每次完整规划尝试都会在请求 fresh `C1` 前原子写入独立 PNG，并立即发布
+`mission.navigation.debug.attempt`（`final: false`），因此 stale 或被拒绝的尝试也保留
+可定位证据。提交成功后，`mission.navigation.debug` 为同一文件发布最终证据
+（`final: true`）。两个事件都报告绝对路径、SHA-256、byte size、图像尺寸及 map/path
+revision。黑色表示 lethal obstacle occupancy；青色轮廓是沿路径抽样的机器人 footprint，
+不是障碍物重影或运动历史轨迹。PNG 内嵌 metadata 包含 costmap origin、resolution、width
+与 height。路径为
+`<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
+（常见 Linux 环境中 `<tempdir>` 为 `/tmp`）。debug 在 `C1` capture 之前完成，不占用
+fresh `C1`/`C2` handoff window；写图仍是无配置开关的强制、原子证据步骤。
+
+## 带 profile 的 cuRobo 手臂对齐
+
+FastSim cuRobo adapter 当前只接纳指定 arm-role solver profile 的 `JointMotion`。
+solver 声明位于 `plugins.mission.config.solvers`；Scenario Motion 只包含用于选择声明的
+`solver_profile` key。`PoseMotion` 会在 admission 阶段被拒绝，不会路由到 cuRobo v2
+pose API。
+
+每个带 profile 的手臂 Motion 都会获取一次完整 collision-aware capture，并从中派生
+world collision set、captured joints 与 solver root。root 来自 solver model 物理根 link
+在 capture 中的 world pose；G2 split model 使用 `mobile_base_link`，whole-body model 使用
+`base_link`，不会假定 Scenario pose 或 entity-root pose。cuRobo 接收 robot-root 坐标下的
+world，因此 solver 内部 base 原点为 `(0, 0, 0)`。这个原点只是 frame normalization，
+不是控制命令：base axis 会从 solver trajectory 排除，也绝不下发。
+
+whole-body profile 通过公共 `locked_joints` overlay 把 mobile x/y/yaw 精确设为零，并把
+所选 gripper leader 设为 `-0.7`，得到最终有效的原生十二轴 upper-body model（五个 body
+关节加所选侧七轴手臂链）。验收 layout 以 backend 解析 overlay 后的 descriptor 为准，
+不会把 source YAML 中 raw cspace 声明的长度当作规划轴数。overlay 会覆盖 file 中的同名
+lock；cspace 外名称必须是 resolved URDF 中从 configured root 可达、非 fixed、无 mimic
+的独立关节。在 geometry materialization 前，Mission 会把 backend-authored 的
+file+overlay 最终锁定状态与 captured position、零 velocity 和 SI unit 精确比较，然后
+发布 `mission.curobo.locked_state.verified`。当前 production 路径仍不支持已经移动的
+embedded carrier 或 periodic carrier lift。该 Mission 手臂路径不会调用通用
+projection/restoration 的 periodic lift 或 turn 代码，因此其单测不能作为 production
+`+/-pi` 或多圈能力证据。
+
+capture 不会预先应用配置半径。它在 collision filter 与运动 robot/payload exclusion
+之后，闭合 FastSim 公开 composed-Stage collision capture 暴露的完整合格
+`COLLISION` geometry 集合；这条路径不是 legacy `UsdHelper` Stage 扫描。只有 cuRobo materializer 应用
+强制的 `world_filter_radius: 3.0`：当 collider 的 conservative shape bound 与以 captured
+robot root 为球心、半径 3 m 的闭合三维球相交时才接纳。materializer 的 admitted 与
+excluded ID 集合互斥，二者并集必须精确等于 captured expected set；不存在静默丢弃或
+第二次半径筛选。
+
+cuRobo v2 不会在这条 Scene 路径中加载 analytic primitive bucket。因此 cuboid
+保持原生 cuboid，sphere、cylinder 与 capsule 则以确定性的保守外包三角 mesh
+提交，而不是会缩小几何的内接近似。native-mesh signature 把每个 `collision_id`
+与 shape 内容、scale 和 source identity 绑定；任一项变化都会重建 cuRobo 按名称键控的
+Warp mesh cache，而只改 pose 可以复用缓存。Mission 会先同步并 attest 这份
+materialization，再由 Mission 私有、版本锁定的 checker-data adapter 冻结同一 solver 的
+active collision slot 与 Warp BVH，并立即转换成 Mission 自有的 `WorldMeshProjection`。
+任何 cuRobo snapshot 类型都不会越过 backend 边界，`CollisionWorld` 仍是规划中心数据结构。
+
+每次调用 planner 前，Mission 都执行 fail-closed 的固定 alignment gate。它比较精确的
+model/layout 与 joint-state digest、原生 FK link pose、全部配置 collision sphere，以及
+每个 admitted mesh 的 world 坐标。不可配置的阈值为：root 1 µm/1 µrad，link
+2 mm/0.5 度，sphere center/radius 2 mm/1 µm，obstacle vertex 1 mm；obstacle ID 与
+source-asset digest 必须精确相等；collision geometry 先在 materializer 与 loaded checker
+之间以每坐标 1 µm 的边界闭合 oriented float32 surface。loaded pose 的平移对每个
+obstacle 独立使用 L∞ 上界
+`32 * float32_ulp(max(1 m, max(abs(expected_position))))`，姿态角仍限制为 1 µrad。
+alignment event 会逐 sample 记录平移误差的 p50/p95/p99/max、各轴/L2/角度最大值、
+阈值范围，以及最差 object 的 delta、position scale、float32 ULP、multiplier 和最终阈值。
+vertex ID、face 顺序、同向重复面以及 cuRobo `process=True`
+的 vertex 合并不影响该 identity；反向 winding 仍不同。world-space 比较再使用对称
+1 mm nearest-surface gate。loaded world content digest 是证据；它与 source-world digest 不等及
+raw indexed-topology 差异只是 diagnostics。G2 左、右验收 profile 各包含 154 个 collision sphere 和
+八个规划 axis（七个手臂关节加对应 inner-gripper joint）。Mission 通过公共 visualization
+API 发布每个 sample 及其 overlay，并发布仅在状态转换时触发的 alarm：首次拒绝立即告警，
+连续三个 accepted sample 后才报告恢复。
+
+FastSim 公开 composed-Stage collision capture 与 materialize 给 cuRobo 的 world 都保留
+完整的索引三角 surface；送入 solver 的几何没有被转成线。最终证据来自实际
+loaded collision checker，不是用 materializer 输入重建。当前 FastSim 公共 debug primitive
+只提供 `LINE_LIST`，因此有界 overlay 会把每个被选三角形编码为按顺序闭合的
+三条边。旧 overlay 把 FastSim 与 cuRobo 的展平边流独立抽样，因此完整 mesh
+即使一致，也可能在图上显得错位。新 overlay 在两侧共用同一组确定性
+`geometry_id`/三角索引样本；该 overlay 只用于 live diagnostics。Mission 另行从
+loaded collision checker 原子发布完整 binary PLY、object manifest 和填充 PNG。
+observer 流式读取每个 PLY 顶点与面、重算 oriented triangle-surface 的
+object/集合 content digest，并以该填充 PNG 作为验收图；raw PLY topology 只用于
+diagnostics，绝不会回退到抽样线框。
+
+同状态请求通过 gate 后仍会真实调用 cuRobo v2 `plan_cspace`；Mission 校验返回的每个
+waypoint 都保持 captured state，并在不提交控制的情况下记录成功。非同状态请求也会执行
+规划，但随后 fail closed 且不提交控制，因为 FastSim 尚未提供 sealed arm-trajectory
+admission contract。
+
+配套 G2 验收矩阵精确包含四份配置：`split_left.yml`、`split_right.yml`、
+`whole_body_left.yml` 与 `whole_body_right.yml`。split profile 使用原生八轴 group；
+whole-body profile 使用上述最终有效的原生十二轴 upper-body group，并把 mobile x/y/yaw
+锁为零、把所选 inner-gripper leader 锁为 `-0.7`；Mission resource group 与最终原生
+descriptor 精确一致。四个验收 profile 都保持 frozen carrier，且不下发任何物理 base
+control。现有 `run.yaml` 仍是导航 demo，特意保持不变。当前 checkout 中的
+第三方 cuRobo 已在 Warp 1.13 兼容边界更新：旧的
+`wp.torch.device_from_torch` 调用已改用公共
+`wp.device_from_torch` API，CPU 与真实 CUDA mesh-cache 回归均已通过。这已
+解除当前 checkout 中该项具体依赖 blocker，但不等于声称 G2 八个 matrix case
+已全部端到端通过。把 Scene 转为 OBB、关闭 mesh collision 或静默丢弃 mesh 仍是
+不可接受的降级，因为它们都会削弱 collision 与 alignment contract。
 
 ## 唯一 Scenario 结构
 
@@ -76,21 +256,32 @@ FastSim 要求 `behavior` 是 mapping，并把它锁进 ExecutionPlan。Mission 
 - 正式 `prepare/start/stop/close` 生命周期；
 - 精确校验锁定的 Scenario identity，并读取 `scene`/`behavior`；
 - 使用编译期生成的动态 robot/articulation binding 与 scoped control grant；
-- 必需的 `control`、`control.targets`、`event.publish`、`scenario.read` 公共服务，以及可选的
-  `planning.capture` 依赖；
+- 必需的 `control`、`control.targets`、`event.publish`、`run.lifecycle`、
+  `scenario.read` 公共服务，以及 catalog 中可选、但在 Motion 选择 solver 后按需
+  必须可用的 `planning.capture` 与 `visualization` 依赖（带 profile 的 cuRobo 手臂
+  alignment 必须使用 `visualization`）；
 - 从锁定后的 Scenario pose 与初始关节状态建立确定性的直接 Motion 状态，并用权威
   control-session context 提交每一个 `joint.position@1`；
-- 可选的公共 planning capture：实时 joints、scene/link/articulation 状态、frames、
+- 每个 Motion 必须到达控制器收敛终态，并在 Mission 终态收尾前完成显式的 Motion 与
+  Action 后处理；
+- 公共 planning capture：包含实时 joints、scene/link/articulation 状态、frames、
   geometry transforms、有界资源读取、SHA-256 校验、revalidation 和带 planning
-  authority 的 control submission；
+  authority 的 control submission；direct Motion 可选，带 profile 的导航或手臂求解
+  则强制使用 collision-aware capture；
+- 实时 collision projection、原生 Hybrid A* 规划、确定性 debug evidence 与多帧
+  navigation control；
+- 只用于验收的带 profile cuRobo `JointMotion`：执行原生 v2 cspace 规划、固定 world
+  alignment gate 与公共 overlay，但不提交手臂控制；
 - 发布有界的进度、capture 和终态事件，供应用通过公共接口验证完成状态；
+- 通过 `run.lifecycle` 精确提交一次终态请求：所有 Action 与资源清理成功后提交成功，
+  执行无法完成时提交失败或取消；
 - 由 Host 追踪的后台执行、有界 timeout、取消与清理。
 
-当前直接 joint Motion 与直接 navigation Motion 都可以到达 control。直接导航会把
-world `x/y/yaw` 目标映射到唯一一个由 Manifest 声明的 holonomic embedded-base
-group；它不会运行避障规划。成功的 segment 会推进 Mission 内部的已命令状态，因此
-该直接路径不需要碰撞几何或 `planning.capture`。无法支持的 Task 内容会在 `prepare`
-阶段明确失败，绝不静默降级。
+joint 与 navigation Motion 都可以在不带 solver profile 时直接到达 control。直接导航
+会把 world `x/y/yaw` 目标映射到唯一一个由 Manifest 声明的 holonomic
+embedded-base group，不执行避障规划。带 profile 的导航则执行上面的 collision-aware
+Hybrid A* 链路。只有控制器已收敛并通过后处理的 segment 才会推进 Mission 内部状态。
+无法支持的 Task 内容会在 `prepare` 阶段明确失败，绝不静默降级。
 
 ## FastSim Core 尚缺的接口
 
@@ -102,19 +293,20 @@ group；它不会运行避障规划。成功的 segment 会推进 Mission 内部
 - 通用 Task/pose resource grant；
 - dynamic plugin 的 object binding。
 
-Mission 会把这些情况报告成明确的 admission failure。Pose、规划导航、规划轨迹、
-retry/rollback 与 attachment 执行，需要 Core 提供公共合同，或公共 adapter 能以同等
-provenance/authority 保证闭环后才能启用。本仓库没有修改 FastSim 源码。
+Mission 会把这些情况报告成明确的 admission failure。Pose、sealed 手臂轨迹提交、
+通用规划轨迹、retry/rollback 与 attachment mutation，需要 Core 提供公共合同，或公共 adapter 能以
+同等 provenance/authority 保证闭环后才能启用。原生带 profile 导航由 Mission 持有所
+声明的 UniSolver session，不依赖 Core planner grant。本仓库没有修改 FastSim 源码。
 
 ## 安装与验证
 
-使用 Python 3.11 或 3.12，并安装精确匹配的 FastSim：
+使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a19,<0.2` 与 Producer Kit
+`>=0.2.8,<0.3`：
 
 ```bash
-python -m pip install /path/to/fastsim-0.1.0a12-py3-none-any.whl
 python -m pip install .
 
-# 配置原生导航 backend 时一并安装。
+# 一并安装 fastsim-navigation >= 0.1.3，以使用原生 Hybrid A* 规划。
 python -m pip install '.[navigation]'
 
 fastsim plugins list examples/scenario.yaml \

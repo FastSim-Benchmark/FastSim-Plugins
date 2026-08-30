@@ -2,8 +2,10 @@
 
 FastSim Mission 以 FastSim Plugin 形式部署。与 Simulator 无关的 Task 实现位于
 `fastsim_plugin_mission.task`，私有 solver 子系统内嵌于 `fastsim_plugin_mission.task.unisolver`。当前
-`scenario.ScenarioPlugin` 入口是兼容 lifecycle；官方 SDK binding 与目标 lifecycle
-尚待完成。本文同步 Task API 继续作为内部/test 接入 seam。
+`scenario.ScenarioPlugin` 入口是兼容 lifecycle。已安装的 `MissionPlugin` 持有
+FastSim SDK lifecycle，执行状态依次为
+`READY -> RUNNING -> POSTPROCESSING -> FINALIZING -> SUCCEEDED`；取消或失败时则进入
+相应终态。本文同步 Task API 继续作为内部/test 接入 seam。
 
 核心包含严格 JSON/YAML 解码、Task admission、21 种封闭 Action recipe、
 Solver/Simulator 编排、retry/snapshot 恢复、确定性 trace 和 Task 聚合根。
@@ -73,7 +75,8 @@ Task 与 solver 的取消。
 `TaskExecutionEngine`、`SimulatorPort` 与 `SolverPort` 仅保留为迁移和测试低层
 接口。目标 FastSim 接入由
 [Plugin 契约](../interfaces/fastsim-plugin.md#fastsim-plugin-契约)中的 adapter/storage
-边界定义；具体 SDK adapter 尚未交付。
+边界定义；已安装的 Plugin 路径使用 Core 公共服务完成控制、可选 world capture、
+事件发布与 Run 结束。
 
 ## 验证
 

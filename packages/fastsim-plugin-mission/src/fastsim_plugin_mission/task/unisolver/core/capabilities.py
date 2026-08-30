@@ -13,6 +13,7 @@ class Capability(StrEnum):
     WORLD_ATTACHMENT_CONTROL = "world.attachment_control"
     WORLD_QUERY = "world.query"
     NAVIGATION_PATH_PLANNING = "navigation.path_planning"
+    NAVIGATION_PATH_VALIDATION = "navigation.path_validation"
     NAVIGATION_REALTIME_MPC = "navigation.realtime_mpc"
 
 

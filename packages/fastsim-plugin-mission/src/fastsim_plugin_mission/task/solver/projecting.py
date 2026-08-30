@@ -33,6 +33,8 @@ from fastsim_plugin_mission.task.solver.models import (
 from fastsim_plugin_mission.task.solver.projection import (
     CarrierMode,
     CompiledProjectionSpec,
+    PeriodicJointLift,
+    PeriodicTurnIntent,
     PhysicalJointTrajectory,
     ProjectionCapabilities,
     ProjectionContext,
@@ -391,7 +393,8 @@ def prepare_projection_bindings(
         if binding.definition.carrier_mode is CarrierMode.PLANNED:
             return _error(
                 ProjectingPlannerErrorCode.PLANNED_EXECUTION_UNSUPPORTED,
-                "planned carrier execution requires coordinated base and arm control",
+                "planned carrier execution requires atomic coordinated base and arm "
+                "control with authenticated periodic lift and turn intent",
                 "prepare_projection_bindings",
                 binding=key,
             )
@@ -565,8 +568,14 @@ def capture_projected_arm_inputs(
     prepared: PreparedProjectionBinding,
     source_revision: StateRevision,
     request_id: str,
+    *,
+    periodic_lifts: tuple[PeriodicJointLift, ...] = (),
 ) -> Result[ProjectedArmInputs, ProjectingPlannerError]:
-    """Capture physical facts and produce one ordinary arm planning context."""
+    """Capture physical facts and produce one ordinary arm planning context.
+
+    Periodic lifts are explicit middleware facts, never inferred from wrapped
+    simulator coordinates.
+    """
 
     key = prepared.key
     capture_result = provider.physical_planning_snapshot(
@@ -626,6 +635,7 @@ def capture_projected_arm_inputs(
         prepared.robot,
         prepared.spec,
         capabilities=prepared.capabilities,
+        periodic_lifts=periodic_lifts,
     )
     match projection_result:
         case Err(projection_error):
@@ -695,8 +705,14 @@ def capture_projected_arm_inputs(
 def restore_projected_trajectory(
     trajectory: JointTrajectory,
     inputs: ProjectedArmInputs,
+    *,
+    periodic_turns: tuple[PeriodicTurnIntent, ...] = (),
 ) -> Result[PhysicalJointTrajectory, ProjectingPlannerError]:
-    """Restore a successful ordinary solver trajectory to physical coordinates."""
+    """Restore a successful ordinary solver trajectory to physical coordinates.
+
+    Complete carrier turns require an explicit intent supplied alongside the
+    solver result; winding is never guessed from equivalent wrapped endpoints.
+    """
 
     wrapped = SolverJointTrajectory(
         request_id=inputs.restore_context.request_id,
@@ -713,6 +729,7 @@ def restore_projected_trajectory(
         wrapped,
         inputs.restore_context,
         capabilities=inputs.projection.capabilities,
+        periodic_turns=periodic_turns,
     )
     match restored_result:
         case Err(projection_error):

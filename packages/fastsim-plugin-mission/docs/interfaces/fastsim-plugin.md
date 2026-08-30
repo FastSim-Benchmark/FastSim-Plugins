@@ -1,6 +1,6 @@
 # FastSim Mission public interface
 
-This document is the authoritative integration contract for version `0.1.8`.
+This document is the authoritative integration contract for version `0.1.9`.
 Older ADRs and internal runtime documents describe imported implementation
 history; they do not add public FastSim fields or compatibility paths.
 
@@ -8,8 +8,8 @@ history; they do not add public FastSim fields or compatibility paths.
 
 | Contract | Value |
 | --- | --- |
-| Distribution | `fastsim-plugin-mission==0.1.8` |
-| Component | `plugin://fastsim/mission@0.1.8` |
+| Distribution | `fastsim-plugin-mission==0.1.9` |
+| Component | `plugin://fastsim/mission@0.1.9` |
 | Component schema | `fastsim-component/2` |
 | Runtime API | `fastsim-plugin-runtime/1` |
 | Component entry point | `fastsim.mission -> fastsim_plugin_mission.catalog:component_index` |
@@ -18,13 +18,20 @@ history; they do not add public FastSim fields or compatibility paths.
 
 The catalog requires `scene` and `behavior`, rejects `evaluation`, accepts
 dynamic robot/articulation bindings, and requires these public services:
-`control`, `control.targets`, `event.publish`, and `scenario.read`. It declares
-`planning.capture` as optional. The runtime never requests that service unless
-`config.world_capture.enabled` is true.
+`control`, `control.targets`, `event.publish`, `run.lifecycle`, and
+`scenario.read`. It declares `planning.capture` as optional at the static
+catalog boundary. The runtime requests that service when
+`config.world_capture.enabled` is true or when an admitted Navigation Motion
+names `solver_profile`. In the latter case the capture is always
+collision-aware; a missing service fails `prepare`.
 
-Mission publishes bounded `mission.motion.*`, `mission.capture.completed`, and
-`mission.completed` events. Application clients can verify ordered terminal
-completion without accessing the plugin object or a private Host handle.
+Mission publishes bounded `mission.motion.*`, `mission.capture.completed`,
+`mission.navigation.*`, and terminal Mission events. It submits exactly one idempotent
+`RunCompletionRequest` through `run.lifecycle`: `succeeded / MISSION_COMPLETED`
+after all Actions and cleanup succeed, `failed / MISSION_FAILED` after an
+execution or cleanup failure, or `cancelled / MISSION_CANCELLED` after managed
+cancellation. The Core receipt decides whether Mission won the Run completion
+race.
 
 ## Scenario input
 
@@ -52,35 +59,106 @@ Task envelope fields are not accepted.
 
 During `prepare`, Mission validates the exact `PluginBinding`, Scenario
 identity, locked `scene` and `behavior`, target grant, command-space identity,
-authored joint names, direct-navigation embedded-base declaration, and—on the
-default direct path—complete initial positions for each used target group. It
-opens no control session and captures no live state. When world capture is
-enabled, locked initial joint positions are not required because every Motion
-starts from the captured live physical state; the locked entity pose remains
-the direct-navigation origin.
+authored joint names, a unique convergent hold-capable controller,
+direct-navigation embedded-base declaration, and—on the default direct
+path—complete initial positions for each used target group. A profiled
+Navigation Motion must select an existing `config.solvers` declaration with
+role `navigation` and backend `fastsim_navigation`. Mission prepares one
+Task-owned `UniSolverSession`; it still captures no live state during `prepare`. When world
+capture is enabled or navigation is profiled, locked initial joint positions
+are not required because execution starts from captured live physical state.
 
 During `start`, one Host-owned task executes Action and Motion recipe order.
 Mission seeds each used target from the locked Scenario pose and
-`initial_state.joints`; successful segments advance that commanded state.
+`initial_state.joints`; only postprocessed segments advance that state.
 Joint Motion fills omitted joints from that state. Navigation Motion maps its
 absolute world `x/y/yaw` goal from the locked entity SE(2) origin to the
 `(m, m, rad)` embedded-base joints; this is a direct segment, not
-obstacle-aware planning. Mission then obtains an authoritative committed `ControlContext` from
-`ScopedControlSession.observe` and submits a bounded two-frame
+obstacle-aware planning, when it omits `solver_profile`. Mission then obtains an
+authoritative committed `ControlContext` from `ScopedControlSession.observe`
+and submits a bounded two-frame
 `joint.position@1` chunk through that same scoped session. The session context,
-dependency, and observation reference provide control admission authority;
-non-success terminal results fail the plugin. `stop` and `close` cancel
-outstanding work and close the scoped control session.
+dependency, and observation reference provide control admission authority.
+Every chunk uses `CONTROLLER_DONE`; a non-convergent controller is rejected at
+prepare and a non-success or non-convergence terminal result fails the plugin.
+The final observation is retained as postprocess evidence before
+`mission.motion.completed` is published. Once every Motion succeeds, Mission
+closes its control resources, publishes `mission.completed`, and only then
+requests successful Run completion. Failure and cancellation likewise publish
+their terminal event before requesting the matching Run outcome. `stop` and
+`close` cancel outstanding work, coordinate solver cancellation, and close the
+scoped control and solver sessions idempotently.
 
-With `world_capture.enabled: true`, each Motion instead acquires one coherent
+With `world_capture.enabled: true`, each direct Motion instead acquires one coherent
 public planning capture through `fastsim.plugins.easy.PluginClient`. Mission
 reads live target joints, entity/link/articulation state, and frame transforms.
 `world_capture.geometry: true` selects a collision-aware capture, reads geometry
-transforms, resolves every advertised resource through the capture lease, and
-verifies its bounded bytes against SHA-256. `PluginClient` revalidates the same
-capture and supplies the planning submission handle to control. A reset or
+transforms, batch-resolves advertised resources through the capture lease, and
+verifies bounded canonical bytes against their schema, size, and SHA-256.
+`PluginClient` revalidates the same
+capture and supplies the planning submission handle to control. After
+controller convergence, Mission acquires a second static capture, verifies the
+observed positions against `postprocess.position_tolerance_m` and
+`postprocess.position_tolerance_rad`, and commits those observed positions as
+the next Motion's state. A reset or
 world change returns a typed failure and no stale result is retried. Motions
 remain direct joint Motions; this path is acceptance wiring, not a mock solver.
+
+For every Navigation Motion with `solver_profile`, Mission forces the same
+public capture with `geometry: true`, independently of `world_capture` config.
+The capture is one coherent authority for live joints, scene state, frames,
+collision catalog, world transforms, attachment state, and digest-pinned mesh
+resources. Mission uses FastSim `0.1.0a19`'s public batch resolve/read contract,
+then privately derives mesh bounds from the verified canonical bytes; the
+catalog and YAML carry no `local_bounds` field. Mission selects
+actual `collision` entries whose collision filters
+interact with the moving geometry. The target robot and transitively attached
+payload entities are excluded from obstacles and projected from their actual
+primitive or mesh colliders into a conservative robot-local
+`MultiPolygonFootprint`. Mission derives the moving assembly's world-Z interval,
+adds the fixed 0.1 mm lower contact epsilon and 5 cm upper allowance, and
+rasterizes only obstacles with strict positive vertical overlap into a bounded
+world-frame `NavigationCostmap`. Unsupported, incomplete, stale, or
+digest-invalid geometry fails closed.
+
+Verified rigid mesh bytes are retained only in a fixed-size, digest-keyed raw
+payload LRU; expanded Python meshes are attempt-local. FastSim a19 still
+publishes the complete coherent catalog, transforms, references, and dynamic
+state on every capture. The separate public `scene.geometry@2` service supports
+ID-scoped transform reads and bounded deltas, but this navigation path does not
+request it. Mission consumes captured facts by ID, and a cache hit reuses immutable
+shape bytes instead of resolving the provider resource again. Mission also applies the locked Scenario's uniform
+entity-root scale by canonical entity ID to collider scale, local translation,
+and compound offsets. This correction and the cache are internal runtime
+policy, not additional plugin or solver configuration.
+
+Mission applies that immutable context to the selected UniSolver backend and
+calls the native FastSim-Navigation Hybrid A* implementation. The resulting
+world-frame `NavigationPath` is converted back to the manifest-declared
+embedded-base joint coordinates and time-parameterized as a bounded multi-frame
+`ControlTrack`. Full FastSim transforms use `quat_xyzw`; yaw conversion is
+normalized in SE(2). Before requesting fresh `C1`, Mission atomically writes
+each attempt's debug PNG to
+`<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
+and publishes `mission.navigation.debug.attempt` with `final: false`. Successful
+submission publishes `mission.navigation.debug` for the same file with
+`final: true`; stale attempt files remain addressable rather than being
+overwritten. Black cells are lethal obstacles, while cyan outlines are sampled
+robot footprints along the path. Embedded PNG metadata records the costmap
+origin, resolution, width, and height.
+
+After the plan is built, Mission closes `C0`, captures a fresh collision-aware
+handoff source (`C1`), and immediately calls the public standard strict
+revalidation operation. Its public revalidation lease supplies the validated
+`C2` capture and one-shot `PlanningSubmissionHandle`. Mission re-anchors from
+`C2`, validates the path against the original `C0` costmap, and uses its cache
+plus the `C2` public batch lease for a focused `C0`-to-`C2` delta check. Current
+evidence is sealed into an exact `ControlChunk` bound to the revalidation
+dependency/observation and submitted directly through the public scoped control
+session with the one-shot handle. Navigation uses no private Easy method.
+Strict or authority freshness reacquires `C1`/`C2` within a bounded same-plan
+retry; only focused stale evidence rebuilds from a new `C0`. Other failures fail
+closed.
 
 ## Fail-closed capability table
 
@@ -89,9 +167,10 @@ remain direct joint Motions; this path is acceptance wiring, not a mock solver.
 | Direct joint target | locked initial state + scoped control context + `joint.position@1` | Implemented |
 | Direct navigation target | locked entity pose + manifest-declared holonomic embedded base + `joint.position@1` | Implemented |
 | Live coherent state for direct Motion | optional `planning.capture` + public `PluginClient` revalidation | Implemented, opt-in |
-| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented, opt-in |
+| Motion completion | `CONTROLLER_DONE` + final observation + bounded postprocess | Implemented, required |
+| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented; opt-in for direct Motion, required for profiled navigation |
 | Pose/EE target | low-level command space exists, but Mission pose/resource/frame closure is incomplete | Rejected |
-| Planned navigation path | low-level command spaces exist, but Mission planning/resource closure is incomplete | Rejected |
+| Profiled native navigation path | forced collision-aware `planning.capture` + Mission projection + `fastsim_navigation` + multi-frame `ControlTrack` + revalidation | Implemented |
 | Planned trajectory | no public planner discovery/locked planner grant | Rejected |
 | Attachment mutation | no public plugin service | Rejected |
 | Snapshot retry/rollback | no public plugin checkpoint/restore service | Rejected |

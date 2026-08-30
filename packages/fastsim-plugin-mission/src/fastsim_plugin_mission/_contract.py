@@ -1,15 +1,17 @@
 """Stable installed identity for FastSim Mission."""
 
 PLUGIN_ID = "plugin://fastsim/mission"
-PLUGIN_VERSION = "0.1.8"
+PLUGIN_VERSION = "0.1.9"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 REQUIRED_SERVICE_KEYS = (
     "control",
     "control.targets",
+    "event.publish",
+    "run.lifecycle",
     "scenario.read",
 )
-OPTIONAL_SERVICE_KEYS = ("planning.capture",)
+OPTIONAL_SERVICE_KEYS = ("planning.capture", "visualization")
 
 __all__ = (
     "OPTIONAL_SERVICE_KEYS",

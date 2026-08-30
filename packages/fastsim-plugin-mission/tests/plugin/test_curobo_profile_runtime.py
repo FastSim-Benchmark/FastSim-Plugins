@@ -1,0 +1,1043 @@
+from __future__ import annotations
+
+import asyncio
+import math
+from types import SimpleNamespace
+
+import pytest
+from fastsim.api.planning import PLANNING_CAPTURE_SERVICE_ID
+from fastsim.api.visualization import VISUALIZATION_SERVICE_ID
+
+import fastsim_plugin_mission.plugin as mission_module
+from fastsim_plugin_mission.factory import plugin_factory
+from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
+from fastsim_plugin_mission.task.motions import JointMotion, MotionKind
+from fastsim_plugin_mission.task.solver import (
+    TaskSolverBackend,
+    TaskSolverConfiguration,
+    TaskSolverRole,
+)
+from fastsim_plugin_mission.task.unisolver import (
+    CollisionWorld,
+    FrameId,
+    JointTrajectory,
+    MotionPlanResult,
+    PlanStatus,
+    Pose,
+    RobotAttachmentState,
+    RobotRootState,
+)
+from fastsim_plugin_mission.task.unisolver import Err as SolverErr
+from fastsim_plugin_mission.task.unisolver import Ok as SolverOk
+from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
+    AlignmentIdentity,
+    CollisionSphereTemplate,
+    CuroboAlignmentFacts,
+    LinkPoseFact,
+    SimulationAlignmentFacts,
+    WorldCollisionSphere,
+    WorldPose,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+    CuroboCaptureProjection,
+    RobotAlignmentSource,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.config import CuroboConfig
+from tests.plugin.test_fastsim_contract import _binding, _Events, _Targets
+
+_MODEL_SHA256 = "b" * 64
+_LAYOUT_SHA256 = "c" * 64
+_ROOT_POSITION_M = (6.25, -4.5, 0.75)
+
+
+def _yaw_quaternion_wxyz(yaw: float) -> tuple[float, float, float, float]:
+    return (math.cos(yaw * 0.5), 0.0, 0.0, math.sin(yaw * 0.5))
+
+
+def _pose(
+    position_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    quaternion_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+) -> SimpleNamespace:
+    w, x, y, z = quaternion_wxyz
+    return SimpleNamespace(
+        frame_id="frame.world",
+        xyz_m=position_m,
+        quat_xyzw=(x, y, z, w),
+    )
+
+
+def _alignment_source() -> RobotAlignmentSource:
+    return RobotAlignmentSource(
+        _MODEL_SHA256,
+        _LAYOUT_SHA256,
+        "base_link",
+        ("joint1", "joint2"),
+        (CollisionSphereTemplate("base_link/sphere_0", "base_link", (0.0, 0.0, 0.0), 0.1),),
+    )
+
+
+def _planning(
+    target,
+    *,
+    arm_positions: tuple[float, float] = (0.4, 0.5),
+    carrier_position: tuple[float, float, float] = (6.25, -4.5, math.pi - 1.0e-8),
+    root_yaw: float | None = None,
+    carrier_units: tuple[str, str, str] = ("m", "m", "rad"),
+    carrier_velocities: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    gripper_position: float = -0.7,
+    gripper_velocity: float = 0.0,
+) -> SimpleNamespace:
+    root_quaternion = _yaw_quaternion_wxyz(
+        carrier_position[2] if root_yaw is None else root_yaw
+    )
+    joints = (
+        SimpleNamespace(
+            authored_name="base_x", joint_id="canonical.base_x", position_unit="m"
+        ),
+        SimpleNamespace(
+            authored_name="joint2", joint_id="canonical.joint2", position_unit="rad"
+        ),
+        SimpleNamespace(
+            authored_name="base_yaw", joint_id="canonical.base_yaw", position_unit="rad"
+        ),
+        SimpleNamespace(
+            authored_name="base_y", joint_id="canonical.base_y", position_unit="m"
+        ),
+        SimpleNamespace(
+            authored_name="joint1", joint_id="canonical.joint1", position_unit="rad"
+        ),
+        SimpleNamespace(
+            authored_name="gripper_leader",
+            joint_id="canonical.gripper_leader",
+            position_unit="rad",
+        ),
+    )
+    scene_state = SimpleNamespace(
+        sequence=7,
+        world_revision=7,
+        catalog_revision=3,
+        attachment_revision=2,
+        entity_states=(
+            SimpleNamespace(
+                entity_id="robots.arm",
+                pose=_pose(_ROOT_POSITION_M, root_quaternion),
+            ),
+        ),
+        link_states=(
+            SimpleNamespace(
+                link_id="links.arm.base",
+                pose=_pose(_ROOT_POSITION_M, root_quaternion),
+            ),
+        ),
+        articulation_states=(
+            SimpleNamespace(
+                entity_id="robots.arm",
+                joint_ids=(
+                    "canonical.base_x",
+                    "canonical.joint2",
+                    "canonical.base_yaw",
+                    "canonical.base_y",
+                    "canonical.joint1",
+                    "canonical.gripper_leader",
+                ),
+                positions=(
+                    carrier_position[0],
+                    arm_positions[1],
+                    carrier_position[2],
+                    carrier_position[1],
+                    arm_positions[0],
+                    gripper_position,
+                ),
+                velocities=(
+                    carrier_velocities[0],
+                    0.02,
+                    carrier_velocities[2],
+                    carrier_velocities[1],
+                    0.01,
+                    gripper_velocity,
+                ),
+                position_units=(
+                    carrier_units[0],
+                    "rad",
+                    carrier_units[2],
+                    carrier_units[1],
+                    "rad",
+                    "rad",
+                ),
+            ),
+        ),
+        attachments=(),
+    )
+    return SimpleNamespace(
+        capture_id="capture-curobo-same-state",
+        generation=1,
+        profile="collision-aware",
+        publication=SimpleNamespace(sim_tick=7),
+        targets=(target.descriptor,),
+        scene_catalog=SimpleNamespace(
+            articulations=(SimpleNamespace(entity_id="robots.arm", joints=joints),),
+        ),
+        scene_state=scene_state,
+        frame_transforms=(),
+        geometry_catalog=SimpleNamespace(geometry_revision=5),
+        geometry_transforms=SimpleNamespace(transform_revision=6, transforms=()),
+        geometry_resources=(),
+    )
+
+
+def _projection(
+    source: RobotAlignmentSource,
+    *,
+    carrier_yaw: float = math.pi - 1.0e-8,
+) -> CuroboCaptureProjection:
+    frame = FrameId("frame.world")
+    root_quaternion = _yaw_quaternion_wxyz(carrier_yaw)
+    root = RobotRootState(
+        "robots.arm",
+        Pose(frame, _ROOT_POSITION_M, root_quaternion),
+        revision=7,
+    )
+    identity = AlignmentIdentity(frame.value, source.model_sha256, source.joint_layout_sha256)
+    root_pose = WorldPose(_ROOT_POSITION_M, root_quaternion)
+    simulation = SimulationAlignmentFacts(
+        identity=identity,
+        joint_state_sha256="d" * 64,
+        solver_root_world_pose=root_pose,
+        link_world_poses=(LinkPoseFact("base_link", root_pose),),
+        sphere_templates=source.sphere_templates,
+        expected_obstacle_ids=(),
+        obstacle_meshes=(),
+    )
+    return CuroboCaptureProjection(
+        CollisionWorld.empty(frame, revision=7),
+        root,
+        RobotAttachmentState.empty("robots.arm", revision=7),
+        simulation,
+        (),
+        (),
+    )
+
+
+def _curobo_facts(
+    source: RobotAlignmentSource,
+    root_pose: WorldPose,
+) -> CuroboAlignmentFacts:
+    identity = AlignmentIdentity("frame.world", source.model_sha256, source.joint_layout_sha256)
+    return CuroboAlignmentFacts(
+        identity=identity,
+        joint_state_sha256="d" * 64,
+        solver_root_world_pose=root_pose,
+        link_world_poses=(LinkPoseFact("base_link", root_pose),),
+        collision_spheres=(
+            WorldCollisionSphere(
+                "base_link/sphere_0",
+                "base_link",
+                root_pose.position_m,
+                0.1,
+            ),
+        ),
+        obstacle_meshes=(),
+        admitted_obstacle_ids=(),
+        excluded_obstacle_ids=(),
+    )
+
+
+class _Lease:
+    expires_at_monotonic_ns = 10**18
+
+    def __init__(self, planning) -> None:
+        self.view = planning
+        self.closed = False
+
+    async def heartbeat(self) -> int:
+        return self.expires_at_monotonic_ns
+
+    async def resolve_resource(self, ref, *, timeout=None):
+        raise AssertionError((ref, timeout))
+
+    async def resolve_many(self, refs=None, *, timeout=None):
+        raise AssertionError((refs, timeout))
+
+    async def revalidate(self, *, expected_motion_entities=(), timeout=None):
+        raise AssertionError((expected_motion_entities, timeout))
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _PlanningService:
+    service_id = PLANNING_CAPTURE_SERVICE_ID
+
+    def __init__(self, lease: _Lease) -> None:
+        self.lease = lease
+        self.calls: list[tuple[str, bool | None, float | None]] = []
+
+    async def capture(self, *, session_id: str, geometry=None, timeout=None):
+        self.calls.append((session_id, geometry, timeout))
+        return self.lease
+
+
+class _Visualization:
+    service_id = VISUALIZATION_SERVICE_ID
+
+    def __init__(self) -> None:
+        self.primitives = ()
+        self.metrics = []
+        self.events = []
+
+    def publish(self, primitives, **_kwargs):
+        self.primitives = tuple(primitives)
+        return SimpleNamespace(
+            accepted_count=len(self.primitives),
+            dropped_count=0,
+            budget_exceeded=False,
+            sink_failures=(),
+        )
+
+    def metric(self, series_id, value, **kwargs):
+        self.metrics.append((series_id, value, kwargs))
+        return SimpleNamespace(series_id=series_id)
+
+    def event(self, event_id, message, **kwargs):
+        self.events.append((event_id, message, kwargs))
+        return SimpleNamespace(event_id=event_id)
+
+
+class _SolverSession:
+    def __init__(
+        self,
+        source: RobotAlignmentSource,
+        root_pose: WorldPose,
+        *,
+        failure: bool = False,
+    ) -> None:
+        self.source = source
+        self.root_pose = root_pose
+        self.failure = failure
+        self.contexts = []
+        self.requests = []
+        self.alignment_requests = []
+        self.trajectories = []
+        self.calls = []
+        self.locked_joint_positions: tuple[tuple[str, float], ...] = ()
+
+    def arm_alignment_source(self, profile):
+        assert profile == "left_curobo"
+        self.calls.append("alignment_source")
+        return SolverOk(self.source)
+
+    def arm_locked_joint_positions(self, profile):
+        assert profile == "left_curobo"
+        return SolverOk(self.locked_joint_positions)
+
+    def apply_arm_context(self, profile, context):
+        self.calls.append("apply_context")
+        self.contexts.append((profile, context))
+        return SolverOk(None)
+
+    def plan_to_joints(self, profile, request):
+        self.calls.append("plan_to_joints")
+        self.requests.append((profile, request))
+        if self.failure:
+            return SolverErr(SimpleNamespace(message="cspace failed", backend_code="infeasible"))
+        trajectory = JointTrajectory(
+            request.start_state.frame_id,
+            request.start_state.joint_names,
+            (request.start_state.position, request.goal_state.position),
+            dt=0.1,
+        )
+        self.trajectories.append(trajectory)
+        return SolverOk(MotionPlanResult(PlanStatus.SUCCESS, trajectory))
+
+    def capture_arm_alignment_facts(self, profile, request, simulation):
+        self.calls.append("capture_alignment_facts")
+        self.alignment_requests.append((profile, request, simulation))
+        return SolverOk(_curobo_facts(self.source, self.root_pose))
+
+
+class _BaseAxisTrajectorySolverSession(_SolverSession):
+    def plan_to_joints(self, profile, request):
+        self.calls.append("plan_to_joints")
+        self.requests.append((profile, request))
+        return SolverOk(
+            MotionPlanResult(
+                PlanStatus.SUCCESS,
+                JointTrajectory(
+                    request.start_state.frame_id,
+                    (*request.start_state.joint_names, "base_x"),
+                    (
+                        (*request.start_state.position, 0.0),
+                        (*request.goal_state.position, 0.0),
+                    ),
+                    dt=0.1,
+                ),
+            )
+        )
+
+
+def _target(
+    arm_positions: tuple[float, float] = (0.4, 0.5),
+) -> mission_module._MissionTargetState:
+    descriptor = _Targets().descriptors[0]
+    return mission_module._MissionTargetState(
+        actor="arm",
+        entity_id="robots.arm",
+        group="arm",
+        controller_id="joint.passthrough@1",
+        command_space_id="joint.position@1",
+        joint_ids=("joint1", "joint2"),
+        positions=arm_positions,
+        position_units=("rad", "rad"),
+        descriptor=descriptor,
+        spawn_xyz_m=(0.0, 0.0, 0.0),
+        spawn_yaw=0.0,
+    )
+
+
+async def _configured_plugin(
+    monkeypatch,
+    tmp_path,
+    *,
+    arm_positions: tuple[float, float] = (0.4, 0.5),
+    carrier_position: tuple[float, float, float] = (6.25, -4.5, math.pi - 1.0e-8),
+    root_yaw: float | None = None,
+    carrier_units: tuple[str, str, str] = ("m", "m", "rad"),
+    carrier_velocities: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    gripper_position: float = -0.7,
+    gripper_velocity: float = 0.0,
+    locked_joints: dict[str, float] | None = None,
+    failure: bool = False,
+):
+    plugin = plugin_factory().create(_binding())
+    target = _target(arm_positions)
+    planning = _planning(
+        target,
+        arm_positions=arm_positions,
+        carrier_position=carrier_position,
+        root_yaw=root_yaw,
+        carrier_units=carrier_units,
+        carrier_velocities=carrier_velocities,
+        gripper_position=gripper_position,
+        gripper_velocity=gripper_velocity,
+    )
+    lease = _Lease(planning)
+    source = _alignment_source()
+    projection = _projection(
+        source,
+        carrier_yaw=carrier_position[2] if root_yaw is None else root_yaw,
+    )
+    solver = _SolverSession(
+        source,
+        projection.simulator_alignment.solver_root_world_pose,
+        failure=failure,
+    )
+    service = _PlanningService(lease)
+
+    async def capture_projection(*args, **kwargs):
+        assert [topic for topic, _ in plugin._events.events] == [
+            "mission.curobo.locked_state.verified"
+        ]
+        assert args[0] is planning
+        assert args[1] is lease
+        assert kwargs["robot_entity_id"] == "robots.arm"
+        assert kwargs["alignment_source"] is source
+        assert kwargs["timeout"] == 30.0
+        return projection
+
+    monkeypatch.setattr(mission_module, "capture_curobo_projection", capture_projection)
+    plugin._planning = service
+    plugin._session = SimpleNamespace(session_id="session-curobo")
+    plugin._solver_session = solver
+    locks = dict(locked_joints or {})
+    solver.locked_joint_positions = tuple(sorted(locks.items()))
+    plugin._solver_configuration = TaskSolverConfiguration(
+        solvers=(
+            TaskSolverBackend(
+                key="left_curobo",
+                backend="curobo",
+                role=TaskSolverRole.ARM,
+                config=CuroboConfig(
+                    robot_config={
+                        "robot_cfg": {
+                            "kinematics": {
+                                "base_link": "base_link",
+                                "cspace": {"joint_names": ["joint1", "joint2"]},
+                            }
+                        }
+                    },
+                    locked_joints=locks,
+                ),
+            ),
+        ),
+        profiles=(),
+    )
+    plugin._embedded_base_contracts = {
+        "robots.arm": mission_module._EmbeddedBaseContract(
+            ("base_x", "base_y", "base_yaw"),
+            ("m", "m", "rad"),
+        )
+    }
+    plugin._curobo_mesh_root = tmp_path / "meshes"
+    plugin._curobo_artifact_root = tmp_path / "artifacts"
+    plugin._entity_scales = NavigationEntityScales({"robots.arm": 1.0})
+    plugin._events = _Events()
+    plugin._visualization = _Visualization()
+    return plugin, target, lease, service, solver
+
+
+@pytest.mark.parametrize(
+    ("arm_positions", "carrier_position"),
+    (
+        ((0.4, 0.5), (6.25, -4.5, math.pi - 1.0e-8)),
+        ((-0.7, 1.2), (6.25, -4.5, -math.pi + 1.0e-8)),
+    ),
+    ids=("positive-pi-boundary", "negative-pi-boundary"),
+)
+def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_alignment(
+    monkeypatch,
+    tmp_path,
+    arm_positions,
+    carrier_position,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            arm_positions=arm_positions,
+            carrier_position=carrier_position,
+        )
+        observed = []
+
+        def alignment_hook(profile, sample, report, render):
+            observed.append((profile, sample, report, render))
+            plugin._publish_curobo_alignment_sample(profile, sample, report, render)
+
+        plugin._curobo_alignment_hook = alignment_hook
+        motion = JointMotion(
+            "accept-left",
+            MotionKind.JOINTS,
+            "arm",
+            dict(zip(("joint1", "joint2"), arm_positions, strict=True)),
+            solver_profile="left_curobo",
+        )
+
+        outcome = await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+
+        assert outcome.positions == arm_positions
+        assert outcome.control_observation is None
+        assert outcome.postprocess_payload is not None
+        assert outcome.postprocess_payload["verification_mode"] == "curobo_solver_same_state"
+        assert outcome.postprocess_payload["control_submission"] == "none_same_state"
+        assert outcome.postprocess_payload["carrier_mode"] == "frozen"
+        assert outcome.postprocess_payload["physical_base_control_submission"] == "none"
+        assert outcome.postprocess_payload["solver_joint_ids"] == ("joint1", "joint2")
+        assert outcome.postprocess_payload["locked_joint_ids"] == ()
+        assert outcome.postprocess_payload["frozen_carrier_joint_ids"] == ()
+        assert outcome.postprocess_payload["frozen_carrier_exact_zero"] is False
+        assert outcome.postprocess_payload["robot_root_world_position_m"] == _ROOT_POSITION_M
+        assert outcome.postprocess_payload["robot_root_world_quaternion_wxyz"] == (
+            _yaw_quaternion_wxyz(carrier_position[2])
+        )
+        assert service.calls == [("session-curobo", True, 30.0)]
+        assert len(solver.contexts) == len(solver.requests) == len(solver.alignment_requests) == 1
+        assert solver.calls == [
+            "alignment_source",
+            "apply_context",
+            "capture_alignment_facts",
+            "plan_to_joints",
+        ]
+        request = solver.requests[0][1]
+        assert request.start_state.position == arm_positions
+        assert solver.requests[0][1].start_state.velocity == (0.01, 0.02)
+        assert request.start_state.joint_names == ("joint1", "joint2")
+        assert request.goal_state.position == arm_positions
+        assert request.robot_root == solver.contexts[0][1].robot_root
+        assert request.robot_root == solver.alignment_requests[0][1].robot_root
+        assert request.robot_root.pose.position == _ROOT_POSITION_M
+        assert request.robot_root.pose.quaternion == _yaw_quaternion_wxyz(carrier_position[2])
+        assert set(request.start_state.joint_names).isdisjoint({"base_x", "base_y", "base_yaw"})
+        assert len(solver.trajectories) == 1
+        assert solver.trajectories[0].joint_names == ("joint1", "joint2")
+        assert all(
+            set(trajectory.joint_names).isdisjoint({"base_x", "base_y", "base_yaw"})
+            for trajectory in solver.trajectories
+        )
+        captured_state = lease.view.scene_state.articulation_states[0]
+        captured_positions = dict(zip(captured_state.joint_ids, captured_state.positions, strict=True))
+        assert captured_positions["canonical.base_x"] == carrier_position[0]
+        assert captured_positions["canonical.base_y"] == carrier_position[1]
+        assert captured_positions["canonical.base_yaw"] == carrier_position[2]
+        assert observed[0][0] == "left_curobo"
+        assert observed[0][2].accepted is True
+        assert lease.closed is True
+        topics = [topic for topic, _ in plugin._events.events]
+        assert topics == [
+            "mission.curobo.locked_state.verified",
+            "mission.curobo.alignment.sample",
+            "mission.curobo.alignment.artifact",
+            "mission.curobo.alignment.alarm",
+            "mission.capture.completed",
+            "mission.curobo.capture.completed",
+        ]
+        locked_payload = plugin._events.events[0][1]
+        assert (
+            locked_payload["locked_joint_source"]
+            == "backend_resolved_file_plus_overlay"
+        )
+        assert locked_payload["locked_joint_count"] == 0
+        assert locked_payload["physical_base_control_submission"] == "none"
+        sample_payload = plugin._events.events[1][1]
+        assert sample_payload["expected_obstacle_count"] == 0
+        assert sample_payload["admitted_obstacle_count"] == 0
+        assert sample_payload["excluded_obstacle_count"] == 0
+        assert sample_payload["obstacle_id_sample_truncated"] is False
+        artifact_payload = plugin._events.events[2][1]
+        assert artifact_payload["source"] == "curobo-loaded-collision-checker"
+        assert artifact_payload["complete"] is True
+        assert artifact_payload["object_count"] == 0
+        assert artifact_payload["vertex_count"] == 0
+        assert artifact_payload["triangle_count"] == 0
+        assert artifact_payload["curobo_obstacle_content_sha256"] == sample_payload[
+            "curobo_obstacle_content_sha256"
+        ]
+        assert artifact_payload["surface_asset"]["complete"] is True
+        assert artifact_payload["public_live_overlay"] == {
+            "role": "diagnostics_only",
+            "complete_numeric_authority": False,
+        }
+        capture_payload = plugin._events.events[-1][1]
+        assert capture_payload["carrier_mode"] == "frozen"
+        assert capture_payload["physical_base_control_submission"] == "none"
+        assert capture_payload["solver_joint_ids"] == ("joint1", "joint2")
+        assert capture_payload["locked_joint_count"] == 0
+        assert capture_payload["frozen_carrier_joint_ids"] == ()
+        assert capture_payload["frozen_carrier_exact_zero"] is False
+        assert capture_payload["robot_root_world_position_m"] == _ROOT_POSITION_M
+        assert capture_payload["robot_root_world_quaternion_wxyz"] == _yaw_quaternion_wxyz(
+            carrier_position[2]
+        )
+
+    asyncio.run(scenario())
+
+
+def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_command(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        locked = {
+            "base_x": 0.0,
+            "base_y": 0.0,
+            "base_yaw": 0.0,
+            "gripper_leader": -0.7,
+        }
+        root_yaw = math.pi - 1.0e-8
+        plugin, target, lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            carrier_position=(0.0, 0.0, 0.0),
+            root_yaw=root_yaw,
+            locked_joints=locked,
+        )
+        motion = JointMotion(
+            "accept-whole-body",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+        )
+
+        assert outcome.control_observation is None
+        payload = outcome.postprocess_payload
+        assert payload is not None
+        assert payload["solver_joint_ids"] == ("joint1", "joint2")
+        assert payload["locked_joint_ids"] == (
+            "base_x",
+            "base_y",
+            "base_yaw",
+            "gripper_leader",
+        )
+        assert payload["frozen_carrier_joint_ids"] == (
+            "base_x",
+            "base_y",
+            "base_yaw",
+        )
+        assert payload["frozen_carrier_position_units"] == ("m", "m", "rad")
+        assert payload["frozen_carrier_exact_zero"] is True
+        assert len(payload["locked_joint_state_sha256"]) == 64
+        assert len(payload["frozen_carrier_state_sha256"]) == 64
+        request = solver.requests[0][1]
+        assert request.robot_root.pose.position == _ROOT_POSITION_M
+        assert request.robot_root.pose.quaternion == _yaw_quaternion_wxyz(root_yaw)
+        assert request.start_state.joint_names == ("joint1", "joint2")
+        assert set(request.start_state.joint_names).isdisjoint(locked)
+        captured = lease.view.scene_state.articulation_states[0]
+        positions = dict(zip(captured.joint_ids, captured.positions, strict=True))
+        assert positions["canonical.base_x"] == 0.0
+        assert positions["canonical.base_y"] == 0.0
+        assert positions["canonical.base_yaw"] == 0.0
+        assert positions["canonical.gripper_leader"] == -0.7
+        locked_payload = plugin._events.events[0][1]
+        assert locked_payload["locked_joint_count"] == 4
+        assert locked_payload["frozen_carrier_exact_zero"] is True
+        capture_payload = plugin._events.events[-1][1]
+        assert capture_payload["locked_joint_count"] == 4
+        assert capture_payload["locked_joint_state_sha256"] == payload[
+            "locked_joint_state_sha256"
+        ]
+        assert capture_payload["frozen_carrier_state_sha256"] == payload[
+            "frozen_carrier_state_sha256"
+        ]
+        assert capture_payload["physical_base_control_submission"] == "none"
+        assert lease.closed is True
+
+    asyncio.run(scenario())
+
+
+def test_profiled_whole_body_records_bounded_non_carrier_lock_velocity(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        locked = {
+            "base_x": 0.0,
+            "base_y": 0.0,
+            "base_yaw": 0.0,
+            "gripper_leader": -0.7,
+        }
+        plugin, target, lease, _service, _solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            carrier_position=(0.0, 0.0, 0.0),
+            gripper_position=-0.69992,
+            gripper_velocity=9.0e-4,
+            locked_joints=locked,
+        )
+        motion = JointMotion(
+            "accept-bounded-lock-settling",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+        )
+
+        assert outcome.control_observation is None
+        payload = outcome.postprocess_payload
+        assert payload is not None
+        assert payload["frozen_carrier_exact_zero"] is True
+        assert payload["locked_position_overlay_verified"] is True
+        assert payload["locked_velocity_semantics"] == "observation_only_no_control"
+        assert payload["non_carrier_stationary_for_control"] is True
+        assert payload["non_carrier_velocity_outlier_joint_ids"] == ()
+        captured = lease.view.scene_state.articulation_states[0]
+        positions = dict(zip(captured.joint_ids, captured.positions, strict=True))
+        velocities = dict(zip(captured.joint_ids, captured.velocities, strict=True))
+        assert positions["canonical.base_x"] == 0.0
+        assert positions["canonical.base_y"] == 0.0
+        assert positions["canonical.base_yaw"] == 0.0
+        assert velocities["canonical.base_x"] == 0.0
+        assert velocities["canonical.base_y"] == 0.0
+        assert velocities["canonical.base_yaw"] == 0.0
+        assert positions["canonical.gripper_leader"] == -0.69992
+        assert velocities["canonical.gripper_leader"] == 9.0e-4
+        assert lease.closed is True
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("carrier_position", "carrier_units", "carrier_velocities", "message"),
+    (
+        (
+            (0.0, 0.0, 1.0e-12),
+            ("m", "m", "rad"),
+            (0.0, 0.0, 0.0),
+            "solver position overlay",
+        ),
+        ((0.0, 0.0, 0.0), ("m", "m", "degree"), (0.0, 0.0, 0.0), "non-SI"),
+        (
+            (0.0, 0.0, 0.0),
+            ("m", "m", "rad"),
+            (0.0, 0.0, 1.0e-12),
+            "solver position overlay",
+        ),
+    ),
+    ids=("nonzero-position", "wrong-unit", "nonzero-velocity"),
+)
+def test_profiled_whole_body_rejects_unclosed_locked_carrier_before_solver(
+    monkeypatch,
+    tmp_path,
+    carrier_position,
+    carrier_units,
+    carrier_velocities,
+    message,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            carrier_position=carrier_position,
+            carrier_units=carrier_units,
+            carrier_velocities=carrier_velocities,
+            locked_joints={
+                "base_x": 0.0,
+                "base_y": 0.0,
+                "base_yaw": 0.0,
+                "gripper_leader": -0.7,
+            },
+        )
+        motion = JointMotion(
+            "reject-unclosed-carrier",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(mission_module.PluginContractError, match=message):
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=1,
+            )
+
+        assert solver.calls == ["alignment_source"]
+        assert lease.closed is True
+        assert plugin._events.events == []
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_rejects_non_carrier_position_outside_fixed_si_closure(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        gripper_position = -0.6998
+        gripper_velocity = 0.0
+        plugin, target, lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            gripper_position=gripper_position,
+            gripper_velocity=gripper_velocity,
+            locked_joints={"gripper_leader": -0.7},
+        )
+        motion = JointMotion(
+            "reject-lock-outside-closure",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(mission_module.PluginContractError) as captured:
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=1,
+            )
+
+        message = str(captured.value)
+        assert "expected_position=-0.7 rad" in message
+        assert f"observed_position={gripper_position!r} rad" in message
+        assert "position_abs_delta=" in message
+        assert "position_abs_tolerance=0.0001 rad" in message
+        assert f"observed_velocity={gripper_velocity!r} rad/s" in message
+        assert "velocity_abs_delta=" in message
+        assert "velocity_abs_tolerance=0.001 rad/s" in message
+        assert solver.calls == ["alignment_source"]
+        assert lease.closed is True
+        assert plugin._events.events == []
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_records_non_carrier_velocity_without_recapture(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, service, _solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            gripper_velocity=1.5713524771854281e-3,
+            locked_joints={"gripper_leader": -0.7},
+        )
+        captured_lease, heartbeat, planning, evidence = (
+            await plugin._capture_profiled_arm_source(
+                planning_service=service,
+                control_session=plugin._session,
+                target=target,
+                solver_profile="left_curobo",
+            )
+        )
+
+        assert captured_lease is lease
+        assert planning is lease.view
+        assert evidence.velocities == (1.5713524771854281e-3,)
+        assert evidence.non_carrier_stationary_for_control is False
+        assert evidence.non_carrier_velocity_outlier_joint_ids == (
+            "gripper_leader",
+        )
+        plugin._publish_curobo_locked_state_verified(
+            planning,
+            target,
+            evidence,
+            solver_profile="left_curobo",
+            ordinal=1,
+        )
+        event = plugin._events.events[-1][1]
+        assert event["locked_position_overlay_verified"] is True
+        assert event["locked_velocity_semantics"] == "observation_only_no_control"
+        assert event["non_carrier_stationary_for_control"] is False
+        assert event["non_carrier_velocity_outlier_joint_ids"] == (
+            "gripper_leader",
+        )
+        assert event["locked_joint_velocities"] == (
+            1.5713524771854281e-3,
+        )
+        assert lease.closed is False
+        assert service.calls == [("session-curobo", True, 30.0)]
+        await plugin._close_planning_lease(heartbeat, lease)
+        assert lease.closed is True
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_rejects_locked_state_unit_that_differs_from_catalog(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            locked_joints={"gripper_leader": -0.7},
+        )
+        lease.view.scene_catalog.articulations[0].joints[-1].position_unit = "m"
+        motion = JointMotion(
+            "reject-lock-unit-mismatch",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match="position unit 'rad' differs from catalog unit 'm'",
+        ):
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=1,
+            )
+
+        assert solver.calls == ["alignment_source"]
+        assert lease.closed is True
+        assert plugin._events.events == []
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_solver_failure_is_fail_closed_and_closes_capture(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+            failure=True,
+        )
+        motion = JointMotion(
+            "fail-left",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(mission_module.PluginContractError, match="cspace failed"):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+
+        assert len(solver.contexts) == len(solver.requests) == len(solver.alignment_requests) == 1
+        assert solver.calls == [
+            "alignment_source",
+            "apply_context",
+            "capture_alignment_facts",
+            "plan_to_joints",
+        ]
+        assert lease.closed is True
+        assert [topic for topic, _ in plugin._events.events] == [
+            "mission.curobo.locked_state.verified",
+            "mission.curobo.alignment.sample",
+            "mission.curobo.alignment.artifact",
+            "mission.curobo.alignment.alarm",
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_non_same_state_goal_is_planned_but_not_submitted(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        motion = JointMotion(
+            "planned-but-unsealed",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.6},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(mission_module.PluginContractError, match="sealed arm-trajectory admission"):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+
+        assert solver.requests[0][1].start_state.position == (0.4, 0.5)
+        assert solver.requests[0][1].goal_state.position == (0.6, 0.5)
+        assert lease.closed is True
+        assert [topic for topic, _ in plugin._events.events] == [
+            "mission.curobo.locked_state.verified",
+            "mission.curobo.alignment.sample",
+            "mission.curobo.alignment.artifact",
+            "mission.curobo.alignment.alarm",
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_rejects_solver_trajectory_with_a_base_axis(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        base_axis_solver = _BaseAxisTrajectorySolverSession(solver.source, solver.root_pose)
+        plugin._solver_session = base_axis_solver
+        motion = JointMotion(
+            "reject-base-axis",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.4, "joint2": 0.5},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(mission_module.PluginContractError, match="outside the captured arm group"):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+
+        assert base_axis_solver.requests[0][1].start_state.joint_names == ("joint1", "joint2")
+        assert lease.closed is True
+        assert [topic for topic, _ in plugin._events.events] == [
+            "mission.curobo.locked_state.verified",
+            "mission.curobo.alignment.sample",
+            "mission.curobo.alignment.artifact",
+            "mission.curobo.alignment.alarm",
+        ]
+
+    asyncio.run(scenario())

@@ -1,6 +1,7 @@
 from fastsim_plugin_mission.task.unisolver.navigation.protocols import (
     NavigationMpcSession,
     NavigationPathPlanner,
+    NavigationPathValidator,
     NavigationRealtimeMpc,
 )
 from fastsim_plugin_mission.task.unisolver.navigation.types import (
@@ -14,6 +15,8 @@ from fastsim_plugin_mission.task.unisolver.navigation.types import (
     NavigationMpcStepRequest,
     NavigationMpcStepResult,
     NavigationPath,
+    NavigationPathValidationRequest,
+    NavigationPathValidationResult,
     NavigationPlanningContext,
     NavigationPlanRequest,
     NavigationPose2D,
@@ -33,6 +36,9 @@ __all__ = [
     "NavigationMpcStepResult",
     "NavigationPath",
     "NavigationPathPlanner",
+    "NavigationPathValidationRequest",
+    "NavigationPathValidationResult",
+    "NavigationPathValidator",
     "NavigationPlanRequest",
     "NavigationPlanningContext",
     "NavigationPose2D",

@@ -3,9 +3,11 @@
 FastSim Mission is deployed as a FastSim Plugin. Its
 simulator-independent Task implementation lives under `fastsim_plugin_mission.task`, with the
 private solver subsystem nested at `fastsim_plugin_mission.task.unisolver`. The current
-`scenario.ScenarioPlugin` entry point is a compatibility lifecycle; the official
-SDK binding and target lifecycle are pending. The synchronous Task APIs in this
-document remain internal/test integration seams.
+`scenario.ScenarioPlugin` entry point is a compatibility lifecycle. The installed
+`MissionPlugin` owns the FastSim SDK lifecycle and executes
+`READY -> RUNNING -> POSTPROCESSING -> FINALIZING -> SUCCEEDED`; cancellation or
+failure produces the corresponding terminal state instead. The synchronous Task
+APIs in this document remain internal/test integration seams.
 
 The core owns strict JSON/YAML decoding, Task admission, 21 closed Action
 recipes, solver/simulator orchestration, retry/snapshot recovery, deterministic
@@ -99,8 +101,9 @@ backends idempotently; `cancel()` coordinates Task and solver cancellation.
 `TaskExecutionEngine`, `SimulatorPort`, and `SolverPort` remain only as a
 low-level migration and test surface. Target FastSim integration is defined by
 the adapter/storage boundary in the
-[Plugin contract](../interfaces/fastsim-plugin.md); the concrete SDK adapter is
-not yet shipped.
+[Plugin contract](../interfaces/fastsim-plugin.md). The installed Plugin path
+uses Core public services for control, optional world capture, events, and Run
+completion.
 
 `load_task()` returns `Result[TaskConfig, ConfigurationError]`. On success it
 performs strict decoding and compiles named slots against the

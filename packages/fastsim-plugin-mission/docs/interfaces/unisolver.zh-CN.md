@@ -233,6 +233,11 @@ configuration boolean 都不构成充分证据。
 `ArmSolverModelDescriptorProvider`，默认不发布；Lula 没有 provider。产品未接入
 safety-evidence/admission 实现，因此 projected 产品路径仍保持关闭。
 
+当前带 profile 的 Mission cuRobo 手臂验收不会进入这条通用 projection/restoration
+路径。它保持 frozen carrier、不下发物理 base control，只接纳同状态验证，并在非同状态
+请求完成规划后 fail closed。因此下文的 periodic lift 与完整转圈单测只证明 utility
+层，不构成 production Mission 能力证据。
+
 中间层针对每次请求把 carrier 归一到 neutral，并向 solver 提供本节前述的普通
 `JointState` 与 `RobotRootState`。若 `L` 是参考 link，`S` 是 solver root，则计算：
 
@@ -299,6 +304,20 @@ carrier velocity 与 acceleration 都必须显式观测为零；缺失 derivativ
 `CollisionPolicy.disabled_collision_ids` 是 request 级 solver 输入。例如主动推动
 门板时，可以只排除门板 collision，同时继续检查把手、柜体和周围环境。它绝不
 修改保留的 source world。
+
+`UniSolverSession` 会按 solver key 跟踪唯一的 active 机械臂规划调用。cuRobo v2
+`MotionPlanner` 没有公开的取消或中断操作；其公开 `destroy()` 只负责生命周期清理，
+不能作为并发取消原语。因此 `cancel_active()` 返回
+`UNSUPPORTED_CAPABILITY / arm_cancellation_unavailable`，把最终原生结果标记为丢弃，
+并要求调用方等待该调用 drain。active 期间调用 `close()` 会返回
+`BACKEND_CLOSE_FAILED / arm_cancellation_unavailable`，且不会关闭 backend；机械臂
+调用 drain 后必须重试关闭。该默认拒绝路径绝不会声称原生计算已被中断。
+
+`arm_locked_joint_positions(solver_key)` 是 Task 读取 backend-authored 最终锁定状态的
+强类型 facade。cuRobo 在解析 robot file 并应用 `CuroboConfig.locked_joints` 后发布排序
+且不可变的 tuple，因此调用方得到 file+overlay 最终值，不读取 backend 内部字段，也不
+重复解码配置。provider 缺失、顺序错误、重复/空名称和非有限值都会返回强类型 session
+error。
 
 MPC session 保留 waypoint 序列、collision policy、已观察的 world revision、
 robot-root revision 和 state revision。session 运行期间若 object 或铰接 link

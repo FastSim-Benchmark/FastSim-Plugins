@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
 from fastsim_plugin_mission.task.unisolver.arm.types import (
@@ -21,6 +21,15 @@ from fastsim_plugin_mission.task.unisolver.core.attachments import ArmContextErr
 from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, RobotRootState
 from fastsim_plugin_mission.task.unisolver.core.result import Result
 
+if TYPE_CHECKING:
+    from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
+        CuroboAlignmentFacts,
+        SimulationAlignmentFacts,
+    )
+    from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+        RobotAlignmentSource,
+    )
+
 
 @runtime_checkable
 class ArmPlanningContextConsumer(Protocol):
@@ -31,6 +40,32 @@ class ArmPlanningContextConsumer(Protocol):
         self,
         context: ArmPlanningContext,
     ) -> Result[None, ArmContextError]: ...
+
+
+@runtime_checkable
+class ArmAlignmentDiagnosticsProvider(Protocol):
+    """Optional loaded-model and loaded-collision facts exposed through UniSolver.
+
+    Obstacle projections returned by ``capture_alignment_facts`` describe the
+    collision checker's active loaded snapshot, not the backend's scene input.
+    """
+
+    @property
+    def robot_alignment_source(self) -> RobotAlignmentSource: ...
+
+    def capture_alignment_facts(
+        self,
+        request: FkRequest,
+        simulation: SimulationAlignmentFacts,
+    ) -> CuroboAlignmentFacts: ...
+
+
+@runtime_checkable
+class ArmLockedJointStateProvider(Protocol):
+    """Optional backend-authored effective locked-joint state."""
+
+    @property
+    def locked_joint_positions(self) -> tuple[tuple[str, float], ...]: ...
 
 
 @runtime_checkable

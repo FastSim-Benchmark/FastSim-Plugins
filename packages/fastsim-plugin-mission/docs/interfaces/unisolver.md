@@ -252,6 +252,13 @@ implement `ProjectedMotionAdmissionPort`. cuRobo exposes
 has no provider. No product safety-evidence/admission implementation is wired,
 so the projected product path remains closed.
 
+The current profiled Mission cuRobo arm acceptance does not enter this generic
+projection/restoration path. It keeps the carrier frozen, submits no physical
+base control, accepts only same-state validation, and fails closed after
+planning a non-same-state request. Consequently, periodic-lift and complete-turn
+unit tests below are utility-level evidence only, not production Mission
+capability evidence.
+
 For a request, the middle layer neutralizes the carrier and supplies the solver
 with the same ordinary `JointState` and `RobotRootState` described above. If
 `L` is the reference link and `S` is the solver root, it computes:
@@ -328,6 +335,24 @@ families are:
 can exclude, for example, the door panel being actively pushed while keeping
 the handle, cabinet, and surrounding world collision-enabled. It never changes
 the retained source world.
+
+`UniSolverSession` tracks one active arm-planning call per solver key. cuRobo
+v2 `MotionPlanner` exposes no public cancellation or interruption operation;
+its public `destroy()` method is lifecycle cleanup and is not a concurrent
+cancel primitive. `cancel_active()` therefore returns
+`UNSUPPORTED_CAPABILITY / arm_cancellation_unavailable`, marks the eventual
+native result for discard, and requires the caller to drain that call. A
+concurrent `close()` returns
+`BACKEND_CLOSE_FAILED / arm_cancellation_unavailable` without closing the
+backend; closing must be retried after the arm call drains. This fail-closed
+path never reports that native computation was interrupted.
+
+`arm_locked_joint_positions(solver_key)` is the typed Task facade for a
+backend-authored effective lock state. cuRobo publishes a sorted immutable
+tuple after resolving the robot file and applying `CuroboConfig.locked_joints`,
+so callers see the final file-plus-overlay values and never inspect backend
+internals or re-decode configuration. Missing providers, malformed ordering,
+duplicate/empty names, and non-finite values are typed session errors.
 
 An MPC session retains its waypoint sequence, collision policy, observed
 world revision, robot-root revision, and state revision. To move an object or

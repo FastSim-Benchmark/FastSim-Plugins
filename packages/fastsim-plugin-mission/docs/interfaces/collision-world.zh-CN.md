@@ -11,16 +11,29 @@ UniSolver 保留最近一次显式接受的碰撞世界，但不会成为仿真�
 
 机器人拓扑、关节限制、planning joints、locked joints、自碰撞、末端 link，以及
 arm planner 使用的机器人碰撞模型属于 backend 配置。对于 cuRobo，它们来自
-cuRobo 的 YAML/URDF 配置。用于投影导航 footprint 的粗略机器人 geometry 则来自
-FastSim Geometry Service，不作为 navigation 自己持有的第二份机器人模型保存。
+cuRobo 的 YAML/URDF 配置。用于投影导航 footprint 的真实机器人 collision geometry
+则来自 FastSim 公共 collision-aware planning capture，不作为 navigation 自己持有的
+第二份机器人模型保存。
 
 ## FastSim Geometry snapshot 来源
 
-`scenario` 在求解所用的精确 Observation revision 下，请求静态 entity/link
-collision model 与完整实时 root/link pose。静态 model 按 entity ID、geometry
-revision 与 SHA-256 cache；每个带 profile 的求解前都会重新请求实时 pose。adapter
-校验响应并物化完整、不可变的 `CollisionWorld` 后才调用 Planner；service client
-永远不会进入 UniSolver。
+FastSim `0.1.0a19` 提供一份完整 coherent planning-capture view：scene catalog/state、
+entity/link/articulation state、frames、geometry catalog/transforms、resource refs 与
+attachment state 共用同一 authority revision。当前接口每次 capture 都重新发布这份完整
+envelope；它与公共 `scene.geometry@2` 的按 ID transform 读取和 delta subscription API
+不同，Mission 导航目前没有申请后者。
+
+Mission 按 entity/geometry ID 消费动态状态。导航把校验过的 immutable mesh bytes 存入按
+公共 `resolution_key` 索引、同时受条目数与字节数约束的 LRU；后续 capture 若 key 相同，
+无需再次 resolve/read payload。Mission 不缓存展开后的 Python mesh，也不声称后续 a19
+capture 只包含 pose。导航会把选中的公共 collision publication 直接投影为二维 adapter
+输入；arm adapter 则可以在调用 planner 前物化规范的 `CollisionWorld`。两条路径都不会
+让 FastSim service client 进入 UniSolver。
+
+cache 与动态 table 可按 entity/geometry ID 单独寻址。`GeometryQuery(entity_ids=...)` 与
+transform delta 是未来 selective upstream feeder 的 adapter seam，不是当前 Mission
+运行链。未来 deformable shape provider 必须发布独立 revision 的 shape update；只有
+rigid geometry 才能仅靠 pose delta 更新。
 
 Plugin snapshot 可以同时包含当前机器人、环境与 Task-bound object。其中的
 `robot_entity_id` 与 attachment 集合告诉 Planner 哪些 object 会随机器人移动，
@@ -165,8 +178,9 @@ triangle mesh 的静态 `bounding_radius` 都按保守包围范围判断。mesh 
 
 ## 导航边界
 
-UniSolver 的权威公共输入仍是 3D `CollisionWorld`。投影、高度过滤、栅格化、
-inflation 和 footprint policy 属于导航 solver 层。`fastsim_navigation` backend
-当前以 `NavigationCostmap` 作为公共 solver 输入，由上游 navigation adapter
-生成。未来可以为该 backend 增加直接 3D 输入，但 projection 仍不能进入
-`fastsim_plugin_mission.task.unisolver.core`。
+对于消费三维 world 的 backend，UniSolver 规范的三维环境类型仍是 `CollisionWorld`。
+`fastsim_navigation` backend 则只接受 `NavigationCostmap`、footprint、start/goal 与
+revisions 作为导航专用公共 solver 输入。projection、垂向区间筛选、栅格化、固定
+footprint 包络和有界地图策略属于上游 Mission navigation adapter，不属于具体 solver，
+也不属于 `fastsim_plugin_mission.task.unisolver.core`。未来可以增加直接三维导航输入，
+但不能因此复制一份权威 world model。

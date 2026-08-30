@@ -10,6 +10,8 @@ from fastsim_plugin_mission.task.unisolver.navigation.types import (
     NavigationMpcStepRequest,
     NavigationMpcStepResult,
     NavigationPath,
+    NavigationPathValidationRequest,
+    NavigationPathValidationResult,
     NavigationPlanRequest,
 )
 
@@ -23,6 +25,13 @@ class NavigationPathPlanner(Protocol):
     def plan_path(
         self, request: NavigationPlanRequest
     ) -> Result[NavigationPath, NavigationError]: ...
+
+
+@runtime_checkable
+class NavigationPathValidator(Protocol):
+    def validate_path(
+        self, request: NavigationPathValidationRequest
+    ) -> Result[NavigationPathValidationResult, NavigationError]: ...
 
 
 @runtime_checkable

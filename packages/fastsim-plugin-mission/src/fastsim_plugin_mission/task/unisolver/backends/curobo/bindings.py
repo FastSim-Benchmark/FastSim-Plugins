@@ -13,6 +13,14 @@ class CuroboBindings:
     collision_checker_mesh: Any
     pose_cls: Any
     joint_state_cls: Any
+    warp: Any | None = None
+    goal_tool_pose_cls: Any | None = None
+    device_config_cls: Any | None = None
+    kinematics_config_cls: Any | None = None
+    kinematics_cls: Any | None = None
+    scene_cls: Any | None = None
+    motion_planner_cls: Any | None = None
+    motion_planner_config_cls: Any | None = None
     tensor_device_cls: Any | None = None
     robot_config_cls: Any | None = None
     robot_model_cls: Any | None = None
@@ -29,26 +37,27 @@ class CuroboBindings:
 def _base() -> dict[str, Any]:
     try:
         import torch
-        from curobo.cuda_robot_model.cuda_robot_model import CudaRobotModel
-        from curobo.geom.sdf.world import CollisionCheckerType
-        from curobo.geom.types import WorldConfig
-        from curobo.types.base import TensorDeviceType
-        from curobo.types.math import Pose
-        from curobo.types.robot import RobotConfig
-        from curobo.types.state import JointState
+        from curobo.kinematics import Kinematics, KinematicsCfg
+        from curobo.types import (
+            DeviceCfg,
+            GoalToolPose,
+            JointState,
+            Pose,
+        )
     except ImportError as exc:
         raise BackendNotAvailableError(
-            "cuRobo backend requires a compatible torch and curobo installation"
+            "cuRobo backend requires torch and the cuRobo v2 public Python API"
         ) from exc
     return {
         "torch": torch,
-        "world_config_cls": WorldConfig,
-        "collision_checker_mesh": CollisionCheckerType.MESH,
+        "world_config_cls": None,
+        "collision_checker_mesh": None,
         "pose_cls": Pose,
         "joint_state_cls": JointState,
-        "tensor_device_cls": TensorDeviceType,
-        "robot_config_cls": RobotConfig,
-        "robot_model_cls": CudaRobotModel,
+        "goal_tool_pose_cls": GoalToolPose,
+        "device_config_cls": DeviceCfg,
+        "kinematics_config_cls": KinematicsCfg,
+        "kinematics_cls": Kinematics,
     }
 
 
@@ -61,44 +70,36 @@ def load_model_bindings() -> CuroboBindings:
 def load_motion_bindings() -> CuroboBindings:
     values = _base()
     try:
-        from curobo.wrap.reacher.motion_gen import (
-            MotionGen,
-            MotionGenConfig,
-            MotionGenPlanConfig,
+        import warp as wp
+        from curobo.motion_planner import (
+            MotionPlanner,
+            MotionPlannerCfg,
         )
+        from curobo.scene import Scene
     except ImportError as exc:
-        raise BackendNotAvailableError("cuRobo MotionGen is unavailable") from exc
+        raise BackendNotAvailableError(
+            "cuRobo v2 MotionPlanner public API is unavailable"
+        ) from exc
     return CuroboBindings(
         **values,
-        motion_gen_cls=MotionGen,
-        motion_gen_config_cls=MotionGenConfig,
-        motion_plan_config_cls=MotionGenPlanConfig,
+        warp=wp,
+        scene_cls=Scene,
+        motion_planner_cls=MotionPlanner,
+        motion_planner_config_cls=MotionPlannerCfg,
     )
 
 
 def load_ik_bindings() -> CuroboBindings:
-    values = _base()
-    try:
-        from curobo.wrap.reacher.ik_solver import IKSolver, IKSolverConfig
-    except ImportError as exc:
-        raise BackendNotAvailableError("cuRobo IK solver is unavailable") from exc
-    return CuroboBindings(
-        **values,
-        ik_solver_cls=IKSolver,
-        ik_solver_config_cls=IKSolverConfig,
+    _base()
+    raise BackendNotAvailableError(
+        "cuRobo v2 inverse kinematics is not adapted by this backend; "
+        "the removed curobo.wrap IKSolver API is not a supported fallback"
     )
 
 
 def load_mpc_bindings() -> CuroboBindings:
-    values = _base()
-    try:
-        from curobo.rollout.rollout_base import Goal
-        from curobo.wrap.reacher.mpc import MpcSolver, MpcSolverConfig
-    except ImportError as exc:
-        raise BackendNotAvailableError("cuRobo MPC solver is unavailable") from exc
-    return CuroboBindings(
-        **values,
-        goal_cls=Goal,
-        mpc_solver_cls=MpcSolver,
-        mpc_solver_config_cls=MpcSolverConfig,
+    _base()
+    raise BackendNotAvailableError(
+        "cuRobo v2 MPC is not adapted by this backend; "
+        "the removed curobo.wrap MpcSolver API is not a supported fallback"
     )

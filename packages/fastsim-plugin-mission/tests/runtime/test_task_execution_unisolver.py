@@ -1028,7 +1028,8 @@ def test_planned_carrier_is_gated_before_any_solver_request() -> None:
 
     assert isinstance(created, TaskErr)
     assert created.error.code is TaskExecutionErrorCode.SOLVER_BINDING_FAILED
-    assert "coordinated base and arm control" in created.error.message
+    assert "atomic coordinated base and arm control" in created.error.message
+    assert "periodic lift and turn intent" in created.error.message
     assert simulator.physical_model_requests == []
     assert backend.joint_requests == []
     assert backend.closed

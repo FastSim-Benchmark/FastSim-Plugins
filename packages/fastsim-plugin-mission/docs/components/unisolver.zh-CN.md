@@ -43,34 +43,142 @@ backend，并且幂等。预期 backend 失败和边界异常统一转成
 `SolverSessionError`。
 
 cuRobo 当前只接受空 attachment state，也不声明
-`world.attachment_control`；非空 attachment context 会明确失败。Task 集成的
-navigation 执行同样暂缓，直到命令链路能保留 `NavigationPath` 语义，而不是把
-base pose 伪装成关节。
+`world.attachment_control`；非空 attachment context 会明确失败。已安装的 FastSim
+Plugin 会通过该 Task-owned session 路由 Navigation Motion 或 Joint Motion 的
+`solver_profile`。带 profile 的导航会推入由 capture 动态生成的 navigation context，
+并把返回的 `NavigationPath` 保留为多帧 `ControlTrack`；不带 profile 的导航仍走独立的
+direct embedded-base 路径。cuRobo Joint-Motion 路径当前只用于同状态 alignment/planning
+验收，不是手臂命令路径。
+
+## cuRobo FastSim 验收边界
+
+cuRobo profile 在 `plugins.mission.config.solvers` 下声明，使用 `backend: curobo`、
+`role: arm`、精确的 `world_filter_radius: 3.0` 与
+`publish_model_descriptor: true`。`JointMotion` 通过 `solver_profile` key 选择该声明；
+solver 配置绝不会嵌入 `scenario.behavior.task`。所选 FastSim resource group 必须与 model
+descriptor 的有序 cspace 精确一致。`PoseMotion` 会被拒绝，因为公共 Plugin adapter 尚未
+把它映射到 cuRobo v2 pose API。
+
+G2 矩阵精确包含 `split_left.yml`、`split_right.yml`、`whole_body_left.yml` 与
+`whole_body_right.yml`。split model 有八个规划轴；whole-body model 应用 lock overlay
+后得到最终有效的原生十二轴 upper-body layout（五个 body 加七个 arm）。source YAML
+中的 raw cspace list 长度不构成受接纳的规划 layout。两个 whole-body model 都通过
+`CuroboConfig.locked_joints` 显式把 mobile x/y/yaw 三轴设为 `0.0`，并把所选 gripper
+leader 设为 `-0.7`。overlay 会覆盖 robot YAML 内同名的 `lock_joints` 值。cspace 外的
+overlay 名称仅在 resolved URDF 能证明它是从 configured `base_link` 可达、非 fixed、无
+mimic 的独立可动关节时才接纳；fixed、mimic、不可达、拼写错误或无法解析的名称都会
+fail closed。最终有效的 whole-body 原生 descriptor 精确为十二轴。
+
+在解析 geometry resource 或 materialize collision world 之前，Mission 通过
+`UniSolverSession` 读取 backend-authored、排序后的 file+overlay 最终锁定表。每个名称都
+必须通过 captured catalog 与物理状态精确闭合，位置必须等于配置值、速度必须为零，位置
+单位必须是 SI `m`/`rad`。若锁定表包含 mobile axis，就必须按 x/y/yaw 完整包含三轴、单位
+为 `(m, m, rad)` 且值精确为零。成功后会立即发布
+`mission.curobo.locked_state.verified`，携带 capture identity、最终 locked-joint
+ID/digest 以及 frozen-carrier ID/unit/digest。solver trajectory 只包含原生 model axis，
+不会提交 base control。
+
+split model 使用 captured `mobile_base_link` 作为 root；whole-body model 使用 captured
+`base_link`。非零 world root pose 仍是 frame fact，而 whole-body embedded carrier 保持
+精确零。四个验收 profile 都使用 frozen carrier，且不下发任何物理 base control。当前
+production 路径不接纳已经移动的 embedded carrier、periodic carrier lift 或任何非同状态
+arm command，也不会调用通用 periodic projection/restoration 路径。因此 `-pi`/`+pi`
+附近或完整转圈的单测不代表 Mission runtime 已支持这些能力。
+
+一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
+exclusion 后，FastSim 公开 composed-Stage collision capture 中完整的合格 `COLLISION`
+集合；这不是 legacy `UsdHelper` Stage 扫描。capture adapter 特意不做 3 m 空间预筛选。
+只有 collider 的 conservative shape bound 与以 captured robot root 为球心、半径 3 m
+的闭合三维球相交时，cuRobo world materializer 才接纳它。
+`admitted_obstacle_ids` 与 `excluded_obstacle_ids` 必须互斥并精确闭合 captured expected
+ID；admitted ID 还必须与 materialized mesh fact 精确一致。
+
+cuRobo v2 不会在这条 Scene 路径中加载 analytic primitive bucket。cuboid 保持
+原生；sphere、cylinder 与 capsule 会 materialize 为确定性保守外包三角 mesh，
+而不是会缩小几何的内接近似。按 `collision_id` 记录的 native-mesh signature
+会在 shape 内容、scale 或 source 变化时强制重建 solver/Warp cache，只改 pose 则复用
+mesh。alignment 会先同步并 attest native materialization，再由 Mission 私有、版本锁定的
+checker-data adapter 冻结同一 solver 的 active slot 与 Warp BVH，并立即转换成 Mission
+自有 projection。cuRobo snapshot 类型不会越过 backend，`CollisionWorld` 中心结构保持不变。
+
+每次调用 `plan_cspace` 前，Mission 都会比较 captured world 与原生 cuRobo fact。
+model/layout identity 与有序 joint-state digest 必须精确相等。固定且不可配置的阈值如下：
+
+| Fact | position/center/vertex | orientation/radius |
+| --- | ---: | ---: |
+| robot root | 1 µm | 1 µrad |
+| FK link | 2 mm | 0.5 度 |
+| 154 个 G2 collision sphere | 2 mm | radius 1 µm |
+| admitted obstacle mesh | 1 mm 对称 nearest surface | ID/source-asset digest 精确相等；loaded local surface 按每坐标 1 µm attest；pose 平移按逐 object float32 ULP 上界、姿态角按 1 µrad attest |
+
+oriented triangle-surface identity 先按 float32 语义将坐标量化到 1 µm，仅对每个三角形
+的循环 vertex rotation 归一化，再排序三角形集合；它忽略 vertex ID、face 顺序、同向重复面和
+collision-degenerate 面。反向 winding 仍不同，因为 collision sign 可能依赖它。cuRobo
+`process=True` 可在固定的 local 每坐标 1 µm attestation 边界内合并重复顶点或重建 face
+index；更大的 surface 变化会 fail closed。loaded world `content_sha256` 保留为 actual-checker
+证据；它与 source-world digest 不等以及 raw indexed-topology 差异只是 diagnostics，对称 1 mm
+world-space nearest-surface gate 仍是 blocking。
+
+每个 loaded obstacle 的 pose 平移 gate 使用 L∞ 距离，上界为
+`32 * float32_ulp(max(1 m, max(abs(expected_position))))`；完整 position vector 共用同一个
+scale，接近零的轴也不例外。姿态角仍限制为 1 µrad。每条 alignment event 都保留逐 sample
+的平移误差 p50/p95/p99/max、各轴/L2/角度最大值、阈值范围，以及最差 object 的 delta、
+scale、float32 ULP、multiplier 与最终阈值。
+
+缺失任何 fact 或超过任一阈值，都会在规划前拒绝 Motion。每个 sample 都会发布为
+`mission.curobo.alignment.sample`，并通过公共 visualization 服务按 world 坐标渲染 root、
+captured/materialized mesh、cuRobo sphere 与 link-error segment，同时写入
+`mission.curobo.alignment` metric series。仅在状态转换时触发的 alarm 会在首次拒绝时
+立即报告，并仅在连续三个 sample 被接纳后报告恢复。
+
+私有 adapter 将 loaded-checker fact 冻结为 Mission projection 后，Mission 还会一次性写出
+`mission.curobo.alignment.artifact`。原子发布的目录包含：完整 binary PLY（float64 world
+顶点、精确三角索引和每个面的 object index）、对象/range manifest，以及确定性的填充
+surface PNG。manifest 同时记录 source asset 的 `mesh_sha256` 与重新计算的 world
+projection `content_sha256`。event、manifest、PLY、preview 与 alignment report 均绑定
+`curobo-loaded-collision-checker` source 和同一个 obstacle-content 集合摘要。
+
+FastSim 公开 composed-Stage collision capture 几何与送入 cuRobo 的 world 都是完整的
+索引三角 surface，不是线 mesh。最终几何证据从实际 loaded collision checker 回读，
+不是用 materializer 输入重建。只有公共 debug 传输边界使用线，因为当前可用的
+primitive 是 `LINE_LIST`。每个抽样三角形会编码为按顺序闭合的三条边，
+FastSim 与 cuRobo layer 共用同一组确定性 `geometry_id`/三角索引样本。
+这取代了会造成假性视觉错位的旧独立边抽样。该有界公共 overlay 只承担 live
+diagnostics。离线验收会对完整 PLY 验证 oriented triangle-surface content digest，并使用
+artifact 中的填充 surface PNG；raw PLY topology 只用于 diagnostics，绝不会用抽样
+`LINE_LIST` 图替代真实 loaded collision checker。
+
+通过 gate 的同状态 `JointMotion` 仍会真实调用 cuRobo v2 `plan_cspace`；返回的每个
+waypoint 都必须保持 captured state。随后 Mission 在不提交 control chunk 的情况下记录
+验收成功。非同状态请求会完成规划，但因 FastSim 尚未提供 sealed arm-trajectory admission
+contract 而在规划后被拒绝；该路径不会提交任何手臂控制。
+
+当前 checkout 中的第三方 cuRobo 已改用 Warp 1.13 的公共
+`wp.device_from_torch` API，替换旧的 `wp.torch.device_from_torch` 调用。CPU 与真实
+CUDA mesh-cache 回归均已通过，因此当前 checkout 中这个具体的依赖边界已修复。
+这不等于声称 G2 八个验收 case 已全部端到端通过。把 mesh 转成 OBB、关闭
+mesh collision 或静默丢弃 mesh 仍会削弱已验收的碰撞合同，不受支持。
 
 ## 导航 backend
 
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.8'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.9'
 python -m pip install -e '.[navigation]'
 ```
 
 registry id 为 `fastsim_navigation`，声明 `navigation.path_planning` 能力。
 [navigation 接口](../interfaces/navigation.zh-CN.md)提供完整的 Result-based 示例。
 
-## 真实 cuRobo 冒烟测试
+## 真实 cuRobo 验收入口
 
-在仓库根目录安装当前项目后，可以用资产中的 Franka 配置从仓库外部调用
-registry，验证 FK、IK、MotionGen 和末端 FK 回算：
+受支持的 installed-path 验收入口是配套 FastSim-Demo 中的
+`task/scenario_type_1/1b/run-curobo-alignment.yaml`，由
+`curobo_alignment_observer.py` 驱动；同目录 `CUROBO-ALIGNMENT.md` 提供精确的
+`isaac6` 命令、依赖兼容边界与证据状态。该路径通过公共 planning capture、Mission
+固定 alignment gate、公共 visualization 与真实 v2 cspace planner 产生 Run 级证据。
 
-```bash
-python -m pip install -e . --no-deps
-cd /tmp
-python /path/to/repository/examples/real_user_smoke.py
-```
-
-脚本逐阶段输出 JSON；IK 或规划失败、轨迹起点不一致、末端位置误差超过 1 mm
-时会以非零状态退出。机器人配置也可通过 `--robot-config` 覆盖。
-使用 `--root-x 10` 可以通过非单位机器人根位姿验证 world 到 cuRobo 原点的
-转换。
+直接构造 `examples/real_user_smoke.py` 只是内部 backend 开发 probe。它会调用 installed
+FastSim Plugin 未路由的额外 pose/IK surface，不能作为手臂 control admission 或 G2
+world-alignment 验收证据。

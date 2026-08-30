@@ -17,7 +17,7 @@ from fastsim_plugin_mission.task.unisolver.core import (
 from fastsim_plugin_mission.task.unisolver.session import SolverRole, SolverSpec, UniSolverSession
 
 
-class FakeTensorDevice:
+class FakeDeviceConfig:
     def __init__(self, *, device: str) -> None:
         self.device = device
 
@@ -65,13 +65,17 @@ def _model_bindings(
 ) -> CuroboBindings:
     class FakeRobotConfig:
         @classmethod
-        def from_dict(cls, _config: object, tensor_args: object) -> object:
-            return SimpleNamespace(
-                kinematics=SimpleNamespace(tensor_args=tensor_args),
-            )
+        def from_robot_yaml_file(
+            cls,
+            _config: object,
+            *,
+            device_cfg: object,
+            tool_frames: object = None,
+        ) -> object:
+            return SimpleNamespace(device_cfg=device_cfg, tool_frames=tool_frames)
 
     class FakeRobotModel:
-        def __init__(self, _kinematics: object) -> None:
+        def __init__(self, config: object) -> None:
             limits = SimpleNamespace(
                 joint_names=list(joint_names),
                 position=[[-1.0, -2.0], [1.0, 2.0]],
@@ -92,6 +96,7 @@ def _model_bindings(
             self.link_names = [root_link, "tool"]
             self.retract_config = [0.1, 0.2]
             self.kinematics_config = SimpleNamespace(
+                config=config,
                 fixed_transforms=[
                     [
                         [1.0, 0.0, 0.0, fixed_offset],
@@ -120,9 +125,9 @@ def _model_bindings(
         collision_checker_mesh=None,
         pose_cls=None,
         joint_state_cls=None,
-        tensor_device_cls=FakeTensorDevice,
-        robot_config_cls=FakeRobotConfig,
-        robot_model_cls=FakeRobotModel,
+        device_config_cls=FakeDeviceConfig,
+        kinematics_config_cls=FakeRobotConfig,
+        kinematics_cls=FakeRobotModel,
     )
 
 

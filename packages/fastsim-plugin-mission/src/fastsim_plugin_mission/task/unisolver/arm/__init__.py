@@ -5,7 +5,9 @@ from fastsim_plugin_mission.task.unisolver.arm.model import (
     ArmSolverReferenceLink,
 )
 from fastsim_plugin_mission.task.unisolver.arm.protocols import (
+    ArmAlignmentDiagnosticsProvider,
     ArmKinematics,
+    ArmLockedJointStateProvider,
     ArmMotionPlanning,
     ArmMpcSession,
     ArmPlanningContextConsumer,
@@ -31,7 +33,9 @@ from fastsim_plugin_mission.task.unisolver.arm.types import (
 )
 
 __all__ = [
+    "ArmAlignmentDiagnosticsProvider",
     "ArmKinematics",
+    "ArmLockedJointStateProvider",
     "ArmMotionPlanning",
     "ArmMpcSession",
     "ArmMpcStartRequest",

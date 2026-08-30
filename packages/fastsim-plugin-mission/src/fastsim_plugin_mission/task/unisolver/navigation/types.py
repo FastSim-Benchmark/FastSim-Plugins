@@ -100,6 +100,31 @@ NavigationFootprint = CircleFootprint | PolygonFootprint | MultiPolygonFootprint
 
 
 @dataclass(frozen=True, slots=True)
+class NavigationPathValidationRequest:
+    """Validate one framed path against a standalone navigation costmap."""
+
+    costmap: NavigationCostmap
+    poses: tuple[NavigationPose2D, ...]
+    footprint: NavigationFootprint
+
+
+@dataclass(frozen=True, slots=True)
+class NavigationPathValidationResult:
+    collision: bool
+    outside_map: bool
+    max_cost: int
+    map_revision: int
+
+    def __post_init__(self) -> None:
+        if type(self.collision) is not bool or type(self.outside_map) is not bool:
+            raise TypeError("path-validation collision flags must be exact booleans")
+        if type(self.max_cost) is not int or not 0 <= self.max_cost <= 255:
+            raise ValueError("path-validation max_cost must be an integer from 0 through 255")
+        if type(self.map_revision) is not int or self.map_revision < 0:
+            raise ValueError("path-validation map revision must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
 class NavigationPlanRequest:
     start: NavigationPose2D
     goal: NavigationPose2D

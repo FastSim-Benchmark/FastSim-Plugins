@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 import torch
@@ -8,12 +10,23 @@ import torch
 from fastsim_plugin_mission.task.unisolver.arm import (
     ArmPlanningContext,
     FkRequest,
+    FkResult,
     IkRequest,
     PlanStatus,
     PosePlanRequest,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
+from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
+    AlignmentIdentity,
+    SimulationAlignmentFacts,
+    WorldMeshProjection,
+    WorldPose,
+)
 from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import CuroboBindings
+from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+    RobotAlignmentSource,
+    solver_joint_state_sha256,
+)
 from fastsim_plugin_mission.task.unisolver.core import (
     ArmContextErrorCode,
     AttachedObject,
@@ -34,8 +47,11 @@ from fastsim_plugin_mission.task.unisolver.core import (
     RobotRootConsumer,
     RobotRootState,
     RobotStateUpdateErrorCode,
+    Sphere,
     Transform,
+    TriangleMesh,
 )
+from fastsim_plugin_mission.task.unisolver.core.errors import ConfigurationError
 
 
 class FakeWorldConfig:
@@ -108,6 +124,195 @@ class FakeMotionSolver:
             goalset_index=None,
             get_interpolated_plan=lambda: trajectory,
         )
+
+
+class FakeScene:
+    @staticmethod
+    def create(data):
+        return data
+
+
+class FakeDeviceConfig:
+    def __init__(self, *, device):
+        self.device = device
+
+
+class FakeV2MotionConfig:
+    calls: ClassVar[list[dict[str, object]]] = []
+
+    @classmethod
+    def create(cls, **kwargs):
+        cls.calls.append(kwargs)
+        return SimpleNamespace(**kwargs)
+
+
+class FakeWarp:
+    @staticmethod
+    def to_torch(value):
+        return value
+
+
+class FakeSceneChecker:
+    pose_offset_x: ClassVar[float] = 0.0
+    pose_offset_y: ClassVar[float] = 0.0
+    pose_offset_z: ClassVar[float] = 0.0
+    vertex_offset_x: ClassVar[float] = 0.0
+
+    def __init__(self):
+        self.names = []
+        self._world = {}
+
+    def get_obstacle_names(self):
+        return list(self.names)
+
+    @staticmethod
+    def _inverse_pose(pose):
+        values = tuple(float(value) for value in pose)
+        if any(not math.isfinite(value) for value in values):
+            return (*values, 0.0)
+        inverse = Transform(
+            values[:3],
+            values[3:],
+        ).inverse()
+        return (*inverse.position, *inverse.quaternion, 0.0)
+
+    def _forward_pose(self, spec):
+        return (
+            float(spec["pose"][0]) + self.pose_offset_x,
+            float(spec["pose"][1]) + self.pose_offset_y,
+            float(spec["pose"][2]) + self.pose_offset_z,
+            *(float(value) for value in spec["pose"][3:]),
+        )
+
+    @property
+    def data(self):
+        cuboid_items = tuple(sorted(self._world.get("cuboid", {}).items()))
+        cuboids = None
+        if cuboid_items:
+            cuboid_dims = [
+                (*tuple(float(value) for value in spec["dims"]), 0.0)
+                for _, spec in cuboid_items
+            ]
+            cuboids = SimpleNamespace(
+                count=torch.tensor([len(cuboid_items)], dtype=torch.int32),
+                enable=torch.ones((1, len(cuboid_items)), dtype=torch.uint8),
+                dims=torch.tensor([cuboid_dims], dtype=torch.float64),
+                inv_pose=torch.tensor(
+                    [[self._inverse_pose(self._forward_pose(spec)) for _, spec in cuboid_items]],
+                    dtype=torch.float64,
+                ),
+                names=[[name for name, _ in cuboid_items]],
+                max_n=len(cuboid_items),
+                num_envs=1,
+            )
+
+        mesh_items = tuple(sorted(self._world.get("mesh", {}).items()))
+        meshes = None
+        if mesh_items:
+            mesh_ids = []
+            mesh_dims = []
+            inverse_poses = []
+            wp_cache = {}
+            for mesh_id, (name, spec) in enumerate(mesh_items, start=1):
+                vertices = tuple(
+                    (
+                        float(vertex[0]) + self.vertex_offset_x,
+                        float(vertex[1]),
+                        float(vertex[2]),
+                    )
+                    for vertex in spec["vertices"]
+                )
+                points = torch.tensor(vertices, dtype=torch.float64)
+                indices = torch.tensor(spec["faces"], dtype=torch.int64)
+                mesh_ids.append(mesh_id)
+                mesh_dims.append(
+                    (
+                        *(
+                            max(vertex[axis] for vertex in vertices)
+                            - min(vertex[axis] for vertex in vertices)
+                            for axis in range(3)
+                        ),
+                        0.0,
+                    )
+                )
+                inverse_poses.append(self._inverse_pose(self._forward_pose(spec)))
+                wp_cache[name] = SimpleNamespace(
+                    name=name,
+                    mesh_id=mesh_id,
+                    mesh=SimpleNamespace(
+                        id=mesh_id,
+                        points=points,
+                        indices=indices,
+                    ),
+                )
+            meshes = SimpleNamespace(
+                count=torch.tensor([len(mesh_items)], dtype=torch.int32),
+                enable=torch.ones((1, len(mesh_items)), dtype=torch.uint8),
+                mesh_ids=torch.tensor([mesh_ids], dtype=torch.int64),
+                dims=torch.tensor([[*mesh_dims]], dtype=torch.float64),
+                inv_pose=torch.tensor([[*inverse_poses]], dtype=torch.float64),
+                names=[[name for name, _ in mesh_items]],
+                wp_cache=wp_cache,
+                max_n=len(mesh_items),
+                num_envs=1,
+            )
+        return SimpleNamespace(
+            cuboids=cuboids,
+            meshes=meshes,
+            voxels=None,
+            num_envs=1,
+        )
+
+    def load_world(self, world):
+        self._world = world
+
+    def clear_cache(self):
+        self.names.clear()
+        self._world = {}
+
+
+class FakeV2MotionSolver:
+    instances: ClassVar[list[FakeV2MotionSolver]] = []
+    omit_last_obstacle: ClassVar[bool] = False
+    fail_warmup: ClassVar[bool] = False
+    fail_reset: ClassVar[bool] = False
+
+    def __init__(self, config):
+        self.config = config
+        self.scene_collision_checker = FakeSceneChecker()
+        self.worlds = []
+        self.reset_called = False
+        self.destroy_called = False
+        self.warmup_called = False
+        self.__class__.instances.append(self)
+
+    def update_world(self, world):
+        self.worlds.append(world)
+        names = sorted(
+            collision_id
+            for bucket in world.values()
+            for collision_id in bucket
+        )
+        if self.omit_last_obstacle and names:
+            names.pop()
+        self.scene_collision_checker.names = names
+        self.scene_collision_checker.load_world(world)
+
+    def clear_scene_cache(self):
+        self.scene_collision_checker.clear_cache()
+
+    def warmup(self, **_kwargs):
+        self.warmup_called = True
+        if self.fail_warmup:
+            raise RuntimeError("warmup failed")
+
+    def reset(self):
+        self.reset_called = True
+        if self.fail_reset:
+            raise RuntimeError("reset failed")
+
+    def destroy(self):
+        self.destroy_called = True
 
 
 class PersistentWorldChecker:
@@ -213,6 +418,304 @@ def persistent_world_motion_bindings():
         motion_gen_config_cls=FakeMotionConfig,
         motion_plan_config_cls=FakePlanConfig,
     )
+
+
+def v2_motion_bindings():
+    return CuroboBindings(
+        torch=torch,
+        warp=FakeWarp,
+        world_config_cls=None,
+        collision_checker_mesh=None,
+        pose_cls=FakePose,
+        joint_state_cls=FakeJointState,
+        device_config_cls=FakeDeviceConfig,
+        scene_cls=FakeScene,
+        motion_planner_cls=FakeV2MotionSolver,
+        motion_planner_config_cls=FakeV2MotionConfig,
+    )
+
+
+def _large_native_world(revision: int, *, mesh_count: int) -> CollisionWorld:
+    frame = FrameId.world()
+    entries = [
+        CollisionObject(
+            f"sphere-{index}",
+            Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            (
+                CollisionLink(
+                    "root",
+                    (
+                        CollisionElement(
+                            f"sphere-{index}/collision/0",
+                            Sphere(0.01),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        for index in range(mesh_count)
+    ]
+    entries.extend(
+        CollisionObject(
+            f"cuboid-{index}",
+            Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            (
+                CollisionLink(
+                    "root",
+                    (
+                        CollisionElement(
+                            f"cuboid-{index}/collision/0",
+                            Cuboid((0.01, 0.01, 0.01)),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        for index in range(4)
+    )
+    return CollisionWorld(frame, revision, tuple(entries))
+
+
+def _single_native_mesh_world(
+    revision: int,
+    geometry: Sphere | TriangleMesh,
+    *,
+    collision_id: str = "mesh/collision/0",
+    pose_x: float = 0.0,
+) -> CollisionWorld:
+    frame = FrameId.world()
+    return CollisionWorld(
+        frame,
+        revision,
+        (
+            CollisionObject(
+                "obstacle",
+                Pose(frame, (pose_x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement(collision_id, geometry),),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def test_v2_motion_cache_grows_to_exact_scene_and_rebuilds_when_needed() -> None:
+    FakeV2MotionConfig.calls.clear()
+    FakeV2MotionSolver.instances.clear()
+    FakeV2MotionSolver.omit_last_obstacle = False
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 1, "mesh": 2},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    root = RobotRootState.identity("robot", FrameId.world())
+
+    _, first = backend._ensure_motion(
+        _large_native_world(1, mesh_count=105),
+        root,
+        CollisionPolicy(),
+    )
+
+    assert FakeV2MotionConfig.calls[-1]["collision_cache"] == {
+        "obb": 4,
+        "mesh": 105,
+    }
+    assert len(first.scene_collision_checker.get_obstacle_names()) == 109
+
+    _, second = backend._ensure_motion(
+        _large_native_world(2, mesh_count=106),
+        root,
+        CollisionPolicy(),
+    )
+
+    assert second is not first
+    assert first.reset_called and first.destroy_called
+    assert FakeV2MotionConfig.calls[-1]["collision_cache"] == {
+        "obb": 4,
+        "mesh": 106,
+    }
+    assert len(second.scene_collision_checker.get_obstacle_names()) == 110
+
+
+def test_v2_motion_rejects_a_native_world_with_missing_loaded_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    FakeV2MotionConfig.calls.clear()
+    FakeV2MotionSolver.instances.clear()
+    monkeypatch.setattr(FakeV2MotionSolver, "omit_last_obstacle", True)
+    backend = CuroboBackend(
+        CuroboConfig(robot_config=robot_config(), device="cuda"),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+
+    with pytest.raises(ConfigurationError, match="world attestation failed"):
+        backend._ensure_motion(
+            _large_native_world(1, mesh_count=1),
+            RobotRootState.identity("robot", FrameId.world()),
+            CollisionPolicy(),
+        )
+
+    failed = FakeV2MotionSolver.instances[-1]
+    assert FakeV2MotionConfig.calls[-1]["device_cfg"].device == "cuda:0"
+    assert failed.reset_called and failed.destroy_called
+    assert backend._motion is None
+
+
+def test_v2_motion_warmup_failure_destroys_unpublished_solver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    FakeV2MotionSolver.instances.clear()
+    monkeypatch.setattr(FakeV2MotionSolver, "fail_warmup", True)
+    monkeypatch.setattr(FakeV2MotionSolver, "fail_reset", True)
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            warmup=True,
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+
+    with pytest.raises(RuntimeError, match="warmup failed") as captured:
+        backend._ensure_motion(
+            _single_native_mesh_world(1, Sphere(0.1)),
+            RobotRootState.identity("robot", FrameId.world()),
+            CollisionPolicy(),
+        )
+
+    failed = FakeV2MotionSolver.instances[-1]
+    assert failed.warmup_called
+    assert failed.reset_called and failed.destroy_called
+    assert backend._motion is None
+    assert backend._motion_collision_cache is None
+    assert backend._motion_native_mesh_signatures is None
+    assert any("cleanup also failed" in note for note in captured.value.__notes__)
+
+
+def test_v2_motion_reuses_pose_only_mesh_and_rebuilds_same_name_geometry() -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 1, "mesh": 4},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    root = RobotRootState.identity("robot", FrameId.world())
+
+    _, first = backend._ensure_motion(
+        _single_native_mesh_world(1, Sphere(0.1)),
+        root,
+        CollisionPolicy(),
+    )
+    _, pose_only = backend._ensure_motion(
+        _single_native_mesh_world(2, Sphere(0.1), pose_x=1.0),
+        root,
+        CollisionPolicy(),
+    )
+    assert pose_only is first
+    assert not first.destroy_called
+    assert first.scene_collision_checker.get_obstacle_names() == [
+        "mesh/collision/0"
+    ]
+
+    _, resized = backend._ensure_motion(
+        _single_native_mesh_world(3, Sphere(0.2), pose_x=1.0),
+        root,
+        CollisionPolicy(),
+    )
+    assert resized is not first
+    assert first.reset_called and first.destroy_called
+    assert resized.scene_collision_checker.get_obstacle_names() == [
+        "mesh/collision/0"
+    ]
+
+
+def test_v2_motion_rebuilds_same_name_obj_scale_and_source_digest() -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 1, "mesh": 4},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    root = RobotRootState.identity("robot", FrameId.world())
+    first_shape = TriangleMesh(f"/capture/{'a' * 64}.obj", bounding_radius=1.0)
+
+    _, first = backend._ensure_motion(
+        _single_native_mesh_world(1, first_shape),
+        root,
+        CollisionPolicy(),
+    )
+    _, rescaled = backend._ensure_motion(
+        _single_native_mesh_world(
+            2,
+            TriangleMesh(
+                f"/capture/{'a' * 64}.obj",
+                (2.0, 1.0, 1.0),
+                bounding_radius=1.0,
+            ),
+        ),
+        root,
+        CollisionPolicy(),
+    )
+    assert rescaled is not first
+    assert first.reset_called and first.destroy_called
+
+    _, replaced = backend._ensure_motion(
+        _single_native_mesh_world(
+            3,
+            TriangleMesh(
+                f"/capture/{'b' * 64}.obj",
+                (2.0, 1.0, 1.0),
+                bounding_radius=1.0,
+            ),
+        ),
+        root,
+        CollisionPolicy(),
+    )
+    assert replaced is not rescaled
+    assert rescaled.reset_called and rescaled.destroy_called
+    assert replaced.scene_collision_checker.get_obstacle_names() == [
+        "mesh/collision/0"
+    ]
+
+
+def test_v2_motion_bounds_name_churn_against_native_mesh_cache() -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 1, "mesh": 1},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    root = RobotRootState.identity("robot", FrameId.world())
+
+    _, first = backend._ensure_motion(
+        _single_native_mesh_world(1, Sphere(0.1), collision_id="first"),
+        root,
+        CollisionPolicy(),
+    )
+    _, second = backend._ensure_motion(
+        _single_native_mesh_world(2, Sphere(0.1), collision_id="second"),
+        root,
+        CollisionPolicy(),
+    )
+
+    assert second is not first
+    assert first.reset_called and first.destroy_called
+    assert second.scene_collision_checker.get_obstacle_names() == ["second"]
 
 
 def ik_bindings():
@@ -473,3 +976,182 @@ def test_arm_context_update_is_atomic_and_rejects_unsupported_attachments() -> N
     assert backend.arm_planning_context == accepted
     assert backend.collision_world == accepted.collision_world
     assert backend.robot_root_state == accepted.robot_root
+
+
+def test_alignment_capture_uses_attested_private_checker_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    FakeV2MotionSolver.instances.clear()
+    FakeV2MotionSolver.omit_last_obstacle = False
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_x", 0.0173e-6)
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_y", -0.67985e-6)
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_z", -1.004847e-6)
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 1, "mesh": 4},
+            world_filter_radius=200.0,
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    frame = FrameId.world()
+    source = RobotAlignmentSource(
+        "a" * 64,
+        "b" * 64,
+        "root",
+        ("joint_a", "joint_b"),
+        (),
+    )
+    state = JointState(
+        "robot",
+        frame,
+        source.joint_ids,
+        (0.0, 0.0),
+    )
+    request = FkRequest(state)
+    identity = AlignmentIdentity(frame.value, source.model_sha256, source.joint_layout_sha256)
+
+    def context(revision: int, radius: float) -> ArmPlanningContext:
+        return ArmPlanningContext(
+            revision,
+            _single_native_mesh_world(revision, Sphere(radius), pose_x=130.06),
+            RobotRootState.identity("robot", frame, revision=revision),
+            RobotAttachmentState("robot", revision, ()),
+        )
+
+    def simulation() -> SimulationAlignmentFacts:
+        return SimulationAlignmentFacts(
+            identity,
+            solver_joint_state_sha256(
+                state.robot_id,
+                state.joint_names,
+                state.position,
+            ),
+            WorldPose((0.0, 0.0, 0.0)),
+            (),
+            (),
+            ("mesh/collision/0",),
+            (
+                WorldMeshProjection(
+                    "mesh/collision/0",
+                    "c" * 64,
+                    ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+                    ((0, 1, 2),),
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(
+        backend,
+        "solve_fk",
+        lambda _request: FkResult(
+            Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            {},
+        ),
+    )
+    monkeypatch.setattr(backend, "compute_collision_spheres", lambda _request: ())
+    snapshots = []
+    original_materialized_world = backend._materialized_world
+
+    def materialized_world_spy(
+        bindings,
+        world,
+        robot_root,
+        policy,
+        *,
+        include_geometry_facts=False,
+    ):
+        snapshot = original_materialized_world(
+            bindings,
+            world,
+            robot_root,
+            policy,
+            include_geometry_facts=include_geometry_facts,
+        )
+        snapshots.append(snapshot)
+        return snapshot
+
+    monkeypatch.setattr(backend, "_materialized_world", materialized_world_spy)
+
+    first_context = context(1, 0.1)
+    assert backend.apply_arm_planning_context(first_context) == Ok(None)
+    first_facts = backend._capture_alignment_facts(request, simulation(), source)
+    first_solver = backend._motion
+    assert first_solver is not None
+    assert len(snapshots) == 1
+    assert first_solver.worlds[-1] is snapshots[-1].native_world
+    assert first_facts.obstacle_meshes[0].mesh_sha256 == (
+        snapshots[-1].geometries[0].mesh_sha256
+    )
+    assert first_facts.source == "curobo-loaded-collision-checker"
+    assert first_facts.scale_baked is True
+    pose_attestation = first_facts.loaded_pose_attestation
+    assert pose_attestation is not None
+    assert pose_attestation.obstacle_count == 1
+    assert pose_attestation.position_float32_ulp_multiplier == 32
+    assert pose_attestation.position_linf_error_max_m == pytest.approx(
+        1.004847e-6
+    )
+    assert pose_attestation.position_axis_abs_max_m == pytest.approx(
+        (0.0173e-6, 0.67985e-6, 1.004847e-6)
+    )
+    assert pose_attestation.worst_position_scale_m == pytest.approx(130.06)
+    assert pose_attestation.worst_position_float32_ulp_m == pytest.approx(
+        2.0**-16
+    )
+    assert pose_attestation.worst_position_limit_m == pytest.approx(
+        32 * 2.0**-16
+    )
+    assert len(first_facts.obstacle_meshes[0].content_sha256) == 64
+    assert first_facts.obstacle_meshes[0].vertices_world_m[0][0] == pytest.approx(
+        snapshots[-1].geometries[0].vertices_geometry_m[0][0]
+        + snapshots[-1].geometries[0].robot_root_from_geometry.position[0]
+        + 0.0173e-6
+    )
+    assert first_solver.scene_collision_checker.get_obstacle_names() == [
+        "mesh/collision/0"
+    ]
+
+    second_context = context(2, 0.2)
+    assert backend.apply_arm_planning_context(second_context) == Ok(None)
+    second_facts = backend._capture_alignment_facts(request, simulation(), source)
+    second_solver = backend._motion
+    assert second_solver is not first_solver
+    assert first_solver.reset_called and first_solver.destroy_called
+    assert len(snapshots) == 2
+    assert second_solver.worlds[-1] is snapshots[-1].native_world
+    assert second_facts.obstacle_meshes[0].mesh_sha256 == (
+        snapshots[-1].geometries[0].mesh_sha256
+    )
+    assert first_facts.obstacle_meshes[0].mesh_sha256 != (
+        second_facts.obstacle_meshes[0].mesh_sha256
+    )
+    # The bound uses one vector-wide scale, so a near-zero Y axis inherits the
+    # finite float32 round-trip envelope dictated by the large X coordinate.
+    position_limit = 32 * 2.0**-16
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_x", 0.0)
+    monkeypatch.setattr(
+        FakeSceneChecker,
+        "pose_offset_y",
+        position_limit - 0.1e-6,
+    )
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_z", 0.0)
+    backend._capture_alignment_facts(request, simulation(), source)
+    monkeypatch.setattr(
+        FakeSceneChecker,
+        "pose_offset_x",
+        position_limit + 0.1e-6,
+    )
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_y", 0.0)
+    with pytest.raises(ConfigurationError, match="pose differs"):
+        backend._capture_alignment_facts(request, simulation(), source)
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_x", math.inf)
+    with pytest.raises(ConfigurationError, match="finite"):
+        backend._capture_alignment_facts(request, simulation(), source)
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_x", 0.0173e-6)
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_y", -0.67985e-6)
+    monkeypatch.setattr(FakeSceneChecker, "pose_offset_z", -1.004847e-6)
+    monkeypatch.setattr(FakeSceneChecker, "vertex_offset_x", 0.01)
+    with pytest.raises(ConfigurationError, match="oriented surface differs"):
+        backend._capture_alignment_facts(request, simulation(), source)

@@ -1,0 +1,899 @@
+from __future__ import annotations
+
+import math
+import os
+import struct
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+
+from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
+from fastsim_plugin_mission.task.unisolver.arm.types import (
+    FkRequest,
+    JointPlanRequest,
+    MotionPlanOptions,
+    PosePlanRequest,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
+    AlignmentBatch,
+    AlignmentDisposition,
+    AlignmentIdentity,
+    AlignmentIssueCode,
+    AlignmentSample,
+    LinkPoseFact,
+    SimulationAlignmentFacts,
+    WorldMeshProjection,
+    WorldPose,
+    evaluate_alignment,
+    oriented_triangle_surfaces_within_tolerance,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import CuroboBackend
+from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import (
+    load_ik_bindings,
+    load_model_bindings,
+    load_motion_bindings,
+    load_mpc_bindings,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+    solver_joint_state_sha256,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.config import CuroboConfig
+from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
+    CuroboWorldMaterializer,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
+    _primitive_mesh as _native_primitive_mesh,
+)
+from fastsim_plugin_mission.task.unisolver.core.attachments import RobotAttachmentState
+from fastsim_plugin_mission.task.unisolver.core.collision_world import (
+    CollisionElement,
+    CollisionLink,
+    CollisionObject,
+    CollisionWorld,
+)
+from fastsim_plugin_mission.task.unisolver.core.errors import (
+    BackendNotAvailableError,
+    ConfigurationError,
+)
+from fastsim_plugin_mission.task.unisolver.core.frames import FrameId
+from fastsim_plugin_mission.task.unisolver.core.geometry import Cuboid, Sphere, TriangleMesh
+from fastsim_plugin_mission.task.unisolver.core.models import (
+    JointState,
+    Pose,
+    RobotRootState,
+    Transform,
+)
+
+_BOX_TRIANGLES = (
+    (0, 2, 1),
+    (0, 3, 2),
+    (4, 5, 6),
+    (4, 6, 7),
+    (0, 1, 5),
+    (0, 5, 4),
+    (1, 2, 6),
+    (1, 6, 5),
+    (2, 3, 7),
+    (2, 7, 6),
+    (3, 0, 4),
+    (3, 4, 7),
+)
+_G2_ROOT = Path(
+    os.environ.get(
+        "G2_TASK_READY_ROOT",
+        "/home/ubuntu/benchmark/trunk/data/robots/G2",
+    )
+)
+_REAL_SCENE_MESH_CACHE = os.environ.get("FASTSIM_CUROBO_REAL_MESH_CACHE")
+_G2_CASES = (
+    (
+        "split_left",
+        {},
+        "mobile_base_link",
+        "left_gripper_center",
+        (
+            "idx21_arm_l_joint1",
+            "idx22_arm_l_joint2",
+            "idx23_arm_l_joint3",
+            "idx24_arm_l_joint4",
+            "idx25_arm_l_joint5",
+            "idx26_arm_l_joint6",
+            "idx27_arm_l_joint7",
+            "idx31_gripper_l_inner_joint1",
+        ),
+    ),
+    (
+        "split_right",
+        {},
+        "mobile_base_link",
+        "right_gripper_center",
+        (
+            "idx61_arm_r_joint1",
+            "idx62_arm_r_joint2",
+            "idx63_arm_r_joint3",
+            "idx64_arm_r_joint4",
+            "idx65_arm_r_joint5",
+            "idx66_arm_r_joint6",
+            "idx67_arm_r_joint7",
+            "idx71_gripper_r_inner_joint1",
+        ),
+    ),
+    (
+        "whole_body_left",
+        {},
+        "base_link",
+        "left_gripper_center",
+        (
+            "joint_mobile_forward",
+            "joint_mobile_side",
+            "joint_mobile_yaw",
+            "idx01_body_joint1",
+            "idx02_body_joint2",
+            "idx03_body_joint3",
+            "idx04_body_joint4",
+            "idx05_body_joint5",
+            "idx21_arm_l_joint1",
+            "idx22_arm_l_joint2",
+            "idx23_arm_l_joint3",
+            "idx24_arm_l_joint4",
+            "idx25_arm_l_joint5",
+            "idx26_arm_l_joint6",
+            "idx27_arm_l_joint7",
+        ),
+    ),
+    (
+        "whole_body_right",
+        {},
+        "base_link",
+        "right_gripper_center",
+        (
+            "joint_mobile_forward",
+            "joint_mobile_side",
+            "joint_mobile_yaw",
+            "idx01_body_joint1",
+            "idx02_body_joint2",
+            "idx03_body_joint3",
+            "idx04_body_joint4",
+            "idx05_body_joint5",
+            "idx61_arm_r_joint1",
+            "idx62_arm_r_joint2",
+            "idx63_arm_r_joint3",
+            "idx64_arm_r_joint4",
+            "idx65_arm_r_joint5",
+            "idx66_arm_r_joint6",
+            "idx67_arm_r_joint7",
+        ),
+    ),
+)
+
+
+def _box_projection(
+    geometry_id: str,
+    center_world_m: tuple[float, float, float],
+) -> WorldMeshProjection:
+    local_vertices = (
+        (-0.1, -0.1, -0.1),
+        (0.1, -0.1, -0.1),
+        (0.1, 0.1, -0.1),
+        (-0.1, 0.1, -0.1),
+        (-0.1, -0.1, 0.1),
+        (0.1, -0.1, 0.1),
+        (0.1, 0.1, 0.1),
+        (-0.1, 0.1, 0.1),
+    )
+    digest = sha256()
+    for vertex in local_vertices:
+        digest.update(struct.pack("<3d", *vertex))
+    for triangle in _BOX_TRIANGLES:
+        digest.update(struct.pack("<3Q", *triangle))
+    return WorldMeshProjection(
+        geometry_id,
+        digest.hexdigest(),
+        tuple(
+            tuple(
+                center_world_m[index] + vertex[index]
+                for index in range(3)
+            )
+            for vertex in local_vertices
+        ),
+        _BOX_TRIANGLES,
+    )
+
+
+def _sphere_projection(
+    geometry_id: str,
+    center_world_m: tuple[float, float, float],
+    radius_m: float,
+) -> WorldMeshProjection:
+    vertices, triangles = _native_primitive_mesh(Sphere(radius_m))
+    digest = sha256()
+    for vertex in vertices:
+        digest.update(struct.pack("<3d", *vertex))
+    for triangle in triangles:
+        digest.update(struct.pack("<3Q", *triangle))
+    return WorldMeshProjection(
+        geometry_id,
+        digest.hexdigest(),
+        tuple(
+            tuple(
+                center_world_m[index] + vertex[index]
+                for index in range(3)
+            )
+            for vertex in vertices
+        ),
+        triangles,
+    )
+
+
+def _franka_config() -> dict[str, object]:
+    import curobo
+
+    config_path = (
+        Path(curobo.__file__).parent / "content/configs/robot/franka.yml"
+    )
+    with config_path.open("r", encoding="utf-8") as stream:
+        config = yaml.safe_load(stream)
+    assert isinstance(config, dict)
+    return config
+
+
+def test_model_bindings_use_only_the_curobo_v2_public_api() -> None:
+    bindings = load_model_bindings()
+
+    assert bindings.device_config_cls.__module__ == "curobo._src.types.device_cfg"
+    assert bindings.kinematics_config_cls.__module__.startswith("curobo._src.robot")
+    assert bindings.kinematics_cls.__module__.startswith("curobo._src.robot")
+    assert bindings.robot_config_cls is None
+    assert bindings.robot_model_cls is None
+
+    motion_bindings = load_motion_bindings()
+    assert motion_bindings.motion_planner_cls.__module__.startswith("curobo._src.motion")
+    assert motion_bindings.motion_planner_config_cls.__module__.startswith(
+        "curobo._src.motion"
+    )
+    assert motion_bindings.goal_tool_pose_cls.__module__ == "curobo._src.types.tool_pose"
+    assert motion_bindings.scene_cls.__module__ == "curobo._src.geom.types"
+    assert motion_bindings.warp.__name__ == "warp"
+    assert not hasattr(motion_bindings, "loaded_scene_snapshot_cls")
+    assert not hasattr(motion_bindings, "loaded_mesh_snapshot_cls")
+    assert not hasattr(motion_bindings, "loaded_cuboid_snapshot_cls")
+
+
+@pytest.mark.parametrize(
+    ("loader", "feature"),
+    (
+        (load_ik_bindings, "inverse kinematics"),
+        (load_mpc_bindings, "MPC"),
+    ),
+)
+def test_removed_v1_solver_apis_are_not_used_as_fallback(loader, feature: str) -> None:
+    with pytest.raises(BackendNotAvailableError, match=f"v2 {feature}"):
+        loader()
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not (_G2_ROOT / "configs/curobo").is_dir(),
+    reason="real G2 cuRobo integration requires CUDA and a G2 config root",
+)
+@pytest.mark.parametrize(
+    ("config_name", "locked_joints", "root_link", "ee_link", "expected_joints"),
+    _G2_CASES,
+    ids=tuple(case[0] for case in _G2_CASES),
+)
+def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
+    config_name,
+    locked_joints,
+    root_link,
+    ee_link,
+    expected_joints,
+) -> None:
+    config_path = _G2_ROOT / f"configs/curobo/{config_name}.yml"
+    assert config_path.is_file()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=config_path,
+            device="cuda",
+            locked_joints=locked_joints,
+            publish_model_descriptor=True,
+            ik_num_seeds=4,
+            use_cuda_graph=False,
+        )
+    )
+    cspace = backend.robot_config["robot_cfg"]["kinematics"]["cspace"]
+    names = backend.plannable_joint_names
+    assert "retract_config" not in cspace
+    declared_positions = dict(
+        zip(cspace["joint_names"], cspace["default_joint_position"], strict=True)
+    )
+    positions = tuple(float(declared_positions[name]) for name in names)
+    state = JointState(
+        "g2",
+        FrameId.world(),
+        names,
+        positions,
+    )
+
+    fk = backend.solve_fk(
+        FkRequest(state, (root_link, ee_link))
+    )
+    spheres = backend.compute_collision_spheres(FkRequest(state))
+    plan = backend.plan_to_joints(JointPlanRequest(state, state))
+    mobile_plan = None
+    mobile_goal_positions = None
+    if config_name.startswith("whole_body_"):
+        mobile_goal_positions = list(positions)
+        mobile_goal_positions[0] += 0.30
+        mobile_goal_positions[1] += 0.25
+        mobile_goal_positions[2] += 0.30
+        mobile_plan = backend.plan_to_joints(
+            JointPlanRequest(
+                state,
+                JointState(
+                    "g2",
+                    FrameId.world(),
+                    names,
+                    tuple(mobile_goal_positions),
+                ),
+                options=MotionPlanOptions(
+                    max_attempts=4,
+                    graph_attempt=1,
+                    enable_graph=False,
+                ),
+            )
+        )
+
+    assert backend.robot_alignment_source.root_link == root_link
+    assert backend.robot_alignment_source.joint_ids == names
+    assert names == expected_joints
+    assert set(fk.link_poses) == {root_link, ee_link}
+    assert len(spheres) == 154
+    assert len(backend.robot_alignment_source.sphere_templates) == 154
+    assert {item.link_id for item in spheres} == {
+        item.link_id for item in backend.robot_alignment_source.sphere_templates
+    }
+    assert plan.success
+    if mobile_plan is not None:
+        assert mobile_plan.success
+        assert mobile_plan.trajectory is not None
+        final_positions = dict(
+            zip(
+                mobile_plan.trajectory.joint_names,
+                mobile_plan.trajectory.position[-1],
+                strict=True,
+            )
+        )
+        assert mobile_goal_positions is not None
+        assert max(
+            abs(final_positions[name] - goal)
+            for name, goal in zip(names, mobile_goal_positions, strict=True)
+        ) < 1.0e-3
+    assert set(locked_joints.items()) <= set(backend.locked_joint_positions)
+    assert len(backend.arm_model_descriptor.model_sha256) == 64
+    assert len(backend.robot_alignment_source.joint_layout_sha256) == 64
+    backend.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="cuRobo v2 requires CUDA")
+def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> None:
+    robot_config = _franka_config()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config,
+            device="cuda",
+            publish_model_descriptor=True,
+            world_filter_radius=3.0,
+            collision_cache={"obb": 1, "mesh": 4},
+            use_cuda_graph=False,
+        )
+    )
+    try:
+        frame = FrameId.world()
+        names = backend.plannable_joint_names
+        cspace = robot_config["robot_cfg"]["kinematics"]["cspace"]
+        declared = dict(
+            zip(
+                cspace["joint_names"],
+                cspace["default_joint_position"],
+                strict=True,
+            )
+        )
+        state = JointState(
+            "franka",
+            frame,
+            names,
+            tuple(float(declared[name]) for name in names),
+        )
+        source = backend.robot_alignment_source
+        authored_links = tuple(
+            sorted({item.link_id for item in source.sphere_templates})
+        )
+
+        def context(revision: int, radius: float, x: float) -> ArmPlanningContext:
+            obstacle = CollisionObject(
+                "mutable",
+                Pose(frame, (x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement("mutable/geometry", Sphere(radius)),),
+                    ),
+                ),
+            )
+            return ArmPlanningContext(
+                revision,
+                CollisionWorld(frame, revision, (obstacle,)),
+                RobotRootState.identity("franka", frame, revision=revision),
+                RobotAttachmentState.empty("franka", revision=revision),
+            )
+
+        def simulation(
+            planning_context: ArmPlanningContext,
+            radius: float,
+            x: float,
+        ) -> SimulationAlignmentFacts:
+            link_poses = backend.solve_fk(
+                FkRequest(
+                    state,
+                    authored_links,
+                    robot_root=planning_context.robot_root,
+                )
+            ).link_poses
+            return SimulationAlignmentFacts(
+                AlignmentIdentity(
+                    frame.value,
+                    source.model_sha256,
+                    source.joint_layout_sha256,
+                ),
+                solver_joint_state_sha256(
+                    state.robot_id,
+                    state.joint_names,
+                    state.position,
+                ),
+                WorldPose(
+                    planning_context.robot_root.pose.position,
+                    planning_context.robot_root.pose.quaternion,
+                ),
+                tuple(
+                    LinkPoseFact(
+                        link_id,
+                        WorldPose(
+                            link_poses[link_id].position,
+                            link_poses[link_id].quaternion,
+                        ),
+                    )
+                    for link_id in authored_links
+                ),
+                source.sphere_templates,
+                ("mutable/geometry",),
+                (_sphere_projection("mutable/geometry", (x, 0.0, 0.0), radius),),
+            )
+
+        first_context = context(1, 0.1, 2.0)
+        assert backend.apply_arm_planning_context(first_context).value is None
+        assert backend._motion is None
+        first_facts = backend.capture_alignment_facts(
+            FkRequest(state, robot_root=first_context.robot_root),
+            simulation(first_context, 0.1, 2.0),
+        )
+        first_solver = backend._motion
+        assert first_solver is not None
+        assert first_solver.scene_collision_checker.get_obstacle_names() == [
+            "mutable/geometry"
+        ]
+
+        resized_context = context(2, 0.2, 2.0)
+        assert backend.apply_arm_planning_context(resized_context).value is None
+        resized_facts = backend.capture_alignment_facts(
+            FkRequest(state, robot_root=resized_context.robot_root),
+            simulation(resized_context, 0.2, 2.0),
+        )
+        resized_solver = backend._motion
+        assert resized_solver is not first_solver
+        assert first_facts.obstacle_meshes[0].mesh_sha256 != (
+            resized_facts.obstacle_meshes[0].mesh_sha256
+        )
+        assert resized_solver.scene_collision_checker.get_obstacle_names() == [
+            "mutable/geometry"
+        ]
+
+        moved_context = context(3, 0.2, 2.2)
+        assert backend.apply_arm_planning_context(moved_context).value is None
+        backend.capture_alignment_facts(
+            FkRequest(state, robot_root=moved_context.robot_root),
+            simulation(moved_context, 0.2, 2.2),
+        )
+        assert backend._motion is resized_solver
+    finally:
+        backend.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="cuRobo v2 requires CUDA")
+def test_real_v2_alignment_accepts_process_merged_duplicate_mesh_vertices(
+    tmp_path: Path,
+) -> None:
+    mesh_digest = "9" * 64
+    mesh_path = tmp_path / f"{mesh_digest}.obj"
+    mesh_path.write_text(
+        """v 0 0 0
+v 1 0 0
+v 0 1 0
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+f 4 5 6
+f 1 4 2
+""",
+        encoding="ascii",
+    )
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=_franka_config(),
+            device="cuda",
+            publish_model_descriptor=True,
+            world_filter_radius=3.0,
+            collision_cache={"obb": 1, "mesh": 2},
+            use_cuda_graph=False,
+        )
+    )
+    try:
+        frame = FrameId.world()
+        names = backend.plannable_joint_names
+        cspace = backend.robot_config["robot_cfg"]["kinematics"]["cspace"]
+        declared = dict(
+            zip(
+                cspace["joint_names"],
+                cspace["default_joint_position"],
+                strict=True,
+            )
+        )
+        state = JointState(
+            "franka",
+            frame,
+            names,
+            tuple(float(declared[name]) for name in names),
+        )
+        root = RobotRootState.identity("franka", frame, revision=1)
+        geometry = TriangleMesh(str(mesh_path), (1.0, 1.0, 1.0), math.sqrt(2.0))
+        obstacle = CollisionObject(
+            "processed",
+            Pose(frame, (2.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            (
+                CollisionLink(
+                    "root",
+                    (CollisionElement("processed/geometry", geometry),),
+                ),
+            ),
+        )
+        context = ArmPlanningContext(
+            1,
+            CollisionWorld(frame, 1, (obstacle,)),
+            root,
+            RobotAttachmentState.empty("franka", revision=1),
+        )
+        assert backend.apply_arm_planning_context(context).value is None
+        source = backend.robot_alignment_source
+        authored_links = tuple(
+            sorted({item.link_id for item in source.sphere_templates})
+        )
+        link_poses = backend.solve_fk(
+            FkRequest(state, authored_links, robot_root=root)
+        ).link_poses
+        source_vertices = (
+            (2.0, 0.0, 0.0),
+            (3.0, 0.0, 0.0),
+            (2.0, 1.0, 0.0),
+            (2.0, 0.0, 0.0),
+            (3.0, 0.0, 0.0),
+            (2.0, 1.0, 0.0),
+        )
+        simulation = SimulationAlignmentFacts(
+            AlignmentIdentity(
+                frame.value,
+                source.model_sha256,
+                source.joint_layout_sha256,
+            ),
+            solver_joint_state_sha256(
+                state.robot_id,
+                state.joint_names,
+                state.position,
+            ),
+            WorldPose(root.pose.position, root.pose.quaternion),
+            tuple(
+                LinkPoseFact(
+                    link_id,
+                    WorldPose(
+                        link_poses[link_id].position,
+                        link_poses[link_id].quaternion,
+                    ),
+                )
+                for link_id in authored_links
+            ),
+            source.sphere_templates,
+            ("processed/geometry",),
+            (
+                WorldMeshProjection(
+                    "processed/geometry",
+                    mesh_digest,
+                    source_vertices,
+                    ((0, 1, 2), (3, 4, 5), (0, 3, 1)),
+                ),
+            ),
+        )
+
+        facts = backend.capture_alignment_facts(
+            FkRequest(state, robot_root=root),
+            simulation,
+        )
+        report = evaluate_alignment(
+            AlignmentBatch((AlignmentSample("process-merged", simulation, facts),))
+        )
+
+        assert report.accepted
+        assert report.issues == ()
+        assert tuple(item.code for item in report.diagnostics) == (
+            AlignmentIssueCode.OBSTACLE_TOPOLOGY_MISMATCH,
+        )
+        assert len(facts.obstacle_meshes[0].vertices_world_m) == 3
+        assert facts.obstacle_meshes[0].triangles == (
+            (0, 1, 2),
+            (0, 1, 2),
+            (0, 0, 1),
+        )
+        assert facts.obstacle_meshes[0].content_sha256 == (
+            simulation.obstacle_meshes[0].content_sha256
+        )
+    finally:
+        backend.close()
+
+
+@pytest.mark.skipif(
+    _REAL_SCENE_MESH_CACHE is None,
+    reason="set FASTSIM_CUROBO_REAL_MESH_CACHE to scan a captured OBJ cache",
+)
+def test_real_scene_mesh_cache_process_surfaces_close_within_one_micrometre_per_axis() -> None:
+    from curobo.scene import Mesh
+
+    assert _REAL_SCENE_MESH_CACHE is not None
+    paths = tuple(sorted(Path(_REAL_SCENE_MESH_CACHE).glob("*.obj")))
+    assert len(paths) == 1_995
+    mismatched: list[str] = []
+    for path in paths:
+        raw_vertices_value, raw_faces_value = Mesh(
+            name=path.stem,
+            file_path=str(path),
+        ).get_mesh_data(process=False)
+        loaded_vertices_value, loaded_faces_value = Mesh(
+            name=path.stem,
+            file_path=str(path),
+        ).get_mesh_data(process=True)
+        raw_vertices = tuple(
+            tuple(float(value) for value in row)
+            for row in raw_vertices_value.tolist()
+        )
+        raw_faces = tuple(
+            tuple(int(value) for value in row)
+            for row in raw_faces_value.tolist()
+        )
+        loaded_vertices = tuple(
+            tuple(float(value) for value in row)
+            for row in loaded_vertices_value.tolist()
+        )
+        loaded_faces = tuple(
+            tuple(int(value) for value in row)
+            for row in loaded_faces_value.tolist()
+        )
+        if not oriented_triangle_surfaces_within_tolerance(
+            raw_vertices,
+            raw_faces,
+            loaded_vertices,
+            loaded_faces,
+            tolerance_m=1.0e-6,
+        ):
+            mismatched.append(path.name)
+    assert mismatched == []
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="cuRobo v2 FK requires CUDA")
+def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    robot_config = _franka_config()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config,
+            device="cuda",
+            publish_model_descriptor=True,
+            world_filter_radius=3.0,
+        )
+    )
+    names = backend.plannable_joint_names
+    kinematics = robot_config["robot_cfg"]["kinematics"]
+    cspace = kinematics["cspace"]
+    declared_position = dict(
+        zip(cspace["joint_names"], cspace["default_joint_position"], strict=True)
+    )
+    state = JointState(
+        robot_id="franka",
+        frame_id=FrameId.world(),
+        joint_names=names,
+        position=tuple(declared_position[name] for name in names),
+    )
+    identity_request = FkRequest(state, ("panda_hand",))
+
+    identity_fk = backend.solve_fk(identity_request)
+    collision_link_fk = backend.solve_fk(FkRequest(state, ("panda_link3",)))
+    identity_spheres = backend.compute_collision_spheres(identity_request)
+    same_state_plan = backend.plan_to_joints(JointPlanRequest(state, state))
+    same_pose_plan = backend.plan_to_pose(
+        PosePlanRequest(
+            state,
+            (identity_fk.end_effector_pose,),
+            options=MotionPlanOptions(max_attempts=2, graph_attempt=1),
+        )
+    )
+
+    assert backend.arm_model_descriptor.root_link == "panda_link0"
+    assert backend.arm_model_descriptor.joint_names == names
+    assert backend.robot_alignment_source.model_sha256 == (
+        backend.arm_model_descriptor.model_sha256
+    )
+    assert backend.robot_alignment_source.joint_ids == names
+    assert backend.robot_alignment_source.sphere_templates
+    assert identity_fk.link_poses["panda_hand"] == identity_fk.end_effector_pose
+    assert collision_link_fk.link_poses["panda_link3"].frame_id == FrameId.world()
+    assert len(identity_spheres) > 0
+    assert all(sphere.radius > 0.0 for sphere in identity_spheres)
+    sphere_by_id = {sphere.sphere_id: sphere for sphere in identity_spheres}
+    assert sphere_by_id["panda_link0/sphere_0"].link_id == "panda_link0"
+    assert same_state_plan.success
+    assert same_pose_plan.success
+
+    half_angle = math.pi / 4.0
+    root = RobotRootState(
+        robot_id="franka",
+        pose=Pose(
+            FrameId.world(),
+            (1.0, 2.0, 3.0),
+            (math.cos(half_angle), 0.0, 0.0, math.sin(half_angle)),
+        ),
+    )
+    moved_request = FkRequest(state, ("panda_hand",), robot_root=root)
+    moved_fk = backend.solve_fk(moved_request)
+    moved_spheres = backend.compute_collision_spheres(moved_request)
+
+    x, y, z = identity_fk.end_effector_pose.position
+    assert moved_fk.end_effector_pose.position == pytest.approx((1.0 - y, 2.0 + x, 3.0 + z))
+    assert [sphere.sphere_id for sphere in moved_spheres] == [
+        sphere.sphere_id for sphere in identity_spheres
+    ]
+    first = identity_spheres[0]
+    moved_first = moved_spheres[0]
+    assert moved_first.center == pytest.approx(
+        (1.0 - first.center[1], 2.0 + first.center[0], 3.0 + first.center[2])
+    )
+    assert moved_first.radius == pytest.approx(first.radius)
+    assert moved_first.frame_id == FrameId.world()
+
+    near = CollisionObject(
+        "near",
+        Pose(FrameId.world(), (1.0, 4.0, 3.0), (1.0, 0.0, 0.0, 0.0)),
+        (
+            CollisionLink(
+                "near-link",
+                (CollisionElement("near-geometry", Cuboid((0.2, 0.2, 0.2))),),
+            ),
+        ),
+    )
+    far = CollisionObject(
+        "far",
+        Pose(FrameId.world(), (1.0, 7.0, 3.0), (1.0, 0.0, 0.0, 0.0)),
+        (
+            CollisionLink(
+                "far-link",
+                (CollisionElement("far-geometry", Cuboid((0.2, 0.2, 0.2))),),
+            ),
+        ),
+    )
+    context = ArmPlanningContext(
+        1,
+        CollisionWorld(FrameId.world(), 1, (near, far)),
+        root,
+        RobotAttachmentState.empty("franka", revision=1),
+    )
+    assert backend.apply_arm_planning_context(context).value is None
+    source = backend.robot_alignment_source
+    authored_links = tuple(sorted({item.link_id for item in source.sphere_templates}))
+    simulated_links = backend.solve_fk(
+        FkRequest(state, authored_links, robot_root=root)
+    ).link_poses
+    simulation = SimulationAlignmentFacts(
+        AlignmentIdentity(
+            "world",
+            source.model_sha256,
+            source.joint_layout_sha256,
+        ),
+        solver_joint_state_sha256(
+            state.robot_id,
+            state.joint_names,
+            state.position,
+        ),
+        WorldPose(root.pose.position, root.pose.quaternion),
+        tuple(
+            LinkPoseFact(
+                link_id,
+                WorldPose(
+                    simulated_links[link_id].position,
+                    simulated_links[link_id].quaternion,
+                ),
+            )
+            for link_id in authored_links
+        ),
+        source.sphere_templates,
+        ("far-geometry", "near-geometry"),
+        (
+            _box_projection("far-geometry", (1.0, 7.0, 3.0)),
+            _box_projection("near-geometry", (1.0, 4.0, 3.0)),
+        ),
+    )
+
+    with pytest.raises(ConfigurationError, match="joint state differs"):
+        backend.capture_alignment_facts(
+            moved_request,
+            replace(simulation, joint_state_sha256="d" * 64),
+        )
+    with pytest.raises(ConfigurationError, match="applied arm context"):
+        backend.capture_alignment_facts(
+            moved_request,
+            replace(
+                simulation,
+                expected_obstacle_ids=("near-geometry",),
+            ),
+        )
+
+    facts = backend.capture_alignment_facts(moved_request, simulation)
+    report = evaluate_alignment(
+        AlignmentBatch((AlignmentSample("root-rotated", simulation, facts),))
+    )
+
+    assert report.disposition is AlignmentDisposition.ACCEPT, report.issues
+    assert {item.geometry_id for item in facts.obstacle_meshes} == {"near-geometry"}
+    assert facts.admitted_obstacle_ids == ("near-geometry",)
+    assert facts.excluded_obstacle_ids == ("far-geometry",)
+    assert {item.link_id for item in facts.collision_spheres} == {
+        item.link_id for item in source.sphere_templates
+    }
+
+    original_materialize = CuroboWorldMaterializer.materialize_with_facts
+
+    def _tampered_materialize(self, *args, **kwargs):
+        materialized = original_materialize(self, *args, **kwargs)
+        geometries = tuple(
+            replace(
+                item,
+                robot_root_from_geometry=Transform(
+                    (
+                        item.robot_root_from_geometry.position[0] + 0.01,
+                        item.robot_root_from_geometry.position[1],
+                        item.robot_root_from_geometry.position[2],
+                    ),
+                    item.robot_root_from_geometry.quaternion,
+                ),
+            )
+            if item.collision_id == "near-geometry"
+            else item
+            for item in materialized.geometries
+        )
+        return replace(materialized, geometries=geometries)
+
+    monkeypatch.setattr(
+        CuroboWorldMaterializer,
+        "materialize_with_facts",
+        _tampered_materialize,
+    )
+    with pytest.raises(ConfigurationError, match="pose differs"):
+        backend.capture_alignment_facts(moved_request, simulation)

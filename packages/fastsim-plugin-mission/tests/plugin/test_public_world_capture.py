@@ -8,13 +8,22 @@ import tracemalloc
 from types import SimpleNamespace
 
 import pytest
+from fastsim.control import ChunkStatus, ControlObservationRef
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
 from fastsim.plugins.easy import PluginControlStatus
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.factory import plugin_factory
-from tests.plugin.test_fastsim_contract import _action, _binding, _Control, _Events, _Scenario, _Targets
+from tests.plugin.test_fastsim_contract import (
+    _action,
+    _binding,
+    _Control,
+    _Events,
+    _Lifecycle,
+    _Scenario,
+    _Targets,
+)
 
 
 def _pose(x: float = 0.0) -> SimpleNamespace:
@@ -110,6 +119,7 @@ class _CaptureView:
             group="arm",
             joint_ids=("joint1", "joint2"),
             positions=positions,
+            velocities=(0.0, 0.0),
             position_units=("rad", "rad"),
         )
 
@@ -177,10 +187,39 @@ class _ControlClient:
         source.closed = True
         self.owner.events.append(f"control-{index}-terminal")
         status = self.owner.statuses.pop(0)
+        planning = source.view.planning
+        final_observation = ControlObservationRef(
+            run_id="run-mission",
+            generation=planning.generation,
+            sim_tick=planning.publication.sim_tick,
+            sim_time_s=float(planning.publication.sim_tick) * 0.01,
+            sequence=planning.publication.sim_tick,
+            captured_monotonic_ns=planning.publication.sim_tick,
+            schema_version="fastsim.observation/1",
+        )
+        if status is PluginControlStatus.SUCCEEDED:
+            final_positions = (
+                tuple(path[-1]) if self.owner.post_positions is None else self.owner.post_positions
+            )
+            post_tick = planning.publication.sim_tick + 1
+            self.owner._captures.insert(
+                0,
+                _Capture(
+                    _planning(f"post-{index}", final_positions, geometry=False, world_revision=post_tick),
+                    final_positions,
+                ),
+            )
         return SimpleNamespace(
             ok=status is PluginControlStatus.SUCCEEDED,
             status=status,
             message="control succeeded" if status is PluginControlStatus.SUCCEEDED else "capture reset",
+            raw=SimpleNamespace(
+                terminal=SimpleNamespace(
+                    status=ChunkStatus.SUCCEEDED,
+                    reason_code="control.controller_converged",
+                    final_observation=final_observation,
+                )
+            ),
         )
 
 
@@ -190,9 +229,11 @@ class _Client:
         captures: list[_Capture],
         *,
         statuses: list[PluginControlStatus] | None = None,
+        post_positions: tuple[float, float] | None = None,
     ) -> None:
         self._captures = captures
         self.statuses = statuses or [PluginControlStatus.SUCCEEDED] * len(captures)
+        self.post_positions = post_positions
         self.capture_arguments: list[tuple[str, str, bool, float]] = []
         self.paths: list[tuple[tuple[float, ...], ...]] = []
         self.control_arguments: list[tuple[float, tuple[str, ...], bool, float]] = []
@@ -381,6 +422,7 @@ def _services(
     plan_digest: str,
     *,
     events: _Events | None = None,
+    lifecycle: _Lifecycle | None = None,
 ) -> PluginServices:
     del run_id, plan_digest
     return PluginServices(
@@ -389,6 +431,7 @@ def _services(
             "control.targets": _Targets(),
             "control": _Control(),
             "event.publish": _Events() if events is None else events,
+            "run.lifecycle": _Lifecycle() if lifecycle is None else lifecycle,
         }
     )
 
@@ -426,20 +469,75 @@ def test_world_capture_uses_live_joint_state_and_skips_direct_control_session(mo
             ),
         )
 
-        assert client.capture_arguments == [("arm", "arm", False, 30.0)]
+        assert client.capture_arguments == [
+            ("arm", "arm", False, 30.0),
+            ("arm", "arm", False, 30.0),
+        ]
         assert client.paths == [((0.8, 0.9), (0.2, 0.9))]
         assert client.control_arguments == [(0.1, ("robots.arm",), True, 30.0)]
         assert plugin.world_capture_evidence[0].live_joint_positions == (0.8, 0.9)
         assert plugin.summary is not None
         assert plugin.summary.world_capture_count == 1
         assert [topic for topic, _ in events.events] == [
+            "mission.started",
+            "mission.action.started",
             "mission.motion.started",
             "mission.capture.completed",
+            "mission.motion.postprocess.started",
+            "mission.motion.postprocessed",
             "mission.motion.completed",
+            "mission.action.completed",
             "mission.completed",
         ]
-        assert events.events[1][1]["capture_id"] == "capture-live"
-        assert events.events[2][1]["terminal_status"] == "succeeded"
+        assert events.events[3][1]["capture_id"] == "capture-live"
+        assert events.events[5][1]["verification_mode"] == "captured_state"
+        assert events.events[6][1]["terminal_status"] == "succeeded"
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_postprocess_capture_rejects_a_target_outside_position_tolerance(monkeypatch) -> None:
+    async def scenario() -> None:
+        run_id = "run-mission"
+        plan_digest = "a" * 64
+        binding = _binding(config=_config(geometry=False))
+        capture = _Capture(_planning("capture-live", (0.4, 0.5), geometry=False), (0.4, 0.5))
+        client = _Client([capture], post_positions=(0.2, 0.0))
+        events = _Events()
+        lifecycle = _Lifecycle()
+        monkeypatch.setattr(mission_module, "PluginClient", lambda _context: client)
+        plugin = plugin_factory().create(binding)
+        await plugin.prepare(
+            PluginRuntimeContext(
+                run_id,
+                plan_digest,
+                binding,
+                _services(
+                    _Scenario(run_id, plan_digest),
+                    run_id,
+                    plan_digest,
+                    events=events,
+                    lifecycle=lifecycle,
+                ),
+            )
+        )
+        await plugin.start()
+        assert plugin._worker is not None
+        with pytest.raises(PluginContractError, match="exceeds tolerance"):
+            await asyncio.wait_for(plugin._worker, timeout=1.0)
+
+        topics = [topic for topic, _ in events.events]
+        assert "mission.motion.postprocess.started" in topics
+        assert "mission.motion.postprocessed" not in topics
+        assert "mission.motion.completed" not in topics
+        assert "mission.completed" not in topics
+        assert topics[-1] == "mission.failed"
+        assert len(lifecycle.requests) == 1
+        completion = lifecycle.requests[0]
+        assert (completion.outcome.value, completion.reason_code) == ("failed", "MISSION_FAILED")
+        assert completion.summary["error_type"] == "PluginContractError"
+        assert plugin.execution_state is mission_module.MissionExecutionState.FAILED
         await plugin.close()
 
     asyncio.run(scenario())
@@ -475,6 +573,7 @@ def test_capture_stale_once_recaptures_without_duplicate_evidence_or_events(monk
         assert client.capture_arguments == [
             ("arm", "arm", False, 30.0),
             ("arm", "arm", False, 30.0),
+            ("arm", "arm", False, 30.0),
         ]
         assert client.paths == [
             ((0.4, 0.5), (0.0, 0.0)),
@@ -485,12 +584,17 @@ def test_capture_stale_once_recaptures_without_duplicate_evidence_or_events(monk
         assert [item.capture_id for item in plugin.world_capture_evidence] == ["capture-fresh"]
         assert plugin.summary is not None and plugin.summary.world_capture_count == 1
         assert [topic for topic, _ in events.events] == [
+            "mission.started",
+            "mission.action.started",
             "mission.motion.started",
             "mission.capture.completed",
+            "mission.motion.postprocess.started",
+            "mission.motion.postprocessed",
             "mission.motion.completed",
+            "mission.action.completed",
             "mission.completed",
         ]
-        assert events.events[1][1]["capture_id"] == "capture-fresh"
+        assert events.events[3][1]["capture_id"] == "capture-fresh"
         await plugin.close()
 
     asyncio.run(scenario())
@@ -555,7 +659,7 @@ def test_geometry_capture_stale_discards_draft_and_rereads_current_lease_sample(
             ),
         )
 
-        assert len(client.capture_arguments) == 2
+        assert len(client.capture_arguments) == 3
         assert stale.resolve_calls == ["geometry.obstacle"]
         assert fresh.resolve_calls == ["geometry.obstacle"]
         assert stale_resource.closed is True
@@ -601,7 +705,12 @@ def test_capture_stale_retry_exhaustion_fails_without_capture_evidence_or_event(
         assert all(capture.closed for capture in captures)
         assert plugin.world_capture_evidence == ()
         assert plugin.summary is None
-        assert [topic for topic, _ in events.events] == ["mission.motion.started"]
+        assert [topic for topic, _ in events.events] == [
+            "mission.started",
+            "mission.action.started",
+            "mission.motion.started",
+            "mission.failed",
+        ]
         await plugin.close()
 
     asyncio.run(scenario())
@@ -709,7 +818,10 @@ def test_collision_capture_reads_and_verifies_public_geometry_bytes(monkeypatch)
         )
 
         evidence = plugin.world_capture_evidence[0]
-        assert client.capture_arguments == [("arm", "arm", True, 30.0)]
+        assert client.capture_arguments == [
+            ("arm", "arm", True, 30.0),
+            ("arm", "arm", False, 30.0),
+        ]
         assert capture.resolve_calls == ["geometry.obstacle"]
         assert len(resource.reads) > 1
         assert resource.closed is True
@@ -852,8 +964,10 @@ def test_world_capture_observes_moving_articulation_and_waits_for_each_terminal(
             "control-1-start",
             "control-1-terminal",
             "capture-2",
+            "capture-3",
             "control-2-start",
             "control-2-terminal",
+            "capture-4",
         ]
         first_evidence, second_evidence = plugin.world_capture_evidence
         assert (first_evidence.world_revision, second_evidence.world_revision) == (10, 11)
@@ -921,7 +1035,10 @@ def test_large_fake_geometry_capture_scales_with_one_lease_and_bounded_memory(mo
         finally:
             tracemalloc.stop()
 
-        assert client.capture_arguments == [("arm", "arm", True, 30.0)]
+        assert client.capture_arguments == [
+            ("arm", "arm", True, 30.0),
+            ("arm", "arm", False, 30.0),
+        ]
         assert len(capture.resolve_calls) == 8
         assert all(resource.closed for resource in capture.resolved_resources)
         assert capture.closed is True
@@ -968,7 +1085,10 @@ def test_reset_during_revalidation_fails_closed_and_a_new_run_recaptures(monkeyp
             fresh_plugin,
             PluginRuntimeContext(run_id, plan_digest, binding, _services(locked, run_id, plan_digest)),
         )
-        assert fresh_client.capture_arguments == [("arm", "arm", False, 30.0)]
+        assert fresh_client.capture_arguments == [
+            ("arm", "arm", False, 30.0),
+            ("arm", "arm", False, 30.0),
+        ]
         assert fresh_plugin.summary is not None and fresh_plugin.summary.motion_count == 1
         await fresh_plugin.close()
 

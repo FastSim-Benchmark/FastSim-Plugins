@@ -2,38 +2,181 @@
 
 UniSolver exposes `fastsim-navigation` as the `fastsim_navigation` backend. It
 provides simulator-neutral SE(2) Hybrid A* global path planning and advertises
-`Capability.NAVIGATION_PATH_PLANNING`. It does not advertise realtime MPC.
+`Capability.NAVIGATION_PATH_PLANNING` and
+`Capability.NAVIGATION_PATH_VALIDATION`. It does not advertise realtime MPC.
 
-`NavigationCostmap` is the backend's current public solver input. Its upstream
-adapter owns projection, height filtering, rasterization, gap closing,
-inflation, and footprint policy. None of those operations belong to
-`fastsim_plugin_mission.task.unisolver.core`.
-A future direct `CollisionWorld` input can be implemented inside the navigation
-backend without changing that ownership boundary.
+`NavigationCostmap` is the backend's current public solver input. Projection,
+height filtering, rasterization, bounded-map policy, and footprint construction
+belong to its upstream Mission adapter, not to
+`fastsim_plugin_mission.task.unisolver.core` and not to the concrete solver.
+The planning entry receives a revisioned `NavigationPlanningContext` and
+`NavigationPlanRequest`. The standalone validation entry receives a
+`NavigationPathValidationRequest` containing only a framed costmap, poses, and
+footprint. Neither entry queries FastSim or owns a second robot/world model.
 
-For FastSim Plugin deployment, that upstream adapter is `scenario`.
-Navigation does not retain a robot USD/URDF or query the simulator. Before each
-profiled Navigation Motion, the Plugin requests one exact-Observation Geometry
-snapshot, reuses static entity/link collision models by revision and digest,
-and consumes fresh root/link poses. It projects the selected robot and every
-successfully attached object into a conservative robot-local
-`MultiPolygonFootprint`; the Planner receives this footprint together with the
-frozen normalized `CollisionWorld`.
+## FastSim Mission adapter
 
-Precomputed per-link cuboids take only eight corner transforms each. Spheres,
-cylinders, and capsules use conservative 16-sided bounds. A triangle mesh must
-carry a conservative static `bounding_radius`. The projection includes the
-complete moving geometry without height clipping; map-side obstacle height
-filtering remains a separate upstream policy. Because live link poses come from
-Geometry Service, Pinocchio is not required inside the navigation backend. If a
-deployment computes poses with Pinocchio, that computation belongs in the
-Geometry-producing adapter boundary.
+Before every Navigation Motion that names `solver_profile`, Mission forces a
+coherent collision-aware planning capture (`C0`). It pins live target joints,
+scene and frame state, the collision catalog, geometry world transforms,
+attachment state, and resource leases. Authors do not provide a floor height,
+costmap, footprint, obstacle list, collision IDs, debug path, or
+handoff/revalidation policy.
 
-Carried-object static information follows the same cache path as robot geometry.
-The object model may be omitted from later service responses when its token is
-advertised, but its live pose is required on every solve. The object enters the
-footprint only after its attachment tail has succeeded; Action retry restoration
-also restores the pre-Action attachment selection.
+That raw public `C0` view is the sole authority used to build the navigation
+world, call Hybrid A*, time-parameterize the result, and write the attempt PNG.
+The `C0` resource lease is closed before the handoff sequence begins; the
+immutable view, derived navigation world, plan, and verified payload cache are
+the only `C0` evidence retained for revalidation.
+
+The adapter selects actual `collision` entries through their bidirectional
+collision filters. It removes the target robot and transitively
+attached payload entities from the obstacle set. Mission derives a world-Z
+query interval from the complete target robot plus attached-payload
+`COLLISION` assembly after captured poses, rotations, and scales are applied.
+The lower boundary is the moving minimum raised by a fixed 0.1 mm contact
+epsilon, so a supporting floor that only touches the robot is omitted. The
+upper boundary is the moving maximum plus a fixed 5 cm allowance. Only obstacle
+volume with strict positive overlap with that interval is projected; geometry
+entirely below it or overhead is omitted.
+
+Supported inline box, sphere, capsule, cylinder, and compound parts are tested
+and projected independently from their captured 3D `quat_xyzw` transforms.
+Convex and triangle meshes are read through bounded resource leases, must match
+the captured SHA-256 and schema, and are height-filtered per triangle before
+projection. A horizontal halfspace outside the interval is omitted; any
+infinite halfspace intersecting it, unsupported geometry, or incomplete
+geometry fails closed. The derived moving minimum/maximum and both fixed margins
+are retained in navigation provenance. None is a YAML or solver setting.
+
+Resource-backed entries use FastSim `0.1.0a19`'s public batch geometry contract.
+Mission batches descriptor resolution and bounded canonical-byte reads, checks
+the captured byte size, schema, and SHA-256, and parses only the supported mesh
+layouts. FastSim's resource catalog does not carry local geometric bounds.
+Mission computes local AABBs and conservative radii privately from the verified
+bytes. It retains the verified raw payload, never the expanded Python vertex or
+triangle tuples, in an entry- and byte-bounded LRU keyed by FastSim's immutable
+`resolution_key`. FastSim `0.1.0a19` collision-aware `planning.capture` still
+returns the complete coherent catalog, transforms, resource references, and
+dynamic state on every capture. The separate public `scene.geometry@2` service
+does provide `GeometryQuery(entity_ids=...)` transform reads and bounded delta
+subscriptions, but Mission's current navigation path does not request that
+optional service. Mission consumes captured dynamic facts by entity/geometry ID
+and, when a later capture advertises the same immutable key, does not resolve or
+read that rigid mesh payload again. On a cold obstacle miss, bounds computation,
+height/window selection, and rasterization share one decode. A changed digest
+is a new key and is read and verified again. No bounds field is added to
+FastSim, UniRoboSim, solver input, or Scenario YAML.
+
+Mission also decodes locked Scenario entity-root scales once by canonical
+`entity_id`. The effective collider scale is the captured geometry scale times
+that immutable root scale; parent-frame local translation and compound-part
+offsets are scaled consistently before projection. This closes the current
+Isaac-backed case where a scale shared by the entity root and collider owner is
+absent from the relative collision entry. Non-uniform root scale is rejected
+because a rotated child could otherwise require an unrepresentable shear.
+There is no navigation scale override or fallback configuration.
+
+The cache and dynamic state remain keyed by geometry/entity ID rather than one
+opaque whole-world blob. Current planning admission still requires FastSim's
+coherent full capture envelope; Mission only resolves and decodes the immutable
+mesh payloads needed by its moving/path-relevant projection. A future adapter
+may use the existing `GeometryQuery(entity_ids=...)` seam and transform deltas
+to avoid full upstream pose publication, but that selective feeder is not the
+current runtime path. A future deformable payload must use a separately
+revisioned shape-update contract; it must not be treated as a rigid pose delta.
+
+The robot's actual colliders and all attached payload colliders are projected
+without obstacle-height clipping and transformed by the inverse captured base SE(2) pose
+into a conservative robot-local `MultiPolygonFootprint`. The obstacle polygons
+are rasterized at the fixed Mission resolution into a bounded world-frame map
+derived from the captured start and authored absolute world goal. Occupied
+cells use the native lethal cost `254`; the rest are free. This policy is
+runtime logic, not solver configuration.
+
+Every polygon projected from the actual moving `COLLISION` set is then
+Minkowski-summed with the axis-aligned square `[-0.005, 0.005]^2` metres. This
+exact 5 mm L∞ envelope belongs to the moving robot footprint and conservatively
+covers bounded capture noise between planning and handoff. It is not an
+obstacle-motion tolerance. Its width is fixed Mission policy and has no YAML or
+solver setting.
+
+Mission pushes the context into the Task-owned `UniSolverSession`, then calls
+the selected `fastsim_navigation` Hybrid A* backend. A successful
+`NavigationPath` is converted from world poses to the manifest-declared
+embedded-base `(m, m, rad)` joints and time-parameterized as a multi-frame
+`ControlTrack`. The speed limits and `motion_duration_s` establish a minimum
+per-segment interval. Mission reads the runtime-effective cadence from the
+public target descriptor's `max_command_rate_hz` and privately computes
+`ceil(minimum_interval * rate) / rate`. This small calculation is Mission
+implementation policy, not a public FastSim helper, a backend rate, or a YAML
+field. The final uniform `index * dt` timeline is checked against
+`motion_timeout_s` after quantization.
+
+The deterministic debug PNG is completely written from the `C0` map and path
+before Mission requests a fresh collision-aware handoff capture (`C1`). Mission
+immediately calls the public standard strict
+`PlanningCaptureLease.revalidate(expected_motion_entities=...)` operation on
+`C1`. A successful call returns a `PlanningRevalidationLease`: its
+`validated_at` capture is `C2`, and its `submission` is the one-shot public
+`PlanningSubmissionHandle`. No private Easy method or borrowed internal
+candidate participates in this chain.
+
+Mission re-anchors the submitted world path to the actual `C2` embedded-base
+state, uses the exact raw `C2` joints as its first sample, and continuously lifts
+subsequent yaw values from that raw branch to avoid wrap discontinuities. It
+first validates the complete re-anchored path against the original `C0`
+costmap through the native standalone validator. Its private world builder then
+uses the immutable-payload cache plus the public `C2` batch resource lease for
+a focused `C0`-to-`C2` delta check over the actual submission path, including
+moving-footprint provenance and path-relevant changed obstacles. Resource-backed
+geometry uses the same verified public reads and Mission-derived bounds.
+
+Only current focused evidence is encoded as an exact `ControlChunk`, sealed to
+the `C2` revalidation dependency and validated observation, and submitted
+directly through the public scoped control session with the one-shot planning
+submission handle. FastSim consumes that handle during authority admission;
+the same handle cannot authorize another Chunk. A strict `CAPTURE_STALE` while
+forming `C2`, or a freshness-only rejection at authority admission, performs a
+bounded same-plan handoff retry by acquiring a new `C1`/`C2` pair. It does not
+repeat Hybrid A* or rewrite the `C0` debug image. Only a focused stale result
+invalidates the planned world and makes the bounded outer loop acquire a new
+`C0`, rebuilding the costmap, footprint, Hybrid A* path, timeline, and debug
+evidence. Contract, resource, solver, non-freshness authority, validation, or
+control failures fail closed rather than being reclassified as staleness.
+
+FastSim `0.1.0a19` strict revalidation is deliberately whole-publication: its
+`expected_motion_entities` argument binds authorization evidence but does not
+scope the compared scene, frame, or collision facts. A scene whose unrelated
+dynamic facts change beyond the public tolerance between every `C1` and `C2`
+therefore exhausts the bounded handoff loop and submits no control. Selective
+`scene.geometry@2` reads can reduce monitoring and mesh work, but cannot issue a
+`PlanningSubmissionHandle` or replace this authority boundary. A truly scoped
+sealed handoff requires an additive FastSim authority contract rather than a
+Mission-side bypass.
+
+Every capture and resource lease closes on success, failure, cancellation, and
+retry. The Task-owned `UniSolverSession` closes idempotently at the run terminal
+state. The complete planning/debug, bounded whole-plan retry, and
+controller-settlement sequence shares one end-to-end `motion_timeout_s`.
+
+Each planning attempt atomically writes its deterministic PNG before the `C1`
+capture to
+`<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`.
+Once the write completes, `mission.navigation.debug.attempt` publishes the
+file evidence with `final: false`; a later stale or rejected attempt is therefore
+observable and never overwritten by the next attempt. After a successful
+submission, `mission.navigation.debug` publishes final evidence for the same
+file with `final: true`. Both events report the absolute path, SHA-256, byte
+size, image dimensions, map/path revisions, and metadata digest. Black pixels
+are lethal obstacle cells; cyan outlines are sampled robot footprints along
+the path, not obstacle ghosts or a motion-history trail. The PNG's embedded
+`navigation_debug` metadata records the costmap origin, resolution, width, and
+height, so the raster can be compared in world coordinates. Debug generation
+remains a mandatory atomic step with no configuration switch and does not enter
+the fresh `C1`/`C2` handoff window. A Navigation Motion without
+`solver_profile` remains the separate direct embedded-base path and does not
+invoke this adapter or Hybrid A*.
 
 Install the optional dependency with:
 
@@ -41,12 +184,19 @@ Install the optional dependency with:
 python -m pip install -e '.[navigation]'
 ```
 
+The extra requires `fastsim-navigation>=0.1.3,<0.2`. Version 0.1.3 is the
+minimum locally verifiable release for the native Hybrid A* binding. The
+backend also exposes standalone `CollisionChecker.validate_path`; that solver
+capability is independent of FastSim's standard capture revalidation.
+
 The backend lifecycle is explicit. Construction is lightweight, `build()`
 loads the native binding, and `update_costmap()` completely replaces the
 cached costmap and its native planner. `plan_path()` never reads a simulator or
-changes the costmap. All fallible operations return `Result`; planning failure,
-timeout, cancellation, invalid input, stale revisions, and missing optional
-dependencies are returned as typed `NavigationError` values.
+changes the costmap. `validate_path()` is standalone: it uses the costmap in its
+request and neither mutates nor depends on the cached planning context. All
+fallible operations return `Result`; planning failure, timeout, cancellation,
+invalid input, stale revisions, and missing optional dependencies are returned
+as typed `NavigationError` values.
 
 ```python
 from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation import (
@@ -96,8 +246,8 @@ match solver.plan_path(request):
         print(error.code, error.message)
 ```
 
-Costmap cells are row-major with the first row at world `y=0`. Values `0`,
-`1..252`, `253/254`, and `255` mean free, graded cost, obstacle, and unknown,
-respectively. Lengths use metres, yaw uses radians, and every pose and costmap
-has an explicit `FrameId`. A path contains only Python scalars, tuples, frozen
+Costmap cells are row-major, with `origin_x`/`origin_y` locating the first row
+and column in the explicit `FrameId`. Values `0`, `1..253`, `254`, and `255`
+mean free, graded cost, lethal obstacle, and unknown, respectively. Lengths use
+metres and yaw uses radians. A path contains only Python scalars, tuples, frozen
 dataclasses, enums, and immutable diagnostic mappings.
