@@ -124,8 +124,8 @@ same reason.
 
 The validated Isaac Lab comparison measured a `3.30%` throughput reduction with the
 complete Visualizer enabled and a `0.88%` run-to-run variation with it disabled. The
-acceptance report and all images/videos are maintained outside this package in the JDY
-integration work item.
+acceptance report and all images/videos are maintained outside this package in the
+tracked integration evidence bundle.
 
 ## Demo
 
