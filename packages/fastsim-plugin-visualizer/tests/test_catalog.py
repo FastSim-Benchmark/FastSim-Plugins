@@ -20,7 +20,7 @@ def test_manifest_digest_contract_and_factory_share_one_release_identity() -> No
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/visualizer"
-    assert descriptor.plugin_version == "0.1.0"
+    assert descriptor.plugin_version == "0.1.1"
 
 
 def test_manifest_validates_camera_demand_and_disabled_by_default_contract() -> None:
@@ -32,7 +32,7 @@ def test_manifest_validates_camera_demand_and_disabled_by_default_contract() -> 
         provider="fastsim-plugin-visualizer",
     )
     assert manifest.identity == "plugin://fastsim/visualizer"
-    assert str(manifest.version) == "0.1.0"
+    assert str(manifest.version) == "0.1.1"
     text = path.read_text(encoding="utf-8")
     assert "enabled: false" in text
     assert "web.cameras.*" in text

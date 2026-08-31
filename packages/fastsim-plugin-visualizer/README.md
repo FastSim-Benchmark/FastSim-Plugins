@@ -60,6 +60,12 @@ plugins:
 Start the Run and open `http://127.0.0.1:8030`. Camera channels are explicit so the
 runtime only produces frames that the selected application needs.
 
+For debug screenshots without a desktop window, set `runtime.launch_profile` to
+`headless` and declare at least one scene camera. Native overlays are included in that
+camera's RGB output. Do not use `headless-physics` for screenshots: it intentionally
+starts neither cameras nor a renderer. The plugin can still collect non-rendered
+telemetry there when `native.enabled` is false.
+
 ## What the workstation exposes
 
 - scene hierarchy for robots, articulations, rigid objects, links, and joints;

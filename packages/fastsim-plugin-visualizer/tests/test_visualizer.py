@@ -89,7 +89,7 @@ def _binding(config: dict[str, object]) -> PluginBinding:
     component = freeze(
         {
             "identity": "plugin://fastsim/visualizer",
-            "version": "0.1.0",
+            "version": "0.1.1",
             "variant": "*",
             "manifest_sha256": "b" * 64,
         }
@@ -195,6 +195,30 @@ async def test_enabled_visualizer_captures_shared_snapshot() -> None:
 
     assert plugin.snapshot.visualization is not None
     assert plugin.status.active_primitives == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_attachment_snapshot_does_not_touch_the_native_overlay() -> None:
+    binding = _binding(_config(enabled=True))
+    visualization = VisualizationService()
+    catalog = SimpleNamespace(entities=(), articulations=(), links=())
+    state = SimpleNamespace(
+        generation=1,
+        sim_tick=1,
+        sim_time_s=1.0 / 60.0,
+        entity_states=(),
+        link_states=(),
+        articulation_states=(),
+        attachments=(),
+    )
+    scene = SimpleNamespace(service_id="fastsim.scene.query@1", catalog=lambda: catalog, state=lambda: state)
+    services = PluginServices({"visualization": visualization, "scene.query": scene})
+    plugin = VisualizerPlugin(binding)
+
+    await plugin.prepare(PluginRuntimeContext("run-1", "c" * 64, binding, services))
+
+    assert visualization.cleared == []
+    assert visualization.published == []
 
 
 @pytest.mark.asyncio

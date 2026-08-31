@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/visualizer
-version: 0.1.0
+version: 0.1.1
 kind: plugin
 capabilities: []
 defaults:
@@ -30,7 +30,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-visualizer
-      distribution_version: 0.1.0
+      distribution_version: 0.1.1
       entry_point: fastsim.visualizer
       value: fastsim_plugin_visualizer.factory:plugin_factory
     bindings:

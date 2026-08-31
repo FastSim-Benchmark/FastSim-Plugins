@@ -58,6 +58,11 @@ plugins:
 启动 Run 后访问 `http://127.0.0.1:8030`。相机通道显式声明，因此运行时只生产本次
 应用真正需要的画面。
 
+需要在没有桌面窗口时截图调试，应将 `runtime.launch_profile` 设为 `headless`，并在
+场景中声明至少一个相机；原生调试图元会进入该相机的 RGB 画面。不要用
+`headless-physics` 截图，它有意不启动相机和渲染器。若将 `native.enabled` 设为
+`false`，Visualizer 仍可在该档位采集不依赖渲染的遥测信息。
+
 ## 工作台能力
 
 - 按机器人、铰接体、刚体、Link 和 Joint 展示场景层级；

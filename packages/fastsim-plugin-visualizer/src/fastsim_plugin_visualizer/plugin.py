@@ -402,9 +402,9 @@ class VisualizerPlugin:
             segments.append((parent, child))
             anchors.append(child)
             text.append(attachment.attachment_id)
-        visualization.clear(layer="runtime_relations", group="attachments")
         if not segments:
             return
+        visualization.clear(layer="runtime_relations", group="attachments")
         visualization.publish(
             (
                 lines(
