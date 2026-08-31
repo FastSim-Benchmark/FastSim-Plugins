@@ -12,8 +12,8 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.8` 将 Record 对齐到 FastSim Core `>=0.1.0a21,<0.2` 和
-`fastsim-recording-format[images]==0.3.1`，并让 component schema 与当前 prepare
+`0.3.9` 将 Record 对齐到 FastSim Core `>=0.1.0a23,<0.2` 和
+`fastsim-recording-format[images]==0.3.2`，新增默认关闭的可选场景几何录制，并让 component schema 与当前 prepare
 能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
@@ -38,8 +38,8 @@ payload 摘要开销。`integrity: fast` 和 `integrity: strong` 仍作为显式
 
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
-描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
-的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.7`，新编译默认选择 `0.3.8`。
+描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留所有历史
+Manifest，供旧 Lock 定位；目录还保留 `0.3.8`，新编译默认选择 `0.3.9`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -52,9 +52,9 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim>=0.1.0a21,<0.2" \
-  "fastsim-recording-format[images]==0.3.1" \
-  "fastsim-plugin-record==0.3.8"
+python -m pip install "fastsim>=0.1.0a23,<0.2" \
+  "fastsim-recording-format[images]==0.3.2" \
+  "fastsim-plugin-record==0.3.9"
 ```
 
 从源码安装：
@@ -104,6 +104,25 @@ plugins:
 ```
 
 ## 高级配置
+
+### 为 FSR Viewer 可选录制 3D 几何
+
+默认不录制几何。只有需要在不启动仿真器的情况下使用 Viewer 的 3D 工作区时才开启：
+
+```yaml
+plugins:
+  record:
+    use: plugin://fastsim/record
+    config:
+      streams:
+        geometry: {enabled: true, rate_hz: 30}
+```
+
+Record 只通过公共 `scene.geometry@2` 读取几何。它优先录制 visual geometry；后端没有
+visual catalog 时才回退到 collision 或 planning geometry。网格资源会去重、分块并只保存
+一次，`rate_hz` 只控制动态和运动学几何的 Transform 采样。静态几何不会逐帧重复，材质不会
+写入几何资产集，流体粒子也不会进入这套几何数据。`enabled: false` 时不会读取 catalog、资源
+或查询几何 Transform。
 
 下面是一份当前可执行的完整配置。它录制一个必需的关节通道，并让所有 lane 保持无损：
 

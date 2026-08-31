@@ -335,6 +335,34 @@ def test_render_state_codec_retains_a_26k_particle_f32_buffer_compactly() -> Non
     assert decoded.particle_fluids[0].positions_f32le == positions
 
 
+def test_render_state_codec_roundtrips_optional_geometry_transforms_without_mesh_buffers() -> None:
+    from types import SimpleNamespace
+
+    frame = SimpleNamespace(articulations=(), rigids=(), particle_fluids=())
+    geometry = SimpleNamespace(
+        run_id="run-geometry",
+        generation=1,
+        sim_tick=12,
+        sim_time_s=0.2,
+        sequence=7,
+        transform_revision=4,
+        world_frame_id="world",
+        transforms=(
+            SimpleNamespace(
+                geometry_id="geometry.box",
+                world_pose=SimpleNamespace(xyz_m=(1.0, 2.0, 3.0), quat_xyzw=(0.0, 0.0, 0.0, 1.0)),
+            ),
+        ),
+    )
+    encoded = encode_render_state_payload(SimpleNamespace(frame=frame, geometry_transforms=geometry))
+    decoded = decode_payload(_stream("fastsim-render-state-zlib-f32-v1"), encoded)
+
+    assert isinstance(decoded, FSRRenderStateFrame)
+    assert decoded.geometry_transforms is not None
+    assert decoded.geometry_transforms.sim_tick == 12
+    assert decoded.geometry_transforms.transforms[0].position_m == (1.0, 2.0, 3.0)
+
+
 def test_compressed_rgb_rejects_wrong_container_dimensions_and_mode() -> None:
     stream = _stream(
         "jpeg-rgb24-srgb",

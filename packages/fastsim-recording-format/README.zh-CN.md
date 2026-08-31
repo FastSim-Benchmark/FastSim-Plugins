@@ -11,7 +11,7 @@ Writer 把规范化记录追加到可 seek 的二进制端口。finalize 会写�
 completion footer 和定长 trailer。Reader 只有在验证容器结构后才
 暴露记录，并支持按 stream、generation、tick 或仿真时间离线定位。
 
-发行版 `0.3.1` 默认写入 FSR binary `1.2`，profile 为
+发行版 `0.3.2` 默认写入 FSR binary `1.2`，profile 为
 `structural-validation`。写入热路径不计算 payload SHA。Reader 打开文件时仍会严格校验
 frame magic 与长度、offset 和边界、规范化 metadata、index 投影、全局及流内序号、
 generation 与时钟顺序、footer 计数和截断，但会直接 seek 跳过 payload。index/footer
@@ -51,6 +51,13 @@ assert reader.read_payload(record) == b"binary sample"
 # 可选：显式访问该属性时才进行一次整文件 SHA-256。
 print(reader.file_sha256)
 ```
+
+## 不可变内嵌资产
+
+`0.3.2` 新增可选 asset frame，用于场景几何目录、分块网格等非时间序列数据。
+`write_asset` 只能在第一条时间记录之前调用；asset ID 唯一、有界、进入索引，并可通过
+`FSRReader.assets` 和 `FSRReader.read_asset` 读取。没有写入 asset 的普通录制仍保持原有
+帧布局。Asset 不占用 record sequence，因此不会改变控制、观测、事件或相机的全局顺序。
 
 ## Typed 离线读取
 
@@ -100,7 +107,7 @@ Python 3.11/3.12 `json` 的最短 round-trip 形式。因此 `1.0` 和 `-0.0` �
 库。需要解码压缩 RGB 时安装图像 extra：
 
 ```bash
-python -m pip install "fastsim-recording-format[images]==0.3.1"
+python -m pip install "fastsim-recording-format[images]==0.3.2"
 ```
 
 未安装该 extra 时，容器校验及 raw/JSON/数值读取仍可使用；只有 typed JPEG/PNG 解码会以

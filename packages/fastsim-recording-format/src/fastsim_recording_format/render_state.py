@@ -26,6 +26,32 @@ class _FramePort(Protocol):
     particle_fluids: tuple[object, ...]
 
 
+class _GeometryCapturePort(Protocol):
+    frame: object
+    geometry_transforms: object | None
+
+
+class _GeometryTransformSnapshotPort(Protocol):
+    run_id: str
+    generation: int
+    sim_tick: int
+    sim_time_s: float
+    sequence: int
+    world_frame_id: str
+    transform_revision: int
+    transforms: tuple[object, ...]
+
+
+class _GeometryTransformPort(Protocol):
+    geometry_id: str
+    world_pose: object
+
+
+class _PosePort(Protocol):
+    xyz_m: tuple[float, float, float]
+    quat_xyzw: tuple[float, float, float, float]
+
+
 class _ArticulationPort(Protocol):
     entity_id: str
     joint_names: tuple[str, ...]
@@ -84,13 +110,33 @@ class FSRParticleFluidRenderState:
 
 
 @dataclass(frozen=True, slots=True)
+class FSRGeometryTransform:
+    geometry_id: str
+    position_m: tuple[float, ...]
+    orientation_xyzw: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FSRGeometryTransformSnapshot:
+    run_id: str
+    generation: int
+    sim_tick: int
+    sim_time_s: float
+    sequence: int
+    world_frame_id: str
+    transform_revision: int
+    transforms: tuple[FSRGeometryTransform, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class FSRRenderStateFrame:
     articulations: tuple[FSRArticulationRenderState, ...]
     rigids: tuple[FSRRigidRenderState, ...]
     particle_fluids: tuple[FSRParticleFluidRenderState, ...]
+    geometry_transforms: FSRGeometryTransformSnapshot | None = None
 
     def __post_init__(self) -> None:
-        if not (self.articulations or self.rigids or self.particle_fluids):
+        if not (self.articulations or self.rigids or self.particle_fluids or self.geometry_transforms):
             raise ValueError("render-state frame must contain at least one entity")
         entity_ids = tuple(
             state.entity_id
@@ -137,6 +183,25 @@ def encode_render_state_payload(value: object) -> bytes:
         ],
         "schema": "fastsim-render-state-frame/1",
     }
+    if frame.geometry_transforms is not None:
+        geometry = frame.geometry_transforms
+        metadata["geometry_transforms"] = {
+            "generation": geometry.generation,
+            "run_id": geometry.run_id,
+            "sequence": geometry.sequence,
+            "sim_tick": geometry.sim_tick,
+            "sim_time_s": geometry.sim_time_s,
+            "transform_revision": geometry.transform_revision,
+            "transforms": [
+                {
+                    "geometry_id": item.geometry_id,
+                    "orientation_xyzw": item.orientation_xyzw,
+                    "position_m": item.position_m,
+                }
+                for item in geometry.transforms
+            ],
+            "world_frame_id": geometry.world_frame_id,
+        }
     try:
         metadata_bytes = json.dumps(
             metadata,
@@ -201,7 +266,8 @@ def decode_render_state_payload(payload: bytes) -> FSRRenderStateFrame:
     if offset != len(raw):
         raise FSRCodecError("render-state payload has trailing binary data")
     try:
-        return FSRRenderStateFrame(articulations, rigids, tuple(fluids))
+        geometry = _decode_geometry_transforms(metadata.get("geometry_transforms"))
+        return FSRRenderStateFrame(articulations, rigids, tuple(fluids), geometry)
     except (TypeError, ValueError) as error:
         raise FSRCodecError("render-state frame identity contract is invalid") from error
 
@@ -228,11 +294,14 @@ def _bounded_decompress(payload: bytes) -> bytes:
 
 def _project_frame(value: object) -> FSRRenderStateFrame:
     try:
-        frame = cast(_FramePort, value)
+        frame_value = getattr(value, "frame", value)
+        frame = cast(_FramePort, frame_value)
         articulations = tuple(_project_articulation(item) for item in frame.articulations)
         rigids = tuple(_project_rigid(item) for item in frame.rigids)
         fluids = tuple(_project_fluid(item) for item in frame.particle_fluids)
-        return FSRRenderStateFrame(articulations, rigids, fluids)
+        geometry_value = getattr(value, "geometry_transforms", None)
+        geometry = None if geometry_value is None else _project_geometry_transforms(geometry_value)
+        return FSRRenderStateFrame(articulations, rigids, fluids, geometry)
     except (AttributeError, TypeError, ValueError) as error:
         raise FSRCodecError("render-state encoder requires a valid immutable Core-shaped frame") from error
 
@@ -288,6 +357,40 @@ def _project_fluid(value: object) -> FSRParticleFluidRenderState:
     return FSRParticleFluidRenderState(_text(item.entity_id, "entity_id"), count, positions)
 
 
+def _project_geometry_transforms(value: object) -> FSRGeometryTransformSnapshot:
+    item = cast(_GeometryTransformSnapshotPort, value)
+    transforms = tuple(_project_geometry_transform(transform) for transform in item.transforms)
+    identities = tuple(transform.geometry_id for transform in transforms)
+    if identities != tuple(sorted(identities)) or len(identities) != len(set(identities)):
+        raise ValueError("geometry transforms must use unique deterministic geometry IDs")
+    return FSRGeometryTransformSnapshot(
+        run_id=_text(item.run_id, "geometry run_id"),
+        generation=_positive_int(item.generation, "geometry generation"),
+        sim_tick=_nonnegative_int(item.sim_tick, "geometry sim_tick"),
+        sim_time_s=_nonnegative_float(item.sim_time_s, "geometry sim_time_s"),
+        sequence=_positive_int(item.sequence, "geometry sequence"),
+        world_frame_id=_text(item.world_frame_id, "geometry world_frame_id"),
+        transform_revision=_positive_int(item.transform_revision, "geometry transform_revision"),
+        transforms=transforms,
+    )
+
+
+def _project_geometry_transform(value: object) -> FSRGeometryTransform:
+    if isinstance(value, FSRGeometryTransform):
+        return FSRGeometryTransform(
+            geometry_id=_text(value.geometry_id, "geometry_id"),
+            position_m=_float_tuple(value.position_m, 3, "geometry position_m"),
+            orientation_xyzw=_float_tuple(value.orientation_xyzw, 4, "geometry orientation_xyzw"),
+        )
+    item = cast(_GeometryTransformPort, value)
+    pose = cast(_PosePort, item.world_pose)
+    return FSRGeometryTransform(
+        geometry_id=_text(item.geometry_id, "geometry_id"),
+        position_m=_float_tuple(pose.xyz_m, 3, "geometry position_m"),
+        orientation_xyzw=_float_tuple(pose.quat_xyzw, 4, "geometry orientation_xyzw"),
+    )
+
+
 def _metadata(value: bytes) -> Mapping[str, Any]:
     if not value:
         raise FSRCodecError("render-state metadata must not be empty")
@@ -308,14 +411,66 @@ def _metadata(value: bytes) -> Mapping[str, Any]:
         )
     except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
         raise FSRCodecError("render-state metadata is invalid JSON") from error
-    result = _exact_mapping(
-        decoded,
-        {"articulations", "particle_fluids", "rigids", "schema"},
-        "render-state metadata",
-    )
+    if not isinstance(decoded, Mapping):
+        raise FSRCodecError("render-state metadata must be an object")
+    expected = {"articulations", "particle_fluids", "rigids", "schema"}
+    actual = frozenset(decoded)
+    if actual not in {frozenset(expected), frozenset((*expected, "geometry_transforms"))}:
+        raise FSRCodecError("render-state metadata fields differ from the codec contract")
+    result = decoded
     if result["schema"] != "fastsim-render-state-frame/1":
         raise FSRCodecError("render-state payload schema is incompatible")
     return MappingProxyType(dict(result))
+
+
+def _decode_geometry_transforms(value: object) -> FSRGeometryTransformSnapshot | None:
+    if value is None:
+        return None
+    item = _exact_mapping(
+        value,
+        {
+            "generation",
+            "run_id",
+            "sequence",
+            "sim_tick",
+            "sim_time_s",
+            "transform_revision",
+            "transforms",
+            "world_frame_id",
+        },
+        "geometry transforms",
+    )
+    raw_transforms = item["transforms"]
+    if type(raw_transforms) is not list:
+        raise FSRCodecError("render-state geometry transforms must be an array")
+    transforms = tuple(_decode_geometry_transform(transform) for transform in raw_transforms)
+    identities = tuple(transform.geometry_id for transform in transforms)
+    if identities != tuple(sorted(identities)) or len(identities) != len(set(identities)):
+        raise FSRCodecError("render-state geometry transforms must use unique deterministic IDs")
+    return FSRGeometryTransformSnapshot(
+        run_id=_text(item["run_id"], "geometry run_id"),
+        generation=_positive_int(item["generation"], "geometry generation"),
+        sim_tick=_nonnegative_int(item["sim_tick"], "geometry sim_tick"),
+        sim_time_s=_nonnegative_float(item["sim_time_s"], "geometry sim_time_s"),
+        sequence=_positive_int(item["sequence"], "geometry sequence"),
+        world_frame_id=_text(item["world_frame_id"], "geometry world_frame_id"),
+        transform_revision=_positive_int(item["transform_revision"], "geometry transform_revision"),
+        transforms=transforms,
+    )
+
+
+def _decode_geometry_transform(value: object) -> FSRGeometryTransform:
+    item = _exact_mapping(value, {"geometry_id", "orientation_xyzw", "position_m"}, "geometry transform")
+    return FSRGeometryTransform(
+        geometry_id=_text(item["geometry_id"], "geometry_id"),
+        position_m=_float_tuple(item["position_m"], 3, "geometry position_m", list_ok=True),
+        orientation_xyzw=_float_tuple(
+            item["orientation_xyzw"],
+            4,
+            "geometry orientation_xyzw",
+            list_ok=True,
+        ),
+    )
 
 
 def _decode_articulation(value: object) -> FSRArticulationRenderState:
@@ -457,6 +612,21 @@ def _positive_int(value: object, label: str) -> int:
     return value
 
 
+def _nonnegative_int(value: object, label: str) -> int:
+    if type(value) is not int or value < 0:
+        raise FSRCodecError(f"render-state {label} must be a non-negative exact integer")
+    return value
+
+
+def _nonnegative_float(value: object, label: str) -> float:
+    if type(value) not in {int, float}:
+        raise FSRCodecError(f"render-state {label} must be a finite non-negative number")
+    result = float(cast(int | float, value))
+    if not math.isfinite(result) or result < 0.0:
+        raise FSRCodecError(f"render-state {label} must be a finite non-negative number")
+    return result
+
+
 def _finite_f32(value: bytes) -> None:
     if len(value) % 4:
         raise FSRCodecError("particle-fluid f32 buffer is not float aligned")
@@ -469,6 +639,8 @@ __all__ = (
     "MAX_RENDER_STATE_METADATA_BYTES",
     "RENDER_STATE_PAYLOAD_CODEC",
     "FSRArticulationRenderState",
+    "FSRGeometryTransform",
+    "FSRGeometryTransformSnapshot",
     "FSRParticleFluidRenderState",
     "FSRRenderStateFrame",
     "FSRRigidRenderState",

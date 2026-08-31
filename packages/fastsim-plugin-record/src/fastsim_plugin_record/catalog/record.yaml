@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.3.8
+version: 0.3.9
 kind: plugin
 capabilities: []
 defaults:
@@ -13,6 +13,7 @@ defaults:
     observations: {mode: all_numeric, include: {}}
     cameras: {}
     render_state: {enabled: false, rate_hz: 30}
+    geometry: {enabled: false, rate_hz: 30}
   queues:
     critical: {max_items: 4096, max_bytes: 67108864, overload: fail_run}
     numeric: {max_items: 2048, max_bytes: 268435456, overload: fail_run}
@@ -32,7 +33,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.3.8
+      distribution_version: 0.3.9
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:
@@ -61,7 +62,10 @@ semantics:
       - observations
       - run.lifecycle
       - service: render.state.capture
-        when: {path: streams.render_state.enabled, equals: true}
+        when:
+          any:
+            - {path: streams.geometry.enabled, equals: true}
+            - {path: streams.render_state.enabled, equals: true}
     services:
       required:
         - control.audit
@@ -70,7 +74,12 @@ semantics:
         - run.manifest
         - run.output
         - service: render.state.capture
-          when: {path: streams.render_state.enabled, equals: true}
+          when:
+            any:
+              - {path: streams.geometry.enabled, equals: true}
+              - {path: streams.render_state.enabled, equals: true}
+        - service: scene.geometry
+          when: {path: streams.geometry.enabled, equals: true}
       optional: [fluid.audit, media, observations]
 config_schema:
   type: object
@@ -125,7 +134,14 @@ config_schema:
             rate_hz: {type: number, exclusiveMinimum: 0, maximum: 240}
           required: [enabled, rate_hz]
           additionalProperties: false
-      required: [lifecycle, events, control, observations, cameras, render_state]
+        geometry:
+          type: object
+          properties:
+            enabled: {type: boolean}
+            rate_hz: {type: number, exclusiveMinimum: 0, maximum: 240}
+          required: [enabled, rate_hz]
+          additionalProperties: false
+      required: [lifecycle, events, control, observations, cameras, render_state, geometry]
       additionalProperties: false
     queues:
       type: object

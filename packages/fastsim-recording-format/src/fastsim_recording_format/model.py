@@ -53,6 +53,7 @@ class FSRLimits:
     max_frames: int = 10_000_000
     max_streams: int = 65_536
     max_schemas: int = 65_536
+    max_assets: int = 100_000
     max_json_nodes: int = 2_000_000
     max_json_depth: int = 64
     io_chunk_bytes: int = 1 << 20
@@ -89,6 +90,25 @@ class StreamDefinition:
     media_type: str
     payload_codec: str
     attributes: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class AssetRef:
+    """Validated immutable location and declaration of one embedded asset."""
+
+    asset_id: str
+    media_type: str
+    payload_codec: str
+    attributes: Mapping[str, Any]
+    ordinal: int
+    offset: int
+    size_bytes: int
+    metadata_length: int
+    payload_length: int
+    frame_sha256: str | None
+    metadata_sha256: str | None
+    payload_sha256: str | None
+    _reader_token: object = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

@@ -26,7 +26,7 @@ from .codecs import encode_portable_json
 from .config import BatchingConfig
 from .diagnostics import worker_failure_mapping
 from .lanes import BoundedLane
-from .model import CaptureItem, ImmutableEnvelope, StreamSpec, WorkerFailure
+from .model import CaptureItem, EmbeddedAsset, ImmutableEnvelope, StreamSpec, WorkerFailure
 from .ports import (
     BoundedReadbackLeasePort,
     CoalescingAppendOnlyLeasePort,
@@ -70,6 +70,7 @@ class RecordWorker:
         streams: Sequence[StreamSpec],
         manifest: Mapping[str, Any],
         batching: BatchingConfig,
+        assets: Sequence[EmbeddedAsset] = (),
         integrity: str = "structural",
         name: str = "fastsim-record-writer",
     ) -> None:
@@ -90,6 +91,7 @@ class RecordWorker:
         self._lanes = tuple(lanes)
         self._streams = MappingProxyType(stream_map)
         self._manifest = _freeze_manifest(manifest)
+        self._assets = tuple(assets)
         self._batching = batching
         self._integrity = integrity
         self._integrity_profile = {
@@ -296,6 +298,14 @@ class RecordWorker:
                 media_type=spec.media_type,
                 payload_codec=spec.payload_codec,
                 attributes=spec.attributes,
+            )
+        for asset in self._assets:
+            writer.write_asset(
+                asset.asset_id,
+                media_type=asset.media_type,
+                payload_codec=asset.payload_codec,
+                attributes=asset.attributes,
+                payload=asset.payload,
             )
 
     def _drain_until_cut(self, writer: FSRWriter, port: CoalescingAppendOnlyLeasePort) -> None:

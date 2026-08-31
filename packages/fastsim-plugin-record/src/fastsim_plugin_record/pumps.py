@@ -21,7 +21,7 @@ from .channels import (
 )
 from .diagnostics import FailureDiagnostic, exception_mapping, portable_diagnostic
 from .lanes import BoundedLane
-from .model import CaptureItem, ImmutableEnvelope, PublishStatus
+from .model import CaptureItem, ImmutableEnvelope, PublishStatus, RenderStateCapture
 from .streams import (
     CONTROL_APPLIED_STREAM_ID,
     CONTROL_AUTHORED_STREAM_ID,
@@ -510,6 +510,10 @@ class FluidTranslator:
 class RenderStateTranslator:
     """Retain one immutable Core render-state envelope for writer-side zlib encoding."""
 
+    def __init__(self, geometry_service: object | None = None, geometry_query: object | None = None) -> None:
+        self._geometry_service = geometry_service
+        self._geometry_query = geometry_query
+
     def __call__(self, value: object) -> PumpEmission:
         if isinstance(value, PumpEmission):
             return value
@@ -530,6 +534,10 @@ class RenderStateTranslator:
             getattr(value, "estimated_size_bytes", None),
             "render-state estimated_size_bytes",
         )
+        geometry_transforms = None
+        if self._geometry_service is not None:
+            geometry_transforms = self._geometry_service.transforms(self._geometry_query)  # type: ignore[attr-defined]
+            estimated += len(geometry_transforms.transforms) * 96
         capture = CaptureItem(
             stream_id=RENDER_STATE_STREAM_ID,
             record_sequence=record_sequence,
@@ -537,7 +545,7 @@ class RenderStateTranslator:
             generation=generation,
             tick=tick,
             sim_time_s=sim_time,
-            payload=ImmutableEnvelope(value),
+            payload=ImmutableEnvelope(RenderStateCapture(value, geometry_transforms)),
             estimated_size_bytes=estimated,
             attributes={
                 "audit_schema_version": schema_version,
@@ -1038,7 +1046,7 @@ def translate_lifecycle(value: object) -> PumpEmission:
                 observation_sequence=observation_sequence,
                 media_sequence=media_sequence,
                 fluid_audit_sequence=fluid_audit_sequence,
-                render_state_sequence=render_state_sequence,  # type: ignore[call-arg]
+                render_state_sequence=render_state_sequence,
             )
         except TypeError:
             if render_state_sequence != 0:

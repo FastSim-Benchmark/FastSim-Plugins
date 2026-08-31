@@ -18,7 +18,14 @@ from fastsim_recording_format._binary import FRAME_STRUCT
 from fastsim_plugin_record import worker as worker_module
 from fastsim_plugin_record.config import BatchingConfig
 from fastsim_plugin_record.lanes import BoundedLane
-from fastsim_plugin_record.model import CaptureItem, LaneName, OverloadPolicy, PublishStatus, StreamSpec
+from fastsim_plugin_record.model import (
+    CaptureItem,
+    EmbeddedAsset,
+    LaneName,
+    OverloadPolicy,
+    PublishStatus,
+    StreamSpec,
+)
 from fastsim_plugin_record.ports import BoundedReadbackLeasePort
 from fastsim_plugin_record.worker import RecordWorker
 
@@ -235,6 +242,36 @@ def test_global_merge_writes_three_lanes_in_record_sequence_order() -> None:
     reader = finish(worker, lease, cut=4)
     assert [record.record_sequence for record in reader.records()] == [1, 2, 3, 4]
     assert reader.footer.primary_integrity == "complete"
+
+
+def test_worker_embeds_geometry_assets_before_temporal_records() -> None:
+    critical = make_lane(LaneName.CRITICAL)
+    assert critical.try_publish(item("control", 1, 1)) is PublishStatus.ACCEPTED
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "geometry-assets"},
+        batching=batching(),
+        assets=(
+            EmbeddedAsset(
+                asset_id="scene.geometry.index",
+                media_type="application/vnd.fastsim.scene-geometry+json",
+                payload_codec="fastsim-scene-geometry-zlib-json-v1",
+                attributes={"schema": "fastsim-scene-geometry/1"},
+                payload=b"compressed-index",
+            ),
+        ),
+    )
+    worker.start()
+    assert worker.wait_ready(2.0)
+    reader = finish(worker, lease, cut=1)
+
+    assert tuple(reader.assets) == ("scene.geometry.index",)
+    metadata, payload = reader.read_asset("scene.geometry.index")
+    assert metadata["payload_codec"] == "fastsim-scene-geometry-zlib-json-v1"
+    assert payload == b"compressed-index"
 
 
 def test_one_shared_lane_accepts_concurrent_source_arrival_out_of_global_order() -> None:

@@ -51,6 +51,7 @@ class FrameKind(IntEnum):
     GAP = 5
     INDEX = 6
     FOOTER = 7
+    ASSET = 8
 
 
 FRAME_NAMES = {
@@ -61,6 +62,7 @@ FRAME_NAMES = {
     FrameKind.GAP: "gap",
     FrameKind.INDEX: "index",
     FrameKind.FOOTER: "footer",
+    FrameKind.ASSET: "asset",
 }
 
 

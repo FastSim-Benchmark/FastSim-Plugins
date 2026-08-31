@@ -10,6 +10,7 @@ from .model import (
     GAP_SCHEMA,
     STRONG_INTEGRITY_PROFILE,
     STRUCTURAL_INTEGRITY_PROFILE,
+    AssetRef,
     BinaryReadPort,
     BinaryWritePort,
     DecodedRecord,
@@ -29,6 +30,8 @@ from .render_state import (
     MAX_RENDER_STATE_METADATA_BYTES,
     RENDER_STATE_PAYLOAD_CODEC,
     FSRArticulationRenderState,
+    FSRGeometryTransform,
+    FSRGeometryTransformSnapshot,
     FSRParticleFluidRenderState,
     FSRRenderStateFrame,
     FSRRigidRenderState,
@@ -45,11 +48,14 @@ __all__ = [
     "GAP_SCHEMA",
     "STRONG_INTEGRITY_PROFILE",
     "STRUCTURAL_INTEGRITY_PROFILE",
+    "AssetRef",
     "BinaryReadPort",
     "BinaryWritePort",
     "DecodedRecord",
     "FSRCodecError",
     "FSRArticulationRenderState",
+    "FSRGeometryTransform",
+    "FSRGeometryTransformSnapshot",
     "FSRError",
     "FSRFormatError",
     "FSRIntegrityError",
@@ -79,4 +85,4 @@ __all__ = [
     "encode_render_state_payload",
 ]
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"

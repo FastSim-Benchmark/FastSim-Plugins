@@ -50,6 +50,14 @@ class RenderStateSelection:
 
 
 @dataclass(frozen=True, slots=True)
+class GeometrySelection:
+    """Optional scene geometry capture for simulator-free FSR inspection."""
+
+    enabled: bool
+    rate_hz: float
+
+
+@dataclass(frozen=True, slots=True)
 class StreamsConfig:
     lifecycle: bool
     events: bool
@@ -58,6 +66,7 @@ class StreamsConfig:
     observations: Mapping[str, ObservationSelection]
     cameras: Mapping[str, CameraSelection]
     render_state: RenderStateSelection
+    geometry: GeometrySelection
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,9 +109,10 @@ class RecordConfig:
             raise RecordConfigurationError("config.integrity must be structural, fast, or strong")
 
         stream_value = _mapping(root["streams"], "config.streams")
-        _exact(
+        _required_and_optional(
             stream_value,
             {"lifecycle", "events", "control", "observations", "cameras", "render_state"},
+            {"geometry"},
             "config.streams",
         )
         observations_value = _mapping(stream_value["observations"], "config.streams.observations")
@@ -176,6 +186,15 @@ class RecordConfig:
             enabled=_bool(render_state_value["enabled"], "config.streams.render_state.enabled"),
             rate_hz=_number(render_state_value["rate_hz"], "config.streams.render_state.rate_hz", 0.0, 240.0),
         )
+        geometry_value = _mapping(
+            stream_value.get("geometry", {"enabled": False, "rate_hz": 30.0}),
+            "config.streams.geometry",
+        )
+        _exact(geometry_value, {"enabled", "rate_hz"}, "config.streams.geometry")
+        geometry = GeometrySelection(
+            enabled=_bool(geometry_value["enabled"], "config.streams.geometry.enabled"),
+            rate_hz=_number(geometry_value["rate_hz"], "config.streams.geometry.rate_hz", 0.0, 240.0),
+        )
         streams = StreamsConfig(
             lifecycle=_bool(stream_value["lifecycle"], "config.streams.lifecycle"),
             events=_bool(stream_value["events"], "config.streams.events"),
@@ -184,6 +203,7 @@ class RecordConfig:
             observations=MappingProxyType(observations),
             cameras=MappingProxyType(cameras),
             render_state=render_state,
+            geometry=geometry,
         )
 
         queues_value = _mapping(root["queues"], "config.queues")

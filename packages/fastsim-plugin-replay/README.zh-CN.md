@@ -11,8 +11,8 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
-`0.2.15` 将托管 Replay extra 对齐到 FastSim Core `>=0.1.0a21,<0.2`、Record `0.3.8` 和
-`fastsim-recording-format[images]==0.3.1`。它在 prepare 阶段严格校验 `fluid.emissions`，
+`0.2.16` 将托管 Replay extra 对齐到 FastSim Core `>=0.1.0a21,<0.2`、Record `0.3.9` 和
+`fastsim-recording-format[images]==0.3.2`。它在 prepare 阶段严格校验 `fluid.emissions`，
 将批次重建为 Core 精确 replay envelope，并要求 `fluid.replay` 在 Runtime 启动前装载完整
 schedule。存在但为空的流也会装载 `()` 以关闭 live emitter；流缺失时保持旧行为。它还限制 recorded-preemption 活动 submission，
 让 teardown 共享一个绝对 deadline，保留失败清理句柄以便重试，并拒绝跨 generation reset 的 authored control。
@@ -30,7 +30,7 @@ Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标�
 `run.lifecycle` 流读取 `terminal_semantic_cut`，并保留最后一条 authored command 之后的完整
 源仿真时间轴。因此最后的 terminal policy 会在录制尾段持续生效，而不是最后一个 Chunk 一完成
 就结束。尚未记录 terminal cut 的旧文件继续采用原行为。组件目录保留截至 `0.2.7` 的全部
-Manifest 供既有 Lock 使用；目录还保留 `0.2.14`，新编译默认选择 `0.2.15`，三种
+Manifest 供既有 Lock 使用；目录还保留 `0.2.15`，新编译默认选择 `0.2.16`，三种
 binary minor 都属于 FSR v1。
 
 ## 安装
@@ -39,15 +39,15 @@ binary minor 都属于 FSR v1。
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.3.1" \
-  "fastsim-plugin-replay==0.2.15"
+  "fastsim-recording-format[images]==0.3.2" \
+  "fastsim-plugin-replay==0.2.16"
 ```
 
 上述命令只安装无 SDK 的离线 Reader。如需在 FastSim 中执行托管命令回放，安装
 `managed` extra；它使用已经复审的 Core alpha 兼容范围，并把下一条 minor 版本线作为复审边界：
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.15"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.16"
 ```
 
 从源码安装：

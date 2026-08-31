@@ -46,6 +46,7 @@ from .model import (
 _STREAM_SCHEMA = "fastsim-stream-definition/1"
 _SCHEMA_SCHEMA = "fastsim-schema-definition/1"
 _MANIFEST_SCHEMA = "fastsim-run-manifest-envelope/1"
+_ASSET_SCHEMA = "fastsim-asset-envelope/1"
 _RECORD_SCHEMA = "fastsim-record-envelope/1"
 _INDEX_SCHEMA = "fastsim-recording-index/1"
 _FOOTER_SCHEMA = "fastsim-recording-footer/1"
@@ -110,6 +111,7 @@ class FSRWriter:
         self._manifest: dict[str, Any] | None = None
         self._schemas: dict[str, dict[str, Any]] = {}
         self._streams: dict[str, _StreamState] = {}
+        self._assets: set[str] = set()
         self._inventory_spool: BinaryIO | None = None
         self._stream_inventory_spool: BinaryIO | None = None
         self._inventory_count = 0
@@ -245,6 +247,38 @@ class FSRWriter:
         )
         stream_digest = None if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE else hashlib.sha256()
         self._streams[stream_id] = _StreamState(definition=metadata, digest=stream_digest)
+
+    def write_asset(
+        self,
+        asset_id: str,
+        *,
+        media_type: str = "application/octet-stream",
+        payload_codec: str = "raw",
+        attributes: Mapping[str, Any] | None = None,
+        payload: bytes | bytearray | memoryview = b"",
+    ) -> None:
+        """Embed one immutable, non-temporal asset before ordered data begins."""
+
+        self._ensure_open()
+        if self._next_record_sequence != 1 or self._record_count or self._gap_count:
+            raise FSRStateError("assets must be written before the first ordered record")
+        asset_id = require_identifier(asset_id, field="asset_id")
+        if asset_id in self._assets:
+            raise FSRStateError(f"duplicate asset definition: {asset_id!r}")
+        if len(self._assets) >= self._limits.max_assets:
+            raise FSRLimitError(f"asset count exceeds {self._limits.max_assets}")
+        media_type = require_string(media_type, field="media_type", max_length=256)
+        payload_codec = require_identifier(payload_codec, field="payload_codec")
+        attributes_value = dict(require_mapping(attributes or {}, field="attributes"))
+        metadata = {
+            "asset_id": asset_id,
+            "attributes": attributes_value,
+            "media_type": media_type,
+            "payload_codec": payload_codec,
+            "schema": _ASSET_SCHEMA,
+        }
+        self._write_inventory_frame(FrameKind.ASSET, metadata, payload)
+        self._assets.add(asset_id)
 
     def write_record(
         self,

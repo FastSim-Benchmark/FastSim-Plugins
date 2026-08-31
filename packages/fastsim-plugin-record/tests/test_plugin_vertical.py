@@ -219,7 +219,7 @@ def binding(
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.8",
+                "version": "0.3.9",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }

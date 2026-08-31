@@ -13,8 +13,9 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.8` aligns Record with FastSim Core `>=0.1.0a21,<0.2` and
-`fastsim-recording-format[images]==0.3.1`. Its component schema now matches the current
+Version `0.3.9` aligns Record with FastSim Core `>=0.1.0a23,<0.2` and
+`fastsim-recording-format[images]==0.3.2`. It adds optional scene-geometry capture while
+keeping that path disabled by default. Its component schema matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
 postprocessor set are rejected during compilation when authored otherwise. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
@@ -55,7 +56,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.7` for existing locks, while new compilation selects `0.3.8`.
+all manifests through `0.3.8` for existing locks, while new compilation selects `0.3.9`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -71,9 +72,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim>=0.1.0a21,<0.2" \
-  "fastsim-recording-format[images]==0.3.1" \
-  "fastsim-plugin-record==0.3.8"
+python -m pip install "fastsim>=0.1.0a23,<0.2" \
+  "fastsim-recording-format[images]==0.3.2" \
+  "fastsim-plugin-record==0.3.9"
 ```
 
 For a source checkout:
@@ -130,7 +131,7 @@ plugins:
 Enable the optional `render.state` trajectory when the recording will later be used
 for camera-only rendering. The capture rate is selected before Core reads backend
 state or allocates a global record sequence. Disabled runs therefore create no
-render-state participant, subscription, or per-tick capture work.
+render-state subscription or per-tick capture work.
 
 ```yaml
 plugins:
@@ -155,6 +156,28 @@ instance to create a new camera-bearing FSR. A complete example with explicit ca
 channels is [`examples/render-replay/run.yaml`](../../examples/render-replay/run.yaml).
 The output footer records `mode: render` and the exact source FSR SHA-256. Its terminal
 fence includes the complete render-state source sequence.
+
+### Optional 3D geometry for FSR Viewer
+
+Geometry is not recorded by default. Enable it only when the FSR must support the
+Viewer's simulator-free 3D workspace:
+
+```yaml
+plugins:
+  record:
+    use: plugin://fastsim/record
+    config:
+      streams:
+        geometry: {enabled: true, rate_hz: 30}
+```
+
+Record reads geometry only through `scene.geometry@2`. Visual geometry is preferred;
+collision or planning geometry is used only when the backend exposes no visual
+catalog. Mesh resources are deduplicated, split into bounded chunks and stored once.
+The configured rate controls only dynamic and kinematic Transform samples. Static
+geometry is not repeated per frame, materials are excluded, and particle-fluid
+particles never enter this geometry asset set. When `enabled` remains `false`, there
+is no catalog/resource read and no geometry Transform query.
 
 The following is a currently executable configuration. It records one required joint
 channel and keeps all lanes lossless:

@@ -50,6 +50,7 @@ from .model import (
     GAP_SCHEMA,
     STRONG_INTEGRITY_PROFILE,
     STRUCTURAL_INTEGRITY_PROFILE,
+    AssetRef,
     BinaryReadPort,
     Footer,
     FSRLimits,
@@ -59,6 +60,7 @@ from .model import (
     StreamDefinition,
 )
 from .writer import (
+    _ASSET_SCHEMA,
     _FOOTER_SCHEMA,
     _MANIFEST_SCHEMA,
     _RECORD_SCHEMA,
@@ -313,6 +315,7 @@ class FSRReader:
         self._manifest: dict[str, Any] = {}
         self._schemas: dict[str, dict[str, Any]] = {}
         self._streams: dict[str, StreamDefinition] = {}
+        self._assets: dict[str, AssetRef] = {}
         self._records: tuple[RecordRef, ...] = ()
         self._gaps: tuple[RecordRef, ...] = ()
         self._by_stream: dict[str, tuple[RecordRef, ...]] = {}
@@ -337,6 +340,50 @@ class FSRReader:
     def streams(self) -> dict[str, StreamDefinition]:
         self._ensure_validated()
         return copy.deepcopy(self._streams)
+
+    @property
+    def assets(self) -> dict[str, AssetRef]:
+        """Return immutable embedded asset declarations keyed by stable asset ID."""
+
+        self._ensure_validated()
+        return copy.deepcopy(self._assets)
+
+    def read_asset(self, asset_id: str) -> tuple[dict[str, Any], bytes]:
+        """Read and revalidate one embedded asset payload on demand."""
+
+        self._ensure_validated()
+        asset_id = require_identifier(asset_id, field="asset_id")
+        try:
+            ref = self._assets[asset_id]
+        except KeyError:
+            raise KeyError(asset_id) from None
+        if ref._reader_token is not self._reader_token:
+            raise FSRStateError("asset reference belongs to a different reader")
+        self._port.seek(ref.offset, io.SEEK_SET)
+        prefix = read_exact(self._port, FRAME_STRUCT.size)
+        header = decode_frame_prefix(prefix)
+        if (
+            header.kind is not FrameKind.ASSET
+            or header.metadata_length != ref.metadata_length
+            or header.payload_length != ref.payload_length
+            or header.size_bytes != ref.size_bytes
+        ):
+            raise FSRIntegrityError("asset frame changed after validation")
+        metadata_bytes = read_exact(self._port, header.metadata_length)
+        metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
+        self._validate_primary_metadata(FrameKind.ASSET, metadata, header.payload_length)
+        if metadata["asset_id"] != ref.asset_id:
+            raise FSRIntegrityError("asset identity changed after validation")
+        payload = read_exact(self._port, header.payload_length)
+        if ref.frame_sha256 is not None:
+            digest = hashlib.sha256(prefix)
+            digest.update(metadata_bytes)
+            digest.update(payload)
+            if digest.hexdigest() != ref.frame_sha256:
+                raise FSRIntegrityError("asset frame digest changed after validation")
+        if ref.payload_sha256 is not None and hashlib.sha256(payload).hexdigest() != ref.payload_sha256:
+            raise FSRIntegrityError("asset payload digest changed after validation")
+        return metadata, payload
 
     @property
     def footer(self) -> Footer:
@@ -786,6 +833,27 @@ class FSRReader:
                 observed_streams[stream_id] = _ObservedStream(digest=stream_digest)
                 if len(self._streams) > self._limits.max_streams:
                     raise FSRLimitError("stream definition count exceeds the configured limit")
+            elif kind is FrameKind.ASSET:
+                asset_id = cast(str, metadata["asset_id"])
+                if asset_id in self._assets:
+                    raise FSRIntegrityError(f"duplicate asset definition: {asset_id!r}")
+                if len(self._assets) >= self._limits.max_assets:
+                    raise FSRLimitError("asset definition count exceeds the configured limit")
+                self._assets[asset_id] = AssetRef(
+                    asset_id=asset_id,
+                    media_type=cast(str, metadata["media_type"]),
+                    payload_codec=cast(str, metadata["payload_codec"]),
+                    attributes=copy.deepcopy(cast(dict[str, Any], metadata["attributes"])),
+                    ordinal=ordinal,
+                    offset=cast(int, entry["offset"]),
+                    size_bytes=cast(int, entry["size_bytes"]),
+                    metadata_length=metadata_length,
+                    payload_length=payload_length,
+                    frame_sha256=cast(str | None, entry.get("frame_sha256")),
+                    metadata_sha256=cast(str | None, entry.get("metadata_sha256")),
+                    payload_sha256=cast(str | None, entry.get("payload_sha256")),
+                    _reader_token=self._reader_token,
+                )
             elif kind in {FrameKind.RECORD, FrameKind.GAP}:
                 stream_id = cast(str, metadata["stream_id"])
                 if stream_id not in self._streams:
@@ -909,6 +977,18 @@ class FSRReader:
             require_string(metadata["media_type"], field="media_type", max_length=256)
             require_identifier(metadata["payload_codec"], field="payload_codec")
             require_mapping(metadata["attributes"], field="stream attributes")
+        elif kind is FrameKind.ASSET:
+            require_exact_keys(
+                metadata,
+                {"asset_id", "attributes", "media_type", "payload_codec", "schema"},
+                field="asset frame",
+            )
+            if metadata["schema"] != _ASSET_SCHEMA:
+                raise FSRFormatError("unsupported asset-envelope schema")
+            require_identifier(metadata["asset_id"], field="asset_id")
+            require_string(metadata["media_type"], field="media_type", max_length=256)
+            require_identifier(metadata["payload_codec"], field="payload_codec")
+            require_mapping(metadata["attributes"], field="asset attributes")
         elif kind is FrameKind.RECORD:
             require_exact_keys(
                 metadata,
@@ -1102,7 +1182,7 @@ class FSRReader:
         ordinal: int,
     ) -> None:
         projected = ("stream_id", "record_sequence", "source_sequence", "generation", "tick", "sim_time_s")
-        if kind in {FrameKind.MANIFEST, FrameKind.SCHEMA, FrameKind.STREAM}:
+        if kind in {FrameKind.MANIFEST, FrameKind.SCHEMA, FrameKind.STREAM, FrameKind.ASSET}:
             if any(entry[key] is not None for key in projected):
                 raise FSRFormatError(f"definition frame ordinal {ordinal} has non-null data index fields")
             return

@@ -34,6 +34,32 @@ EncodedPayload: TypeAlias = bytes | memoryview
 PayloadEncoder = Callable[[object], EncodedPayload]
 
 
+@dataclass(frozen=True, slots=True)
+class EmbeddedAsset:
+    """One immutable non-temporal payload written before Record data frames."""
+
+    asset_id: str
+    media_type: str
+    payload_codec: str
+    attributes: Mapping[str, Any]
+    payload: bytes
+
+    def __post_init__(self) -> None:
+        if not self.asset_id or not self.media_type or not self.payload_codec:
+            raise ValueError("embedded asset identity, media type and codec must be non-empty")
+        if type(self.payload) is not bytes:
+            raise TypeError("embedded asset payload must be exact immutable bytes")
+        object.__setattr__(self, "attributes", _freeze_mapping(self.attributes, field_name="attributes"))
+
+
+@dataclass(frozen=True, slots=True)
+class RenderStateCapture:
+    """A render-state frame paired with an optional scene-geometry transform snapshot."""
+
+    frame: object
+    geometry_transforms: object | None
+
+
 def _freeze_mapping(value: Mapping[str, Any], *, field_name: str) -> Mapping[str, Any]:
     frozen: dict[str, Any] = {}
     for key, item in value.items():
@@ -196,6 +222,7 @@ class WorkerFailure:
 
 __all__ = (
     "CaptureItem",
+    "EmbeddedAsset",
     "EncodedPayload",
     "ImmutableEnvelope",
     "LaneMetrics",
@@ -203,6 +230,7 @@ __all__ = (
     "OverloadPolicy",
     "PayloadEncoder",
     "PublishStatus",
+    "RenderStateCapture",
     "StreamSpec",
     "WorkerFailure",
 )

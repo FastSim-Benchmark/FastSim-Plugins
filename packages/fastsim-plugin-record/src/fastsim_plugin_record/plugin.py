@@ -24,6 +24,7 @@ from .channels import (
 )
 from .config import RecordConfig, RecordConfigurationError
 from .diagnostics import exception_mapping, portable_diagnostic
+from .geometry import capture_geometry_assets
 from .lanes import BoundedLane
 from .lifecycle import FinalizerRegistrationRequest, FinalizerResult
 from .model import LaneName, StreamSpec, WorkerFailure
@@ -66,6 +67,7 @@ _SERVICE_IDS = {
     "observations": "fastsim.observations@1",
     "media": "fastsim.media@1",
     "render.state.capture": "fastsim.render-state.capture@1",
+    "scene.geometry": "fastsim.scene.geometry@2",
 }
 
 
@@ -133,9 +135,13 @@ class RecordPlugin:
             manifest_service = self._require_service(context, "run.manifest")
             output = self._require_service(context, "run.output")
             fluid = self._require_service(context, "fluid.audit") if "fluid.audit" in context.services else None
+            geometry_service = (
+                self._require_service(context, "scene.geometry") if config.streams.geometry.enabled else None
+            )
+            geometry_bundle = await capture_geometry_assets(geometry_service) if geometry_service is not None else None
             render_state = (
                 self._require_service(context, "render.state.capture")
-                if config.streams.render_state.enabled
+                if config.streams.render_state.enabled or config.streams.geometry.enabled
                 else None
             )
             media = self._require_service(context, "media") if "media" in context.services else None
@@ -191,9 +197,13 @@ class RecordPlugin:
             render_state_subscription = None
             if render_state is not None:
                 self._tracker.enable_render_state()
+                render_state_rate_hz = max(
+                    config.streams.render_state.rate_hz if config.streams.render_state.enabled else 0.0,
+                    config.streams.geometry.rate_hz if config.streams.geometry.enabled else 0.0,
+                )
                 render_state_subscription = render_state.subscribe(
                     capacity=critical_config.max_items,
-                    rate_hz=config.streams.render_state.rate_hz,
+                    rate_hz=render_state_rate_hz,
                 )
                 self._subscriptions.append(render_state_subscription)
             observation_subscription = None
@@ -242,6 +252,7 @@ class RecordPlugin:
                 streams=streams,
                 manifest=manifest,
                 batching=config.batching,
+                assets=() if geometry_bundle is None else geometry_bundle.assets,
                 integrity=config.integrity,
                 name=f"fastsim-record-writer-{self._binding.instance}",
             )
@@ -288,7 +299,10 @@ class RecordPlugin:
                     self._pump(
                         SOURCE_RENDER_STATE,
                         render_state_subscription,
-                        RenderStateTranslator(),
+                        RenderStateTranslator(
+                            geometry_service,
+                            None if geometry_bundle is None else geometry_bundle.transform_query,
+                        ),
                         capacity_items=critical_config.max_items,
                         max_item_bytes=None,
                     )
