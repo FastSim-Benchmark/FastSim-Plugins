@@ -30,24 +30,27 @@ from .model import LaneName, StreamSpec, WorkerFailure
 from .pumps import (
     SOURCE_CONTROL,
     SOURCE_EVENTS,
+    SOURCE_FLUID,
     SOURCE_LIFECYCLE,
     SOURCE_MEDIA,
     SOURCE_OBSERVATIONS,
     CapturePump,
     ControlTranslator,
     FailureLatch,
+    FluidTranslator,
     MediaTranslator,
     ObservationChannelTranslator,
     TerminalCutTracker,
     translate_event,
     translate_lifecycle,
 )
-from .streams import control_streams, lifecycle_stream, plugin_event_stream
+from .streams import control_streams, fluid_emission_stream, lifecycle_stream, plugin_event_stream
 from .worker import RecordWorker, WriterSummary
 
 _SERVICE_IDS = {
     "control.audit": "fastsim.control.audit@1",
     "event.subscribe": "fastsim.event.subscribe@1",
+    "fluid.audit": "fastsim.fluid.audit@1",
     "run.lifecycle": "fastsim.run.lifecycle@1",
     "run.manifest": "fastsim.run.manifest@1",
     "run.output": "fastsim.run.output@1",
@@ -118,6 +121,7 @@ class RecordPlugin:
             lifecycle = self._require_service(context, "run.lifecycle")
             manifest_service = self._require_service(context, "run.manifest")
             output = self._require_service(context, "run.output")
+            fluid = self._require_service(context, "fluid.audit") if "fluid.audit" in context.services else None
             media = self._require_service(context, "media") if "media" in context.services else None
             media_descriptors = () if media is None else tuple(media.descriptors)
             encoded_media_channels = frozenset(
@@ -159,6 +163,13 @@ class RecordPlugin:
                 from_record_sequence=1,
             )
             self._subscriptions.append(event_subscription)
+            fluid_subscription = None
+            if fluid is not None:
+                self._tracker.enable_fluid()
+                fluid_subscription = fluid.subscribe(
+                    capacity=critical_config.max_items,
+                )
+                self._subscriptions.append(fluid_subscription)
             observation_subscription = None
             if observations is not None:
                 observation_subscription = observations.subscribe_channels(
@@ -193,7 +204,7 @@ class RecordPlugin:
             write_lease = transaction.open_stream()
             self._write_lease = write_lease
 
-            streams = self._build_streams(capture_plan)
+            streams = self._build_streams(capture_plan, fluid_enabled=fluid_subscription is not None)
             lanes = self._build_lanes(config, streams)
             worker = RecordWorker(
                 lease=write_lease,
@@ -232,6 +243,16 @@ class RecordPlugin:
                     max_item_bytes=1_048_576,
                 ),
             ]
+            if fluid_subscription is not None:
+                pumps.append(
+                    self._pump(
+                        SOURCE_FLUID,
+                        fluid_subscription,
+                        FluidTranslator(),
+                        capacity_items=critical_config.max_items,
+                        max_item_bytes=None,
+                    )
+                )
             if observation_subscription is not None:
                 observation_translator = ObservationChannelTranslator(capture_plan)
                 self._observation_translator = observation_translator
@@ -511,8 +532,15 @@ class RecordPlugin:
             raise PluginContractError(f"Record service {name!r} has an incompatible service_id")
         return service
 
-    def _build_streams(self, capture_plan: ObservationCapturePlan) -> tuple[StreamSpec, ...]:
+    def _build_streams(
+        self,
+        capture_plan: ObservationCapturePlan,
+        *,
+        fluid_enabled: bool = False,
+    ) -> tuple[StreamSpec, ...]:
         streams: list[StreamSpec] = [lifecycle_stream(), plugin_event_stream(), *control_streams()]
+        if fluid_enabled:
+            streams.append(fluid_emission_stream())
         streams.extend(capture_plan.streams)
         return tuple(streams)
 

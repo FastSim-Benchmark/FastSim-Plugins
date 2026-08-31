@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.3.7
+version: 0.3.8
 kind: plugin
 capabilities: []
 defaults:
@@ -31,7 +31,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.3.7
+      distribution_version: 0.3.8
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:
@@ -52,7 +52,7 @@ semantics:
       required: required
       default_encoding: jpeg
       default_quality: 92
-    recording_sources: [control.audit, event.subscribe, media, observations, run.lifecycle]
+    recording_sources: [control.audit, event.subscribe, fluid.audit, media, observations, run.lifecycle]
     services:
       required:
         - control.audit
@@ -60,7 +60,7 @@ semantics:
         - run.lifecycle
         - run.manifest
         - run.output
-      optional: [media, observations]
+      optional: [fluid.audit, media, observations]
 config_schema:
   type: object
   properties:

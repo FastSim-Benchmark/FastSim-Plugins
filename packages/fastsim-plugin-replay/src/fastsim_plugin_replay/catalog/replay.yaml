@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/replay
-version: 0.2.14
+version: 0.2.15
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -13,7 +13,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-replay
-      distribution_version: 0.2.14
+      distribution_version: 0.2.15
       entry_point: fastsim.replay
       value: fastsim_plugin_replay.factory:plugin_factory
     bindings:
@@ -29,7 +29,7 @@ semantics:
         required: true
     services:
       required: [artifact.read, control, control.targets, event.publish, run.lifecycle, run.manifest]
-      optional: []
+      optional: [fluid.replay]
     session:
       defaults:
         freshness: {max_observation_age_sim_s: 0.25}

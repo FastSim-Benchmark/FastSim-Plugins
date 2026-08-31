@@ -8,11 +8,18 @@ import inspect
 import math
 import threading
 import time
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Iterator, Mapping
 from contextlib import suppress
 from typing import Any, Literal, Protocol, cast
 
-from ._contract import ARTIFACT_FORMAT, ARTIFACT_ID, MAX_INPUT_BYTES_HARD, PLUGIN_ID, PLUGIN_VERSION
+from ._contract import (
+    ARTIFACT_FORMAT,
+    ARTIFACT_ID,
+    FLUID_REPLAY_SERVICE_ID,
+    MAX_INPUT_BYTES_HARD,
+    PLUGIN_ID,
+    PLUGIN_VERSION,
+)
 from .command import (
     AuthoredCommand,
     CommandReplayRunner,
@@ -24,7 +31,8 @@ from .command import (
     validate_target_contract,
     verify_simulation_contract,
 )
-from .errors import ReplayCancelled
+from .errors import ReplayCancelled, ReplayCompatibilityError
+from .fluid import load_fluid_schedule
 from .model import ReplayCompletionRequest
 from .offline import ReplayReader
 
@@ -40,6 +48,8 @@ class BindingPort(Protocol):
 
 class PluginServicesPort(Protocol):
     def require(self, name: str) -> object: ...
+
+    def __iter__(self) -> Iterator[str]: ...
 
 
 class RuntimeContextPort(Protocol):
@@ -73,6 +83,12 @@ class RunManifestPort(Protocol):
 
 class EventPublishPort(Protocol):
     def publish(self, topic: str, payload: Mapping[str, object]) -> object: ...
+
+
+class FluidReplayPort(Protocol):
+    service_id: str
+
+    def load(self, schedule: tuple[object, ...]) -> None: ...
 
 
 class ReplayPlugin:
@@ -130,12 +146,21 @@ class ReplayPlugin:
         )
         self._loader = loader
         try:
-            commands, source_manifest, source_terminal_sim_time_s = await loader.load()
+            commands, source_manifest, source_terminal_sim_time_s, fluid_schedule = await loader.load()
         finally:
             if not loader.worker_alive:
                 self._loader = None
         target_manifest = manifest_service.get()
         verify_simulation_contract(source_manifest, target_manifest)
+        fluid_replay: FluidReplayPort | None = None
+        if fluid_schedule is not None:
+            if "fluid.replay" not in tuple(service_catalog):
+                raise ReplayCompatibilityError(
+                    "recording contains fluid.emissions but target run has no fluid.replay service"
+                )
+            fluid_replay = cast(FluidReplayPort, service_catalog.require("fluid.replay"))
+            if getattr(fluid_replay, "service_id", None) != FLUID_REPLAY_SERVICE_ID:
+                raise ReplayCompatibilityError("target fluid.replay service has an incompatible service_id")
         descriptors = tuple(targets.descriptors)
         validate_target_contract(commands, descriptors)
         self._runner = CommandReplayRunner(
@@ -147,8 +172,17 @@ class ReplayPlugin:
         )
         self._lifecycle = lifecycle
         self._events = events
+        if fluid_replay is not None:
+            assert fluid_schedule is not None
+            fluid_replay.load(fluid_schedule)
         self._prepared = True
-        self._publish("prepared", {"authored_chunks": len(commands)})
+        self._publish(
+            "prepared",
+            {
+                "authored_chunks": len(commands),
+                "fluid_emission_batches": 0 if fluid_schedule is None else len(fluid_schedule),
+            },
+        )
 
     async def start(self) -> None:
         if not self._prepared or self._runner is None:
@@ -281,7 +315,7 @@ def _load_verified_source(
     max_bytes: int,
     expected_sha256: str,
     cancel_event: threading.Event,
-) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None]:
+) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None, tuple[object, ...] | None]:
     with ReplayReader.open(
         local_path,
         max_bytes=max_bytes,
@@ -290,7 +324,8 @@ def _load_verified_source(
     ) as reader:
         commands = load_authored_commands(reader)
         terminal_sim_time_s = load_source_terminal_sim_time(reader, commands)
-        return commands, reader.manifest, terminal_sim_time_s
+        fluid_schedule = load_fluid_schedule(reader)
+        return commands, reader.manifest, terminal_sim_time_s, fluid_schedule
 
 
 class _ReplaySourceLoader:
@@ -305,7 +340,10 @@ class _ReplaySourceLoader:
         self._expected_sha256 = expected_sha256
         self._cancel_event = threading.Event()
         self._done_event = threading.Event()
-        self._result: tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None] | None = None
+        self._result: (
+            tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None, tuple[object, ...] | None]
+            | None
+        ) = None
         self._error: BaseException | None = None
         self._started = False
         self._thread = threading.Thread(
@@ -322,7 +360,9 @@ class _ReplaySourceLoader:
     def worker_name(self) -> str:
         return self._thread.name
 
-    async def load(self) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None]:
+    async def load(
+        self,
+    ) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None, tuple[object, ...] | None]:
         if self._started:
             raise RuntimeError("Replay source loader may run exactly once")
         self._started = True

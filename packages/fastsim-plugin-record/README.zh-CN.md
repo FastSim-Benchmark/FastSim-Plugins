@@ -12,13 +12,15 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.7` 将 Record 对齐到 FastSim Core `>=0.1.0a17,<0.2` 和
+`0.3.8` 将 Record 对齐到 FastSim Core `>=0.1.0a21,<0.2` 和
 `fastsim-recording-format[images]==0.3.0`，并让 component schema 与当前 prepare
 能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
 finalizer 结果返回 Core 终态协调器。真实 backend 的 DROID 录制与跨 backend Replay
-由独立集成门禁继续跟踪。
+由独立集成门禁继续跟踪。Core 提供可选 `fluid.audit` 时，Record 会订阅已接受的紧凑
+发射批次，并写入 required `fluid.emissions` / `fastsim-fluid-emission-batch/1` 流；JSON
+编码仍只发生在 writer worker 中。没有该可选服务的 Run 保持原有流集合与开销。
 
 相机 RGB 现在默认使用 JPEG quality 92 和 4:4:4 色度采样，以显著降低普通仿真数据的
 体积，同时保留高质量 RGB 信号。需要逐像素一致时，只需增加一行 `encoding: png` 即可
@@ -37,7 +39,7 @@ payload 摘要开销。`integrity: fast` 和 `integrity: strong` 仍作为显式
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
 描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留截至 `0.3.0`
-的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.6`，新编译默认选择 `0.3.7`。
+的所有历史 Manifest，供旧 Lock 定位；目录还保留 `0.3.7`，新编译默认选择 `0.3.8`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -50,9 +52,9 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim>=0.1.0a17,<0.2" \
+python -m pip install "fastsim>=0.1.0a21,<0.2" \
   "fastsim-recording-format[images]==0.3.0" \
-  "fastsim-plugin-record==0.3.7"
+  "fastsim-plugin-record==0.3.8"
 ```
 
 从源码安装：
@@ -183,7 +185,7 @@ JPEG 的 `quality` 可选，必须是 1 到 100 的整数，默认值为 92。PN
 实际表示。PNG 使用无损 level 1，优先保证持续录制吞吐。
 
 当前 `lifecycle`、`events` 和 `control` 必须保持为 `true`，因为全局捕获 source mask 会在
-插件启动前编译。`0.3.7` component schema 会直接拒绝非空 postprocessor 和
+插件启动前编译。`0.3.8` component schema 会直接拒绝非空 postprocessor 和
 `preserve_incomplete: false`，运行时检查仍作为纵深防御保留。
 
 只有 numeric 或 media lane 中的所有流均为 optional 时，才允许使用

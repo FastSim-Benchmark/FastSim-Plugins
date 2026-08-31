@@ -36,6 +36,12 @@ from fastsim_plugin_replay._contract import (
     AUTHORED_PAYLOAD_CODEC,
     AUTHORED_SCHEMA_ID,
     AUTHORED_STREAM_ID,
+    FLUID_AUDIT_SCHEMA_ID,
+    FLUID_EMISSION_KIND,
+    FLUID_EMISSION_MEDIA_TYPE,
+    FLUID_EMISSION_PAYLOAD_CODEC,
+    FLUID_EMISSION_SCHEMA_ID,
+    FLUID_EMISSION_STREAM_ID,
     LIFECYCLE_KIND,
     LIFECYCLE_MEDIA_TYPE,
     LIFECYCLE_PAYLOAD_CODEC,
@@ -111,6 +117,7 @@ def write_recording(
     camera_codec: str = "rgb24-srgb",
     authored_generations: tuple[int, ...] | None = None,
     integrity: str = "structural",
+    fluid_batches: tuple[dict[str, object], ...] | None = None,
 ) -> Path:
     media_type, camera_attributes = _camera_contract(camera_codec)
     with path.open("w+b") as port:
@@ -135,6 +142,8 @@ def write_recording(
             {"schema": "sensor.camera.extrinsics-quaternion-xyzw@1"},
         )
         writer.define_schema(APPLIED_SCHEMA_ID, {"schema": APPLIED_SCHEMA_ID})
+        if fluid_batches is not None:
+            writer.define_schema(FLUID_EMISSION_SCHEMA_ID, {"schema": FLUID_EMISSION_SCHEMA_ID})
         if terminal_sim_time_s is not None:
             writer.define_schema(LIFECYCLE_SCHEMA_ID, {"schema": LIFECYCLE_SCHEMA_ID})
         if include_control:
@@ -238,6 +247,15 @@ def write_recording(
                 payload_codec=LIFECYCLE_PAYLOAD_CODEC,
                 attributes={"kind": LIFECYCLE_KIND},
             )
+        if fluid_batches is not None:
+            writer.define_stream(
+                FLUID_EMISSION_STREAM_ID,
+                FLUID_EMISSION_SCHEMA_ID,
+                required=True,
+                media_type=FLUID_EMISSION_MEDIA_TYPE,
+                payload_codec=FLUID_EMISSION_PAYLOAD_CODEC,
+                attributes={"kind": FLUID_EMISSION_KIND},
+            )
 
         sequence = 1
         sources: dict[str, int] = {}
@@ -271,6 +289,19 @@ def write_recording(
             raise ValueError("authored_generations must match authored chunks")
         if include_control:
             record(AUTHORED_STREAM_ID, 1, 0.1, encode_chunk(authored[0]), generation=generations[0])
+        if fluid_batches is not None:
+            for index, batch in enumerate(fluid_batches, 1):
+                record(
+                    FLUID_EMISSION_STREAM_ID,
+                    index + 1,
+                    (index + 1) / 10.0,
+                    json.dumps(batch, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+                    attributes={
+                        "audit_schema_version": FLUID_AUDIT_SCHEMA_ID,
+                        "estimated_size_bytes": 4096,
+                    },
+                    generation=generations[0],
+                )
         record("observations.joints", 1, 0.1, b'{"positions":[0.1,0.2]}')
         record("events.plugins", 1, 0.1, b'{"topic":"ready"}')
         record("cameras.overview.rgb", 1, 0.1, _camera_payload(camera_codec, bytes(range(18))))
@@ -605,6 +636,9 @@ class FakeServices:
         self.requested.append(name)
         return self.values[name]
 
+    def __iter__(self):
+        return iter(self.values)
+
 
 def runtime_context(
     path: Path,
@@ -615,6 +649,7 @@ def runtime_context(
     descriptor: object | None = None,
     descriptors: tuple[object, ...] | None = None,
     target_contract_digest: object = CONTRACT_DIGEST,
+    fluid_replay: object | None = None,
 ):
     lifecycle = FakeLifecycle()
     events = FakeEvents()
@@ -634,4 +669,6 @@ def runtime_context(
             "event.publish": events,
         }
     )
+    if fluid_replay is not None:
+        services.values["fluid.replay"] = fluid_replay
     return SimpleNamespace(binding=binding, services=services), lifecycle, events

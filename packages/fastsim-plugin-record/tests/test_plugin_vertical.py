@@ -209,7 +209,7 @@ def binding(
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.7",
+                "version": "0.3.8",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -559,6 +559,7 @@ class Harness:
     events: FakeSourceService
     observations: FakeSourceService | None
     output: FakeOutputService
+    fluid: FakeSourceService | None = None
 
 
 def capture(
@@ -685,6 +686,7 @@ def harness(
     cameras: dict[str, object] | None = None,
     config_integrity: str = "structural",
     output_integrity: str = "structural",
+    with_fluid: bool = False,
 ) -> Harness:
     lifecycle = FakeLifecycleService(
         (capture(LIFECYCLE_STREAM_ID, 1, 1, SOURCE_LIFECYCLE),),
@@ -708,6 +710,7 @@ def harness(
         if observation_manifest
         else None
     )
+    fluid = FakeSourceService("fastsim.fluid.audit@1") if with_fluid else None
     plugin_binding = binding(
         observation_mode=observation_mode,
         cameras=cameras,
@@ -722,9 +725,11 @@ def harness(
     }
     if observations is not None:
         service_values["observations"] = observations
+    if fluid is not None:
+        service_values["fluid.audit"] = fluid
     services = PluginServices(service_values)  # type: ignore[arg-type]
     context = PluginRuntimeContext("run-1", "b" * 64, plugin_binding, services)
-    return Harness(RecordPlugin(plugin_binding), context, lifecycle, control, events, observations, output)
+    return Harness(RecordPlugin(plugin_binding), context, lifecycle, control, events, observations, output, fluid)
 
 
 @pytest.mark.parametrize(

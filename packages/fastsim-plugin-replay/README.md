@@ -13,8 +13,12 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
-Version `0.2.14` aligns the managed Replay extra with FastSim Core `>=0.1.0a17,<0.2`,
-Record `0.3.7`, and `fastsim-recording-format[images]==0.3.0`. It bounds recorded-preemption
+Version `0.2.15` aligns the managed Replay extra with FastSim Core `>=0.1.0a21,<0.2`,
+Record `0.3.8`, and `fastsim-recording-format[images]==0.3.0`. It validates and reconstructs
+compact `fluid.emissions` batches into exact Core replay envelopes during prepare, then
+requires `fluid.replay` and loads the complete schedule before Runtime starts. A present
+empty fluid stream still loads `()`, disabling live emitters; an absent stream preserves
+legacy behavior. It also bounds recorded-preemption
 submissions, applies one absolute teardown deadline, retains failed cleanup handles for
 retry, and rejects authored control spanning generation resets. The offline facade borrows the format package's typed reader instead
 of maintaining a second decoder. Legacy `rgb24-srgb`, `jpeg-rgb24-srgb`, and
@@ -34,8 +38,8 @@ recorded `run.lifecycle` stream and preserves the complete source simulation tim
 after the final authored command. The final terminal policy therefore remains active
 for the same recorded tail instead of ending as soon as the last Chunk reports
 completion. Files created before terminal cuts were recorded retain the previous
-behavior. The catalog keeps all manifests through `0.2.13` for existing locks, while
-new compilation selects `0.2.14`; all three supported binary minors remain under FSR v1.
+behavior. The catalog keeps all manifests through `0.2.14` for existing locks, while
+new compilation selects `0.2.15`; all three supported binary minors remain under FSR v1.
 
 ## Installation
 
@@ -44,7 +48,7 @@ Python 3.11 and 3.12 are supported.
 ```bash
 python -m pip install \
   "fastsim-recording-format[images]==0.3.0" \
-  "fastsim-plugin-replay==0.2.14"
+  "fastsim-plugin-replay==0.2.15"
 ```
 
 This installs the SDK-free offline reader. For managed command Replay, install the
@@ -52,7 +56,7 @@ This installs the SDK-free offline reader. For managed command Replay, install t
 line as a review boundary:
 
 ```bash
-python -m pip install "fastsim-plugin-replay[managed]==0.2.14"
+python -m pip install "fastsim-plugin-replay[managed]==0.2.15"
 ```
 
 For local source development:

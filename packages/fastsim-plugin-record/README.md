@@ -13,14 +13,18 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.7` aligns Record with FastSim Core `>=0.1.0a17,<0.2` and
+Version `0.3.8` aligns Record with FastSim Core `>=0.1.0a21,<0.2` and
 `fastsim-recording-format[images]==0.3.0`. Its component schema now matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
 postprocessor set are rejected during compilation when authored otherwise. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
 commits only after consuming every selected source through the cut, and reports its
 required finalizer result back to the Core terminal coordinator. Real-backend DROID
-recording and cross-backend Replay are tracked by the separate integration gate.
+recording and cross-backend Replay are tracked by the separate integration gate. When
+Core exposes `fluid.audit`, Record subscribes to compact accepted emission batches and
+writes the required `fluid.emissions` / `fastsim-fluid-emission-batch/1` stream. JSON
+encoding remains in the writer worker, and runs without that optional service retain
+the previous stream set and cost profile.
 
 Camera RGB now defaults to JPEG quality 92 with 4:4:4 chroma sampling. This keeps
 ordinary simulation datasets substantially smaller while preserving a high-quality
@@ -46,7 +50,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.6` for existing locks, while new compilation selects `0.3.7`.
+all manifests through `0.3.7` for existing locks, while new compilation selects `0.3.8`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -62,9 +66,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim>=0.1.0a17,<0.2" \
+python -m pip install "fastsim>=0.1.0a21,<0.2" \
   "fastsim-recording-format[images]==0.3.0" \
-  "fastsim-plugin-record==0.3.7"
+  "fastsim-plugin-record==0.3.8"
 ```
 
 For a source checkout:
@@ -201,7 +205,7 @@ representation. PNG uses lossless level 1 to favor sustained recording throughpu
 
 `lifecycle`, `events`, and `control` currently must remain `true`; the global capture
 source mask is compiled before plugin startup. Postprocessors and
-`preserve_incomplete: false` are rejected by the `0.3.7` component schema, with runtime
+`preserve_incomplete: false` are rejected by the `0.3.8` component schema, with runtime
 checks retained as defense in depth.
 
 Lossy policies (`degrade_recording`, `drop_oldest`, and `drop_newest`) are valid only

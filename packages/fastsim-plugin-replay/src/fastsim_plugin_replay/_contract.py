@@ -1,7 +1,7 @@
 """Frozen public identities and stream contracts for official Replay 0.2."""
 
 PLUGIN_ID = "plugin://fastsim/replay"
-PLUGIN_VERSION = "0.2.14"
+PLUGIN_VERSION = "0.2.15"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 ARTIFACT_ID = "recording"
@@ -27,6 +27,14 @@ LIFECYCLE_PAYLOAD_CODEC = "fastsim-portable-json-v1"
 LIFECYCLE_KIND = "run.lifecycle"
 TERMINAL_SEMANTIC_CUT = "terminal_semantic_cut"
 
+FLUID_EMISSION_STREAM_ID = "fluid.emissions"
+FLUID_EMISSION_SCHEMA_ID = "fastsim-fluid-emission-batch/1"
+FLUID_EMISSION_MEDIA_TYPE = "application/vnd.fastsim.fluid-emission-batch+json"
+FLUID_EMISSION_PAYLOAD_CODEC = "fastsim-portable-json-v1"
+FLUID_EMISSION_KIND = "fluid.emissions"
+FLUID_AUDIT_SCHEMA_ID = "fastsim-fluid-audit/1"
+FLUID_REPLAY_SERVICE_ID = "fastsim.fluid.replay@1"
+
 MAX_INPUT_BYTES_HARD = 1 << 40
 
 __all__ = (
@@ -45,6 +53,13 @@ __all__ = (
     "LIFECYCLE_PAYLOAD_CODEC",
     "LIFECYCLE_SCHEMA_ID",
     "LIFECYCLE_STREAM_ID",
+    "FLUID_AUDIT_SCHEMA_ID",
+    "FLUID_EMISSION_KIND",
+    "FLUID_EMISSION_MEDIA_TYPE",
+    "FLUID_EMISSION_PAYLOAD_CODEC",
+    "FLUID_EMISSION_SCHEMA_ID",
+    "FLUID_EMISSION_STREAM_ID",
+    "FLUID_REPLAY_SERVICE_ID",
     "MAX_INPUT_BYTES_HARD",
     "PLUGIN_API_VERSION",
     "PLUGIN_ID",

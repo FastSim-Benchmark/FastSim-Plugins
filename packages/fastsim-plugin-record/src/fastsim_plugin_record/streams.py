@@ -26,6 +26,10 @@ CONTROL_SUBMITTED_STREAM_ID = "control.submitted"
 CONTROL_REJECTED_STREAM_ID = "control.rejected"
 CONTROL_EVENT_STREAM_ID = "control.events"
 CONTROL_RESULT_STREAM_ID = "control.results"
+FLUID_EMISSION_STREAM_ID = "fluid.emissions"
+FLUID_EMISSION_SCHEMA_ID = "fastsim-fluid-emission-batch/1"
+FLUID_EMISSION_MEDIA_TYPE = "application/vnd.fastsim.fluid-emission-batch+json"
+FLUID_EMISSION_PAYLOAD_CODEC = "fastsim-portable-json-v1"
 
 CAMERA_RGB_SCHEMA_ID = "sensor.camera.rgb/1"
 CAMERA_INTRINSICS_SCHEMA_ID = "sensor.camera.intrinsics/1"
@@ -89,6 +93,16 @@ def plugin_event_stream() -> StreamSpec:
         PLUGIN_EVENT_STREAM_ID,
         "fastsim-plugin-event-envelope/1",
         "application/vnd.fastsim.plugin-event+json",
+    )
+
+
+def fluid_emission_stream() -> StreamSpec:
+    """Return the required portable stream used by managed fluid Replay."""
+
+    return _critical_json_stream(
+        FLUID_EMISSION_STREAM_ID,
+        FLUID_EMISSION_SCHEMA_ID,
+        FLUID_EMISSION_MEDIA_TYPE,
     )
 
 
@@ -341,6 +355,10 @@ __all__ = (
     "CONTROL_REJECTED_STREAM_ID",
     "CONTROL_RESULT_STREAM_ID",
     "CONTROL_SUBMITTED_STREAM_ID",
+    "FLUID_EMISSION_MEDIA_TYPE",
+    "FLUID_EMISSION_PAYLOAD_CODEC",
+    "FLUID_EMISSION_SCHEMA_ID",
+    "FLUID_EMISSION_STREAM_ID",
     "JPEG_RGB_PAYLOAD_CODEC",
     "LIFECYCLE_STREAM_ID",
     "OBSERVATION_NUMERIC_STREAM_ID",
@@ -353,6 +371,7 @@ __all__ = (
     "control_applied_stream",
     "control_authored_stream",
     "control_streams",
+    "fluid_emission_stream",
     "lifecycle_stream",
     "numeric_observation_stream",
     "other_control_streams",

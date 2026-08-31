@@ -28,6 +28,7 @@ from .streams import (
     CONTROL_REJECTED_STREAM_ID,
     CONTROL_RESULT_STREAM_ID,
     CONTROL_SUBMITTED_STREAM_ID,
+    FLUID_EMISSION_STREAM_ID,
     LIFECYCLE_STREAM_ID,
     OBSERVATION_NUMERIC_STREAM_ID,
     PLUGIN_EVENT_STREAM_ID,
@@ -38,6 +39,7 @@ SOURCE_CONTROL = "control"
 SOURCE_EVENTS = "events"
 SOURCE_OBSERVATIONS = "observations"
 SOURCE_MEDIA = "media"
+SOURCE_FLUID = "fluid"
 OBSERVATION_CHANNEL_ENVELOPE_SCHEMA = "fastsim.observation-channel-envelope/v2"
 OBSERVATION_CHANNEL_BARRIER_SCHEMA = "fastsim.observation-channel-generation-barrier/v2"
 
@@ -59,7 +61,14 @@ class PumpEmission:
     terminal_cut: TerminalSemanticCut | None = None
 
     def __post_init__(self) -> None:
-        if self.source not in {SOURCE_LIFECYCLE, SOURCE_CONTROL, SOURCE_EVENTS, SOURCE_OBSERVATIONS, SOURCE_MEDIA}:
+        if self.source not in {
+            SOURCE_LIFECYCLE,
+            SOURCE_CONTROL,
+            SOURCE_EVENTS,
+            SOURCE_OBSERVATIONS,
+            SOURCE_MEDIA,
+            SOURCE_FLUID,
+        }:
             raise ValueError("PumpEmission source is invalid")
         if type(self.source_sequence) is not int or self.source_sequence < 1:
             raise ValueError("PumpEmission source_sequence must be positive")
@@ -115,6 +124,14 @@ class TerminalCutTracker:
         self._ready = threading.Event()
         self._lock = threading.Lock()
 
+    def enable_fluid(self) -> None:
+        """Add the optional fluid source before any pump can publish."""
+
+        with self._lock:
+            if self._cut is not None or SOURCE_FLUID in self._latest:
+                raise RuntimeError("fluid source must be enabled exactly once before the terminal cut")
+            self._latest[SOURCE_FLUID] = 0
+
     @property
     def cut(self) -> TerminalSemanticCut | None:
         with self._lock:
@@ -166,7 +183,8 @@ class TerminalCutTracker:
                         "control_audit_sequence": cut.control_audit_sequence,
                         "plugin_event_sequence": cut.plugin_event_sequence,
                         "observation_sequence": cut.observation_sequence,
-                        "media_sequence": cut.media_sequence,
+                        "media_sequence": getattr(cut, "media_sequence", 0),
+                        "fluid_audit_sequence": getattr(cut, "fluid_audit_sequence", 0),
                     }
                 ),
             }
@@ -247,22 +265,26 @@ class CapturePump:
         dropped = _subscription_attribute(subscription, "dropped")
         dropped_items = _subscription_attribute(subscription, "dropped_items")
         dropped_bytes = _subscription_attribute(subscription, "dropped_bytes")
+        queued_items = _subscription_attribute(subscription, "queued_items")
         if dropped is None:
             dropped = dropped_items
+        subscription_diagnostics = {
+            "capacity_items": self._capacity_items,
+            "max_item_bytes": self._max_item_bytes,
+            "closed": closed,
+            "dropped": dropped,
+            "dropped_items": dropped_items,
+            "dropped_bytes": dropped_bytes,
+        }
+        if queued_items is not None:
+            subscription_diagnostics["queued_items"] = queued_items
         return {
             "source": self._source,
             "thread_alive": self.is_alive,
             "thread_identity": self.thread_identity,
             "exit_reason": exit_reason,
             "exit_failure": None if exit_failure is None else exit_failure.to_mapping(),
-            "subscription": {
-                "capacity_items": self._capacity_items,
-                "max_item_bytes": self._max_item_bytes,
-                "closed": closed,
-                "dropped": dropped,
-                "dropped_items": dropped_items,
-                "dropped_bytes": dropped_bytes,
-            },
+            "subscription": subscription_diagnostics,
         }
 
     def _run(self) -> None:
@@ -381,6 +403,41 @@ class ControlTranslator:
             },
         )
         return PumpEmission(capture, SOURCE_CONTROL, audit_sequence)
+
+
+class FluidTranslator:
+    """Retain one Core fluid batch envelope for worker-side portable encoding."""
+
+    def __call__(self, value: object) -> PumpEmission:
+        if isinstance(value, PumpEmission):
+            return value
+        record_sequence = _positive(getattr(value, "record_sequence", None), "fluid record_sequence")
+        audit_sequence = _positive(getattr(value, "sequence", None), "fluid sequence")
+        generation = _nonnegative(getattr(value, "generation", None), "fluid generation")
+        tick = _nonnegative(getattr(value, "sim_tick", None), "fluid tick")
+        sim_time = _optional_nonnegative_float(getattr(value, "sim_time_s", None))
+        if sim_time is None:
+            raise RuntimeError("fluid simulation time is unavailable")
+        estimated = _positive(
+            getattr(value, "estimated_size_bytes", None),
+            "fluid estimated_size_bytes",
+        )
+        payload = getattr(value, "payload", None)
+        capture = CaptureItem(
+            stream_id=FLUID_EMISSION_STREAM_ID,
+            record_sequence=record_sequence,
+            source_sequence=audit_sequence,
+            generation=generation,
+            tick=tick,
+            sim_time_s=sim_time,
+            payload=ImmutableEnvelope(payload),
+            estimated_size_bytes=estimated,
+            attributes={
+                "audit_schema_version": str(getattr(value, "schema_version", "")),
+                "estimated_size_bytes": estimated,
+            },
+        )
+        return PumpEmission(capture, SOURCE_FLUID, audit_sequence)
 
 
 @dataclass(frozen=True, slots=True)
@@ -841,21 +898,49 @@ def translate_lifecycle(value: object) -> PumpEmission:
         details = getattr(value, "details", None)
         if not isinstance(details, Mapping):
             raise RuntimeError("TerminalSemanticCut lifecycle details must be a mapping")
-        terminal = TerminalSemanticCut(
-            run_id=str(getattr(value, "run_id", "")),
-            record_sequence=_nonnegative(details.get("last_record_sequence"), "cut last_record_sequence"),
-            lifecycle_sequence=_nonnegative(details.get("last_lifecycle_sequence"), "cut last_lifecycle_sequence"),
-            control_audit_sequence=_nonnegative(
-                details.get("last_control_audit_sequence"), "cut last_control_audit_sequence"
-            ),
-            plugin_event_sequence=_nonnegative(
-                details.get("last_plugin_event_sequence"), "cut last_plugin_event_sequence"
-            ),
-            observation_sequence=_nonnegative(
-                details.get("last_observation_sequence"), "cut last_observation_sequence"
-            ),
-            media_sequence=_nonnegative(details.get("last_media_sequence", 0), "cut last_media_sequence"),
+        run_id = str(getattr(value, "run_id", ""))
+        cut_record_sequence = _nonnegative(details.get("last_record_sequence"), "cut last_record_sequence")
+        lifecycle_sequence = _nonnegative(
+            details.get("last_lifecycle_sequence"), "cut last_lifecycle_sequence"
         )
+        control_audit_sequence = _nonnegative(
+            details.get("last_control_audit_sequence"), "cut last_control_audit_sequence"
+        )
+        plugin_event_sequence = _nonnegative(
+            details.get("last_plugin_event_sequence"), "cut last_plugin_event_sequence"
+        )
+        observation_sequence = _nonnegative(
+            details.get("last_observation_sequence"), "cut last_observation_sequence"
+        )
+        media_sequence = _nonnegative(details.get("last_media_sequence", 0), "cut last_media_sequence")
+        fluid_audit_sequence = _nonnegative(
+            details.get("last_fluid_audit_sequence", 0),
+            "cut last_fluid_audit_sequence",
+        )
+        try:
+            terminal = TerminalSemanticCut(
+                run_id=run_id,
+                record_sequence=cut_record_sequence,
+                lifecycle_sequence=lifecycle_sequence,
+                control_audit_sequence=control_audit_sequence,
+                plugin_event_sequence=plugin_event_sequence,
+                observation_sequence=observation_sequence,
+                media_sequence=media_sequence,
+                fluid_audit_sequence=fluid_audit_sequence,
+            )
+        except TypeError:
+            # Core before the additive fluid fence remains usable only when no
+            # fluid source contributed to this recording.
+            if fluid_audit_sequence != 0:
+                raise RuntimeError("FastSim Core lacks the required fluid terminal fence") from None
+            terminal = TerminalSemanticCut(
+                run_id=run_id,
+                record_sequence=cut_record_sequence,
+                lifecycle_sequence=lifecycle_sequence,
+                control_audit_sequence=control_audit_sequence,
+                plugin_event_sequence=plugin_event_sequence,
+                observation_sequence=observation_sequence,
+            )
     capture = CaptureItem(
         LIFECYCLE_STREAM_ID,
         record_sequence,
@@ -906,7 +991,8 @@ def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
         SOURCE_CONTROL: cut.control_audit_sequence,
         SOURCE_EVENTS: cut.plugin_event_sequence,
         SOURCE_OBSERVATIONS: cut.observation_sequence,
-        SOURCE_MEDIA: cut.media_sequence,
+        SOURCE_MEDIA: getattr(cut, "media_sequence", 0),
+        SOURCE_FLUID: getattr(cut, "fluid_audit_sequence", 0),
     }
     return targets[source]
 
@@ -1121,12 +1207,14 @@ def _optional_nonnegative_float(value: object) -> float | None:
 __all__ = (
     "SOURCE_CONTROL",
     "SOURCE_EVENTS",
+    "SOURCE_FLUID",
     "SOURCE_LIFECYCLE",
     "SOURCE_MEDIA",
     "SOURCE_OBSERVATIONS",
     "CapturePump",
     "ControlTranslator",
     "FailureLatch",
+    "FluidTranslator",
     "MediaTranslator",
     "ObservationChannelTranslator",
     "ObservationTranslator",

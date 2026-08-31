@@ -155,6 +155,7 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
+    previous_current_manifest_path = index_path.with_name("record-0.3.7.yaml")
     latest_stable_manifest_path = index_path.with_name("record-0.3.6.yaml")
     previous_stable_manifest_path = index_path.with_name("record-0.3.5.yaml")
     a14_archive_manifest_path = index_path.with_name("record-0.3.4.yaml")
@@ -168,6 +169,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     earlier_manifest_path = index_path.with_name("record-0.2.0.yaml")
     legacy_manifest_path = index_path.with_name("record-0.1.0.yaml")
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    previous_current_digest = hashlib.sha256(previous_current_manifest_path.read_bytes()).hexdigest()
     latest_stable_digest = hashlib.sha256(latest_stable_manifest_path.read_bytes()).hexdigest()
     previous_stable_digest = hashlib.sha256(previous_stable_manifest_path.read_bytes()).hexdigest()
     a14_archive_digest = hashlib.sha256(a14_archive_manifest_path.read_bytes()).hexdigest()
@@ -180,7 +182,8 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "ff35d56edcbdb3347894c6e67e93a7b97896b3e72a852829683001ce7fe1ab48"
+    assert digest == "c428c9c5eff44ed831b26bd265d1bcd34e710a1e96bde52781cfe52a7e962887"
+    assert previous_current_digest == "ff35d56edcbdb3347894c6e67e93a7b97896b3e72a852829683001ce7fe1ab48"
     assert latest_stable_digest == "00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0"
     assert previous_stable_digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
     assert a14_archive_digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
@@ -196,6 +199,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     index_text = index_path.read_text(encoding="utf-8")
     assert "plugin://fastsim/record" in index_text
     assert digest in index_text
+    assert previous_current_digest in index_text
     assert latest_stable_digest in index_text
     assert previous_stable_digest in index_text
     assert a14_archive_digest in index_text
@@ -208,7 +212,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.3.7" in index_text
+    assert "stable: 0.3.8" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text
@@ -221,6 +225,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert "record-0.3.4.yaml" in index_text
     assert "record-0.3.5.yaml" in index_text
     assert "record-0.3.6.yaml" in index_text
+    assert "record-0.3.7.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
@@ -229,7 +234,7 @@ def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
     assert "role: data_consumer" in text
     for service in ("control.audit", "event.subscribe", "run.lifecycle", "run.manifest", "run.output"):
         assert f"- {service}" in text
-    assert "optional: [media, observations]" in text
+    assert "optional: [fluid.audit, media, observations]" in text
     parsed = load_config_file(manifest_path)
     manifest = ComponentManifest.from_mapping(
         parsed.data,
@@ -240,6 +245,7 @@ def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
     assert plugin["recording_sources"] == (
         "control.audit",
         "event.subscribe",
+        "fluid.audit",
         "media",
         "observations",
         "run.lifecycle",
