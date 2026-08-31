@@ -4,8 +4,10 @@ version: 0.2.15
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
-  timing: {mode: recorded_sim_time, speed: 1.0}
+  mode: render
+  timing: {mode: as_fast_as_valid, speed: 1.0}
   execution: {mode: sequential, chunk_timeout_s: 120, max_in_flight: 32}
+  render: {max_frames: 1000000, max_bytes: 17179869184, completion_timeout_s: 600}
   input: {max_bytes: 1099511627776}
 semantics:
   plugin:
@@ -28,8 +30,20 @@ semantics:
         format: fastsim.fsr
         required: true
     services:
-      required: [artifact.read, control, control.targets, event.publish, run.lifecycle, run.manifest]
-      optional: [fluid.replay]
+      required:
+        - artifact.read
+        - event.publish
+        - run.lifecycle
+        - run.manifest
+        - service: control
+          when: {path: mode, equals: resimulate}
+        - service: control.targets
+          when: {path: mode, equals: resimulate}
+        - service: render.state.apply
+          when: {path: mode, equals: render}
+      optional:
+        - service: fluid.replay
+          when: {path: mode, equals: resimulate}
     session:
       defaults:
         freshness: {max_observation_age_sim_s: 0.25}
@@ -38,6 +52,7 @@ semantics:
 config_schema:
   type: object
   properties:
+    mode: {type: string, enum: [render, resimulate]}
     source:
       type: object
       properties: {uri: {type: string}, sha256: {type: string}}
@@ -63,7 +78,15 @@ config_schema:
       properties: {max_bytes: {type: integer, minimum: 1, maximum: 1099511627776}}
       required: [max_bytes]
       additionalProperties: false
-  required: [source, timing, execution, input]
+    render:
+      type: object
+      properties:
+        max_frames: {type: integer, minimum: 1, maximum: 10000000}
+        max_bytes: {type: integer, minimum: 1, maximum: 1099511627776}
+        completion_timeout_s: {type: number, exclusiveMinimum: 0, maximum: 3600}
+      required: [max_frames, max_bytes, completion_timeout_s]
+      additionalProperties: false
+  required: [mode, source, timing, execution, render, input]
   additionalProperties: false
 variants:
   "*": {}

@@ -1,0 +1,477 @@
+"""Dependency-free binary codec for portable render-state frames."""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import zlib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Protocol, cast
+
+from .errors import FSRCodecError, FSRLimitError
+
+RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v1"
+MAX_RENDER_STATE_BYTES = 64 << 20
+MAX_RENDER_STATE_METADATA_BYTES = 1 << 20
+_MAGIC = b"FSRRS1\x00\x00"
+_HEADER = struct.Struct("<8sI")
+
+
+class _FramePort(Protocol):
+    articulations: tuple[object, ...]
+    rigids: tuple[object, ...]
+    particle_fluids: tuple[object, ...]
+
+
+class _ArticulationPort(Protocol):
+    entity_id: str
+    joint_names: tuple[str, ...]
+    joint_positions: tuple[float, ...]
+    joint_velocities: tuple[float, ...]
+    joint_position_units: tuple[str, ...]
+    joint_velocity_units: tuple[str, ...]
+    root_position_m: tuple[float, float, float] | None
+    root_orientation_xyzw: tuple[float, float, float, float] | None
+    root_linear_velocity_m_s: tuple[float, float, float] | None
+    root_angular_velocity_rad_s: tuple[float, float, float] | None
+
+
+class _RigidPort(Protocol):
+    entity_id: str
+    position_m: tuple[float, float, float]
+    orientation_xyzw: tuple[float, float, float, float]
+    linear_velocity_m_s: tuple[float, float, float]
+    angular_velocity_rad_s: tuple[float, float, float]
+
+
+class _FluidPort(Protocol):
+    entity_id: str
+    particle_count: int
+    positions_f32le: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class FSRArticulationRenderState:
+    entity_id: str
+    joint_names: tuple[str, ...]
+    joint_positions: tuple[float, ...]
+    joint_velocities: tuple[float, ...]
+    joint_position_units: tuple[str, ...]
+    joint_velocity_units: tuple[str, ...]
+    root_position_m: tuple[float, ...] | None
+    root_orientation_xyzw: tuple[float, ...] | None
+    root_linear_velocity_m_s: tuple[float, ...] | None
+    root_angular_velocity_rad_s: tuple[float, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class FSRRigidRenderState:
+    entity_id: str
+    position_m: tuple[float, ...]
+    orientation_xyzw: tuple[float, ...]
+    linear_velocity_m_s: tuple[float, ...]
+    angular_velocity_rad_s: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FSRParticleFluidRenderState:
+    entity_id: str
+    particle_count: int
+    positions_f32le: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class FSRRenderStateFrame:
+    articulations: tuple[FSRArticulationRenderState, ...]
+    rigids: tuple[FSRRigidRenderState, ...]
+    particle_fluids: tuple[FSRParticleFluidRenderState, ...]
+
+    def __post_init__(self) -> None:
+        if not (self.articulations or self.rigids or self.particle_fluids):
+            raise ValueError("render-state frame must contain at least one entity")
+        entity_ids = tuple(
+            state.entity_id
+            for states in (self.articulations, self.rigids, self.particle_fluids)
+            for state in states
+        )
+        if len(entity_ids) != len(set(entity_ids)):
+            raise ValueError("render-state entity identities must be unique")
+
+
+def encode_render_state_payload(value: object) -> bytes:
+    """Serialize and level-1 compress one Core-shaped render-state envelope."""
+
+    frame = _project_frame(value)
+    metadata = {
+        "articulations": [
+            {
+                "entity_id": item.entity_id,
+                "joint_names": item.joint_names,
+                "joint_position_units": item.joint_position_units,
+                "joint_positions": item.joint_positions,
+                "joint_velocities": item.joint_velocities,
+                "joint_velocity_units": item.joint_velocity_units,
+                "root_angular_velocity_rad_s": item.root_angular_velocity_rad_s,
+                "root_linear_velocity_m_s": item.root_linear_velocity_m_s,
+                "root_orientation_xyzw": item.root_orientation_xyzw,
+                "root_position_m": item.root_position_m,
+            }
+            for item in frame.articulations
+        ],
+        "particle_fluids": [
+            {"entity_id": item.entity_id, "particle_count": item.particle_count}
+            for item in frame.particle_fluids
+        ],
+        "rigids": [
+            {
+                "angular_velocity_rad_s": item.angular_velocity_rad_s,
+                "entity_id": item.entity_id,
+                "linear_velocity_m_s": item.linear_velocity_m_s,
+                "orientation_xyzw": item.orientation_xyzw,
+                "position_m": item.position_m,
+            }
+            for item in frame.rigids
+        ],
+        "schema": "fastsim-render-state-frame/1",
+    }
+    try:
+        metadata_bytes = json.dumps(
+            metadata,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as error:
+        raise FSRCodecError("render-state metadata is not canonically serializable") from error
+    if len(metadata_bytes) > MAX_RENDER_STATE_METADATA_BYTES:
+        raise FSRLimitError("render-state metadata exceeds the 1 MiB limit")
+    raw_size = _HEADER.size + len(metadata_bytes) + sum(
+        len(item.positions_f32le) for item in frame.particle_fluids
+    )
+    if raw_size > MAX_RENDER_STATE_BYTES:
+        raise FSRLimitError("uncompressed render-state payload exceeds the 64 MiB limit")
+    raw = b"".join(
+        (
+            _HEADER.pack(_MAGIC, len(metadata_bytes)),
+            metadata_bytes,
+            *(item.positions_f32le for item in frame.particle_fluids),
+        )
+    )
+    encoded = zlib.compress(raw, level=1)
+    if len(encoded) > MAX_RENDER_STATE_BYTES:
+        raise FSRLimitError("compressed render-state payload exceeds the 64 MiB FSR frame limit")
+    return encoded
+
+
+def decode_render_state_payload(payload: bytes) -> FSRRenderStateFrame:
+    """Bound decompression, parse exact metadata and retain packed f32 particle buffers."""
+
+    raw = _bounded_decompress(payload)
+    if len(raw) < _HEADER.size:
+        raise FSRCodecError("render-state payload header is truncated")
+    magic, metadata_size = _HEADER.unpack_from(raw)
+    if magic != _MAGIC:
+        raise FSRCodecError("render-state payload magic is invalid")
+    if metadata_size > MAX_RENDER_STATE_METADATA_BYTES:
+        raise FSRLimitError("render-state metadata exceeds the 1 MiB limit")
+    metadata_end = _HEADER.size + metadata_size
+    if metadata_end > len(raw):
+        raise FSRCodecError("render-state metadata is truncated")
+    metadata = _metadata(raw[_HEADER.size:metadata_end])
+    articulations = tuple(_decode_articulation(item) for item in _array(metadata, "articulations"))
+    rigids = tuple(_decode_rigid(item) for item in _array(metadata, "rigids"))
+    fluids: list[FSRParticleFluidRenderState] = []
+    offset = metadata_end
+    for item in _array(metadata, "particle_fluids"):
+        selected = _exact_mapping(item, {"entity_id", "particle_count"}, "particle-fluid")
+        entity_id = _text(selected["entity_id"], "particle-fluid entity_id")
+        count = _positive_int(selected["particle_count"], "particle-fluid particle_count")
+        byte_count = count * 3 * 4
+        end = offset + byte_count
+        if end > len(raw):
+            raise FSRCodecError("particle-fluid f32 buffer is truncated")
+        positions = raw[offset:end]
+        _finite_f32(positions)
+        fluids.append(FSRParticleFluidRenderState(entity_id, count, positions))
+        offset = end
+    if offset != len(raw):
+        raise FSRCodecError("render-state payload has trailing binary data")
+    try:
+        return FSRRenderStateFrame(articulations, rigids, tuple(fluids))
+    except (TypeError, ValueError) as error:
+        raise FSRCodecError("render-state frame identity contract is invalid") from error
+
+
+def _bounded_decompress(payload: bytes) -> bytes:
+    if type(payload) is not bytes or not payload:
+        raise FSRCodecError("compressed render-state payload must be non-empty exact bytes")
+    decoder = zlib.decompressobj()
+    try:
+        value = decoder.decompress(payload, MAX_RENDER_STATE_BYTES + 1)
+        if len(value) > MAX_RENDER_STATE_BYTES or decoder.unconsumed_tail:
+            raise FSRLimitError(f"decoded render-state payload exceeds {MAX_RENDER_STATE_BYTES} bytes")
+        value += decoder.flush(MAX_RENDER_STATE_BYTES + 1 - len(value))
+    except zlib.error as error:
+        raise FSRCodecError("compressed render-state payload is invalid") from error
+    if len(value) > MAX_RENDER_STATE_BYTES:
+        raise FSRLimitError(f"decoded render-state payload exceeds {MAX_RENDER_STATE_BYTES} bytes")
+    if not decoder.eof:
+        raise FSRCodecError("compressed render-state payload is truncated")
+    if decoder.unused_data:
+        raise FSRCodecError("compressed render-state payload has trailing data")
+    return value
+
+
+def _project_frame(value: object) -> FSRRenderStateFrame:
+    try:
+        frame = cast(_FramePort, value)
+        articulations = tuple(_project_articulation(item) for item in frame.articulations)
+        rigids = tuple(_project_rigid(item) for item in frame.rigids)
+        fluids = tuple(_project_fluid(item) for item in frame.particle_fluids)
+        return FSRRenderStateFrame(articulations, rigids, fluids)
+    except (AttributeError, TypeError, ValueError) as error:
+        raise FSRCodecError("render-state encoder requires a valid immutable Core-shaped frame") from error
+
+
+def _project_articulation(value: object) -> FSRArticulationRenderState:
+    item = cast(_ArticulationPort, value)
+    names = _text_tuple(item.joint_names, "articulation joint_names")
+    positions = _float_tuple(item.joint_positions, len(names), "articulation joint_positions")
+    velocities = _float_tuple(item.joint_velocities, len(names), "articulation joint_velocities")
+    units = _text_tuple(item.joint_position_units, "articulation joint_position_units")
+    if len(units) != len(names) or any(unit not in {"m", "rad"} for unit in units):
+        raise ValueError("articulation units must match joint names and use m or rad")
+    velocity_units = _text_tuple(item.joint_velocity_units, "articulation joint_velocity_units")
+    if velocity_units != tuple(f"{unit}/s" for unit in units):
+        raise ValueError("articulation velocity units must close position units")
+    roots = (
+        _optional_float_tuple(item.root_position_m, 3, "articulation root_position_m"),
+        _optional_float_tuple(item.root_orientation_xyzw, 4, "articulation root_orientation_xyzw"),
+        _optional_float_tuple(item.root_linear_velocity_m_s, 3, "articulation root_linear_velocity_m_s"),
+        _optional_float_tuple(item.root_angular_velocity_rad_s, 3, "articulation root_angular_velocity_rad_s"),
+    )
+    if any(root is None for root in roots) and any(root is not None for root in roots):
+        raise ValueError("articulation root pose/twist fields must be supplied together")
+    return FSRArticulationRenderState(
+        _text(item.entity_id, "entity_id"),
+        names,
+        positions,
+        velocities,
+        units,
+        velocity_units,
+        *roots,
+    )
+
+
+def _project_rigid(value: object) -> FSRRigidRenderState:
+    item = cast(_RigidPort, value)
+    return FSRRigidRenderState(
+        _text(item.entity_id, "entity_id"),
+        _float_tuple(item.position_m, 3, "rigid position_m"),
+        _float_tuple(item.orientation_xyzw, 4, "rigid orientation_xyzw"),
+        _float_tuple(item.linear_velocity_m_s, 3, "rigid linear_velocity_m_s"),
+        _float_tuple(item.angular_velocity_rad_s, 3, "rigid angular_velocity_rad_s"),
+    )
+
+
+def _project_fluid(value: object) -> FSRParticleFluidRenderState:
+    item = cast(_FluidPort, value)
+    count = _positive_int(item.particle_count, "particle-fluid particle_count")
+    positions = item.positions_f32le
+    if type(positions) is not bytes or len(positions) != count * 3 * 4:
+        raise ValueError("particle-fluid positions_f32le differs from its shape")
+    _finite_f32(positions)
+    return FSRParticleFluidRenderState(_text(item.entity_id, "entity_id"), count, positions)
+
+
+def _metadata(value: bytes) -> Mapping[str, Any]:
+    if not value:
+        raise FSRCodecError("render-state metadata must not be empty")
+
+    def exact_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("duplicate render-state metadata key")
+            result[key] = item
+        return result
+
+    try:
+        decoded = json.loads(
+            value.decode("utf-8"),
+            object_pairs_hook=exact_object,
+            parse_constant=lambda constant: (_ for _ in ()).throw(ValueError(constant)),
+        )
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+        raise FSRCodecError("render-state metadata is invalid JSON") from error
+    result = _exact_mapping(
+        decoded,
+        {"articulations", "particle_fluids", "rigids", "schema"},
+        "render-state metadata",
+    )
+    if result["schema"] != "fastsim-render-state-frame/1":
+        raise FSRCodecError("render-state payload schema is incompatible")
+    return MappingProxyType(dict(result))
+
+
+def _decode_articulation(value: object) -> FSRArticulationRenderState:
+    item = _exact_mapping(
+        value,
+        {
+            "entity_id",
+            "joint_names",
+            "joint_position_units",
+            "joint_positions",
+            "joint_velocities",
+            "joint_velocity_units",
+            "root_angular_velocity_rad_s",
+            "root_linear_velocity_m_s",
+            "root_orientation_xyzw",
+            "root_position_m",
+        },
+        "articulation",
+    )
+    names = _text_tuple(item["joint_names"], "articulation joint_names", list_ok=True)
+    positions = _float_tuple(item["joint_positions"], len(names), "articulation joint_positions", list_ok=True)
+    velocities = _float_tuple(
+        item["joint_velocities"],
+        len(names),
+        "articulation joint_velocities",
+        list_ok=True,
+    )
+    units = _text_tuple(item["joint_position_units"], "articulation joint_position_units", list_ok=True)
+    if len(units) != len(names) or any(unit not in {"m", "rad"} for unit in units):
+        raise FSRCodecError("articulation units must match joint names and use m or rad")
+    velocity_units = _text_tuple(
+        item["joint_velocity_units"],
+        "articulation joint_velocity_units",
+        list_ok=True,
+    )
+    if velocity_units != tuple(f"{unit}/s" for unit in units):
+        raise FSRCodecError("articulation velocity units must close position units")
+    roots = (
+        _optional_float_tuple(item["root_position_m"], 3, "articulation root_position_m", list_ok=True),
+        _optional_float_tuple(
+            item["root_orientation_xyzw"],
+            4,
+            "articulation root_orientation_xyzw",
+            list_ok=True,
+        ),
+        _optional_float_tuple(
+            item["root_linear_velocity_m_s"],
+            3,
+            "articulation root_linear_velocity_m_s",
+            list_ok=True,
+        ),
+        _optional_float_tuple(
+            item["root_angular_velocity_rad_s"],
+            3,
+            "articulation root_angular_velocity_rad_s",
+            list_ok=True,
+        ),
+    )
+    if any(root is None for root in roots) and any(root is not None for root in roots):
+        raise FSRCodecError("articulation root pose/twist fields must be supplied together")
+    return FSRArticulationRenderState(
+        _text(item["entity_id"], "entity_id"),
+        names,
+        positions,
+        velocities,
+        units,
+        velocity_units,
+        *roots,
+    )
+
+
+def _decode_rigid(value: object) -> FSRRigidRenderState:
+    item = _exact_mapping(
+        value,
+        {"angular_velocity_rad_s", "entity_id", "linear_velocity_m_s", "orientation_xyzw", "position_m"},
+        "rigid",
+    )
+    return FSRRigidRenderState(
+        _text(item["entity_id"], "entity_id"),
+        _float_tuple(item["position_m"], 3, "rigid position_m", list_ok=True),
+        _float_tuple(item["orientation_xyzw"], 4, "rigid orientation_xyzw", list_ok=True),
+        _float_tuple(item["linear_velocity_m_s"], 3, "rigid linear_velocity_m_s", list_ok=True),
+        _float_tuple(item["angular_velocity_rad_s"], 3, "rigid angular_velocity_rad_s", list_ok=True),
+    )
+
+
+def _exact_mapping(value: object, fields: set[str], label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping) or frozenset(value) != fields:
+        raise FSRCodecError(f"{label} fields differ from the render-state codec contract")
+    return value
+
+
+def _array(value: Mapping[str, Any], key: str) -> list[Any]:
+    selected = value[key]
+    if type(selected) is not list:
+        raise FSRCodecError(f"render-state {key} must be an array")
+    return selected
+
+
+def _text(value: object, label: str) -> str:
+    if type(value) is not str or not value or len(value) > 256 or "\x00" in value:
+        raise FSRCodecError(f"render-state {label} is invalid")
+    return value
+
+
+def _text_tuple(value: object, label: str, *, list_ok: bool = False) -> tuple[str, ...]:
+    if (type(value) is not tuple and not (list_ok and type(value) is list)) or not value:
+        raise FSRCodecError(f"render-state {label} must be a non-empty exact sequence")
+    result = tuple(_text(item, label) for item in value)
+    if len(result) != len(set(result)) and label.endswith("joint_names"):
+        raise FSRCodecError("render-state joint names must be unique")
+    return result
+
+
+def _float_tuple(value: object, width: int, label: str, *, list_ok: bool = False) -> tuple[float, ...]:
+    if type(value) is not tuple and not (list_ok and type(value) is list):
+        raise FSRCodecError(f"render-state {label} must be an exact sequence")
+    if len(value) != width:
+        raise FSRCodecError(f"render-state {label} has the wrong width")
+    result = tuple(float(item) for item in value if type(item) in {int, float})
+    if len(result) != width or any(not math.isfinite(item) for item in result):
+        raise FSRCodecError(f"render-state {label} must contain finite exact numbers")
+    return result
+
+
+def _optional_float_tuple(
+    value: object,
+    width: int,
+    label: str,
+    *,
+    list_ok: bool = False,
+) -> tuple[float, ...] | None:
+    return None if value is None else _float_tuple(value, width, label, list_ok=list_ok)
+
+
+def _positive_int(value: object, label: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise FSRCodecError(f"render-state {label} must be a positive exact integer")
+    return value
+
+
+def _finite_f32(value: bytes) -> None:
+    if len(value) % 4:
+        raise FSRCodecError("particle-fluid f32 buffer is not float aligned")
+    if any(not math.isfinite(item[0]) for item in struct.iter_unpack("<f", value)):
+        raise FSRCodecError("particle-fluid f32 buffer contains a non-finite value")
+
+
+__all__ = (
+    "MAX_RENDER_STATE_BYTES",
+    "MAX_RENDER_STATE_METADATA_BYTES",
+    "RENDER_STATE_PAYLOAD_CODEC",
+    "FSRArticulationRenderState",
+    "FSRParticleFluidRenderState",
+    "FSRRenderStateFrame",
+    "FSRRigidRenderState",
+    "decode_render_state_payload",
+    "encode_render_state_payload",
+)

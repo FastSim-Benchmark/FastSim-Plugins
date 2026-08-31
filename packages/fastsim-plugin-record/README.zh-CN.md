@@ -13,7 +13,7 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 ## 当前状态
 
 `0.3.8` 将 Record 对齐到 FastSim Core `>=0.1.0a21,<0.2` 和
-`fastsim-recording-format[images]==0.3.0`，并让 component schema 与当前 prepare
+`fastsim-recording-format[images]==0.3.1`，并让 component schema 与当前 prepare
 能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
 `TerminalSemanticCut`，只有消费完切面内全部已选数据源后才会提交文件，并把 required
@@ -53,7 +53,7 @@ generation 到标定摘要和 profile 的对应关系。
 
 ```bash
 python -m pip install "fastsim>=0.1.0a21,<0.2" \
-  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-recording-format[images]==0.3.1" \
   "fastsim-plugin-record==0.3.8"
 ```
 

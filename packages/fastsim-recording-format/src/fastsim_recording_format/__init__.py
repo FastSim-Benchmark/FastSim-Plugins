@@ -24,6 +24,17 @@ from .model import (
     StreamKind,
 )
 from .reader import FSRReader
+from .render_state import (
+    MAX_RENDER_STATE_BYTES,
+    MAX_RENDER_STATE_METADATA_BYTES,
+    RENDER_STATE_PAYLOAD_CODEC,
+    FSRArticulationRenderState,
+    FSRParticleFluidRenderState,
+    FSRRenderStateFrame,
+    FSRRigidRenderState,
+    decode_render_state_payload,
+    encode_render_state_payload,
+)
 from .typed import FSRTypedReader, classify_stream, decode_payload
 from .writer import FSRWriter
 
@@ -38,25 +49,34 @@ __all__ = [
     "BinaryWritePort",
     "DecodedRecord",
     "FSRCodecError",
+    "FSRArticulationRenderState",
     "FSRError",
     "FSRFormatError",
     "FSRIntegrityError",
     "FSRLimitError",
     "FSRReader",
+    "FSRParticleFluidRenderState",
+    "FSRRenderStateFrame",
+    "FSRRigidRenderState",
     "FSRTypedReader",
     "FSRStateError",
     "FSRWriter",
     "FSRLimits",
     "Footer",
     "GapRecord",
+    "MAX_RENDER_STATE_BYTES",
+    "MAX_RENDER_STATE_METADATA_BYTES",
     "NumericFrame",
     "RGBFrame",
     "RecordRef",
+    "RENDER_STATE_PAYLOAD_CODEC",
     "SeekMode",
     "StreamKind",
     "StreamDefinition",
     "classify_stream",
     "decode_payload",
+    "decode_render_state_payload",
+    "encode_render_state_payload",
 ]
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"

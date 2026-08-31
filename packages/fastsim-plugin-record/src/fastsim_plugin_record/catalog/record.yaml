@@ -12,6 +12,7 @@ defaults:
     control: true
     observations: {mode: all_numeric, include: {}}
     cameras: {}
+    render_state: {enabled: false, rate_hz: 30}
   queues:
     critical: {max_items: 4096, max_bytes: 67108864, overload: fail_run}
     numeric: {max_items: 2048, max_bytes: 268435456, overload: fail_run}
@@ -52,7 +53,15 @@ semantics:
       required: required
       default_encoding: jpeg
       default_quality: 92
-    recording_sources: [control.audit, event.subscribe, fluid.audit, media, observations, run.lifecycle]
+    recording_sources:
+      - control.audit
+      - event.subscribe
+      - fluid.audit
+      - media
+      - observations
+      - run.lifecycle
+      - service: render.state.capture
+        when: {path: streams.render_state.enabled, equals: true}
     services:
       required:
         - control.audit
@@ -60,6 +69,8 @@ semantics:
         - run.lifecycle
         - run.manifest
         - run.output
+        - service: render.state.capture
+          when: {path: streams.render_state.enabled, equals: true}
       optional: [fluid.audit, media, observations]
 config_schema:
   type: object
@@ -107,7 +118,14 @@ config_schema:
               quality: {type: integer, minimum: 1, maximum: 100}
             required: [rgb, intrinsics, translation, quaternion_xyzw, required, every_n_samples]
             additionalProperties: false
-      required: [lifecycle, events, control, observations, cameras]
+        render_state:
+          type: object
+          properties:
+            enabled: {type: boolean}
+            rate_hz: {type: number, exclusiveMinimum: 0, maximum: 240}
+          required: [enabled, rate_hz]
+          additionalProperties: false
+      required: [lifecycle, events, control, observations, cameras, render_state]
       additionalProperties: false
     queues:
       type: object

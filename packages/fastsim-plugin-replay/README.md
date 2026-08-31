@@ -7,14 +7,18 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 
 - `ReplayReader` is an offline, simulator-independent API for observations, events,
   lifecycle records, camera media, and calibration.
-- `plugin://fastsim/replay` is a managed FastSim `control_producer` that submits
-  portable authored `ControlChunk` records through a fresh control session.
+- `plugin://fastsim/replay` is a managed FastSim `control_producer` whose default
+  `render` mode applies recorded visual state without control or physics; explicit
+  `resimulate` mode submits portable authored `ControlChunk` records through a fresh
+  control session.
 
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
 Version `0.2.15` aligns the managed Replay extra with FastSim Core `>=0.1.0a21,<0.2`,
-Record `0.3.8`, and `fastsim-recording-format[images]==0.3.0`. It validates and reconstructs
+Record `0.3.8`, and `fastsim-recording-format[images]==0.3.1`. It validates and reconstructs
+bounded `render.state` trajectories during prepare and applies them on Core's paused
+render-frame clock as fast as valid. It also validates and reconstructs
 compact `fluid.emissions` batches into exact Core replay envelopes during prepare, then
 requires `fluid.replay` and loads the complete schedule before Runtime starts. A present
 empty fluid stream still loads `()`, disabling live emitters; an absent stream preserves
@@ -47,7 +51,7 @@ Python 3.11 and 3.12 are supported.
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-recording-format[images]==0.3.1" \
   "fastsim-plugin-replay==0.2.15"
 ```
 
@@ -116,7 +120,56 @@ of that port. Managed preparation performs this work on one Replay-instance-owne
 worker. Cancellation is checked before every bounded read and seek, then the worker is
 joined and its pinned descriptor is closed before cancellation returns.
 
-## Managed command Replay
+## Managed render Replay
+
+Managed Replay defaults to `mode: render`. It requires a source FSR containing the
+optional Record `render.state` trajectory, starts Core paused, and loads frames through
+the public render-state application boundary. Each load commits the source simulation
+tick and `sim_time_s`, triggers normal observation and camera-media participants, and
+does not open a control session, execute a controller, call the normal physics step, or
+sleep for wall-clock pacing. Frames are applied sequentially as fast as the target can
+settle them.
+
+Run Replay and Record together to produce a new FSR:
+
+```yaml
+plugins:
+  replay:
+    use: plugin://fastsim/replay
+    config:
+      mode: render
+      source:
+        uri: ./recordings/source.fsr
+        sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      timing: {mode: as_fast_as_valid, speed: 1.0}
+
+  record:
+    use: plugin://fastsim/record
+    config:
+      output: {name: rendered.fsr}
+      streams:
+        observations: {mode: none, include: {}}
+        render_state: {enabled: true, rate_hz: 30}
+        cameras:
+          overview:
+            rgb: sensors.overview.camera.rgb
+            intrinsics: sensors.overview.camera.intrinsics
+            translation: sensors.overview.camera.extrinsics.translation
+            quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+            encoding: jpeg
+            quality: 92
+```
+
+See [`examples/render-replay/run.yaml`](../../examples/render-replay/run.yaml) for the
+complete Run skeleton. `render.max_frames`, `render.max_bytes`, and
+`render.completion_timeout_s` bound prepare-time allocation and execution. Record
+authenticates Replay's prepared event and writes the source FSR SHA-256 and
+`mode: render` into the new FSR footer. A legacy command-only FSR fails with an
+actionable error; select `mode: resimulate` explicitly to use command Replay.
+
+## Managed command Replay (`mode: resimulate`)
 
 The component identity is `plugin://fastsim/replay`. A normal plugin instance supplies
 the recording and can select sequential or recorded-preemption execution:
@@ -131,6 +184,7 @@ plugins:
       control:
         robot: [arm, gripper]
     config:
+      mode: resimulate
       source:
         uri: ./recordings/droid-source.fsr
         sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

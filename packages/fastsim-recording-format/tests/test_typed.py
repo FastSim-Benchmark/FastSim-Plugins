@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 import math
 import struct
+import zlib
 from dataclasses import replace
 from io import BytesIO
 
@@ -14,6 +15,7 @@ from fastsim_recording_format import (
     FSRCodecError,
     FSRLimitError,
     FSRReader,
+    FSRRenderStateFrame,
     FSRTypedReader,
     FSRWriter,
     NumericFrame,
@@ -21,6 +23,7 @@ from fastsim_recording_format import (
     StreamDefinition,
     classify_stream,
     decode_payload,
+    encode_render_state_payload,
 )
 
 
@@ -243,6 +246,33 @@ def test_rgb_float64_raw_and_unknown_codecs_fail_closed() -> None:
         decode_payload(replace(numeric_stream, attributes={"shape": [1 << 62, 4], "dtype": "float64"}), b"")
 
     assert decode_payload(_stream("raw"), b"opaque") == b"opaque"
+    from types import SimpleNamespace
+
+    render_state = SimpleNamespace(
+        articulations=(
+            SimpleNamespace(
+                entity_id="robots.robot",
+                joint_names=("joint",),
+                joint_positions=(0.25,),
+                joint_velocities=(0.5,),
+                joint_position_units=("rad",),
+                joint_velocity_units=("rad/s",),
+                root_position_m=None,
+                root_orientation_xyzw=None,
+                root_linear_velocity_m_s=None,
+                root_angular_velocity_rad_s=None,
+            ),
+        ),
+        rigids=(),
+        particle_fluids=(),
+    )
+    compressed_state = encode_render_state_payload(render_state)
+    decoded_state = decode_payload(_stream("fastsim-render-state-zlib-f32-v1"), compressed_state)
+    assert isinstance(decoded_state, FSRRenderStateFrame)
+    assert decoded_state.articulations[0].joint_positions == (0.25,)
+    assert decoded_state.articulations[0].joint_velocities == (0.5,)
+    with pytest.raises(FSRCodecError, match="trailing data"):
+        decode_payload(_stream("fastsim-render-state-zlib-f32-v1"), compressed_state + compressed_state)
     with pytest.raises(FSRCodecError, match="explicit supported codec"):
         decode_payload(replace(rgb_stream, payload_codec="raw"), b"")
     with pytest.raises(FSRCodecError, match="unsupported"):
@@ -269,6 +299,40 @@ def test_compressed_rgb_codecs_decode_to_declared_rgb_frame(codec: str, image_fo
     assert (decoded.width, decoded.height, len(decoded.pixels_rgb24)) == (3, 2, 18)
     if image_format == "PNG":
         assert decoded.pixels_rgb24 == bytes(range(18))
+
+
+def test_render_state_codec_bounds_decompression_before_full_allocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastsim_recording_format import render_state
+
+    monkeypatch.setattr(render_state, "MAX_RENDER_STATE_BYTES", 8)
+    stream = _stream("fastsim-render-state-zlib-f32-v1")
+    with pytest.raises(FSRLimitError, match="exceeds 8 bytes"):
+        decode_payload(stream, zlib.compress(b"123456789", level=1))
+
+
+def test_render_state_codec_retains_a_26k_particle_f32_buffer_compactly() -> None:
+    from types import SimpleNamespace
+
+    positions = b"\x00" * (26_000 * 3 * 4)
+    frame = SimpleNamespace(
+        articulations=(),
+        rigids=(),
+        particle_fluids=(
+            SimpleNamespace(
+                entity_id="fluids.water",
+                particle_count=26_000,
+                positions_f32le=positions,
+            ),
+        ),
+    )
+    encoded = encode_render_state_payload(frame)
+    decoded = decode_payload(_stream("fastsim-render-state-zlib-f32-v1"), encoded)
+
+    assert len(encoded) < len(positions) // 10
+    assert isinstance(decoded, FSRRenderStateFrame)
+    assert decoded.particle_fluids[0].positions_f32le == positions
 
 
 def test_compressed_rgb_rejects_wrong_container_dimensions_and_mode() -> None:

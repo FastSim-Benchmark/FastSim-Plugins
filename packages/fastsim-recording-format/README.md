@@ -13,7 +13,7 @@ a canonical structural index, a completion footer, and a fixed-size trailer.
 The reader validates the container structure before exposing records and supports
 offline lookup by stream, generation, tick, or simulation time.
 
-Distribution version `0.3.0` writes FSR binary `1.2` with
+Distribution version `0.3.1` writes FSR binary `1.2` with
 `structural-validation` by default. The hot write path does not hash payloads. Opening
 a recording validates frame magic and lengths, exact offsets and bounds, canonical
 metadata, index projection, global and per-stream sequence continuity, generation and
@@ -110,7 +110,7 @@ FastSim, UniRoboSim, a simulator SDK, NumPy, or an image library. Install the im
 extra when decoding compressed RGB streams:
 
 ```bash
-python -m pip install "fastsim-recording-format[images]==0.3.0"
+python -m pip install "fastsim-recording-format[images]==0.3.1"
 ```
 
 Without that extra, container validation and raw/JSON/numeric access remain available;

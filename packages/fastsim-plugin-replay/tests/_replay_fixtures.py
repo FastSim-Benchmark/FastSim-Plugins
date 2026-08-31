@@ -23,7 +23,7 @@ from fastsim.control import (
     WorldDependencyStamp,
     encode_chunk,
 )
-from fastsim_recording_format import FSRWriter
+from fastsim_recording_format import FSRWriter, encode_render_state_payload
 
 from fastsim_plugin_replay._contract import (
     APPLIED_KIND,
@@ -49,6 +49,12 @@ from fastsim_plugin_replay._contract import (
     LIFECYCLE_STREAM_ID,
     PLUGIN_ID,
     PLUGIN_VERSION,
+    RENDER_STATE_AUDIT_SCHEMA_ID,
+    RENDER_STATE_KIND,
+    RENDER_STATE_MEDIA_TYPE,
+    RENDER_STATE_PAYLOAD_CODEC,
+    RENDER_STATE_SCHEMA_ID,
+    RENDER_STATE_STREAM_ID,
     TERMINAL_SEMANTIC_CUT,
 )
 
@@ -118,6 +124,7 @@ def write_recording(
     authored_generations: tuple[int, ...] | None = None,
     integrity: str = "structural",
     fluid_batches: tuple[dict[str, object], ...] | None = None,
+    render_state_frames: tuple[object, ...] | None = None,
 ) -> Path:
     media_type, camera_attributes = _camera_contract(camera_codec)
     with path.open("w+b") as port:
@@ -144,6 +151,8 @@ def write_recording(
         writer.define_schema(APPLIED_SCHEMA_ID, {"schema": APPLIED_SCHEMA_ID})
         if fluid_batches is not None:
             writer.define_schema(FLUID_EMISSION_SCHEMA_ID, {"schema": FLUID_EMISSION_SCHEMA_ID})
+        if render_state_frames is not None:
+            writer.define_schema(RENDER_STATE_SCHEMA_ID, {"schema": RENDER_STATE_SCHEMA_ID})
         if terminal_sim_time_s is not None:
             writer.define_schema(LIFECYCLE_SCHEMA_ID, {"schema": LIFECYCLE_SCHEMA_ID})
         if include_control:
@@ -256,6 +265,15 @@ def write_recording(
                 payload_codec=FLUID_EMISSION_PAYLOAD_CODEC,
                 attributes={"kind": FLUID_EMISSION_KIND},
             )
+        if render_state_frames is not None:
+            writer.define_stream(
+                RENDER_STATE_STREAM_ID,
+                RENDER_STATE_SCHEMA_ID,
+                required=True,
+                media_type=RENDER_STATE_MEDIA_TYPE,
+                payload_codec=RENDER_STATE_PAYLOAD_CODEC,
+                attributes={"kind": RENDER_STATE_KIND},
+            )
 
         sequence = 1
         sources: dict[str, int] = {}
@@ -289,6 +307,19 @@ def write_recording(
             raise ValueError("authored_generations must match authored chunks")
         if include_control:
             record(AUTHORED_STREAM_ID, 1, 0.1, encode_chunk(authored[0]), generation=generations[0])
+        if render_state_frames is not None:
+            for index, payload in enumerate(render_state_frames, 1):
+                record(
+                    RENDER_STATE_STREAM_ID,
+                    index,
+                    index / 30.0,
+                    encode_render_state_payload(payload),
+                    attributes={
+                        "audit_schema_version": RENDER_STATE_AUDIT_SCHEMA_ID,
+                        "estimated_size_bytes": 4096,
+                    },
+                    generation=generations[0],
+                )
         if fluid_batches is not None:
             for index, batch in enumerate(fluid_batches, 1):
                 record(
@@ -444,15 +475,23 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def replay_binding(path: Path, *, mode: str = "sequential", max_bytes: int = 1 << 30):
+def replay_binding(
+    path: Path,
+    *,
+    mode: str = "sequential",
+    max_bytes: int = 1 << 30,
+    replay_mode: str = "resimulate",
+):
     return SimpleNamespace(
         plugin_id=PLUGIN_ID,
         plugin_version=PLUGIN_VERSION,
         role="control_producer",
         config={
+            "mode": replay_mode,
             "source": {"uri": "artifact://recording", "sha256": sha256(path)},
             "timing": {"mode": "as_fast_as_valid", "speed": 1.0},
             "execution": {"mode": mode, "chunk_timeout_s": 2.0, "max_in_flight": 32},
+            "render": {"max_frames": 1_000_000, "max_bytes": 1 << 34, "completion_timeout_s": 600.0},
             "input": {"max_bytes": max_bytes},
         },
     )
@@ -650,6 +689,7 @@ def runtime_context(
     descriptors: tuple[object, ...] | None = None,
     target_contract_digest: object = CONTRACT_DIGEST,
     fluid_replay: object | None = None,
+    render_state_apply: object | None = None,
 ):
     lifecycle = FakeLifecycle()
     events = FakeEvents()
@@ -671,4 +711,6 @@ def runtime_context(
     )
     if fluid_replay is not None:
         services.values["fluid.replay"] = fluid_replay
+    if render_state_apply is not None:
+        services.values["render.state.apply"] = render_state_apply
     return SimpleNamespace(binding=binding, services=services), lifecycle, events

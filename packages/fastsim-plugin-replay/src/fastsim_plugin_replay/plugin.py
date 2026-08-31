@@ -5,36 +5,37 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
-import math
 import threading
 import time
 from collections.abc import Awaitable, Iterator, Mapping
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
 
 from ._contract import (
     ARTIFACT_FORMAT,
     ARTIFACT_ID,
     FLUID_REPLAY_SERVICE_ID,
-    MAX_INPUT_BYTES_HARD,
     PLUGIN_ID,
     PLUGIN_VERSION,
+    RENDER_STATE_APPLY_SERVICE_ID,
 )
 from .command import (
     AuthoredCommand,
     CommandReplayRunner,
     ControlServicePort,
-    ReplayExecutionConfig,
     TargetDescriptorPort,
     load_authored_commands,
     load_source_terminal_sim_time,
     validate_target_contract,
     verify_simulation_contract,
 )
+from .config import RenderExecutionConfig, ReplayConfig
 from .errors import ReplayCancelled, ReplayCompatibilityError
 from .fluid import load_fluid_schedule
-from .model import ReplayCompletionRequest
+from .model import RecordedRenderStateFrame, ReplayCompletionRequest
 from .offline import ReplayReader
+from .render_state import load_render_state_schedule, to_core_render_state_envelope
 
 CompletionOutcome = Literal["succeeded", "failed", "cancelled"]
 
@@ -91,6 +92,12 @@ class FluidReplayPort(Protocol):
     def load(self, schedule: tuple[object, ...]) -> None: ...
 
 
+class RenderStateApplyPort(Protocol):
+    service_id: str
+
+    async def load_async(self, frame: object, timeout: float | None = None) -> object: ...
+
+
 class ReplayPlugin:
     """Resolve and verify during prepare; perform command I/O only after start."""
 
@@ -103,6 +110,11 @@ class ReplayPlugin:
             raise ValueError("Replay plugin binding does not match its frozen component contract")
         self._binding = cast(BindingPort, binding)
         self._runner: CommandReplayRunner | None = None
+        self._render_apply: RenderStateApplyPort | None = None
+        self._render_schedule: tuple[RecordedRenderStateFrame, ...] | None = None
+        self._render_config: RenderExecutionConfig | None = None
+        self._mode: str | None = None
+        self._source_sha256: str | None = None
         self._loader: _ReplaySourceLoader | None = None
         self._task: asyncio.Task[None] | None = None
         self._lifecycle: RunLifecyclePort | None = None
@@ -127,8 +139,6 @@ class ReplayPlugin:
             raise TypeError("Replay requires the public PluginServices catalog")
         service_catalog = cast(PluginServicesPort, services)
         artifact_service = cast(ArtifactReadPort, service_catalog.require("artifact.read"))
-        control = cast(ControlServicePort, service_catalog.require("control"))
-        targets = cast(ControlTargetsPort, service_catalog.require("control.targets"))
         lifecycle = cast(RunLifecyclePort, service_catalog.require("run.lifecycle"))
         manifest_service = cast(RunManifestPort, service_catalog.require("run.manifest"))
         events = cast(EventPublishPort, service_catalog.require("event.publish"))
@@ -141,17 +151,55 @@ class ReplayPlugin:
         # check complete before open_session() can be reached.
         loader = _ReplaySourceLoader(
             resolved.local_path,
-            config[1],
-            config[2],
+            config.input_max_bytes,
+            config.source_sha256,
+            mode=config.mode,
+            render=config.render,
         )
         self._loader = loader
         try:
-            commands, source_manifest, source_terminal_sim_time_s, fluid_schedule = await loader.load()
+            loaded = await loader.load()
         finally:
             if not loader.worker_alive:
                 self._loader = None
         target_manifest = manifest_service.get()
-        verify_simulation_contract(source_manifest, target_manifest)
+        verify_simulation_contract(loaded.source_manifest, target_manifest)
+        self._lifecycle = lifecycle
+        self._events = events
+        self._mode = config.mode
+        self._source_sha256 = config.source_sha256
+        if config.mode == "render":
+            assert loaded.render_state_schedule is not None
+            render_apply = cast(RenderStateApplyPort, service_catalog.require("render.state.apply"))
+            if getattr(render_apply, "service_id", None) != RENDER_STATE_APPLY_SERVICE_ID:
+                raise ReplayCompatibilityError(
+                    "target render.state.apply service has an incompatible service_id"
+                )
+            if not callable(getattr(render_apply, "load_async", None)):
+                raise ReplayCompatibilityError(
+                    "target render.state.apply service has no asynchronous load port"
+                )
+            self._render_apply = render_apply
+            self._render_schedule = cast(tuple[RecordedRenderStateFrame, ...], loaded.render_state_schedule)
+            self._render_config = config.render
+            self._prepared = True
+            self._publish(
+                "prepared",
+                {
+                    "schema": "fastsim-replay-provenance/1",
+                    "mode": "render",
+                    "source_fsr_sha256": config.source_sha256,
+                    "render_state_frames": len(self._render_schedule),
+                },
+            )
+            return
+
+        commands = loaded.commands
+        source_terminal_sim_time_s = loaded.source_terminal_sim_time_s
+        fluid_schedule = loaded.fluid_schedule
+        assert commands is not None
+        control = cast(ControlServicePort, service_catalog.require("control"))
+        targets = cast(ControlTargetsPort, service_catalog.require("control.targets"))
         fluid_replay: FluidReplayPort | None = None
         if fluid_schedule is not None:
             if "fluid.replay" not in tuple(service_catalog):
@@ -167,11 +215,9 @@ class ReplayPlugin:
             control=control,
             target_descriptors=descriptors,
             commands=commands,
-            config=config[0],
+            config=config.execution,
             source_terminal_sim_time_s=source_terminal_sim_time_s,
         )
-        self._lifecycle = lifecycle
-        self._events = events
         if fluid_replay is not None:
             assert fluid_schedule is not None
             fluid_replay.load(fluid_schedule)
@@ -185,7 +231,7 @@ class ReplayPlugin:
         )
 
     async def start(self) -> None:
-        if not self._prepared or self._runner is None:
+        if not self._prepared or (self._runner is None and self._render_apply is None):
             raise RuntimeError("Replay plugin must be prepared before start")
         if self._started:
             raise RuntimeError("Replay plugin start may run exactly once")
@@ -227,6 +273,11 @@ class ReplayPlugin:
             if not self._stopped:
                 await self.stop("runtime_stopped")
             self._runner = None
+            self._render_apply = None
+            self._render_schedule = None
+            self._render_config = None
+            self._mode = None
+            self._source_sha256 = None
             self._loader = None
             self._task = None
             self._lifecycle = None
@@ -234,6 +285,9 @@ class ReplayPlugin:
             self._closed = True
 
     async def _run(self) -> None:
+        if self._mode == "render":
+            await self._run_render()
+            return
         assert self._runner is not None
         try:
             summary = await self._runner.run()
@@ -267,6 +321,71 @@ class ReplayPlugin:
                     outcome="failed",
                     reason_code="REPLAY_FAILED",
                     summary={"error_type": type(error).__name__},
+                )
+            else:
+                await self._request_completion(
+                    outcome="succeeded",
+                    reason_code="REPLAY_COMPLETED",
+                    summary=values,
+                )
+
+    async def _run_render(self) -> None:
+        service = self._render_apply
+        schedule = self._render_schedule
+        config = self._render_config
+        source_sha256 = self._source_sha256
+        assert service is not None and schedule is not None and config is not None
+        assert source_sha256 is not None
+        applied = 0
+        deadline = time.monotonic() + config.completion_timeout_s
+        try:
+            for frame in schedule:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise TimeoutError("Replay render trajectory exceeded render.completion_timeout_s")
+                result = await service.load_async(to_core_render_state_envelope(frame), remaining)
+                status = getattr(result, "status", None)
+                status_value = getattr(status, "value", status)
+                if status_value != "applied":
+                    code = getattr(getattr(result, "error_code", None), "value", None)
+                    message = getattr(result, "message", None)
+                    detail = code if type(code) is str else "RENDER_STATE_REJECTED"
+                    if type(message) is str and message:
+                        detail = f"{detail}: {message}"
+                    raise ReplayCompatibilityError(f"target rejected render-state frame: {detail}")
+                applied += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            with suppress(Exception):
+                self._publish("failed", {"error_type": type(error).__name__, "mode": "render"})
+            await self._request_completion(
+                outcome="failed",
+                reason_code="REPLAY_FAILED",
+                summary={
+                    "error_type": type(error).__name__,
+                    "mode": "render",
+                    "render_state_frames_applied": applied,
+                    "source_fsr_sha256": source_sha256,
+                },
+            )
+        else:
+            values = {
+                "mode": "render",
+                "source_fsr_sha256": source_sha256,
+                "source_first_sequence": schedule[0].sequence,
+                "source_last_sequence": schedule[-1].sequence,
+                "source_first_sim_time_s": schedule[0].sim_time_s,
+                "source_last_sim_time_s": schedule[-1].sim_time_s,
+                "render_state_frames_applied": applied,
+            }
+            try:
+                self._publish("completed", values)
+            except Exception as error:
+                await self._request_completion(
+                    outcome="failed",
+                    reason_code="REPLAY_FAILED",
+                    summary={"error_type": type(error).__name__, **values},
                 )
             else:
                 await self._request_completion(
@@ -315,17 +434,40 @@ def _load_verified_source(
     max_bytes: int,
     expected_sha256: str,
     cancel_event: threading.Event,
-) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None, tuple[object, ...] | None]:
+    mode: str,
+    render: RenderExecutionConfig,
+) -> _LoadedReplaySource:
     with ReplayReader.open(
         local_path,
         max_bytes=max_bytes,
         expected_sha256=expected_sha256,
         _cancel_event=cancel_event,
     ) as reader:
+        if mode == "render":
+            return _LoadedReplaySource(
+                commands=None,
+                source_manifest=reader.manifest,
+                source_terminal_sim_time_s=None,
+                fluid_schedule=None,
+                render_state_schedule=load_render_state_schedule(reader, render),
+            )
         commands = load_authored_commands(reader)
-        terminal_sim_time_s = load_source_terminal_sim_time(reader, commands)
-        fluid_schedule = load_fluid_schedule(reader)
-        return commands, reader.manifest, terminal_sim_time_s, fluid_schedule
+        return _LoadedReplaySource(
+            commands=commands,
+            source_manifest=reader.manifest,
+            source_terminal_sim_time_s=load_source_terminal_sim_time(reader, commands),
+            fluid_schedule=load_fluid_schedule(reader),
+            render_state_schedule=None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedReplaySource:
+    commands: tuple[AuthoredCommand, ...] | None
+    source_manifest: Mapping[str, Any]
+    source_terminal_sim_time_s: float | None
+    fluid_schedule: tuple[object, ...] | None
+    render_state_schedule: tuple[object, ...] | None
 
 
 class _ReplaySourceLoader:
@@ -334,16 +476,23 @@ class _ReplaySourceLoader:
     _JOIN_TIMEOUT_S = 5.0
     _POLL_SECONDS = 0.001
 
-    def __init__(self, local_path: str, max_bytes: int, expected_sha256: str) -> None:
+    def __init__(
+        self,
+        local_path: str,
+        max_bytes: int,
+        expected_sha256: str,
+        *,
+        mode: str,
+        render: RenderExecutionConfig,
+    ) -> None:
         self._local_path = local_path
         self._max_bytes = max_bytes
         self._expected_sha256 = expected_sha256
+        self._mode = mode
+        self._render = render
         self._cancel_event = threading.Event()
         self._done_event = threading.Event()
-        self._result: (
-            tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None, tuple[object, ...] | None]
-            | None
-        ) = None
+        self._result: _LoadedReplaySource | None = None
         self._error: BaseException | None = None
         self._started = False
         self._thread = threading.Thread(
@@ -362,7 +511,7 @@ class _ReplaySourceLoader:
 
     async def load(
         self,
-    ) -> tuple[tuple[AuthoredCommand, ...], Mapping[str, Any], float | None, tuple[object, ...] | None]:
+    ) -> _LoadedReplaySource:
         if self._started:
             raise RuntimeError("Replay source loader may run exactly once")
         self._started = True
@@ -404,6 +553,8 @@ class _ReplaySourceLoader:
                 self._max_bytes,
                 self._expected_sha256,
                 self._cancel_event,
+                self._mode,
+                self._render,
             )
         except BaseException as error:
             self._error = error
@@ -411,55 +562,16 @@ class _ReplaySourceLoader:
             self._done_event.set()
 
 
-def _parse_config(value: object) -> tuple[ReplayExecutionConfig, int, str]:
-    if not isinstance(value, Mapping):
-        raise TypeError("Replay config must be a mapping")
-    if frozenset(value) != {"execution", "input", "source", "timing"}:
-        raise ValueError("Replay config must contain exactly source/timing/execution/input")
-    source = _section(value, "source", {"sha256", "uri"})
-    timing = _section(value, "timing", {"mode", "speed"})
-    execution = _section(value, "execution", {"chunk_timeout_s", "max_in_flight", "mode"})
-    input_config = _section(value, "input", {"max_bytes"})
-    uri = source["uri"]
-    sha256 = source["sha256"]
-    max_bytes = input_config["max_bytes"]
-    if uri != f"artifact://{ARTIFACT_ID}":
-        raise ValueError("compiled Replay source.uri must be artifact://recording")
-    if type(sha256) is not str or len(sha256) != 64 or any(character not in "0123456789abcdef" for character in sha256):
-        raise ValueError("Replay source.sha256 must be a lowercase SHA-256")
-    if type(max_bytes) is not int or not (1 <= max_bytes <= MAX_INPUT_BYTES_HARD):
-        raise ValueError("Replay input.max_bytes exceeds the deployment hard cap")
-    config = ReplayExecutionConfig(
-        timing_mode=timing["mode"],
-        speed=_finite_number(timing["speed"], "timing.speed"),
-        execution_mode=execution["mode"],
-        chunk_timeout_s=_finite_number(execution["chunk_timeout_s"], "execution.chunk_timeout_s"),
-        max_in_flight=execution["max_in_flight"],
-    )
-    return config, max_bytes, sha256
-
-
-def _section(config: Mapping[str, Any], key: str, fields: set[str]) -> Mapping[str, Any]:
-    value = config.get(key)
-    if not isinstance(value, Mapping) or frozenset(value) != fields:
-        raise ValueError(f"Replay config.{key} has invalid fields")
-    return value
-
-
-def _finite_number(value: object, label: str) -> float:
-    if type(value) not in {int, float}:
-        raise ValueError(f"Replay {label} must be a finite exact number")
-    numeric = cast(int | float, value)
-    if not math.isfinite(numeric):
-        raise ValueError(f"Replay {label} must be a finite exact number")
-    return float(numeric)
+def _parse_config(value: object) -> ReplayConfig:
+    return ReplayConfig.from_mapping(value)
 
 
 def _validate_resolved_artifact(
     resolved: ResolvedArtifactPort,
-    config: tuple[ReplayExecutionConfig, int, str],
+    config: ReplayConfig,
 ) -> None:
-    _, max_bytes, expected_sha256 = config
+    max_bytes = config.input_max_bytes
+    expected_sha256 = config.source_sha256
     if getattr(resolved, "artifact_id", None) != ARTIFACT_ID:
         raise ValueError("artifact.read returned a different artifact identity")
     if getattr(resolved, "format", None) != ARTIFACT_FORMAT:

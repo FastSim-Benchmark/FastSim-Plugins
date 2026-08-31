@@ -52,6 +52,7 @@ def _config(
                     "include": {} if observations is None else observations,
                 },
                 "cameras": {} if cameras is None else cameras,
+                "render_state": {"enabled": False, "rate_hz": 30.0},
             },
             "queues": {
                 "critical": {"max_items": 64, "max_bytes": 8_388_608, "overload": "fail_run"},

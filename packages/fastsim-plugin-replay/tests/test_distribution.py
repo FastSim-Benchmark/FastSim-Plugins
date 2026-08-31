@@ -53,7 +53,7 @@ def test_wheel_offline_reader_installs_without_fastsim_or_backend_sdk(tmp_path: 
         assert "fastsim_plugin_replay/py.typed" in names
         assert "Version: 0.2.15" in metadata
     runtime_requirements = [line for line in metadata.splitlines() if line.startswith("Requires-Dist:")]
-    assert "Requires-Dist: fastsim-recording-format[images]==0.3.0" in runtime_requirements
+    assert "Requires-Dist: fastsim-recording-format[images]==0.3.1" in runtime_requirements
     assert any(
         "fastsim<0.2,>=0.1.0a21" in line.replace(" ", "") and "managed" in line
         for line in runtime_requirements
@@ -62,7 +62,7 @@ def test_wheel_offline_reader_installs_without_fastsim_or_backend_sdk(tmp_path: 
     with zipfile.ZipFile(format_wheel) as archive:
         format_metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         format_metadata = archive.read(format_metadata_name).decode()
-    assert "Version: 0.3.0" in format_metadata
+    assert "Version: 0.3.1" in format_metadata
     format_requirements = [line for line in format_metadata.splitlines() if line.startswith("Requires-Dist:")]
     assert any(line.lower().startswith("requires-dist: pillow") and "images" in line for line in format_requirements)
 

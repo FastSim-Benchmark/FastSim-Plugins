@@ -12,7 +12,7 @@ license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
   "fastsim>=0.1.0a21,<0.2",
-  "fastsim-recording-format[images]==0.3.0",
+  "fastsim-recording-format[images]==0.3.1",
 ]
 
 [project.optional-dependencies]

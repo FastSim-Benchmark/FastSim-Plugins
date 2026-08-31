@@ -23,6 +23,7 @@ from .model import (
     StreamKind,
 )
 from .reader import FSRReader
+from .render_state import RENDER_STATE_PAYLOAD_CODEC, decode_render_state_payload
 
 _JSON_CODECS = frozenset(
     {
@@ -42,6 +43,7 @@ _COMPRESSED_RGB_CODECS = {
     "png-rgb24-srgb": "PNG",
 }
 _CALIBRATION_CODECS = frozenset({"float64-le"})
+_OPAQUE_CODECS = frozenset({"raw"})
 _MAX_DECODED_RGB_BYTES = 64 << 20
 _MAX_JSON_INTEGER_CHARS = 1024
 _MAX_JSON_FLOAT_CHARS = 128
@@ -230,7 +232,9 @@ def decode_payload(
         return _decode_compressed_rgb(stream, payload, image_format=_COMPRESSED_RGB_CODECS[codec])
     if codec in _CALIBRATION_CODECS:
         return _decode_float64(stream, payload)
-    if codec == "raw":
+    if codec == RENDER_STATE_PAYLOAD_CODEC:
+        return decode_render_state_payload(payload)
+    if codec in _OPAQUE_CODECS:
         if _is_rgb_or_calibration(kind, stream):
             raise FSRCodecError("RGB and calibration streams require an explicit supported codec")
         return payload

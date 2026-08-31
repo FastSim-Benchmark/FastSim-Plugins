@@ -7,7 +7,14 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
 
-from fastsim_recording_format import NumericFrame, RecordRef, RGBFrame, StreamDefinition, StreamKind
+from fastsim_recording_format import (
+    FSRRenderStateFrame,
+    NumericFrame,
+    RecordRef,
+    RGBFrame,
+    StreamDefinition,
+    StreamKind,
+)
 
 
 def freeze_portable(value: object) -> Any:
@@ -49,11 +56,27 @@ class ReplayCompletionRequest:
         object.__setattr__(self, "summary", freeze_portable(self.summary))
 
 
+@dataclass(frozen=True, slots=True)
+class RecordedRenderStateFrame:
+    """One validated opaque render-state frame detached from the FSR reader."""
+
+    sequence: int
+    record_sequence: int
+    run_id: str
+    generation: int
+    sim_tick: int
+    sim_time_s: float
+    state: FSRRenderStateFrame
+    estimated_size_bytes: int
+    schema_version: str
+
+
 __all__ = (
     "NumericFrame",
     "OfflineRecord",
     "RGBFrame",
     "ReplayCompletionRequest",
+    "RecordedRenderStateFrame",
     "StreamKind",
     "freeze_portable",
 )

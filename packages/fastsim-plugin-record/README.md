@@ -14,7 +14,7 @@ recording cost only when `plugin://fastsim/record` is selected.
 ## Status
 
 Version `0.3.8` aligns Record with FastSim Core `>=0.1.0a21,<0.2` and
-`fastsim-recording-format[images]==0.3.0`. Its component schema now matches the current
+`fastsim-recording-format[images]==0.3.1`. Its component schema now matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
 postprocessor set are rejected during compilation when authored otherwise. It uses Core's exact
 `FinalizerRegistrationRequest`, `FinalizerResult`, and `TerminalSemanticCut` values,
@@ -42,6 +42,11 @@ tamper-evident compatibility modes and require Core `RunOutputPolicy(integrity="
 Record produces only the primary FSR artifact; derived video, evaluation, and upload
 workers consume the committed artifact outside simulation and Record threads.
 
+Record can also capture an optional `render.state` trajectory at a bounded configured
+rate. Disabled runs pay no render-state participant or per-tick capture cost. Enabled
+runs retain poses and velocities plus packed float32 particle positions for later
+camera-only Replay, and the writer compresses that state with zlib level 1.
+
 The `0.3.1` release changed package compatibility only; its recording hot path and
 persistence contract remained unchanged from `0.3.0`.
 
@@ -67,7 +72,7 @@ before the plugin:
 
 ```bash
 python -m pip install "fastsim>=0.1.0a21,<0.2" \
-  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-recording-format[images]==0.3.1" \
   "fastsim-plugin-record==0.3.8"
 ```
 
@@ -119,6 +124,37 @@ plugins:
 ```
 
 ## Advanced configuration
+
+### Record once, render later
+
+Enable the optional `render.state` trajectory when the recording will later be used
+for camera-only rendering. The capture rate is selected before Core reads backend
+state or allocates a global record sequence. Disabled runs therefore create no
+render-state participant, subscription, or per-tick capture work.
+
+```yaml
+plugins:
+  record:
+    use: plugin://fastsim/record
+    config:
+      output: {name: source.fsr}
+      streams:
+        observations: {mode: none, include: {}}
+        cameras: {}
+        render_state: {enabled: true, rate_hz: 30}
+```
+
+The required `render.state` stream stores articulation joint position and velocity,
+optional articulation root pose and twist, rigid pose and linear/angular velocity,
+and particle-fluid positions as packed little-endian float32 XYZ values. The Record
+writer encodes metadata plus those position buffers with standard-library zlib level
+1. Capture and simulation threads do not compress or quantize the state.
+
+Use the recorded FSR as the Replay input and run Replay together with a second Record
+instance to create a new camera-bearing FSR. A complete example with explicit camera
+channels is [`examples/render-replay/run.yaml`](../../examples/render-replay/run.yaml).
+The output footer records `mode: render` and the exact source FSR SHA-256. Its terminal
+fence includes the complete render-state source sequence.
 
 The following is a currently executable configuration. It records one required joint
 channel and keeps all lanes lossless:

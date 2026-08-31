@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
+from fastsim_recording_format import encode_render_state_payload
+
 from .codecs import Float64LEEncoder, RGBImageEncoder, encode_portable_json
 from .model import LaneName, StreamSpec
 
@@ -30,6 +32,12 @@ FLUID_EMISSION_STREAM_ID = "fluid.emissions"
 FLUID_EMISSION_SCHEMA_ID = "fastsim-fluid-emission-batch/1"
 FLUID_EMISSION_MEDIA_TYPE = "application/vnd.fastsim.fluid-emission-batch+json"
 FLUID_EMISSION_PAYLOAD_CODEC = "fastsim-portable-json-v1"
+
+RENDER_STATE_STREAM_ID = "render.state"
+RENDER_STATE_SCHEMA_ID = "fastsim-render-state-frame/1"
+RENDER_STATE_MEDIA_TYPE = "application/vnd.fastsim.render-state"
+RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v1"
+RENDER_STATE_KIND = "render.state"
 
 CAMERA_RGB_SCHEMA_ID = "sensor.camera.rgb/1"
 CAMERA_INTRINSICS_SCHEMA_ID = "sensor.camera.intrinsics/1"
@@ -104,6 +112,27 @@ def fluid_emission_stream() -> StreamSpec:
         FLUID_EMISSION_SCHEMA_ID,
         FLUID_EMISSION_MEDIA_TYPE,
     )
+
+
+def render_state_stream() -> StreamSpec:
+    """Return the required opaque state stream consumed by Replay render mode."""
+
+    return StreamSpec(
+        stream_id=RENDER_STATE_STREAM_ID,
+        schema_id=RENDER_STATE_SCHEMA_ID,
+        lane=LaneName.CRITICAL,
+        required=True,
+        schema_document=MappingProxyType({"schema": RENDER_STATE_SCHEMA_ID}),
+        media_type=RENDER_STATE_MEDIA_TYPE,
+        payload_codec=RENDER_STATE_PAYLOAD_CODEC,
+        attributes=MappingProxyType({"kind": RENDER_STATE_KIND}),
+        encoder=_render_state_payload,
+        max_encoded_size_bytes=_MAX_FSR_PAYLOAD_BYTES,
+    )
+
+
+def _render_state_payload(value: object) -> bytes:
+    return encode_render_state_payload(value)
 
 
 def numeric_observation_stream(*, required: bool) -> StreamSpec:
@@ -364,6 +393,11 @@ __all__ = (
     "OBSERVATION_NUMERIC_STREAM_ID",
     "PLUGIN_EVENT_STREAM_ID",
     "PNG_RGB_PAYLOAD_CODEC",
+    "RENDER_STATE_KIND",
+    "RENDER_STATE_MEDIA_TYPE",
+    "RENDER_STATE_PAYLOAD_CODEC",
+    "RENDER_STATE_SCHEMA_ID",
+    "RENDER_STATE_STREAM_ID",
     "camera_intrinsics_stream",
     "camera_quaternion_xyzw_stream",
     "camera_rgb_stream",
@@ -376,4 +410,5 @@ __all__ = (
     "numeric_observation_stream",
     "other_control_streams",
     "plugin_event_stream",
+    "render_state_stream",
 )

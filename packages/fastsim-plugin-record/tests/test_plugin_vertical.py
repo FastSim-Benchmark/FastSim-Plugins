@@ -4,9 +4,11 @@ import asyncio
 import hashlib
 import io
 import math
+import struct
 import threading
 from collections import deque
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 from fastsim.api.output import RunOutputCommitReceipt
@@ -16,6 +18,7 @@ from fastsim.application.terminal import RunTerminalCoordinator
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginRuntimeContext, PluginServices, PluginStopReason
 from fastsim.runtime import (
+    ArticulationRenderState,
     CommittedTickEnvelope,
     EntityId,
     Freshness,
@@ -23,6 +26,9 @@ from fastsim.runtime import (
     ObservationChannelGenerationBarrier,
     ObservationKey,
     ObservationSample,
+    ParticleFluidRenderState,
+    RecordedRenderStateEnvelope,
+    RigidRenderState,
     SubscriptionOverflowPolicy,
 )
 from fastsim_recording_format import FSRReader, FSRTypedReader, RGBFrame
@@ -35,6 +41,7 @@ from fastsim_plugin_record.pumps import (
     SOURCE_EVENTS,
     SOURCE_LIFECYCLE,
     PumpEmission,
+    ReplayProvenanceTracker,
     TerminalSemanticCut,
 )
 from fastsim_plugin_record.streams import (
@@ -177,6 +184,7 @@ def runtime_config(
     observation_mode: str = "none",
     cameras: dict[str, object] | None = None,
     integrity: str = "structural",
+    render_state: bool = False,
 ) -> dict[str, object]:
     return {
         "integrity": integrity,
@@ -187,6 +195,7 @@ def runtime_config(
             "control": True,
             "observations": {"mode": observation_mode, "include": {}},
             "cameras": {} if cameras is None else cameras,
+            "render_state": {"enabled": render_state, "rate_hz": 30.0},
         },
         "queues": {
             "critical": {"max_items": 64, "max_bytes": 8_388_608, "overload": "fail_run"},
@@ -203,6 +212,7 @@ def binding(
     observation_mode: str = "none",
     cameras: dict[str, object] | None = None,
     integrity: str = "structural",
+    render_state: bool = False,
 ) -> PluginBinding:
     return PluginBinding(
         instance="record",
@@ -219,7 +229,14 @@ def binding(
         bindings=freeze({}),
         access=freeze({}),
         session=freeze({}),
-        config=freeze(runtime_config(observation_mode=observation_mode, cameras=cameras, integrity=integrity)),
+        config=freeze(
+            runtime_config(
+                observation_mode=observation_mode,
+                cameras=cameras,
+                integrity=integrity,
+                render_state=render_state,
+            )
+        ),
     )
 
 
@@ -560,6 +577,7 @@ class Harness:
     observations: FakeSourceService | None
     output: FakeOutputService
     fluid: FakeSourceService | None = None
+    render_state: FakeSourceService | None = None
 
 
 def capture(
@@ -687,6 +705,7 @@ def harness(
     config_integrity: str = "structural",
     output_integrity: str = "structural",
     with_fluid: bool = False,
+    with_render_state: bool = False,
 ) -> Harness:
     lifecycle = FakeLifecycleService(
         (capture(LIFECYCLE_STREAM_ID, 1, 1, SOURCE_LIFECYCLE),),
@@ -711,10 +730,14 @@ def harness(
         else None
     )
     fluid = FakeSourceService("fastsim.fluid.audit@1") if with_fluid else None
+    render_state = (
+        FakeSourceService("fastsim.render-state.capture@1") if with_render_state else None
+    )
     plugin_binding = binding(
         observation_mode=observation_mode,
         cameras=cameras,
         integrity=config_integrity,
+        render_state=with_render_state,
     )
     service_values: dict[str, object] = {
         "control.audit": control,
@@ -727,9 +750,21 @@ def harness(
         service_values["observations"] = observations
     if fluid is not None:
         service_values["fluid.audit"] = fluid
+    if render_state is not None:
+        service_values["render.state.capture"] = render_state
     services = PluginServices(service_values)  # type: ignore[arg-type]
     context = PluginRuntimeContext("run-1", "b" * 64, plugin_binding, services)
-    return Harness(RecordPlugin(plugin_binding), context, lifecycle, control, events, observations, output, fluid)
+    return Harness(
+        RecordPlugin(plugin_binding),
+        context,
+        lifecycle,
+        control,
+        events,
+        observations,
+        output,
+        fluid,
+        render_state,
+    )
 
 
 @pytest.mark.parametrize(
@@ -804,6 +839,101 @@ def test_strict_fake_service_vertical_bootstrap_cut_readback_commit_and_idempote
     assert not any(stream_id.startswith("cameras.") for stream_id in reader.streams)
     assert reader.footer.last_record_sequence == 4
     asyncio.run(target.plugin.close())
+    asyncio.run(target.plugin.close())
+
+
+def test_render_state_capture_writes_complete_typed_fsr_and_terminal_fence() -> None:
+    target = harness(with_render_state=True)
+    asyncio.run(target.plugin.prepare(target.context))
+    assert target.render_state is not None
+    assert target.render_state.subscribe_kwargs == {"capacity": 64, "rate_hz": 30.0}
+    provenance = ReplayProvenanceTracker(
+        {"plugins": [{"identity": "plugin://fastsim/replay", "instance": "replay"}]}
+    )
+    provenance.observe(
+        SimpleNamespace(
+            local_topic="prepared",
+            publisher_instance="replay",
+            payload={
+                "schema": "fastsim-replay-provenance/1",
+                "mode": "render",
+                "source_fsr_sha256": "a" * 64,
+            },
+        )
+    )
+    target.plugin._replay_provenance = provenance
+    asyncio.run(target.plugin.start())
+
+    target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
+    target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 3, 1, SOURCE_EVENTS))
+    target.render_state.subscription.emit(
+        RecordedRenderStateEnvelope(
+            sequence=1,
+            record_sequence=4,
+            run_id="run-1",
+            generation=1,
+            sim_tick=1,
+            sim_time_s=1.0 / 30.0,
+            articulations=(
+                ArticulationRenderState(
+                    entity_id="robots.droid",
+                    joint_names=("joint",),
+                    joint_positions=(0.5,),
+                    joint_velocities=(0.25,),
+                    joint_position_units=("rad",),
+                    joint_velocity_units=("rad/s",),
+                ),
+            ),
+            rigids=(
+                RigidRenderState(
+                    entity_id="objects.cup",
+                    position_m=(1.0, 2.0, 3.0),
+                    orientation_xyzw=(0.0, 0.0, 0.0, 1.0),
+                    linear_velocity_m_s=(0.1, 0.2, 0.3),
+                    angular_velocity_rad_s=(0.4, 0.5, 0.6),
+                ),
+            ),
+            particle_fluids=(
+                ParticleFluidRenderState(
+                    entity_id="fluids.water",
+                    particle_count=1,
+                    positions_f32le=struct.pack("<3f", 0.1, 0.2, 0.3),
+                ),
+            ),
+            estimated_size_bytes=2048,
+        )
+    )
+    cut = TerminalSemanticCut(
+        run_id="run-1",
+        record_sequence=5,
+        lifecycle_sequence=2,
+        control_audit_sequence=1,
+        plugin_event_sequence=1,
+        observation_sequence=0,
+        media_sequence=0,
+        fluid_audit_sequence=0,
+        render_state_sequence=1,
+    )
+    target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 5, 2, SOURCE_LIFECYCLE, cut=cut))
+    target.lifecycle.handle.activate()
+
+    asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
+
+    assert target.output.transaction.commits == 1, target.lifecycle.handle.results[0].summary
+    reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
+    render_record = next(reader.iter_records("render.state"))
+    decoded = FSRTypedReader.from_validated_reader(reader).read(render_record).decoded
+    assert decoded.articulations[0].joint_velocities == (0.25,)
+    assert decoded.rigids[0].linear_velocity_m_s == (0.1, 0.2, 0.3)
+    assert decoded.rigids[0].angular_velocity_rad_s == (0.4, 0.5, 0.6)
+    assert decoded.particle_fluids[0].positions_f32le == struct.pack("<3f", 0.1, 0.2, 0.3)
+    assert reader.footer.last_record_sequence == 5
+    assert reader.footer.completion["status"] == "complete"
+    assert reader.footer.completion["replay"] == {
+        "schema": "fastsim-replay-provenance/1",
+        "mode": "render",
+        "source_fsr_sha256": "a" * 64,
+    }
     asyncio.run(target.plugin.close())
 
 

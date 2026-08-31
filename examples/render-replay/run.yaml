@@ -1,0 +1,41 @@
+schema: fastsim/2
+name: render-recorded-trajectory
+backend: isaaclab
+
+scenario:
+  scene:
+    robots:
+      robot:
+        use: robot://example/robot
+
+plugins:
+  replay:
+    use: plugin://fastsim/replay
+    config:
+      mode: render
+      source:
+        uri: ./recordings/source.fsr
+        sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      timing: {mode: as_fast_as_valid, speed: 1.0}
+      render:
+        max_frames: 1000000
+        max_bytes: 17179869184
+        completion_timeout_s: 600
+
+  record:
+    use: plugin://fastsim/record
+    config:
+      output: {name: rendered.fsr}
+      streams:
+        observations: {mode: none, include: {}}
+        render_state: {enabled: true, rate_hz: 30}
+        cameras:
+          overview:
+            rgb: sensors.overview.camera.rgb
+            intrinsics: sensors.overview.camera.intrinsics
+            translation: sensors.overview.camera.extrinsics.translation
+            quaternion_xyzw: sensors.overview.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+            encoding: jpeg
+            quality: 92

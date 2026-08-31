@@ -1,0 +1,175 @@
+"""Strict prepare-time loading of opaque render-state trajectories."""
+
+from __future__ import annotations
+
+import importlib
+import math
+from collections.abc import Mapping
+
+from fastsim_recording_format import FSRRenderStateFrame
+
+from ._contract import (
+    RENDER_STATE_AUDIT_SCHEMA_ID,
+    RENDER_STATE_KIND,
+    RENDER_STATE_MEDIA_TYPE,
+    RENDER_STATE_PAYLOAD_CODEC,
+    RENDER_STATE_SCHEMA_ID,
+    RENDER_STATE_STREAM_ID,
+)
+from .config import RenderExecutionConfig
+from .errors import ReplayCompatibilityError, ReplayInputError
+from .model import RecordedRenderStateFrame
+from .offline import ReplayReader
+
+
+def load_render_state_schedule(
+    reader: ReplayReader,
+    limits: RenderExecutionConfig,
+) -> tuple[RecordedRenderStateFrame, ...]:
+    """Load a bounded, complete state schedule for Replay ``mode: render``."""
+
+    stream = next((item for item in reader.streams if item.stream_id == RENDER_STATE_STREAM_ID), None)
+    if stream is None:
+        raise ReplayCompatibilityError(
+            "Replay mode 'render' requires a recording with render.state; "
+            "use mode: resimulate explicitly for legacy command-only recordings"
+        )
+    contract = (
+        stream.record_schema_id,
+        stream.media_type,
+        stream.payload_codec,
+        stream.attributes.get("kind"),
+        stream.required,
+    )
+    expected = (
+        RENDER_STATE_SCHEMA_ID,
+        RENDER_STATE_MEDIA_TYPE,
+        RENDER_STATE_PAYLOAD_CODEC,
+        RENDER_STATE_KIND,
+        True,
+    )
+    if contract != expected:
+        raise ReplayInputError("render.state stream definition differs from the frozen Replay v1 contract")
+
+    run_id = reader.manifest.get("run_id")
+    if type(run_id) is not str or not run_id:
+        raise ReplayInputError("render-state recording manifest has no valid run_id")
+
+    frames: list[RecordedRenderStateFrame] = []
+    total_bytes = 0
+    previous_generation: int | None = None
+    previous_tick = -1
+    previous_sim_time_s = -1.0
+    for expected_sequence, record in enumerate(reader.iter_records(RENDER_STATE_STREAM_ID), 1):
+        ref = record.ref
+        if expected_sequence > limits.max_frames:
+            raise ReplayInputError(f"render.state exceeds configured render.max_frames={limits.max_frames}")
+        state = record.decoded
+        if type(state) is not FSRRenderStateFrame:
+            raise ReplayInputError("render.state payload did not decode to the frozen f32 state contract")
+        if ref.source_sequence != expected_sequence:
+            raise ReplayInputError("render.state source sequence is not contiguous from one")
+        if ref.sim_time_s is None or not math.isfinite(ref.sim_time_s) or ref.sim_time_s < 0.0:
+            raise ReplayInputError("render.state record has no valid simulation time")
+        if previous_generation is not None:
+            if ref.generation < previous_generation:
+                raise ReplayInputError("render.state generation moved backwards")
+            if ref.generation == previous_generation and (
+                ref.tick <= previous_tick or ref.sim_time_s <= previous_sim_time_s
+            ):
+                raise ReplayInputError("render.state tick and simulation time must increase within a generation")
+        attributes = record.metadata.get("attributes")
+        if not isinstance(attributes, Mapping) or frozenset(attributes) != {
+            "audit_schema_version",
+            "estimated_size_bytes",
+        }:
+            raise ReplayInputError("render.state record has no exact audit attributes")
+        if attributes.get("audit_schema_version") != RENDER_STATE_AUDIT_SCHEMA_ID:
+            raise ReplayInputError("render.state record has an incompatible audit schema")
+        estimated_size_bytes = attributes.get("estimated_size_bytes")
+        if type(estimated_size_bytes) is not int or estimated_size_bytes < 1:
+            raise ReplayInputError("render.state record has an invalid estimated_size_bytes")
+        total_bytes += estimated_size_bytes
+        if total_bytes > limits.max_bytes:
+            raise ReplayInputError(f"render.state exceeds configured render.max_bytes={limits.max_bytes}")
+        frames.append(
+            RecordedRenderStateFrame(
+                sequence=ref.source_sequence,
+                record_sequence=ref.record_sequence,
+                run_id=run_id,
+                generation=ref.generation,
+                sim_tick=ref.tick,
+                sim_time_s=ref.sim_time_s,
+                state=state,
+                estimated_size_bytes=estimated_size_bytes,
+                schema_version=RENDER_STATE_AUDIT_SCHEMA_ID,
+            )
+        )
+        previous_generation = ref.generation
+        previous_tick = ref.tick
+        previous_sim_time_s = ref.sim_time_s
+    if not frames:
+        raise ReplayInputError("render.state stream is present but contains no frames")
+    return tuple(frames)
+
+
+def to_core_render_state_envelope(frame: RecordedRenderStateFrame) -> object:
+    """Rehydrate the exact public Core value accepted by ``render.state.apply``."""
+
+    try:
+        runtime = importlib.import_module("fastsim.runtime")
+        articulation_type = runtime.ArticulationRenderState
+        rigid_type = runtime.RigidRenderState
+        particle_fluid_type = runtime.ParticleFluidRenderState
+        envelope_type = runtime.RecordedRenderStateEnvelope
+
+        state = frame.state
+        return envelope_type(
+            sequence=frame.sequence,
+            record_sequence=frame.record_sequence,
+            run_id=frame.run_id,
+            generation=frame.generation,
+            sim_tick=frame.sim_tick,
+            sim_time_s=frame.sim_time_s,
+            articulations=tuple(
+                articulation_type(
+                    entity_id=item.entity_id,
+                    joint_names=item.joint_names,
+                    joint_positions=item.joint_positions,
+                    joint_velocities=item.joint_velocities,
+                    joint_position_units=item.joint_position_units,
+                    joint_velocity_units=item.joint_velocity_units,
+                    root_position_m=item.root_position_m,
+                    root_orientation_xyzw=item.root_orientation_xyzw,
+                    root_linear_velocity_m_s=item.root_linear_velocity_m_s,
+                    root_angular_velocity_rad_s=item.root_angular_velocity_rad_s,
+                )
+                for item in state.articulations
+            ),
+            rigids=tuple(
+                rigid_type(
+                    entity_id=item.entity_id,
+                    position_m=item.position_m,
+                    orientation_xyzw=item.orientation_xyzw,
+                    linear_velocity_m_s=item.linear_velocity_m_s,
+                    angular_velocity_rad_s=item.angular_velocity_rad_s,
+                )
+                for item in state.rigids
+            ),
+            particle_fluids=tuple(
+                particle_fluid_type(
+                    entity_id=item.entity_id,
+                    particle_count=item.particle_count,
+                    positions_f32le=item.positions_f32le,
+                )
+                for item in state.particle_fluids
+            ),
+            estimated_size_bytes=frame.estimated_size_bytes,
+        )
+    except (ImportError, AttributeError, TypeError, ValueError) as error:
+        raise ReplayCompatibilityError(
+            "target FastSim Core cannot construct the frozen render-state apply envelope"
+        ) from error
+
+
+__all__ = ("load_render_state_schedule", "to_core_render_state_envelope")

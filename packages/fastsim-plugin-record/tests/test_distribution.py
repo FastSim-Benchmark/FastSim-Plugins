@@ -63,5 +63,5 @@ def test_wheel_contains_versioned_catalog_and_exact_dependencies(tmp_path: Path)
     ]
     assert set(requirements) == {
         "Requires-Dist: fastsim<0.2,>=0.1.0a21",
-        "Requires-Dist: fastsim-recording-format[images]==0.3.0",
+        "Requires-Dist: fastsim-recording-format[images]==0.3.1",
     }

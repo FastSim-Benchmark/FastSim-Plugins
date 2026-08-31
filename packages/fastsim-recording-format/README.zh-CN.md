@@ -11,7 +11,7 @@ Writer 把规范化记录追加到可 seek 的二进制端口。finalize 会写�
 completion footer 和定长 trailer。Reader 只有在验证容器结构后才
 暴露记录，并支持按 stream、generation、tick 或仿真时间离线定位。
 
-发行版 `0.3.0` 默认写入 FSR binary `1.2`，profile 为
+发行版 `0.3.1` 默认写入 FSR binary `1.2`，profile 为
 `structural-validation`。写入热路径不计算 payload SHA。Reader 打开文件时仍会严格校验
 frame magic 与长度、offset 和边界、规范化 metadata、index 投影、全局及流内序号、
 generation 与时钟顺序、footer 计数和截断，但会直接 seek 跳过 payload。index/footer
@@ -100,7 +100,7 @@ Python 3.11/3.12 `json` 的最短 round-trip 形式。因此 `1.0` 和 `-0.0` �
 库。需要解码压缩 RGB 时安装图像 extra：
 
 ```bash
-python -m pip install "fastsim-recording-format[images]==0.3.0"
+python -m pip install "fastsim-recording-format[images]==0.3.1"
 ```
 
 未安装该 extra 时，容器校验及 raw/JSON/数值读取仍可使用；只有 typed JPEG/PNG 解码会以

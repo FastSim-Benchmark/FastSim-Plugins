@@ -227,7 +227,7 @@ class RecordWorker:
             self._set_stage("finalize_write")
             finalize_started = time.monotonic_ns()
             writer.finalize(
-                completion=completion,
+                completion=_thaw_portable(completion),
                 last_record_sequence=cut,
                 primary_integrity="degraded" if degraded else "complete",
                 command_replayable=self._critical_streams_complete(),

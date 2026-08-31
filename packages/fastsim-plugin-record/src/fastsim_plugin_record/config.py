@@ -42,6 +42,14 @@ class CameraSelection:
 
 
 @dataclass(frozen=True, slots=True)
+class RenderStateSelection:
+    """Optional simulation-time state capture used by Replay render mode."""
+
+    enabled: bool
+    rate_hz: float
+
+
+@dataclass(frozen=True, slots=True)
 class StreamsConfig:
     lifecycle: bool
     events: bool
@@ -49,6 +57,7 @@ class StreamsConfig:
     observation_mode: str
     observations: Mapping[str, ObservationSelection]
     cameras: Mapping[str, CameraSelection]
+    render_state: RenderStateSelection
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +100,11 @@ class RecordConfig:
             raise RecordConfigurationError("config.integrity must be structural, fast, or strong")
 
         stream_value = _mapping(root["streams"], "config.streams")
-        _exact(stream_value, {"lifecycle", "events", "control", "observations", "cameras"}, "config.streams")
+        _exact(
+            stream_value,
+            {"lifecycle", "events", "control", "observations", "cameras", "render_state"},
+            "config.streams",
+        )
         observations_value = _mapping(stream_value["observations"], "config.streams.observations")
         _exact(observations_value, {"mode", "include"}, "config.streams.observations")
         mode = _string(observations_value["mode"], "config.streams.observations.mode")
@@ -157,6 +170,12 @@ class RecordConfig:
                 encoding=encoding,
                 quality=quality,
             )
+        render_state_value = _mapping(stream_value["render_state"], "config.streams.render_state")
+        _exact(render_state_value, {"enabled", "rate_hz"}, "config.streams.render_state")
+        render_state = RenderStateSelection(
+            enabled=_bool(render_state_value["enabled"], "config.streams.render_state.enabled"),
+            rate_hz=_number(render_state_value["rate_hz"], "config.streams.render_state.rate_hz", 0.0, 240.0),
+        )
         streams = StreamsConfig(
             lifecycle=_bool(stream_value["lifecycle"], "config.streams.lifecycle"),
             events=_bool(stream_value["events"], "config.streams.events"),
@@ -164,6 +183,7 @@ class RecordConfig:
             observation_mode=mode,
             observations=MappingProxyType(observations),
             cameras=MappingProxyType(cameras),
+            render_state=render_state,
         )
 
         queues_value = _mapping(root["queues"], "config.queues")
@@ -314,5 +334,6 @@ __all__ = (
     "QueueConfig",
     "RecordConfig",
     "RecordConfigurationError",
+    "RenderStateSelection",
     "StreamsConfig",
 )

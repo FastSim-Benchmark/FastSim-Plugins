@@ -12,7 +12,7 @@
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
 `0.2.15` 将托管 Replay extra 对齐到 FastSim Core `>=0.1.0a21,<0.2`、Record `0.3.8` 和
-`fastsim-recording-format[images]==0.3.0`。它在 prepare 阶段严格校验 `fluid.emissions`，
+`fastsim-recording-format[images]==0.3.1`。它在 prepare 阶段严格校验 `fluid.emissions`，
 将批次重建为 Core 精确 replay envelope，并要求 `fluid.replay` 在 Runtime 启动前装载完整
 schedule。存在但为空的流也会装载 `()` 以关闭 live emitter；流缺失时保持旧行为。它还限制 recorded-preemption 活动 submission，
 让 teardown 共享一个绝对 deadline，保留失败清理句柄以便重试，并拒绝跨 generation reset 的 authored control。
@@ -39,7 +39,7 @@ binary minor 都属于 FSR v1。
 
 ```bash
 python -m pip install \
-  "fastsim-recording-format[images]==0.3.0" \
+  "fastsim-recording-format[images]==0.3.1" \
   "fastsim-plugin-replay==0.2.15"
 ```
 

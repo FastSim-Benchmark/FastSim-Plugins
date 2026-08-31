@@ -25,6 +25,7 @@ def defaults() -> dict[str, object]:
             "control": True,
             "observations": {"mode": "all_numeric", "include": {}},
             "cameras": {},
+            "render_state": {"enabled": False, "rate_hz": 30.0},
         },
         "queues": {
             "critical": {"max_items": 4096, "max_bytes": 67_108_864, "overload": "fail_run"},
@@ -43,6 +44,19 @@ def test_frozen_manifest_defaults_project_to_runtime_config() -> None:
     assert config.streams.observation_mode == "all_numeric"
     assert config.queues[LaneName.CRITICAL].overload is OverloadPolicy.FAIL_RUN
     assert config.finalize.requested_timeout_s == 60.0
+    assert config.streams.render_state.enabled is False
+    assert config.streams.render_state.rate_hz == 30.0
+
+
+@pytest.mark.parametrize("rate_hz", [True, 0, -1, 240.1, float("nan"), "30"])
+def test_render_state_rate_has_a_finite_240_hz_hard_cap(rate_hz: object) -> None:
+    value = defaults()
+    streams = value["streams"]
+    assert isinstance(streams, dict)
+    streams["render_state"] = {"enabled": True, "rate_hz": rate_hz}
+
+    with pytest.raises(RecordConfigurationError, match=r"render_state\.rate_hz"):
+        RecordConfig.from_mapping(value)
 
 
 def test_camera_encoding_defaults_to_jpeg_quality_92_and_png_rejects_quality() -> None:
@@ -182,7 +196,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "c428c9c5eff44ed831b26bd265d1bcd34e710a1e96bde52781cfe52a7e962887"
+    assert digest == "daee02e3fec9ef53dd498c533347a295eca4f959ba1c23f97382bccb263fe393"
     assert previous_current_digest == "ff35d56edcbdb3347894c6e67e93a7b97896b3e72a852829683001ce7fe1ab48"
     assert latest_stable_digest == "00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0"
     assert previous_stable_digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
@@ -249,6 +263,7 @@ def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:
         "media",
         "observations",
         "run.lifecycle",
+        {"service": "render.state.capture", "when": {"equals": True, "path": "streams.render_state.enabled"}},
     )
 
 
@@ -390,6 +405,7 @@ def test_catalog_compiles_as_the_explicit_ordered_capture_owner(tmp_path: Path) 
                         "streams": {
                             "observations": {"mode": "none"},
                             "cameras": {},
+                            "render_state": {"enabled": True},
                         }
                     },
                 }
@@ -400,5 +416,7 @@ def test_catalog_compiles_as_the_explicit_ordered_capture_owner(tmp_path: Path) 
     assert record_without_observations["requirements"]["recording_sources"] == [
         "control.audit",
         "event.subscribe",
+        "render.state.capture",
         "run.lifecycle",
     ]
+    assert "render.state.capture" in record_without_observations["requirements"]["services"]

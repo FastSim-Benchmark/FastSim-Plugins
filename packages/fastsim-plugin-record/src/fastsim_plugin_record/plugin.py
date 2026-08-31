@@ -34,17 +34,26 @@ from .pumps import (
     SOURCE_LIFECYCLE,
     SOURCE_MEDIA,
     SOURCE_OBSERVATIONS,
+    SOURCE_RENDER_STATE,
     CapturePump,
     ControlTranslator,
+    EventTranslator,
     FailureLatch,
     FluidTranslator,
     MediaTranslator,
     ObservationChannelTranslator,
+    RenderStateTranslator,
+    ReplayProvenanceTracker,
     TerminalCutTracker,
-    translate_event,
     translate_lifecycle,
 )
-from .streams import control_streams, fluid_emission_stream, lifecycle_stream, plugin_event_stream
+from .streams import (
+    control_streams,
+    fluid_emission_stream,
+    lifecycle_stream,
+    plugin_event_stream,
+    render_state_stream,
+)
 from .worker import RecordWorker, WriterSummary
 
 _SERVICE_IDS = {
@@ -56,6 +65,7 @@ _SERVICE_IDS = {
     "run.output": "fastsim.run.output@1",
     "observations": "fastsim.observations@1",
     "media": "fastsim.media@1",
+    "render.state.capture": "fastsim.render-state.capture@1",
 }
 
 
@@ -75,6 +85,7 @@ class RecordPlugin:
         self._stream_lanes: dict[str, BoundedLane] = {}
         self._worker: RecordWorker | None = None
         self._observation_translator: ObservationChannelTranslator | None = None
+        self._replay_provenance: ReplayProvenanceTracker | None = None
         self._pumps: list[CapturePump] = []
         self._subscriptions: list[Any] = []
         self._failures = FailureLatch()
@@ -122,6 +133,11 @@ class RecordPlugin:
             manifest_service = self._require_service(context, "run.manifest")
             output = self._require_service(context, "run.output")
             fluid = self._require_service(context, "fluid.audit") if "fluid.audit" in context.services else None
+            render_state = (
+                self._require_service(context, "render.state.capture")
+                if config.streams.render_state.enabled
+                else None
+            )
             media = self._require_service(context, "media") if "media" in context.services else None
             media_descriptors = () if media is None else tuple(media.descriptors)
             encoded_media_channels = frozenset(
@@ -129,6 +145,8 @@ class RecordPlugin:
             )
             manifest_value = manifest_service.get()
             manifest = _manifest_mapping(manifest_value)
+            replay_provenance = ReplayProvenanceTracker(manifest)
+            self._replay_provenance = replay_provenance
             capture_plan = build_observation_capture_plan(
                 config,
                 manifest,
@@ -170,6 +188,14 @@ class RecordPlugin:
                     capacity=critical_config.max_items,
                 )
                 self._subscriptions.append(fluid_subscription)
+            render_state_subscription = None
+            if render_state is not None:
+                self._tracker.enable_render_state()
+                render_state_subscription = render_state.subscribe(
+                    capacity=critical_config.max_items,
+                    rate_hz=config.streams.render_state.rate_hz,
+                )
+                self._subscriptions.append(render_state_subscription)
             observation_subscription = None
             if observations is not None:
                 observation_subscription = observations.subscribe_channels(
@@ -204,7 +230,11 @@ class RecordPlugin:
             write_lease = transaction.open_stream()
             self._write_lease = write_lease
 
-            streams = self._build_streams(capture_plan, fluid_enabled=fluid_subscription is not None)
+            streams = self._build_streams(
+                capture_plan,
+                fluid_enabled=fluid_subscription is not None,
+                render_state_enabled=render_state_subscription is not None,
+            )
             lanes = self._build_lanes(config, streams)
             worker = RecordWorker(
                 lease=write_lease,
@@ -238,7 +268,7 @@ class RecordPlugin:
                 self._pump(
                     SOURCE_EVENTS,
                     event_subscription,
-                    translate_event,
+                    EventTranslator(replay_provenance),
                     capacity_items=critical_config.max_items,
                     max_item_bytes=1_048_576,
                 ),
@@ -249,6 +279,16 @@ class RecordPlugin:
                         SOURCE_FLUID,
                         fluid_subscription,
                         FluidTranslator(),
+                        capacity_items=critical_config.max_items,
+                        max_item_bytes=None,
+                    )
+                )
+            if render_state_subscription is not None:
+                pumps.append(
+                    self._pump(
+                        SOURCE_RENDER_STATE,
+                        render_state_subscription,
+                        RenderStateTranslator(),
                         capacity_items=critical_config.max_items,
                         max_item_bytes=None,
                     )
@@ -340,7 +380,7 @@ class RecordPlugin:
                 self._stop_stage = "worker_finalize_request"
                 worker.request_finalize(
                     last_record_sequence=cut.record_sequence,
-                    completion={"status": _completion_status(reason), "stop_reason": reason.value},
+                    completion=self._footer_completion(reason),
                 )
                 self._stop_stage = "wait_written"
                 if not await _wait_predicate(lambda: worker.wait_written(0.0), _remaining(deadline)):
@@ -537,10 +577,13 @@ class RecordPlugin:
         capture_plan: ObservationCapturePlan,
         *,
         fluid_enabled: bool = False,
+        render_state_enabled: bool = False,
     ) -> tuple[StreamSpec, ...]:
         streams: list[StreamSpec] = [lifecycle_stream(), plugin_event_stream(), *control_streams()]
         if fluid_enabled:
             streams.append(fluid_emission_stream())
+        if render_state_enabled:
+            streams.append(render_state_stream())
         streams.extend(capture_plan.streams)
         return tuple(streams)
 
@@ -685,6 +728,16 @@ class RecordPlugin:
                 "lifecycle_snapshot": portable_diagnostic(lifecycle_snapshot),
             },
         }
+
+    def _footer_completion(self, reason: PluginStopReason) -> Mapping[str, object]:
+        result: dict[str, object] = {
+            "status": _completion_status(reason),
+            "stop_reason": reason.value,
+        }
+        provenance = self._replay_provenance
+        if provenance is not None and provenance.value is not None:
+            result["replay"] = provenance.value
+        return MappingProxyType(result)
 
     async def _cleanup_prepare_failure(self) -> None:
         for pump in self._pumps:

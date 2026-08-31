@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 
+from fastsim.config.codecs import load_config_file
+from fastsim.config.registry import ComponentManifest
 from fastsim.plugins import PluginFactoryDescriptor
 
 from fastsim_plugin_replay.catalog import component_index
@@ -44,7 +46,7 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
     older_digest = hashlib.sha256(older_manifest.read_bytes()).hexdigest()
     first_managed_digest = hashlib.sha256(first_managed_manifest.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest.read_bytes()).hexdigest()
-    assert digest == "8ff56a18b6e39e23d496ac9ebe5d8d91a13b751f19be747a74796d28b03d15a8"
+    assert digest == "ede4e24ca3028a97ede16804db134f7b2cd7e2af88a38f3207d576cd25e5c9eb"
     assert current_manifest_archive_digest == "ac3f70dedbdf0a270bb5347edb3fed3c6fef60e2c2f4618fdfe658164dffde3d"
     assert previous_current_digest == "f38f3ed849197ed58d9e478743524cc9aec4a05957215cf90dd30700299aa316"
     assert current_archive_digest == "67b09b1baa7dc7b4a97bb3631df31307320c2d7780470ad17cae6b9b09081712"
@@ -109,7 +111,22 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
         "run.manifest",
     ):
         assert service in manifest_text
-    assert "optional: [fluid.replay]" in manifest_text
+    assert "service: fluid.replay" in manifest_text
+    assert "service: render.state.apply" in manifest_text
+    assert "when: {path: mode, equals: render}" in manifest_text
+
+    parsed = load_config_file(manifest)
+    component = ComponentManifest.from_mapping(
+        parsed.data,
+        source=manifest.resolve().as_uri(),
+        provider="fastsim-plugin-replay",
+    )
+    services = component.semantics["plugin"]["services"]
+    assert {item["service"] for item in services["required"] if not isinstance(item, str)} == {
+        "control",
+        "control.targets",
+        "render.state.apply",
+    }
 
 
 def test_factory_descriptor_is_the_exact_core_spi_value() -> None:

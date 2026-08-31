@@ -35,6 +35,14 @@ FLUID_EMISSION_KIND = "fluid.emissions"
 FLUID_AUDIT_SCHEMA_ID = "fastsim-fluid-audit/1"
 FLUID_REPLAY_SERVICE_ID = "fastsim.fluid.replay@1"
 
+RENDER_STATE_STREAM_ID = "render.state"
+RENDER_STATE_SCHEMA_ID = "fastsim-render-state-frame/1"
+RENDER_STATE_AUDIT_SCHEMA_ID = "fastsim-recorded-render-state/1"
+RENDER_STATE_MEDIA_TYPE = "application/vnd.fastsim.render-state"
+RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v1"
+RENDER_STATE_KIND = "render.state"
+RENDER_STATE_APPLY_SERVICE_ID = "fastsim.render-state.apply@1"
+
 MAX_INPUT_BYTES_HARD = 1 << 40
 
 __all__ = (
@@ -66,5 +74,12 @@ __all__ = (
     "PLUGIN_VERSION",
     "RESULT_KIND",
     "RESULT_SCHEMA_ID",
+    "RENDER_STATE_KIND",
+    "RENDER_STATE_AUDIT_SCHEMA_ID",
+    "RENDER_STATE_APPLY_SERVICE_ID",
+    "RENDER_STATE_MEDIA_TYPE",
+    "RENDER_STATE_PAYLOAD_CODEC",
+    "RENDER_STATE_SCHEMA_ID",
+    "RENDER_STATE_STREAM_ID",
     "TERMINAL_SEMANTIC_CUT",
 )

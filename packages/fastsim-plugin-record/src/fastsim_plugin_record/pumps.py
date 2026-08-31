@@ -6,6 +6,7 @@ import math
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from fastsim.api.recording import TerminalSemanticCut
@@ -32,6 +33,7 @@ from .streams import (
     LIFECYCLE_STREAM_ID,
     OBSERVATION_NUMERIC_STREAM_ID,
     PLUGIN_EVENT_STREAM_ID,
+    RENDER_STATE_STREAM_ID,
 )
 
 SOURCE_LIFECYCLE = "lifecycle"
@@ -40,6 +42,7 @@ SOURCE_EVENTS = "events"
 SOURCE_OBSERVATIONS = "observations"
 SOURCE_MEDIA = "media"
 SOURCE_FLUID = "fluid"
+SOURCE_RENDER_STATE = "render_state"
 OBSERVATION_CHANNEL_ENVELOPE_SCHEMA = "fastsim.observation-channel-envelope/v2"
 OBSERVATION_CHANNEL_BARRIER_SCHEMA = "fastsim.observation-channel-generation-barrier/v2"
 
@@ -68,6 +71,7 @@ class PumpEmission:
             SOURCE_OBSERVATIONS,
             SOURCE_MEDIA,
             SOURCE_FLUID,
+            SOURCE_RENDER_STATE,
         }:
             raise ValueError("PumpEmission source is invalid")
         if type(self.source_sequence) is not int or self.source_sequence < 1:
@@ -111,6 +115,60 @@ class FailureLatch:
         self._event.set()
 
 
+class ReplayProvenanceTracker:
+    """Latch authenticated Replay source provenance for the output FSR footer."""
+
+    def __init__(self, manifest: Mapping[str, Any]) -> None:
+        plugins = manifest.get("plugins", ())
+        self._instances = frozenset(
+            item.get("instance")
+            for item in plugins
+            if isinstance(item, Mapping)
+            and item.get("identity") == "plugin://fastsim/replay"
+            and type(item.get("instance")) is str
+        )
+        self._value: Mapping[str, str] | None = None
+        self._lock = threading.Lock()
+
+    def observe(self, value: object) -> None:
+        if getattr(value, "local_topic", None) != "prepared":
+            return
+        if getattr(value, "publisher_instance", None) not in self._instances:
+            return
+        payload = getattr(value, "payload", None)
+        if not isinstance(payload, Mapping) or payload.get("schema") != "fastsim-replay-provenance/1":
+            return
+        mode = payload.get("mode")
+        source_sha256 = payload.get("source_fsr_sha256")
+        if mode not in {"render", "resimulate"} or not _sha256(source_sha256):
+            raise RuntimeError("Replay prepared event contains invalid source provenance")
+        selected = MappingProxyType(
+            {
+                "mode": cast(str, mode),
+                "schema": "fastsim-replay-provenance/1",
+                "source_fsr_sha256": cast(str, source_sha256),
+            }
+        )
+        with self._lock:
+            if self._value is not None and self._value != selected:
+                raise RuntimeError("Replay source provenance changed within one recording")
+            self._value = selected
+
+    @property
+    def value(self) -> Mapping[str, str] | None:
+        with self._lock:
+            return self._value
+
+
+class EventTranslator:
+    def __init__(self, provenance: ReplayProvenanceTracker) -> None:
+        self._provenance = provenance
+
+    def __call__(self, value: object) -> PumpEmission:
+        self._provenance.observe(value)
+        return translate_event(value)
+
+
 class TerminalCutTracker:
     def __init__(self) -> None:
         self._latest = {
@@ -131,6 +189,14 @@ class TerminalCutTracker:
             if self._cut is not None or SOURCE_FLUID in self._latest:
                 raise RuntimeError("fluid source must be enabled exactly once before the terminal cut")
             self._latest[SOURCE_FLUID] = 0
+
+    def enable_render_state(self) -> None:
+        """Add the optional render-state source before any pump can publish."""
+
+        with self._lock:
+            if self._cut is not None or SOURCE_RENDER_STATE in self._latest:
+                raise RuntimeError("render-state source must be enabled exactly once before the terminal cut")
+            self._latest[SOURCE_RENDER_STATE] = 0
 
     @property
     def cut(self) -> TerminalSemanticCut | None:
@@ -185,6 +251,7 @@ class TerminalCutTracker:
                         "observation_sequence": cut.observation_sequence,
                         "media_sequence": getattr(cut, "media_sequence", 0),
                         "fluid_audit_sequence": getattr(cut, "fluid_audit_sequence", 0),
+                        "render_state_sequence": getattr(cut, "render_state_sequence", 0),
                     }
                 ),
             }
@@ -438,6 +505,46 @@ class FluidTranslator:
             },
         )
         return PumpEmission(capture, SOURCE_FLUID, audit_sequence)
+
+
+class RenderStateTranslator:
+    """Retain one immutable Core render-state envelope for writer-side zlib encoding."""
+
+    def __call__(self, value: object) -> PumpEmission:
+        if isinstance(value, PumpEmission):
+            return value
+        record_sequence = _positive(
+            getattr(value, "record_sequence", None),
+            "render-state record_sequence",
+        )
+        source_sequence = _positive(getattr(value, "sequence", None), "render-state sequence")
+        generation = _positive(getattr(value, "generation", None), "render-state generation")
+        tick = _nonnegative(getattr(value, "sim_tick", None), "render-state tick")
+        sim_time = _optional_nonnegative_float(getattr(value, "sim_time_s", None))
+        if sim_time is None:
+            raise RuntimeError("render-state simulation time is unavailable")
+        schema_version = getattr(value, "schema_version", None)
+        if schema_version != "fastsim-recorded-render-state/1":
+            raise RuntimeError("render-state envelope has an incompatible schema_version")
+        estimated = _positive(
+            getattr(value, "estimated_size_bytes", None),
+            "render-state estimated_size_bytes",
+        )
+        capture = CaptureItem(
+            stream_id=RENDER_STATE_STREAM_ID,
+            record_sequence=record_sequence,
+            source_sequence=source_sequence,
+            generation=generation,
+            tick=tick,
+            sim_time_s=sim_time,
+            payload=ImmutableEnvelope(value),
+            estimated_size_bytes=estimated,
+            attributes={
+                "audit_schema_version": schema_version,
+                "estimated_size_bytes": estimated,
+            },
+        )
+        return PumpEmission(capture, SOURCE_RENDER_STATE, source_sequence)
 
 
 @dataclass(frozen=True, slots=True)
@@ -917,6 +1024,10 @@ def translate_lifecycle(value: object) -> PumpEmission:
             details.get("last_fluid_audit_sequence", 0),
             "cut last_fluid_audit_sequence",
         )
+        render_state_sequence = _nonnegative(
+            details.get("last_render_state_sequence", 0),
+            "cut last_render_state_sequence",
+        )
         try:
             terminal = TerminalSemanticCut(
                 run_id=run_id,
@@ -927,20 +1038,33 @@ def translate_lifecycle(value: object) -> PumpEmission:
                 observation_sequence=observation_sequence,
                 media_sequence=media_sequence,
                 fluid_audit_sequence=fluid_audit_sequence,
+                render_state_sequence=render_state_sequence,  # type: ignore[call-arg]
             )
         except TypeError:
-            # Core before the additive fluid fence remains usable only when no
-            # fluid source contributed to this recording.
-            if fluid_audit_sequence != 0:
-                raise RuntimeError("FastSim Core lacks the required fluid terminal fence") from None
-            terminal = TerminalSemanticCut(
-                run_id=run_id,
-                record_sequence=cut_record_sequence,
-                lifecycle_sequence=lifecycle_sequence,
-                control_audit_sequence=control_audit_sequence,
-                plugin_event_sequence=plugin_event_sequence,
-                observation_sequence=observation_sequence,
-            )
+            if render_state_sequence != 0:
+                raise RuntimeError("FastSim Core lacks the required render-state terminal fence") from None
+            try:
+                terminal = TerminalSemanticCut(
+                    run_id=run_id,
+                    record_sequence=cut_record_sequence,
+                    lifecycle_sequence=lifecycle_sequence,
+                    control_audit_sequence=control_audit_sequence,
+                    plugin_event_sequence=plugin_event_sequence,
+                    observation_sequence=observation_sequence,
+                    media_sequence=media_sequence,
+                    fluid_audit_sequence=fluid_audit_sequence,
+                )
+            except TypeError:
+                if fluid_audit_sequence != 0:
+                    raise RuntimeError("FastSim Core lacks the required fluid terminal fence") from None
+                terminal = TerminalSemanticCut(
+                    run_id=run_id,
+                    record_sequence=cut_record_sequence,
+                    lifecycle_sequence=lifecycle_sequence,
+                    control_audit_sequence=control_audit_sequence,
+                    plugin_event_sequence=plugin_event_sequence,
+                    observation_sequence=observation_sequence,
+                )
     capture = CaptureItem(
         LIFECYCLE_STREAM_ID,
         record_sequence,
@@ -993,6 +1117,7 @@ def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
         SOURCE_OBSERVATIONS: cut.observation_sequence,
         SOURCE_MEDIA: getattr(cut, "media_sequence", 0),
         SOURCE_FLUID: getattr(cut, "fluid_audit_sequence", 0),
+        SOURCE_RENDER_STATE: getattr(cut, "render_state_sequence", 0),
     }
     return targets[source]
 
@@ -1204,6 +1329,10 @@ def _optional_nonnegative_float(value: object) -> float | None:
     return float(value)
 
 
+def _sha256(value: object) -> bool:
+    return type(value) is str and len(value) == 64 and all(character in "0123456789abcdef" for character in value)
+
+
 __all__ = (
     "SOURCE_CONTROL",
     "SOURCE_EVENTS",
@@ -1211,14 +1340,18 @@ __all__ = (
     "SOURCE_LIFECYCLE",
     "SOURCE_MEDIA",
     "SOURCE_OBSERVATIONS",
+    "SOURCE_RENDER_STATE",
     "CapturePump",
     "ControlTranslator",
+    "EventTranslator",
     "FailureLatch",
     "FluidTranslator",
     "MediaTranslator",
     "ObservationChannelTranslator",
     "ObservationTranslator",
     "PumpEmission",
+    "RenderStateTranslator",
+    "ReplayProvenanceTracker",
     "Subscription",
     "TerminalCutTracker",
     "TerminalSemanticCut",
