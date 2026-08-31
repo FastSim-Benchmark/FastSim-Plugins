@@ -29,7 +29,7 @@ class RuntimePackage:
     entry_point_value: str
     factory: object
     version: str = "0.1.0"
-    fastsim_requirement: str = "fastsim==0.1.0a12"
+    fastsim_requirement: str = "fastsim==0.1.0a20"
     required_services: tuple[str, ...] = ("control", "control.targets")
     scenario_behavior: dict[str, object] | None = None
     expected_config: dict[str, object] | None = None
@@ -166,6 +166,36 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
     root_configuration = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "project" not in root_configuration
     assert "build-system" not in root_configuration
+
+
+def test_minimal_template_tracks_current_public_release_matrix() -> None:
+    expected_dependencies = [
+        "fastsim==0.1.0a20",
+        "fastsim-control-producer-kit==0.2.8",
+    ]
+    template = tomllib.loads((ROOT / "templates" / "minimal-control-plugin" / "pyproject.toml").read_text())
+    assert template["project"]["dependencies"] == expected_dependencies
+
+    for path in (
+        ROOT / "README.md",
+        ROOT / "README.zh-CN.md",
+        ROOT / "docs" / "adding-a-plugin.md",
+        ROOT / "docs" / "adding-a-plugin.zh-CN.md",
+        ROOT / "templates" / "minimal-control-plugin" / "README.md",
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert "0.1.0a20" in text, path
+        assert "0.2.8" in text, path
+        assert "fastsim==0.1.0a12" not in text, path
+        assert "fastsim-control-producer-kit==0.2.6" not in text, path
+
+    for path in (
+        ROOT / "docs" / "adding-a-plugin.md",
+        ROOT / "docs" / "adding-a-plugin.zh-CN.md",
+    ):
+        text = path.read_text(encoding="utf-8")
+        for requirement in expected_dependencies:
+            assert f'"{requirement}"' in text, path
 
 
 def _manifest_sha256(package: RuntimePackage) -> str:

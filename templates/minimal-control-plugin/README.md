@@ -4,6 +4,10 @@ This directory is a buildable lifecycle-only template. It proves package
 metadata, component discovery, factory construction, and managed lifecycle; it
 does not emit control commands.
 
+The checked-in template is pinned to the repository's validated development
+pair: FastSim Core `0.1.0a20` and FastSim Control Producer Kit `0.2.8`. Update
+both pins together when the root compatibility matrix advances.
+
 Before using it as a real plugin:
 
 1. copy it under `packages/fastsim-plugin-<name>` or into an independent repo;

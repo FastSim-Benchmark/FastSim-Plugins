@@ -448,6 +448,9 @@ To add an official plugin, use:
 - [添加插件 — 简体中文](docs/adding-a-plugin.zh-CN.md)
 - [Minimal control-source template](templates/minimal-control-plugin)
 
+The checked-in template is aligned with the validated release workspace and
+pins FastSim Core `0.1.0a20` together with Control Producer Kit `0.2.8`.
+
 Project-specific and community plugins may live in independent repositories. They
 use the same installed discovery and runtime contracts as official packages.
 

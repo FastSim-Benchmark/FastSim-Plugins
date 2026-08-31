@@ -422,6 +422,9 @@ python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
 - [Add a plugin — English](docs/adding-a-plugin.md)
 - [最小控制源模板](templates/minimal-control-plugin)
 
+当前提交的模板与已验证发布工作区保持一致，同时锁定 FastSim Core
+`0.1.0a20` 与 Control Producer Kit `0.2.8`。
+
 项目专用和社区插件可以使用独立仓库；它们与官方包使用相同的安装发现和运行时契约。
 
 ## 验证范围与限制

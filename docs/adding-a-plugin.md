@@ -47,7 +47,10 @@ factory entry point. Helper libraries must publish neither.
 name = "fastsim-plugin-example"
 version = "0.1.0"
 requires-python = ">=3.11,<3.13"
-dependencies = ["fastsim==0.1.0a12"]
+dependencies = [
+  "fastsim==0.1.0a20",
+  "fastsim-control-producer-kit==0.2.8",
+]
 
 [project.entry-points."fastsim.components"]
 "fastsim.example" = "fastsim_plugin_example.catalog:component_index"
@@ -59,6 +62,12 @@ dependencies = ["fastsim==0.1.0a12"]
 The entry-point name (`fastsim.example`), Python value, distribution name, and
 version are provenance. They must exactly match the component manifest and the
 factory descriptor.
+
+The official template exact-pins the currently validated Core and Producer Kit
+pair so a copied skeleton is reproducible. Keep the two pins aligned with the
+root compatibility matrix. A separately released plugin may declare tested,
+bounded compatibility ranges instead, but must keep an upper bound below the
+next breaking release line.
 
 The catalog function returns a packaged path and performs no runtime import:
 

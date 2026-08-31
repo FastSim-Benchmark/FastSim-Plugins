@@ -44,7 +44,10 @@ packages/fastsim-plugin-example/
 name = "fastsim-plugin-example"
 version = "0.1.0"
 requires-python = ">=3.11,<3.13"
-dependencies = ["fastsim==0.1.0a12"]
+dependencies = [
+  "fastsim==0.1.0a20",
+  "fastsim-control-producer-kit==0.2.8",
+]
 
 [project.entry-points."fastsim.components"]
 "fastsim.example" = "fastsim_plugin_example.catalog:component_index"
@@ -55,6 +58,10 @@ dependencies = ["fastsim==0.1.0a12"]
 
 entry point 名称（`fastsim.example`）、Python 路径、发行包名和版本共同构成来源
 身份，必须与组件 Manifest 和工厂描述符完全一致。
+
+官方模板精确锁定当前已验证的 Core 与 Producer Kit 组合，保证复制出的骨架可复现。
+升级时应让这两个版本与根 README 的兼容矩阵保持一致。独立发布的插件也可以声明
+经过测试的有界兼容范围，但上界必须低于下一条破坏性版本线。
 
 Catalog 函数只返回包内静态路径，不应导入运行时代码：
 
