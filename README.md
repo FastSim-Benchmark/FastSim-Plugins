@@ -57,7 +57,6 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-plugin-server` | `0.8.3` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, deformable state, and visualization interface |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
 | `fastsim-plugin-visualizer` | `0.1.0` | Simulator-native overlays, planning-geometry inspection, live metrics, and task-event visualization |
-| `fastsim-plugin-liquid` | `0.1.1` | Declarative reservoirs, world/link-bound outlets, gravity-pour triggers, and validated on-demand emitter control |
 | `fastsim-plugin-mcp` | `0.2.3` | Optional MCP stdio gateway with setup, configuration launch, debug bundles, IK, visualization, screenshots, and control |
 | `fastsim-plugin-tui` | `0.1.2` | Independent responsive terminal workstation for Server lifecycle, scene, camera, control, plugins, logs, operations, and metrics |
 | `fastsim-kinematics-solver-spi` | `0.1.0` | Backend-neutral FK/IK provider contracts, cancellation, failure semantics, and capability discovery |
@@ -79,7 +78,6 @@ or central registration table is required.
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | optional `kinematics` extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
 | Visualizer `0.1.0` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | not required |
-| Liquid `0.1.1` | `>=3.11,<3.13` | `>=0.1.0a20,<0.2` | not required |
 | MCP Gateway `0.2.3` | `>=3.11,<3.13` | Server `>=0.8.3,<0.9` with optional kinematics extras | not required |
 | TUI Workstation `0.1.2` | `>=3.11,<3.13` | Server `0.8.x` public HTTP/WebSocket contract | not required |
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | not required | not required |
@@ -468,7 +466,6 @@ use the same installed discovery and runtime contracts as official packages.
   acceptance used a configured 1280x720 scene camera rather than desktop capture.
 - Model/Teleop `0.2.8` and conformance `0.1.8` are validated with Core `0.1.0a20`.
 - Mission `0.1.12` requires Core `>=0.1.0a20,<0.2` and Producer Kit `>=0.2.8,<0.3`.
-- Liquid `0.1.1` requires Core `>=0.1.0a20,<0.2`; its counters prove visual emission, not measured receiver volume.
 - Portable IK `0.1.0` is collision-free local DLS, not a production global or collision-aware planner.
 - The quick-start robot is compile-time metadata, not a physical asset.
 - Support for a simulator, model runtime, physical device, planner, or asset is

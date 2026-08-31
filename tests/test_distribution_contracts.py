@@ -17,6 +17,31 @@ from fastsim_plugin_teleop.factory import plugin_factory as teleop_factory
 
 ROOT = Path(__file__).resolve().parents[1]
 
+DISTRIBUTION_RELEASES = {
+    "fastsim-control-producer-kit": "0.2.8",
+    "fastsim-control-source-conformance": "0.1.8",
+    "fastsim-control-source-spi": "0.1.0",
+    "fastsim-kinematics-solver-portable": "0.1.0",
+    "fastsim-kinematics-solver-spi": "0.1.0",
+    "fastsim-model-adapter-spi": "0.1.0",
+    "fastsim-model-reference-remote": "0.1.8",
+    "fastsim-model-transport-spi": "0.1.0",
+    "fastsim-plugin-interactive-debug": "0.1.3",
+    "fastsim-plugin-mcp": "0.2.3",
+    "fastsim-plugin-mission": "0.1.12",
+    "fastsim-plugin-model": "0.2.8",
+    "fastsim-plugin-record": "0.3.7",
+    "fastsim-plugin-replay": "0.2.14",
+    "fastsim-plugin-server": "0.8.3",
+    "fastsim-plugin-teleop": "0.2.8",
+    "fastsim-plugin-tui": "0.1.2",
+    "fastsim-plugin-visualizer": "0.1.0",
+    "fastsim-recording-format": "0.3.0",
+    "fastsim-teleop-driver-spi": "0.1.0",
+    "fastsim-teleop-mapping-spi": "0.1.0",
+    "fastsim-teleop-virtual-reference": "0.1.8",
+}
+
 
 @dataclass(frozen=True)
 class RuntimePackage:
@@ -138,34 +163,35 @@ RUNTIME_PACKAGES = (
 
 
 def test_repository_root_is_not_an_aggregate_distribution() -> None:
-    expected = {
-        "fastsim-control-producer-kit",
-        "fastsim-control-source-spi",
-        "fastsim-control-source-conformance",
-        "fastsim-kinematics-solver-portable",
-        "fastsim-kinematics-solver-spi",
-        "fastsim-model-adapter-spi",
-        "fastsim-model-reference-remote",
-        "fastsim-model-transport-spi",
-        "fastsim-recording-format",
-        "fastsim-plugin-record",
-        "fastsim-plugin-replay",
-        "fastsim-plugin-interactive-debug",
-        "fastsim-plugin-liquid",
-        "fastsim-plugin-mcp",
-        "fastsim-plugin-server",
-        "fastsim-plugin-tui",
-        "fastsim-plugin-visualizer",
-        "fastsim-teleop-driver-spi",
-        "fastsim-teleop-mapping-spi",
-        "fastsim-teleop-virtual-reference",
-        *(package.directory for package in RUNTIME_PACKAGES),
-    }
+    expected = set(DISTRIBUTION_RELEASES)
     actual = {path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")}
     assert actual == expected
+    assert len(actual) == 22
     root_configuration = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "project" not in root_configuration
     assert "build-system" not in root_configuration
+
+
+def test_distribution_versions_and_readme_inventories_are_current() -> None:
+    actual = {}
+    for path in (ROOT / "packages").glob("*/pyproject.toml"):
+        project = tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+        actual[project["name"]] = project["version"]
+    assert actual == DISTRIBUTION_RELEASES
+
+    for path in (ROOT / "README.md", ROOT / "README.zh-CN.md"):
+        text = path.read_text(encoding="utf-8")
+        for distribution, version in DISTRIBUTION_RELEASES.items():
+            assert f"| `{distribution}` | `{version}` |" in text, path
+        removed_distribution = "fastsim-plugin-" + "liquid"
+        assert removed_distribution not in text, path
+
+
+def test_removed_liquid_distribution_has_no_current_release_entry_point() -> None:
+    removed_distribution = "fastsim-plugin-" + "liquid"
+    assert not (ROOT / "packages" / removed_distribution).exists()
+    root_pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f"packages/{removed_distribution}/src" not in root_pyproject
 
 
 def test_minimal_template_tracks_current_public_release_matrix() -> None:
