@@ -105,9 +105,10 @@ Mission pushes the context into the Task-owned `UniSolverSession`, then calls
 the selected `fastsim_navigation` Hybrid A* backend. A successful
 `NavigationPath` is converted from world poses to the manifest-declared
 embedded-base `(m, m, rad)` joints and time-parameterized as a multi-frame
-`ControlTrack`. The speed limits and `motion_duration_s` establish a minimum
-per-segment interval. Mission reads the runtime-effective cadence from the
-public target descriptor's `max_command_rate_hz` and privately computes
+`ControlTrack`. The fixed Mission reference-track limits of `5.0 m/s`
+translation and `3.0 rad/s` yaw, together with `motion_duration_s`, establish a
+minimum per-segment interval. Mission reads the runtime-effective cadence from
+the public target descriptor's `max_command_rate_hz` and privately computes
 `ceil(minimum_interval * rate) / rate`. This small calculation is Mission
 implementation policy, not a public FastSim helper, a backend rate, or a YAML
 field. The final uniform `index * dt` timeline is checked against

@@ -82,9 +82,10 @@ planning 与 handoff 之间有界的 capture noise，且只属于 moving robot f
 Mission 把 context 推入 Task 持有的 `UniSolverSession`，再调用所选
 `fastsim_navigation` Hybrid A* backend。成功返回的 `NavigationPath` 会从 world pose
 转换为 Manifest 声明的 embedded-base `(m, m, rad)` joints，并进行时间参数化，形成
-多帧 `ControlTrack`。速度上限与 `motion_duration_s` 共同确定每段最小间隔；Mission
-从公共 target descriptor 的 `max_command_rate_hz` 读取运行时有效 cadence，并在内部
-计算 `ceil(minimum_interval * rate) / rate`。这个小型计算属于 Mission 实现策略，不是
+多帧 `ControlTrack`。Mission 固定的参考轨迹平移上限 `5.0 m/s`、偏航角速度上限
+`3.0 rad/s` 与 `motion_duration_s` 共同确定每段最小间隔；Mission 从公共 target descriptor
+的 `max_command_rate_hz` 读取运行时有效 cadence，并在内部计算
+`ceil(minimum_interval * rate) / rate`。这个小型计算属于 Mission 实现策略，不是
 FastSim 公共 helper、backend rate 或 YAML 字段。最终统一的 `index * dt` timeline 会在
 量化后再与 `motion_timeout_s` 比较。
 

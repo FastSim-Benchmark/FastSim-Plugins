@@ -99,9 +99,10 @@ scale 会 fail closed，避免静默引入 shear。这些策略不会修改 Fast
 
 Mission 把这些不可变值推入选中的 `fastsim_navigation` session，并调用 Hybrid A*
 规划器。返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
-压缩成一个 base-joint target。segment 速度上限与 `motion_duration_s` 共同确定最小
-间隔；Mission 从公共 target descriptor 读取 `max_command_rate_hz`，并在内部把间隔向上
-取整为 cadence 的整数倍，不依赖公共 cadence helper，也不需要新增时序配置。
+压缩成一个 base-joint target。Mission 固定的参考轨迹平移上限 `5.0 m/s`、偏航角速度
+上限 `3.0 rad/s` 与 `motion_duration_s` 共同确定最小间隔；Mission 从公共 target
+descriptor 读取 `max_command_rate_hz`，并在内部把间隔向上取整为 cadence 的整数倍，
+不依赖公共 cadence helper，也不需要新增时序配置。
 
 规划与 debug 生成完成后，Mission 获取 fresh collision-aware handoff capture（`C1`），
 立即调用公共标准 strict revalidation。成功后得到 validated `C2` capture 与一次性公共

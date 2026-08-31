@@ -136,10 +136,11 @@ capture (`C1`) and immediately calls the public standard strict
 `PlanningSubmissionHandle`. Mission re-anchors from `C2`, validates the complete
 path on the original `C0` costmap, and uses its immutable-payload cache plus the
 public `C2` batch lease for a focused `C0`-to-`C2` delta check over the actual
-submission path. Segment timing uses the public target descriptor's
-`max_command_rate_hz`, with Mission privately rounding the minimum interval
-upward to an integer cadence multiple; there is no cadence helper or timing
-field in the public contract.
+submission path. Mission applies fixed reference-track speed limits of
+`5.0 m/s` translation and `3.0 rad/s` yaw. Segment timing uses those limits and
+the public target descriptor's `max_command_rate_hz`, with Mission privately
+rounding the minimum interval upward to an integer cadence multiple; there is
+no cadence helper or timing field in the public contract.
 
 Only current focused evidence is sealed into an exact `ControlChunk` bound to
 the `C2` dependency and observation, then submitted directly through the public

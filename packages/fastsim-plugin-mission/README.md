@@ -118,7 +118,8 @@ do not change the FastSim, UniRoboSim, solver, or YAML contracts.
 Mission pushes those immutable values into the selected `fastsim_navigation`
 session and calls its Hybrid A* planner. The returned `NavigationPath` becomes a
 time-parameterized, multi-frame `ControlTrack`; it is not collapsed into one
-base-joint target. Segment speed limits and `motion_duration_s` establish a
+base-joint target. The fixed Mission reference-track limits of `5.0 m/s`
+translation and `3.0 rad/s` yaw, together with `motion_duration_s`, establish a
 minimum interval. Mission reads `max_command_rate_hz` from the public target
 descriptor and privately rounds the interval upward to an integer cadence
 multiple; no public cadence helper or new timing field is required.

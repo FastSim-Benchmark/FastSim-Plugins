@@ -1117,10 +1117,10 @@ def test_profile_forces_collision_capture_and_drives_world_solver_multiframe_con
         )
         assert client.control_calls[0][0] is admission
         assert evidence_call_state == [(1, False)]
-        assert client.control_calls[0][1] == pytest.approx(0.8)
+        assert client.control_calls[0][1] == pytest.approx(0.08)
         assert client.control_calls[0][2:] == ((_ROBOT_ENTITY_ID,), True, 30.0)
         assert len(client.timelines) == 1
-        assert client.timelines[0] == pytest.approx((0.0, 0.8, 1.6))
+        assert client.timelines[0] == pytest.approx((0.0, 0.08, 0.16))
         assert len(builder.revalidation_calls) == 1
         revalidation_call = builder.revalidation_calls[0]
         assert revalidation_call | {"base_world": None} == {
@@ -1175,7 +1175,7 @@ def test_profile_forces_collision_capture_and_drives_world_solver_multiframe_con
         assert planned[0]["submission_timed_path_sha256"] == mission_module._sha256_json(
             tuple(zip(client.timelines[0], client.paths[0], strict=True))
         )
-        assert planned[0]["submission_duration_s"] == pytest.approx(1.6)
+        assert planned[0]["submission_duration_s"] == pytest.approx(0.16)
         assert len(planned[0]["submission_navigation_path_sha256"]) == 64
         assert planned[0]["stage"] == "control_admitted"
         assert planned[0]["waypoint_count"] == 3
@@ -2480,7 +2480,6 @@ def test_navigation_handoff_timeout_closes_planning_and_submission_captures(
         solver = _SolverSession(_path)
         _install_runtime(monkeypatch, builder=builder, solver=solver, client=client)
         monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
-        monkeypatch.setattr(mission_module, "_NAVIGATION_MAX_LINEAR_SPEED_M_S", 10.0)
         events = _Events()
         lifecycle = _Lifecycle()
         config = _config()
@@ -2966,8 +2965,8 @@ def test_planned_navigation_yaw_is_unwrapped_for_linear_joint_control() -> None:
         (wrapped[0], wrapped[1]),
         max_command_rate_hz=100.0,
     )
-    assert continuous_timeline == pytest.approx((0.0, 0.2, 0.4))
-    assert wrapped_timeline[-1] > 6.0
+    assert continuous_timeline == pytest.approx((0.0, 0.05, 0.1))
+    assert wrapped_timeline == pytest.approx((0.0, 2.09))
 
 
 def test_navigation_timeline_quantizes_to_public_control_cadence_and_exact_physics_grid() -> None:
@@ -2981,7 +2980,7 @@ def test_navigation_timeline_quantizes_to_public_control_cadence_and_exact_physi
     )
 
     assert timeline_s == pytest.approx((0.0, 0.1))
-    assert timeline_s[1] >= raw_interval
+    assert timeline_s[1] >= raw_interval / mission_module._NAVIGATION_MAX_ANGULAR_SPEED_RAD_S
     track = ControlTrack(
         track_id="navigation-cadence-regression",
         resource=ActuatorResource(EntityId(_ROBOT_ENTITY_ID), ResourceGroupId("mobile_base")),
@@ -3003,9 +3002,26 @@ def test_navigation_timeline_quantizes_to_public_control_cadence_and_exact_physi
     assert compiled.due_tick_offsets == (0, 12)
 
 
+@pytest.mark.parametrize(
+    "path",
+    (
+        ((0.0, 0.0, 0.0), (5.0, 0.0, 0.0)),
+        ((0.0, 0.0, 0.0), (0.0, 0.0, 3.0)),
+    ),
+)
+def test_navigation_timeline_enforces_mission_speed_limits(
+    path: tuple[tuple[float, float, float], tuple[float, float, float]],
+) -> None:
+    plugin = plugin_factory().create(_binding(config=_config()))
+
+    timeline_s = plugin._planned_navigation_timeline(path, max_command_rate_hz=60.0)
+
+    assert timeline_s == pytest.approx((0.0, 1.0))
+
+
 def test_navigation_timeline_checks_timeout_after_quantization_and_rejects_invalid_cadence() -> None:
     config = _config()
-    config["motion_duration_s"] = 0.08
+    config["motion_duration_s"] = 0.09
     config["motion_timeout_s"] = 0.09
     plugin = plugin_factory().create(_binding(config=config))
     path = ((0.0, 0.0, 0.0), (0.0, 0.0, math.radians(5.0)))
