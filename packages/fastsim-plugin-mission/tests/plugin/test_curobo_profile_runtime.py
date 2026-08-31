@@ -20,7 +20,15 @@ from fastsim.control import (
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
-from fastsim_plugin_mission.task.motions import JointMotion, MotionKind, PoseMotion
+from fastsim_plugin_mission.task.actions import validate_action
+from fastsim_plugin_mission.task.config import ActionConfig, ActionType
+from fastsim_plugin_mission.task.motions import (
+    AttachmentConfig,
+    AttachmentOperation,
+    JointMotion,
+    MotionKind,
+    PoseMotion,
+)
 from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
 from fastsim_plugin_mission.task.solver import (
     TaskSolverBackend,
@@ -28,7 +36,11 @@ from fastsim_plugin_mission.task.solver import (
     TaskSolverRole,
 )
 from fastsim_plugin_mission.task.unisolver import (
+    CollisionElement,
+    CollisionLink,
+    CollisionObject,
     CollisionWorld,
+    Cuboid,
     FrameId,
     JointTrajectory,
     MotionPlanResult,
@@ -46,6 +58,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     LinkPoseFact,
     SimulationAlignmentFacts,
     WorldCollisionSphere,
+    WorldMeshProjection,
     WorldPose,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
@@ -220,6 +233,7 @@ def _projection(
     source: RobotAlignmentSource,
     *,
     carrier_yaw: float = math.pi - 1.0e-8,
+    collision_world: CollisionWorld | None = None,
 ) -> CuroboCaptureProjection:
     frame = FrameId("frame.world")
     root_quaternion = _yaw_quaternion_wxyz(carrier_yaw)
@@ -230,17 +244,35 @@ def _projection(
     )
     identity = AlignmentIdentity(frame.value, source.model_sha256, source.joint_layout_sha256)
     root_pose = WorldPose(_ROOT_POSITION_M, root_quaternion)
+    world = collision_world or CollisionWorld.empty(frame, revision=7)
+    collision_ids = tuple(
+        sorted(
+            collision.collision_id
+            for item in world.objects
+            for link in item.links
+            for collision in link.collisions
+        )
+    )
+    obstacle_meshes = tuple(
+        WorldMeshProjection(
+            collision_id,
+            "a" * 64,
+            ((0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.0, 0.1, 0.0)),
+            ((0, 1, 2),),
+        )
+        for collision_id in collision_ids
+    )
     simulation = SimulationAlignmentFacts(
         identity=identity,
         joint_state_sha256="d" * 64,
         solver_root_world_pose=root_pose,
         link_world_poses=(LinkPoseFact("base_link", root_pose),),
         sphere_templates=source.sphere_templates,
-        expected_obstacle_ids=(),
-        obstacle_meshes=(),
+        expected_obstacle_ids=collision_ids,
+        obstacle_meshes=obstacle_meshes,
     )
     return CuroboCaptureProjection(
-        CollisionWorld.empty(frame, revision=7),
+        world,
         root,
         RobotAttachmentState.empty("robots.arm", revision=7),
         simulation,
@@ -252,8 +284,26 @@ def _projection(
 def _curobo_facts(
     source: RobotAlignmentSource,
     root_pose: WorldPose,
+    simulation: SimulationAlignmentFacts | None = None,
+    disabled_collision_ids: frozenset[str] = frozenset(),
 ) -> CuroboAlignmentFacts:
     identity = AlignmentIdentity("frame.world", source.model_sha256, source.joint_layout_sha256)
+    expected = () if simulation is None else simulation.expected_obstacle_ids
+    admitted = tuple(
+        collision_id
+        for collision_id in expected
+        if collision_id not in disabled_collision_ids
+    )
+    excluded = tuple(
+        collision_id
+        for collision_id in expected
+        if collision_id in disabled_collision_ids
+    )
+    source_meshes = (
+        {}
+        if simulation is None
+        else {item.geometry_id: item for item in simulation.obstacle_meshes}
+    )
     return CuroboAlignmentFacts(
         identity=identity,
         joint_state_sha256="d" * 64,
@@ -267,9 +317,9 @@ def _curobo_facts(
                 0.1,
             ),
         ),
-        obstacle_meshes=(),
-        admitted_obstacle_ids=(),
-        excluded_obstacle_ids=(),
+        obstacle_meshes=tuple(source_meshes[item] for item in admitted),
+        admitted_obstacle_ids=admitted,
+        excluded_obstacle_ids=excluded,
     )
 
 
@@ -591,7 +641,14 @@ class _SolverSession:
     def capture_arm_alignment_facts(self, profile, request, simulation):
         self.calls.append("capture_alignment_facts")
         self.alignment_requests.append((profile, request, simulation))
-        return SolverOk(_curobo_facts(self.source, self.root_pose))
+        return SolverOk(
+            _curobo_facts(
+                self.source,
+                self.root_pose,
+                simulation,
+                request.collision_policy.disabled_collision_ids,
+            )
+        )
 
 
 class _BaseAxisTrajectorySolverSession(_SolverSession):
@@ -646,6 +703,70 @@ def _target(
         descriptor=descriptor,
         spawn_xyz_m=(0.0, 0.0, 0.0),
         spawn_yaw=0.0,
+    )
+
+
+def _grasp_collision_world(*, target_has_geometry: bool = True) -> CollisionWorld:
+    frame = FrameId("frame.world")
+    target_links = (
+        (
+            CollisionLink(
+                "objects.mug::base",
+                (
+                    CollisionElement(
+                        "mug/collision/handle",
+                        Cuboid((0.04, 0.02, 0.04)),
+                    ),
+                    CollisionElement(
+                        "mug/collision/body",
+                        Cuboid((0.08, 0.08, 0.12)),
+                    ),
+                ),
+            ),
+        )
+        if target_has_geometry
+        else ()
+    )
+    target = CollisionObject(
+        "objects.mug",
+        Pose(frame, (0.6, 0.0, 0.8), (1.0, 0.0, 0.0, 0.0)),
+        target_links,
+    )
+    counter = CollisionObject(
+        "objects.counter",
+        Pose(frame, (0.0, 0.0, 0.7), (1.0, 0.0, 0.0, 0.0)),
+        (
+            CollisionLink(
+                "objects.counter::base",
+                (
+                    CollisionElement(
+                        "counter/collision/top",
+                        Cuboid((1.0, 1.0, 0.1)),
+                    ),
+                ),
+            ),
+        ),
+    )
+    return CollisionWorld(frame, 7, (target, counter))
+
+
+def _profiled_pose_motion(name: str) -> PoseMotion:
+    return PoseMotion(
+        name,
+        MotionKind.POSE,
+        "arm",
+        PoseConfig(
+            PoseSource.INLINE,
+            PoseFrame.WORLD,
+            (
+                PoseEntry(
+                    "candidate",
+                    (0.6, 0.0, 0.8),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
+            ),
+        ),
+        solver_profile="left_curobo",
     )
 
 
@@ -738,6 +859,347 @@ async def _configured_plugin(
     plugin._events = _Events()
     plugin._visualization = _Visualization()
     return plugin, target, lease, service, solver
+
+
+def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, _lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+        )
+        projection = _projection(
+            solver.source,
+            collision_world=_grasp_collision_world(),
+        )
+
+        async def capture_projection(*_args, **_kwargs):
+            return projection
+
+        monkeypatch.setattr(
+            mission_module,
+            "capture_curobo_projection",
+            capture_projection,
+        )
+        motion = _profiled_pose_motion("pre_grasp")
+
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+            pose_candidates=motion.pose.data,
+        )
+
+        request = solver.requests[0][1]
+        alignment_request = solver.alignment_requests[0][1]
+        assert request.collision_policy.disabled_collision_ids == frozenset()
+        assert alignment_request.collision_policy == request.collision_policy
+        assert outcome.postprocess_payload is not None
+        assert outcome.postprocess_payload["collision_policy"][
+            "disabled_collision_id_count"
+        ] == 0
+        sample = next(
+            payload
+            for topic, payload in plugin._events.events
+            if topic == "mission.curobo.alignment.sample"
+        )
+        assert sample["excluded_obstacle_ids"] == ()
+        assert sample["admitted_obstacle_ids"] == (
+            "counter/collision/top",
+            "mug/collision/body",
+            "mug/collision/handle",
+        )
+
+    asyncio.run(scenario())
+
+
+def test_world_frame_profiled_grasp_uses_attach_target_only_through_alignment_and_plan(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, _lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+        )
+        source_world = _grasp_collision_world()
+        projection = _projection(
+            solver.source,
+            collision_world=source_world,
+        )
+
+        async def capture_projection(*_args, **_kwargs):
+            return projection
+
+        monkeypatch.setattr(
+            mission_module,
+            "capture_curobo_projection",
+            capture_projection,
+        )
+        motion = _profiled_pose_motion("grasp")
+        close = JointMotion(
+            "close",
+            MotionKind.JOINTS,
+            "arm",
+            {"gripper_leader": -0.7},
+            attachment=AttachmentConfig(
+                AttachmentOperation.ATTACH,
+                "mug",
+                "right_gripper_center",
+            ),
+        )
+        action = ActionConfig(
+            "acquire",
+            ActionType.ACQUIRE,
+            "arm",
+            (motion, close),
+        )
+        validate_action(action)
+        plugin._attachment_entity_ids = {"mug": "objects.mug"}
+        plugin._pose_entity_ids = {}
+        grasp_collision_entity_id = plugin._grasp_collision_entity_id(
+            action,
+            motion,
+        )
+        assert grasp_collision_entity_id == "objects.mug"
+        expected = frozenset(
+            {"mug/collision/body", "mug/collision/handle"}
+        )
+
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+            pose_candidates=motion.pose.data,
+            grasp_collision_entity_id=grasp_collision_entity_id,
+        )
+
+        request = solver.requests[0][1]
+        alignment_request = solver.alignment_requests[0][1]
+        assert request.collision_policy.disabled_collision_ids == expected
+        assert alignment_request.collision_policy == request.collision_policy
+        assert solver.contexts[0][1].collision_world is source_world
+        assert {
+            collision.collision_id
+            for item in source_world.objects
+            for link in item.links
+            for collision in link.collisions
+        } == {
+            "counter/collision/top",
+            "mug/collision/body",
+            "mug/collision/handle",
+        }
+        sample = next(
+            payload
+            for topic, payload in plugin._events.events
+            if topic == "mission.curobo.alignment.sample"
+        )
+        assert sample["admitted_obstacle_ids"] == ("counter/collision/top",)
+        assert sample["excluded_obstacle_ids"] == (
+            "mug/collision/body",
+            "mug/collision/handle",
+        )
+        evidence = {
+            "schema_version": "fastsim-mission-collision-policy/1",
+            "scope": "request_only",
+            "disabled_collision_id_count": 2,
+            "disabled_collision_ids_sample": (
+                "mug/collision/body",
+                "mug/collision/handle",
+            ),
+            "disabled_collision_ids_sample_truncated": False,
+            "disabled_collision_ids_sha256": mission_module._sha256_json(
+                ("mug/collision/body", "mug/collision/handle")
+            ),
+        }
+        assert outcome.postprocess_payload is not None
+        assert outcome.postprocess_payload["collision_policy"] == evidence
+        capture = next(
+            payload
+            for topic, payload in plugin._events.events
+            if topic == "mission.curobo.capture.completed"
+        )
+        assert capture["schema_version"] == "fastsim-mission-curobo-capture/5"
+        assert capture["collision_policy"] == evidence
+
+    asyncio.run(scenario())
+
+
+def test_object_frame_grasp_target_binding_rejects_mismatched_alias() -> None:
+    plugin = plugin_factory().create(_binding())
+    plugin._pose_entity_ids = {"other": "objects.other"}
+    plugin._attachment_entity_ids = {"mug": "objects.mug"}
+    grasp_pose = PoseConfig(
+        PoseSource.INLINE,
+        PoseFrame.OBJECT,
+        (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
+        object="other",
+    )
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", grasp_pose)
+    close = JointMotion(
+        "close",
+        MotionKind.JOINTS,
+        "arm",
+        {"gripper_leader": -0.7},
+        attachment=AttachmentConfig(
+            AttachmentOperation.ATTACH,
+            "mug",
+            "right_gripper_center",
+        ),
+    )
+    action = ActionConfig(
+        "acquire",
+        ActionType.ACQUIRE,
+        "arm",
+        (grasp, close),
+    )
+
+    with pytest.raises(
+        mission_module.PluginContractError,
+        match="differs from attachment object",
+    ):
+        plugin._grasp_collision_entity_id(action, grasp)
+
+
+def test_profiled_grasp_plan_failure_reports_exact_request_collision_policy(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, _lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+        )
+        projection = _projection(
+            solver.source,
+            collision_world=_grasp_collision_world(),
+        )
+
+        async def capture_projection(*_args, **_kwargs):
+            return projection
+
+        monkeypatch.setattr(
+            mission_module,
+            "capture_curobo_projection",
+            capture_projection,
+        )
+        failure_solver = _MotionPlanFailureSolverSession(
+            solver.source,
+            solver.root_pose,
+            MotionPlanResult(PlanStatus.INFEASIBLE),
+        )
+        plugin._solver_session = failure_solver
+        motion = _profiled_pose_motion("grasp")
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match="failed with status infeasible",
+        ):
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=2,
+                pose_candidates=motion.pose.data,
+                grasp_collision_entity_id="objects.mug",
+            )
+
+        payload = plugin._events.events[-1][1]
+        assert plugin._events.events[-1][0] == "mission.curobo.plan.failed"
+        assert payload["schema_version"] == (
+            "fastsim-mission-curobo-plan-failure/2"
+        )
+        assert payload["collision_policy"] == {
+            "schema_version": "fastsim-mission-collision-policy/1",
+            "scope": "request_only",
+            "disabled_collision_id_count": 2,
+            "disabled_collision_ids_sample": (
+                "mug/collision/body",
+                "mug/collision/handle",
+            ),
+            "disabled_collision_ids_sample_truncated": False,
+            "disabled_collision_ids_sha256": mission_module._sha256_json(
+                ("mug/collision/body", "mug/collision/handle")
+            ),
+        }
+
+    asyncio.run(scenario())
+
+
+def test_grasp_collision_policy_fails_closed_for_missing_ambiguous_or_empty_target() -> None:
+    source = _alignment_source()
+    missing = _projection(source, collision_world=_grasp_collision_world())
+    with pytest.raises(
+        mission_module.PluginContractError,
+        match="exactly one collision object; found 0",
+    ):
+        mission_module.MissionPlugin._grasp_collision_policy(
+            missing,
+            "objects.missing",
+        )
+
+    empty = _projection(
+        source,
+        collision_world=_grasp_collision_world(target_has_geometry=False),
+    )
+    with pytest.raises(
+        mission_module.PluginContractError,
+        match="has no collision IDs",
+    ):
+        mission_module.MissionPlugin._grasp_collision_policy(
+            empty,
+            "objects.mug",
+        )
+
+    target = missing.collision_world.objects[0]
+    ambiguous = SimpleNamespace(
+        collision_world=SimpleNamespace(objects=(target, target)),
+    )
+    with pytest.raises(
+        mission_module.PluginContractError,
+        match="exactly one collision object; found 2",
+    ):
+        mission_module.MissionPlugin._grasp_collision_policy(
+            ambiguous,
+            "objects.mug",
+        )
+
+
+def test_grasp_target_binding_rejects_divergent_frozen_alias_entities() -> None:
+    plugin = plugin_factory().create(_binding())
+    plugin._pose_entity_ids = {"mug": "objects.mug"}
+    plugin._attachment_entity_ids = {"mug": "objects.other"}
+    grasp_pose = PoseConfig(
+        PoseSource.INLINE,
+        PoseFrame.OBJECT,
+        (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
+        object="mug",
+    )
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", grasp_pose)
+    close = JointMotion(
+        "close",
+        MotionKind.JOINTS,
+        "gripper",
+        {"gripper_leader": -0.7},
+        attachment=AttachmentConfig(
+            AttachmentOperation.ATTACH,
+            "mug",
+            "right_gripper_center",
+        ),
+    )
+    action = ActionConfig(
+        "acquire",
+        ActionType.ACQUIRE,
+        "arm",
+        (grasp, close),
+    )
+
+    with pytest.raises(
+        mission_module.PluginContractError,
+        match="different locked Scenario entities",
+    ):
+        plugin._grasp_collision_entity_id(action, grasp)
 
 
 @pytest.mark.parametrize(
@@ -862,7 +1324,15 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
             "complete_numeric_authority": False,
         }
         capture_payload = plugin._events.events[-1][1]
-        assert capture_payload["schema_version"] == "fastsim-mission-curobo-capture/3"
+        assert capture_payload["schema_version"] == "fastsim-mission-curobo-capture/5"
+        assert capture_payload["collision_policy"] == {
+            "schema_version": "fastsim-mission-collision-policy/1",
+            "scope": "request_only",
+            "disabled_collision_id_count": 0,
+            "disabled_collision_ids_sample": (),
+            "disabled_collision_ids_sample_truncated": False,
+            "disabled_collision_ids_sha256": mission_module._sha256_json(()),
+        }
         assert capture_payload["locked_position_model_bound"] is True
         assert capture_payload["carrier_mode"] == "frozen"
         assert capture_payload["physical_base_control_submission"] == "none"
@@ -1162,7 +1632,7 @@ def test_profiled_arm_records_non_carrier_velocity_without_recapture(
         assert event["attempt"] == 0
         assert event["locked_position_overlay_verified"] is True
         assert event["backend_reported_velocity_semantics"] == "diagnostic_only"
-        assert event["schema_version"] == "fastsim-mission-curobo-locked-state/3"
+        assert event["schema_version"] == "fastsim-mission-curobo-locked-state/4"
         assert event["locked_position_model_bound"] is True
         assert event["non_carrier_velocity_diagnostic_abs_tolerance_si_per_s"] == 1.0e-3
         assert event["non_carrier_velocity_diagnostic_outlier_joint_ids"] == (
@@ -1300,7 +1770,8 @@ def test_profiled_joint_plan_result_failure_publishes_json_safe_evidence_and_pre
         ]
         assert plugin._events.events[-1][0] == "mission.curobo.plan.failed"
         payload = plugin._events.events[-1][1]
-        assert payload["schema_version"] == "fastsim-mission-curobo-plan-failure/1"
+        assert payload["schema_version"] == "fastsim-mission-curobo-plan-failure/2"
+        assert payload["collision_policy"]["disabled_collision_id_count"] == 0
         assert payload["ordinal"] == 17
         assert payload["motion"] == "blocked-left"
         assert payload["solver_profile"] == "left_curobo"

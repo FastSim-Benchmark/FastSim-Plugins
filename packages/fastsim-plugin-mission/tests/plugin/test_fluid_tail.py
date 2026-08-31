@@ -1221,7 +1221,9 @@ async def test_execute_task_runs_fluid_motion_in_recipe_order(monkeypatch) -> No
             actor="arm",
             entity_id="robots.arm",
             group="arm",
+            joint_ids=("joint1", "joint2"),
             positions=(0.0, 0.0),
+            position_units=("rad", "rad"),
         )
     }
     monkeypatch.setattr(plugin, "_submit_captured_motion", submit)

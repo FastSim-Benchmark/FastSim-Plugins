@@ -39,6 +39,9 @@ from fastsim_plugin_mission.task.result import Err, Ok
 from fastsim_plugin_mission.task.unisolver import (
     ArmSolverModelDescriptor,
     ArmSolverReferenceLink,
+    FrameId,
+    JointState,
+    JointTrajectory,
     Transform,
 )
 from fastsim_plugin_mission.task.unisolver import Ok as SolverOk
@@ -58,25 +61,37 @@ def _action(*, attachment: bool = False) -> dict[str, object]:
         "name": "close",
         "type": "grasp" if not attachment else "acquire",
         "robot": "arm",
-        "motions": ({"close": close} if not attachment else {"pre_grasp": None, "grasp": _pose(), "close": close}),
+        "motions": (
+            {"close": close}
+            if not attachment
+            else {
+                "pre_grasp": None,
+                "grasp": _pose(object_alias="cube"),
+                "close": close,
+            }
+        ),
     }
 
 
-def _pose() -> dict[str, object]:
+def _pose(*, object_alias: str | None = None) -> dict[str, object]:
+    frame = "world" if object_alias is None else "object"
+    pose: dict[str, object] = {
+        "source": "inline",
+        "frame": frame,
+        "data": [
+            {
+                "name": "target",
+                "position": [0.0, 0.0, 0.0],
+                "quaternion": [1.0, 0.0, 0.0, 0.0],
+            }
+        ],
+    }
+    if object_alias is not None:
+        pose["object"] = object_alias
     return {
         "kind": "pose",
         "arm": "arm",
-        "pose": {
-            "source": "inline",
-            "frame": "world",
-            "data": [
-                {
-                    "name": "target",
-                    "position": [0.0, 0.0, 0.0],
-                    "quaternion": [1.0, 0.0, 0.0, 0.0],
-                }
-            ],
-        },
+        "pose": pose,
     }
 
 
@@ -310,6 +325,47 @@ def _navigation_descriptor() -> ControlTargetDescriptor:
     )
 
 
+_MOBILE_CARRIER_JOINTS = ("base_x", "base_y", "base_yaw")
+_RIGHT_ARM_JOINTS = tuple(f"right_joint{index}" for index in range(1, 8))
+_MOBILE_MANIPULATION_RIGHT_JOINTS = (*_MOBILE_CARRIER_JOINTS, *_RIGHT_ARM_JOINTS)
+
+
+def _mobile_manipulation_right_descriptor(
+    joint_names: tuple[str, ...] = _MOBILE_MANIPULATION_RIGHT_JOINTS,
+) -> ControlTargetDescriptor:
+    controller = "joint.passthrough@1"
+    axes = tuple(
+        ControlAxisDescriptor(
+            name,
+            ("m",) if name in _MOBILE_CARRIER_JOINTS[:2] else ("rad",),
+        )
+        for name in joint_names
+    )
+    spaces = tuple(
+        ControlCommandSpaceDescriptor(
+            command_space,
+            (controller,),
+            axes,
+            "forbidden",
+            None,
+            None,
+            {},
+            unit_rule="exact",
+        )
+        for command_space in ("joint.position@1", "joint.trajectory_point@1")
+    )
+    return ControlTargetDescriptor(
+        "arm",
+        "robots.arm",
+        "mobile_manipulation_right",
+        (controller,),
+        (ControlControllerExecutionDescriptor(controller, ("hold",), True),),
+        tuple(space.command_space_id for space in spaces),
+        spaces,
+        100.0,
+    )
+
+
 class _NavigationTargets:
     service_id = CONTROL_TARGET_SERVICE_ID
     descriptors = (_navigation_descriptor(),)
@@ -319,6 +375,50 @@ class _NavigationTargets:
         if (descriptor.binding_role, descriptor.resource_group) == (binding_role, resource_group):
             return descriptor
         raise KeyError((binding_role, resource_group))
+
+
+def _production_shaped_mobile_targets(
+    joint_ids: tuple[str, ...] = _MOBILE_MANIPULATION_RIGHT_JOINTS,
+) -> SimpleNamespace:
+    mobile_base = replace(
+        _navigation_descriptor(),
+        binding_role="arm",
+        entity_id="robots.arm",
+        resource_group="mobile_base",
+    )
+    return SimpleNamespace(
+        descriptors=(mobile_base, _mobile_manipulation_right_descriptor(joint_ids)),
+    )
+
+
+def _mobile_manipulation_action() -> dict[str, object]:
+    action = _action()
+    close = action["motions"]["close"]
+    close["arm"] = "mobile_manipulation_right"
+    close["solver_profile"] = "arm_solver"
+    close["joints"] = {"right_joint1": 0.25}
+    return action
+
+
+def _planned_carrier_plugin():
+    return plugin_factory().create(
+        _binding(
+            config={
+                "solvers": {
+                    "arm_solver": {
+                        "backend": "curobo",
+                        "role": "arm",
+                        "config": {
+                            "robot_config": {"robot_cfg": {}},
+                            "planned_carrier": True,
+                            "world_filter_radius": 3.0,
+                            "publish_model_descriptor": True,
+                        },
+                    }
+                }
+            }
+        )
+    )
 
 
 class _Control:
@@ -484,7 +584,7 @@ def test_pose_solver_profile_is_admitted_for_curobo_v2_pose_mapping() -> None:
 
 
 def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
-    grasp = _pose()
+    grasp = _pose(object_alias="cube")
     grasp["solver_profile"] = "left_curobo"
     lift = _pose()
     lift["solver_profile"] = "left_curobo"
@@ -649,7 +749,7 @@ def test_arm_solver_model_joint_layout_must_exactly_match_the_control_group() ->
         plugin._validate_arm_solver_targets(admitted.value, session, _Targets())
 
 
-def test_arm_solver_model_cannot_include_manifest_declared_base_axes() -> None:
+def test_arm_solver_model_requires_explicit_planned_carrier_for_base_axes() -> None:
     action = _action()
     action["motions"]["close"]["solver_profile"] = "arm_solver"
     action["motions"]["close"]["joints"] = {"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0}
@@ -679,9 +779,288 @@ def test_arm_solver_model_cannot_include_manifest_declared_base_axes() -> None:
         joint_names=("base_x", "base_y", "base_yaw"),
         reference_links=(ArmSolverReferenceLink("base_link", Transform()),),
     )
-    session = SimpleNamespace(arm_model_descriptor=lambda _profile: SolverOk(model))
+    session = SimpleNamespace(
+        arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_locked_joint_positions=lambda _profile: SolverOk(()),
+    )
 
-    with pytest.raises(PluginContractError, match="must not plan or command base axes"):
+    with pytest.raises(PluginContractError, match=r"must explicitly enable config\.planned_carrier"):
+        plugin._validate_arm_solver_targets(admitted.value, session, targets)
+
+
+def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> None:
+    action = _mobile_manipulation_action()
+    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    assert isinstance(admitted, Ok)
+    targets = _production_shaped_mobile_targets()
+    mobile_base, mobile_manipulation = targets.descriptors
+    assert mobile_base.resource_group == "mobile_base"
+    assert mobile_base.embedded_base_joints is not None
+    assert mobile_base.embedded_base_joints.physical_joint_names == _MOBILE_CARRIER_JOINTS
+    assert mobile_manipulation.resource_group == "mobile_manipulation_right"
+    assert mobile_manipulation.embedded_base_joints is None
+    assert tuple(axis.name for axis in mobile_manipulation.command_spaces[0].axes) == (
+        _MOBILE_MANIPULATION_RIGHT_JOINTS
+    )
+    plugin = _planned_carrier_plugin()
+    plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
+        admitted.value,
+        targets,
+        _Scenario("run-mission", "a" * 64).get(ScenarioSection.SCENE),
+        require_locked_positions=False,
+    )
+    model = ArmSolverModelDescriptor(
+        model_id="mobile-arm",
+        model_sha256="b" * 64,
+        root_link="base_link",
+        joint_names=(*_MOBILE_CARRIER_JOINTS, *_RIGHT_ARM_JOINTS),
+        reference_links=(ArmSolverReferenceLink("base_link", Transform()),),
+    )
+    session = SimpleNamespace(
+        arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_locked_joint_positions=lambda _profile: SolverOk((("gripper_joint", -0.7),)),
+    )
+
+    plugin._validate_arm_solver_targets(admitted.value, session, targets)
+
+    assert plugin._planned_carrier_joints == {
+        ("arm_solver", "arm", "mobile_manipulation_right"): _MOBILE_CARRIER_JOINTS
+    }
+
+    target = plugin._targets["arm", "mobile_manipulation_right"]
+    overlapping = replace(
+        target,
+        group="overlapping_base",
+        joint_ids=_MOBILE_CARRIER_JOINTS,
+        positions=(0.0, 0.0, 0.0),
+        position_units=("m", "m", "rad"),
+    )
+    plugin._targets["arm", "overlapping_base"] = overlapping
+    final_positions = (0.1, -0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+    plugin._commit_target_positions(target, final_positions)
+    assert overlapping.positions == (0.1, -0.2, 0.3)
+
+    start = JointState(
+        "robots.arm",
+        FrameId("frame.world"),
+        model.joint_names,
+        (0.0,) * 10,
+        revision=1,
+    )
+    trajectory = JointTrajectory(
+        FrameId("frame.world"),
+        model.joint_names,
+        ((0.0,) * 10, (0.05, -0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5), final_positions),
+        dt=0.1,
+    )
+    plugin._validate_profiled_arm_trajectory(
+        trajectory,
+        target=target,
+        start=start,
+        goal=None,
+        solver_profile="arm_solver",
+        planned_carrier_joint_ids=_MOBILE_CARRIER_JOINTS,
+        tolerance=1.0e-5,
+    )
+    stationary_state = JointState(
+        "robots.arm",
+        FrameId("frame.world"),
+        model.joint_names,
+        trajectory.position[0],
+        velocity=(0.0,) * 10,
+        revision=2,
+    )
+    c0_evidence = plugin._planned_carrier_stationary_evidence(
+        stationary_state,
+        target,
+        _MOBILE_CARRIER_JOINTS,
+        phase="C0",
+    )
+    c1_evidence = plugin._planned_carrier_stationary_evidence(
+        stationary_state,
+        target,
+        _MOBILE_CARRIER_JOINTS,
+        phase="C1",
+    )
+    moving_carrier_state = JointState(
+        "robots.arm",
+        FrameId("frame.world"),
+        model.joint_names,
+        trajectory.position[0],
+        velocity=(0.0, 1.1e-3, 0.0, *((0.0,) * 7)),
+        revision=2,
+    )
+    with pytest.raises(PluginContractError, match="C1 capture requires a stationary base"):
+        plugin._planned_carrier_stationary_evidence(
+            moving_carrier_state,
+            target,
+            _MOBILE_CARRIER_JOINTS,
+            phase="C1",
+        )
+    missing_velocity_state = JointState(
+        "robots.arm",
+        FrameId("frame.world"),
+        model.joint_names,
+        trajectory.position[0],
+        revision=2,
+    )
+    with pytest.raises(PluginContractError, match="C0 capture omitted physical joint velocity"):
+        plugin._planned_carrier_stationary_evidence(
+            missing_velocity_state,
+            target,
+            _MOBILE_CARRIER_JOINTS,
+            phase="C0",
+        )
+    observation = ControlObservationRef(
+        "run-mission",
+        1,
+        10,
+        0.5,
+        1,
+        1,
+        "fastsim-observation/1",
+    )
+    revalidation = SimpleNamespace(
+        result=SimpleNamespace(
+            dependency=WorldDependencyStamp(1, "scene-1", "collision-1"),
+            validated_observation_ref=observation,
+        ),
+        validated_at=SimpleNamespace(run_id="run-mission", generation=1),
+        provenance_details={"capture_id": "capture-1"},
+    )
+    locked_evidence = mission_module._LockedJointCaptureEvidence(
+        joint_ids=("gripper_joint",),
+        overlay_positions=(-0.7,),
+        positions=(-0.7,),
+        velocities=(0.0,),
+        position_units=("rad",),
+        state_sha256="c" * 64,
+        carrier_joint_ids=(),
+        carrier_position_units=(),
+        carrier_state_sha256=None,
+        non_carrier_velocity_diagnostic_outlier_joint_ids=(),
+    )
+    handoff_evidence = mission_module._LockedJointHandoffEvidence(
+        elapsed_s=0.01,
+        projection_horizon_s=0.1,
+        position_abs_tolerance_si=1.0e-5,
+        maximum_position_drift_si=0.0,
+        maximum_observed_secant_drift_rate_si_per_s=0.0,
+        maximum_projected_position_envelope_si=0.0,
+        outlier_joint_ids=(),
+        evidence_sha256="d" * 64,
+    )
+    chunk = plugin._arm_control_chunk(
+        SimpleNamespace(session_id="session-1"),
+        revalidation,
+        target=target,
+        trajectory=trajectory,
+        solver_profile="arm_solver",
+        locked_evidence=locked_evidence,
+        locked_handoff_evidence=handoff_evidence,
+        planned_carrier_c0_evidence=c0_evidence,
+        planned_carrier_c1_evidence=c1_evidence,
+        ordinal=1,
+        attempt=0,
+    )
+
+    assert len(chunk.tracks) == 1
+    track = chunk.tracks[0]
+    assert track.resource.entity_id.value == "robots.arm"
+    assert track.resource.group.value == "mobile_manipulation_right"
+    assert len(track.frames) == len(trajectory.position)
+    assert tuple(frame.axes for frame in track.frames) == (model.joint_names,) * len(trajectory.position)
+    assert tuple(frame.units for frame in track.frames) == (target.position_units,) * len(trajectory.position)
+    assert tuple(frame.values for frame in track.frames) == trajectory.position
+    assert all(len(frame.axes) == len(frame.values) == len(frame.units) == 10 for frame in track.frames)
+    assert chunk.provenance.details["physical_base_control_submission"] == "atomic_with_arm"
+
+    invalid_yaw = JointTrajectory(
+        FrameId("frame.world"),
+        model.joint_names,
+        ((0.0,) * 10, (0.1, -0.2, math.pi + 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+        dt=0.1,
+    )
+    with pytest.raises(PluginContractError, match="periodic branch or complete turn"):
+        plugin._validate_profiled_arm_trajectory(
+            invalid_yaw,
+            target=target,
+            start=start,
+            goal=None,
+            solver_profile="arm_solver",
+            planned_carrier_joint_ids=_MOBILE_CARRIER_JOINTS,
+            tolerance=1.0e-5,
+        )
+
+
+@pytest.mark.parametrize(
+    ("joint_ids", "expected"),
+    (
+        (("base_x", "base_y", *_RIGHT_ARM_JOINTS), "partial planned-carrier"),
+        (("base_y", "base_x", "base_yaw", *_RIGHT_ARM_JOINTS), "planned-carrier layout"),
+        (_RIGHT_ARM_JOINTS, "effective model contains no embedded-base axes"),
+    ),
+)
+def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
+    joint_ids: tuple[str, ...],
+    expected: str,
+) -> None:
+    admitted = admit_behavior_task(
+        freeze({"task": [_mobile_manipulation_action()]}),
+        task_name="mission",
+    )
+    assert isinstance(admitted, Ok)
+    targets = _production_shaped_mobile_targets(joint_ids)
+    plugin = _planned_carrier_plugin()
+    plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
+        admitted.value,
+        targets,
+        _Scenario("run-mission", "a" * 64).get(ScenarioSection.SCENE),
+        require_locked_positions=False,
+    )
+    model = ArmSolverModelDescriptor(
+        model_id="invalid-mobile-arm",
+        model_sha256="b" * 64,
+        root_link="base_link",
+        joint_names=joint_ids,
+        reference_links=(ArmSolverReferenceLink("base_link", Transform()),),
+    )
+    session = SimpleNamespace(
+        arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_locked_joint_positions=lambda _profile: SolverOk(()),
+    )
+
+    with pytest.raises(PluginContractError, match=expected):
+        plugin._validate_arm_solver_targets(admitted.value, session, targets)
+
+
+def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
+    admitted = admit_behavior_task(
+        freeze({"task": [_mobile_manipulation_action()]}),
+        task_name="mission",
+    )
+    assert isinstance(admitted, Ok)
+    targets = _production_shaped_mobile_targets()
+    plugin = _planned_carrier_plugin()
+    plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
+        admitted.value,
+        targets,
+        _Scenario("run-mission", "a" * 64).get(ScenarioSection.SCENE),
+        require_locked_positions=False,
+    )
+    model = ArmSolverModelDescriptor(
+        model_id="locked-mobile-arm",
+        model_sha256="b" * 64,
+        root_link="base_link",
+        joint_names=(*_MOBILE_CARRIER_JOINTS, *_RIGHT_ARM_JOINTS),
+        reference_links=(ArmSolverReferenceLink("base_link", Transform()),),
+    )
+    session = SimpleNamespace(
+        arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_locked_joint_positions=lambda _profile: SolverOk((("base_yaw", 0.0),)),
+    )
+
+    with pytest.raises(PluginContractError, match="cannot both plan and lock embedded-base axes"):
         plugin._validate_arm_solver_targets(admitted.value, session, targets)
 
 

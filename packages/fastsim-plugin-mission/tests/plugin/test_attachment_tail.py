@@ -347,7 +347,15 @@ def _prepared_tail(
     plugin._client = client
     plugin._events = events
     plugin._attachment_entity_ids = {"cube": "objects.cube"}
-    target = SimpleNamespace(actor="arm", entity_id="robots.arm", group="arm")
+    plugin._pose_entity_ids = {"cube": "objects.cube"}
+    target = SimpleNamespace(
+        actor="arm",
+        entity_id="robots.arm",
+        group="arm",
+        joint_ids=("finger",),
+        positions=(0.5,),
+        position_units=("rad",),
+    )
     return plugin, service, client, events, target
 
 
@@ -726,22 +734,25 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
         target.positions = (0.5,)
         plugin._targets = {("arm", "arm"): target}
 
-        def pose_motion() -> dict[str, object]:
+        def pose_motion(*, object_alias: str | None = None) -> dict[str, object]:
+            pose: dict[str, object] = {
+                "source": "inline",
+                "frame": "world" if object_alias is None else "object",
+                "data": [
+                    {
+                        "name": "target",
+                        "position": [0.0, 0.0, 0.0],
+                        "quaternion": [1.0, 0.0, 0.0, 0.0],
+                    }
+                ],
+            }
+            if object_alias is not None:
+                pose["object"] = object_alias
             return {
                 "kind": "pose",
                 "arm": "arm",
                 "solver_profile": "left_curobo",
-                "pose": {
-                    "source": "inline",
-                    "frame": "world",
-                    "data": [
-                        {
-                            "name": "target",
-                            "position": [0.0, 0.0, 0.0],
-                            "quaternion": [1.0, 0.0, 0.0, 0.0],
-                        }
-                    ],
-                },
+                "pose": pose,
             }
 
         admitted = admit_behavior_task(
@@ -754,7 +765,7 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
                             "robot": "arm",
                             "motions": {
                                 "pre_grasp": None,
-                                "grasp": pose_motion(),
+                                "grasp": pose_motion(object_alias="cube"),
                                 "close": {
                                     "kind": "joints",
                                     "arm": "arm",
@@ -784,8 +795,9 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
             motion,
             ordinal,
             pose_candidates=None,
+            grasp_collision_entity_id=None,
         ):
-            del _client, target, ordinal
+            del _client, target, ordinal, grasp_collision_entity_id
             submitted.append(motion.name)
             if motion.name == "lift":
                 assert "mission.attachment.settled" in [topic for topic, _payload in events.events]

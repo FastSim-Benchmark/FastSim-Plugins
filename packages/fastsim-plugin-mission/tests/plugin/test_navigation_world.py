@@ -876,7 +876,7 @@ def test_mixed_environment_mesh_keeps_only_triangles_crossing_moving_height_and_
     assert len(world.provenance.resources) == 2
 
 
-def test_locked_entity_scales_shrink_dish_and_fork_resource_obstacles() -> None:
+def test_catalog_effective_scales_shrink_resource_obstacles_without_locked_scale_reapplication() -> None:
     robot_filter = _filter("layer.robot", "layer.world")
     world_filter = _filter("layer.world", "layer.robot")
     dish, dish_ref, dish_resource = _mesh_entry(
@@ -893,6 +893,8 @@ def test_locked_entity_scales_shrink_dish_and_fork_resource_obstacles() -> None:
         ((0, 1, 2),),
         world_filter,
     )
+    dish = replace(dish, scale_xyz=(0.1, 0.1, 0.1))
+    fork = replace(fork, scale_xyz=(0.12, 0.12, 0.12))
     robot = _inline_entry("geometry.robot", _ROBOT, InlineSphere(0.3), robot_filter)
     planning = _planning(
         (
@@ -901,10 +903,6 @@ def test_locked_entity_scales_shrink_dish_and_fork_resource_obstacles() -> None:
             (fork, _pose(1.5, 0.0, 0.0)),
         ),
         refs=(dish_ref, fork_ref),
-    )
-    _publish_parent_world_poses(
-        planning,
-        ((dish, _pose(1.0, 0.0, 0.0)), (fork, _pose(1.5, 0.0, 0.0))),
     )
     capture = _Capture(
         planning,
@@ -929,46 +927,54 @@ def test_locked_entity_scales_shrink_dish_and_fork_resource_obstacles() -> None:
     assert _cell(world.costmap, 1.75, 0.0) == 0
 
 
-def test_effective_scale_multiplies_entry_scale_and_rebuilds_scaled_local_offset() -> None:
+@pytest.mark.parametrize(
+    ("entity_id", "locked_scenario_scale"),
+    (("objects.mug", 0.1), ("objects.coffee_machine", 1.5)),
+)
+def test_effective_projection_preserves_catalog_scale_pose_without_squaring_scenario_scale(
+    entity_id: str,
+    locked_scenario_scale: float,
+) -> None:
     world_filter = _filter("layer.world", "layer.robot")
-    dish, _, _ = _mesh_entry(
-        "geometry.dish.offset",
-        "objects.dish_a",
+    entry, _, _ = _mesh_entry(
+        f"geometry.{entity_id.removeprefix('objects.')}.offset",
+        entity_id,
         ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 1.0)),
         ((0, 1, 2),),
         world_filter,
-        scale_xyz=(2.0, 3.0, 4.0),
+        scale_xyz=(locked_scenario_scale, locked_scenario_scale, locked_scenario_scale),
     )
-    dish = replace(
-        dish,
+    entry = replace(
+        entry,
         local_pose=Pose(
-            dish.local_pose.frame_id,
-            (1.0, 2.0, 3.0),
+            entry.local_pose.frame_id,
+            (locked_scenario_scale, 2.0, 3.0),
             (0.0, 0.0, math.sin(0.1), math.cos(0.1)),
         ),
     )
     parent_world = _pose(10.0, 0.0, 0.0)
     captured_pose = navigation_world_module._compose_pose(
         parent_world,
-        dish.local_pose.xyz_m,
-        dish.local_pose.quat_xyzw,
+        entry.local_pose.xyz_m,
+        entry.local_pose.quat_xyzw,
     )
-    planning = _planning(((dish, captured_pose),))
-    _publish_parent_world_poses(planning, ((dish, parent_world),))
+    planning = _planning(((entry, captured_pose),))
+    entries = (entry,)
+    poses = {entry.geometry_id: captured_pose}
 
     effective_entries, effective_poses = navigation_world_module._effective_geometry_projection(
         planning,
-        (dish,),
-        {dish.geometry_id: captured_pose},
-        NavigationEntityScales({dish.entity_id: 0.1}),
+        entries,
+        poses,
+        NavigationEntityScales({entry.entity_id: locked_scenario_scale}),
     )
 
-    effective = effective_entries[0]
-    assert effective.scale_xyz == pytest.approx((0.2, 0.3, 0.4))
-    assert effective.local_pose.xyz_m == pytest.approx((0.1, 0.2, 0.3))
-    assert effective.local_pose.quat_xyzw == dish.local_pose.quat_xyzw
-    assert effective_poses[dish.geometry_id].xyz_m == pytest.approx((10.1, 0.2, 0.3))
-    assert effective_poses[dish.geometry_id].quat_xyzw == dish.local_pose.quat_xyzw
+    assert effective_entries is entries
+    assert effective_poses is poses
+    assert effective_entries[0].scale_xyz[0] == pytest.approx(locked_scenario_scale)
+    assert effective_entries[0].scale_xyz[0] != pytest.approx(locked_scenario_scale**2)
+    assert effective_entries[0].local_pose is entry.local_pose
+    assert effective_poses[entry.geometry_id] is captured_pose
 
 
 def test_identity_entity_scale_preserves_validated_entries_and_world_poses() -> None:

@@ -101,31 +101,37 @@ capture-only; for current G2 profiles this is the eight wheel steering/rolling
 joints, whose collision geometry is represented by fixed `mobile_base_link`
 sphere proxies. Every declared locked name must close
 through the captured catalog and physical state with an SI `m`/`rad` position
-unit. Mobile carrier axes must be complete in x/y/yaw order; their effective
-values remain `0.0`, and captured position and velocity must both be exactly
-zero. Other captured locked-joint velocities are finite diagnostic evidence
-only. Success publishes `mission.curobo.locked_state.verified` with the `C1`
-capture identity, effective locked-joint IDs/digest, and frozen-carrier
-IDs/units/digest. The sealed `C2` capture does not refresh the model: it checks
-the locked positions against their `C1` values within the fixed `5e-4` SI
-envelope, including the observed secant drift projected over one minimum target
-command interval. This is a bounded sealed handoff check, not proof of a
-trajectory-long physical hold. The selected solver trajectory contains only
-its native model axes, and no base control is submitted.
+unit. Mobile carrier axes must be complete in x/y/yaw order. A frozen profile
+keeps their effective value, captured position, and captured velocity at exact
+zero. An explicitly opted-in planned profile keeps them active, consumes the
+live captured values, and requires velocity within `1e-3` SI units/s at both
+the initial capture and sealed revalidation. Other captured locked-joint
+velocities are finite diagnostic evidence only. Success publishes
+`mission.curobo.locked_state.verified` with the capture identity, effective
+locked-joint IDs/digest, and frozen/planned carrier identity. The sealed
+capture does not refresh the model: it checks locked positions against their
+captured values within the fixed `5e-4` SI envelope and rechecks the active
+carrier stationary gate. This is a bounded sealed handoff check, not proof of
+a trajectory-long physical hold. A planned trajectory submits every native
+model axis, including the carrier prefix, in one atomic control track.
 
 Split models use captured `mobile_base_link` as root; whole-body models use
 captured `base_link`. A non-zero world root pose remains a frame fact, while a
 whole-body embedded carrier remains exactly zero. All four acceptance profiles
-use a frozen carrier and submit no physical base control. The current production
-path does not admit an already-moved embedded carrier or periodic carrier lift,
-and it does not call the generic periodic
-projection/restoration path. Unit tests around `-pi`/`+pi` or complete turns
-therefore do not claim those capabilities for Mission runtime.
+use a frozen carrier and submit no physical base control. The frozen path does
+not admit an already-moved embedded carrier. The planned path admits a
+stationary live carrier but rejects unauthenticated periodic branch crossings
+and complete turns; it does not call the generic periodic
+projection/restoration path. Unit tests around `-pi`/`+pi` therefore do not
+claim general periodic-turn support for Mission runtime.
 
 Three additional G2 V2 files—`base_navigation.yml` and the left/right
-`mobile_manipulation` profiles—exercise active carrier axes in backend-only
-acceptance. They are not production Mission profiles; Mission admission remains
-fail-closed for an arm descriptor that contains embedded-base axes.
+`mobile_manipulation` profiles—exercise active carrier axes. Mission admits
+these as arm-role profiles only with explicit `config.planned_carrier: true`, an
+exact target/model layout, and the complete SI `(x, y, yaw)` carrier as the
+ordered prefix. Carrier and non-carrier model axes are submitted in one atomic
+control track. Partial, locked, reordered, periodic-branch-crossing, or
+complete-turn carrier trajectories fail closed.
 
 One collision-aware planning capture supplies the full eligible `COLLISION`
 set from FastSim's public composed-Stage collision capture after collision
@@ -238,7 +244,7 @@ Install Mission with the native navigation solver, for either a regular or an
 editable installation:
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.13'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.14'
 python -m pip install -e '.[navigation]'
 ```
 

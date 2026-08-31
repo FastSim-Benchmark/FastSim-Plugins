@@ -22,6 +22,7 @@ class CuroboConfig:
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 30, "mesh": 100})
     attached_object_sphere_budget: int = 16
     locked_joints: Mapping[str, float] = field(default_factory=dict)
+    planned_carrier: bool = False
     world_filter_radius: float | None = 4.0
     mpc_use_mppi: bool = True
     mpc_use_lbfgs: bool = False
@@ -30,8 +31,12 @@ class CuroboConfig:
     publish_model_descriptor: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.robot_config, (str, Path, Mapping)) or type(self.publish_model_descriptor) is not bool:
-            raise TypeError("robot_config must be a path or mapping and publish_model_descriptor must be a bool")
+        if not isinstance(self.robot_config, (str, Path, Mapping)):
+            raise TypeError("robot_config must be a path or mapping")
+        if type(self.publish_model_descriptor) is not bool:
+            raise TypeError("publish_model_descriptor must be a bool")
+        if type(self.planned_carrier) is not bool:
+            raise TypeError("planned_carrier must be a bool")
         if self.device not in ("cpu", "cuda"):
             raise ValueError("device must be 'cpu' or 'cuda'")
         for name in (

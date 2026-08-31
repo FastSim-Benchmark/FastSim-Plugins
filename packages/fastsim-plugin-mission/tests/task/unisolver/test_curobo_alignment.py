@@ -344,6 +344,48 @@ def test_symmetric_surface_metric_matches_across_neighboring_hash_cells() -> Non
     assert report.metrics.max_obstacle_vertex_error_m == pytest.approx(2.0e-6)
 
 
+def test_surface_vertex_metric_keeps_referenced_points_from_quantized_degenerate_triangle() -> None:
+    sample = _sample()
+    shared_vertices = ((2.0, 0.0, 0.0), (2.1, 0.0, 0.0), (2.0, 0.1, 0.0))
+    source_vertices = (
+        *shared_vertices,
+        (3.0, 0.0, 0.0),
+        (3.001, 0.0, 0.0),
+        (3.002, 0.0, 0.49e-6),
+    )
+    loaded_vertices = (
+        *shared_vertices,
+        (3.0, 0.0, 0.0),
+        (3.001, 0.0, 0.0),
+        (3.002, 0.0, 1.42e-6),
+    )
+    triangles = ((0, 1, 2), (3, 4, 5))
+    source = WorldMeshProjection(
+        "counter/collision/0",
+        MESH_DIGEST,
+        source_vertices,
+        triangles,
+    )
+    loaded = WorldMeshProjection(
+        "counter/collision/0",
+        MESH_DIGEST,
+        loaded_vertices,
+        triangles,
+    )
+    changed = replace(
+        sample,
+        simulation=replace(sample.simulation, obstacle_meshes=(source,)),
+        curobo=replace(sample.curobo, obstacle_meshes=(loaded,)),
+    )
+
+    report = evaluate_alignment(AlignmentBatch((changed,)))
+
+    assert loaded_vertices[5][2] - source_vertices[5][2] == pytest.approx(0.93e-6)
+    assert report.accepted
+    assert report.metrics.max_obstacle_vertex_error_m == pytest.approx(1.0e-6)
+    assert tuple(item.code for item in report.diagnostics) == (AlignmentIssueCode.OBSTACLE_CONTENT_DIGEST_MISMATCH,)
+
+
 @pytest.mark.parametrize("extra_on_loaded", (False, True))
 def test_symmetric_surface_metric_rejects_missing_or_extra_surface_points(
     extra_on_loaded: bool,

@@ -1,6 +1,6 @@
 # FastSim Mission public interface
 
-This document is the authoritative integration contract for version `0.1.13`.
+This document is the authoritative integration contract for version `0.1.14`.
 Older ADRs and internal runtime documents describe imported implementation
 history; they do not add public FastSim fields or compatibility paths.
 
@@ -8,8 +8,8 @@ history; they do not add public FastSim fields or compatibility paths.
 
 | Contract | Value |
 | --- | --- |
-| Distribution | `fastsim-plugin-mission==0.1.13` |
-| Component | `plugin://fastsim/mission@0.1.13` |
+| Distribution | `fastsim-plugin-mission==0.1.14` |
+| Component | `plugin://fastsim/mission@0.1.14` |
 | Component schema | `fastsim-component/2` |
 | Runtime API | `fastsim-plugin-runtime/1` |
 | Component entry point | `fastsim.mission -> fastsim_plugin_mission.catalog:component_index` |
@@ -144,10 +144,12 @@ publishes the complete coherent catalog, transforms, references, and dynamic
 state on every capture. The separate public `scene.geometry@2` service supports
 ID-scoped transform reads and bounded deltas, but this navigation path does not
 request it. Mission consumes captured facts by ID, and a cache hit reuses immutable
-shape bytes instead of resolving the provider resource again. Mission also applies the locked Scenario's uniform
-entity-root scale by canonical entity ID to collider scale, local translation,
-and compound offsets. This correction and the cache are internal runtime
-policy, not additional plugin or solver configuration.
+shape bytes instead of resolving the provider resource again. Planning catalog
+geometry is already effective physical geometry, including provider-applied
+entity-root scale in collider scale, local translation, and compound offsets;
+Mission forwards it unchanged instead of applying the locked scale twice. This
+contract and the cache are internal runtime policy, not additional plugin or
+solver configuration.
 
 Mission applies that immutable context to the selected UniSolver backend and
 calls the native FastSim-Navigation Hybrid A* implementation. The resulting

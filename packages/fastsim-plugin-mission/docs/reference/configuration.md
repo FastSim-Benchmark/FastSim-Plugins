@@ -21,7 +21,7 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.13` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.14` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
 profiled cuRobo `kind: joints` and `kind: pose` Motions, and bounded
 `kind: fluid` Motions. A PoseMotion must select a cuRobo arm profile; it is
@@ -49,7 +49,7 @@ Hybrid A* path. For joints or pose, a profile must select role `arm` and backend
 control; non-stationary results use strict revalidation and a one-shot planning
 handle to submit a sealed multi-frame arm `ControlChunk`.
 
-Version `0.1.13` supports the `fill` Action recipe
+Version `0.1.14` supports the `fill` Action recipe
 `pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`. The required
 `fill` Pose positions the robot; the required `dispense` FluidMotion is the next
 ordered step. Its effect fields are flat siblings of `kind` rather
@@ -331,18 +331,30 @@ the Task pose-binding result.
 
 `world_filter_radius` must be exactly 3 m and
 `publish_model_descriptor` must be true. The selected resource group's ordered
-joint axes must exactly match the cuRobo model descriptor, and it must contain
-no embedded-base axis. The G2 acceptance contains exactly four configurations:
+joint axes must exactly match the cuRobo model descriptor. Embedded-base axes
+remain denied by default. To plan them, set `config.planned_carrier: true`; the
+effective descriptor must then contain the complete manifest-declared SI
+`(x, y, yaw)` triplet as its ordered prefix, with none of those axes locked.
+Mission submits that prefix and all remaining descriptor axes together in one
+atomic `ControlTrack`. Partial/reordered carrier layouts and yaw trajectories
+that cross an unauthenticated periodic branch or complete a turn fail closed.
+The same carrier axes may also belong to the robot's navigation group because
+Mission waits for each Motion's controller-converged terminal result before
+starting the next one. Runs using overlapping groups must keep Mission as their
+only control producer for those axes; Core leases remain keyed by resource-group
+identity and do not arbitrate aliases across concurrent producers.
+
+The frozen-carrier G2 acceptance contains exactly four configurations:
 `split_left.yml` and `split_right.yml` use eight axes each (seven arm joints and
 one inner-gripper joint held at `-0.7`), while `whole_body_left.yml` and
 `whole_body_right.yml` resolve to effective native twelve-axis upper-body
 descriptors (five body plus seven arm). Raw source-YAML cspace-list lengths are
 not planner-axis counts. Each G2 model declares 154 base collision spheres.
-The backend-only asset matrix also loads `base_navigation.yml` and the two
-`mobile_manipulation_*.yml` profiles with active carrier axes. These profiles
-validate standalone cuRobo loading, FK, collision spheres, and cspace planning;
-they cannot be selected by the current Mission arm path, which deliberately
-rejects active embedded-base axes until planned-carrier execution exists.
+The asset matrix also loads `base_navigation.yml` and the two
+`mobile_manipulation_*.yml` profiles with active carrier axes. They remain valid
+standalone backend inputs and may be selected by Mission with the explicit
+planned-carrier contract above. `base_navigation.yml` has no attached-object
+slot, so it must not be used for a motion that follows a physical attachment.
 
 When its robot file declares the fixed `attached_object` extra link, Mission
 overlays `extra_collision_spheres.attached_object` with
@@ -376,16 +388,20 @@ caches in memory before geometry materialization; third-party cuRobo itself is
 unchanged. Simulator joints intentionally absent from the model remain
 capture-only. Current G2 configurations use this exclusion for eight wheel
 steering/rolling joints and represent the wheels with fixed collision-sphere
-proxies on `mobile_base_link`. Carrier x/y/yaw remain configured at
-exactly zero, and their captured positions and velocities must also be exactly
-zero. Other captured locked-joint velocities must be finite but are diagnostic
+proxies on `mobile_base_link`. For a frozen-carrier profile, carrier x/y/yaw
+remain configured at exactly zero, and their captured positions and velocities
+must also be exactly zero. A planned-carrier profile instead consumes their
+live captured values as active planner state. Other captured locked-joint
+velocities must be finite but are diagnostic
 only. Mission publishes `mission.curobo.locked_state.verified` for the resulting
-`C1`-bound map. The sealed `C2` capture does not refresh values; it checks them
-against `C1` within the fixed `5e-4` SI position envelope, including the
-observed secant drift projected over one minimum target command interval. This
-is a bounded handoff envelope, not a trajectory-long hold claim. Mission does
-not accept a non-zero embedded carrier or treat periodic-projection unit tests
-as runtime carrier support.
+`C1`-bound map. The sealed capture does not refresh locked values; it checks
+them against `C1` within the fixed `5e-4` SI position envelope, including the
+observed secant drift projected over one minimum target command interval. For a
+planned carrier it also requires all three active carrier velocities to remain
+within `1e-3` SI units/s at both capture boundaries. This is a bounded handoff
+envelope, not a trajectory-long hold claim. Frozen profiles reject a non-zero
+embedded carrier; planned profiles reject unauthenticated periodic branches
+and complete turns.
 
 Mission takes a complete collision-aware capture before every plan. The solver
 root is the captured world pose of the model's physical root link
@@ -441,8 +457,9 @@ returned waypoints must remain at the captured state, after which Mission
 records a successful validation without submitting control. A non-same-state
 result is strictly revalidated, converted into an exact multi-frame arm
 `ControlChunk`, and submitted with the resulting one-shot public planning
-handle. The controller must converge; carrier axes remain frozen and no base
-control is submitted. `PoseMotion` is never silently translated to joints.
+handle. The controller must converge. Frozen profiles submit no base control;
+planned profiles submit the carrier prefix and arm axes together in one atomic
+track. `PoseMotion` is never silently translated to joints.
 
 ### Attachment tail
 
@@ -466,6 +483,15 @@ attachment records before publishing Motion completion. Use
 `operation: detach` for release. Missing, ambiguous, stale, partial, or
 wrong-parent evidence fails closed. The resulting physical attachment record,
 not a second solver-owned registry, feeds the next navigation or cuRobo solve.
+For `acquire` and `pick`, an object/object-link `grasp` pose must use exactly
+the attach-tail alias. World/robot/EE poses have no object alias and use the
+frozen attach-tail alias as the collision target identity.
+Only their attachment-bearing `close` may use a different control group: it
+must name a non-empty `link` and be a direct JointMotion that authors exactly
+one active joint; that joint
+belongs to the close group and is disjoint from the grasp group, the two groups
+share kinematic axes, and every remaining close-group axis belongs to the grasp
+group. All PoseMotions and every other arm-bearing Motion retain one group.
 
 The checked-out third-party cuRobo dependency has been repaired at the Warp
 1.13 compatibility boundary: legacy `wp.torch.device_from_torch` calls now use
@@ -503,10 +529,12 @@ digest-bearing `resolution_key` in a fixed entry/byte-bounded LRU. Unchanged
 resources are therefore resolved and read once; later attempts combine cached
 shape bytes with fresh captured poses and joints, and only decode geometry when
 the map/footprint adapter needs it. Cold selected obstacles combine metadata
-extraction and rasterization in one decode. Locked Scenario entity-root scale
-is also applied automatically by canonical entity ID, including local and
-compound offsets. Neither cache behavior nor entity scale adds a configuration
-field; non-uniform root scale fails closed.
+extraction and rasterization in one decode. Captured planning geometry is
+already the effective physical geometry, including provider-applied entity-root
+scale in local/compound offsets and shape scale; Mission forwards it unchanged
+instead of multiplying locked Scenario scale again. Neither cache behavior nor
+entity scale adds a configuration field; locked uniform scale remains an
+admission consistency check.
 
 Internally these facts remain keyed by geometry/entity ID. The current a20
 capture nevertheless publishes a complete coherent world every time; there is

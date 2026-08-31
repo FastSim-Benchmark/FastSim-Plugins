@@ -68,14 +68,12 @@ height/window selection, and rasterization share one decode. A changed digest
 is a new key and is read and verified again. No bounds field is added to
 FastSim, UniRoboSim, solver input, or Scenario YAML.
 
-Mission also decodes locked Scenario entity-root scales once by canonical
-`entity_id`. The effective collider scale is the captured geometry scale times
-that immutable root scale; parent-frame local translation and compound-part
-offsets are scaled consistently before projection. This closes the current
-Isaac-backed case where a scale shared by the entity root and collider owner is
-absent from the relative collision entry. Non-uniform root scale is rejected
-because a rotated child could otherwise require an unrepresentable shear.
-There is no navigation scale override or fallback configuration.
+The planning catalog is authoritative for effective physical geometry.
+Provider-applied entity-root scale is already represented by captured geometry
+scale, parent-frame local translation, compound-part offsets, and world poses.
+Mission projects those facts unchanged; it does not multiply the locked
+Scenario scale again. Locked uniform scale facts remain an admission consistency
+check. There is no navigation scale override or fallback configuration.
 
 The cache and dynamic state remain keyed by geometry/entity ID rather than one
 opaque whole-world blob. Current planning admission still requires FastSim's

@@ -18,6 +18,7 @@ from fastsim_plugin_mission.task.motions.models import (
     MotionKind,
     PoseMotion,
 )
+from fastsim_plugin_mission.task.pose.models import PoseFrame
 
 
 class AttachmentRule(StrEnum):
@@ -79,8 +80,9 @@ class ActionDefinition:
                 f"definition {self.type.value!r} cannot validate {action.type.value!r}",
             )
         self._validate_recipe(action, path)
-        self._validate_arm_consistency(action, path)
+        self._validate_arm_consistency(action, path, context)
         self._validate_attachment_identity(action, path)
+        self._validate_grasp_attachment_identity(action, path)
         self._validate_pose_bindings(action, path)
         self._validate_joint_capability(action, path, context)
 
@@ -290,12 +292,164 @@ class ActionDefinition:
             )
 
     @staticmethod
-    def _validate_arm_consistency(action: ActionConfig, path: str) -> None:
-        arms = {motion.arm for motion in action.motion_list if isinstance(motion, (PoseMotion, JointMotion))}
-        if len(arms) > 1:
+    def _validate_arm_consistency(
+        action: ActionConfig,
+        path: str,
+        context: DefinitionValidationContext | None,
+    ) -> None:
+        arm_motions = tuple(
+            motion
+            for motion in action.motion_list
+            if isinstance(motion, (PoseMotion, JointMotion))
+        )
+        pose_motions = tuple(
+            motion for motion in arm_motions if isinstance(motion, PoseMotion)
+        )
+        pose_arms = {motion.arm for motion in pose_motions}
+        if len(pose_arms) > 1:
             raise ConfigurationError(
                 f"{path}.motions",
-                f"all arm-bearing Motions in one Action must use one arm; got {sorted(arms)}",
+                "all kinematic PoseMotions in one Action must use one arm; "
+                f"got {sorted(pose_arms)}",
+            )
+
+        grasp = next(
+            (
+                motion
+                for motion in pose_motions
+                if motion.name == "grasp"
+            ),
+            None,
+        )
+        attachment_close = next(
+            (
+                motion
+                for motion in arm_motions
+                if isinstance(motion, JointMotion)
+                and motion.name == "close"
+                and motion.attachment is not None
+                and motion.attachment.operation is AttachmentOperation.ATTACH
+            ),
+            None,
+        )
+        relaxed_close = (
+            action.type in {ActionType.ACQUIRE, ActionType.PICK}
+            and grasp is not None
+            and attachment_close is not None
+            and sum(
+                1
+                for motion in arm_motions
+                if isinstance(motion, JointMotion)
+                and motion.attachment is not None
+                and motion.attachment.operation is AttachmentOperation.ATTACH
+            )
+            == 1
+        )
+        reference_arm = (
+            grasp.arm
+            if grasp is not None
+            else next(iter(pose_arms), arm_motions[0].arm if arm_motions else None)
+        )
+        inconsistent = {
+            motion.arm
+            for motion in arm_motions
+            if motion.arm != reference_arm
+            and not (relaxed_close and motion is attachment_close)
+        }
+        if inconsistent:
+            arms = sorted({motion.arm for motion in arm_motions})
+            raise ConfigurationError(
+                f"{path}.motions",
+                "all arm-bearing Motions in one Action must use one arm except an "
+                "attachment-bearing close; "
+                f"got {arms}",
+            )
+
+        if not relaxed_close:
+            return
+        assert grasp is not None
+        assert attachment_close is not None
+        if (
+            attachment_close.arm != grasp.arm
+            and attachment_close.solver_profile is not None
+        ):
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.solver_profile",
+                "a cross-group attachment-bearing close must be a direct "
+                "JointMotion without a solver_profile",
+            )
+        if (
+            attachment_close.arm != grasp.arm
+            and attachment_close.attachment is not None
+            and attachment_close.attachment.link is None
+        ):
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.attachment.link",
+                "a cross-group attachment-bearing close requires a non-empty "
+                "robot link anchor",
+            )
+        if attachment_close.arm == grasp.arm or context is None:
+            if (
+                attachment_close.arm != grasp.arm
+                and len(attachment_close.joints) != 1
+            ):
+                raise ConfigurationError(
+                    f"{path}.motions.{attachment_close.name}.joints",
+                    "a cross-group attachment-bearing close must author exactly "
+                    "one active joint",
+                )
+            return
+        if len(attachment_close.joints) != 1:
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.joints",
+                "a cross-group attachment-bearing close must author exactly one "
+                "active joint",
+            )
+        close_key = (action.robot, attachment_close.arm)
+        close_axes = context.arm_joint_names.get(close_key)
+        if close_axes is None:
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.arm",
+                "no joint capability is available for the attachment-bearing "
+                f"close group robot={action.robot!r}, arm={attachment_close.arm!r}",
+            )
+        authored_close_axes = set(attachment_close.joints)
+        if not authored_close_axes.issubset(close_axes):
+            extra = sorted(authored_close_axes - set(close_axes))
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.joints",
+                f"attachment-bearing close contains joints outside its group: {extra}",
+            )
+        grasp_key = (action.robot, grasp.arm)
+        grasp_axes = context.arm_joint_names.get(grasp_key)
+        if grasp_axes is None:
+            raise ConfigurationError(
+                f"{path}.motions.{grasp.name}.arm",
+                "no joint capability is available for the grasp group "
+                f"robot={action.robot!r}, arm={grasp.arm!r}",
+            )
+        overlap = sorted(authored_close_axes & set(grasp_axes))
+        if overlap:
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.joints",
+                "attachment-bearing close joints must be disjoint from the grasp "
+                f"group axes; overlap={overlap}",
+            )
+        shared_axes = set(close_axes) & set(grasp_axes)
+        if not shared_axes:
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.arm",
+                "attachment-bearing close and grasp groups must share at least "
+                "one kinematic axis",
+            )
+        uncovered = sorted(
+            set(close_axes) - authored_close_axes - set(grasp_axes)
+        )
+        if uncovered:
+            raise ConfigurationError(
+                f"{path}.motions.{attachment_close.name}.arm",
+                "every non-authored close-group axis must belong to the grasp "
+                f"group; uncovered={uncovered}",
             )
 
     @staticmethod
@@ -318,6 +472,39 @@ class ActionDefinition:
             raise ConfigurationError(
                 f"{path}.motions",
                 "non-empty attachment links must agree within one Action",
+            )
+
+    @staticmethod
+    def _validate_grasp_attachment_identity(
+        action: ActionConfig,
+        path: str,
+    ) -> None:
+        if action.type not in {ActionType.ACQUIRE, ActionType.PICK}:
+            return
+        grasp = next(
+            (
+                motion
+                for motion in action.motion_list
+                if isinstance(motion, PoseMotion) and motion.name == "grasp"
+            ),
+            None,
+        )
+        attached = tuple(
+            motion.attachment
+            for motion in action.motion_list
+            if motion.attachment is not None
+            and motion.attachment.operation is AttachmentOperation.ATTACH
+        )
+        if grasp is None or not attached:
+            return
+        if grasp.pose.frame not in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
+            return
+        attachment = attached[0]
+        if grasp.pose.object != attachment.object:
+            raise ConfigurationError(
+                f"{path}.motions.{grasp.name}.pose.object",
+                "object-framed grasp pose object must exactly match its attachment object; "
+                f"pose={grasp.pose.object!r}, attachment={attachment.object!r}",
             )
 
     @staticmethod

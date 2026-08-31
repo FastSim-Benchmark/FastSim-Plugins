@@ -3279,13 +3279,13 @@ class CuroboBackend:
             bindings,
             context.collision_world,
             context.robot_root,
-            CollisionPolicy(),
+            request.collision_policy,
             include_geometry_facts=True,
         )
         loaded_bindings, solver = self._ensure_motion(
             context.collision_world,
             context.robot_root,
-            CollisionPolicy(),
+            request.collision_policy,
             materialized=materialized,
         )
         if loaded_bindings is not bindings:

@@ -5,6 +5,7 @@ top-level module so the backend-neutral task package never owns a FastSim SDK
 dependency.
 """
 
+from fastsim.api.frames import FrameKind
 from fastsim.api.geometry import (
     GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES,
     CollisionFilterMetadata,
@@ -51,6 +52,7 @@ __all__ = (
     "VISUALIZATION_SERVICE_KEY",
     "CollisionFilterMetadata",
     "FastSimPose",
+    "FrameKind",
     "GeometryAttachmentRecord",
     "GeometryAxis",
     "GeometryAxisConvention",

@@ -324,7 +324,7 @@ families are:
   robot_root)`;
 - `BatchIkRequest(goals, current_state, retract_position, collision_policy,
   robot_root)`;
-- `FkRequest(state, link_names, robot_root)`;
+- `FkRequest(state, link_names, robot_root, collision_policy)`;
 - `PosePlanRequest(start_state, goals, options, collision_policy,
   robot_root)`;
 - `JointPlanRequest(start_state, goal_state, options, collision_policy,
@@ -337,6 +337,9 @@ families are:
 can exclude, for example, the door panel being actively pushed while keeping
 the handle, cabinet, and surrounding world collision-enabled. It never changes
 the retained source world.
+Mission also carries the pose-planning policy into the alignment `FkRequest`,
+so alignment materializes and attests the same active collision world used by
+the following plan. The policy does not alter kinematic FK output.
 
 `UniSolverSession` tracks one active arm-planning call per solver key. cuRobo
 v2 `MotionPlanner` exposes no public cancellation or interruption operation;

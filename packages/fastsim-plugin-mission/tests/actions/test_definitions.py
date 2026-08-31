@@ -49,6 +49,19 @@ POSE = PoseConfig(
     ),
 )
 
+GRASP_POSE = PoseConfig(
+    source=PoseSource.INLINE,
+    frame=PoseFrame.OBJECT,
+    object="object",
+    data=(
+        PoseEntry(
+            name="candidate",
+            position=(0.0, 0.0, 0.0),
+            quaternion=(1.0, 0.0, 0.0, 0.0),
+        ),
+    ),
+)
+
 FILL_EFFECT = ConfiguredFluidEffect(
     verification=FluidEffectVerification.VISUAL_ONLY,
     renderer=FluidEffectRenderer.PARTICLE_EMITTER,
@@ -62,7 +75,7 @@ def c(name: str) -> PoseMotion:
         name=name,
         kind=MotionKind.POSE,
         arm="arm",
-        pose=POSE,
+        pose=GRASP_POSE if name == "grasp" else POSE,
     )
 
 
@@ -368,6 +381,195 @@ def test_attachment_object_and_arm_bearing_motions_must_be_consistent() -> None:
     )
     with pytest.raises(ConfigurationError, match="must use one arm"):
         validate_action(pick)
+
+
+def test_attachment_close_may_use_a_disjoint_control_group() -> None:
+    grasp = replace(c("grasp"), arm="mobile_arm")
+    lift = replace(c("lift"), arm="mobile_arm")
+    close = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints={"gripper_leader": -0.7},
+    )
+    pick = action(ActionType.PICK, (grasp, close, lift))
+    context = DefinitionValidationContext(
+        arm_joint_names={
+            ("robot", "mobile_arm"): frozenset(
+                {"base_x", "base_y", "base_yaw", "joint1", "joint2"}
+            ),
+            ("robot", "right_gripper"): frozenset({"gripper_leader"}),
+        }
+    )
+
+    validate_action(pick)
+    with pytest.raises(ConfigurationError, match="must share at least one"):
+        validate_action(pick, context=context)
+
+    closed_context = DefinitionValidationContext(
+        arm_joint_names={
+            ("robot", "mobile_arm"): context.arm_joint_names[
+                ("robot", "mobile_arm")
+            ],
+            ("robot", "right_gripper"): frozenset(
+                {"joint1", "joint2", "gripper_leader"}
+            ),
+        }
+    )
+    validate_action(pick, context=closed_context)
+
+
+@pytest.mark.parametrize(
+    ("close_joints", "message"),
+    (
+        ({"unknown": -0.7}, "outside its group"),
+        ({"joint1": -0.7}, "disjoint from the grasp group"),
+    ),
+)
+def test_attachment_close_group_must_own_disjoint_authored_joints(
+    close_joints: dict[str, float],
+    message: str,
+) -> None:
+    grasp = replace(c("grasp"), arm="mobile_arm")
+    close = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints=close_joints,
+    )
+    acquire = action(ActionType.ACQUIRE, (grasp, close))
+    context = DefinitionValidationContext(
+        arm_joint_names={
+            ("robot", "mobile_arm"): frozenset({"joint1", "joint2"}),
+            ("robot", "right_gripper"): frozenset(
+                {"gripper_leader", "joint1"}
+            ),
+        }
+    )
+
+    with pytest.raises(ConfigurationError, match=message):
+        validate_action(acquire, context=context)
+
+
+@pytest.mark.parametrize(
+    ("close_axes", "message"),
+    (
+        (
+            frozenset({"gripper_leader"}),
+            "must share at least one kinematic axis",
+        ),
+        (
+            frozenset({"joint1", "gripper_leader", "unshared"}),
+            "non-authored close-group axis",
+        ),
+    ),
+)
+def test_attachment_close_rejects_unrelated_or_uncovered_group_axes(
+    close_axes: frozenset[str],
+    message: str,
+) -> None:
+    grasp = replace(c("grasp"), arm="mobile_arm")
+    close = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints={"gripper_leader": -0.7},
+    )
+    acquire = action(ActionType.ACQUIRE, (grasp, close))
+    context = DefinitionValidationContext(
+        arm_joint_names={
+            ("robot", "mobile_arm"): frozenset({"joint1", "joint2"}),
+            ("robot", "right_gripper"): close_axes,
+        }
+    )
+
+    with pytest.raises(ConfigurationError, match=message):
+        validate_action(acquire, context=context)
+
+
+def test_cross_group_close_requires_one_authored_active_joint() -> None:
+    grasp = replace(c("grasp"), arm="mobile_arm")
+    close = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints={"leader": -0.7, "second_active": -0.3},
+    )
+    acquire = action(ActionType.ACQUIRE, (grasp, close))
+
+    with pytest.raises(ConfigurationError, match="exactly one active joint"):
+        validate_action(acquire)
+
+
+def test_cross_group_close_must_be_direct_and_attach_requires_link() -> None:
+    grasp = replace(c("grasp"), arm="mobile_arm")
+    solved_close = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints={"leader": -0.7},
+        solver_profile="gripper_solver",
+    )
+    with pytest.raises(ConfigurationError, match="without a solver_profile"):
+        validate_action(action(ActionType.ACQUIRE, (grasp, solved_close)))
+
+    missing_link = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints={"leader": -0.7},
+        attachment=AttachmentConfig(
+            AttachmentOperation.ATTACH,
+            "object",
+        ),
+    )
+    with pytest.raises(ConfigurationError, match="non-empty robot link anchor"):
+        validate_action(
+            action(
+                ActionType.ACQUIRE,
+                (replace(c("grasp"), arm="mobile_arm"), missing_link),
+            )
+        )
+
+
+def test_cross_group_close_is_not_relaxed_for_other_grasp_recipes() -> None:
+    grasp = replace(c("grasp"), arm="mobile_arm")
+    close = replace(
+        e("close", AttachmentOperation.ATTACH),
+        arm="right_gripper",
+        joints={"leader": -0.7},
+    )
+    pull = action(
+        ActionType.PULL,
+        (grasp, close, replace(c("pull"), arm="mobile_arm")),
+    )
+
+    with pytest.raises(ConfigurationError, match="must use one arm"):
+        validate_action(pull)
+
+
+def test_grasp_pose_object_must_match_attachment_alias() -> None:
+    mismatched_pose = replace(
+        GRASP_POSE,
+        object="other",
+    )
+    acquire = action(
+        ActionType.ACQUIRE,
+        (
+            replace(c("grasp"), pose=mismatched_pose),
+            e("close", AttachmentOperation.ATTACH),
+        ),
+    )
+
+    with pytest.raises(ConfigurationError, match="exactly match"):
+        validate_action(acquire)
+
+
+def test_world_frame_grasp_uses_attachment_identity() -> None:
+    acquire = action(
+        ActionType.ACQUIRE,
+        (
+            replace(c("grasp"), pose=POSE),
+            e("close", AttachmentOperation.ATTACH),
+        ),
+    )
+
+    validate_action(acquire)
+
 
 def test_pick_and_place_requires_pose_candidate_binding() -> None:
     no_binding = replace(VALID_ACTIONS[ActionType.PICK_AND_PLACE], special=None)

@@ -12,7 +12,7 @@ import math
 import struct
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import pairwise
 from threading import Event
@@ -513,92 +513,17 @@ def _effective_geometry_projection(
     captured_world_poses: dict[str, Pose],
     entity_scales: NavigationEntityScales,
 ) -> tuple[tuple[GeometryCatalogEntry, ...], dict[str, Pose]]:
-    """Apply immutable Scenario root scales without trusting scaled child poses.
+    """Preserve the validated provider projection as effective physical geometry.
 
-    Isaac Lab's relative-transform publication cancels a scale authored on an
-    entity root.  FastSim still publishes the exact parent frame and collider
-    local pose, so Mission reconstructs only scaled entities from those public
-    facts.  Identity entities retain the already validated captured pose.
+    The public planning catalog already contains effective collider scale and
+    local poses, and its captured transforms already contain effective world
+    poses.  ``entity_scales`` remains in this internal signature for caller
+    compatibility, but a locked Scenario scale must not be guessed and applied
+    a second time by Mission.
     """
 
-    scaled_entries = tuple(entry for entry in entries if entity_scales.scale_for(entry.entity_id) != 1.0)
-    if not scaled_entries:
-        return entries, captured_world_poses
-    geometry_transforms = planning.geometry_transforms
-    assert geometry_transforms is not None
-    try:
-        frame_transforms = planning.frame_transforms
-    except AttributeError as error:
-        raise _error(
-            NavigationWorldErrorCode.CAPTURE_INCOMPLETE,
-            "scaled navigation geometry requires captured parent-frame transforms",
-            entry=scaled_entries[0],
-        ) from error
-    parent_world_poses: dict[str, Pose] = {}
-    for transform in frame_transforms:
-        try:
-            target_frame = transform.target_frame
-            source_frame = transform.source_frame
-            target_T_source = transform.target_T_source
-        except AttributeError as error:
-            raise _error(
-                NavigationWorldErrorCode.CAPTURE_MISMATCH,
-                "captured parent-frame transform is incomplete",
-                entry=scaled_entries[0],
-            ) from error
-        if target_frame != geometry_transforms.world_frame_id:
-            continue
-        if source_frame in parent_world_poses or type(target_T_source) is not Pose:
-            raise _error(
-                NavigationWorldErrorCode.CAPTURE_MISMATCH,
-                "captured parent-frame transforms are ambiguous or invalid",
-                entry=scaled_entries[0],
-            )
-        parent_world_poses[source_frame] = target_T_source
-
-    effective_entries: list[GeometryCatalogEntry] = []
-    effective_world_poses = dict(captured_world_poses)
-    for entry in entries:
-        entity_scale = entity_scales.scale_for(entry.entity_id)
-        if entity_scale == 1.0:
-            effective_entries.append(entry)
-            continue
-        if type(entry.inline) is InlineHalfspace:
-            raise _error(
-                NavigationWorldErrorCode.UNSUPPORTED_GEOMETRY,
-                "scaled entity halfspaces cannot be represented by the portable geometry contract",
-                entry=entry,
-            )
-        parent_world = parent_world_poses.get(entry.local_pose.frame_id)
-        if parent_world is None:
-            raise _error(
-                NavigationWorldErrorCode.CAPTURE_INCOMPLETE,
-                "scaled navigation geometry has no captured parent-frame world pose",
-                entry=entry,
-            )
-        effective_local = Pose(
-            entry.local_pose.frame_id,
-            cast(
-                _Point3,
-                tuple(component * entity_scale for component in entry.local_pose.xyz_m),
-            ),
-            entry.local_pose.quat_xyzw,
-        )
-        effective_entry = replace(
-            entry,
-            local_pose=effective_local,
-            scale_xyz=cast(
-                tuple[float, float, float],
-                tuple(component * entity_scale for component in entry.scale_xyz),
-            ),
-        )
-        effective_entries.append(effective_entry)
-        effective_world_poses[entry.geometry_id] = _compose_pose(
-            parent_world,
-            effective_local.xyz_m,
-            effective_local.quat_xyzw,
-        )
-    return tuple(effective_entries), effective_world_poses
+    del planning, entity_scales
+    return entries, captured_world_poses
 
 
 def _compound_part_pose(entry: GeometryCatalogEntry, pose: Pose, part: InlineCompoundPart) -> Pose:

@@ -1328,16 +1328,21 @@ def _canonical_surface_vertex_error(
     expected: WorldMeshProjection,
     observed: WorldMeshProjection,
 ) -> float:
+    """Compare all quantized vertices referenced by collision triangles.
+
+    Vertex distance intentionally keeps points from triangles that become
+    degenerate after one-micrometre quantization.  Degenerate-face filtering is
+    part of oriented surface identity, but applying it here can remove a whole
+    cluster on only one side of a sub-micrometre weld.  Fully unreferenced mesh
+    vertices remain outside the collision surface and do not participate.
+    """
+
     def points(mesh: WorldMeshProjection) -> tuple[QuantizedPoint, ...]:
+        referenced_indices = {vertex_index for triangle in mesh.triangles for vertex_index in triangle}
         return tuple(
-            {
-                point
-                for triangle in _canonical_triangle_surface(
-                    mesh.vertices_world_m,
-                    mesh.triangles,
-                )
-                for point in triangle
-            }
+            sorted(
+                {_quantized_surface_point(mesh.vertices_world_m[vertex_index]) for vertex_index in referenced_indices}
+            )
         )
 
     expected_points = points(expected)

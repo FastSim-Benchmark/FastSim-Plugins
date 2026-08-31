@@ -294,7 +294,7 @@ carrier velocity 与 acceleration 都必须显式观测为零；缺失 derivativ
   robot_root)`；
 - `BatchIkRequest(goals, current_state, retract_position, collision_policy,
   robot_root)`；
-- `FkRequest(state, link_names, robot_root)`；
+- `FkRequest(state, link_names, robot_root, collision_policy)`；
 - `PosePlanRequest(start_state, goals, options, collision_policy,
   robot_root)`；
 - `JointPlanRequest(start_state, goal_state, options, collision_policy,
@@ -306,6 +306,9 @@ carrier velocity 与 acceleration 都必须显式观测为零；缺失 derivativ
 `CollisionPolicy.disabled_collision_ids` 是 request 级 solver 输入。例如主动推动
 门板时，可以只排除门板 collision，同时继续检查把手、柜体和周围环境。它绝不
 修改保留的 source world。
+Mission 还会把 pose planning policy 传入 alignment `FkRequest`，因此 alignment
+materialize 并证明的 active collision world 与随后 plan 使用的完全相同；该 policy
+不会改变运动学 FK 输出。
 
 `UniSolverSession` 会按 solver key 跟踪唯一的 active 机械臂规划调用。cuRobo v2
 `MotionPlanner` 没有公开的取消或中断操作；其公开 `destroy()` 只负责生命周期清理，

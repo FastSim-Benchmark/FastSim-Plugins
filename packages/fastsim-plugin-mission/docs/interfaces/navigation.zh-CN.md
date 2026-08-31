@@ -54,12 +54,10 @@ refs 与动态状态。独立公共服务 `scene.geometry@2` 已提供
 障碍在一次 decode 内完成 bounds、垂向/窗口筛选和栅格化；digest 改变则使用新 key 重新读取
 和校验。FastSim、UniRoboSim、solver input 与 Scenario YAML 都不会增加 bounds 字段。
 
-Mission 还会按 canonical `entity_id` 从 locked Scenario 一次性解析 entity-root scale。
-有效 collider scale 是 capture 中 geometry scale 与该不可变 root scale 的乘积；
-parent-frame local translation 和 compound part offset 也一致缩放后再投影。这封闭了当前
-Isaac 后端中“entity root 与 collider owner 共享的缩放未进入相对 collision entry”的情况。
-非均匀 root scale 会明确拒绝，因为旋转后的 child 可能需要当前 `Pose + scale_xyz` 无法
-表达的 shear；没有导航 scale 覆盖或降级配置。
+planning catalog 是生效物理几何的权威。provider 应用的 entity-root scale 已体现在捕获的
+geometry scale、parent-frame local translation、compound part offset 与 world pose 中。
+Mission 原样投影这些事实，不再二次乘 locked Scenario scale。locked uniform scale 事实仍
+作为 admission 一致性检查；没有导航 scale 覆盖或降级配置。
 
 缓存与动态状态始终按 geometry/entity ID 建索引，而不是一个不可选择的整世界 blob。
 当前 control admission 仍要求 FastSim 的完整 coherent capture envelope；Mission 只会

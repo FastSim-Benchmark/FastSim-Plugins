@@ -108,12 +108,13 @@ and bounded deltas, but this navigation path does not subscribe to it today.
 Mission consumes captured facts by ID, while an unchanged rigid mesh payload is
 resolved/read only once per cached `resolution_key`. A cold selected obstacle
 computes metadata and rasterizes in the same decode; decoded
-Python meshes are never retained. Mission also multiplies the captured collider
-scale by the immutable entity-root scale decoded from the locked Scenario by
-canonical entity ID, including local and compound offsets. This fixes scaled
-Scene objects without adding a navigation scale or bounds field. Non-uniform
-root scale fails closed rather than silently introducing shear. These policies
-do not change the FastSim, UniRoboSim, solver, or YAML contracts.
+Python meshes are never retained. The public planning catalog already describes
+effective physical geometry: provider-applied entity-root scale is present in
+its collider scale, local/compound offsets, and captured world pose. Mission
+therefore forwards those validated facts unchanged and never multiplies the
+locked Scenario scale a second time. Locked uniform scale facts remain an
+admission consistency check; no navigation scale or bounds field is added.
+These policies do not change the FastSim, UniRoboSim, solver, or YAML contracts.
 
 Mission pushes those immutable values into the selected `fastsim_navigation`
 session and calls its Hybrid A* planner. The returned `NavigationPath` becomes a
@@ -307,9 +308,15 @@ records success without submitting control. For a non-same-state cspace or pose
 plan, Mission strictly revalidates the planning capture, binds the exact
 multi-frame arm `ControlChunk` to the resulting one-shot
 `PlanningSubmissionHandle`, submits through the scoped control session, and
-requires controller convergence. Carrier joints remain frozen and no physical
-base control is submitted. Stale handoff evidence retries within the fixed
+requires controller convergence. Frozen profiles submit no physical base
+control. A profile with `config.planned_carrier: true` may instead include the
+complete manifest-declared `(x, y, yaw)` carrier as the ordered model prefix;
+Mission then submits that carrier and the remaining model axes in one atomic
+`ControlTrack`. Stale handoff evidence retries within the fixed
 bound; other authority, alignment, trajectory, or control failures fail closed.
+Overlapping mobile-manipulation and navigation groups are supported serially
+inside one Mission execution; a Run must not grant those aliased physical axes
+to another concurrent control producer.
 
 The companion G2 acceptance matrix contains exactly four configurations:
 `split_left.yml`, `split_right.yml`, `whole_body_left.yml`, and
@@ -319,12 +326,14 @@ described above. The whole-body solver profiles lock mobile x/y/yaw at zero and
 the selected inner-gripper leader at `-0.7`; the Mission resource group matches
 the resulting native descriptor exactly. All four acceptance profiles keep the
 carrier frozen and submit no physical base control.
-The backend-only G2 asset matrix additionally loads `base_navigation.yml` and
+The G2 asset matrix additionally loads `base_navigation.yml` and
 `mobile_manipulation_left.yml` / `mobile_manipulation_right.yml`. They expose
 active carrier layouts of three axes and carrier-plus-arm layouts of ten axes,
-respectively. They validate the standalone cuRobo backend but are intentionally
-not Mission arm profiles: Mission still rejects active embedded-base axes until
-planned-carrier projection and atomic carrier-plus-arm execution are implemented.
+respectively. Mission accepts either layout only when the selected resource
+group exactly matches the effective descriptor and `planned_carrier: true` is
+explicit. Partial, reordered, locked, non-SI, or non-prefix carrier layouts fail
+closed. The current production path also rejects unauthenticated yaw branch
+crossings and complete turns; it does not claim generic periodic projection.
 The existing `run.yaml` remains the navigation demo and is intentionally
 unchanged. The checked-out third-party cuRobo dependency has been updated at
 the Warp 1.13 compatibility boundary: legacy

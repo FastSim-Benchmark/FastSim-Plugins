@@ -31,14 +31,18 @@ alignment、capture、materializer 或 backend 模块。Mission 会在 cuRobo v2
 Mission 获取 coherent capture `C1` 后、解析任何 geometry resource 或 materialize
 collision world 之前，会把该 capture 中每个非 carrier locked-joint position 绑定为 cuRobo
 fixed transform 并重建原生 model；同一 `C1` 的 active axis 构成 planning start state，
-frozen carrier x/y/yaw 则保持严格零。随后 Mission 针对这份 `C1` 绑定的有效 lock state
+frozen carrier x/y/yaw 则保持严格零。显式启用的 `planned_carrier` profile 会保留完整、
+有序的 x/y/yaw active 前缀，要求初始 capture 与 sealed revalidation 中的物理速度均不超过
+1e-3 SI unit/s，并把 carrier 与 arm 作为一个 resource、一个 `ControlTrack` 原子提交。
+随后 Mission 针对这份 `C1` 绑定的有效 lock state
 发布 `mission.curobo.locked_state.verified`。schema
-`fastsim-mission-curobo-locked-state/3` 包含 `ordinal`、`attempt`、`solver_profile`、`capture_id`、
+`fastsim-mission-curobo-locked-state/4` 包含 `ordinal`、`attempt`、`solver_profile`、`capture_id`、
 `generation`、`sim_tick`、locked-joint ID/count/state SHA-256、capture-derived
-`locked_joint_source`、`locked_position_model_bound`，以及 frozen-carrier
-ID/position unit/state SHA-256/exact-zero。split profile 发布空 carrier tuple、null digest 与
-`false`；whole-body profile 发布完整的零 x/y/yaw tuple。sealed `C2` capture 只校验 `C1`
-value 与 drift，不会刷新 model。不会提交 base control。
+`locked_joint_source`、`locked_position_model_bound`，以及 frozen/planned carrier identity。
+split profile 发布空 carrier tuple 与 null digest；frozen whole-body profile 发布完整的零
+x/y/yaw tuple；planned profile 报告 `atomic_with_arm` 物理底盘提交。sealed capture 只校验
+capture value、drift 与 planned-carrier 静止门槛，不会刷新 model。planned 执行 provenance
+使用 `fastsim-mission-arm-control/2`，绑定完整 carrier trajectory 与两次静止 capture digest。
 
 真实 v2 `plan_cspace` 调用前，Mission 会发布一条
 `mission.curobo.alignment.sample` 事件和一份公共 visualization snapshot。snapshot 包含
@@ -50,18 +54,34 @@ value 与 drift，不会刷新 model。不会提交 base control。
 恢复则要求连续三个 accepted sample。
 
 同状态验收成功时，`mission.capture.completed` 与
-`mission.curobo.capture.completed` 会报告 coherent capture identity、3 m world-filter
-policy、collision count、captured geometry count、payload exclusion 与 captured robot-root
-world pose。alignment sample 和 visualization metric metadata 携带 admitted/excluded
+`mission.curobo.capture.completed`（`fastsim-mission-curobo-capture/5`）会报告 coherent
+capture identity、3 m world-filter policy、collision count、captured geometry count、payload
+exclusion、captured robot-root world pose 与 planned-carrier stationary-start evidence。
+alignment sample 和 visualization metric metadata 携带 admitted/excluded
 obstacle partition。这些事件与 overlay 只是观察接口，不授予 control authority，也不能
 替代 sealed submission handle。
+对 `acquire` 和 `pick`，只有 `grasp` PoseMotion 会获得 request-scoped target-contact
+policy。对于 object/object-link pose，其 alias 必须与唯一 attach tail alias 完全一致，
+且两张冻结映射必须解析到同一个 Scenario entity；world/robot/EE pose 不携带 object alias，
+因此只由冻结的 attach-tail alias 标识目标。该 entity 在 collision world 中必须恰好对应
+一个 object 且至少含一个 collision ID；Mission 在 alignment materialization 与 pose
+planning 中只禁用该目标的全部 ID。`pre_grasp` 和其他 Motion 的 policy 均为空。capture
+与 postprocess payload 会报告有界排序 ID sample、count、SHA-256 与 `request_only`
+scope；保留的 source world 不会被修改。
+
+只有 `acquire` 或 `pick` 中带 attachment 的 `close` 可以使用与 `grasp` 不同的 control
+group。该特例要求 `close` 是不带 solver profile 的 direct `JointMotion`，只显式编写一个
+active joint，并提供非空 attach link。有已准入的 capability fact 时，该 joint 必须属于
+close group 且与 grasp group 不相交；两个 group 必须至少共享一个 axis，且 close group
+中所有未显式编写的 axis 都必须属于 grasp group。所有 PoseMotion 与其他 arm-bearing
+Motion 仍须使用 grasp group；其他 Action recipe 仍遵守单一 group 规则。
 
 如果强类型 cuRobo `MotionPlanResult` 不是成功终态，Mission 会在继续传播原始契约错误前
-发布 schema 为 `fastsim-mission-curobo-plan-failure/1` 的
+发布 schema 为 `fastsim-mission-curobo-plan-failure/2` 的
 `mission.curobo.plan.failed`。有界且 JSON-safe 的 payload 会绑定 motion
 ordinal/profile/operation、capture identity、精确起始关节、joint goal 或采样 pose goal 与
 goal digest、plan status/timing/error/diagnostics、collision-world 计数与 object digest、
-payload exclusion，以及 attachment revision/state digest。附加证据发布失败只会作为 note
+payload exclusion、request collision-policy evidence，以及 attachment revision/state digest。附加证据发布失败只会作为 note
 附着，绝不会替换原 planning error。
 
 存在物理 attached payload 时，alignment event 的 `attached_sphere_fits` 会记录请求预算

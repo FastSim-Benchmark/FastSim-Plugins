@@ -82,25 +82,29 @@ cuRobo fixed transform、原生 robot model 与 solver cache。这个内存内 a
 当前 G2 profile 的八个车轮转向/滚动关节即属此类，其碰撞几何由固定在
 `mobile_base_link` 上的球代理表示。每个声明的 locked 名称都
 必须通过 captured catalog 与物理状态闭合，位置单位必须是 SI `m`/`rad`。mobile carrier
-axis 必须按 x/y/yaw 完整包含三轴；其有效值保持 `0.0`，captured position 与 velocity 也
-都必须严格为零。其他 captured locked-joint velocity 只作为有限诊断证据。成功后会发布
-`mission.curobo.locked_state.verified`，携带 `C1` capture identity、有效 locked-joint
-ID/digest 以及 frozen-carrier ID/unit/digest。sealed `C2` capture 不会刷新 model；它只在
-固定 `5e-4` SI 包络内相对 `C1` 值校验 locked position，并校验把 observed secant drift
-投影一个最小 target command interval 后仍处于同一包络。这是有界 sealed handoff 校验，
-不是整段 trajectory 的物理 hold 证明。solver trajectory 只包含原生 model axis，不会
-提交 base control。
+axis 必须按 x/y/yaw 完整包含三轴。frozen profile 要求有效值、captured position 与
+velocity 均为严格零；显式启用的 planned profile 保持三轴 active，读取 live captured
+value，并要求初始 capture 与 sealed revalidation 的速度都在 `1e-3` SI unit/s 以内。
+其他 captured locked-joint velocity 只作为有限诊断证据。成功后会发布
+`mission.curobo.locked_state.verified`，携带 capture identity、有效 locked-joint ID/digest
+以及 frozen/planned carrier identity。sealed capture 不会刷新 model；它在固定 `5e-4` SI
+包络内校验 locked position，并再次校验 active carrier 的静止门槛。这是有界 sealed
+handoff 校验，不是整段 trajectory 的物理 hold 证明。planned trajectory 会把包括 carrier
+前缀在内的全部原生 model axis 放进一个原子 control track。
 
 split model 使用 captured `mobile_base_link` 作为 root；whole-body model 使用 captured
 `base_link`。非零 world root pose 仍是 frame fact，而 whole-body embedded carrier 保持
-精确零。四个验收 profile 都使用 frozen carrier，且不下发任何物理 base control。当前
-production 路径不接纳已经移动的 embedded carrier 或 periodic carrier lift，也不会调用
-通用 periodic projection/restoration 路径。因此 `-pi`/`+pi`
-附近或完整转圈的单测不代表 Mission runtime 已支持这些能力。
+精确零。四个验收 profile 都使用 frozen carrier，且不下发任何物理 base control。
+frozen 路径不接纳已经移动的 embedded carrier；planned 路径可以接纳静止的 live carrier，
+但拒绝未经认证的 periodic branch 跨越与完整转圈，也不会调用通用 periodic
+projection/restoration 路径。因此 `-pi`/`+pi` 附近的单测不代表 Mission runtime
+已具备通用周期转向能力。
 
-另外三份 G2 V2 文件——`base_navigation.yml` 与左右 `mobile_manipulation` profile——只在
-backend-only 验收中测试 active carrier axis；它们不是 production Mission profile。
-只要 arm descriptor 包含 embedded-base axis，当前 Mission admission 仍会 fail closed。
+另外三份 G2 V2 文件——`base_navigation.yml` 与左右 `mobile_manipulation` profile——会测试
+active carrier axis。只有显式设置 `config.planned_carrier: true`、target/model layout 精确
+一致且完整 SI `(x, y, yaw)` carrier 是有序前缀时，Mission 才把它们作为 arm-role profile
+接纳。carrier 与其余 model axis 由同一个原子 control track 提交；部分、被锁定、乱序、
+跨 periodic branch 或完整转圈的 carrier trajectory 均 fail closed。
 
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
 exclusion 后，FastSim 公开 composed-Stage collision capture 中完整的合格 `COLLISION`
@@ -189,7 +193,7 @@ mesh collision 或静默丢弃 mesh 仍会削弱已验收的碰撞合同，不�
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.13'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.14'
 python -m pip install -e '.[navigation]'
 ```
 

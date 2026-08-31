@@ -91,11 +91,11 @@ catalog、transforms、resource refs 与动态状态。独立的 `scene.geometry
 读取 transform 与有界 delta，但当前导航链没有订阅该服务。Mission 按 ID 消费 capture 事实，
 而不变刚体 mesh payload 只会按缓存
 `resolution_key` resolve/read 一次；冷缓存且被选中的障碍在同一次 decode 中完成 metadata 与栅格化，展开后的
-Python mesh 不会常驻。Mission 还会按 canonical entity ID 从 locked Scenario 一次读取
-entity-root scale，与 capture 中 collider scale 相乘，并一致处理 local/compound offset；
-因此缩放后的 Scene object 无需新增导航 scale 或 bounds 字段即可正确投影。非均匀 root
-scale 会 fail closed，避免静默引入 shear。这些策略不会修改 FastSim、UniRoboSim、solver
-或 YAML 契约。
+Python mesh 不会常驻。公共 planning catalog 已描述生效后的物理几何：provider 应用的
+entity-root scale 已进入 collider scale、local/compound offset 与捕获的 world pose。
+Mission 因而原样转发这些已校验事实，绝不会再次乘 locked Scenario scale。locked uniform
+scale 事实仍作为 admission 一致性检查；无需新增导航 scale 或 bounds 字段。这些策略不会
+修改 FastSim、UniRoboSim、solver 或 YAML 契约。
 
 Mission 把这些不可变值推入选中的 `fastsim_navigation` session，并调用 Hybrid A*
 规划器。返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
@@ -241,20 +241,25 @@ diagnostics，绝不会回退到抽样线框。
 waypoint 都保持 captured state，并在不提交控制的情况下记录成功。对于非同状态 cspace
 或 pose plan，Mission 会严格 revalidate planning capture，把精确多帧手臂
 `ControlChunk` 与所得 one-shot `PlanningSubmissionHandle` 绑定，通过 scoped control
-session 提交并要求 controller convergence。carrier joint 始终冻结，且不提交物理 base
-control。stale handoff evidence 只在固定界限内重试；其他 authority、alignment、trajectory
+session 提交并要求 controller convergence。frozen profile 不提交物理 base control。
+对于显式设置 `config.planned_carrier: true` 的 profile，Mission 也允许把完整
+manifest `(x, y, yaw)` carrier 作为 model 的有序前缀，并把底盘与其余 model axis 放进
+同一个原子 `ControlTrack`。stale handoff evidence 只在固定界限内重试；其他 authority、alignment、trajectory
 或 control failure 均 fail closed。
+mobile-manipulation 与 navigation group 的重叠轴只支持在一个 Mission execution 内串行
+复用；Run 不得再把这些物理别名轴授予另一个并发 control producer。
 
 配套 G2 验收矩阵精确包含四份配置：`split_left.yml`、`split_right.yml`、
 `whole_body_left.yml` 与 `whole_body_right.yml`。split profile 使用原生八轴 group；
 whole-body profile 使用上述最终有效的原生十二轴 upper-body group，并把 mobile x/y/yaw
 锁为零、把所选 inner-gripper leader 锁为 `-0.7`；Mission resource group 与最终原生
 descriptor 精确一致。四个验收 profile 都保持 frozen carrier，且不下发任何物理 base
-control。backend-only G2 资产矩阵另外加载 `base_navigation.yml` 与
+control。G2 资产矩阵另外加载 `base_navigation.yml` 与
 `mobile_manipulation_left.yml` / `mobile_manipulation_right.yml`，分别暴露三轴活动底盘
-和十轴底盘加单臂 layout。它们用于验证 standalone cuRobo backend，不是 Mission arm
-profile；在 planned-carrier projection 与底盘加手臂原子执行完成前，Mission 仍会拒绝
-active embedded-base axis。现有 `run.yaml` 仍是导航 demo，特意保持不变。当前 checkout 中的
+和十轴底盘加单臂 layout。只有 resource group 与 effective descriptor 精确一致且显式
+设置 `planned_carrier: true` 时，Mission 才接纳它们；部分、乱序、被锁定、非 SI 或非前缀
+carrier 均 fail closed。当前 production 路径也拒绝未经认证的 yaw branch 跨越与完整转圈，
+不声称支持通用 periodic projection。现有 `run.yaml` 仍是导航 demo，特意保持不变。当前 checkout 中的
 第三方 cuRobo 已在 Warp 1.13 兼容边界更新：旧的
 `wp.torch.device_from_torch` 调用已改用公共
 `wp.device_from_torch` API，CPU 与真实 CUDA mesh-cache 回归均已通过。这已

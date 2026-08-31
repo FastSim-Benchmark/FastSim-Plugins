@@ -928,6 +928,9 @@ def test_collision_policy_clears_disabled_obstacle_from_native_cache() -> None:
     )
     assert allowed.status is PlanStatus.SUCCESS
 
+    restored = backend.plan_to_pose(PosePlanRequest(state, (goal,)))
+    assert restored.status is PlanStatus.INFEASIBLE
+
 
 def test_robot_root_moves_goal_world_and_fk_across_curobo_origin() -> None:
     backend = CuroboBackend(

@@ -24,6 +24,7 @@ from fastsim_plugin_mission.curobo_fastsim import (
     GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES,
     CollisionFilterMetadata,
     FastSimPose,
+    FrameKind,
     GeometryAttachmentRecord,
     GeometryAxis,
     GeometryAxisConvention,
@@ -377,34 +378,16 @@ def _effective_entries(
     world_poses: dict[str, FastSimPose],
     entity_scales: NavigationEntityScales,
 ) -> tuple[_EffectiveEntry, ...]:
-    transforms = planning.geometry_transforms
-    assert transforms is not None
-    parent_poses: dict[str, FastSimPose] = {}
-    for item in planning.frame_transforms:
-        if item.target_frame != transforms.world_frame_id:
-            continue
-        if item.source_frame in parent_poses or type(item.target_T_source) is not FastSimPose:
-            raise _fail("captured parent-frame transforms are ambiguous or invalid")
-        parent_poses[item.source_frame] = item.target_T_source
-    effective: list[_EffectiveEntry] = []
-    for entry in entries:
-        entity_scale = entity_scales.scale_for(entry.entity_id)
-        scale = cast(Vector3, tuple(value * entity_scale for value in entry.scale_xyz))
-        world_pose = world_poses[entry.geometry_id]
-        if entity_scale != 1.0:
-            if type(entry.inline) is InlineHalfspace:
-                raise _fail("scaled halfspaces cannot be represented")
-            parent = parent_poses.get(entry.local_pose.frame_id)
-            if parent is None:
-                raise _fail(f"scaled geometry {entry.geometry_id!r} has no captured parent-frame pose")
-            local = FastSimPose(
-                entry.local_pose.frame_id,
-                cast(Vector3, tuple(value * entity_scale for value in entry.local_pose.xyz_m)),
-                entry.local_pose.quat_xyzw,
-            )
-            world_pose = _compose_fastsim(parent, local)
-        effective.append(_EffectiveEntry(entry, scale, world_pose))
-    return tuple(effective)
+    """Pass through effective physical geometry from the validated capture.
+
+    The public planning catalog owns effective collider scale/local pose and
+    the transform batch owns effective world pose.  ``entity_scales`` remains
+    accepted for internal caller compatibility; reapplying the locked Scenario
+    scale here would corrupt the provider's already-effective geometry.
+    """
+
+    del planning, entity_scales
+    return tuple(_EffectiveEntry(entry, entry.scale_xyz, world_poses[entry.geometry_id]) for entry in entries)
 
 
 def _moving_entities(
@@ -899,7 +882,7 @@ def _assemble_projection(
     alignment_source: RobotAlignmentSource,
     mesh_store: MeshArtifactStore,
     resource_meshes: dict[str, _Mesh],
-    root_link_id: str,
+    root_world_pose: FastSimPose,
     joint_state_digest: str,
 ) -> CuroboCaptureProjection:
     transforms = planning.geometry_transforms
@@ -908,12 +891,11 @@ def _assemble_projection(
     entity_states = {item.entity_id: item for item in planning.scene_state.entity_states}
     link_states = {item.link_id: item for item in planning.scene_state.link_states}
     robot_state = entity_states.get(robot_entity_id)
-    root_link_state = link_states.get(root_link_id)
-    if robot_state is None or root_link_state is None:
-        raise _fail("planning capture has no target robot entity or solver-root link state")
+    if robot_state is None:
+        raise _fail("planning capture has no target robot entity state")
     robot_root = RobotRootState(
         robot_entity_id,
-        _core_pose(frame_id, root_link_state.pose),
+        _core_pose(frame_id, root_world_pose),
         revision=transforms.sequence,
         timestamp_s=transforms.sim_time_s,
     )
@@ -1002,6 +984,16 @@ def _assemble_projection(
     objects_by_id = {item.object_id: item for item in world.objects}
     robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == robot_entity_id)
     robot_link_by_authored_name = {item.authored_name: item for item in robot_links}
+    authored_pose_by_name = {
+        authored_name: link_states[descriptor.link_id].pose
+        for authored_name, descriptor in robot_link_by_authored_name.items()
+        if descriptor.link_id in link_states
+    }
+    # A solver model may be rooted at a digest-locked virtual frame (for
+    # example, the empty URDF ``base_link`` above a mobile articulation's first
+    # rigid body).  The public planning-frame contract supplies that exact live
+    # pose even though SceneCatalog correctly contains only physical links.
+    authored_pose_by_name.setdefault(alignment_source.root_link, root_world_pose)
     expected_attachments: list[ExpectedAttachedObject] = []
     for attachment in sorted(
         attachment_state.attachments,
@@ -1036,15 +1028,14 @@ def _assemble_projection(
         *(sphere.link_id for sphere in alignment_source.sphere_templates),
         *(attachment.robot_link for attachment in attachment_state.attachments),
     }
-    if not required_links <= set(robot_link_by_authored_name):
+    if not required_links <= set(authored_pose_by_name):
         raise _fail("sphere templates reference links absent from captured authored link names")
     link_facts = tuple(
         LinkPoseFact(
             authored_name,
-            _world_pose(link_states[robot_link_by_authored_name[authored_name].link_id].pose),
+            _world_pose(authored_pose_by_name[authored_name]),
         )
         for authored_name in sorted(required_links)
-        if robot_link_by_authored_name[authored_name].link_id in link_states
     )
     if {fact.link_id for fact in link_facts} != required_links:
         raise _fail("captured robot link poses do not close the cuRobo collision model")
@@ -1053,7 +1044,7 @@ def _assemble_projection(
             transforms.world_frame_id, alignment_source.model_sha256, alignment_source.joint_layout_sha256
         ),
         joint_state_sha256=joint_state_digest,
-        solver_root_world_pose=_world_pose(root_link_state.pose),
+        solver_root_world_pose=_world_pose(root_world_pose),
         link_world_poses=link_facts,
         sphere_templates=alignment_source.sphere_templates,
         expected_obstacle_ids=tuple(sorted(item.geometry_id for item in projections)),
@@ -1093,6 +1084,8 @@ async def capture_curobo_projection(
     if not isinstance(mesh_store, MeshArtifactStore):
         raise TypeError("mesh_store must implement MeshArtifactStore")
     entries, world_poses = _validate_capture(planning)
+    geometry_transforms = planning.geometry_transforms
+    assert geometry_transforms is not None
     effective = _effective_entries(planning, entries, world_poses, entity_scales)
     collision_entries = tuple(item for item in effective if item.entry.purpose is GeometryPurpose.COLLISION)
     payload_ids, anchor_by_entity = _moving_entities(planning, robot_entity_id, collision_entries)
@@ -1115,8 +1108,37 @@ async def capture_curobo_projection(
     if len(robot_link_by_authored_name) != len(robot_links):
         raise _fail("captured robot authored link names are ambiguous")
     root_descriptor = robot_link_by_authored_name.get(alignment_source.root_link)
-    if root_descriptor is None:
-        raise _fail("solver root link is absent from captured authored link names")
+    if root_descriptor is not None:
+        root_states = tuple(
+            item for item in planning.scene_state.link_states if item.link_id == root_descriptor.link_id
+        )
+        if len(root_states) != 1:
+            raise _fail("solver root link has no unique captured live pose")
+        root_world_pose = root_states[0].pose
+    else:
+        robot_link_ids = {item.link_id for item in robot_links}
+        root_frames = tuple(
+            item
+            for item in planning.frame_catalog.frames
+            if item.owner_entity_id == robot_entity_id
+            and item.owner_link_id in robot_link_ids
+            and item.kind is FrameKind.REFERENCE
+            and item.name == alignment_source.root_link
+        )
+        if len(root_frames) != 1:
+            raise _fail(
+                "solver root is absent from captured authored links and does not map to one "
+                "physical-link-owned reference frame"
+            )
+        root_transforms = tuple(
+            item
+            for item in planning.frame_transforms
+            if item.target_frame == geometry_transforms.world_frame_id
+            and item.source_frame == root_frames[0].frame_id
+        )
+        if len(root_transforms) != 1:
+            raise _fail("solver-root reference frame has no unique captured world transform")
+        root_world_pose = root_transforms[0].target_T_source
     joint_state_digest = robot_joint_state_sha256(
         planning,
         robot_entity_id,
@@ -1136,7 +1158,7 @@ async def capture_curobo_projection(
         alignment_source,
         mesh_store,
         resource_meshes,
-        root_descriptor.link_id,
+        root_world_pose,
         joint_state_digest,
     )
 

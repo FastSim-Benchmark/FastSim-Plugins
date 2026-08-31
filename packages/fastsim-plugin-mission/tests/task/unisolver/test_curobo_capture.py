@@ -8,6 +8,7 @@ from threading import Event, get_ident
 from types import SimpleNamespace
 
 import pytest
+from fastsim.api.frames import FrameKind
 from fastsim.api.geometry import (
     CollisionFilterMetadata,
     GeometryAttachmentRecord,
@@ -538,8 +539,8 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
     box_object = next(item for item in result.collision_world.objects if item.object_id == "objects.scaled-box")
     box = box_object.links[0].collisions[0]
     assert isinstance(box.geometry, Cuboid)
-    assert box.geometry.size == (2.0, 1.0, 0.4)
-    assert box.local_pose.position == (1.0, 0.0, 0.0)
+    assert box.geometry.size == (1.0, 0.5, 0.2)
+    assert box.local_pose.position == (0.5, 0.0, 0.0)
     mesh_object = next(item for item in result.collision_world.objects if item.object_id == "objects.far-mesh")
     mesh = mesh_object.links[0].collisions[0].geometry
     assert isinstance(mesh, TriangleMesh)
@@ -547,6 +548,172 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
     assert (tmp_path / f"{ref.sha256}.obj").is_file()
     assert resolver.calls == [("geometry.far-mesh",)]
     assert resolver.batch is not None and resolver.batch.closed
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "locked_scenario_scale"),
+    (("objects.mug", 0.1), ("objects.coffee_machine", 1.5)),
+)
+def test_effective_entries_preserve_catalog_geometry_without_squaring_scenario_scale(
+    entity_id: str,
+    locked_scenario_scale: float,
+) -> None:
+    planning, _, _, _ = _planning()
+    template = next(
+        entry for entry in planning.geometry_catalog.entries if entry.geometry_id == "geometry.scaled-box"
+    )
+    entry = replace(
+        template,
+        entity_id=entity_id,
+        local_pose=_pose(
+            locked_scenario_scale,
+            2.0,
+            3.0,
+            frame=f"frame.{entity_id}",
+        ),
+        scale_xyz=(locked_scenario_scale, locked_scenario_scale, locked_scenario_scale),
+    )
+    world_pose = _pose(10.0 + locked_scenario_scale, 2.0, 3.0)
+
+    effective = capture_module._effective_entries(
+        planning,
+        (entry,),
+        {entry.geometry_id: world_pose},
+        NavigationEntityScales({entity_id: locked_scenario_scale}),
+    )
+
+    assert effective[0].entry is entry
+    assert effective[0].entry.local_pose is entry.local_pose
+    assert effective[0].scale_xyz == entry.scale_xyz
+    assert effective[0].scale_xyz[0] != pytest.approx(locked_scenario_scale**2)
+    assert effective[0].world_pose is world_pose
+
+
+def test_capture_maps_virtual_solver_root_through_locked_reference_frame(tmp_path) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    reference_frame_id = "frames.robots.g2.virtual-base-link"
+    root_world_pose = _pose(0.05, 0.0, 0.0)
+    direct, transitive = planning.geometry_transforms.attachments
+    carrier_frame = f"frame.{CARRIER_LINK}"
+    planning.geometry_transforms.attachments = (
+        replace(
+            direct,
+            parent_frame_id=carrier_frame,
+            parent_T_child=_pose(0.1, 0.0, 0.0, frame=carrier_frame),
+            parent_link_id=CARRIER_LINK,
+        ),
+        transitive,
+    )
+    planning.scene_catalog.links = tuple(
+        item for item in planning.scene_catalog.links if item.authored_name != ROOT_LINK
+    )
+    planning.scene_state.link_states = tuple(
+        item for item in planning.scene_state.link_states if item.link_id != LINK
+    )
+    planning.frame_catalog.frames = (
+        SimpleNamespace(
+            frame_id=reference_frame_id,
+            kind=FrameKind.REFERENCE,
+            owner_entity_id=ROBOT,
+            owner_link_id=CARRIER_LINK,
+            name=ROOT_LINK,
+        ),
+    )
+    planning.frame_transforms += (
+        SimpleNamespace(
+            target_frame=WORLD,
+            source_frame=reference_frame_id,
+            target_T_source=root_world_pose,
+        ),
+    )
+    source = RobotAlignmentSource(
+        MODEL,
+        LAYOUT,
+        ROOT_LINK,
+        (JOINT_NAME,),
+        (CollisionSphereTemplate("sphere-0", "base_x_link", (0.0, 0.0, 0.0), 0.2),),
+    )
+
+    result = asyncio.run(
+        capture_curobo_projection(
+            planning,
+            _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload}),
+            NavigationEntityScales({}),
+            robot_entity_id=ROBOT,
+            alignment_source=source,
+            mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        )
+    )
+
+    assert result.robot_root.pose.position == root_world_pose.xyz_m
+    assert result.simulator_alignment.solver_root_world_pose.position_m == root_world_pose.xyz_m
+    assert {item.link_id for item in result.simulator_alignment.link_world_poses} == {
+        ROOT_LINK,
+        "base_x_link",
+    }
+    assert next(
+        item for item in result.simulator_alignment.link_world_poses if item.link_id == ROOT_LINK
+    ).world_pose.position_m == root_world_pose.xyz_m
+
+
+@pytest.mark.parametrize(
+    "invalid_reference",
+    ("missing", "wrong_owner", "wrong_owner_link", "wrong_kind", "missing_transform"),
+)
+def test_virtual_solver_root_requires_one_exact_locked_reference_frame(
+    invalid_reference,
+    tmp_path,
+) -> None:
+    planning, ref, payload, schema = _planning()
+    assert ref is not None and payload is not None and schema is not None
+    planning.scene_catalog.links = tuple(
+        item for item in planning.scene_catalog.links if item.authored_name != ROOT_LINK
+    )
+    planning.scene_state.link_states = tuple(
+        item for item in planning.scene_state.link_states if item.link_id != LINK
+    )
+    planning.geometry_transforms.attachments = ()
+    reference_frame_id = "frames.robots.g2.virtual-base-link"
+    planning.frame_catalog.frames = ()
+    if invalid_reference != "missing":
+        planning.frame_catalog.frames = (
+            SimpleNamespace(
+                frame_id=reference_frame_id,
+                kind=(FrameKind.TOOL if invalid_reference == "wrong_kind" else FrameKind.REFERENCE),
+                owner_entity_id=("robots.other" if invalid_reference == "wrong_owner" else ROBOT),
+                owner_link_id=("robots.g2/unknown-link" if invalid_reference == "wrong_owner_link" else CARRIER_LINK),
+                name=ROOT_LINK,
+            ),
+        )
+    if invalid_reference != "missing_transform":
+        planning.frame_transforms += (
+            SimpleNamespace(
+                target_frame=WORLD,
+                source_frame=reference_frame_id,
+                target_T_source=_pose(0.05, 0.0, 0.0),
+            ),
+        )
+    resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
+
+    expected = (
+        "no unique captured world transform"
+        if invalid_reference == "missing_transform"
+        else "does not map to one physical-link-owned reference frame"
+    )
+    with pytest.raises(CuroboCaptureError, match=expected):
+        asyncio.run(
+            capture_curobo_projection(
+                planning,
+                resolver,
+                NavigationEntityScales({}),
+                robot_entity_id=ROBOT,
+                alignment_source=_source(),
+                mesh_store=DirectoryMeshArtifactStore(tmp_path),
+            )
+        )
+
+    assert resolver.calls == []
 
 
 def test_attachment_anchor_pose_is_captured_without_base_sphere_reference(

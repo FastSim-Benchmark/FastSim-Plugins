@@ -117,6 +117,7 @@ class FkRequest:
     state: JointState
     link_names: tuple[str, ...] = ()
     robot_root: RobotRootState | None = None
+    collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
 
     def __post_init__(self) -> None:
         names = tuple(str(name) for name in self.link_names)
