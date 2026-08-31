@@ -12,11 +12,6 @@ from fastsim_plugin_mission.task.config._validation import (
     reject_unknown_fields,
     require_fields,
 )
-from fastsim_plugin_mission.task.effects import (
-    VisualFillEffect,
-    decode_visual_fill_effect,
-    encode_visual_fill_effect,
-)
 from fastsim_plugin_mission.task.errors import ConfigurationError
 
 
@@ -39,10 +34,9 @@ class PoseBinding:
 
 @dataclass(frozen=True, slots=True)
 class ActionSpecial:
-    """Closed V1 special configuration for bindings and typed effects."""
+    """Closed V1 special configuration for cross-Motion pose bindings."""
 
     pose_bindings: tuple[PoseBinding, ...] = ()
-    liquid: VisualFillEffect | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.pose_bindings, tuple):
@@ -52,15 +46,14 @@ class ActionSpecial:
         all_names = [name for binding in self.pose_bindings for name in binding.motions]
         if len(all_names) != len(set(all_names)):
             raise ValueError("a Motion may belong to at most one pose binding")
-        if self.liquid is not None and type(self.liquid) is not VisualFillEffect:
-            raise TypeError("special.liquid must be an exact VisualFillEffect")
-        if not self.pose_bindings and self.liquid is None:
-            raise ValueError("special must contain pose_bindings, liquid, or both")
+        if not self.pose_bindings:
+            raise ValueError("special must contain pose_bindings")
 
 
 def decode_special(value: object, path: str) -> ActionSpecial:
     mapping = as_mapping(value, path)
-    reject_unknown_fields(mapping, {"pose_bindings", "liquid"}, path)
+    reject_unknown_fields(mapping, {"pose_bindings"}, path)
+    require_fields(mapping, {"pose_bindings"}, path)
     bindings: list[PoseBinding] = []
     if "pose_bindings" in mapping:
         binding_values = as_sequence(
@@ -85,23 +78,15 @@ def decode_special(value: object, path: str) -> ActionSpecial:
                 bindings.append(PoseBinding(motions=names))
             except (TypeError, ValueError) as error:
                 raise ConfigurationError(binding_path, str(error)) from error
-    liquid = (
-        decode_visual_fill_effect(mapping["liquid"], child_path(path, "liquid"))
-        if "liquid" in mapping
-        else None
-    )
     try:
-        return ActionSpecial(pose_bindings=tuple(bindings), liquid=liquid)
+        return ActionSpecial(pose_bindings=tuple(bindings))
     except (TypeError, ValueError) as error:
         raise ConfigurationError(path, str(error)) from error
 
 
 def encode_special(value: ActionSpecial) -> dict[str, object]:
-    encoded: dict[str, object] = {}
-    if value.pose_bindings:
-        encoded["pose_bindings"] = [
+    return {
+        "pose_bindings": [
             {"motions": list(binding.motions)} for binding in value.pose_bindings
         ]
-    if value.liquid is not None:
-        encoded["liquid"] = encode_visual_fill_effect(value.liquid)
-    return encoded
+    }

@@ -17,9 +17,11 @@ or more solver backends. Ownership is deliberately narrow:
 | UniSolver core | Backend-neutral collision shapes and object/link hierarchy, stable ids, revisions, framed poses, joint observations, robot-root observations |
 | Solver backend | Robot kinematic model, joint limits, planning and locked joints, self-collision model, end-effector selection, native caches and solver-specific preprocessing |
 
-For cuRobo, the robot model comes from its YAML/URDF configuration. UniSolver
-does not duplicate that model. A `JointState.joint_names` tuple identifies and
-orders an observation; it is not a second source of robot topology.
+For cuRobo, robot topology and the planning/locked joint name sets come from its
+YAML/URDF configuration. UniSolver does not duplicate that model. A captured
+`JointState.joint_names` tuple identifies and orders an observation; it is not
+a second source of topology. The adapter may bind captured values to the
+already-declared locked names because values are runtime state, not topology.
 
 For Lula, the robot model comes from a Lula robot-description YAML plus a URDF.
 The USD robot remains an upstream simulation asset and is not a sufficient or
@@ -347,12 +349,16 @@ concurrent `close()` returns
 backend; closing must be retried after the arm call drains. This fail-closed
 path never reports that native computation was interrupted.
 
-`arm_locked_joint_positions(solver_key)` is the typed Task facade for a
-backend-authored effective lock state. cuRobo publishes a sorted immutable
-tuple after resolving the robot file and applying `CuroboConfig.locked_joints`,
-so callers see the final file-plus-overlay values and never inspect backend
-internals or re-decode configuration. Missing providers, malformed ordering,
-duplicate/empty names, and non-finite values are typed session errors.
+`arm_locked_joint_positions(solver_key)` is the typed Task facade for the
+backend's currently loaded effective lock state. At construction, cuRobo
+publishes a sorted immutable tuple after resolving the robot file and applying
+`CuroboConfig.locked_joints`; those numeric entries are startup/fallback values.
+`apply_arm_locked_joint_positions(solver_key, positions)` accepts a canonical
+tuple for exactly the same name set. The cuRobo consumer rebuilds the fixed
+transforms and native model, invalidates Motion/IK/MPC caches and prior planning
+context, and returns whether the values changed. It rejects a changed name set,
+non-finite or non-canonical input, an active arm plan, and an active MPC session.
+Missing providers/consumers and malformed results are typed session errors.
 
 An MPC session retains its waypoint sequence, collision policy, observed
 world revision, robot-root revision, and state revision. To move an object or
@@ -389,15 +395,26 @@ collision-sphere facts. Missing or non-canonical native facts fail closed
 instead of publishing a guessed descriptor. A non-root reference is not
 selectable from this cuRobo descriptor.
 
+A successful runtime locked-value update republishes the descriptor and
+alignment source from the rebuilt native model. The root, active-joint layout,
+reference-link IDs, isolation mode, and collision-sphere ID layout must remain
+unchanged, while the model digest and capture-derived fixed transforms may
+change. Profiled Mission arm planning supplies every non-carrier locked value
+from coherent capture `C1`; active axes use the same capture as their start
+state. Carrier x/y/yaw remain strict configured zeros. Sealed capture `C2`
+validates the `C1` values and drift but never performs another update.
+
 `CuroboConfig.world_filter_radius` defaults to `4.0` metres. Filtering occurs
 after conversion into robot-root coordinates and uses conservative primitive
 bounds or a mesh's static `bounding_radius`. Set it to `None` to disable the
 filter. A root movement invalidates the native collision view even when the
 source world revision is unchanged.
 
-Robot YAML/URDF, planning joints, locked joints, end-effector configuration,
-self-collision, and robot collision geometry remain entirely inside cuRobo's
-configuration and adapter.
+Robot YAML/URDF topology, planning and locked joint name sets, end-effector
+configuration, self-collision, and robot collision geometry remain entirely
+inside cuRobo's configuration and adapter. Runtime locked-joint values come
+from Task-owned captured simulation state and are applied through that adapter;
+this requires no modification to third-party cuRobo.
 
 ## 9. Lula kinematics backend
 

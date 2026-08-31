@@ -28,13 +28,17 @@ alignment、capture、materializer 或 backend 模块。Mission 会在 cuRobo v2
 闭合 pose candidate 与实时 frame 事实。非同状态手臂轨迹只有在标准 strict revalidation
 为精确多帧 `ControlChunk` 生成 one-shot 公共 planning handle 后才会提交。
 
-Mission 获取 coherent planning view 后、解析任何 geometry resource 或 materialize
-collision world 之前，会在 backend-resolved file+overlay 最终锁定状态精确闭合后发布
-`mission.curobo.locked_state.verified`。schema
-`fastsim-mission-curobo-locked-state/1` 包含 `ordinal`、`solver_profile`、`capture_id`、
-`generation`、`sim_tick`、locked-joint ID/count/state SHA-256，以及 frozen-carrier
+Mission 获取 coherent capture `C1` 后、解析任何 geometry resource 或 materialize
+collision world 之前，会把该 capture 中每个非 carrier locked-joint position 绑定为 cuRobo
+fixed transform 并重建原生 model；同一 `C1` 的 active axis 构成 planning start state，
+frozen carrier x/y/yaw 则保持严格零。随后 Mission 针对这份 `C1` 绑定的有效 lock state
+发布 `mission.curobo.locked_state.verified`。schema
+`fastsim-mission-curobo-locked-state/3` 包含 `ordinal`、`attempt`、`solver_profile`、`capture_id`、
+`generation`、`sim_tick`、locked-joint ID/count/state SHA-256、capture-derived
+`locked_joint_source`、`locked_position_model_bound`，以及 frozen-carrier
 ID/position unit/state SHA-256/exact-zero。split profile 发布空 carrier tuple、null digest 与
-`false`；whole-body profile 发布完整的零 x/y/yaw tuple。不会提交 base control。
+`false`；whole-body profile 发布完整的零 x/y/yaw tuple。sealed `C2` capture 只校验 `C1`
+value 与 drift，不会刷新 model。不会提交 base control。
 
 真实 v2 `plan_cspace` 调用前，Mission 会发布一条
 `mission.curobo.alignment.sample` 事件和一份公共 visualization snapshot。snapshot 包含

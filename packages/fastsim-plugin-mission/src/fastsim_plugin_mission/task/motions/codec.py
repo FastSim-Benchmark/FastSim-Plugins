@@ -11,10 +11,15 @@ from fastsim_plugin_mission.task.config._validation import (
     reject_unknown_fields,
     require_fields,
 )
+from fastsim_plugin_mission.task.effects import (
+    decode_visual_fill_effect,
+    encode_visual_fill_effect,
+)
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentConfig,
     AttachmentOperation,
+    FluidMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
@@ -120,6 +125,13 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 solver_profile=solver_profile,
                 attachment=attachment,
             )
+        if motion_kind is MotionKind.FLUID:
+            effect_mapping = {key: item for key, item in mapping.items() if key not in {"name", "kind"}}
+            return FluidMotion(
+                name=name,
+                kind=motion_kind,
+                effect=decode_visual_fill_effect(effect_mapping, path),
+            )
         reject_unknown_fields(
             mapping, {"name", "kind", "pose", "solver_profile", "attachment"}, path
         )
@@ -175,6 +187,12 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
                 "y": value.pose.y,
                 "yaw": value.pose.yaw,
             },
+        }
+    elif isinstance(value, FluidMotion):
+        result = {
+            "name": value.name,
+            "kind": value.kind.value,
+            **encode_visual_fill_effect(value.effect),
         }
     else:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")

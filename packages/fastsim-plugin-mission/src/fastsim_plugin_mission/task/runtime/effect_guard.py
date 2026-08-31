@@ -6,13 +6,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from fastsim_plugin_mission.task.config.models import ActionConfig
+from fastsim_plugin_mission.task.motions import FluidMotion
 
 EFFECT_ADAPTER_UNAVAILABLE = "EFFECT_ADAPTER_UNAVAILABLE"
 
 
 @dataclass(frozen=True, slots=True)
 class UnsupportedEffect:
-    """Deterministic preflight failure for an Action effect."""
+    """Deterministic preflight failure for an unsupported FluidMotion."""
 
     action_name: str
     error_code: str
@@ -28,13 +29,15 @@ def find_unsupported_effect(actions: Iterable[ActionConfig]) -> UnsupportedEffec
     """
 
     for action in actions:
-        special = action.special
-        if special is not None and special.liquid is not None:
+        for motion in action.motion_list:
+            if not isinstance(motion, FluidMotion):
+                continue
             return UnsupportedEffect(
                 action_name=action.name,
                 error_code=EFFECT_ADAPTER_UNAVAILABLE,
                 message=(
-                    f"Action {action.name!r} declares special.liquid, but this runtime has no liquid effect adapter"
+                    f"Action {action.name!r} declares fluid Motion {motion.name!r}, "
+                    "but this runtime has no fluid Motion adapter"
                 ),
             )
     return None

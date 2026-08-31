@@ -479,6 +479,178 @@ def test_session_exposes_backend_authored_effective_locked_joint_state() -> None
     )
 
 
+def test_session_applies_canonical_runtime_locked_joint_state() -> None:
+    class MutableLockedArmBackend(FakeArmBackend):
+        locked_joint_positions = (("base_x", 0.0), ("gripper", -0.7))
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.applied: list[tuple[tuple[str, float], ...]] = []
+
+        def apply_locked_joint_positions(
+            self,
+            positions: tuple[tuple[str, float], ...],
+        ) -> bool:
+            self.applied.append(positions)
+            changed = positions != self.locked_joint_positions
+            self.locked_joint_positions = positions
+            return changed
+
+    arm = MutableLockedArmBackend()
+    session = UniSolverSession(
+        (SolverSpec("arm", "fake_arm", SolverRole.ARM, None),),
+        {"arm": arm},
+    )
+    assert session.prepare() == Ok(None)
+    assert session.apply_arm_context("arm", _arm_context()) == Ok(None)
+
+    updated = (("base_x", 0.0), ("gripper", -0.25))
+    assert session.apply_arm_locked_joint_positions("arm", updated) == Ok(True)
+    assert arm.applied == [updated]
+    assert session.arm_locked_joint_positions("arm") == Ok(updated)
+
+    missing_context = session.plan_to_joints(
+        "arm",
+        JointPlanRequest(_joint_state(), _joint_state()),
+    )
+    assert isinstance(missing_context, Err)
+    assert missing_context.error.code is SolverSessionErrorCode.CONTEXT_REQUIRED
+
+    assert session.apply_arm_context("arm", _arm_context()) == Ok(None)
+    assert session.apply_arm_locked_joint_positions("arm", updated) == Ok(False)
+    planned = session.plan_to_joints(
+        "arm",
+        JointPlanRequest(_joint_state(), _joint_state()),
+    )
+    assert isinstance(planned, Ok)
+
+
+def test_session_rejects_missing_or_invalid_runtime_locked_joint_updates() -> None:
+    session = UniSolverSession(
+        (SolverSpec("arm", "fake_arm", SolverRole.ARM, None),),
+        {"arm": FakeArmBackend()},
+    )
+    assert session.prepare() == Ok(None)
+
+    missing = session.apply_arm_locked_joint_positions("arm", ())
+    assert isinstance(missing, Err)
+    assert missing.error.code is SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_REQUIRED
+
+    class MutableLockedArmBackend(FakeArmBackend):
+        def apply_locked_joint_positions(self, positions):
+            return False
+
+    mutable = MutableLockedArmBackend()
+    mutable_session = UniSolverSession(
+        (SolverSpec("arm", "fake_arm", SolverRole.ARM, None),),
+        {"arm": mutable},
+    )
+    assert mutable_session.prepare() == Ok(None)
+    malformed_values = (
+        (("gripper", -0.7), ("base_x", 0.0)),
+        (("base_x", 0.0), ("base_x", 0.1)),
+        (("", 0.0),),
+        ((" base_x", 0.0),),
+        (("base_x ", 0.0),),
+        (("base_x", float("nan")),),
+        (("base_x", 0),),
+        (("base_x", 0.0), ["gripper", -0.7]),
+    )
+    for malformed in malformed_values:
+        result = mutable_session.apply_arm_locked_joint_positions("arm", malformed)  # type: ignore[arg-type]
+        assert isinstance(result, Err)
+        assert result.error.code is SolverSessionErrorCode.ARM_LOCKED_JOINT_STATE_INVALID
+
+
+def test_runtime_locked_joint_update_fails_closed_on_backend_failure() -> None:
+    class ExplodingLockedArmBackend(FakeArmBackend):
+        def apply_locked_joint_positions(self, positions):
+            raise RuntimeError("runtime lock rebuild failed")
+
+    session = UniSolverSession(
+        (SolverSpec("arm", "fake_arm", SolverRole.ARM, None),),
+        {"arm": ExplodingLockedArmBackend()},
+    )
+    assert session.prepare() == Ok(None)
+    assert session.apply_arm_context("arm", _arm_context()) == Ok(None)
+
+    failed = session.apply_arm_locked_joint_positions("arm", (("gripper", -0.2),))
+
+    assert isinstance(failed, Err)
+    assert failed.error.code is SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_FAILED
+    assert "runtime lock rebuild failed" in failed.error.message
+    missing_context = session.plan_to_joints(
+        "arm",
+        JointPlanRequest(_joint_state(), _joint_state()),
+    )
+    assert isinstance(missing_context, Err)
+    assert missing_context.error.code is SolverSessionErrorCode.CONTEXT_REQUIRED
+
+    class InvalidResultLockedArmBackend(FakeArmBackend):
+        def apply_locked_joint_positions(self, positions):
+            return None
+
+    invalid_session = UniSolverSession(
+        (SolverSpec("arm", "fake_arm", SolverRole.ARM, None),),
+        {"arm": InvalidResultLockedArmBackend()},
+    )
+    assert invalid_session.prepare() == Ok(None)
+    assert invalid_session.apply_arm_context("arm", _arm_context()) == Ok(None)
+
+    invalid = invalid_session.apply_arm_locked_joint_positions(
+        "arm",
+        (("gripper", -0.2),),
+    )
+    assert isinstance(invalid, Err)
+    assert invalid.error.code is SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_FAILED
+    assert "outside the backend contract" in invalid.error.message
+    missing_after_invalid = invalid_session.plan_to_joints(
+        "arm",
+        JointPlanRequest(_joint_state(), _joint_state()),
+    )
+    assert isinstance(missing_after_invalid, Err)
+    assert missing_after_invalid.error.code is SolverSessionErrorCode.CONTEXT_REQUIRED
+
+
+def test_runtime_locked_joint_update_rejects_an_active_arm_plan() -> None:
+    class MutableBlockingArmBackend(BlockingArmBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lock_updates: list[tuple[tuple[str, float], ...]] = []
+
+        def apply_locked_joint_positions(self, positions):
+            self.lock_updates.append(positions)
+            return True
+
+    arm = MutableBlockingArmBackend()
+    session, state = _prepared_arm_session(arm)
+    request = JointPlanRequest(state, state)
+    planned: list[object] = []
+    planner = Thread(
+        target=lambda: planned.append(session.plan_to_joints("arm", request)),
+        daemon=True,
+    )
+    planner.start()
+    assert arm.plan_started.wait(timeout=2.0)
+
+    try:
+        rejected = session.apply_arm_locked_joint_positions(
+            "arm",
+            (("gripper", -0.2),),
+        )
+        assert isinstance(rejected, Err)
+        assert rejected.error.code is SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_FAILED
+        assert rejected.error.backend_code == "busy"
+        assert arm.lock_updates == []
+    finally:
+        arm.release_plan.set()
+        planner.join(timeout=2.0)
+
+    assert not planner.is_alive()
+    assert len(planned) == 1
+    assert isinstance(planned[0], Ok)
+
+
 def test_session_exposes_typed_alignment_facade_and_rejects_missing_seams() -> None:
     identity = AlignmentIdentity("planning:test:robot:1", "a" * 64, "b" * 64)
     template = CollisionSphereTemplate(

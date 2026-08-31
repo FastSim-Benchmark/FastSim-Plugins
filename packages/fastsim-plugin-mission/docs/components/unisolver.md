@@ -78,28 +78,40 @@ The G2 matrix contains exactly `split_left.yml`, `split_right.yml`,
 planned axes; the whole-body models have an effective native twelve-axis
 upper-body layout (five body plus seven arm) after the lock overlay. A raw
 cspace-list length in the source YAML is not an accepted planner layout.
-For either whole-body model, `CuroboConfig.locked_joints` explicitly sets the
-three mobile x/y/yaw joints to `0.0` and the selected gripper leader to `-0.7`.
-The overlay wins over a same-name `lock_joints` value in the robot YAML. An
-overlay name outside cspace is accepted only when the resolved URDF proves that
-it is a non-fixed, non-mimic movable joint reachable from the configured
-`base_link`; fixed, mimic, unreachable, misspelled, or unresolved names fail
-closed. The resulting effective native whole-body descriptor is exactly twelve
-axes.
+For either whole-body model, `CuroboConfig.locked_joints` declares the three
+mobile x/y/yaw joints and the selected gripper leader as locked. The overlay
+wins over a same-name `lock_joints` entry in the robot YAML. An overlay name
+outside cspace is accepted only when the resolved URDF proves that it is a
+non-fixed, non-mimic movable joint reachable from the configured `base_link`;
+fixed, mimic, unreachable, misspelled, or unresolved names fail closed. The
+file and overlay values are startup/fallback values, while their resolved name
+set is immutable for the session. Runtime updates may replace values but may
+not add or remove names. The resulting whole-body descriptor has exactly twelve
+planned axes.
 
 Before geometry resources are resolved or a collision world is materialized,
-Mission reads the backend-authored, sorted effective file-plus-overlay lock map
-through `UniSolverSession`. Every named joint must close through the captured
-catalog and physical state with an SI `m`/`rad` position unit. Mobile carrier
-axes must be complete in x/y/yaw order and have exact zero position and velocity.
-For other locked joints, backend velocity is finite diagnostic evidence only;
-both the initial and sealed captures must remain in the fixed `5e-4` SI position
-overlay, and their observed secant drift projected over one minimum target
-command interval must remain in that same envelope. This is a bounded sealed
-handoff check, not proof of a trajectory-long physical hold. Success publishes
-`mission.curobo.locked_state.verified` with the capture identity, effective
-locked-joint IDs/digest, and frozen-carrier IDs/units/digest. The selected solver
-trajectory contains only its native model axes, and no base control is submitted.
+each planning attempt starts from one coherent full-articulation simulator
+capture (`C1`). Mission consumes every axis declared by the resolved cuRobo
+model: active axes form the planner start state and, through `UniSolverSession`,
+each non-carrier locked value is replaced by its position from the same `C1`.
+It then rebuilds cuRobo's fixed transforms, native robot model, and solver
+caches. This in-memory adapter update uses unmodified third-party cuRobo.
+Independent simulator joints intentionally excluded from that model remain
+capture-only; for current G2 profiles this is the eight wheel steering/rolling
+joints, whose collision geometry is represented by fixed `mobile_base_link`
+sphere proxies. Every declared locked name must close
+through the captured catalog and physical state with an SI `m`/`rad` position
+unit. Mobile carrier axes must be complete in x/y/yaw order; their effective
+values remain `0.0`, and captured position and velocity must both be exactly
+zero. Other captured locked-joint velocities are finite diagnostic evidence
+only. Success publishes `mission.curobo.locked_state.verified` with the `C1`
+capture identity, effective locked-joint IDs/digest, and frozen-carrier
+IDs/units/digest. The sealed `C2` capture does not refresh the model: it checks
+the locked positions against their `C1` values within the fixed `5e-4` SI
+envelope, including the observed secant drift projected over one minimum target
+command interval. This is a bounded sealed handoff check, not proof of a
+trajectory-long physical hold. The selected solver trajectory contains only
+its native model axes, and no base control is submitted.
 
 Split models use captured `mobile_base_link` as root; whole-body models use
 captured `base_link`. A non-zero world root pose remains a frame fact, while a
@@ -109,6 +121,11 @@ path does not admit an already-moved embedded carrier or periodic carrier lift,
 and it does not call the generic periodic
 projection/restoration path. Unit tests around `-pi`/`+pi` or complete turns
 therefore do not claim those capabilities for Mission runtime.
+
+Three additional G2 V2 files—`base_navigation.yml` and the left/right
+`mobile_manipulation` profiles—exercise active carrier axes in backend-only
+acceptance. They are not production Mission profiles; Mission admission remains
+fail-closed for an arm descriptor that contains embedded-base axes.
 
 One collision-aware planning capture supplies the full eligible `COLLISION`
 set from FastSim's public composed-Stage collision capture after collision
@@ -221,7 +238,7 @@ Install Mission with the native navigation solver, for either a regular or an
 editable installation:
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.12'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.13'
 python -m pip install -e '.[navigation]'
 ```
 

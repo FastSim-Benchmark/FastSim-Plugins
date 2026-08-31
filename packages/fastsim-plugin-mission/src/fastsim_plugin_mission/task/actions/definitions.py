@@ -82,7 +82,6 @@ class ActionDefinition:
         self._validate_arm_consistency(action, path)
         self._validate_attachment_identity(action, path)
         self._validate_pose_bindings(action, path)
-        self._validate_liquid_effect(action, path)
         self._validate_joint_capability(action, path, context)
 
     def compile_slots(
@@ -292,11 +291,7 @@ class ActionDefinition:
 
     @staticmethod
     def _validate_arm_consistency(action: ActionConfig, path: str) -> None:
-        arms = {
-            motion.arm
-            for motion in action.motion_list
-            if hasattr(motion, "arm")
-        }
+        arms = {motion.arm for motion in action.motion_list if isinstance(motion, (PoseMotion, JointMotion))}
         if len(arms) > 1:
             raise ConfigurationError(
                 f"{path}.motions",
@@ -352,22 +347,6 @@ class ActionDefinition:
             raise ConfigurationError(
                 f"{path}.special.pose_bindings",
                 "pick_and_place requires one pose binding containing 'grasp' and 'place'",
-            )
-
-    @staticmethod
-    def _validate_liquid_effect(action: ActionConfig, path: str) -> None:
-        liquid = None if action.special is None else action.special.liquid
-        if action.type is ActionType.FILL:
-            if liquid is None:
-                raise ConfigurationError(
-                    f"{path}.special.liquid",
-                    "fill requires exactly one visual liquid effect",
-                )
-            return
-        if liquid is not None:
-            raise ConfigurationError(
-                f"{path}.special.liquid",
-                "visual liquid effects are only valid for fill actions",
             )
 
     def _validate_joint_capability(
@@ -430,6 +409,7 @@ def _series(motion_kind: MotionKind, prefix: str) -> RecipeStep:
 C = MotionKind.POSE
 J = MotionKind.JOINTS
 N = MotionKind.NAVIGATION
+F = MotionKind.FLUID
 E = MotionKind.JOINTS
 A = AttachmentRule.ATTACH
 D = AttachmentRule.DETACH
@@ -547,6 +527,7 @@ _DEFINITIONS = {
         (
             _step(C, "pre_fill", optional=True),
             _step(C, "fill"),
+            _step(F, "dispense"),
             _step(C, "retreat", optional=True),
         ),
     ),

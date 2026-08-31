@@ -21,14 +21,19 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.12` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.13` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
-and profiled cuRobo `kind: joints` and `kind: pose` Motions. A PoseMotion must
-select a cuRobo arm profile; it is resolved through coherent captured frame
-facts and routed to the v2 pose planner. A PoseMotion without a profile is
-rejected.
+profiled cuRobo `kind: joints` and `kind: pose` Motions, and bounded
+`kind: fluid` Motions. A PoseMotion must select a cuRobo arm profile; it is
+resolved through coherent captured frame facts and routed to the v2 pose
+planner. A PoseMotion without a profile is rejected. A FluidMotion requires
+no `arm`, `solver_profile`, or `attachment`, and executes its renderer without
+submitting a kinematic control target. The closed codec rejects all three
+fields. In the `fill` recipe, the required preceding `fill` Pose supplies the
+arm-bearing target from which the adapter derives its internal source-capture
+target.
 Joint values are absolute. The Action `robot` selects a compiled FastSim binding
-role; Motion `arm` selects a granted resource group. Every authored joint must
+role; a pose/joint Motion's `arm` selects a granted resource group. Every authored joint must
 exist in the target's `joint.position@1` command space. Omitted joints retain
 their latest successfully commanded Mission value, seeded from the locked
 Scenario `initial_state.joints`. Every axis in a direct-only group therefore
@@ -44,18 +49,55 @@ Hybrid A* path. For joints or pose, a profile must select role `arm` and backend
 control; non-stationary results use strict revalidation and a one-shot planning
 handle to submit a sealed multi-frame arm `ControlChunk`.
 
-Version `0.1.12` also adds the `fill` Action recipe
-`pre_fill? -> fill -> retreat?`. It requires a closed `special.liquid` effect
-with `verification: visual_only` and an explicit `renderer`; missing or unknown
-renderers fail closed. `particle_emitter` accepts exactly one volume, duration,
-or particle budget and uses public `fluid.emitters`. `visualization_overlay`
-accepts volume or duration, uses `fluid` only as a semantic label, and performs
-a strict publish/hold/clear operation through public `visualization` without
-requesting `fluid.emitters`. Its entity/link source must set
+Version `0.1.13` supports the `fill` Action recipe
+`pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`. The required
+`fill` Pose positions the robot; the required `dispense` FluidMotion is the next
+ordered step. Its effect fields are flat siblings of `kind` rather
+than an Action-level `special.liquid` value:
+
+```yaml
+motions:
+  pre_fill: null
+  fill:
+    kind: pose
+    arm: left_curobo
+    solver_profile: left_curobo
+    pose: {source: inline, frame: world, data: [...]}
+  dispense:
+    kind: fluid
+    verification: visual_only
+    renderer: particle_emitter
+    fluid: water
+    emitter: fill_cup
+  retreat: null
+```
+
+`renderer` is required and missing or unknown renderers fail closed. The
+`particle_emitter` body contains only `fluid` and `emitter` after the common
+`verification` and `renderer` fields; its disabled/manual outlet source, flow,
+seed, and exactly one finite limit must be
+declared under `scenario.scene.fluids.<fluid>.emitters.<emitter>`.
+Mission pins that locked declaration during `prepare`, then controls the
+Core-created emitter with `status` and `set_enabled` without calling `start`.
+The `emitter` value is the ID of that locked declaration, not a trigger time.
+The declaration remains `trigger.mode: manual` and `enabled: false` until the
+ordered `dispense` Motion is reached and Mission calls `set_enabled(true)`. A
+time limit belongs in the declaration's `limit.duration_s`; a volume or
+particle limit may be used instead, with exactly one finite limit.
+The Core emitter `bind` identifies the outlet source, not a receiver.
+Reservoir-bound configured emitters are not admitted in this release. The old
+`receiver` field is outside both renderer schemas and is rejected.
+`visualization_overlay` retains the inline source and volume/duration shape,
+uses `fluid` only as a semantic label, and performs a strict
+publish/hold/clear operation through public `visualization` without requesting
+`fluid.emitters`. Its entity/link source must set
 `inherit_velocity: false`; spray half-angle contributes to a bounded visual
-spread. Both run only after the `fill` pose and fresh
-receiver-attachment/source capture validation succeed. Neither resulting
-evidence mode claims measured liquid retention by the receiver.
+spread. Both run only when the ordered `dispense` Motion is reached after the
+`fill` Pose, and only after a fresh static source identity/frame capture using
+the target derived internally from that Pose succeeds. The `fill` Action
+composes positioning with fluid emission, but
+FluidMotion itself does not declare a landing point or container and provides no
+received-volume guarantee.
 
 Mission treats the navigation goal and captured collider transforms as world
 coordinates. FastSim poses use `quat_xyzw`; Mission applies the complete 3D
@@ -67,8 +109,10 @@ refuses to complete a Motion without the corresponding final observation.
 
 ## Motion postprocessing
 
-Every Motion has a mandatory postprocess phase. The default tolerances used by
-the optional live-state verification path are:
+Every kinematic Motion has a mandatory postprocess phase. FluidMotion instead
+uses its bounded renderer settlement and evidence receipt as its completion
+condition. The default tolerances used by the optional live-state verification
+path are:
 
 ```yaml
 plugins:
@@ -294,6 +338,11 @@ one inner-gripper joint held at `-0.7`), while `whole_body_left.yml` and
 `whole_body_right.yml` resolve to effective native twelve-axis upper-body
 descriptors (five body plus seven arm). Raw source-YAML cspace-list lengths are
 not planner-axis counts. Each G2 model declares 154 base collision spheres.
+The backend-only asset matrix also loads `base_navigation.yml` and the two
+`mobile_manipulation_*.yml` profiles with active carrier axes. These profiles
+validate standalone cuRobo loading, FK, collision spheres, and cspace planning;
+they cannot be selected by the current Mission arm path, which deliberately
+rejects active embedded-base axes until planned-carrier execution exists.
 
 When its robot file declares the fixed `attached_object` extra link, Mission
 overlays `extra_collision_spheres.attached_object` with
@@ -305,18 +354,34 @@ full surface coverage. Invalid/empty spheres or an actual count above capacity
 fail closed; the set is never silently truncated.
 
 `config.locked_joints` is an explicit overlay on the robot file's
-`robot_cfg.kinematics.lock_joints`; an overlay value wins on a name conflict.
-Names outside the file's cspace are accepted only when the resolved URDF proves
-they are independent, non-fixed, non-mimic movable joints reachable from the
-configured `base_link`. This allows a G2 whole-body profile to lock
-`joint_mobile_forward`, `joint_mobile_side`, and `joint_mobile_yaw` at exactly
-`0.0`, plus the selected gripper leader at `-0.7`, producing the native
-twelve-axis body-plus-arm descriptor. Mission validates the backend's final
-merged lock map against captured positions and SI units before any geometry
-materialization, then publishes `mission.curobo.locked_state.verified`. Frozen
-carrier axes require exact zero position and velocity. Other locked-joint
-backend velocities must be finite but are diagnostic only; initial and sealed
-captures must stay in the fixed `5e-4` SI position overlay, including the
+`robot_cfg.kinematics.lock_joints`; an overlay entry wins on a name conflict.
+Together, the file and overlay declare the immutable set of joints that cuRobo
+must remove from its optimized cspace. Their numeric values are used to build
+the startup model and as pre-capture fallback values; for profiled arm planning
+they are not required simulator positions. Names outside the file's cspace are
+accepted only when the resolved URDF proves they are independent, non-fixed,
+non-mimic movable joints reachable from the configured `base_link`. A runtime
+value refresh must provide exactly this resolved name set and cannot add or
+remove a name.
+
+This lets a G2 whole-body profile declare `joint_mobile_forward`,
+`joint_mobile_side`, and `joint_mobile_yaw` at exactly `0.0`, plus the selected
+gripper leader, producing the native twelve-axis body-plus-arm descriptor. On
+every profiled arm attempt, Mission starts from one coherent full-articulation
+simulator capture (`C1`). It consumes each axis declared by the resolved cuRobo
+model: active-axis values become the planner start state and every non-carrier
+locked value is replaced with its position from that same capture. The adapter
+then rebuilds cuRobo's fixed transforms, robot model, descriptor, and solver
+caches in memory before geometry materialization; third-party cuRobo itself is
+unchanged. Simulator joints intentionally absent from the model remain
+capture-only. Current G2 configurations use this exclusion for eight wheel
+steering/rolling joints and represent the wheels with fixed collision-sphere
+proxies on `mobile_base_link`. Carrier x/y/yaw remain configured at
+exactly zero, and their captured positions and velocities must also be exactly
+zero. Other captured locked-joint velocities must be finite but are diagnostic
+only. Mission publishes `mission.curobo.locked_state.verified` for the resulting
+`C1`-bound map. The sealed `C2` capture does not refresh values; it checks them
+against `C1` within the fixed `5e-4` SI position envelope, including the
 observed secant drift projected over one minimum target command interval. This
 is a bounded handoff envelope, not a trajectory-long hold claim. Mission does
 not accept a non-zero embedded carrier or treat periodic-projection unit tests

@@ -33,15 +33,21 @@ are closed by Mission before the cuRobo v2 pose call. A non-same-state arm
 trajectory is submitted only after standard strict revalidation yields the
 one-shot public planning handle for the exact multi-frame `ControlChunk`.
 
-Immediately after the coherent planning view is acquired—and before any
-geometry resource or collision-world materialization—Mission publishes
-`mission.curobo.locked_state.verified` after exact closure of the
-backend-resolved file-plus-overlay lock state. Schema
-`fastsim-mission-curobo-locked-state/1` includes `ordinal`, `solver_profile`,
+Immediately after coherent capture `C1` is acquired—and before any geometry
+resource or collision-world materialization—Mission binds every non-carrier
+locked-joint position from that capture into cuRobo's fixed transforms and
+rebuilds the native model. Active axes from the same `C1` become the planning
+start state; frozen carrier x/y/yaw remain exact zeros. Mission then publishes
+`mission.curobo.locked_state.verified` for the resulting `C1`-bound effective
+lock state. Schema
+`fastsim-mission-curobo-locked-state/3` includes `ordinal`, `attempt`, `solver_profile`,
 `capture_id`, `generation`, `sim_tick`, locked-joint IDs/count/state SHA-256,
-and frozen-carrier IDs/position units/state SHA-256/exact-zero. Split profiles
+the capture-derived `locked_joint_source`, `locked_position_model_bound`, and
+frozen-carrier IDs/position units/state SHA-256/exact-zero. Split profiles
 publish an empty carrier tuple, null carrier digest, and `false`; whole-body
-profiles publish the complete zero x/y/yaw tuple. No base control is submitted.
+profiles publish the complete zero x/y/yaw tuple. The sealed `C2` capture only
+validates the `C1` values and drift; it does not refresh the model. No base
+control is submitted.
 
 Before the real v2 `plan_cspace` call, Mission publishes one
 `mission.curobo.alignment.sample` event and a public visualization snapshot.

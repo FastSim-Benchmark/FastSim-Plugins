@@ -9,7 +9,7 @@ private solver subsystem nested at `fastsim_plugin_mission.task.unisolver`. The 
 failure produces the corresponding terminal state instead. The synchronous Task
 APIs in this document remain internal/test integration seams.
 
-The core owns strict JSON/YAML decoding, Task admission, 21 closed Action
+The core owns strict JSON/YAML decoding, Task admission, 22 closed Action
 recipes, solver/simulator orchestration, retry/snapshot recovery, deterministic
 traces, and a Task aggregate. `TaskExecution` is the retained synchronous
 aggregate: it owns one UniSolver session and the session's backends for exactly
@@ -29,17 +29,22 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
 - An authored Action has exactly `name`, `type`, `robot`, `motions`, and optional
   typed `special.pose_bindings`. `motions` is a recipe-shaped name-to-Motion
   mapping; the key is the Motion name and is not repeated inside its body.
-- Three Motion DTOs are independent classes: `PoseMotion`, `JointMotion`, and
-  `NavigationMotion`.
-- A Motion body uses `kind`, with exactly one of `pose`, `joints`,
-  or `navigation`. The enclosing Action alone uses `type`.
-- Each Motion may name one `solver_profile`; omitting it bypasses planning.
-  Profiles are resolved by the Task-owned solver configuration and are not
-  backend objects stored in Action configuration.
+- Four Motion DTOs are independent classes: `PoseMotion`, `JointMotion`,
+  `NavigationMotion`, and `FluidMotion`.
+- A Motion body uses `kind`, with exactly one of `pose`, `joints`, `navigation`,
+  or `fluid`. The enclosing Action alone uses `type`.
+- Pose, joint, and navigation Motions may name one `solver_profile`; omitting it
+  bypasses planning. Profiles are resolved by the Task-owned solver
+  configuration and are not backend objects stored in Action configuration.
+- FluidMotion rejects `arm`, `solver_profile`, and `attachment`, and keeps its
+  renderer-specific authoring fields flat beside `kind`. Its Python DTO
+  contains the corresponding closed typed `effect` value. In the current
+  `fill` recipe, the required positioning Pose supplies the adapter's internal
+  source-capture target; that target is not part of fluid-emission authoring.
 - Pose targets live only inside their Motion. Local and remote candidate data
   is frozen once by Task admission; dynamic frames are resolved from live
   Simulator state on every attempt.
-- Attachment is an optional tail operation on a Motion. The Motion succeeds
+- Attachment is an optional tail operation on a kinematic Motion. The Motion succeeds
   only after its attachment operation succeeds.
 - Retry and snapshot policy belongs to the Task. A retryable Simulator failure
   restores the pre-Action snapshot and Task-observed attachment selection, then
@@ -50,6 +55,9 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
 Optional recipe slots are written explicitly as `null`. Loading compiles the
 named slots into the ActionDefinition's deterministic execution order; this is
 an internal representation step, not Action reuse or an Action-to-Action call.
+The `fill` recipe is
+`pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`; positioning
+and visual dispensing therefore have separate completion/evidence boundaries.
 
 The complete, tested Pick example is [examples/pick_task.yaml](../../examples/pick_task.yaml).
 All Action recipes are listed in the [Action support matrix](../reference/action-support-matrix.md).
@@ -107,6 +115,10 @@ sealed planned-trajectory submission, attachment-tail `scene.command`, events,
 and Run completion. Its physical attachment settlement is captured back into
 the central Task-owned collision/attachment facts rather than stored as a
 second cuRobo-owned state.
+
+The retained synchronous and asynchronous Task runtimes have no FluidMotion
+adapter. They reject a Task containing FluidMotion before executing any Action;
+the installed FastSim Mission adapter is the supported execution path for it.
 
 `load_task()` returns `Result[TaskConfig, ConfigurationError]`. On success it
 performs strict decoding and compiles named slots against the

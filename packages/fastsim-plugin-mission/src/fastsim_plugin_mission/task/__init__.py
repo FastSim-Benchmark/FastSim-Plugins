@@ -32,6 +32,7 @@ from fastsim_plugin_mission.task.config.policy import RetryPolicy, SnapshotPolic
 from fastsim_plugin_mission.task.motions import (
     AttachmentConfig,
     AttachmentOperation,
+    FluidMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
@@ -145,7 +146,7 @@ from fastsim_plugin_mission.task.unisolver import (
     TriangleMesh,
 )
 
-__version__ = "0.1.12"
+__version__ = "0.1.13"
 
 __all__ = [
     "ACTION_DEFINITIONS",
@@ -176,6 +177,7 @@ __all__ = [
     "EngineError",
     "Err",
     "ExecutionStatus",
+    "FluidMotion",
     "FrameId",
     "HostError",
     "JointMotion",

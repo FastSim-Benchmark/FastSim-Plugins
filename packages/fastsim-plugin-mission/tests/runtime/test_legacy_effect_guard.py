@@ -19,7 +19,7 @@ from fastsim_plugin_mission.task.runtime import (
 )
 
 _ERROR_CODE = "EFFECT_ADAPTER_UNAVAILABLE"
-_ERROR_MESSAGE = "Action 'fill_cup' declares special.liquid, but this runtime has no liquid effect adapter"
+_ERROR_MESSAGE = "Action 'fill_cup' declares fluid Motion 'dispense', but this runtime has no fluid Motion adapter"
 
 
 class _CallTrap:
@@ -50,6 +50,28 @@ def _pose_motion() -> dict[str, object]:
 
 
 def _task_document(*, renderer: str = "particle_emitter") -> dict[str, object]:
+    dispense: dict[str, object] = {
+        "kind": "fluid",
+        "verification": "visual_only",
+        "renderer": renderer,
+        "fluid": "water",
+    }
+    if renderer == "particle_emitter":
+        dispense["emitter"] = "fill_cup"
+    else:
+        dispense.update(
+            {
+                "source": {
+                    "kind": "entity",
+                    "entity": "faucet",
+                    "position_m": [0.0, 0.0, -0.02],
+                    "direction": [0.0, 0.0, -1.0],
+                    "inherit_velocity": False,
+                },
+                "rate_ml_s": 40.0,
+                "volume_ml": 20.0,
+            }
+        )
     return {
         "format_version": 1,
         "name": "legacy_effect_guard",
@@ -67,24 +89,8 @@ def _task_document(*, renderer: str = "particle_emitter") -> dict[str, object]:
                 "motions": {
                     "pre_fill": None,
                     "fill": _pose_motion(),
+                    "dispense": dispense,
                     "retreat": None,
-                },
-                "special": {
-                    "liquid": {
-                        "verification": "visual_only",
-                        "renderer": renderer,
-                        "receiver": "cup",
-                        "source": {
-                            "kind": "entity",
-                            "entity": "faucet",
-                            "position_m": [0.0, 0.0, -0.02],
-                            "direction": [0.0, 0.0, -1.0],
-                            "inherit_velocity": False,
-                        },
-                        "fluid": "water",
-                        "rate_ml_s": 40.0,
-                        "volume_ml": 20.0,
-                    }
                 },
             },
         ],
@@ -115,7 +121,7 @@ def _frozen_plan() -> FrozenBehaviourPlan:
     )
 
 
-def test_sync_engine_rejects_liquid_before_any_action_or_snapshot() -> None:
+def test_sync_engine_rejects_fluid_motion_before_any_action_or_snapshot() -> None:
     admitted = _admitted_task()
     simulator = _CallTrap()
     engine = TaskExecutionEngine(admitted, None, simulator)  # type: ignore[arg-type]
@@ -137,7 +143,7 @@ def test_sync_engine_rejects_liquid_before_any_action_or_snapshot() -> None:
     assert simulator.calls == []
 
 
-def test_sync_engine_also_rejects_visualization_overlay_without_an_effect_adapter() -> None:
+def test_sync_engine_also_rejects_visualization_overlay_fluid_motion_without_an_effect_adapter() -> None:
     admitted = _admitted_task(renderer="visualization_overlay")
     simulator = _CallTrap()
     engine = TaskExecutionEngine(admitted, None, simulator)  # type: ignore[arg-type]
@@ -151,7 +157,7 @@ def test_sync_engine_also_rejects_visualization_overlay_without_an_effect_adapte
     assert simulator.calls == []
 
 
-def test_async_runtime_rejects_liquid_without_touching_planner_or_storage() -> None:
+def test_async_runtime_rejects_fluid_motion_without_touching_planner_or_storage() -> None:
     planner = _CallTrap()
     storage = _CallTrap()
     runtime = AsyncTaskRuntime(_frozen_plan(), planner)  # type: ignore[arg-type]

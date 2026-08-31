@@ -1,6 +1,6 @@
 # FastSim Mission public interface
 
-This document is the authoritative integration contract for version `0.1.12`.
+This document is the authoritative integration contract for version `0.1.13`.
 Older ADRs and internal runtime documents describe imported implementation
 history; they do not add public FastSim fields or compatibility paths.
 
@@ -8,8 +8,8 @@ history; they do not add public FastSim fields or compatibility paths.
 
 | Contract | Value |
 | --- | --- |
-| Distribution | `fastsim-plugin-mission==0.1.12` |
-| Component | `plugin://fastsim/mission@0.1.12` |
+| Distribution | `fastsim-plugin-mission==0.1.13` |
+| Component | `plugin://fastsim/mission@0.1.13` |
 | Component schema | `fastsim-component/2` |
 | Runtime API | `fastsim-plugin-runtime/1` |
 | Component entry point | `fastsim.mission -> fastsim_plugin_mission.catalog:component_index` |
@@ -23,12 +23,15 @@ dynamic robot/articulation bindings, and requires these public services:
 `scene.command`, and `visualization` as optional at the static catalog boundary. The runtime
 requests planning capture when `config.world_capture.enabled` is true, when an
 admitted Motion names `solver_profile`, or when the Task has an attachment or
-fill tail. A profiled, attachment-verification, or fill capture is
-collision-aware.
+FluidMotion. Profiled and attachment-verification captures are collision-aware;
+a FluidMotion requires only a fresh static source identity/frame capture, using
+the internal target derived from the required preceding `fill` Pose rather than
+an authored FluidMotion arm.
 `scene.command` is required only for Tasks with attach/detach tails, while
 profiled cuRobo arm motions require `visualization`; a missing conditional
-service fails `prepare`. A `fill` Action always requires a geometry-enabled
-planning capture. Its required explicit renderer conditionally selects
+service fails `prepare`. A FluidMotion always requires a static planning
+capture for its source identity and frame, without receiver or geometry
+validation. Its required explicit renderer conditionally selects
 `fluid.emitters` for `particle_emitter` or `visualization` for
 `visualization_overlay`; no fallback renderer is inferred during `prepare`.
 
@@ -94,7 +97,9 @@ dependency, and observation reference provide control admission authority.
 Every chunk uses `CONTROLLER_DONE`; a non-convergent controller is rejected at
 prepare and a non-success or non-convergence terminal result fails the plugin.
 The final observation is retained as postprocess evidence before
-`mission.motion.completed` is published. Once every Motion succeeds, Mission
+`mission.motion.completed` is published. FluidMotion submits no control chunk;
+it completes only after fresh source identity/frame capture and bounded renderer
+settlement succeed. Once every Motion succeeds, Mission
 closes its control resources, publishes `mission.completed`, and only then
 requests successful Run completion. Failure and cancellation likewise publish
 their terminal event before requesting the matching Run outcome. `stop` and
@@ -194,17 +199,39 @@ default explicit budget/capacity is 16; the fitter may return fewer spheres.
 Fit metrics are preserved as evidence without a full-coverage gate, while an
 invalid set or actual count above capacity fails closed without truncation.
 
-A `fill` Action owns the exact `pre_fill? -> fill -> retreat?` pose recipe and
-requires a closed `special.liquid` value with `verification: visual_only`, an
-explicit `renderer`, and exactly one finite completion budget. After the
-`fill` pose settles, Mission obtains a fresh geometry capture, proves that the
-receiver is attached to the executing robot, and resolves the source
-entity/link from the locked Scenario and captured catalog.
+A `fill` Action owns the exact
+`pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?` recipe. The
+required `fill` Pose remains the positioning command. The required `dispense`
+FluidMotion carries flat `verification`, `renderer`, and
+renderer-specific fields alongside `kind: fluid`; it has no `arm`,
+`solver_profile`, or `attachment`, and the closed codec rejects all three
+fields. The adapter derives its internal capture target from the arm-bearing
+required `fill` Pose.
+When `dispense` is reached after the `fill` Pose settles, Mission obtains a
+fresh static capture that validates only the authored source identity and
+frame. FluidMotion declares emission; it does not identify a receiver or
+guarantee a landing point, container association, or received volume. The old
+`receiver` field is outside the closed schema and is rejected.
 
-`particle_emitter` accepts volume, duration, or particle budgets and uses the
-public `fluid.emitters` start/status/stop/set-enabled operations. In contrast,
-`visualization_overlay` accepts only volume or duration, treats `fluid` as a
-semantic label, and does not resolve a Scenario fluid alias or call
+For `particle_emitter`, the FluidMotion contains only `fluid` and `emitter`
+effect references after the common `verification` and `renderer` fields.
+Mission resolves the outlet source and physical parameters from the locked
+`scenario.scene.fluids.<fluid>.emitters.<emitter>` declaration during
+`prepare`. It admits only a disabled manual emitter without a reservoir, using
+the millilitre-rate representation and exactly one finite volume, duration, or
+particle limit. The declaration's `bind` identifies the emitter outlet source,
+not a receiver. The FluidMotion `emitter` value is this declaration's ID, not a
+trigger time. The declaration remains `trigger.mode: manual` and disabled;
+reaching `dispense` causes Mission to call `set_enabled(true)`. A time-bounded
+emission uses the declaration's `limit.duration_s`; volume and particle limits
+are the other admitted mutually exclusive bounds. Core creates that emitter at
+generation start; Mission uses the
+public `fluid.emitters` status/set-enabled operations, never `start`, and
+requires zero-counter `PAUSED` state on first adoption. Failure first pauses
+the verified emitter for retry; stop is only secondary containment if it
+remains flowing. In contrast, `visualization_overlay` accepts only volume or
+duration, retains its inline source parameters, treats `fluid` as a semantic
+label, and does not resolve a Scenario fluid alias or call
 `fluid.emitters`. It rejects source velocity inheritance, incorporates the
 authored spray half-angle into a bounded lateral spread, and publishes one
 bounded point stream through the public
@@ -214,12 +241,15 @@ digest-keyed primitive. Cancellation and failures drain in-flight calls and
 attempt clear without replacing the original exception.
 
 `mission.liquid.requested`, `mission.liquid.started`, and
-`mission.liquid.settled` cross-bind renderer/evidence mode, operation/request
-digest, capture generation/tick, attachment/source/receiver identity, and the
-renderer-specific public receipts. Overlay events state that they make no
-particle, reservoir, or received-volume claim. This evidence proves only a
-completed visual effect; it never represents measured liquid received or
-retained by the cup.
+`mission.liquid.settled` cross-bind renderer/evidence mode, Mission operation
+ID, Action identity/ordinal, FluidMotion identity/global ordinal, physical
+emitter ID, request digest, capture generation/tick, source identity, and the
+renderer-specific public receipts. They carry no receiver or attachment
+identity. Overlay events state that they make no particle, reservoir, or
+received-volume claim; particle-emitter events may likewise retain
+`claims_received_volume: false` to state the boundary explicitly. This evidence
+proves only completed emission; it never represents a landing point or measured
+liquid received by a container.
 
 ## Fail-closed capability table
 
@@ -234,7 +264,7 @@ retained by the cup.
 | Profiled native navigation path | forced collision-aware `planning.capture` + Mission projection + `fastsim_navigation` + multi-frame `ControlTrack` + revalidation | Implemented |
 | Mission-owned arm trajectory | standard strict revalidation + one-shot planning submission handle + scoped `ControlChunk` | Implemented |
 | Attachment mutation | optional public `scene.command` + authoritative post-command capture | Implemented |
-| Visual-only cup fill | explicit `fluid.emitters` or `visualization` renderer + fresh receiver/source/attachment capture + bounded terminal receipts | Implemented |
+| Visual-only FluidMotion emission | explicit `fluid.emitters` or `visualization` renderer + fresh static source identity/frame capture + bounded terminal receipts | Implemented |
 | General external planned trajectory | no public planner discovery/locked planner grant | Rejected |
 | Snapshot retry/rollback | no public plugin checkpoint/restore service | Rejected |
 | Core-granted external Task/pose resource | no general resource grant for this plugin | Not accepted |

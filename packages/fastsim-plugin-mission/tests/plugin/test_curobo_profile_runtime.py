@@ -529,6 +529,7 @@ class _SolverSession:
         self.alignment_requests = []
         self.trajectories = []
         self.calls = []
+        self.lock_updates: list[tuple[tuple[str, float], ...]] = []
         self.locked_joint_positions: tuple[tuple[str, float], ...] = ()
 
     def arm_alignment_source(self, profile):
@@ -539,6 +540,14 @@ class _SolverSession:
     def arm_locked_joint_positions(self, profile):
         assert profile == "left_curobo"
         return SolverOk(self.locked_joint_positions)
+
+    def apply_arm_locked_joint_positions(self, profile, positions):
+        assert profile == "left_curobo"
+        self.calls.append("apply_locked_joint_positions")
+        self.lock_updates.append(positions)
+        changed = positions != self.locked_joint_positions
+        self.locked_joint_positions = positions
+        return SolverOk(changed)
 
     def apply_arm_context(self, profile, context):
         self.calls.append("apply_context")
@@ -787,6 +796,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
         assert service.calls == [("session-curobo", True, 30.0)]
         assert len(solver.contexts) == len(solver.requests) == len(solver.alignment_requests) == 1
         assert solver.calls == [
+            "apply_locked_joint_positions",
             "alignment_source",
             "apply_context",
             "capture_alignment_facts",
@@ -828,7 +838,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
         locked_payload = plugin._events.events[0][1]
         assert (
             locked_payload["locked_joint_source"]
-            == "backend_resolved_file_plus_overlay"
+            == "sim_capture_non_carrier_plus_zero_frozen_carrier"
         )
         assert locked_payload["locked_joint_count"] == 0
         assert locked_payload["physical_base_control_submission"] == "none"
@@ -852,6 +862,8 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
             "complete_numeric_authority": False,
         }
         capture_payload = plugin._events.events[-1][1]
+        assert capture_payload["schema_version"] == "fastsim-mission-curobo-capture/3"
+        assert capture_payload["locked_position_model_bound"] is True
         assert capture_payload["carrier_mode"] == "frozen"
         assert capture_payload["physical_base_control_submission"] == "none"
         assert capture_payload["solver_joint_ids"] == ("joint1", "joint2")
@@ -1059,14 +1071,14 @@ def test_profiled_whole_body_rejects_unclosed_locked_carrier_before_solver(
                 ordinal=1,
             )
 
-        assert solver.calls == ["alignment_source"]
+        assert solver.calls == []
         assert lease.closed is True
         assert plugin._events.events == []
 
     asyncio.run(scenario())
 
 
-def test_profiled_arm_rejects_non_carrier_position_outside_fixed_si_closure(
+def test_profiled_arm_binds_non_carrier_position_from_sim_capture(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -1081,31 +1093,33 @@ def test_profiled_arm_rejects_non_carrier_position_outside_fixed_si_closure(
             locked_joints={"gripper_leader": -0.7},
         )
         motion = JointMotion(
-            "reject-lock-outside-closure",
+            "bind-lock-from-sim",
             MotionKind.JOINTS,
             "arm",
             {"joint1": 0.4, "joint2": 0.5},
             solver_profile="left_curobo",
         )
 
-        with pytest.raises(mission_module.PluginContractError) as captured:
-            await plugin._submit_profiled_arm_bounded(
-                target=target,
-                motion=motion,
-                ordinal=1,
-            )
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+        )
 
-        message = str(captured.value)
-        assert "expected_position=-0.7 rad" in message
-        assert f"observed_position={gripper_position!r} rad" in message
-        assert "position_abs_delta=" in message
-        assert "position_abs_tolerance=0.0005 rad" in message
-        assert f"observed_velocity={gripper_velocity!r} rad/s" in message
-        assert "velocity_abs_delta=" in message
-        assert "velocity_abs_tolerance=0.001 rad/s" in message
-        assert solver.calls == ["alignment_source"]
+        assert outcome.control_observation is None
+        assert solver.lock_updates == [(("gripper_leader", gripper_position),)]
+        assert solver.locked_joint_positions == (("gripper_leader", gripper_position),)
+        assert solver.calls == [
+            "apply_locked_joint_positions",
+            "alignment_source",
+            "apply_context",
+            "capture_alignment_facts",
+            "plan_to_joints",
+        ]
+        locked_event = plugin._events.events[0][1]
+        assert locked_event["locked_joint_positions"] == (gripper_position,)
+        assert locked_event["locked_position_model_bound"] is True
         assert lease.closed is True
-        assert plugin._events.events == []
 
     asyncio.run(scenario())
 
@@ -1142,11 +1156,14 @@ def test_profiled_arm_records_non_carrier_velocity_without_recapture(
             evidence,
             solver_profile="left_curobo",
             ordinal=1,
+            attempt=0,
         )
         event = plugin._events.events[-1][1]
+        assert event["attempt"] == 0
         assert event["locked_position_overlay_verified"] is True
         assert event["backend_reported_velocity_semantics"] == "diagnostic_only"
-        assert event["schema_version"] == "fastsim-mission-curobo-locked-state/2"
+        assert event["schema_version"] == "fastsim-mission-curobo-locked-state/3"
+        assert event["locked_position_model_bound"] is True
         assert event["non_carrier_velocity_diagnostic_abs_tolerance_si_per_s"] == 1.0e-3
         assert event["non_carrier_velocity_diagnostic_outlier_joint_ids"] == (
             "gripper_leader",
@@ -1191,7 +1208,7 @@ def test_profiled_arm_rejects_locked_state_unit_that_differs_from_catalog(
                 ordinal=1,
             )
 
-        assert solver.calls == ["alignment_source"]
+        assert solver.calls == []
         assert lease.closed is True
         assert plugin._events.events == []
 
@@ -1218,6 +1235,7 @@ def test_profiled_arm_solver_failure_is_fail_closed_and_closes_capture(monkeypat
 
         assert len(solver.contexts) == len(solver.requests) == len(solver.alignment_requests) == 1
         assert solver.calls == [
+            "apply_locked_joint_positions",
             "alignment_source",
             "apply_context",
             "capture_alignment_facts",
@@ -1274,6 +1292,7 @@ def test_profiled_joint_plan_result_failure_publishes_json_safe_evidence_and_pre
 
         assert lease.closed is True
         assert failure_solver.calls == [
+            "apply_locked_joint_positions",
             "alignment_source",
             "apply_context",
             "capture_alignment_facts",
@@ -1494,6 +1513,7 @@ def test_profiled_arm_non_same_state_is_revalidated_and_submitted_with_sealed_au
         assert outcome.postprocess_payload["physical_base_control_submission"] == "none"
         assert solver.requests[0][1].start_state.position == (0.4, 0.5)
         assert solver.requests[0][1].goal_state.position == (0.6, 0.5)
+        assert solver.lock_updates == [()]
         assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
         session = plugin._session
         assert isinstance(session, _ControlSession)
@@ -1567,6 +1587,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
         assert outcome.postprocess_payload["solver_operation"] == "plan_to_pose"
         assert outcome.postprocess_payload["selected_pose_candidate"] == "lift-target"
         assert solver.calls == [
+            "apply_locked_joint_positions",
             "alignment_source",
             "apply_context",
             "capture_alignment_facts",
@@ -1778,7 +1799,7 @@ def test_profiled_arm_moving_trajectory_uses_position_handoff_for_noisy_locked_v
     tmp_path,
 ) -> None:
     async def scenario() -> None:
-        plugin, target, lease, _service, _solver = await _configured_plugin(
+        plugin, target, lease, _service, solver = await _configured_plugin(
             monkeypatch,
             tmp_path,
             gripper_velocity=2.0e-3,
@@ -1811,6 +1832,7 @@ def test_profiled_arm_moving_trajectory_uses_position_handoff_for_noisy_locked_v
         assert payload["non_carrier_handoff_envelope_verified"] is True
         assert payload["non_carrier_handoff_maximum_position_drift_si"] == 0.0
         assert payload["non_carrier_handoff_maximum_projected_position_envelope_si"] == 0.0
+        assert solver.lock_updates == [(("gripper_leader", -0.7),)]
         assert len(payload["non_carrier_handoff_evidence_sha256"]) == 64
         assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
         assert lease.revalidation.closed is True
@@ -1825,7 +1847,7 @@ def test_profiled_arm_moving_trajectory_rejects_projected_locked_position_escape
     tmp_path,
 ) -> None:
     async def scenario() -> None:
-        plugin, target, lease, _service, _solver = await _configured_plugin(
+        plugin, target, lease, _service, solver = await _configured_plugin(
             monkeypatch,
             tmp_path,
             locked_joints={"gripper_leader": -0.7},
@@ -1857,6 +1879,7 @@ def test_profiled_arm_moving_trajectory_rejects_projected_locked_position_escape
         session = plugin._session
         assert isinstance(session, _ControlSession)
         assert session.submissions == []
+        assert solver.lock_updates == [(("gripper_leader", -0.7),)]
         assert lease.revalidation.closed is True
         assert lease.closed is True
 
@@ -1945,7 +1968,7 @@ def test_profiled_arm_rejects_nonfinite_locked_velocity_before_solver(
                 ordinal=1,
             )
 
-        assert solver.calls == ["alignment_source"]
+        assert solver.calls == []
         assert lease.closed is True
 
     asyncio.run(scenario())

@@ -9,6 +9,7 @@ from fastsim_plugin_mission.task.motions.codec import (
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentConfig,
     AttachmentOperation,
+    FluidMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
@@ -20,6 +21,7 @@ from fastsim_plugin_mission.task.motions.models import (
 __all__ = [
     "AttachmentConfig",
     "AttachmentOperation",
+    "FluidMotion",
     "JointMotion",
     "MotionConfig",
     "MotionKind",

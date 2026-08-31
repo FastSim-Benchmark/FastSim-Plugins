@@ -17,6 +17,7 @@ from fastsim_plugin_mission.task.unisolver.core import (
     RobotRootState,
     Transform,
 )
+from fastsim_plugin_mission.task.unisolver.core.errors import ConfigurationError
 from fastsim_plugin_mission.task.unisolver.session import SolverRole, SolverSpec, UniSolverSession
 
 
@@ -60,6 +61,12 @@ def _robot_config(*, metadata: str = "stable") -> dict[str, object]:
     }
 
 
+def _locked_robot_config() -> dict[str, object]:
+    config = _robot_config()
+    config["robot_cfg"]["kinematics"]["lock_joints"] = {"locked_joint": 0.25}
+    return config
+
+
 def _attachment_robot_config(*, slots: int) -> dict[str, object]:
     config = _robot_config()
     kinematics = config["robot_cfg"]["kinematics"]
@@ -86,15 +93,23 @@ def _model_bindings(
         @classmethod
         def from_robot_yaml_file(
             cls,
-            _config: object,
+            robot_config: object,
             *,
             device_cfg: object,
             tool_frames: object = None,
         ) -> object:
-            return SimpleNamespace(device_cfg=device_cfg, tool_frames=tool_frames)
+            return SimpleNamespace(
+                device_cfg=device_cfg,
+                tool_frames=tool_frames,
+                robot_config=robot_config,
+            )
 
     class FakeRobotModel:
         def __init__(self, config: object) -> None:
+            locked = config.robot_config["robot_cfg"]["kinematics"].get("lock_joints", {})
+            locked_names = tuple(sorted(locked))
+            locked_positions = tuple(float(locked[name]) for name in locked_names)
+            effective_fixed_offset = fixed_offset + sum(locked_positions)
             limits = SimpleNamespace(
                 joint_names=list(joint_names),
                 position=[[-1.0, -2.0], [1.0, 2.0]],
@@ -118,7 +133,7 @@ def _model_bindings(
                 config=config,
                 fixed_transforms=[
                     [
-                        [1.0, 0.0, 0.0, fixed_offset],
+                        [1.0, 0.0, 0.0, effective_fixed_offset],
                         [0.0, 1.0, 0.0, 0.0],
                         [0.0, 0.0, 1.0, 0.0],
                         [0.0, 0.0, 0.0, 1.0],
@@ -135,7 +150,14 @@ def _model_bindings(
                 total_spheres=1,
                 joint_limits=limits,
                 cspace=cspace,
-                lock_jointstate=None,
+                lock_jointstate=(
+                    None
+                    if not locked_names
+                    else SimpleNamespace(
+                        joint_names=list(locked_names),
+                        position=list(locked_positions),
+                    )
+                ),
             )
 
     return CuroboBindings(
@@ -243,6 +265,72 @@ def test_motion_solver_reuses_the_attested_native_robot_config() -> None:
 
     assert solver.config.robot is backend._solver_robot_config
     assert solver.config.robot is not backend.robot_config
+
+
+def test_runtime_locked_joint_values_rebuild_model_epoch_and_preserve_layout() -> None:
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=_locked_robot_config(),
+            device="cpu",
+            publish_model_descriptor=True,
+        ),
+        model_bindings_loader=_model_bindings,
+        motion_bindings_loader=_motion_bindings,
+    )
+    original_model = backend._native_robot_model
+    original_descriptor = backend.arm_model_descriptor
+    original_layout = alignment_source_from_model_descriptor(original_descriptor, ()).joint_layout_sha256
+    _, original_motion = backend._ensure_motion(
+        None,
+        RobotRootState.identity("robot", FrameId.world()),
+        CollisionPolicy(),
+    )
+
+    assert backend.apply_locked_joint_positions((("locked_joint", -0.4),)) is True
+
+    assert backend.locked_joint_positions == (("locked_joint", -0.4),)
+    assert backend._native_robot_model is not original_model
+    assert backend._motion is None
+    assert backend.arm_model_descriptor.model_sha256 != original_descriptor.model_sha256
+    assert (
+        alignment_source_from_model_descriptor(backend.arm_model_descriptor, ()).joint_layout_sha256
+        == original_layout
+    )
+    rebuilt_model = backend._native_robot_model
+    rebuilt_descriptor = backend.arm_model_descriptor
+    assert backend.apply_locked_joint_positions((("locked_joint", -0.4),)) is False
+    assert backend._native_robot_model is rebuilt_model
+    assert backend.arm_model_descriptor is rebuilt_descriptor
+
+    _, rebuilt_motion = backend._ensure_motion(
+        None,
+        RobotRootState.identity("robot", FrameId.world()),
+        CollisionPolicy(),
+    )
+    assert rebuilt_motion is not original_motion
+    assert rebuilt_motion.config.robot is backend._solver_robot_config
+
+
+def test_runtime_locked_joint_values_reject_layout_changes_and_active_mpc() -> None:
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=_locked_robot_config(),
+            device="cpu",
+            publish_model_descriptor=True,
+        ),
+        model_bindings_loader=_model_bindings,
+    )
+
+    with pytest.raises(ConfigurationError, match="preserve the configured name set"):
+        backend.apply_locked_joint_positions(())
+    with pytest.raises(ConfigurationError, match="preserve the configured name set"):
+        backend.apply_locked_joint_positions(
+            (("locked_joint", -0.4), ("unexpected", 0.0)),
+        )
+
+    backend._active_mpc_session = object()
+    with pytest.raises(RuntimeError, match="MPC session is active"):
+        backend.apply_locked_joint_positions((("locked_joint", -0.4),))
 
 
 def test_descriptor_digest_is_deterministic_and_binds_native_model_facts() -> None:

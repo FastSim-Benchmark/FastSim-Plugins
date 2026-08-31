@@ -4,9 +4,11 @@ import asyncio
 from dataclasses import dataclass, field, replace
 
 import pytest
+from fastsim.plan import freeze
 from fastsim.runtime import FluidEmitterRequest, FluidEmitterState, FluidEmitterStatus
 
 from fastsim_plugin_mission.task.effects.fluid import (
+    ConfiguredFluidEffect,
     FluidCompletionBudget,
     FluidEffectCleanupOutcome,
     FluidEffectErrorCode,
@@ -17,6 +19,7 @@ from fastsim_plugin_mission.task.effects.fluid import (
     FluidSource,
     FluidSourceKind,
     VisualFillEffect,
+    compile_configured_fluid_effect,
     compile_visual_fill_effect,
     compile_visualization_overlay_effect,
     decode_visual_fill_effect,
@@ -33,7 +36,6 @@ def _effect(
     return VisualFillEffect(
         verification=FluidEffectVerification.VISUAL_ONLY,
         renderer=FluidEffectRenderer.PARTICLE_EMITTER,
-        receiver_alias="cup",
         source=source or FluidSource(kind=FluidSourceKind.WORLD, position_m=(1.0, 2.0, 3.0)),
         fluid_id="water",
         rate_ml_s=40.0,
@@ -49,7 +51,67 @@ def _plan(*, completion: FluidCompletionBudget | None = None):
     return compile_visual_fill_effect(
         _effect(completion=completion),
         operation_scope="task.fill-cup.action-3",
-        entity_aliases={"cup": "objects.cup", "faucet": "objects.faucet"},
+        entity_aliases={"faucet": "objects.faucet"},
+    )
+
+
+def _configured_effect() -> ConfiguredFluidEffect:
+    return ConfiguredFluidEffect(
+        verification=FluidEffectVerification.VISUAL_ONLY,
+        renderer=FluidEffectRenderer.PARTICLE_EMITTER,
+        fluid_id="water",
+        emitter_id="fill_cup",
+    )
+
+
+def _configured_scene():
+    return freeze(
+        {
+            "fluids": {
+                "water": {
+                    "enabled": True,
+                    "emitters": {
+                        "fill_cup": {
+                            "bind": {"entity": "objects.faucet", "link": None},
+                            "direction": [0.0, 0.0, -1.0],
+                            "enabled": False,
+                            "flow": {
+                                "rate_ml_s": 40.0,
+                                "rate_particles_s": None,
+                                "speed_m_s": 0.35,
+                                "spread_radius_m": 0.006,
+                                "spray_half_angle_deg": 6.0,
+                            },
+                            "inherit_velocity": False,
+                            "limit": {
+                                "duration_s": None,
+                                "particle_count": None,
+                                "volume_ml": 20.0,
+                            },
+                            "orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
+                            "position_m": [0.0, 0.33, 0.8],
+                            "reservoir": None,
+                            "seed": 23,
+                            "trigger": {
+                                "mode": "manual",
+                                "start_angle_deg": 35.0,
+                                "stop_angle_deg": 45.0,
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    )
+
+
+def _configured_plan():
+    return compile_configured_fluid_effect(
+        _configured_effect(),
+        operation_scope="task.fill-cup.action-3",
+        plan_digest="a" * 64,
+        scenario_digest="a" * 64,
+        scene=_configured_scene(),
     )
 
 
@@ -67,7 +129,7 @@ def _status(
     stop_reason: str | None = None,
 ) -> FluidEmitterStatus:
     return FluidEmitterStatus(
-        emitter_id=plan.operation_id if emitter_id is None else emitter_id,
+        emitter_id=plan.emitter_id if emitter_id is None else emitter_id,
         fluid_id=plan.request.fluid_id,
         state=state,
         generation=generation,
@@ -207,13 +269,12 @@ def test_compile_is_deterministic_for_world_entity_and_link_sources(
     expected_link: str | None,
 ) -> None:
     effect = _effect(source=source)
-    aliases = {"cup": "objects.cup", "faucet": "objects.faucet"}
+    aliases = {"faucet": "objects.faucet"}
     first = compile_visual_fill_effect(effect, operation_scope="mission.fill.3", entity_aliases=aliases)
     second = compile_visual_fill_effect(effect, operation_scope="mission.fill.3", entity_aliases=aliases)
 
     assert first == second
     assert first.operation_id == f"mission-fluid-{first.digest_sha256[:32]}"
-    assert first.receiver_entity_id == "objects.cup"
     assert first.request.emitter_id == first.operation_id
     assert first.request.fluid_id == "fluids.water"
     assert first.request.flow_rate_ml_s == 40.0
@@ -234,18 +295,8 @@ def test_decode_and_encode_preserve_explicit_visual_only_contract() -> None:
     raw = {
         "verification": "visual_only",
         "renderer": "particle_emitter",
-        "receiver": "cup",
-        "source": {
-            "kind": "link",
-            "entity": "faucet",
-            "link": "spout",
-            "position_m": [0.0, 0.0, -0.04],
-            "direction": [0.0, 0.0, -1.0],
-            "inherit_velocity": True,
-        },
         "fluid": "water",
-        "rate_ml_s": 50,
-        "duration_s": 0.4,
+        "emitter": "fill_cup",
     }
 
     decoded = decode_visual_fill_effect(raw)
@@ -254,22 +305,102 @@ def test_decode_and_encode_preserve_explicit_visual_only_contract() -> None:
     assert encoded["verification"] == "visual_only"
     assert encoded["renderer"] == "particle_emitter"
     assert encoded["fluid"] == "fluids.water"
-    assert encoded["duration_s"] == 0.4
-    assert "volume_ml" not in encoded
-    assert encoded["source"] == {
-        "kind": "link",
-        "position_m": [0.0, 0.0, -0.04],
-        "direction": [0.0, 0.0, -1.0],
-        "orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
-        "inherit_velocity": True,
-        "entity": "faucet",
-        "link": "spout",
+    assert encoded["emitter"] == "fill_cup"
+    assert set(encoded) == {"verification", "renderer", "fluid", "emitter"}
+
+
+def test_decode_rejects_legacy_receiver_field() -> None:
+    raw = {
+        "verification": "visual_only",
+        "renderer": "particle_emitter",
+        "receiver": "cup",
+        "fluid": "water",
+        "emitter": "fill_cup",
     }
+
+    with pytest.raises(ConfigurationError, match=r"unknown field.*receiver"):
+        decode_visual_fill_effect(raw)
+
+
+def test_configured_compile_pins_the_locked_declaration_without_receiver_alias_resolution() -> None:
+    first = _configured_plan()
+    second = _configured_plan()
+
+    assert first == second
+    assert first.configured is True
+    assert first.operation_id == f"mission-fluid-{first.digest_sha256[:32]}"
+    assert first.operation_id != first.emitter_id
+    assert first.emitter_id == "fill_cup"
+    assert first.request.fluid_id == "fluids.water"
+    assert first.request.flow_rate_ml_s == 40.0
+    assert first.request.volume_ml == 20.0
+    assert first.request.enabled is False
+    assert first.request.attachment is not None
+    assert first.request.attachment.parent == "objects.faucet"
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "message"),
+    [
+        (("enabled",), True, "enabled must be false"),
+        (("reservoir",), "faucet_supply", "reservoir is not supported"),
+        (("trigger", "mode"), "gravity_pour", "mode must be manual"),
+        (("flow", "rate_particles_s"), 100.0, "rate_ml_s representation"),
+        (("flow", "rate_ml_s"), 100_001.0, "rate_ml_s"),
+        (("seed",), 2**63, "signed 64-bit"),
+    ],
+)
+def test_configured_compile_rejects_unsupported_locked_declarations(
+    path: tuple[str, ...],
+    value: object,
+    message: str,
+) -> None:
+    scene = {
+        "fluids": {
+            "water": {
+                "enabled": True,
+                "emitters": {
+                    "fill_cup": {
+                        "bind": {"entity": "objects.faucet", "link": None},
+                        "direction": [0.0, 0.0, -1.0],
+                        "enabled": False,
+                        "flow": {
+                            "rate_ml_s": 40.0,
+                            "rate_particles_s": None,
+                            "speed_m_s": 0.35,
+                            "spread_radius_m": 0.006,
+                            "spray_half_angle_deg": 6.0,
+                        },
+                        "inherit_velocity": False,
+                        "limit": {"duration_s": None, "particle_count": None, "volume_ml": 20.0},
+                        "orientation_xyzw": [0.0, 0.0, 0.0, 1.0],
+                        "position_m": [0.0, 0.33, 0.8],
+                        "reservoir": None,
+                        "seed": 23,
+                        "trigger": {"mode": "manual", "start_angle_deg": 35.0, "stop_angle_deg": 45.0},
+                    }
+                },
+            }
+        }
+    }
+    current = scene["fluids"]["water"]["emitters"]["fill_cup"]
+    for segment in path[:-1]:
+        current = current[segment]
+    current[path[-1]] = value
+
+    with pytest.raises(ValueError, match=message):
+        compile_configured_fluid_effect(
+            _configured_effect(),
+            operation_scope="task.fill-cup.action-3",
+            plan_digest="a" * 64,
+            scenario_digest="a" * 64,
+            scene=freeze(scene),
+        )
 
 
 def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time() -> None:
     effect = replace(_effect(), renderer=FluidEffectRenderer.VISUALIZATION_OVERLAY)
-    aliases = {"cup": "objects.cup"}
+    aliases: dict[str, str] = {}
 
     first = compile_visualization_overlay_effect(
         effect,
@@ -284,7 +415,6 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
 
     assert first == second
     assert first.operation_id == f"mission-fluid-{first.digest_sha256[:32]}"
-    assert first.receiver_entity_id == "objects.cup"
     assert first.source_entity_id is None
     assert first.fluid_label == "water"
     assert first.display_duration_s == pytest.approx(0.5)
@@ -301,7 +431,6 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
     [
         {
             "verification": "physical_volume",
-            "receiver": "cup",
             "source": {"kind": "world"},
             "fluid": "water",
             "rate_ml_s": 20,
@@ -310,7 +439,6 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
         {
             "verification": "visual_only",
             "renderer": "particle_emitter",
-            "receiver": "cup",
             "source": {"kind": "world"},
             "fluid": "water",
             "rate_ml_s": 20,
@@ -320,7 +448,6 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
         {
             "verification": "visual_only",
             "renderer": "particle_emitter",
-            "receiver": "cup",
             "source": {"kind": "world"},
             "fluid": "water",
             "rate_ml_s": float("nan"),
@@ -329,7 +456,6 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
         {
             "verification": "visual_only",
             "renderer": "particle_emitter",
-            "receiver": "cup",
             "source": {"kind": "link", "link": "spout"},
             "fluid": "water",
             "rate_ml_s": 20,
@@ -338,7 +464,6 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
         {
             "verification": "visual_only",
             "renderer": "particle_emitter",
-            "receiver": "cup",
             "source": {"kind": "world"},
             "fluid": "water",
             "rate_ml_s": 20,
@@ -350,6 +475,11 @@ def test_overlay_compilation_is_stable_and_uses_requested_volume_as_display_time
 def test_decode_rejects_ambiguous_non_finite_or_non_visual_config(raw: object) -> None:
     with pytest.raises(ConfigurationError):
         decode_visual_fill_effect(raw)
+
+
+def test_task_encoder_rejects_the_internal_dynamic_particle_variant() -> None:
+    with pytest.raises(ValueError, match="inline fields only for visualization_overlay"):
+        encode_visual_fill_effect(_effect())
 
 
 @pytest.mark.asyncio
@@ -382,7 +512,8 @@ async def test_runner_settles_and_reuses_idempotent_receipt() -> None:
 
     assert receipt == again
     assert receipt.operation_id == plan.operation_id
-    assert receipt.receiver_entity_id == "objects.cup"
+    assert not hasattr(receipt, "receiver_alias")
+    assert not hasattr(receipt, "receiver_entity_id")
     assert receipt.emitted_particles == 4
     assert receipt.emitted_volume_ml == 20.0
     assert service.started == [plan.request]
@@ -393,6 +524,283 @@ async def test_runner_settles_and_reuses_idempotent_receipt() -> None:
         FluidEmitterState.COMPLETED,
     ]
     assert clock.waits == [0.1, 0.1]
+
+
+@pytest.mark.asyncio
+async def test_runner_adopts_configured_paused_emitter_without_starting_it() -> None:
+    plan = _configured_plan()
+    initial = _status(plan)
+    terminal = _status(
+        plan,
+        state=FluidEmitterState.COMPLETED,
+        emitted_particles=4,
+        emitted_volume_ml=20.0,
+        stop_reason="volume_limit_reached",
+    )
+    service = _FluidService(
+        initial,
+        polled=[initial, terminal],
+        missing_before_start=False,
+        current=initial,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock(), poll_interval_s=0.1)
+
+    receipt = await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert receipt.operation_id == plan.operation_id
+    assert receipt.emitter_id == "fill_cup"
+    assert service.started == []
+    assert service.status_ids == ["fill_cup", "fill_cup"]
+    assert service.enabled == [("fill_cup", True)]
+    assert service.stopped == []
+
+
+@pytest.mark.asyncio
+async def test_runner_never_starts_a_missing_configured_emitter() -> None:
+    plan = _configured_plan()
+    service = _FluidService(_status(plan))
+    runner = FluidEffectRunner(service, clock=_AdvancingClock())
+
+    with pytest.raises(FluidEffectExecutionError, match="configured fluid emitter 'fill_cup' is missing"):
+        await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert service.started == []
+    assert service.enabled == []
+    assert service.stopped == []
+
+
+@pytest.mark.asyncio
+async def test_runner_does_not_mutate_an_active_unadopted_configured_emitter() -> None:
+    plan = _configured_plan()
+    active = _status(plan, state=FluidEmitterState.ACTIVE)
+    service = _FluidService(
+        active,
+        missing_before_start=False,
+        current=active,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock())
+
+    with pytest.raises(FluidEffectExecutionError, match="paused non-flowing emitter"):
+        await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert service.started == []
+    assert service.enabled == []
+    assert service.stopped == []
+
+
+@pytest.mark.asyncio
+async def test_configured_failure_pauses_and_can_retry_without_start_or_stop() -> None:
+    plan = _configured_plan()
+    initial = _status(plan)
+    service = _FluidService(
+        initial,
+        missing_before_start=False,
+        current=initial,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock(), poll_interval_s=0.1)
+    original = RuntimeError("abort after activation")
+    cleanup: list[FluidEffectCleanupOutcome] = []
+
+    def fail_started(status: FluidEmitterStatus) -> None:
+        del status
+        raise original
+
+    with pytest.raises(RuntimeError) as caught:
+        await runner.execute(
+            plan,
+            timeout_s=1.0,
+            authorize=_authorize,
+            on_started=fail_started,
+            on_cleanup=cleanup.append,
+        )
+
+    assert caught.value is original
+    assert service.enabled == [("fill_cup", True), ("fill_cup", False)]
+    assert service.started == []
+    assert service.stopped == []
+    assert cleanup[0].verified is True
+    assert cleanup[0].status is not None
+    assert cleanup[0].status.state is FluidEmitterState.PAUSED
+
+    paused = _status(plan)
+    terminal = _status(
+        plan,
+        state=FluidEmitterState.COMPLETED,
+        emitted_particles=4,
+        emitted_volume_ml=20.0,
+        stop_reason="volume_limit_reached",
+    )
+    service.polled = [paused, terminal]
+    receipt = await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert receipt.emitter_id == "fill_cup"
+    assert service.enabled == [
+        ("fill_cup", True),
+        ("fill_cup", False),
+        ("fill_cup", True),
+    ]
+    assert service.started == []
+    assert service.stopped == []
+
+
+@pytest.mark.asyncio
+async def test_configured_generation_change_during_activation_is_paused() -> None:
+    plan = _configured_plan()
+    initial = _status(plan)
+    changed = _status(plan, state=FluidEmitterState.ACTIVE, generation=8)
+    service = _FluidService(
+        initial,
+        missing_before_start=False,
+        current=initial,
+        activation_status=changed,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock())
+    cleanup: list[FluidEffectCleanupOutcome] = []
+
+    with pytest.raises(FluidEffectExecutionError) as caught:
+        await runner.execute(
+            plan,
+            timeout_s=1.0,
+            authorize=_authorize,
+            on_cleanup=cleanup.append,
+        )
+
+    assert caught.value.code is FluidEffectErrorCode.GENERATION_CHANGED
+    assert service.enabled == [("fill_cup", True), ("fill_cup", False)]
+    assert service.stopped == []
+    assert cleanup[0].verified is True
+    assert cleanup[0].status is not None
+    assert cleanup[0].status.state is FluidEmitterState.PAUSED
+    assert cleanup[0].status.generation == 8
+
+
+@pytest.mark.asyncio
+async def test_configured_runner_readopts_zero_counter_paused_emitter_after_reset() -> None:
+    plan = _configured_plan()
+    initial = _status(plan)
+    terminal = _status(
+        plan,
+        state=FluidEmitterState.COMPLETED,
+        emitted_particles=4,
+        emitted_volume_ml=20.0,
+        stop_reason="volume_limit_reached",
+    )
+    service = _FluidService(
+        initial,
+        polled=[initial, terminal],
+        missing_before_start=False,
+        current=initial,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock(), poll_interval_s=0.1)
+    first = await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    reset = _status(plan, generation=8, started_tick=200)
+    reset_terminal = _status(
+        plan,
+        generation=8,
+        started_tick=200,
+        state=FluidEmitterState.COMPLETED,
+        emitted_particles=4,
+        emitted_volume_ml=20.0,
+        stop_reason="volume_limit_reached",
+    )
+    service.current = reset
+    service.polled = [reset, reset_terminal]
+    second = await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert first.generation == 7
+    assert second.generation == 8
+    assert service.started == []
+    assert service.enabled == [("fill_cup", True), ("fill_cup", True)]
+
+
+@pytest.mark.asyncio
+async def test_configured_runner_rejects_a_regressed_reset_generation_without_mutation() -> None:
+    plan = _configured_plan()
+    initial = _status(plan, generation=8, started_tick=200)
+    terminal = _status(
+        plan,
+        generation=8,
+        started_tick=200,
+        state=FluidEmitterState.COMPLETED,
+        emitted_particles=4,
+        emitted_volume_ml=20.0,
+        stop_reason="volume_limit_reached",
+    )
+    service = _FluidService(
+        initial,
+        polled=[initial, terminal],
+        missing_before_start=False,
+        current=initial,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock(), poll_interval_s=0.1)
+    await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    service.current = _status(plan, generation=7)
+    enabled_before = list(service.enabled)
+    cleanup: list[FluidEffectCleanupOutcome] = []
+    with pytest.raises(FluidEffectExecutionError) as caught:
+        await runner.execute(
+            plan,
+            timeout_s=1.0,
+            authorize=_authorize,
+            on_cleanup=cleanup.append,
+        )
+
+    assert caught.value.code is FluidEffectErrorCode.GENERATION_CHANGED
+    assert service.enabled == enabled_before
+    assert service.stopped == []
+    assert cleanup == [
+        FluidEffectCleanupOutcome(
+            attempted=False,
+            verified=False,
+            error_type="identity_unverified",
+            message="Mission did not mutate a configured emitter without trusted identity",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_configured_activation_regression_is_paused_without_lowering_high_water() -> None:
+    plan = _configured_plan()
+    initial = _status(plan, generation=8, started_tick=200)
+    regressed_active = _status(
+        plan,
+        state=FluidEmitterState.ACTIVE,
+        generation=7,
+        started_tick=100,
+    )
+    service = _FluidService(
+        initial,
+        missing_before_start=False,
+        current=initial,
+        activation_status=regressed_active,
+    )
+    runner = FluidEffectRunner(service, clock=_AdvancingClock())
+    cleanup: list[FluidEffectCleanupOutcome] = []
+
+    with pytest.raises(FluidEffectExecutionError) as first:
+        await runner.execute(
+            plan,
+            timeout_s=1.0,
+            authorize=_authorize,
+            on_cleanup=cleanup.append,
+        )
+
+    assert first.value.code is FluidEffectErrorCode.GENERATION_CHANGED
+    assert service.enabled == [("fill_cup", True), ("fill_cup", False)]
+    assert service.current is not None
+    assert service.current.state is FluidEmitterState.PAUSED
+    assert service.current.generation == 7
+    assert cleanup[0].verified is True
+
+    enabled_before = list(service.enabled)
+    with pytest.raises(FluidEffectExecutionError) as retry:
+        await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert retry.value.code is FluidEffectErrorCode.GENERATION_CHANGED
+    assert service.enabled == enabled_before
+    assert service.stopped == []
 
 
 @pytest.mark.asyncio
@@ -723,7 +1131,7 @@ async def test_runner_capture_failure_stops_zero_counter_paused_reservation() ->
 
 
 @pytest.mark.asyncio
-async def test_runner_rejects_counter_change_during_synchronous_resume_pause() -> None:
+async def test_runner_allows_monotonic_counter_change_during_resume_pause() -> None:
     plan = _plan()
     service = _FluidService(_status(plan))
     runner = FluidEffectRunner(service, clock=_AdvancingClock())
@@ -760,8 +1168,18 @@ async def test_runner_rejects_counter_change_during_synchronous_resume_pause() -
         emitted_particles=1,
         emitted_volume_ml=5.0,
     )
-    with pytest.raises(FluidEffectExecutionError) as second:
-        await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+    service.polled = [
+        _status(plan, state=FluidEmitterState.ACTIVE),
+        _status(
+            plan,
+            state=FluidEmitterState.COMPLETED,
+            emitted_particles=4,
+            emitted_volume_ml=20.0,
+            stop_reason="volume_limit_reached",
+        ),
+    ]
 
-    assert second.value.code is FluidEffectErrorCode.IDENTITY_MISMATCH
-    assert "synchronous pause changed" in second.value.message
+    receipt = await runner.execute(plan, timeout_s=1.0, authorize=_authorize)
+
+    assert receipt.emitted_particles == 4
+    assert service.enabled[-2:] == [(plan.emitter_id, False), (plan.emitter_id, True)]

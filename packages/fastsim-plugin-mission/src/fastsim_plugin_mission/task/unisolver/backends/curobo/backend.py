@@ -68,7 +68,10 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.readback import (
     CuroboSceneReadback,
     read_collision_checker_snapshot,
 )
-from fastsim_plugin_mission.task.unisolver.backends.curobo.robot_config import load_robot_config
+from fastsim_plugin_mission.task.unisolver.backends.curobo.robot_config import (
+    load_robot_config,
+    robot_config_with_locked_joint_positions,
+)
 from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
     CuroboWorldMaterialization,
     CuroboWorldMaterializer,
@@ -972,9 +975,118 @@ class CuroboBackend:
 
     @property
     def locked_joint_positions(self) -> tuple[tuple[str, float], ...]:
-        """Return the resolved file-plus-overlay lock state in canonical order."""
+        """Return the currently loaded fixed-joint state in canonical order."""
 
         return tuple(sorted(self.locked_joints.items()))
+
+    def apply_locked_joint_positions(
+        self,
+        positions: tuple[tuple[str, float], ...],
+    ) -> bool:
+        """Rebuild the cuRobo model with captured values for declared locks.
+
+        The configured lock name set defines which joints are not optimization
+        variables.  Values are a separate runtime state layer because cuRobo
+        bakes them into fixed transforms when it loads a robot model.
+        """
+
+        with self._lock:
+            self._assert_open()
+            candidate_robot_config = robot_config_with_locked_joint_positions(
+                self.robot_config,
+                positions,
+            )
+            if positions == self.locked_joint_positions:
+                return False
+            if self._active_mpc_session is not None:
+                raise RuntimeError("locked-joint state cannot change while an MPC session is active")
+
+            bindings = self._model_bindings
+            if bindings is None:
+                bindings = self._model_bindings_loader()
+            candidate_native_config, candidate_native_model = _load_native_robot_model(
+                candidate_robot_config,
+                bindings,
+                _native_device_name(self.config.device),
+            )
+            if candidate_native_config is None or candidate_native_model is None:
+                raise ConfigurationError("cuRobo model bindings do not expose the v2 Kinematics API")
+
+            current_descriptor = getattr(self, "_arm_model_descriptor", None)
+            candidate_descriptor: ArmSolverModelDescriptor | None = None
+            if current_descriptor is not None or self.config.publish_model_descriptor:
+                candidate_descriptor = _native_model_descriptor(
+                    candidate_robot_config,
+                    candidate_native_model,
+                )
+                if candidate_descriptor is None:
+                    raise ConfigurationError("runtime locked-joint model cannot publish a valid descriptor")
+                if current_descriptor is not None and (
+                    candidate_descriptor.root_link != current_descriptor.root_link
+                    or candidate_descriptor.joint_names != current_descriptor.joint_names
+                    or tuple(item.link_id for item in candidate_descriptor.reference_links)
+                    != tuple(item.link_id for item in current_descriptor.reference_links)
+                    or candidate_descriptor.multi_robot_isolation != current_descriptor.multi_robot_isolation
+                ):
+                    raise ConfigurationError("runtime locked-joint state changed the solver model layout")
+
+            current_alignment_source = getattr(self, "_robot_alignment_source", None)
+            candidate_alignment_source: RobotAlignmentSource | None = None
+            if current_alignment_source is not None:
+                if candidate_descriptor is None:
+                    raise ConfigurationError("runtime locked-joint model lost its descriptor")
+                sphere_templates = _configured_collision_sphere_templates(candidate_robot_config)
+                if not sphere_templates:
+                    raise ConfigurationError("runtime locked-joint model lost authored collision spheres")
+                candidate_alignment_source = alignment_source_from_model_descriptor(
+                    candidate_descriptor,
+                    sphere_templates,
+                )
+                if (
+                    candidate_alignment_source.root_link != current_alignment_source.root_link
+                    or candidate_alignment_source.joint_ids != current_alignment_source.joint_ids
+                    or candidate_alignment_source.joint_layout_sha256
+                    != current_alignment_source.joint_layout_sha256
+                    or tuple(item.sphere_id for item in candidate_alignment_source.sphere_templates)
+                    != tuple(item.sphere_id for item in current_alignment_source.sphere_templates)
+                ):
+                    raise ConfigurationError("runtime locked-joint state changed the alignment layout")
+
+            stale_solvers = (self._mpc, self._motion, self._ik)
+            self._mpc = self._motion = self._ik = None
+            self._motion_world_key = None
+            self._motion_collision_cache = None
+            self._motion_native_mesh_signatures = None
+            self._motion_native_mesh_scene_sha256 = None
+            self._motion_attachment_key = None
+            self._attached_sphere_fit = None
+            self._attached_sphere_attestation = None
+            self._ik_world_key = None
+            self._mpc_world_key = None
+            self._arm_planning_context = None
+            release_error: BaseException | None = None
+            for solver in stale_solvers:
+                try:
+                    _release_solver(solver)
+                except BaseException as error:
+                    if release_error is None:
+                        release_error = error
+                    else:
+                        release_error.add_note(
+                            f"additional cuRobo solver cleanup failure: {type(error).__name__}: {error}"
+                        )
+            if release_error is not None:
+                raise release_error
+
+            self.robot_config = candidate_robot_config
+            self._solver_robot_config = candidate_native_config
+            self._model_bindings = bindings
+            self._native_robot_model = candidate_native_model
+            if candidate_descriptor is not None:
+                self._arm_model_descriptor = candidate_descriptor
+            if candidate_alignment_source is not None:
+                self._robot_alignment_source = candidate_alignment_source
+            return True
 
     @property
     def plannable_joint_names(self) -> tuple[str, ...]:

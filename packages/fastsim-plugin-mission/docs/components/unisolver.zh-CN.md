@@ -66,22 +66,30 @@ G2 矩阵精确包含 `split_left.yml`、`split_right.yml`、`whole_body_left.ym
 `whole_body_right.yml`。split model 有八个规划轴；whole-body model 应用 lock overlay
 后得到最终有效的原生十二轴 upper-body layout（五个 body 加七个 arm）。source YAML
 中的 raw cspace list 长度不构成受接纳的规划 layout。两个 whole-body model 都通过
-`CuroboConfig.locked_joints` 显式把 mobile x/y/yaw 三轴设为 `0.0`，并把所选 gripper
-leader 设为 `-0.7`。overlay 会覆盖 robot YAML 内同名的 `lock_joints` 值。cspace 外的
-overlay 名称仅在 resolved URDF 能证明它是从 configured `base_link` 可达、非 fixed、无
-mimic 的独立可动关节时才接纳；fixed、mimic、不可达、拼写错误或无法解析的名称都会
-fail closed。最终有效的 whole-body 原生 descriptor 精确为十二轴。
+`CuroboConfig.locked_joints` 把 mobile x/y/yaw 三轴与所选 gripper leader 声明为 locked。
+overlay 会覆盖 robot YAML 内同名的 `lock_joints` 项。cspace 外的 overlay 名称仅在
+resolved URDF 能证明它是从 configured `base_link` 可达、非 fixed、无 mimic 的独立可动
+关节时才接纳；fixed、mimic、不可达、拼写错误或无法解析的名称都会 fail closed。file 与
+overlay 数值只是启动/回退值，其解析后的名称集合在 session 内不可变。运行时可以替换
+数值，但不能增加或删除名称。最终 whole-body descriptor 精确包含十二个规划轴。
 
-在解析 geometry resource 或 materialize collision world 之前，Mission 通过
-`UniSolverSession` 读取 backend-authored、排序后的 file+overlay 最终锁定表。每个名称都
+在解析 geometry resource 或 materialize collision world 之前，每次规划尝试都始于同一次
+包含完整 articulation 状态的 coherent simulator capture（`C1`）。Mission 会消费 resolved
+cuRobo model 声明的每根 axis：`C1` 中的 active axis 构成 planner start state；通过
+`UniSolverSession`，每个非 carrier locked joint 的数值替换为同一 `C1` 的位置。随后重建
+cuRobo fixed transform、原生 robot model 与 solver cache。这个内存内 adapter 更新使用
+未经修改的第三方 cuRobo。刻意从该 model 排除的 simulator 独立关节只保留在 capture 中；
+当前 G2 profile 的八个车轮转向/滚动关节即属此类，其碰撞几何由固定在
+`mobile_base_link` 上的球代理表示。每个声明的 locked 名称都
 必须通过 captured catalog 与物理状态闭合，位置单位必须是 SI `m`/`rad`。mobile carrier
-axis 必须按 x/y/yaw 完整包含三轴，位置与速度都精确为零。其他 locked joint 的 backend
-velocity 只作为有限诊断证据；initial 与 sealed 两次 capture 都必须在固定 `5e-4` SI
-position overlay 内，并且把两次位置的 observed secant drift 投影一个最小 target command
-interval 后仍不得越出同一包络。这是有界 sealed handoff 校验，不是整段 trajectory 的
-物理 hold 证明。成功后会立即发布 `mission.curobo.locked_state.verified`，携带 capture
-identity、最终 locked-joint ID/digest 以及 frozen-carrier ID/unit/digest。solver
-trajectory 只包含原生 model axis，不会提交 base control。
+axis 必须按 x/y/yaw 完整包含三轴；其有效值保持 `0.0`，captured position 与 velocity 也
+都必须严格为零。其他 captured locked-joint velocity 只作为有限诊断证据。成功后会发布
+`mission.curobo.locked_state.verified`，携带 `C1` capture identity、有效 locked-joint
+ID/digest 以及 frozen-carrier ID/unit/digest。sealed `C2` capture 不会刷新 model；它只在
+固定 `5e-4` SI 包络内相对 `C1` 值校验 locked position，并校验把 observed secant drift
+投影一个最小 target command interval 后仍处于同一包络。这是有界 sealed handoff 校验，
+不是整段 trajectory 的物理 hold 证明。solver trajectory 只包含原生 model axis，不会
+提交 base control。
 
 split model 使用 captured `mobile_base_link` 作为 root；whole-body model 使用 captured
 `base_link`。非零 world root pose 仍是 frame fact，而 whole-body embedded carrier 保持
@@ -89,6 +97,10 @@ split model 使用 captured `mobile_base_link` 作为 root；whole-body model �
 production 路径不接纳已经移动的 embedded carrier 或 periodic carrier lift，也不会调用
 通用 periodic projection/restoration 路径。因此 `-pi`/`+pi`
 附近或完整转圈的单测不代表 Mission runtime 已支持这些能力。
+
+另外三份 G2 V2 文件——`base_navigation.yml` 与左右 `mobile_manipulation` profile——只在
+backend-only 验收中测试 active carrier axis；它们不是 production Mission profile。
+只要 arm descriptor 包含 embedded-base axis，当前 Mission admission 仍会 fail closed。
 
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
 exclusion 后，FastSim 公开 composed-Stage collision capture 中完整的合格 `COLLISION`
@@ -177,7 +189,7 @@ mesh collision 或静默丢弃 mesh 仍会削弱已验收的碰撞合同，不�
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.12'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.13'
 python -m pip install -e '.[navigation]'
 ```
 

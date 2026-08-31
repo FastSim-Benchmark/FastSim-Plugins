@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
@@ -153,3 +154,59 @@ def load_robot_config(config: CuroboConfig) -> dict[str, Any]:
             )
     kinematics.setdefault("lock_joints", {}).update(config.locked_joints)
     return result
+
+
+def robot_config_with_locked_joint_positions(
+    robot_config: Mapping[str, Any],
+    positions: tuple[tuple[str, float], ...],
+) -> dict[str, Any]:
+    """Copy a resolved config and replace only its existing lock values.
+
+    The YAML/config overlay continues to declare which joints are excluded from
+    optimization.  A coherent simulator capture supplies the values used to
+    build their fixed cuRobo transforms.  Changing the name set here would also
+    change the solver DOF/layout, so that remains a configuration operation.
+    """
+
+    if type(positions) is not tuple:
+        raise TypeError("positions must be an exact tuple")
+    normalized: list[tuple[str, float]] = []
+    for item in positions:
+        if type(item) is not tuple or len(item) != 2:
+            raise TypeError("positions must contain exact (name, value) tuples")
+        name, raw_value = item
+        if type(name) is not str or not name or name != name.strip():
+            raise ValueError("locked joint names must be non-empty exact text")
+        if type(raw_value) is not float:
+            raise TypeError("locked joint positions must be exact float values")
+        value = raw_value
+        if not math.isfinite(value):
+            raise ValueError("locked joint positions must be finite")
+        normalized.append((name, value))
+    canonical = tuple(normalized)
+    if canonical != tuple(sorted(canonical)) or len({name for name, _ in canonical}) != len(canonical):
+        raise ValueError("locked joint positions must be unique and sorted by name")
+
+    candidate = copy.deepcopy(dict(robot_config))
+    try:
+        kinematics = candidate["robot_cfg"]["kinematics"]
+        current = kinematics.get("lock_joints", {})
+    except (KeyError, TypeError) as exc:
+        raise ConfigurationError("cuRobo robot config requires robot_cfg.kinematics") from exc
+    if not isinstance(current, Mapping):
+        raise ConfigurationError("robot_cfg.kinematics.lock_joints must be a mapping")
+    current_names = tuple(sorted(str(name) for name in current))
+    requested_names = tuple(name for name, _ in canonical)
+    if requested_names != current_names:
+        missing = tuple(name for name in current_names if name not in requested_names)
+        unexpected = tuple(name for name in requested_names if name not in current_names)
+        raise ConfigurationError(
+            "runtime locked-joint state must preserve the configured name set: "
+            f"missing={missing!r}, unexpected={unexpected!r}"
+        )
+    requested = dict(canonical)
+    kinematics["lock_joints"] = {
+        str(name): requested[str(name)]
+        for name in current
+    }
+    return candidate

@@ -185,28 +185,45 @@ coordinates, so its internal base origin is `(0, 0, 0)`. That origin is a frame
 normalization, not a command: base axes are excluded from the solver trajectory
 and never submitted.
 
-Whole-body profiles use the public `locked_joints` overlay to set mobile x/y/yaw
-to exact zero and the selected gripper leader to `-0.7`, producing an effective
-native twelve-axis upper-body model (five body joints plus the selected seven-arm
-chain). The acceptance layout is this backend-resolved post-overlay descriptor,
-not the length of a raw cspace declaration in the source YAML. The overlay wins
-over same-name file locks;
-outside-cspace names must be independent non-fixed/non-mimic joints reachable
-from the resolved URDF's configured root. Before geometry materialization,
-Mission verifies the backend-authored final file-plus-overlay lock state against
-captured positions and SI units, then publishes
-`mission.curobo.locked_state.verified`. Frozen carrier axes still require exact
-zero position and velocity. For other locked joints, backend-reported velocity
-must be finite but is diagnostic only because PhysX/TGS can report non-zero
-instantaneous velocity for position-stable joints. Before sealed control
-submission, both coherent captures must remain inside the fixed `5e-4` SI
-position overlay; Mission also projects their observed secant position drift
-over one minimum target command interval and requires that envelope to remain
-inside the same bound. This proves the handoff envelope, not a trajectory-long
-physical hold contract. An already-moved embedded carrier and periodic carrier
-lift remain unsupported by this production path. This Mission arm path does not
-call the generic projection/restoration periodic-lift or turn code, so its unit
-tests are not production `+/-pi` or multi-turn evidence.
+The robot YAML and public `CuroboConfig.locked_joints` overlay declare the
+immutable set of joints that are fixed in cuRobo and therefore excluded from
+optimization. Their numeric entries are startup/fallback values, not the
+required simulator pose. The overlay wins over same-name file entries and may
+add an outside-cspace name only when the resolved URDF proves that it is an
+independent non-fixed/non-mimic joint reachable from the configured root. The
+resulting name set cannot be added to or removed from at runtime. For the G2
+whole-body profiles, that set includes mobile x/y/yaw and the selected gripper
+leader, producing a native twelve-axis upper-body layout (five body joints plus
+the selected seven-arm chain). The acceptance layout is this backend-resolved
+post-overlay descriptor, not the length of a raw cspace declaration in the
+source YAML.
+
+Every profiled arm planning attempt starts from one coherent full-articulation
+simulator capture (`C1`). Mission consumes every axis declared by the resolved
+cuRobo model: active axes become the planner start state, while each
+non-carrier locked-joint position is bound into cuRobo's fixed transforms.
+Mission then rebuilds the native robot model and solver caches before geometry
+materialization. This is an in-memory FastSim adapter operation and requires no
+change to third-party cuRobo. Independent simulator joints intentionally absent
+from the cuRobo model remain capture-only and are not silently promoted to
+locks. In the current G2 profiles, the eight wheel steering/rolling joints are
+such model-excluded axes; four fixed `mobile_base_link` collision-sphere proxies
+represent the wheels. Embedded carrier x/y/yaw are the other exception: their
+effective values remain exactly `0.0`, and their captured position and velocity
+must both be exactly zero.
+Other captured locked-joint velocities must be finite but are diagnostic only
+because PhysX/TGS can report non-zero instantaneous velocity for a
+position-stable joint. Mission then publishes
+`mission.curobo.locked_state.verified` for the `C1`-bound effective lock map.
+The sealed `C2` capture never refreshes that map or rebuilds the model; it only
+checks every locked joint against its `C1` value within the fixed `5e-4` SI
+position envelope and projects the observed `C1`-to-`C2` secant drift over one
+minimum target command interval into that same envelope. This proves the
+handoff envelope, not a trajectory-long physical hold contract. An
+already-moved embedded carrier and periodic carrier lift remain unsupported by
+this production path. This Mission arm path does not call the generic
+projection/restoration periodic-lift or turn code, so its unit tests are not
+production `+/-pi` or multi-turn evidence.
 
 Capture does not pre-apply the configured radius. It closes the complete set of
 eligible `COLLISION` geometry exposed by FastSim's public composed-Stage
@@ -302,13 +319,19 @@ described above. The whole-body solver profiles lock mobile x/y/yaw at zero and
 the selected inner-gripper leader at `-0.7`; the Mission resource group matches
 the resulting native descriptor exactly. All four acceptance profiles keep the
 carrier frozen and submit no physical base control.
+The backend-only G2 asset matrix additionally loads `base_navigation.yml` and
+`mobile_manipulation_left.yml` / `mobile_manipulation_right.yml`. They expose
+active carrier layouts of three axes and carrier-plus-arm layouts of ten axes,
+respectively. They validate the standalone cuRobo backend but are intentionally
+not Mission arm profiles: Mission still rejects active embedded-base axes until
+planned-carrier projection and atomic carrier-plus-arm execution are implemented.
 The existing `run.yaml` remains the navigation demo and is intentionally
 unchanged. The checked-out third-party cuRobo dependency has been updated at
 the Warp 1.13 compatibility boundary: legacy
 `wp.torch.device_from_torch` calls now use the public
 `wp.device_from_torch` API, and CPU plus real-CUDA mesh-cache regressions pass.
 This removes that specific dependency blocker in the current checkout; it does
-not by itself claim that all eight G2 matrix cases pass end to end. Converting
+not by itself claim that all fourteen G2 matrix cases pass end to end. Converting
 the Scene to OBBs, disabling mesh collision, or silently dropping meshes
 remains an unacceptable fallback because each would weaken the collision and
 alignment contract.
@@ -366,8 +389,9 @@ shape with `operation: detach`; absent, ambiguous, stale, or partial physical
 evidence fails the Motion.
 
 A visual cup-fill is a separate `fill` Action. Its exact recipe is
-`pre_fill? -> fill -> retreat?`; the liquid tail runs after the `fill` pose
-completes and before an authored `retreat`:
+`pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`. The required
+`fill` Pose performs positioning; the required `dispense` FluidMotion then runs
+as its own ordered step before an authored `retreat`:
 
 ```yaml
 - name: fill-cup
@@ -380,12 +404,10 @@ completes and before an authored `retreat`:
       arm: left_curobo
       solver_profile: left_curobo
       pose: {source: inline, frame: world, data: [...]}
-    retreat: null
-  special:
-    liquid:
+    dispense:
+      kind: fluid
       verification: visual_only
       renderer: visualization_overlay
-      receiver: cup
       source:
         kind: entity
         entity: faucet
@@ -396,9 +418,63 @@ completes and before an authored `retreat`:
       rate_ml_s: 40.0
       volume_ml: 24.0
       seed: 23
+    retreat: null
 ```
 
-`renderer` is required and has no implicit fallback. Select
+For a physical `particle_emitter`, the outlet and all physical parameters belong
+to FastSim Core's locked Scene declaration. The Mission `dispense` FluidMotion
+carries only the exact fluid/emitter reference in addition to the common
+`verification` and `renderer` fields:
+
+```yaml
+scenario:
+  scene:
+    fluids:
+      water:
+        use: fluid://water
+        emitters:
+          fill_cup:
+            bind: {entity: faucet}
+            position_m: [0.0, 0.0, 0.8]
+            direction: [0.0, 0.0, -1.0]
+            flow:
+              rate_ml_s: 40.0
+              speed_m_s: 0.35
+              spread_radius_m: 0.006
+              spray_half_angle_deg: 6.0
+            limit: {volume_ml: 24.0}
+            trigger: {mode: manual}
+            enabled: false
+            seed: 23
+  behavior:
+    task:
+      - name: fill-cup
+        type: fill
+        robot: mobile_manipulator
+        motions:
+          pre_fill: null
+          fill:
+            kind: pose
+            arm: left_curobo
+            solver_profile: left_curobo
+            pose: {source: inline, frame: world, data: [...]}
+          dispense:
+            kind: fluid
+            verification: visual_only
+            renderer: particle_emitter
+            fluid: water
+            emitter: fill_cup
+          retreat: null
+```
+
+The FluidMotion effect fields are flat siblings of `kind`; there is no `effect`
+wrapper and `special.liquid` is not accepted. A FluidMotion has no `arm`,
+`solver_profile`, or `attachment`; the closed codec rejects all three because
+emission neither submits a kinematic target nor changes attachment state. In
+the `fill` recipe, the adapter derives its internal capture target from the
+required preceding `fill` Pose, whose `arm` remains a normal PoseMotion field.
+The old `receiver` field is not part of either renderer's closed schema and is
+rejected. `renderer` is required and has no implicit fallback. Select
 `visualization_overlay` for a visual-only water stream through FastSim's public
 `visualization` service, or `particle_emitter` for the public
 `fluid.emitters` path. The overlay renderer accepts `volume_ml` or `duration_s`
@@ -406,61 +482,85 @@ completes and before an authored `retreat`:
 `volume_ml / rate_ml_s`. Mission compiles and budget-checks that plan during
 prepare, rejecting a display duration greater than or equal to
 `motion_timeout_s` before any control or effect-service side effect. Its
-`fluid: water` value is a semantic label, not a Scenario fluid alias. Only the
-receiver and an optional entity/link source are resolved from the locked
-Scenario. Because the overlay is a static point layer,
+`fluid: water` value is a semantic label, not a Scenario fluid alias. Only an
+optional entity/link source is resolved from the locked Scenario. Because the
+overlay is a static point layer,
 entity/link sources must explicitly set `inherit_velocity: false`; the authored
 `spray_half_angle_deg` expands the stream laterally within a fixed bound.
 
 The overlay publishes one bounded, digest-keyed point stream in the freshly
-captured source frame, requires a complete no-loss publish receipt, holds it on
-a bounded clock, and clears that exact primitive with a strict clear receipt.
+captured static source frame, requires a complete no-loss publish receipt,
+holds it on a bounded clock, and clears that exact primitive with a strict clear receipt.
 It never requests `fluid.emitters`, creates particles, consumes a reservoir, or
-claims measured volume received by the cup. Cancellation and failure drain any
+claims where the emitted stream lands or how much any container receives.
+Cancellation and failure drain any
 in-flight public call and attempt the same exact clear before propagating the
 original error.
 
-For `particle_emitter`, exactly one of `volume_ml`, `duration_s`, or
-`particle_count` bounds the emitter. Mission requires `fluid.emitters`
-(including `set_enabled`) and derives an idempotent emitter ID from the stable
-Action scope. A first run registers that emitter as disabled/manual and
-requires a zero-counter, non-flowing `PAUSED` result. Mission then takes a fresh
-geometry planning capture that proves the receiver is still attached to the
-executing robot and that an optional source link has one authored identity. The
-capture lease stays open while Mission publishes `mission.liquid.requested` and
-synchronously calls `set_enabled(..., true)`; no await boundary occurs before
-the service returns an `ACTIVE`, flowing, same-generation, same-identity,
-unchanged-counter status. Locally owned active retries are synchronously paused
-before this gate. A pre-existing non-terminal emitter without local ownership
-is rejected and stopped; an unowned terminal emitter is not mutated.
+For `particle_emitter`, Mission resolves `fluid + emitter` only from the locked
+`scenario.scene.fluids` declaration during `prepare`; inline source, flow,
+limit, trigger, and seed fields are rejected. The referenced emitter must be on
+an enabled fluid, disabled, manual, reservoir-free, millilitre-rate based, and
+have exactly one finite volume, duration, or particle limit. One Task may
+reference a configured emitter once, and Mission instances in the same Run hold
+an exclusive process-local claim. The stable Mission `operation_id` is separate
+from the physical Core `emitter_id`, and its digest pins both Plan/Scenario
+identities and the canonical declaration.
+
+`emitter: fill_cup` is the declaration ID under
+`scenario.scene.fluids.water.emitters`; it is not a trigger time. The configured
+emitter stays `trigger.mode: manual` and `enabled: false` until Mission reaches
+the ordered `dispense` Motion, where Mission calls `set_enabled(true)`. A
+time-bounded emission uses `limit.duration_s` in that Scene declaration;
+`limit.volume_ml` or a particle limit may be used instead, but exactly one
+finite limit is required.
+
+Core creates the configured emitter at generation start. Mission therefore uses
+`status`, then a fresh static source identity/frame capture using the internal
+target derived from the required `fill` Pose, then
+`set_enabled(true)` and status polling; it never calls `start` for this path. First
+adoption requires a zero-counter,
+non-flowing `PAUSED` result. The fresh capture proves only that the configured
+outlet's entity/link source has one authored identity and a stable source frame;
+the Core emitter `bind` is that outlet source, never a receiver. Its lease
+remains open while Mission publishes
+`mission.liquid.requested` and synchronously activates the same physical
+emitter. A Core reset may be adopted only as a new zero-counter `PAUSED`
+generation; any other unowned or mismatched state is rejected without mutation.
 
 Requested, started, settled, failed, and settlement-unknown events retain the
-renderer/evidence mode, request digest, capture identity, generation/tick,
-source/receiver and attachment identity. Every particle-emitter event explicitly
-sets `claims_particle_state: true` because its public emitter status and counters
-are particle-state evidence, while keeping `claims_reservoir_state: false` and
-`claims_received_volume: false`. Overlay started/settled events also retain the
+Action identity/ordinal, FluidMotion identity/global ordinal, renderer/evidence
+mode, request digest, capture identity, generation/tick, and source identity;
+they carry no receiver or attachment identity. Every particle-emitter event
+explicitly sets `claims_particle_state: true` because its public emitter status
+and counters are particle-state evidence, while keeping
+`claims_reservoir_state: false` and `claims_received_volume: false`. Overlay
+started/settled events also retain the
 complete publish receipt, and settled events retain the clear receipt; overlay
 events set all three claim flags to false. For the particle renderer,
-cancellation and failures synchronously request stop. A
-`mission.liquid.failed` event is emitted only when stop returns a verified
-same-generation, same-identity terminal non-flowing status, including its final
-counters. A missing, failed, malformed, counter-regressing, or non-terminal
-stop response emits `mission.liquid.settlement_unknown` instead. Failure-event
+cancellation and failure first reconcile the configured identity and call
+`set_enabled(..., false)`. A verified `PAUSED`, non-flowing result preserves
+counters and allows the same generation to retry. `stop` is only a secondary
+containment action when the same verified emitter remains flowing after pause;
+unknown identity or generation evidence is never mutated. The failure event
+contains the physical `emitter_id` and the best trusted counters. Failure-event
 publication is best effort and never replaces the original cancellation or
 execution exception.
 
 The current public capture and fluid-emitter services do not share an authority
 token that can be passed to `set_enabled`. Keeping the fresh capture lease open
 and making activation synchronous closes Mission's await-level TOCTOU window,
-but it cannot formally exclude an independent concurrent attachment writer
+but it cannot formally exclude an independent concurrent source-identity writer
 between capture validation and activation. Such cross-service atomicity needs a
-future Core authority-token extension.
+future Core authority-token extension. The process-local Mission claim also
+does not replace a Core claim/lease when non-Mission consumers may control the
+same emitter.
 
 `visual_only` is deliberate: an overlay proves only accepted-and-cleared
 developer visualization, while emitter counters prove only bounded visual
-dispensing. Neither proves measured liquid received or retained by the cup.
-`pour` remains a pose recipe and is not an alias for this effect.
+emission. Neither proves a landing point, container association, or received
+volume; those are outside the FluidMotion contract.
+`pour` remains a pose recipe and is not an alias for FluidMotion.
 
 ## Implemented FastSim path
 
@@ -472,15 +572,16 @@ dispensing. Neither proves measured liquid received or retained by the cup.
 - required `control`, `control.targets`, `event.publish`, `run.lifecycle`, and
   `scenario.read` services, plus catalog-optional `fluid.emitters`,
   `planning.capture`, `scene.command`, and `visualization` dependencies that
-  become mandatory for a selected fill renderer, solver, or attachment tail as
+  become mandatory for a selected FluidMotion renderer, solver, or attachment tail as
   applicable (`particle_emitter` requires `fluid.emitters`, while
   `visualization_overlay` and profiled cuRobo arm alignment require
   `visualization`);
 - deterministic direct-motion state seeded from the locked Scenario pose and
   initial joints, plus an authoritative control-session context for each
   `joint.position@1` submission;
-- fail-closed controller convergence for every Motion, followed by explicit
-  Motion and Action postprocessing before terminal Mission finalization;
+- fail-closed controller convergence and postprocessing for every kinematic
+  Motion, plus bounded renderer settlement for every FluidMotion, before
+  explicit Motion/Action completion and terminal Mission finalization;
 - public planning capture with live joints, scene/link/articulation state,
   frames, geometry transforms, bounded resource reads, SHA-256 verification,
   revalidation, and planning-authorized control submission: opt-in for direct
@@ -493,10 +594,10 @@ dispensing. Neither proves measured liquid received or retained by the cup.
 - post-Motion attach/detach tails through public `scene.command`, followed by an
   authoritative collision-aware capture that verifies the complete attachment
   record before `mission.motion.completed`;
-- a typed visual-only `fill` effect with an explicit public renderer: either a
-  strict publish/hold/clear `visualization` overlay or a paused, capture-gated
-  `fluid.emitters` operation, completed before optional retreat or Action
-  completion;
+- a typed visual-only FluidMotion emission composed by `fill`, with an explicit
+  public renderer: either a strict publish/hold/clear `visualization` overlay or
+  a paused, static-source-capture-gated `fluid.emitters` operation, completed
+  before optional retreat or Action completion;
 - bounded progress, capture, and terminal events for public completion evidence;
 - exactly one terminal `run.lifecycle` request: success after every Action and
   resource cleanup completes, or failed/cancelled when execution cannot finish;
@@ -528,7 +629,7 @@ unchanged and does not depend on a Core planner grant.
 
 ## Install and verify
 
-Use Python 3.11 or 3.12 with FastSim `>=0.1.0a20,<0.2` and Producer Kit
+Use Python 3.11 or 3.12 with FastSim `>=0.1.0a21,<0.2` and Producer Kit
 `>=0.2.8,<0.3`:
 
 ```bash

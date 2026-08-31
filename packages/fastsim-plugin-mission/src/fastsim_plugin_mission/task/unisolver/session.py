@@ -22,6 +22,9 @@ from fastsim_plugin_mission.task.unisolver.arm import (
     MotionPlanResult,
     PosePlanRequest,
 )
+from fastsim_plugin_mission.task.unisolver.arm.protocols import (
+    ArmLockedJointStateConsumer,
+)
 from fastsim_plugin_mission.task.unisolver.core import (
     BackendRegistry,
     Capability,
@@ -105,6 +108,8 @@ class SolverSessionErrorCode(StrEnum):
     ARM_ALIGNMENT_FACTS_INVALID = "arm_alignment_facts_invalid"
     ARM_LOCKED_JOINT_STATE_REQUIRED = "arm_locked_joint_state_required"
     ARM_LOCKED_JOINT_STATE_INVALID = "arm_locked_joint_state_invalid"
+    ARM_LOCKED_JOINT_UPDATE_REQUIRED = "arm_locked_joint_update_required"
+    ARM_LOCKED_JOINT_UPDATE_FAILED = "arm_locked_joint_update_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,7 +320,7 @@ class UniSolverSession:
         self,
         solver_key: str,
     ) -> Result[tuple[tuple[str, float], ...], SolverSessionError]:
-        """Return the backend-authored, resolved file-plus-overlay lock state."""
+        """Return the backend's currently loaded fixed-joint state."""
 
         with self._lock:
             match self._arm_backend(solver_key):
@@ -350,6 +355,71 @@ class UniSolverSession:
                     )
                 )
             return Ok(locked)
+
+    def apply_arm_locked_joint_positions(
+        self,
+        solver_key: str,
+        positions: tuple[tuple[str, float], ...],
+    ) -> Result[bool, SolverSessionError]:
+        """Apply canonical runtime values for joints excluded from arm planning."""
+
+        key = str(solver_key).strip()
+        with self._lock:
+            match self._arm_backend(key):
+                case Err(error):
+                    return Err(error)
+                case Ok(backend):
+                    pass
+            if not _valid_locked_joint_positions(positions):
+                return Err(
+                    SolverSessionError(
+                        SolverSessionErrorCode.ARM_LOCKED_JOINT_STATE_INVALID,
+                        "runtime locked-joint positions must be a canonical "
+                        "name-sorted tuple with unique non-empty names and finite "
+                        "float values",
+                        solver_key=key,
+                    )
+                )
+            if not isinstance(backend, ArmLockedJointStateConsumer):
+                return Err(
+                    SolverSessionError(
+                        SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_REQUIRED,
+                        "arm backend does not accept runtime locked-joint state",
+                        solver_key=key,
+                    )
+                )
+            if key in self._active_arm_plans:
+                return Err(
+                    _arm_busy_error(
+                        key,
+                        "apply_locked_joint_positions",
+                        SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_FAILED,
+                    )
+                )
+            try:
+                changed = backend.apply_locked_joint_positions(positions)
+            except Exception as error:
+                self._arm_context_keys.discard(key)
+                return Err(
+                    _backend_failure(
+                        key,
+                        "apply_locked_joint_positions",
+                        error,
+                        code=SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_FAILED,
+                    )
+                )
+            if type(changed) is not bool:
+                self._arm_context_keys.discard(key)
+                return Err(
+                    _invalid_operation_result(
+                        key,
+                        "apply_locked_joint_positions",
+                        SolverSessionErrorCode.ARM_LOCKED_JOINT_UPDATE_FAILED,
+                    )
+                )
+            if changed:
+                self._arm_context_keys.discard(key)
+            return Ok(changed)
 
     def capture_arm_alignment_facts(
         self,
@@ -1224,6 +1294,7 @@ def _valid_locked_joint_positions(value: object) -> bool:
             type(item) is not tuple
             or len(item) != 2
             or not _non_empty(item[0])
+            or item[0] != item[0].strip()
             or type(item[1]) is not float
             or not math.isfinite(item[1])
         ):

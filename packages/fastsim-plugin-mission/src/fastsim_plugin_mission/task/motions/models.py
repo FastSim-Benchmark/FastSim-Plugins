@@ -1,4 +1,4 @@
-"""Three independent canonical Motion DTOs and tail attachments."""
+"""Independent canonical Motion DTOs and tail attachments."""
 
 from __future__ import annotations
 
@@ -9,6 +9,12 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import TypeAlias
 
+from fastsim_plugin_mission.task.effects import (
+    ConfiguredFluidEffect,
+    FluidEffectRenderer,
+    FluidFillEffect,
+    VisualFillEffect,
+)
 from fastsim_plugin_mission.task.pose.models import PoseConfig
 
 
@@ -16,6 +22,7 @@ class MotionKind(StrEnum):
     POSE = "pose"
     JOINTS = "joints"
     NAVIGATION = "navigation"
+    FLUID = "fluid"
 
 
 class AttachmentOperation(StrEnum):
@@ -145,4 +152,38 @@ class NavigationMotion:
         ):
             raise TypeError("attachment must be an AttachmentConfig")
 
-MotionConfig: TypeAlias = PoseMotion | JointMotion | NavigationMotion
+
+@dataclass(frozen=True, slots=True)
+class FluidMotion:
+    """A visual-only fluid operation executed as a first-class Motion."""
+
+    name: str
+    kind: MotionKind
+    effect: FluidFillEffect
+
+    def __post_init__(self) -> None:
+        _validate_name(self.name, "FluidMotion name")
+        if self.kind is not MotionKind.FLUID:
+            raise ValueError("FluidMotion kind must be 'fluid'")
+        if type(self.effect) not in {ConfiguredFluidEffect, VisualFillEffect}:
+            raise TypeError("FluidMotion effect must be an exact configured or overlay fluid effect")
+        if (
+            type(self.effect) is VisualFillEffect
+            and self.effect.renderer is not FluidEffectRenderer.VISUALIZATION_OVERLAY
+        ):
+            raise ValueError("FluidMotion inline fields require renderer='visualization_overlay'")
+
+    @property
+    def solver_profile(self) -> None:
+        """Fluid Motions do not invoke a kinematics solver."""
+
+        return None
+
+    @property
+    def attachment(self) -> None:
+        """Fluid Motions cannot change attachment state."""
+
+        return None
+
+
+MotionConfig: TypeAlias = PoseMotion | JointMotion | NavigationMotion | FluidMotion

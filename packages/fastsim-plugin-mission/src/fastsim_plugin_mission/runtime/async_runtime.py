@@ -29,6 +29,7 @@ from fastsim_plugin_mission.runtime.runtime_store import (
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
+    FluidMotion,
     JointMotion,
     MotionConfig,
     NavigationMotion,
@@ -49,7 +50,10 @@ from fastsim_plugin_mission.task.pose.models import PoseEntry
 from fastsim_plugin_mission.task.recovery.retry import decide_retry
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 from fastsim_plugin_mission.task.runtime.cancellation import CancellationToken
-from fastsim_plugin_mission.task.runtime.effect_guard import find_unsupported_effect
+from fastsim_plugin_mission.task.runtime.effect_guard import (
+    EFFECT_ADAPTER_UNAVAILABLE,
+    find_unsupported_effect,
+)
 from fastsim_plugin_mission.task.runtime.results import (
     ActionExecutionResult,
     ExecutionStatus,
@@ -665,6 +669,18 @@ class AsyncTaskRuntime:
                 navigation_geometry,
             )
             return self._solve_outcome(solved, revision, None, None)
+        if isinstance(motion, FluidMotion):
+            return _PlanOutcome(
+                ExecutionStatus.FAILED,
+                revision,
+                error_code=EFFECT_ADAPTER_UNAVAILABLE,
+                message=(
+                    f"Action {action.name!r} declares fluid Motion {motion.name!r}, "
+                    "but this runtime has no fluid Motion adapter"
+                ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
+        assert isinstance(motion, PoseMotion)
         pose_set_result = self.plan.task.candidates_for(action.name, motion.name)
         match pose_set_result:
             case Err(admission_error):

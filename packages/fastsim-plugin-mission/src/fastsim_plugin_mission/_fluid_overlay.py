@@ -1,4 +1,4 @@
-"""Public-visualization renderer for Mission's visual-only fill effect."""
+"""Public-visualization renderer for a Mission visual fluid emission."""
 
 from __future__ import annotations
 
@@ -83,7 +83,6 @@ class VisualizationOverlayReceipt:
 
     operation_id: str
     digest_sha256: str
-    receiver_entity_id: str
     capture: MissionFluidCaptureEvidence
     publish: VisualizationPublishResult
     clear: VisualizationClearResult
@@ -99,6 +98,7 @@ class MissionVisualizationOverlayAdmission:
     plan: VisualizationOverlayEffectPlan
     action_name: str
     action_ordinal: int
+    motion_name: str
     timeout_s: float
 
     def __post_init__(self) -> None:
@@ -112,10 +112,11 @@ class MissionVisualizationOverlayAdmission:
             raise ValueError("action_name must be a non-empty string")
         if type(self.action_ordinal) is not int or self.action_ordinal < 1:
             raise ValueError("action_ordinal must be a positive integer")
+        if type(self.motion_name) is not str or not self.motion_name.strip():
+            raise ValueError("motion_name must be a non-empty string")
         timeout = _bounded_timeout(self.timeout_s)
         if (
-            plan.receiver_alias != effect.receiver_alias
-            or plan.fluid_label != effect.fluid_label
+            plan.fluid_label != effect.fluid_label
             or plan.display_duration_s != _overlay_display_duration(effect)
             or (plan.source_entity_id is None) != (effect.source.entity_alias is None)
         ):
@@ -134,6 +135,7 @@ def admit_visualization_overlay_effect(
     *,
     action_name: str,
     action_ordinal: int,
+    motion_name: str,
     operation_scope: str,
     entity_aliases: Mapping[str, str],
     timeout_s: float,
@@ -150,6 +152,7 @@ def admit_visualization_overlay_effect(
         plan=plan,
         action_name=action_name,
         action_ordinal=action_ordinal,
+        motion_name=motion_name,
         timeout_s=timeout_s,
     )
 
@@ -186,16 +189,20 @@ class MissionVisualizationOverlayTail:
         self,
         admission: MissionVisualizationOverlayAdmission,
         *,
+        motion_ordinal: int,
         acquire_authorization: Callable[[], Awaitable[MissionFluidAuthorization]],
     ) -> VisualizationOverlayReceipt:
         if type(admission) is not MissionVisualizationOverlayAdmission:
             raise TypeError("overlay tail requires an exact MissionVisualizationOverlayAdmission")
+        if type(motion_ordinal) is not int or motion_ordinal < 1:
+            raise ValueError("motion_ordinal must be a positive integer")
         if not callable(acquire_authorization):
             raise TypeError("acquire_authorization must be callable")
         effect = admission.effect
         plan = admission.plan
         action_name = admission.action_name
         action_ordinal = admission.action_ordinal
+        motion_name = admission.motion_name
         timeout = admission.timeout_s
 
         start = self._clock_now(plan.operation_id)
@@ -208,6 +215,8 @@ class MissionVisualizationOverlayTail:
             plan,
             action_name=action_name,
             action_ordinal=action_ordinal,
+            motion_name=motion_name,
+            motion_ordinal=motion_ordinal,
             capture=None,
         )
         publish_attempted = False
@@ -227,6 +236,8 @@ class MissionVisualizationOverlayTail:
                 plan,
                 action_name=action_name,
                 action_ordinal=action_ordinal,
+                motion_name=motion_name,
+                motion_ordinal=motion_ordinal,
                 capture=capture,
             )
             primitive = _overlay_primitive(effect, plan, capture.source_frame_id)
@@ -306,7 +317,6 @@ class MissionVisualizationOverlayTail:
             receipt = VisualizationOverlayReceipt(
                 operation_id=plan.operation_id,
                 digest_sha256=plan.digest_sha256,
-                receiver_entity_id=plan.receiver_entity_id,
                 capture=capture,
                 publish=publish_result,
                 clear=cleanup.result,
@@ -564,8 +574,6 @@ class MissionVisualizationOverlayTail:
         plan: VisualizationOverlayEffectPlan,
         capture: MissionFluidCaptureEvidence,
     ) -> None:
-        if capture.receiver_entity_id != plan.receiver_entity_id:
-            raise ValueError("overlay capture receiver differs from the compiled effect receiver")
         if capture.source_entity_id != plan.source_entity_id:
             raise ValueError("overlay capture source differs from the compiled effect source")
         if capture.source_link_name != effect.source.link_name:
@@ -659,20 +667,21 @@ class MissionVisualizationOverlayTail:
         *,
         action_name: str,
         action_ordinal: int,
+        motion_name: str,
+        motion_ordinal: int,
         capture: MissionFluidCaptureEvidence | None,
     ) -> dict[str, object]:
         return {
             "action": action_name,
             "action_ordinal": action_ordinal,
+            "motion": motion_name,
+            "ordinal": motion_ordinal,
             "renderer": FluidEffectRenderer.VISUALIZATION_OVERLAY.value,
             "evidence_mode": "visualization_overlay",
             "operation_id": plan.operation_id,
             "request_sha256": plan.digest_sha256,
             "verification": effect.verification.value,
             "fluid_label": plan.fluid_label,
-            "receiver_alias": plan.receiver_alias,
-            "receiver_entity_id": plan.receiver_entity_id,
-            "robot_entity_id": None if capture is None else capture.robot_entity_id,
             "source_kind": effect.source.kind.value,
             "source_entity_id": plan.source_entity_id,
             "source_link_name": effect.source.link_name,
@@ -681,8 +690,6 @@ class MissionVisualizationOverlayTail:
             "capture_run_id": None if capture is None else capture.run_id,
             "capture_generation": None if capture is None else capture.generation,
             "capture_sim_tick": None if capture is None else capture.sim_tick,
-            "attachment_revision": None if capture is None else capture.attachment_revision,
-            "attachment_id": None if capture is None else capture.attachment_id,
             "claims_particle_state": False,
             "claims_reservoir_state": False,
             "claims_received_volume": False,

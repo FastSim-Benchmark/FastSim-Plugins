@@ -152,21 +152,32 @@ world collision set、captured joints 与 solver root。root 来自 solver model
 world，因此 solver 内部 base 原点为 `(0, 0, 0)`。这个原点只是 frame normalization，
 不是控制命令：base axis 会从 solver trajectory 排除，也绝不下发。
 
-whole-body profile 通过公共 `locked_joints` overlay 把 mobile x/y/yaw 精确设为零，并把
-所选 gripper leader 设为 `-0.7`，得到最终有效的原生十二轴 upper-body model（五个 body
-关节加所选侧七轴手臂链）。验收 layout 以 backend 解析 overlay 后的 descriptor 为准，
-不会把 source YAML 中 raw cspace 声明的长度当作规划轴数。overlay 会覆盖 file 中的同名
-lock；cspace 外名称必须是 resolved URDF 中从 configured root 可达、非 fixed、无 mimic
-的独立关节。在 geometry materialization 前，Mission 会把 backend-authored 的
-file+overlay 最终锁定状态与 captured position 和 SI unit 闭合，然后发布
-`mission.curobo.locked_state.verified`。frozen carrier axis 的位置与速度仍必须精确为零；
-其他 locked joint 的 backend-reported velocity 必须有限，但只作为诊断，因为 PhysX/TGS
-可能为位置稳定的关节报告非零瞬时速度。sealed control 提交前，两次 coherent capture
-都必须保持在固定 `5e-4` SI position overlay 内；Mission 还会把两次位置的 observed
-secant drift 投影一个最小 target command interval，并要求投影包络仍在同一边界内。
-这证明的是 handoff envelope，而不是整段 trajectory 的物理 hold 合同。当前 production
-路径仍不支持已经移动的 embedded carrier 或 periodic carrier lift。该 Mission 手臂
-路径不会调用通用 projection/restoration 的 periodic lift 或 turn 代码，因此其单测
+robot YAML 与公共 `CuroboConfig.locked_joints` overlay 声明在 cuRobo 中固定、因而不参与
+优化的不可变关节名称集合。字段中的数值只是启动/回退值，并不要求 simulator 保持该
+pose。overlay 会覆盖 file 中的同名项；cspace 外名称只有在 resolved URDF 能证明它是从
+configured root 可达、非 fixed、无 mimic 的独立关节时才能加入。运行时不能增加或删除
+这个名称集合。G2 whole-body profile 的集合包含 mobile x/y/yaw 与所选 gripper leader，
+因此得到原生十二轴 upper-body layout（五个 body 关节加所选侧七轴手臂链）。验收 layout
+以 backend 解析 overlay 后的 descriptor 为准，不会把 source YAML 中 raw cspace 声明的
+长度当作规划轴数。
+
+每次带 profile 的手臂规划尝试都始于同一次包含完整 articulation 状态的 coherent
+simulator capture（`C1`）。Mission 会消费 resolved cuRobo model 声明的每根 axis：active
+axis 构成 planner start state；每个非 carrier locked joint 的位置绑定为 cuRobo fixed
+transform，随后在 materialize geometry 前重建原生 robot model 与 solver cache。这是
+FastSim adapter 的内存内操作，不需要修改第三方 cuRobo。simulator 中刻意未纳入 cuRobo
+model 的独立关节只保留在 capture 中，不会被静默提升为 lock。当前 G2 profile 的八个车轮
+转向/滚动关节属于这类 model-excluded axis；轮子由固定在 `mobile_base_link` 上的四个碰撞
+球代理表示。embedded carrier x/y/yaw 是另一例外：其有效值始终严格为 `0.0`，captured
+position 与 velocity 也都必须严格为零。其他 captured locked
+joint velocity 必须有限，但只作为诊断，因为 PhysX/TGS 可能为位置稳定的关节报告非零
+瞬时速度。随后 Mission 针对 `C1` 绑定的有效 lock map 发布
+`mission.curobo.locked_state.verified`。sealed `C2` capture 不会刷新该 map 或重建 model；
+它只校验每个 locked joint 相对其 `C1` 值仍处于固定 `5e-4` SI position 包络内，并把
+观测到的 `C1` 到 `C2` secant drift 投影一个最小 target command interval，要求仍处于
+同一包络。这证明的是 handoff envelope，而不是整段 trajectory 的物理 hold 合同。当前
+production 路径仍不支持已经移动的 embedded carrier 或 periodic carrier lift。该 Mission
+手臂路径不会调用通用 projection/restoration 的 periodic lift 或 turn 代码，因此其单测
 不能作为 production `+/-pi` 或多圈能力证据。
 
 capture 不会预先应用配置半径。它在 collision filter 与运动 robot/payload exclusion
@@ -239,11 +250,15 @@ control。stale handoff evidence 只在固定界限内重试；其他 authority�
 whole-body profile 使用上述最终有效的原生十二轴 upper-body group，并把 mobile x/y/yaw
 锁为零、把所选 inner-gripper leader 锁为 `-0.7`；Mission resource group 与最终原生
 descriptor 精确一致。四个验收 profile 都保持 frozen carrier，且不下发任何物理 base
-control。现有 `run.yaml` 仍是导航 demo，特意保持不变。当前 checkout 中的
+control。backend-only G2 资产矩阵另外加载 `base_navigation.yml` 与
+`mobile_manipulation_left.yml` / `mobile_manipulation_right.yml`，分别暴露三轴活动底盘
+和十轴底盘加单臂 layout。它们用于验证 standalone cuRobo backend，不是 Mission arm
+profile；在 planned-carrier projection 与底盘加手臂原子执行完成前，Mission 仍会拒绝
+active embedded-base axis。现有 `run.yaml` 仍是导航 demo，特意保持不变。当前 checkout 中的
 第三方 cuRobo 已在 Warp 1.13 兼容边界更新：旧的
 `wp.torch.device_from_torch` 调用已改用公共
 `wp.device_from_torch` API，CPU 与真实 CUDA mesh-cache 回归均已通过。这已
-解除当前 checkout 中该项具体依赖 blocker，但不等于声称 G2 八个 matrix case
+解除当前 checkout 中该项具体依赖 blocker，但不等于声称 G2 十四个 matrix case
 已全部端到端通过。把 Scene 转为 OBB、关闭 mesh collision 或静默丢弃 mesh 仍是
 不可接受的降级，因为它们都会削弱 collision 与 alignment contract。
 
@@ -298,8 +313,9 @@ attachment ID，调用已授权的公共 `scene.command` 服务，再用更新�
 `operation` 设为 `detach`；缺失、歧义、过期或不完整的物理证据都会使 Motion 失败。
 
 用水杯视觉打水是独立的 `fill` Action。精确配方为
-`pre_fill? -> fill -> retreat?`；液体 tail 在 `fill` pose 完成后、已声明的
-`retreat` 之前运行：
+`pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`。必需的
+`fill` Pose 负责定位；必需的 `dispense` FluidMotion 随后作为独立有序步骤执行，
+再进入已声明的 `retreat`：
 
 ```yaml
 - name: fill-cup
@@ -312,12 +328,10 @@ attachment ID，调用已授权的公共 `scene.command` 服务，再用更新�
       arm: left_curobo
       solver_profile: left_curobo
       pose: {source: inline, frame: world, data: [...]}
-    retreat: null
-  special:
-    liquid:
+    dispense:
+      kind: fluid
       verification: visual_only
       renderer: visualization_overlay
-      receiver: cup
       source:
         kind: entity
         entity: faucet
@@ -328,55 +342,124 @@ attachment ID，调用已授权的公共 `scene.command` 服务，再用更新�
       rate_ml_s: 40.0
       volume_ml: 24.0
       seed: 23
+    retreat: null
 ```
 
-`renderer` 必须显式填写，不存在隐式回退。`visualization_overlay` 通过 FastSim 公共
+物理 `particle_emitter` 的出口和全部物理参数属于 FastSim Core 的锁定 Scene 声明；
+Mission 的 `dispense` FluidMotion 除通用的 `verification` 和 `renderer` 外，只保留精确的
+fluid/emitter 引用：
+
+```yaml
+scenario:
+  scene:
+    fluids:
+      water:
+        use: fluid://water
+        emitters:
+          fill_cup:
+            bind: {entity: faucet}
+            position_m: [0.0, 0.0, 0.8]
+            direction: [0.0, 0.0, -1.0]
+            flow:
+              rate_ml_s: 40.0
+              speed_m_s: 0.35
+              spread_radius_m: 0.006
+              spray_half_angle_deg: 6.0
+            limit: {volume_ml: 24.0}
+            trigger: {mode: manual}
+            enabled: false
+            seed: 23
+  behavior:
+    task:
+      - name: fill-cup
+        type: fill
+        robot: mobile_manipulator
+        motions:
+          pre_fill: null
+          fill:
+            kind: pose
+            arm: left_curobo
+            solver_profile: left_curobo
+            pose: {source: inline, frame: world, data: [...]}
+          dispense:
+            kind: fluid
+            verification: visual_only
+            renderer: particle_emitter
+            fluid: water
+            emitter: fill_cup
+          retreat: null
+```
+
+FluidMotion 的 effect 字段与 `kind` 同级，不存在 `effect` 包装层，也不再接受
+`special.liquid`。FluidMotion 没有 `arm`、`solver_profile` 或 `attachment`；流体发射既不
+提交运动学 target，也不改变 attachment 状态，因此封闭 codec 会拒绝这三个字段。在
+`fill` recipe 中，adapter 从必需且先执行的 `fill` Pose 派生内部 capture target；该 Pose
+仍照常声明自己的 `arm`。旧 `receiver` 字段不属于任何 renderer 的封闭 schema，必须
+拒绝。`renderer` 必须显式
+填写，不存在隐式回退。`visualization_overlay` 通过 FastSim 公共
 `visualization` 服务显示纯视觉水流；`particle_emitter` 则使用公共 `fluid.emitters`。
 overlay 只接受 `volume_ml` 或 `duration_s`，不接受 `particle_count`；volume 会按
 `volume_ml / rate_ml_s` 换算为显示时长。Mission 会在 prepare 阶段编译并检查该计划的
 预算；显示时长大于或等于 `motion_timeout_s` 时，会在任何 control 或 effect-service
 副作用之前拒绝。其 `fluid: water` 只是语义标签，不是 Scenario 液体 alias。Mission
-只从锁定 Scenario 解析 receiver 和可选的 entity/link source。由于
+只从锁定 Scenario 解析可选的 entity/link source。由于
 overlay 是静态点层，entity/link source 必须显式设置 `inherit_velocity: false`；作者配置的
 `spray_half_angle_deg` 会在固定边界内扩大水流的横向散射。
 
-overlay 会在新鲜 capture 的 source frame 中发布一条有界、由请求摘要确定的点流，要求
+overlay 会在新鲜 capture 的静态 source frame 中发布一条有界、由请求摘要确定的点流，
+要求
 publish 回执完整且无丢失，在有界时钟内保持显示，再凭严格 clear 回执清除完全相同的
-primitive。它不会申请 `fluid.emitters`、创建粒子、消耗 reservoir，也不会声称水杯收到
-了可测体积。取消或失败会先 drain 正在执行的公共调用，并尝试清除同一 primitive，然后
+primitive。它不会申请 `fluid.emitters`、创建粒子、消耗 reservoir，也不声称流体落点或
+任何容器的接收量。取消或失败会先 drain 正在执行的公共调用，并尝试清除同一 primitive，然后
 继续传播原始异常。
 
-使用 `particle_emitter` 时，`volume_ml`、`duration_s` 与 `particle_count` 必须且只能
-选择一个，作为 emitter 的有限预算。Mission 按需申请包含 `set_enabled` 的公共
-`fluid.emitters` 服务，并由稳定 Action scope 派生幂等 emitter ID。首次执行先以
-disabled/manual 注册 emitter，并要求得到零计数、不出水的 `PAUSED` 状态。随后 Mission
-获取新鲜 geometry planning capture，证明 receiver 仍附着在执行机器人上，而且可选
-source link 只有一个 authored identity。Mission 在发布 `mission.liquid.requested` 并
-同步调用 `set_enabled(..., true)` 时保持 capture lease 打开；在服务返回同 generation、
-同 identity、计数未变的 `ACTIVE` 出水状态前没有 await 边界。本地拥有的 ACTIVE 重试
-也会先同步暂停，再通过这个 gate。没有本地 ownership 的既存非终态 emitter 会被拒绝并
-停止；未拥有的终态 emitter 不会被修改。
+使用 `particle_emitter` 时，Mission 在 `prepare` 阶段只从锁定的
+`scenario.scene.fluids` 声明解析 `fluid + emitter`；Action 中内联的 source、flow、limit、
+trigger 与 seed 会被拒绝。被引用 emitter 必须位于启用的 fluid 上，且为 disabled、manual、
+不绑定 reservoir、使用毫升流率，并且恰好声明一个有限的 volume、duration 或 particle
+limit。一个 Task 最多引用同一 configured emitter 一次；同一 Run 内的 Mission 实例还会
+持有进程内排他 claim。稳定的 Mission `operation_id` 与 Core 物理 `emitter_id` 分离，其
+摘要同时固定 Plan/Scenario identity 与 canonical declaration。
+
+`emitter: fill_cup` 是 `scenario.scene.fluids.water.emitters` 下的声明 ID，不是触发时间。
+configured emitter 保持 `trigger.mode: manual` 和 `enabled: false`；Mission 只有在有序执行
+到 `dispense` Motion 时才调用 `set_enabled(true)`。如果按时间限制出液，应在 Scene 声明
+中填写 `limit.duration_s`；也可以改用 `limit.volume_ml` 或粒子数量限制，但必须且只能有
+一个有限 limit。
+
+Core 在 generation 启动时创建 configured emitter，因此 Mission 依次执行 `status`、
+使用必需 `fill` Pose 派生的内部 target 执行 fresh static source identity/frame capture、
+`set_enabled(true)` 和 status polling，绝不会
+在该路径调用 `start`。首次接管必须看到零计数、不出水的 `PAUSED`。新鲜 capture
+只证明 configured outlet 的 entity/link source 有唯一 authored identity 和稳定 source
+frame；Core emitter 的 `bind` 表示该出口 source，不是 receiver。Mission
+在发布 `mission.liquid.requested` 并同步激活同一物理 emitter 时保持 capture lease 打开。
+Core reset 后只允许把新的零计数 `PAUSED` generation 重新接管；其他未拥有或 identity
+不一致的状态会被拒绝，且不会被修改。
 
 requested、started、settled、failed 与 settlement-unknown 事件保留 renderer/evidence
-mode、请求摘要、capture identity、generation/tick、source/receiver 和 attachment
-identity。每个 particle-emitter 事件都显式设置 `claims_particle_state: true`，因为公共
+mode、Action identity/ordinal、FluidMotion identity/global ordinal、请求摘要、capture
+identity、generation/tick 和 source identity，不携带 receiver 或 attachment identity。
+每个 particle-emitter 事件都显式设置 `claims_particle_state: true`，因为公共
 emitter 状态与计数构成粒子状态证据；同时保持 `claims_reservoir_state: false` 与
 `claims_received_volume: false`。overlay 的 started/settled 还保留完整 publish 回执，
 settled 保留 clear 回执，且 overlay 事件的三项 claim flag 均为 false。对 particle
-renderer，取消或失败会同步请求 stop。只有 stop 返回同 generation、同 identity、终态且
-不出水的已验证状态时，Mission 才发布
-`mission.liquid.failed`，并附带终态计数；stop 缺失、失败、畸形、计数倒退或仍非终态时，
-改为发布 `mission.liquid.settlement_unknown`。失败事件发布是 best effort，绝不会覆盖
-原始取消或执行异常。
+renderer，取消或失败会先重新核对 configured identity，再调用
+`set_enabled(..., false)`。已验证的 `PAUSED`、不出水状态会保留计数，使同一 generation
+仍可重试；只有同一已验证 emitter 在 pause 后仍出水时，才把 `stop` 用作二级 containment。
+identity 或 generation 证据未知时不会继续修改。失败事件会携带物理 `emitter_id` 与最佳
+可信计数；失败事件发布是 best effort，绝不会覆盖原始取消或执行异常。
 
 当前公共 capture 与 fluid-emitter 服务没有可传给 `set_enabled` 的共享 authority token。
 保持 fresh capture lease 打开并同步激活，可关闭 Mission 层面的 await 级 TOCTOU 窗口，
-但无法从形式上排除另一个独立写入者在 capture 校验与激活之间并发修改 attachment；真正
-的跨服务原子性仍需要未来的 Core authority-token 扩展。
+但无法从形式上排除另一个独立写入者在 capture 校验与激活之间并发修改 source identity；真正
+的跨服务原子性仍需要未来的 Core authority-token 扩展。Mission 的进程内 claim 也不能
+替代 Core claim/lease；当非 Mission 消费者可能控制同一 emitter 时仍需扩展 Core 契约。
 
 `visual_only` 是有意限定：overlay 只证明 developer visualization 已被接受并清除，
-emitter 计数也只证明有界视觉出水；二者都不能证明水杯实际接收或保存了可测体积。原有
-`pour` 仍只是 pose 配方，不是该 effect 的别名。
+emitter 计数也只证明有界视觉出水；二者都不能证明流体落点、容器关联或接收体积，这些
+均不属于 FluidMotion 契约。原有
+`pour` 仍只是 pose 配方，不是 FluidMotion 的别名。
 
 ## 已完成的 FastSim 对接
 
@@ -388,13 +471,14 @@ emitter 计数也只证明有界视觉出水；二者都不能证明水杯实际
 - 必需的 `control`、`control.targets`、`event.publish`、`run.lifecycle`、
   `scenario.read` 公共服务，以及 catalog 中可选、但在 Motion 选择 solver 后按需
   必须可用的 `fluid.emitters`、`planning.capture`、`scene.command` 与
-  `visualization` 依赖（`particle_emitter` fill 需要 `fluid.emitters`，
-  `visualization_overlay` fill 与带 profile 的 cuRobo 手臂 alignment 需要
+  `visualization` 依赖（`particle_emitter` FluidMotion 需要 `fluid.emitters`，
+  `visualization_overlay` FluidMotion 与带 profile 的 cuRobo 手臂 alignment 需要
   `visualization`）；
 - 从锁定后的 Scenario pose 与初始关节状态建立确定性的直接 Motion 状态，并用权威
   control-session context 提交每一个 `joint.position@1`；
-- 每个 Motion 必须到达控制器收敛终态，并在 Mission 终态收尾前完成显式的 Motion 与
-  Action 后处理；
+- 每个运动学 Motion 必须到达控制器收敛终态并完成 postprocess；每个 FluidMotion
+  必须取得有界 renderer settlement，之后才能显式完成 Motion/Action 并进入 Mission
+  终态收尾；
 - 公共 planning capture：包含实时 joints、scene/link/articulation 状态、frames、
   geometry transforms、有界资源读取、SHA-256 校验、revalidation 和带 planning
   authority 的 control submission；direct Motion 可选，带 profile 的导航或手臂求解
@@ -406,9 +490,10 @@ emitter 计数也只证明有界视觉出水；二者都不能证明水杯实际
   结果的 sealed 多帧手臂 control；
 - 通过公共 `scene.command` 执行 Motion 后置 attach/detach tail，并在
   `mission.motion.completed` 前用权威 collision-aware capture 校验完整 attachment record；
-- 使用显式公共 renderer 执行类型化的纯视觉 `fill` effect：选择严格
-  publish/hold/clear 的 `visualization` overlay，或选择先 PAUSED 预留、再通过 capture
-  gate 激活的 `fluid.emitters` 操作；两种模式都在可选 retreat 或 Action 完成前结束；
+- 执行由 `fill` 组合的类型化纯视觉 FluidMotion emission，并显式选择公共 renderer：
+  严格 publish/hold/clear 的 `visualization` overlay，或先 PAUSED 预留、再通过静态
+  source capture gate 激活的 `fluid.emitters` 操作；两种模式都在可选 retreat 或
+  Action 完成前结束；
 - 发布有界的进度、capture 和终态事件，供应用通过公共接口验证完成状态；
 - 通过 `run.lifecycle` 精确提交一次终态请求：所有 Action 与资源清理成功后提交成功，
   执行无法完成时提交失败或取消；
@@ -437,7 +522,7 @@ Core planner grant。
 
 ## 安装与验证
 
-使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a20,<0.2` 与 Producer Kit
+使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a21,<0.2` 与 Producer Kit
 `>=0.2.8,<0.3`：
 
 ```bash

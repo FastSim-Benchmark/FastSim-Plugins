@@ -1,7 +1,8 @@
-"""Typed, fail-closed side effects for Mission actions."""
+"""Typed, fail-closed operation payloads for Mission FluidMotion."""
 
 from fastsim_plugin_mission.task.effects.fluid import (
     AsyncioFluidEffectClock,
+    ConfiguredFluidEffect,
     FluidCompletionBudget,
     FluidEffectCleanupOutcome,
     FluidEffectClock,
@@ -13,10 +14,12 @@ from fastsim_plugin_mission.task.effects.fluid import (
     FluidEffectRunner,
     FluidEffectVerification,
     FluidEmitterPort,
+    FluidFillEffect,
     FluidSource,
     FluidSourceKind,
     VisualFillEffect,
     VisualizationOverlayEffectPlan,
+    compile_configured_fluid_effect,
     compile_visual_fill_effect,
     compile_visualization_overlay_effect,
     decode_visual_fill_effect,
@@ -25,6 +28,7 @@ from fastsim_plugin_mission.task.effects.fluid import (
 
 __all__ = [
     "AsyncioFluidEffectClock",
+    "ConfiguredFluidEffect",
     "FluidCompletionBudget",
     "FluidEffectCleanupOutcome",
     "FluidEffectClock",
@@ -36,10 +40,12 @@ __all__ = [
     "FluidEffectRunner",
     "FluidEffectVerification",
     "FluidEmitterPort",
+    "FluidFillEffect",
     "FluidSource",
     "FluidSourceKind",
     "VisualFillEffect",
     "VisualizationOverlayEffectPlan",
+    "compile_configured_fluid_effect",
     "compile_visual_fill_effect",
     "compile_visualization_overlay_effect",
     "decode_visual_fill_effect",

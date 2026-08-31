@@ -20,17 +20,15 @@ from fastsim_plugin_mission.task.config import (
     task_to_dict,
 )
 from fastsim_plugin_mission.task.effects import (
-    FluidCompletionBudget,
+    ConfiguredFluidEffect,
     FluidEffectRenderer,
     FluidEffectVerification,
-    FluidSource,
-    FluidSourceKind,
-    VisualFillEffect,
 )
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions import (
     AttachmentConfig,
     AttachmentOperation,
+    FluidMotion,
     JointMotion,
     MotionKind,
     NavigationMotion,
@@ -51,14 +49,11 @@ POSE = PoseConfig(
     ),
 )
 
-FILL_EFFECT = VisualFillEffect(
+FILL_EFFECT = ConfiguredFluidEffect(
     verification=FluidEffectVerification.VISUAL_ONLY,
     renderer=FluidEffectRenderer.PARTICLE_EMITTER,
-    receiver_alias="cup",
-    source=FluidSource(kind=FluidSourceKind.WORLD),
     fluid_id="water",
-    rate_ml_s=40.0,
-    completion=FluidCompletionBudget(volume_ml=20.0),
+    emitter_id="fill_cup",
 )
 
 
@@ -98,6 +93,14 @@ def n(name: str) -> NavigationMotion:
         name=name,
         kind=MotionKind.NAVIGATION,
         pose=NavigationPose(x=1.0, y=2.0, yaw=0.5),
+    )
+
+
+def f(name: str) -> FluidMotion:
+    return FluidMotion(
+        name=name,
+        kind=MotionKind.FLUID,
+        effect=FILL_EFFECT,
     )
 
 
@@ -183,8 +186,7 @@ VALID_ACTIONS = {
     ),
     ActionType.FILL: action(
         ActionType.FILL,
-        (c("fill"),),
-        special=ActionSpecial(liquid=FILL_EFFECT),
+        (c("fill"), f("dispense")),
     ),
     ActionType.PULL_REVOLUTE: action(
         ActionType.PULL_REVOLUTE,
@@ -272,8 +274,7 @@ def test_optional_recipe_segments_validate_when_present() -> None:
     )
     fill = action(
         ActionType.FILL,
-        (c("pre_fill"), c("fill"), c("retreat")),
-        special=ActionSpecial(liquid=FILL_EFFECT),
+        (c("pre_fill"), c("fill"), f("dispense"), c("retreat")),
     )
     for value in (pick, place, insert, fill):
         validate_action(value)
@@ -293,6 +294,13 @@ def test_recipe_rejects_wrong_order_type_and_extra_motion() -> None:
     )
     with pytest.raises(ConfigurationError, match="must be 'pose'"):
         validate_action(wrong_type)
+
+    wrong_dispense_type = action(
+        ActionType.FILL,
+        (c("fill"), c("dispense")),
+    )
+    with pytest.raises(ConfigurationError, match="must be 'fluid'"):
+        validate_action(wrong_dispense_type)
 
     extra = action(ActionType.MOVE, (c("move"), c("extra")))
     with pytest.raises(ConfigurationError, match="unexpected Motion"):
@@ -332,7 +340,7 @@ def test_marked_attachment_is_required_and_unmarked_attachment_is_forbidden() ->
         validate_action(push)
 
 
-def test_attachment_object_and_arm_must_be_consistent() -> None:
+def test_attachment_object_and_arm_bearing_motions_must_be_consistent() -> None:
     detached_other = replace(
         e("open", AttachmentOperation.DETACH),
         attachment=AttachmentConfig(
@@ -360,7 +368,6 @@ def test_attachment_object_and_arm_must_be_consistent() -> None:
     )
     with pytest.raises(ConfigurationError, match="must use one arm"):
         validate_action(pick)
-
 
 def test_pick_and_place_requires_pose_candidate_binding() -> None:
     no_binding = replace(VALID_ACTIONS[ActionType.PICK_AND_PLACE], special=None)

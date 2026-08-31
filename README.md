@@ -50,7 +50,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
 | `fastsim-plugin-teleop` | `0.2.8` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
 | `fastsim-control-source-conformance` | `0.1.8` | Installed-distribution conformance helpers for the current Core contract |
-| `fastsim-plugin-mission` | `0.1.12` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and typed visual-only fill effects |
+| `fastsim-plugin-mission` | `0.1.13` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
 | `fastsim-recording-format` | `0.3.0` | Structural-by-default integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.8` | Ordered numeric, camera, and compact fluid-emission capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.15` | SDK-free camera/data reading plus prepare-time command and fluid-emission replay |
@@ -73,7 +73,7 @@ or central registration table is required.
 | --- | --- | --- | --- |
 | Model Host `0.2.8` and Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
 | Record `0.3.8` and managed Replay `0.2.15` | `>=3.11,<3.13` | `>=0.1.0a21,<0.2` | not required |
-| Mission `0.1.12` | `>=3.11,<3.13` | `>=0.1.0a20,<0.2` | `>=0.2.8,<0.3` |
+| Mission `0.1.13` | `>=3.11,<3.13` | `>=0.1.0a21,<0.2` | `>=0.2.8,<0.3` |
 | Installed conformance `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | optional `kinematics` extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
@@ -82,8 +82,8 @@ or central registration table is required.
 | TUI Workstation `0.1.2` | `>=3.11,<3.13` | Server `0.8.x` public HTTP/WebSocket contract | not required |
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | not required | not required |
 
-Compatibility ranges stay below the next breaking minor line. The release workspace is validated
-with FastSim Core `0.1.0a20`. Mission requires its public planning-geometry batch,
+Compatibility ranges stay below the next breaking minor line. Most release trains remain validated
+with FastSim Core `0.1.0a20`; Record/Replay and Mission require at least `0.1.0a21`. Mission uses its public planning-geometry batch,
 sealed planning-submission, and `scene.command` grant contracts. MCP and TUI are lightweight Server clients; the kinematics packages
 do not import FastSim Core or a simulator SDK. Record uses Core-owned capture ordering
 and terminal fences for deterministic camera and numeric streams.
@@ -465,7 +465,7 @@ use the same installed discovery and runtime contracts as official packages.
 - Interactive Debug `0.1.3` is validated with Core `0.1.0a20`; its real visible Isaac
   acceptance used a configured 1280x720 scene camera rather than desktop capture.
 - Model/Teleop `0.2.8` and conformance `0.1.8` are validated with Core `0.1.0a20`.
-- Mission `0.1.12` requires Core `>=0.1.0a20,<0.2` and Producer Kit `>=0.2.8,<0.3`.
+- Mission `0.1.13` requires Core `>=0.1.0a21,<0.2` and Producer Kit `>=0.2.8,<0.3`; particle fills reference Core-owned emitters under `scenario.scene.fluids`.
 - Portable IK `0.1.0` is collision-free local DLS, not a production global or collision-aware planner.
 - The quick-start robot is compile-time metadata, not a physical asset.
 - Support for a simulator, model runtime, physical device, planner, or asset is

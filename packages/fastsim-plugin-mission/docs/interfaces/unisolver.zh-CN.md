@@ -15,8 +15,10 @@ UniSolver 从持有它的 Task 接收规范化状态，再路由到一个或多�
 | UniSolver core | backend 无关的碰撞形状和 object/link 层级、稳定 ID、revision、带 frame 的 pose、关节观测、机器人根观测 |
 | Solver backend | 机器人运动学模型、关节限制、planning/locked joints、自碰撞模型、末端选择、原生缓存和 solver 特有预处理 |
 
-对于 cuRobo，机器人模型来自它的 YAML/URDF 配置，UniSolver 不复制该模型。
-`JointState.joint_names` 只标识并排列一次观测，不是机器人拓扑的第二个数据源。
+对于 cuRobo，机器人拓扑以及 planning/locked joint 名称集合来自 YAML/URDF 配置，
+UniSolver 不复制该模型。captured `JointState.joint_names` 只标识并排列一次观测，不是
+机器人拓扑的第二个数据源。adapter 可以把 captured value 绑定到已经声明的 locked 名称，
+因为 value 属于运行时状态，而不是拓扑。
 
 对于 Lula，机器人模型来自 Lula robot-description YAML 与 URDF。USD 机器人仍是
 上游仿真 asset，既不是充分的运动学模型输入，也不会被该 backend 消费。
@@ -313,11 +315,14 @@ carrier velocity 与 acceleration 都必须显式观测为零；缺失 derivativ
 `BACKEND_CLOSE_FAILED / arm_cancellation_unavailable`，且不会关闭 backend；机械臂
 调用 drain 后必须重试关闭。该默认拒绝路径绝不会声称原生计算已被中断。
 
-`arm_locked_joint_positions(solver_key)` 是 Task 读取 backend-authored 最终锁定状态的
-强类型 facade。cuRobo 在解析 robot file 并应用 `CuroboConfig.locked_joints` 后发布排序
-且不可变的 tuple，因此调用方得到 file+overlay 最终值，不读取 backend 内部字段，也不
-重复解码配置。provider 缺失、顺序错误、重复/空名称和非有限值都会返回强类型 session
-error。
+`arm_locked_joint_positions(solver_key)` 是 Task 读取 backend 当前已加载有效 lock state 的
+强类型 facade。构造时，cuRobo 在解析 robot file 并应用 `CuroboConfig.locked_joints` 后发布
+排序且不可变的 tuple；其中数值是启动/回退值。
+`apply_arm_locked_joint_positions(solver_key, positions)` 为完全相同的名称集合接收 canonical
+tuple。cuRobo consumer 会重建 fixed transform 与 native model，使 Motion/IK/MPC cache 和
+既有 planning context 失效，并返回数值是否变化。名称集合变化、非有限或非 canonical
+输入、active arm plan 以及 active MPC session 都会被拒绝。provider/consumer 缺失或
+返回结果畸形会成为强类型 session error。
 
 MPC session 保留 waypoint 序列、collision policy、已观察的 world revision、
 robot-root revision 和 state revision。session 运行期间若 object 或铰接 link
@@ -349,13 +354,22 @@ configuration 以及已加载的 kinematic map/transform、limit、retract state
 collision-sphere fact。native fact 缺失或无法 canonicalize 时默认拒绝，不发布猜测的
 descriptor。该 cuRobo descriptor 不能选择非 root reference。
 
+运行时 locked value 更新成功后，backend 会根据重建的 native model 重新发布 descriptor
+与 alignment source。root、active-joint layout、reference-link ID、isolation mode 与
+collision-sphere ID layout 必须保持不变；model digest 与由 capture 派生的 fixed transform
+可以变化。带 profile 的 Mission 手臂规划从 coherent capture `C1` 提供每个非 carrier
+locked value，active axis 也使用同一 capture 作为 start state。carrier x/y/yaw 始终保持
+配置中的严格零值。sealed capture `C2` 只校验 `C1` value 与 drift，绝不再次更新。
+
 `CuroboConfig.world_filter_radius` 默认是 `4.0` 米。过滤在转换到 robot-root 坐标
 后执行，使用 primitive 的保守包围范围或 mesh 的静态 `bounding_radius`。设为
 `None` 可关闭过滤。即使 source world revision 不变，root 移动也会使原生碰撞
 视图失效。
 
-机器人 YAML/URDF、planning joints、locked joints、末端配置、自碰撞和机器人
-自身碰撞 geometry 始终完全属于 cuRobo 配置及其 adapter。
+机器人 YAML/URDF 拓扑、planning/locked joint 名称集合、末端配置、自碰撞和机器人自身
+collision geometry 始终完全属于 cuRobo 配置及其 adapter。运行时 locked-joint value
+来自 Task 持有的 captured simulation state，并通过该 adapter 应用；不需要修改第三方
+cuRobo。
 
 ## 9. Lula 运动学 backend
 

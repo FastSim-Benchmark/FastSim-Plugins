@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -16,6 +17,7 @@ from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
 from typing import Protocol, TypeVar, cast
+from weakref import WeakValueDictionary
 
 from fastsim.api.frames import FrameKind, TransformStamped
 from fastsim.api.geometry import (
@@ -112,7 +114,7 @@ from ._fluid_overlay import (
     VisualizationOverlayPort,
     admit_visualization_overlay_effect,
 )
-from ._fluid_tail import MissionFluidAuthorization, MissionFluidTail, capture_visual_fill_evidence
+from ._fluid_tail import MissionFluidAuthorization, MissionFluidTail, capture_fluid_source_evidence
 from ._thread_runner import run_one_shot_thread
 from .behavior import MissionBehaviorError, admit_behavior_task
 from .curobo_artifacts import (
@@ -133,8 +135,17 @@ from .navigation_world import (
     WorldSE2,
 )
 from .task.config.admission import AdmittedTask
-from .task.effects import FluidEffectRenderer, FluidEmitterPort, VisualFillEffect
-from .task.motions import AttachmentOperation, JointMotion, MotionConfig, NavigationMotion, PoseMotion
+from .task.config.models import ActionConfig
+from .task.effects import (
+    ConfiguredFluidEffect,
+    FluidEffectPlan,
+    FluidEffectRenderer,
+    FluidEmitterPort,
+    FluidFillEffect,
+    VisualFillEffect,
+    compile_configured_fluid_effect,
+)
+from .task.motions import AttachmentOperation, FluidMotion, JointMotion, MotionConfig, NavigationMotion, PoseMotion
 from .task.pose import PoseEntry, PoseFrame
 from .task.result import Err as TaskErr
 from .task.result import Ok as TaskOk
@@ -182,6 +193,9 @@ from .task.unisolver.backends.curobo.visualization import (
     publish_alignment_snapshot,
     publish_alignment_transition,
 )
+
+_CONFIGURED_FLUID_CLAIM_LOCK = threading.Lock()
+_CONFIGURED_FLUID_CLAIMS: WeakValueDictionary[tuple[str, str], object] = WeakValueDictionary()
 
 _CAPTURE_STALE_RETRY_LIMIT = 16
 _STRICT_HANDOFF_RETRY_LIMIT = 16
@@ -605,6 +619,7 @@ def _mission_liquid_operation_scope(
     plugin_instance: str,
     action_ordinal: int,
     action_name: str,
+    motion_name: str,
 ) -> str:
     scope_digest = _sha256_json(
         (
@@ -613,6 +628,7 @@ def _mission_liquid_operation_scope(
             plugin_instance,
             action_ordinal,
             action_name,
+            motion_name,
         )
     )
     return f"mission-fill-{scope_digest}"
@@ -757,6 +773,47 @@ def _sample_geometry_resource_refs(
     return tuple(selected)
 
 
+def _assert_configured_fluid_claims_available(
+    owner: object,
+    *,
+    run_id: str,
+    emitter_ids: Iterable[str],
+) -> None:
+    with _CONFIGURED_FLUID_CLAIM_LOCK:
+        for emitter_id in emitter_ids:
+            claimed = _CONFIGURED_FLUID_CLAIMS.get((run_id, emitter_id))
+            if claimed is not None and claimed is not owner:
+                raise PluginContractError(
+                    f"configured fluid emitter {emitter_id!r} already has another Mission consumer in Run {run_id!r}"
+                )
+
+
+def _claim_configured_fluid_emitters(
+    owner: object,
+    *,
+    run_id: str,
+    emitter_ids: Iterable[str],
+) -> tuple[tuple[str, str], ...]:
+    keys = tuple((run_id, emitter_id) for emitter_id in emitter_ids)
+    with _CONFIGURED_FLUID_CLAIM_LOCK:
+        for key in keys:
+            claimed = _CONFIGURED_FLUID_CLAIMS.get(key)
+            if claimed is not None and claimed is not owner:
+                raise PluginContractError(
+                    f"configured fluid emitter {key[1]!r} already has another Mission consumer in Run {run_id!r}"
+                )
+        for key in keys:
+            _CONFIGURED_FLUID_CLAIMS[key] = owner
+    return keys
+
+
+def _release_configured_fluid_emitters(owner: object, keys: Iterable[tuple[str, str]]) -> None:
+    with _CONFIGURED_FLUID_CLAIM_LOCK:
+        for key in keys:
+            if _CONFIGURED_FLUID_CLAIMS.get(key) is owner:
+                del _CONFIGURED_FLUID_CLAIMS[key]
+
+
 class MissionPlugin:
     """Execute one admitted ``scenario.behavior.task`` as ordered direct Motions."""
 
@@ -798,8 +855,10 @@ class MissionPlugin:
         self._scene_command: _SceneCommandExecutor | None = None
         self._attachment_entity_ids: dict[str, str] = {}
         self._pose_entity_ids: dict[str, str] = {}
-        self._liquid_entity_ids: dict[str, str] = {}
-        self._overlay_admissions: dict[int, MissionVisualizationOverlayAdmission] = {}
+        self._fluid_source_entity_ids: dict[str, str] = {}
+        self._configured_fluid_plans: dict[tuple[int, str], FluidEffectPlan] = {}
+        self._configured_fluid_claim_keys: tuple[tuple[str, str], ...] = ()
+        self._overlay_admissions: dict[tuple[int, str], MissionVisualizationOverlayAdmission] = {}
         self._fluid_tail: MissionFluidTail | None = None
         self._overlay_tail: MissionVisualizationOverlayTail | None = None
         self._events: _EventPublisher | None = None
@@ -808,6 +867,7 @@ class MissionPlugin:
         self._navigation_groups: dict[str, str] = {}
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._embedded_base_contracts: dict[str, _EmbeddedBaseContract] = {}
+        self._planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         self._session: ScopedControlSession | None = None
         self._heartbeat: asyncio.Task[None] | None = None
         self._client: PluginClient | None = None
@@ -877,43 +937,81 @@ class MissionPlugin:
         attachment_entity_ids = self._resolve_attachment_entity_ids(scene, attachment_aliases)
         pose_aliases = self._task_pose_aliases(task)
         pose_entity_ids = self._resolve_pose_entity_ids(scene, pose_aliases)
-        liquid_aliases = self._task_liquid_aliases(task)
-        liquid_entity_ids = self._resolve_liquid_entity_ids(scene, liquid_aliases)
-        liquid_effects = tuple(
-            action.special.liquid
-            for action in task.task.actions
-            if action.special is not None and action.special.liquid is not None
+        fluid_source_aliases = self._task_fluid_source_aliases(task)
+        fluid_source_entity_ids = self._resolve_fluid_source_entity_ids(scene, fluid_source_aliases)
+        fluid_motions = tuple(
+            motion for action in task.task.actions for motion in action.motion_list if isinstance(motion, FluidMotion)
         )
         uses_particle_emitter = any(
-            effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER for effect in liquid_effects
+            motion.effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER for motion in fluid_motions
         )
         uses_visualization_overlay = any(
-            effect.renderer is FluidEffectRenderer.VISUALIZATION_OVERLAY for effect in liquid_effects
+            motion.effect.renderer is FluidEffectRenderer.VISUALIZATION_OVERLAY for motion in fluid_motions
         )
-        overlay_admissions: dict[int, MissionVisualizationOverlayAdmission] = {}
+        configured_fluid_plans: dict[tuple[int, str], FluidEffectPlan] = {}
+        overlay_admissions: dict[tuple[int, str], MissionVisualizationOverlayAdmission] = {}
+        configured_emitter_actions: dict[str, str] = {}
         for action_ordinal, action in enumerate(task.task.actions, start=1):
-            effect = None if action.special is None else action.special.liquid
-            if effect is None or effect.renderer is not FluidEffectRenderer.VISUALIZATION_OVERLAY:
-                continue
-            try:
-                admission = admit_visualization_overlay_effect(
-                    effect,
-                    action_name=action.name,
-                    action_ordinal=action_ordinal,
-                    operation_scope=_mission_liquid_operation_scope(
-                        context.run_id,
-                        self._binding.instance,
-                        action_ordinal,
-                        action.name,
-                    ),
-                    entity_aliases=liquid_entity_ids,
-                    timeout_s=self._motion_timeout_s,
+            for motion in action.motion_list:
+                if not isinstance(motion, FluidMotion):
+                    continue
+                effect = motion.effect
+                operation_scope = _mission_liquid_operation_scope(
+                    context.run_id,
+                    self._binding.instance,
+                    action_ordinal,
+                    action.name,
+                    motion.name,
                 )
-            except (TypeError, ValueError, VisualizationOverlayExecutionError) as error:
-                raise PluginContractError(
-                    f"Mission visualization overlay for Action {action.name!r} failed admission: {error}"
-                ) from error
-            overlay_admissions[action_ordinal] = admission
+                if type(effect) is ConfiguredFluidEffect:
+                    owner = f"{action.name}.{motion.name}"
+                    previous_action = configured_emitter_actions.get(effect.emitter_id)
+                    if previous_action is not None:
+                        raise PluginContractError(
+                            f"Mission configured fluid emitter {effect.emitter_id!r} is referenced by both "
+                            f"{previous_action!r} and {owner!r}"
+                        )
+                    configured_emitter_actions[effect.emitter_id] = owner
+                    try:
+                        configured_fluid_plans[(action_ordinal, motion.name)] = compile_configured_fluid_effect(
+                            effect,
+                            operation_scope=operation_scope,
+                            plan_digest=context.plan_digest,
+                            scenario_digest=identity.scenario_digest,
+                            scene=scene,
+                        )
+                    except (TypeError, ValueError) as error:
+                        raise PluginContractError(
+                            f"Mission configured FluidMotion {owner!r} failed admission: {error}"
+                        ) from error
+                    continue
+                if (
+                    type(effect) is not VisualFillEffect
+                    or effect.renderer is not FluidEffectRenderer.VISUALIZATION_OVERLAY
+                ):
+                    raise PluginContractError("Mission FluidMotion has an unsupported closed variant")
+                try:
+                    admission = admit_visualization_overlay_effect(
+                        effect,
+                        action_name=action.name,
+                        action_ordinal=action_ordinal,
+                        motion_name=motion.name,
+                        operation_scope=operation_scope,
+                        entity_aliases=fluid_source_entity_ids,
+                        timeout_s=self._motion_timeout_s,
+                    )
+                except (TypeError, ValueError, VisualizationOverlayExecutionError) as error:
+                    raise PluginContractError(
+                        f"Mission visualization overlay FluidMotion {action.name!r}.{motion.name!r} "
+                        f"failed admission: {error}"
+                    ) from error
+                overlay_admissions[(action_ordinal, motion.name)] = admission
+        configured_emitter_ids = tuple(plan.emitter_id for plan in configured_fluid_plans.values())
+        _assert_configured_fluid_claims_available(
+            self,
+            run_id=context.run_id,
+            emitter_ids=configured_emitter_ids,
+        )
         profile_roles = self._solver_profile_roles(task)
         navigation_profiles = tuple(
             profile for profile, role in profile_roles.items() if role is TaskSolverRole.NAVIGATION
@@ -929,11 +1027,9 @@ class MissionPlugin:
         if navigation_profiles:
             self._navigation_world_builder = NavigationWorldBuilder(entity_scales)
         capture_enabled = (
-            self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(liquid_aliases)
+            self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(fluid_motions)
         )
-        capture_geometry = (
-            self._world_capture.geometry or bool(profile_roles) or bool(attachment_aliases) or bool(liquid_aliases)
-        )
+        capture_geometry = self._world_capture.geometry or bool(profile_roles) or bool(attachment_aliases)
         targets = context.services.require("control.targets")
         if not isinstance(targets, ScopedControlTargetService) or targets.service_id != CONTROL_TARGET_SERVICE_ID:
             raise PluginContractError("control.targets has an incompatible public contract")
@@ -957,7 +1053,7 @@ class MissionPlugin:
             raise PluginContractError("scene.command has an incompatible public contract")
         planning = (
             context.services.require(PLANNING_CAPTURE_SERVICE_KEY)
-            if profile_roles or attachment_aliases or liquid_aliases
+            if profile_roles or attachment_aliases or fluid_motions
             else None
         )
         if planning is not None and (
@@ -1025,13 +1121,34 @@ class MissionPlugin:
             run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
             self._curobo_mesh_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-mesh" / run_token
             self._curobo_artifact_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-artifacts" / run_token
+        try:
+            configured_fluid_claim_keys = _claim_configured_fluid_emitters(
+                self,
+                run_id=context.run_id,
+                emitter_ids=configured_emitter_ids,
+            )
+        except BaseException as error:
+            if self._client is not None:
+                try:
+                    await self._client.close()
+                except BaseException as close_error:
+                    error.add_note(f"Mission client cleanup after fluid claim failure also failed: {close_error}")
+                self._client = None
+            if solver_session is not None:
+                try:
+                    solver_session.close()
+                except BaseException as close_error:
+                    error.add_note(f"Mission solver cleanup after fluid claim failure also failed: {close_error}")
+            raise
         self._task = task
         self._control = control
         self._planning = planning
         self._scene_command = cast(_SceneCommandExecutor | None, scene_command)
         self._attachment_entity_ids = attachment_entity_ids
         self._pose_entity_ids = pose_entity_ids
-        self._liquid_entity_ids = liquid_entity_ids
+        self._fluid_source_entity_ids = fluid_source_entity_ids
+        self._configured_fluid_plans = configured_fluid_plans
+        self._configured_fluid_claim_keys = configured_fluid_claim_keys
         self._overlay_admissions = overlay_admissions
         self._events = cast(_EventPublisher, events)
         self._fluid_tail = (
@@ -1113,23 +1230,23 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _task_liquid_aliases(task: AdmittedTask) -> tuple[str, ...]:
+    def _task_fluid_source_aliases(task: AdmittedTask) -> tuple[str, ...]:
         aliases: set[str] = set()
         for action in task.task.actions:
-            effect = None if action.special is None else action.special.liquid
-            if effect is None:
-                continue
-            aliases.add(effect.receiver_alias)
-            if effect.source.entity_alias is not None:
-                aliases.add(effect.source.entity_alias)
+            for motion in action.motion_list:
+                if not isinstance(motion, FluidMotion):
+                    continue
+                effect = motion.effect
+                if type(effect) is VisualFillEffect and effect.source.entity_alias is not None:
+                    aliases.add(effect.source.entity_alias)
         return tuple(sorted(aliases))
 
     @staticmethod
-    def _resolve_liquid_entity_ids(
+    def _resolve_fluid_source_entity_ids(
         scene: FrozenDict[str, ImmutableValue],
         aliases: tuple[str, ...],
     ) -> dict[str, str]:
-        """Resolve visual-effect aliases only from the immutable Scenario."""
+        """Resolve authored fluid-source aliases only from the immutable Scenario."""
 
         requested = frozenset(aliases)
         resolved: dict[str, str | None] = {}
@@ -1148,52 +1265,60 @@ class MissionPlugin:
         for alias in aliases:
             entity_id = resolved.get(alias)
             if entity_id is None:
-                raise PluginContractError(f"Mission liquid entity {alias!r} has no unique locked Scenario alias")
+                raise PluginContractError(f"Mission fluid source {alias!r} has no unique locked Scenario alias")
             try:
                 EntityId(entity_id)
             except (TypeError, ValueError) as error:
                 raise PluginContractError(
-                    f"Mission liquid entity {alias!r} resolves to a non-canonical FastSim entity"
+                    f"Mission fluid source {alias!r} resolves to a non-canonical FastSim entity"
                 ) from error
         return {alias: cast(str, resolved[alias]) for alias in aliases}
 
-    async def _execute_liquid_tail(
+    async def _execute_fluid_motion(
         self,
         *,
         action_name: str,
         action_ordinal: int,
-        effect: VisualFillEffect,
+        motion_name: str,
+        motion_ordinal: int,
+        effect: FluidFillEffect,
         target: _MissionTargetState,
     ) -> None:
         overlay_admission: MissionVisualizationOverlayAdmission | None = None
         tail: MissionFluidTail | MissionVisualizationOverlayTail | None
         if effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER:
+            if type(effect) is not ConfiguredFluidEffect:
+                raise PluginContractError("Mission particle emitter effect is not a configured Scenario reference")
             tail = self._fluid_tail
-            receiver_entity_id = self._liquid_entity_ids.get(effect.receiver_alias)
-            source_entity_id = (
-                None if effect.source.entity_alias is None else self._liquid_entity_ids.get(effect.source.entity_alias)
-            )
+            configured_plan = self._configured_fluid_plans.get((action_ordinal, motion_name))
+            if configured_plan is None:
+                raise PluginContractError("Mission configured fluid effect lost its prepared admission")
+            attachment = configured_plan.request.attachment
+            source_entity_id = None if attachment is None else attachment.parent
+            source_link_name = None if attachment is None else attachment.link_name
         elif effect.renderer is FluidEffectRenderer.VISUALIZATION_OVERLAY:
+            if type(effect) is not VisualFillEffect:
+                raise PluginContractError("Mission visualization overlay effect has an invalid closed variant")
             tail = self._overlay_tail
-            overlay_admission = self._overlay_admissions.get(action_ordinal)
+            configured_plan = None
+            overlay_admission = self._overlay_admissions.get((action_ordinal, motion_name))
             if (
                 overlay_admission is None
                 or overlay_admission.action_name != action_name
+                or overlay_admission.motion_name != motion_name
                 or overlay_admission.effect != effect
             ):
-                raise PluginContractError(
-                    "Mission visualization overlay differs from its prepared Action admission"
-                )
-            receiver_entity_id = overlay_admission.plan.receiver_entity_id
+                raise PluginContractError("Mission visualization overlay differs from its prepared Action admission")
             source_entity_id = overlay_admission.plan.source_entity_id
+            source_link_name = effect.source.link_name
         else:  # exact enum validation should make this unreachable
-            raise PluginContractError("Mission liquid effect selected an unsupported renderer")
+            raise PluginContractError("Mission fluid effect selected an unsupported renderer")
         client = self._client
         run_id = self._run_id
-        if tail is None or client is None or run_id is None or receiver_entity_id is None:
-            raise PluginContractError("Mission liquid tail is missing its prepared public grants")
-        if effect.source.entity_alias is not None and source_entity_id is None:
-            raise PluginContractError("Mission liquid source lost its locked Scenario identity")
+        if tail is None or client is None or run_id is None:
+            raise PluginContractError("Mission FluidMotion is missing its prepared public grants")
+        if type(effect) is VisualFillEffect and effect.source.entity_alias is not None and source_entity_id is None:
+            raise PluginContractError("Mission fluid source lost its locked Scenario identity")
 
         async def acquire_authorization() -> MissionFluidAuthorization:
             try:
@@ -1201,35 +1326,34 @@ class MissionPlugin:
                     source = await client.capture(
                         target.actor,
                         target.group,
-                        geometry=True,
+                        geometry=False,
                         timeout=self._motion_timeout_s,
                     )
             except TimeoutError as error:
                 raise PluginContractError(
-                    f"Mission liquid capture for Action {action_name!r} exceeded "
+                    f"Mission fluid source capture for Action {action_name!r} exceeded "
                     f"motion_timeout_s={self._motion_timeout_s:g}"
                 ) from error
 
             try:
-                capture = capture_visual_fill_evidence(
+                capture = capture_fluid_source_evidence(
                     source.view.planning,
                     expected_run_id=run_id,
-                    robot_entity_id=target.entity_id,
-                    receiver_entity_id=receiver_entity_id,
                     source_entity_id=source_entity_id,
-                    source_link_name=effect.source.link_name,
+                    source_link_name=source_link_name,
                 )
             except (TypeError, ValueError) as error:
                 contract_error = PluginContractError(
-                    f"Mission liquid capture for Action {action_name!r} "
-                    "failed public identity and attachment validation"
+                    f"Mission fluid source capture for Action {action_name!r} "
+                    "failed public fluid source identity and frame validation"
                 )
                 try:
                     async with asyncio.timeout(self._motion_timeout_s):
                         await source.close()
                 except BaseException as close_error:
                     contract_error.add_note(
-                        f"invalid liquid capture lease close also failed: {type(close_error).__name__}: {close_error}"
+                        f"invalid fluid source capture lease close also failed: "
+                        f"{type(close_error).__name__}: {close_error}"
                     )
                 raise contract_error from error
 
@@ -1239,23 +1363,20 @@ class MissionPlugin:
                         await source.close()
                 except TimeoutError as error:
                     raise PluginContractError(
-                        f"Mission liquid capture lease close for Action {action_name!r} exceeded "
+                        f"Mission fluid source capture lease close for Action {action_name!r} exceeded "
                         f"motion_timeout_s={self._motion_timeout_s:g}"
                     ) from error
 
             return MissionFluidAuthorization(evidence=capture, close=close)
+
         if effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER:
             await cast(MissionFluidTail, tail).execute(
                 effect,
                 action_name=action_name,
                 action_ordinal=action_ordinal,
-                operation_scope=_mission_liquid_operation_scope(
-                    run_id,
-                    self._binding.instance,
-                    action_ordinal,
-                    action_name,
-                ),
-                entity_aliases=self._liquid_entity_ids,
+                motion_name=motion_name,
+                motion_ordinal=motion_ordinal,
+                configured_plan=configured_plan,
                 acquire_authorization=acquire_authorization,
                 timeout_s=self._motion_timeout_s,
             )
@@ -1263,6 +1384,7 @@ class MissionPlugin:
         assert overlay_admission is not None
         await cast(MissionVisualizationOverlayTail, tail).execute(
             overlay_admission,
+            motion_ordinal=motion_ordinal,
             acquire_authorization=acquire_authorization,
         )
 
@@ -1853,13 +1975,8 @@ class MissionPlugin:
                 raise PluginContractError(
                     f"Mission robot {descriptor.binding_role!r} has conflicting embedded-base declarations"
                 )
-        embedded_base_axes = {
-            (descriptor.binding_role, joint_id)
-            for descriptor in targets.descriptors
-            if descriptor.embedded_base_joints is not None
-            for joint_id in descriptor.embedded_base_joints.physical_joint_names
-        }
         validated: set[tuple[str, str, str]] = set()
+        planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         for action in task.task.actions:
             for motion in action.motion_list:
                 if not isinstance(motion, (JointMotion, PoseMotion)) or motion.solver_profile is None:
@@ -1880,14 +1997,6 @@ class MissionPlugin:
                         f"arm solver profile {motion.solver_profile!r} joint layout differs from Mission target "
                         f"{action.robot!r}/{motion.arm!r}"
                     )
-                forbidden = tuple(
-                    joint_id for joint_id in model.joint_names if (action.robot, joint_id) in embedded_base_axes
-                )
-                if forbidden:
-                    raise PluginContractError(
-                        f"arm solver profile {motion.solver_profile!r} includes embedded-base axis "
-                        f"{forbidden[0]!r}; frozen-carrier arm planning must not plan or command base axes"
-                    )
                 locked_result = session.arm_locked_joint_positions(motion.solver_profile)
                 if isinstance(locked_result, SolverErr):
                     raise PluginContractError(
@@ -1897,9 +2006,34 @@ class MissionPlugin:
                 locked_joints = dict(locked_result.value)
                 carrier_contract = embedded_by_entity.get(target.entity_id)
                 if carrier_contract is not None:
+                    planned_carrier = tuple(
+                        joint_id for joint_id in model.joint_names if joint_id in carrier_contract.joint_ids
+                    )
                     locked_carrier = tuple(
                         joint_id for joint_id in carrier_contract.joint_ids if joint_id in locked_joints
                     )
+                    if planned_carrier and planned_carrier != carrier_contract.joint_ids:
+                        missing = tuple(
+                            joint_id for joint_id in carrier_contract.joint_ids if joint_id not in planned_carrier
+                        )
+                        raise PluginContractError(
+                            f"arm solver profile {motion.solver_profile!r} has a partial planned-carrier "
+                            f"layout; missing {missing!r}"
+                        )
+                    if planned_carrier and (
+                        model.joint_names[: len(carrier_contract.joint_ids)] != carrier_contract.joint_ids
+                        or target.position_units[: len(carrier_contract.position_units)]
+                        != carrier_contract.position_units
+                    ):
+                        raise PluginContractError(
+                            f"arm solver profile {motion.solver_profile!r} planned carrier must be the exact "
+                            "ordered (x, y, yaw) prefix in SI units"
+                        )
+                    if planned_carrier and locked_carrier:
+                        raise PluginContractError(
+                            f"arm solver profile {motion.solver_profile!r} cannot both plan and lock "
+                            "embedded-base axes"
+                        )
                     if locked_carrier and locked_carrier != carrier_contract.joint_ids:
                         missing = tuple(
                             joint_id for joint_id in carrier_contract.joint_ids if joint_id not in locked_joints
@@ -1915,8 +2049,11 @@ class MissionPlugin:
                             f"arm solver profile {motion.solver_profile!r} frozen-carrier overlay must "
                             "lock x/y/yaw exactly at zero"
                         )
+                    if planned_carrier:
+                        planned_carrier_joints[key] = carrier_contract.joint_ids
                 validated.add(key)
         self._embedded_base_contracts = embedded_by_entity
+        self._planned_carrier_joints = planned_carrier_joints
 
     async def stop(self, reason: PluginStopReason) -> None:
         if not isinstance(reason, PluginStopReason):
@@ -2046,8 +2183,11 @@ class MissionPlugin:
             for action_ordinal, action in enumerate(task.task.actions, start=1):
                 action_motion_count = 0
                 pose_binding_selections: dict[int, str] = {}
-                liquid_effect = None if action.special is None else action.special.liquid
-                liquid_executed = False
+                fluid_capture_group = (
+                    self._fluid_capture_group(action)
+                    if any(isinstance(motion, FluidMotion) for motion in action.motion_list)
+                    else None
+                )
                 self._publish(
                     "mission.action.started",
                     {
@@ -2057,14 +2197,24 @@ class MissionPlugin:
                     },
                 )
                 for motion in action.motion_list:
-                    if not isinstance(motion, (JointMotion, NavigationMotion, PoseMotion)):
+                    if not isinstance(motion, (FluidMotion, JointMotion, NavigationMotion, PoseMotion)):
                         raise PluginContractError("admitted Mission Task contained an unsupported Motion")
-                    group = (
-                        motion.arm
-                        if isinstance(motion, (JointMotion, PoseMotion))
-                        else self._navigation_groups[action.robot]
-                    )
-                    target = self._targets[action.robot, group]
+                    if isinstance(motion, FluidMotion):
+                        assert fluid_capture_group is not None
+                        group = fluid_capture_group
+                        target = self._targets.get((action.robot, group))
+                        if target is None:
+                            raise PluginContractError(
+                                f"Mission FluidMotion Action {action.name!r} lost its prepared "
+                                f"capture target {action.robot!r}/{group!r}"
+                            )
+                    else:
+                        group = (
+                            motion.arm
+                            if isinstance(motion, (JointMotion, PoseMotion))
+                            else self._navigation_groups[action.robot]
+                        )
+                        target = self._targets[action.robot, group]
                     pose_candidates: tuple[PoseEntry, ...] | None = None
                     pose_binding_index: int | None = None
                     if isinstance(motion, PoseMotion):
@@ -2101,6 +2251,32 @@ class MissionPlugin:
                             "group": target.group,
                         },
                     )
+                    if isinstance(motion, FluidMotion):
+                        await self._execute_fluid_motion(
+                            action_name=action.name,
+                            action_ordinal=action_ordinal,
+                            motion_name=motion.name,
+                            motion_ordinal=ordinal,
+                            effect=motion.effect,
+                            target=target,
+                        )
+                        self._publish(
+                            "mission.motion.completed",
+                            {
+                                "ordinal": ordinal,
+                                "action": action.name,
+                                "motion": motion.name,
+                                "actor": target.actor,
+                                "entity_id": target.entity_id,
+                                "group": target.group,
+                                "terminal_status": "succeeded",
+                                "target_positions_sha256": _sha256_json(target.positions),
+                            },
+                        )
+                        motion_count += 1
+                        action_motion_count += 1
+                        self._execution_state = MissionExecutionState.RUNNING
+                        continue
                     control_result: ChunkResult | None = None
                     control_observation: ControlObservationRef | None = None
                     solver_postprocess: Mapping[str, object] | None = None
@@ -2244,18 +2420,6 @@ class MissionPlugin:
                     motion_count += 1
                     action_motion_count += 1
                     self._execution_state = MissionExecutionState.RUNNING
-                    if liquid_effect is not None and motion.name == "fill":
-                        await self._execute_liquid_tail(
-                            action_name=action.name,
-                            action_ordinal=action_ordinal,
-                            effect=liquid_effect,
-                            target=target,
-                        )
-                        liquid_executed = True
-                if liquid_effect is not None and not liquid_executed:
-                    raise PluginContractError(
-                        f"Mission liquid Action {action.name!r} did not execute its required fill Motion tail"
-                    )
                 self._publish(
                     "mission.action.completed",
                     {
@@ -2538,11 +2702,6 @@ class MissionPlugin:
             )
         if isinstance(motion, PoseMotion) and not pose_candidates:
             raise PluginContractError(f"Mission PoseMotion {motion.name!r} has no frozen admitted pose candidates")
-        source = await self._run_retained_thread(
-            f"curobo-alignment-source:{ordinal:08d}",
-            self._arm_alignment_source,
-            profile,
-        )
         mesh_store = self._curobo_mesh_store
         if mesh_store is None:
             mesh_store = await self._run_retained_thread(
@@ -2562,12 +2721,18 @@ class MissionPlugin:
             revalidation_heartbeat: asyncio.Task[None] | None = None
             primary: BaseException | None = None
             try:
+                source = await self._run_retained_thread(
+                    f"curobo-alignment-source:{ordinal:08d}:{attempt:04d}",
+                    self._arm_alignment_source,
+                    profile,
+                )
                 self._publish_curobo_locked_state_verified(
                     planning,
                     target,
                     locked_evidence,
                     solver_profile=profile,
                     ordinal=ordinal,
+                    attempt=attempt,
                 )
                 projection = await capture_curobo_projection(
                     planning,
@@ -2705,6 +2870,7 @@ class MissionPlugin:
                     "locked_joint_ids": locked_evidence.joint_ids,
                     "locked_joint_state_sha256": locked_evidence.state_sha256,
                     "locked_position_overlay_verified": True,
+                    "locked_position_model_bound": True,
                     "backend_reported_velocity_semantics": "diagnostic_only",
                     "non_carrier_velocity_diagnostic_abs_tolerance_si_per_s": (
                         _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
@@ -2919,11 +3085,12 @@ class MissionPlugin:
         PlanningCaptureView,
         _LockedJointCaptureEvidence,
     ]:
-        """Acquire one coherent position-closed diagnostic capture.
+        """Acquire one coherent simulator-bound fixed-kinematics capture.
 
-        Locked positions close the solver overlay at planning time. Frozen carrier
-        axes are exact; non-carrier velocity is captured as evidence and is required
-        to be stationary by the later sealed handoff before physical control.
+        The configured lock names define joints excluded from optimization. Their
+        non-carrier values come from this capture and rebuild the cuRobo model;
+        frozen carrier axes remain exact zero. The later sealed handoff verifies
+        that the captured fixed pose did not drift before physical control.
         """
 
         lease = await planning_service.capture(
@@ -2937,10 +3104,13 @@ class MissionPlugin:
                 raise PluginContractError("profiled arm planning requires public batch geometry capture")
             batch_lease: PlanningGeometryBatchCaptureLease = lease
             planning = batch_lease.view
-            locked_evidence = self._captured_locked_joint_evidence(
+            locked_evidence = await self._run_retained_thread(
+                f"curobo-bind-locked-state:{planning.capture_id}",
+                self._captured_locked_joint_evidence,
                 planning,
                 target,
                 solver_profile,
+                True,
             )
             return batch_lease, heartbeat, planning, locked_evidence
         except BaseException as error:
@@ -2966,6 +3136,7 @@ class MissionPlugin:
         planning: PlanningCaptureView,
         target: _MissionTargetState,
         solver_profile: str,
+        bind_non_carrier_from_capture: bool = False,
     ) -> _LockedJointCaptureEvidence:
         session = self._solver_session
         if session is None:
@@ -3031,7 +3202,6 @@ class MissionPlugin:
         positions = tuple(position_by_id[joint_id] for joint_id in canonical_ids)
         velocities = tuple(velocity_by_id[joint_id] for joint_id in canonical_ids)
         position_units = tuple(unit_by_id[joint_id] for joint_id in canonical_ids)
-        overlay_positions = tuple(locked[name] for name in joint_ids)
         non_carrier_velocity_outliers: list[str] = []
         for joint_id, expected, observed, velocity, unit, catalog_unit in zip(
             joint_ids,
@@ -3068,12 +3238,14 @@ class MissionPlugin:
             )
             position_abs_delta = abs(observed - expected)
             velocity_abs_delta = abs(velocity)
-            position_closed = math.isclose(
-                observed,
-                expected,
-                rel_tol=0.0,
-                abs_tol=position_abs_tolerance,
-            )
+            position_closed = bind_non_carrier_from_capture and not carrier_joint
+            if not position_closed:
+                position_closed = math.isclose(
+                    observed,
+                    expected,
+                    rel_tol=0.0,
+                    abs_tol=position_abs_tolerance,
+                )
             velocity_closed = math.isclose(
                 velocity,
                 0.0,
@@ -3094,6 +3266,32 @@ class MissionPlugin:
                 raise PluginContractError(message)
             if not carrier_joint and not velocity_closed:
                 non_carrier_velocity_outliers.append(joint_id)
+        if bind_non_carrier_from_capture:
+            runtime_positions = tuple(
+                (
+                    joint_id,
+                    float(locked[joint_id] if joint_id in carrier_joint_ids else observed),
+                )
+                for joint_id, observed in zip(joint_ids, positions, strict=True)
+            )
+            applied = session.apply_arm_locked_joint_positions(
+                solver_profile,
+                runtime_positions,
+            )
+            if isinstance(applied, SolverErr):
+                raise PluginContractError(
+                    f"Mission arm solver profile {solver_profile!r} rejected captured locked-joint "
+                    f"state: {applied.error.message}"
+                )
+            rebound = session.arm_locked_joint_positions(solver_profile)
+            if isinstance(rebound, SolverErr) or rebound.value != runtime_positions:
+                detail = rebound.error.message if isinstance(rebound, SolverErr) else repr(rebound.value)
+                raise PluginContractError(
+                    f"Mission arm solver profile {solver_profile!r} did not attest the captured "
+                    f"locked-joint state: {detail}"
+                )
+            locked = dict(runtime_positions)
+        overlay_positions = tuple(locked[name] for name in joint_ids)
         if embedded is not None and carrier_joint_ids:
             carrier_units = tuple(position_units[joint_ids.index(joint_id)] for joint_id in carrier_joint_ids)
             if carrier_units != embedded.position_units:
@@ -3812,12 +4010,14 @@ class MissionPlugin:
         *,
         solver_profile: str,
         ordinal: int,
+        attempt: int,
     ) -> None:
         self._publish(
             "mission.curobo.locked_state.verified",
             {
-                "schema_version": "fastsim-mission-curobo-locked-state/2",
+                "schema_version": "fastsim-mission-curobo-locked-state/3",
                 "ordinal": ordinal,
+                "attempt": attempt,
                 "solver_profile": solver_profile,
                 "capture_id": planning.capture_id,
                 "generation": planning.generation,
@@ -3825,7 +4025,7 @@ class MissionPlugin:
                 "actor": target.actor,
                 "entity_id": target.entity_id,
                 "group": target.group,
-                "locked_joint_source": "backend_resolved_file_plus_overlay",
+                "locked_joint_source": "sim_capture_non_carrier_plus_zero_frozen_carrier",
                 "locked_joint_ids": evidence.joint_ids,
                 "locked_joint_count": len(evidence.joint_ids),
                 "locked_joint_positions": evidence.positions,
@@ -3833,6 +4033,7 @@ class MissionPlugin:
                 "locked_joint_position_units": evidence.position_units,
                 "locked_joint_state_sha256": evidence.state_sha256,
                 "locked_position_overlay_verified": True,
+                "locked_position_model_bound": True,
                 "backend_reported_velocity_semantics": "diagnostic_only",
                 "non_carrier_velocity_diagnostic_abs_tolerance_si_per_s": (
                     _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
@@ -4022,7 +4223,7 @@ class MissionPlugin:
             "mission.curobo.capture.completed",
             {
                 **common,
-                "schema_version": "fastsim-mission-curobo-capture/2",
+                "schema_version": "fastsim-mission-curobo-capture/3",
                 "solver_profile": solver_profile,
                 "carrier_mode": "frozen",
                 "physical_base_control_submission": "none",
@@ -4034,6 +4235,7 @@ class MissionPlugin:
                 "locked_joint_position_units": locked_evidence.position_units,
                 "locked_joint_state_sha256": locked_evidence.state_sha256,
                 "locked_position_overlay_verified": True,
+                "locked_position_model_bound": True,
                 "backend_reported_velocity_semantics": "diagnostic_only",
                 "non_carrier_velocity_diagnostic_abs_tolerance_si_per_s": (
                     _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
@@ -6060,6 +6262,7 @@ class MissionPlugin:
             self._drain_retained_thread_tasks,
             self._close_plugin_client,
             self._close_solver_session_async,
+            self._release_configured_fluid_claims,
         ):
             try:
                 await cleanup()
@@ -6071,9 +6274,30 @@ class MissionPlugin:
                 primary.add_note(f"additional Mission cleanup failure: {extra}")
             raise primary
 
+    async def _release_configured_fluid_claims(self) -> None:
+        keys = self._configured_fluid_claim_keys
+        self._configured_fluid_claim_keys = ()
+        _release_configured_fluid_emitters(self, keys)
+
     @staticmethod
     def _raise_behavior_error(error: MissionBehaviorError) -> None:
         raise PluginContractError(f"{error.code} at {error.path}: {error.message}")
+
+    @staticmethod
+    def _fluid_capture_group(action: ActionConfig) -> str:
+        """Select the Action-local arm target used only to capture a fluid source."""
+
+        groups = {
+            motion.arm
+            for motion in action.motion_list
+            if isinstance(motion, (JointMotion, PoseMotion))
+        }
+        if len(groups) != 1:
+            raise PluginContractError(
+                f"Mission FluidMotion Action {action.name!r} must have exactly one arm-bearing "
+                f"kinematic Motion to select its source-capture target; found {len(groups)}"
+            )
+        return next(iter(groups))
 
     @staticmethod
     def _preflight_targets(
@@ -6088,6 +6312,8 @@ class MissionPlugin:
         navigation_groups: dict[str, str] = {}
         used: dict[tuple[str, str], ControlTargetDescriptor] = {}
         for action in task.task.actions:
+            if any(isinstance(motion, FluidMotion) for motion in action.motion_list):
+                MissionPlugin._fluid_capture_group(action)
             for motion in action.motion_list:
                 if isinstance(motion, (JointMotion, PoseMotion)):
                     descriptor = available.get((action.robot, motion.arm))
@@ -6104,6 +6330,9 @@ class MissionPlugin:
                                 f"Mission Motion {motion.name!r} requests unavailable joint {missing[0]!r}"
                             )
                     used[action.robot, motion.arm] = descriptor
+                    continue
+
+                if isinstance(motion, FluidMotion):
                     continue
 
                 assert isinstance(motion, NavigationMotion)

@@ -48,7 +48,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
-| `fastsim-plugin-mission` | `0.1.12` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与类型化纯视觉打水 effect |
+| `fastsim-plugin-mission` | `0.1.13` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
 | `fastsim-recording-format` | `0.3.0` | 默认结构完整性以及 raw/JPEG/PNG 类型化读取的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.8` | 有序数值、相机与紧凑液体发射采集及异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.15` | 无 SDK 相机/数据读取，以及 prepare 阶段命令与液体发射回放 |
@@ -70,7 +70,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | --- | --- | --- | --- |
 | Model Host `0.2.8` 与 Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
 | Record `0.3.8` 与托管 Replay `0.2.15` | `>=3.11,<3.13` | `>=0.1.0a21,<0.2` | 不需要 |
-| Mission `0.1.12` | `>=3.11,<3.13` | `>=0.1.0a20,<0.2` | `>=0.2.8,<0.3` |
+| Mission `0.1.13` | `>=3.11,<3.13` | `>=0.1.0a21,<0.2` | `>=0.2.8,<0.3` |
 | 安装态一致性检查 `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 可选 `kinematics` Extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
@@ -79,8 +79,8 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | TUI Workstation `0.1.2` | `>=3.11,<3.13` | Server `0.8.x` 公开 HTTP/WebSocket 契约 | 不需要 |
 | Kinematics SPI / Portable `0.1.0` | `>=3.11,<3.13` | 不需要 | 不需要 |
 
-兼容范围不会跨越下一个破坏性次版本。本发布工作区以 FastSim Core `0.1.0a20` 验证；
-Mission 要求其公共 planning geometry batch、sealed planning submission 与
+兼容范围不会跨越下一个破坏性次版本。多数版本线仍以 FastSim Core `0.1.0a20` 验证；
+Record/Replay 与 Mission 至少要求 `0.1.0a21`。Mission 使用公共 planning geometry batch、sealed planning submission 与
 `scene.command` grant 契约。MCP 与 TUI 是
 轻量 Server 客户端，Kinematics 两个包不导入 FastSim Core 或仿真器 SDK。Record 使用
 Core 分配的采集顺序和终止围栏，保证相机与数值流的确定性。
@@ -436,7 +436,7 @@ python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
 - Interactive Debug `0.1.3` 已通过 Core `0.1.0a20` 验证；真实可见 Isaac 验收使用
   已配置的 1280x720 场景相机，不是桌面截屏；
 - Model/Teleop `0.2.8` 与 conformance `0.1.8` 已通过 Core `0.1.0a20` 验证；
-- Mission `0.1.12` 要求 Core `>=0.1.0a20,<0.2` 与 Producer Kit `>=0.2.8,<0.3`；
+- Mission `0.1.13` 要求 Core `>=0.1.0a21,<0.2` 与 Producer Kit `>=0.2.8,<0.3`；particle fill 引用 `scenario.scene.fluids` 下由 Core 持有的 emitter；
 - Portable IK `0.1.0` 是无碰撞的局部 DLS，不是生产级全局或碰撞感知 Planner；
 - 快速示例机器人是编译期元数据，不是物理资产；
 - 仿真器、模型运行时、物理设备、Planner 或资产只有通过独立集成门禁后才声明支持。

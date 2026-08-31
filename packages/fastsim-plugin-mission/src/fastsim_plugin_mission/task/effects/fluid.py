@@ -1,8 +1,8 @@
-"""Strict visual-only fluid effects for Mission actions.
+"""Strict visual-only emission payloads for Mission FluidMotion.
 
-This module deliberately depends only on FastSim's public contracts.  It does
-not assume that an emitter or a developer-visualization overlay proves liquid
-containment or a measured receiver volume.
+This module deliberately depends only on FastSim's public contracts.  It
+describes fluid production at a source and makes no containment or received-
+volume claim.
 """
 
 from __future__ import annotations
@@ -23,10 +23,13 @@ from fastsim_plugin_mission._fluid_effect_fastsim import (
     FluidEmitterState,
     FluidEmitterStatus,
     FluidTrigger,
+    FluidTriggerMode,
+    content_digest,
 )
 from fastsim_plugin_mission.task.errors import ConfigurationError
 
-_EFFECT_SCHEMA = "fastsim.mission.visual-fill/1"
+_EFFECT_SCHEMA = "fastsim.mission.visual-emission/2"
+_DECLARED_EFFECT_SCHEMA = "fastsim.mission.declared-visual-emission/2"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _FLUID_IDENTIFIER = re.compile(r"^fluids\.[A-Za-z][A-Za-z0-9_-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -38,10 +41,31 @@ _MAX_SPEED_M_S = 100.0
 _MAX_SPREAD_RADIUS_M = 10.0
 _MAX_TIMEOUT_S = 3_600.0
 _IDENTITY_XYZW = (0.0, 0.0, 0.0, 1.0)
+_CONFIGURED_EMITTER_FIELDS = frozenset(
+    {
+        "bind",
+        "direction",
+        "enabled",
+        "flow",
+        "inherit_velocity",
+        "limit",
+        "orientation_xyzw",
+        "position_m",
+        "reservoir",
+        "seed",
+        "trigger",
+    }
+)
+_CONFIGURED_BIND_FIELDS = frozenset({"entity", "link"})
+_CONFIGURED_FLOW_FIELDS = frozenset(
+    {"rate_ml_s", "rate_particles_s", "speed_m_s", "spread_radius_m", "spray_half_angle_deg"}
+)
+_CONFIGURED_LIMIT_FIELDS = frozenset({"duration_s", "particle_count", "volume_ml"})
+_CONFIGURED_TRIGGER_FIELDS = frozenset({"mode", "start_angle_deg", "stop_angle_deg"})
 
 
 class FluidSourceKind(StrEnum):
-    """Frame binding used by a visual fill outlet."""
+    """Frame binding used by a visual emission outlet."""
 
     WORLD = "world"
     ENTITY = "entity"
@@ -55,7 +79,7 @@ class FluidEffectVerification(StrEnum):
 
 
 class FluidEffectRenderer(StrEnum):
-    """Explicit public service used to render one visual fill."""
+    """Explicit public service used to render one visual emission."""
 
     PARTICLE_EMITTER = "particle_emitter"
     VISUALIZATION_OVERLAY = "visualization_overlay"
@@ -73,6 +97,28 @@ class FluidEffectErrorCode(StrEnum):
     TERMINATED_EARLY = "terminated_early"
     TIMEOUT = "timeout"
     CLOCK_FAILURE = "clock_failure"
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredFluidEffect:
+    """Mission reference to one Core-owned declarative particle emitter."""
+
+    verification: FluidEffectVerification
+    renderer: FluidEffectRenderer
+    fluid_id: str
+    emitter_id: str
+
+    def __post_init__(self) -> None:
+        if type(self.verification) is not FluidEffectVerification:
+            raise TypeError("verification must be an exact FluidEffectVerification")
+        if self.verification is not FluidEffectVerification.VISUAL_ONLY:
+            raise ValueError("configured fluid effects require verification=visual_only")
+        if type(self.renderer) is not FluidEffectRenderer:
+            raise TypeError("renderer must be an exact FluidEffectRenderer")
+        if self.renderer is not FluidEffectRenderer.PARTICLE_EMITTER:
+            raise ValueError("configured fluid effects require renderer=particle_emitter")
+        object.__setattr__(self, "fluid_id", _fluid_identifier(self.fluid_id))
+        object.__setattr__(self, "emitter_id", _require_identifier(self.emitter_id, "emitter_id"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,11 +213,10 @@ class FluidCompletionBudget:
 
 @dataclass(frozen=True, slots=True)
 class VisualFillEffect:
-    """Typed Mission request for visual filling of a receiver alias."""
+    """Typed Mission request for producing a visual fluid emission."""
 
     verification: FluidEffectVerification
     renderer: FluidEffectRenderer
-    receiver_alias: str
     source: FluidSource
     fluid_id: str
     rate_ml_s: float
@@ -185,10 +230,9 @@ class VisualFillEffect:
         if type(self.verification) is not FluidEffectVerification:
             raise TypeError("verification must be an exact FluidEffectVerification")
         if self.verification is not FluidEffectVerification.VISUAL_ONLY:
-            raise ValueError("visual fill effects require verification=visual_only")
+            raise ValueError("visual emission effects require verification=visual_only")
         if type(self.renderer) is not FluidEffectRenderer:
             raise TypeError("renderer must be an exact FluidEffectRenderer")
-        object.__setattr__(self, "receiver_alias", _require_identifier(self.receiver_alias, "receiver_alias"))
         if type(self.source) is not FluidSource:
             raise TypeError("source must be an exact FluidSource")
         if self.renderer is FluidEffectRenderer.VISUALIZATION_OVERLAY and self.source.inherit_velocity:
@@ -239,16 +283,18 @@ class VisualFillEffect:
         return self.fluid_id.removeprefix("fluids.")
 
 
+FluidFillEffect = ConfiguredFluidEffect | VisualFillEffect
+
+
 @dataclass(frozen=True, slots=True)
 class FluidEffectPlan:
     """Digest-pinned public FastSim emitter request."""
 
     operation_id: str
     digest_sha256: str
-    receiver_alias: str
-    receiver_entity_id: str
     request: FluidEmitterRequest
     expected_stop_reason: str
+    configured: bool = False
 
     def __post_init__(self) -> None:
         _require_identifier(self.operation_id, "operation_id")
@@ -256,25 +302,31 @@ class FluidEffectPlan:
             raise ValueError("digest_sha256 must be a lowercase SHA-256 digest")
         if self.operation_id != f"mission-fluid-{self.digest_sha256[:32]}":
             raise ValueError("operation_id does not match digest_sha256")
-        _require_identifier(self.receiver_alias, "receiver_alias")
-        _require_identifier(self.receiver_entity_id, "receiver_entity_id")
         if type(self.request) is not FluidEmitterRequest:
             raise TypeError("request must be an exact FluidEmitterRequest")
-        if self.request.emitter_id != self.operation_id:
-            raise ValueError("request emitter_id does not match operation_id")
-        if self.request.rate_particles_s is not None or self.request.flow_rate_ml_s is None:
-            raise ValueError("visual fill plans require the millilitre flow-rate representation")
-        if self.request.reservoir_id is not None:
-            raise ValueError("visual fill plans cannot bind an implicit reservoir")
-        if self.request.enabled or self.request.trigger != FluidTrigger():
-            raise ValueError("visual fill plans require a disabled manual trigger for capture-gated activation")
+        if type(self.configured) is not bool:
+            raise TypeError("configured must be boolean")
+        if self.request.emitter_id is None:
+            raise ValueError("visual emission plans require a resolved emitter_id")
+        if self.request.enabled:
+            raise ValueError("visual emission plans require a disabled manual trigger for capture-gated activation")
+        if self.request.trigger.mode is not FluidTriggerMode.MANUAL:
+            raise ValueError("visual emission plans require a disabled manual trigger for capture-gated activation")
+        if not self.configured and self.request.trigger != FluidTrigger():
+            raise ValueError("dynamic visual emission plans require the canonical manual trigger")
         limits = (
             self.request.volume_ml is not None,
             self.request.duration_s is not None,
             self.request.particle_count is not None,
         )
+        if self.request.rate_particles_s is not None or self.request.flow_rate_ml_s is None:
+            raise ValueError("visual emission plans require the millilitre flow-rate representation")
+        if self.request.reservoir_id is not None:
+            raise ValueError("visual emission plans cannot bind a reservoir")
         if sum(limits) != 1:
-            raise ValueError("visual fill plans require exactly one completion budget")
+            raise ValueError("visual emission plans require exactly one completion budget")
+        if not self.configured and self.request.emitter_id != self.operation_id:
+            raise ValueError("dynamic request emitter_id does not match operation_id")
         expected_reason = (
             "volume_limit_reached"
             if self.request.volume_ml is not None
@@ -285,6 +337,13 @@ class FluidEffectPlan:
         if self.expected_stop_reason != expected_reason:
             raise ValueError("expected_stop_reason does not match the request completion budget")
 
+    @property
+    def emitter_id(self) -> str:
+        """Return the physical Core emitter identity."""
+
+        assert self.request.emitter_id is not None
+        return self.request.emitter_id
+
 
 @dataclass(frozen=True, slots=True)
 class VisualizationOverlayEffectPlan:
@@ -292,8 +351,6 @@ class VisualizationOverlayEffectPlan:
 
     operation_id: str
     digest_sha256: str
-    receiver_alias: str
-    receiver_entity_id: str
     source_entity_id: str | None
     fluid_label: str
     display_duration_s: float
@@ -304,8 +361,6 @@ class VisualizationOverlayEffectPlan:
             raise ValueError("digest_sha256 must be a lowercase SHA-256 digest")
         if self.operation_id != f"mission-fluid-{self.digest_sha256[:32]}":
             raise ValueError("operation_id does not match digest_sha256")
-        _require_identifier(self.receiver_alias, "receiver_alias")
-        _require_identifier(self.receiver_entity_id, "receiver_entity_id")
         if self.source_entity_id is not None:
             _require_identifier(self.source_entity_id, "source_entity_id")
         _require_identifier(self.fluid_label, "fluid_label")
@@ -327,9 +382,8 @@ class FluidEffectReceipt:
     """Stable terminal evidence for one idempotent visual effect."""
 
     operation_id: str
+    emitter_id: str
     digest_sha256: str
-    receiver_alias: str
-    receiver_entity_id: str
     generation: int
     started_tick: int
     emitted_particles: int
@@ -339,7 +393,7 @@ class FluidEffectReceipt:
 
 @dataclass(frozen=True, slots=True)
 class FluidEffectCleanupOutcome:
-    """Best available physical settlement evidence after an aborted effect."""
+    """Best available non-flowing evidence after an aborted effect."""
 
     attempted: bool
     verified: bool
@@ -351,7 +405,14 @@ class FluidEffectCleanupOutcome:
         if type(self.attempted) is not bool or type(self.verified) is not bool:
             raise TypeError("cleanup attempted and verified flags must be boolean")
         if self.verified and (not self.attempted or type(self.status) is not FluidEmitterStatus):
-            raise ValueError("verified cleanup requires an attempted canonical terminal status")
+            raise ValueError("verified cleanup requires an attempted canonical non-flowing status")
+        if self.verified and (
+            self.status is None
+            or self.status.flowing
+            or self.status.state
+            not in {FluidEmitterState.PAUSED, FluidEmitterState.COMPLETED, FluidEmitterState.STOPPED}
+        ):
+            raise ValueError("verified cleanup status must be paused or terminal and non-flowing")
         if not self.verified and self.status is not None:
             raise ValueError("unverified cleanup cannot carry a trusted terminal status")
         if self.error_type is not None and (type(self.error_type) is not str or not self.error_type):
@@ -400,16 +461,39 @@ class FluidEffectExecutionError(RuntimeError):
         super().__init__(f"{operation_id}: {message}")
 
 
-def decode_visual_fill_effect(value: object, path: str = "special.liquid") -> VisualFillEffect:
-    """Decode the closed authoring schema used by a Mission fill action."""
+def decode_visual_fill_effect(value: object, path: str = "motion") -> FluidFillEffect:
+    """Decode the closed authoring schema used by a Mission FluidMotion."""
 
     raw = _mapping(value, path)
+    _require(raw, {"verification", "renderer"}, path)
+    try:
+        verification = FluidEffectVerification(_string(raw["verification"], f"{path}.verification"))
+    except ValueError as error:
+        raise ConfigurationError(f"{path}.verification", "expected 'visual_only'") from error
+    try:
+        renderer = FluidEffectRenderer(_string(raw["renderer"], f"{path}.renderer"))
+    except ValueError as error:
+        raise ConfigurationError(
+            f"{path}.renderer",
+            "expected 'particle_emitter' or 'visualization_overlay'",
+        ) from error
+    if renderer is FluidEffectRenderer.PARTICLE_EMITTER:
+        _reject_unknown(raw, {"verification", "renderer", "fluid", "emitter"}, path)
+        _require(raw, {"fluid", "emitter"}, path)
+        try:
+            return ConfiguredFluidEffect(
+                verification=verification,
+                renderer=renderer,
+                fluid_id=_string(raw["fluid"], f"{path}.fluid"),
+                emitter_id=_string(raw["emitter"], f"{path}.emitter"),
+            )
+        except (TypeError, ValueError) as error:
+            raise ConfigurationError(path, str(error)) from error
     _reject_unknown(
         raw,
         {
             "verification",
             "renderer",
-            "receiver",
             "source",
             "fluid",
             "rate_ml_s",
@@ -423,23 +507,11 @@ def decode_visual_fill_effect(value: object, path: str = "special.liquid") -> Vi
         },
         path,
     )
-    _require(raw, {"verification", "renderer", "receiver", "source", "fluid", "rate_ml_s"}, path)
-    try:
-        verification = FluidEffectVerification(_string(raw["verification"], f"{path}.verification"))
-    except ValueError as error:
-        raise ConfigurationError(f"{path}.verification", "expected 'visual_only'") from error
-    try:
-        renderer = FluidEffectRenderer(_string(raw["renderer"], f"{path}.renderer"))
-    except ValueError as error:
-        raise ConfigurationError(
-            f"{path}.renderer",
-            "expected 'particle_emitter' or 'visualization_overlay'",
-        ) from error
+    _require(raw, {"source", "fluid", "rate_ml_s"}, path)
     try:
         return VisualFillEffect(
             verification=verification,
             renderer=renderer,
-            receiver_alias=_string(raw["receiver"], f"{path}.receiver"),
             source=_decode_source(raw["source"], f"{path}.source"),
             fluid_id=_string(raw["fluid"], f"{path}.fluid"),
             rate_ml_s=_number(raw["rate_ml_s"], f"{path}.rate_ml_s"),
@@ -457,11 +529,24 @@ def decode_visual_fill_effect(value: object, path: str = "special.liquid") -> Vi
         raise ConfigurationError(path, str(error)) from error
 
 
-def encode_visual_fill_effect(value: VisualFillEffect) -> dict[str, object]:
+def encode_visual_fill_effect(value: FluidFillEffect) -> dict[str, object]:
     """Encode a typed effect into its canonical authoring representation."""
 
+    if type(value) is ConfiguredFluidEffect:
+        return {
+            "verification": value.verification.value,
+            "renderer": value.renderer.value,
+            "fluid": value.fluid_id,
+            "emitter": value.emitter_id,
+        }
     if type(value) is not VisualFillEffect:
-        raise TypeError("value must be an exact VisualFillEffect")
+        raise TypeError("value must be an exact configured or overlay fluid effect")
+    if value.renderer is not FluidEffectRenderer.VISUALIZATION_OVERLAY:
+        raise ValueError("Mission task encoding admits inline fields only for visualization_overlay")
+    return _encode_inline_visual_fill_effect(value)
+
+
+def _encode_inline_visual_fill_effect(value: VisualFillEffect) -> dict[str, object]:
     source: dict[str, object] = {
         "kind": value.source.kind.value,
         "position_m": list(value.source.position_m),
@@ -476,7 +561,6 @@ def encode_visual_fill_effect(value: VisualFillEffect) -> dict[str, object]:
     encoded: dict[str, object] = {
         "verification": value.verification.value,
         "renderer": value.renderer.value,
-        "receiver": value.receiver_alias,
         "source": source,
         "fluid": value.fluid_id,
         "rate_ml_s": value.rate_ml_s,
@@ -511,7 +595,7 @@ def compile_visual_fill_effect(
         raise TypeError("effect must be an exact VisualFillEffect")
     if effect.renderer is not FluidEffectRenderer.PARTICLE_EMITTER:
         raise ValueError("compile_visual_fill_effect requires renderer=particle_emitter")
-    receiver_entity_id, source_entity_id, digest, operation_id = _compile_effect_identity(
+    source_entity_id, digest, operation_id = _compile_effect_identity(
         effect,
         operation_scope=operation_scope,
         entity_aliases=entity_aliases,
@@ -547,11 +631,221 @@ def compile_visual_fill_effect(
     return FluidEffectPlan(
         operation_id=operation_id,
         digest_sha256=digest,
-        receiver_alias=effect.receiver_alias,
-        receiver_entity_id=receiver_entity_id,
         request=request,
         expected_stop_reason=effect.completion.expected_stop_reason,
     )
+
+
+def compile_configured_fluid_effect(
+    effect: ConfiguredFluidEffect,
+    *,
+    operation_scope: str,
+    plan_digest: str,
+    scenario_digest: str,
+    scene: Mapping[str, object],
+) -> FluidEffectPlan:
+    """Bind one Mission Action to a Core-owned locked Scenario emitter."""
+
+    if type(effect) is not ConfiguredFluidEffect:
+        raise TypeError("effect must be an exact ConfiguredFluidEffect")
+    scope = _require_identifier(operation_scope, "operation_scope")
+    if not _SHA256.fullmatch(plan_digest):
+        raise ValueError("plan_digest must be a lowercase SHA-256 digest")
+    if not _SHA256.fullmatch(scenario_digest):
+        raise ValueError("scenario_digest must be a lowercase SHA-256 digest")
+    scene_mapping = _locked_mapping(scene, "scenario.scene")
+    fluids = _locked_mapping(scene_mapping.get("fluids"), "scenario.scene.fluids")
+    fluid_alias = effect.fluid_id.removeprefix("fluids.")
+    fluid = _locked_mapping(
+        fluids.get(fluid_alias),
+        f"scenario.scene.fluids.{fluid_alias}",
+    )
+    if fluid.get("enabled") is not True:
+        raise ValueError(f"configured Mission fluid {effect.fluid_id!r} is not enabled")
+    emitters = _locked_mapping(
+        fluid.get("emitters"),
+        f"scenario.scene.fluids.{fluid_alias}.emitters",
+    )
+    declaration_path = f"scenario.scene.fluids.{fluid_alias}.emitters.{effect.emitter_id}"
+    declaration = _locked_mapping(emitters.get(effect.emitter_id), declaration_path)
+    request = _request_from_locked_declaration(
+        effect,
+        declaration,
+        path=declaration_path,
+    )
+    expected_stop_reason = (
+        "volume_limit_reached"
+        if request.volume_ml is not None
+        else "duration_reached"
+        if request.duration_s is not None
+        else "particle_limit_reached"
+    )
+    digest_payload = {
+        "schema": _DECLARED_EFFECT_SCHEMA,
+        "operation_scope": scope,
+        "plan_digest": plan_digest,
+        "scenario_digest": scenario_digest,
+        "effect": encode_visual_fill_effect(effect),
+        "declaration_sha256": content_digest(declaration),
+        "resolved": {
+            "source_entity_id": None if request.attachment is None else request.attachment.parent,
+        },
+    }
+    canonical = json.dumps(
+        digest_payload,
+        ensure_ascii=True,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    return FluidEffectPlan(
+        operation_id=f"mission-fluid-{digest[:32]}",
+        digest_sha256=digest,
+        request=request,
+        expected_stop_reason=expected_stop_reason,
+        configured=True,
+    )
+
+
+def _request_from_locked_declaration(
+    effect: ConfiguredFluidEffect,
+    declaration: Mapping[str, object],
+    *,
+    path: str,
+) -> FluidEmitterRequest:
+    _locked_exact_fields(declaration, _CONFIGURED_EMITTER_FIELDS, path)
+    flow = _locked_mapping(declaration.get("flow"), f"{path}.flow")
+    limit = _locked_mapping(declaration.get("limit"), f"{path}.limit")
+    trigger = _locked_mapping(declaration.get("trigger"), f"{path}.trigger")
+    _locked_exact_fields(flow, _CONFIGURED_FLOW_FIELDS, f"{path}.flow")
+    _locked_exact_fields(limit, _CONFIGURED_LIMIT_FIELDS, f"{path}.limit")
+    _locked_exact_fields(trigger, _CONFIGURED_TRIGGER_FIELDS, f"{path}.trigger")
+    bind_value = declaration.get("bind")
+    attachment = None
+    if bind_value is not None:
+        bind = _locked_mapping(bind_value, f"{path}.bind")
+        _locked_exact_fields(bind, _CONFIGURED_BIND_FIELDS, f"{path}.bind")
+        parent = _locked_string(bind.get("entity"), f"{path}.bind.entity")
+        link_value = bind.get("link")
+        link_name = None if link_value is None else _locked_string(link_value, f"{path}.bind.link")
+        attachment = FluidAttachment(
+            parent=parent,
+            link_name=link_name,
+            position_m=cast(
+                tuple[float, float, float],
+                _locked_vector(declaration.get("position_m"), 3, f"{path}.position_m"),
+            ),
+            orientation_xyzw=cast(
+                tuple[float, float, float, float],
+                _locked_vector(
+                    declaration.get("orientation_xyzw"),
+                    4,
+                    f"{path}.orientation_xyzw",
+                ),
+            ),
+            direction_local=cast(
+                tuple[float, float, float],
+                _locked_vector(declaration.get("direction"), 3, f"{path}.direction"),
+            ),
+            inherit_velocity=_locked_boolean(
+                declaration.get("inherit_velocity"),
+                f"{path}.inherit_velocity",
+            ),
+        )
+    if declaration.get("enabled") is not False:
+        raise ValueError(f"{path}.enabled must be false for Mission capture-gated activation")
+    if declaration.get("reservoir") is not None:
+        raise ValueError(f"{path}.reservoir is not supported by Mission visual-only emission")
+    mode_value = _locked_string(trigger.get("mode"), f"{path}.trigger.mode")
+    try:
+        trigger_mode = FluidTriggerMode(mode_value)
+    except ValueError:
+        raise ValueError(f"{path}.trigger.mode must be manual") from None
+    if trigger_mode is not FluidTriggerMode.MANUAL:
+        raise ValueError(f"{path}.trigger.mode must be manual")
+    rate_ml_s = _locked_optional_number(flow.get("rate_ml_s"), f"{path}.flow.rate_ml_s")
+    rate_particles_s = _locked_optional_number(
+        flow.get("rate_particles_s"),
+        f"{path}.flow.rate_particles_s",
+    )
+    if rate_ml_s is None or rate_particles_s is not None:
+        raise ValueError(f"{path}.flow must use exactly the rate_ml_s representation")
+    rate_ml_s = _bounded_float(
+        rate_ml_s,
+        f"{path}.flow.rate_ml_s",
+        minimum=0.0,
+        maximum=_MAX_RATE_ML_S,
+        positive=True,
+    )
+    duration_s = _locked_optional_number(limit.get("duration_s"), f"{path}.limit.duration_s")
+    particle_count = _locked_optional_integer(
+        limit.get("particle_count"),
+        f"{path}.limit.particle_count",
+    )
+    volume_ml = _locked_optional_number(limit.get("volume_ml"), f"{path}.limit.volume_ml")
+    try:
+        completion = FluidCompletionBudget(
+            duration_s=duration_s,
+            particle_count=particle_count,
+            volume_ml=volume_ml,
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{path}.limit is invalid for Mission: {error}") from error
+    speed_m_s = _bounded_float(
+        _locked_number(flow.get("speed_m_s"), f"{path}.flow.speed_m_s"),
+        f"{path}.flow.speed_m_s",
+        minimum=0.0,
+        maximum=_MAX_SPEED_M_S,
+    )
+    spread_radius_m = _bounded_float(
+        _locked_number(flow.get("spread_radius_m"), f"{path}.flow.spread_radius_m"),
+        f"{path}.flow.spread_radius_m",
+        minimum=0.0,
+        maximum=_MAX_SPREAD_RADIUS_M,
+    )
+    spray_half_angle_deg = _bounded_float(
+        _locked_number(flow.get("spray_half_angle_deg"), f"{path}.flow.spray_half_angle_deg"),
+        f"{path}.flow.spray_half_angle_deg",
+        minimum=0.0,
+        maximum=90.0,
+    )
+    seed = _locked_integer(declaration.get("seed"), f"{path}.seed")
+    if not -(2**63) <= seed < 2**63:
+        raise ValueError(f"{path}.seed must be a signed 64-bit integer")
+    request = FluidEmitterRequest(
+        emitter_id=effect.emitter_id,
+        fluid_id=effect.fluid_id,
+        position_m=cast(
+            tuple[float, float, float],
+            _locked_vector(declaration.get("position_m"), 3, f"{path}.position_m"),
+        ),
+        direction=cast(
+            tuple[float, float, float],
+            _locked_vector(declaration.get("direction"), 3, f"{path}.direction"),
+        ),
+        attachment=attachment,
+        reservoir_id=None,
+        speed_m_s=speed_m_s,
+        flow_rate_ml_s=rate_ml_s,
+        duration_s=completion.duration_s,
+        particle_count=completion.particle_count,
+        volume_ml=completion.volume_ml,
+        spread_radius_m=spread_radius_m,
+        spray_half_angle_rad=math.radians(spray_half_angle_deg),
+        trigger=FluidTrigger(
+            mode=trigger_mode,
+            start_angle_rad=math.radians(
+                _locked_number(trigger.get("start_angle_deg"), f"{path}.trigger.start_angle_deg")
+            ),
+            stop_angle_rad=math.radians(
+                _locked_number(trigger.get("stop_angle_deg"), f"{path}.trigger.stop_angle_deg")
+            ),
+        ),
+        enabled=False,
+        seed=seed,
+    )
+    return request
 
 
 def compile_visualization_overlay_effect(
@@ -566,7 +860,7 @@ def compile_visualization_overlay_effect(
         raise TypeError("effect must be an exact VisualFillEffect")
     if effect.renderer is not FluidEffectRenderer.VISUALIZATION_OVERLAY:
         raise ValueError("compile_visualization_overlay_effect requires renderer=visualization_overlay")
-    receiver_entity_id, source_entity_id, digest, operation_id = _compile_effect_identity(
+    source_entity_id, digest, operation_id = _compile_effect_identity(
         effect,
         operation_scope=operation_scope,
         entity_aliases=entity_aliases,
@@ -580,8 +874,6 @@ def compile_visualization_overlay_effect(
     return VisualizationOverlayEffectPlan(
         operation_id=operation_id,
         digest_sha256=digest,
-        receiver_alias=effect.receiver_alias,
-        receiver_entity_id=receiver_entity_id,
         source_entity_id=source_entity_id,
         fluid_label=effect.fluid_label,
         display_duration_s=display_duration_s,
@@ -593,20 +885,18 @@ def _compile_effect_identity(
     *,
     operation_scope: str,
     entity_aliases: Mapping[str, str],
-) -> tuple[str, str | None, str, str]:
+) -> tuple[str | None, str, str]:
     scope = _require_identifier(operation_scope, "operation_scope")
     if not isinstance(entity_aliases, Mapping):
         raise TypeError("entity_aliases must be a mapping")
-    receiver_entity_id = _resolve_alias(effect.receiver_alias, entity_aliases)
     source_entity_id = (
         None if effect.source.entity_alias is None else _resolve_alias(effect.source.entity_alias, entity_aliases)
     )
     digest_payload = {
         "schema": _EFFECT_SCHEMA,
         "operation_scope": scope,
-        "effect": encode_visual_fill_effect(effect),
+        "effect": _encode_inline_visual_fill_effect(effect),
         "resolved": {
-            "receiver_entity_id": receiver_entity_id,
             "source_entity_id": source_entity_id,
         },
     }
@@ -618,7 +908,7 @@ def _compile_effect_identity(
         sort_keys=True,
     ).encode("utf-8")
     digest = hashlib.sha256(canonical).hexdigest()
-    return receiver_entity_id, source_entity_id, digest, f"mission-fluid-{digest[:32]}"
+    return source_entity_id, digest, f"mission-fluid-{digest[:32]}"
 
 
 class FluidEffectRunner:
@@ -642,6 +932,7 @@ class FluidEffectRunner:
         )
         self._receipts: dict[str, FluidEffectReceipt] = {}
         self._owned: dict[str, tuple[str, _StatusTracker]] = {}
+        self._configured_generation_high_water: dict[str, int] = {}
 
     async def execute(
         self,
@@ -657,12 +948,12 @@ class FluidEffectRunner:
     ) -> FluidEffectReceipt:
         """Run to verified completion behind a fresh external authorization gate.
 
-        A new deterministic emitter is first reserved in ``PAUSED``. Existing
-        emitters are accepted only when this runner created and continuously
-        tracked their physical identity. A locally owned active emitter is
-        synchronously paused before ``authorize`` is awaited. The authorizer
-        must keep its evidence lease open while synchronously invoking the
-        supplied activation callable.
+        A dynamic plan first reserves a new deterministic emitter in ``PAUSED``.
+        A configured plan instead admits the zero-counter ``PAUSED`` emitter
+        pre-created from the digest-pinned locked Scenario declaration and never
+        calls ``start``. A tracked active retry is synchronously paused before
+        ``authorize`` is awaited. The authorizer must keep its evidence lease
+        open while synchronously invoking the supplied activation callable.
         """
 
         if type(plan) is not FluidEffectPlan:
@@ -693,10 +984,17 @@ class FluidEffectRunner:
         last_clock = start_time
         should_stop = False
         tracker: _StatusTracker | None = None
+        activation_attempted = False
         try:
             try:
-                status = self._service.status(plan.operation_id)
-            except KeyError:
+                status = self._service.status(plan.emitter_id)
+            except KeyError as error:
+                if plan.configured:
+                    raise FluidEffectExecutionError(
+                        FluidEffectErrorCode.SERVICE_FAILURE,
+                        plan.operation_id,
+                        f"configured fluid emitter {plan.emitter_id!r} is missing",
+                    ) from error
                 # A physical checkpoint restore may legitimately remove a
                 # post-checkpoint emitter while this process retains lexical
                 # ownership and receipt state. The service remains authoritative.
@@ -724,29 +1022,64 @@ class FluidEffectRunner:
             else:
                 owned = self._owned.get(plan.operation_id)
                 if owned is None:
-                    should_stop = type(status) is FluidEmitterStatus and status.state in {
-                        FluidEmitterState.ACTIVE,
-                        FluidEmitterState.ARMED,
-                        FluidEmitterState.PAUSED,
-                    }
-                    raise FluidEffectExecutionError(
-                        FluidEffectErrorCode.IDENTITY_MISMATCH,
-                        plan.operation_id,
-                        "an existing fluid emitter is not owned by this Mission runner",
-                    )
-                owned_digest, tracker = owned
-                if owned_digest != plan.digest_sha256:
-                    raise FluidEffectExecutionError(
-                        FluidEffectErrorCode.PLAN_MISMATCH,
-                        plan.operation_id,
-                        "the locally owned emitter has a different effect digest",
-                    )
+                    if not plan.configured:
+                        should_stop = type(status) is FluidEmitterStatus and status.state in {
+                            FluidEmitterState.ACTIVE,
+                            FluidEmitterState.ARMED,
+                            FluidEmitterState.PAUSED,
+                        }
+                        raise FluidEffectExecutionError(
+                            FluidEffectErrorCode.IDENTITY_MISMATCH,
+                            plan.operation_id,
+                            "an existing fluid emitter is not owned by this Mission runner",
+                        )
+                    tracker = _StatusTracker.from_initial(plan, status)
+                    _validate_initial_paused_reservation(plan, status)
+                    high_water = self._configured_generation_high_water.get(plan.operation_id)
+                    if high_water is not None and status.generation <= high_water:
+                        raise FluidEffectExecutionError(
+                            FluidEffectErrorCode.GENERATION_CHANGED,
+                            plan.operation_id,
+                            "configured emitter generation did not advance beyond its high-water mark",
+                        )
+                    self._owned[plan.operation_id] = (plan.digest_sha256, tracker)
+                    self._configured_generation_high_water[plan.operation_id] = status.generation
+                    if cached is not None:
+                        self._receipts.pop(plan.operation_id, None)
+                        cached = None
+                else:
+                    owned_digest, tracker = owned
+                    if owned_digest != plan.digest_sha256:
+                        raise FluidEffectExecutionError(
+                            FluidEffectErrorCode.PLAN_MISMATCH,
+                            plan.operation_id,
+                            "the locally owned emitter has a different effect digest",
+                        )
+                    if plan.configured and status.generation != tracker.generation:
+                        replacement = _StatusTracker.from_initial(plan, status)
+                        high_water = self._configured_generation_high_water.get(
+                            plan.operation_id,
+                            tracker.generation,
+                        )
+                        if status.generation <= high_water:
+                            raise FluidEffectExecutionError(
+                                FluidEffectErrorCode.GENERATION_CHANGED,
+                                plan.operation_id,
+                                "configured emitter generation regressed below its high-water mark",
+                            )
+                        _validate_initial_paused_reservation(plan, status)
+                        tracker = replacement
+                        self._owned[plan.operation_id] = (plan.digest_sha256, tracker)
+                        self._configured_generation_high_water[plan.operation_id] = status.generation
+                        self._receipts.pop(plan.operation_id, None)
+                        cached = None
+                    else:
+                        tracker.observe(plan, status)
                 should_stop = True
-                tracker.observe(plan, status)
 
                 if status.state is FluidEmitterState.ACTIVE:
                     try:
-                        paused = self._service.set_enabled(plan.operation_id, False)
+                        paused = self._service.set_enabled(plan.emitter_id, False)
                     except Exception as error:
                         raise FluidEffectExecutionError(
                             FluidEffectErrorCode.SERVICE_FAILURE,
@@ -762,7 +1095,7 @@ class FluidEffectRunner:
                     raise FluidEffectExecutionError(
                         FluidEffectErrorCode.INVALID_STATUS,
                         plan.operation_id,
-                        "a manual visual fill emitter cannot be armed",
+                        "a manual visual emission emitter cannot be armed",
                     )
 
             assert tracker is not None
@@ -771,7 +1104,7 @@ class FluidEffectRunner:
             activated_status: FluidEmitterStatus | None = None
 
             def activate(expected_generation: int) -> FluidEmitterStatus:
-                nonlocal activation_called, activated_status
+                nonlocal activation_attempted, activation_called, activated_status, tracker
                 if activation_called:
                     raise FluidEffectExecutionError(
                         FluidEffectErrorCode.INVALID_STATUS,
@@ -783,7 +1116,7 @@ class FluidEffectRunner:
                     raise FluidEffectExecutionError(
                         FluidEffectErrorCode.INVALID_STATUS,
                         plan.operation_id,
-                        "only a paused visual fill emitter can be capture-gated",
+                        "only a paused visual emission emitter can be capture-gated",
                     )
                 if type(expected_generation) is not int or expected_generation < 0:
                     raise FluidEffectExecutionError(
@@ -797,14 +1130,31 @@ class FluidEffectRunner:
                         plan.operation_id,
                         "the capture generation differs from the paused fluid emitter",
                     )
+                activation_attempted = True
                 try:
-                    activated = self._service.set_enabled(plan.operation_id, True)
+                    activated = self._service.set_enabled(plan.emitter_id, True)
                 except Exception as error:
                     raise FluidEffectExecutionError(
                         FluidEffectErrorCode.SERVICE_FAILURE,
                         plan.operation_id,
                         f"fluid emitter activation failed: {error}",
                     ) from error
+                _validate_status_shape(plan, activated)
+                if activated.generation != prepared.generation and plan.configured:
+                    tracker = _StatusTracker.from_initial(plan, activated)
+                    high_water = self._configured_generation_high_water.get(
+                        plan.operation_id,
+                        prepared.generation,
+                    )
+                    if activated.generation > high_water:
+                        self._owned[plan.operation_id] = (plan.digest_sha256, tracker)
+                        self._configured_generation_high_water[plan.operation_id] = activated.generation
+                    raise FluidEffectExecutionError(
+                        FluidEffectErrorCode.GENERATION_CHANGED,
+                        plan.operation_id,
+                        "configured emitter generation changed during capture-gated activation",
+                    )
+                assert tracker is not None
                 tracker.observe(plan, activated)
                 _validate_activation_transition(plan, prepared, activated)
                 activated_status = activated
@@ -904,7 +1254,7 @@ class FluidEffectRunner:
                     )
                 last_clock = observed_at
                 try:
-                    status = self._service.status(plan.operation_id)
+                    status = self._service.status(plan.emitter_id)
                 except Exception as error:
                     raise FluidEffectExecutionError(
                         FluidEffectErrorCode.SERVICE_FAILURE,
@@ -925,13 +1275,24 @@ class FluidEffectRunner:
                     )
         except BaseException as error:
             outcome = (
-                self._stop_after_failure(plan, tracker, error)
+                self._pause_configured_after_failure(
+                    plan,
+                    tracker,
+                    error,
+                    activation_attempted=activation_attempted,
+                )
+                if should_stop and plan.configured
+                else self._stop_after_failure(plan, tracker, error)
                 if should_stop
                 else FluidEffectCleanupOutcome(
                     attempted=False,
                     verified=False,
-                    error_type="not_locally_owned",
-                    message="Mission did not stop an emitter without local ownership",
+                    error_type="identity_unverified" if plan.configured else "not_locally_owned",
+                    message=(
+                        "Mission did not mutate a configured emitter without trusted identity"
+                        if plan.configured
+                        else "Mission did not stop an emitter without local ownership"
+                    ),
                 )
             )
             if on_cleanup is not None:
@@ -943,6 +1304,117 @@ class FluidEffectRunner:
                         f"{type(callback_error).__name__}: {callback_error}"
                     )
             raise
+
+    def _pause_configured_after_failure(
+        self,
+        plan: FluidEffectPlan,
+        tracker: _StatusTracker | None,
+        original: BaseException,
+        *,
+        activation_attempted: bool,
+    ) -> FluidEffectCleanupOutcome:
+        if tracker is None:
+            return FluidEffectCleanupOutcome(
+                attempted=False,
+                verified=False,
+                error_type="identity_unverified",
+                message="Mission did not mutate a configured emitter without tracked identity",
+            )
+        try:
+            status = self._service.status(plan.emitter_id)
+        except BaseException as status_error:
+            original.add_note(f"configured fluid emitter cleanup status also failed: {status_error}")
+            return FluidEffectCleanupOutcome(
+                attempted=True,
+                verified=False,
+                error_type=type(status_error).__name__,
+                message=(str(status_error) or type(status_error).__name__).replace("\x00", "\\0")[:1024],
+            )
+        try:
+            tracker.observe(plan, status)
+        except FluidEffectExecutionError as status_error:
+            if not (activation_attempted and status_error.code is FluidEffectErrorCode.GENERATION_CHANGED):
+                original.add_note(f"configured fluid emitter cleanup identity also failed: {status_error}")
+                return FluidEffectCleanupOutcome(
+                    attempted=True,
+                    verified=False,
+                    error_type=type(status_error).__name__,
+                    message=(str(status_error) or type(status_error).__name__).replace("\x00", "\\0")[:1024],
+                )
+            try:
+                tracker = _StatusTracker.from_initial(plan, status)
+                high_water = self._configured_generation_high_water.get(plan.operation_id, -1)
+                if status.generation > high_water:
+                    self._owned[plan.operation_id] = (plan.digest_sha256, tracker)
+                    self._configured_generation_high_water[plan.operation_id] = status.generation
+            except BaseException as replacement_error:
+                original.add_note(
+                    f"configured fluid emitter cleanup replacement identity also failed: {replacement_error}"
+                )
+                return FluidEffectCleanupOutcome(
+                    attempted=True,
+                    verified=False,
+                    error_type=type(replacement_error).__name__,
+                    message=(str(replacement_error) or type(replacement_error).__name__).replace("\x00", "\\0")[:1024],
+                )
+        if status.state in {FluidEmitterState.PAUSED, FluidEmitterState.COMPLETED, FluidEmitterState.STOPPED}:
+            return FluidEffectCleanupOutcome(attempted=True, verified=True, status=status)
+        pause_error: BaseException | None = None
+        try:
+            paused = self._service.set_enabled(plan.emitter_id, False)
+            tracker.observe(plan, paused)
+        except BaseException as error:
+            pause_error = error
+            original.add_note(f"configured fluid emitter pause also failed: {error}")
+            try:
+                paused = self._service.status(plan.emitter_id)
+                tracker.observe(plan, paused)
+            except BaseException as reconcile_error:
+                original.add_note(f"configured fluid emitter pause reconciliation also failed: {reconcile_error}")
+                return FluidEffectCleanupOutcome(
+                    attempted=True,
+                    verified=False,
+                    error_type=type(reconcile_error).__name__,
+                    message=(str(reconcile_error) or type(reconcile_error).__name__).replace("\x00", "\\0")[:1024],
+                )
+        if paused.state is FluidEmitterState.PAUSED:
+            _validate_pause_transition(plan, status, paused)
+            return FluidEffectCleanupOutcome(attempted=True, verified=True, status=paused)
+        if paused.state in {FluidEmitterState.COMPLETED, FluidEmitterState.STOPPED} and not paused.flowing:
+            return FluidEffectCleanupOutcome(attempted=True, verified=True, status=paused)
+        if paused.state is not FluidEmitterState.ACTIVE or not paused.flowing:
+            invalid = FluidEffectExecutionError(
+                FluidEffectErrorCode.INVALID_STATUS,
+                plan.operation_id,
+                "configured fluid emitter pause did not return a paused or terminal state",
+            )
+            original.add_note(f"configured fluid emitter pause validation also failed: {invalid}")
+            return FluidEffectCleanupOutcome(
+                attempted=True,
+                verified=False,
+                error_type=type(invalid).__name__,
+                message=str(invalid).replace("\x00", "\\0")[:1024],
+            )
+        if pause_error is None:
+            original.add_note("configured fluid emitter remained active after pause")
+        try:
+            stopped = self._service.stop(plan.emitter_id)
+            tracker.observe(plan, stopped)
+            if stopped.state not in {FluidEmitterState.COMPLETED, FluidEmitterState.STOPPED} or stopped.flowing:
+                raise FluidEffectExecutionError(
+                    FluidEffectErrorCode.INVALID_STATUS,
+                    plan.operation_id,
+                    "configured fluid emitter containment stop was not terminal and non-flowing",
+                )
+        except BaseException as stop_error:
+            original.add_note(f"configured fluid emitter containment stop also failed: {stop_error}")
+            return FluidEffectCleanupOutcome(
+                attempted=True,
+                verified=False,
+                error_type=type(stop_error).__name__,
+                message=(str(stop_error) or type(stop_error).__name__).replace("\x00", "\\0")[:1024],
+            )
+        return FluidEffectCleanupOutcome(attempted=True, verified=True, status=stopped)
 
     def _clock_now(self, operation_id: str) -> float:
         try:
@@ -968,7 +1440,7 @@ class FluidEffectRunner:
         original: BaseException,
     ) -> FluidEffectCleanupOutcome:
         try:
-            status = self._service.stop(plan.operation_id)
+            status = self._service.stop(plan.emitter_id)
             _validate_status_shape(plan, status)
             if tracker is not None:
                 tracker.observe(plan, status)
@@ -1058,9 +1530,8 @@ class _StatusTracker:
         _validate_terminal_budget(plan, status)
         return FluidEffectReceipt(
             operation_id=plan.operation_id,
+            emitter_id=plan.emitter_id,
             digest_sha256=plan.digest_sha256,
-            receiver_alias=plan.receiver_alias,
-            receiver_entity_id=plan.receiver_entity_id,
             generation=status.generation,
             started_tick=status.started_tick,
             emitted_particles=status.emitted_particles,
@@ -1076,7 +1547,7 @@ def _validate_status_shape(plan: FluidEffectPlan, status: FluidEmitterStatus) ->
             plan.operation_id,
             "fluid service returned a non-canonical FluidEmitterStatus",
         )
-    if status.emitter_id != plan.operation_id or status.fluid_id != plan.request.fluid_id:
+    if status.emitter_id != plan.emitter_id or status.fluid_id != plan.request.fluid_id:
         raise FluidEffectExecutionError(
             FluidEffectErrorCode.IDENTITY_MISMATCH,
             plan.operation_id,
@@ -1086,7 +1557,7 @@ def _validate_status_shape(plan: FluidEffectPlan, status: FluidEmitterStatus) ->
         raise FluidEffectExecutionError(
             FluidEffectErrorCode.IDENTITY_MISMATCH,
             plan.operation_id,
-            "visual fill effects do not admit a reservoir-bound status",
+            "visual emission effects do not admit a reservoir-bound status",
         )
     integers = (status.generation, status.started_tick, status.emitted_particles, status.reserved_particles)
     if any(type(item) is not int or item < 0 for item in integers) or status.reserved_particles == 0:
@@ -1139,7 +1610,7 @@ def _validate_status_shape(plan: FluidEffectPlan, status: FluidEmitterStatus) ->
         raise FluidEffectExecutionError(
             FluidEffectErrorCode.INVALID_STATUS,
             plan.operation_id,
-            "a manual visual fill emitter unexpectedly entered the armed state",
+            "a manual visual emission emitter unexpectedly entered the armed state",
         )
     if status.stop_reason is not None and (type(status.stop_reason) is not str or not status.stop_reason):
         raise FluidEffectExecutionError(
@@ -1184,21 +1655,17 @@ def _validate_pause_transition(
         active.generation,
         active.started_tick,
         active.reserved_particles,
-        active.emitted_particles,
-        active.emitted_volume_ml,
     )
     after_identity = (
         paused.generation,
         paused.started_tick,
         paused.reserved_particles,
-        paused.emitted_particles,
-        paused.emitted_volume_ml,
     )
     if after_identity != before_identity:
         raise FluidEffectExecutionError(
             FluidEffectErrorCode.IDENTITY_MISMATCH,
             plan.operation_id,
-            "synchronous pause changed emitter identity or cumulative counters",
+            "synchronous pause changed emitter generation or reservation identity",
         )
 
 
@@ -1309,6 +1776,63 @@ def _decode_source(value: object, path: str) -> FluidSource:
         )
     except (TypeError, ValueError) as error:
         raise ConfigurationError(path, str(error)) from error
+
+
+def _locked_mapping(value: object, path: str) -> Mapping[str, object]:
+    if not isinstance(value, Mapping) or any(type(key) is not str for key in value):
+        raise ValueError(f"{path} must be a locked mapping with string keys")
+    return cast(Mapping[str, object], value)
+
+
+def _locked_exact_fields(value: Mapping[str, object], expected: frozenset[str], path: str) -> None:
+    actual = frozenset(value)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        unknown = sorted(actual - expected)
+        details: list[str] = []
+        if missing:
+            details.append("missing " + ", ".join(repr(item) for item in missing))
+        if unknown:
+            details.append("unknown " + ", ".join(repr(item) for item in unknown))
+        raise ValueError(f"{path} has a non-canonical field set ({'; '.join(details)})")
+
+
+def _locked_string(value: object, path: str) -> str:
+    if type(value) is not str or not value:
+        raise ValueError(f"{path} must be a non-empty string")
+    return value
+
+
+def _locked_boolean(value: object, path: str) -> bool:
+    if type(value) is not bool:
+        raise ValueError(f"{path} must be boolean")
+    return value
+
+
+def _locked_number(value: object, path: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ValueError(f"{path} must be a finite number")
+    return float(value)
+
+
+def _locked_optional_number(value: object, path: str) -> float | None:
+    return None if value is None else _locked_number(value, path)
+
+
+def _locked_integer(value: object, path: str) -> int:
+    if type(value) is not int:
+        raise ValueError(f"{path} must be an integer")
+    return value
+
+
+def _locked_optional_integer(value: object, path: str) -> int | None:
+    return None if value is None else _locked_integer(value, path)
+
+
+def _locked_vector(value: object, width: int, path: str) -> tuple[float, ...]:
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence) or len(value) != width:
+        raise ValueError(f"{path} must contain {width} finite numbers")
+    return tuple(_locked_number(item, f"{path}[{index}]") for index, item in enumerate(value))
 
 
 def _mapping(value: object, path: str) -> Mapping[str, object]:
@@ -1476,6 +2000,7 @@ def _resolve_alias(alias: str, entity_aliases: Mapping[str, str]) -> str:
 
 __all__ = [
     "AsyncioFluidEffectClock",
+    "ConfiguredFluidEffect",
     "FluidCompletionBudget",
     "FluidEffectCleanupOutcome",
     "FluidEffectClock",
@@ -1487,10 +2012,12 @@ __all__ = [
     "FluidEffectRunner",
     "FluidEffectVerification",
     "FluidEmitterPort",
+    "FluidFillEffect",
     "FluidSource",
     "FluidSourceKind",
     "VisualFillEffect",
     "VisualizationOverlayEffectPlan",
+    "compile_configured_fluid_effect",
     "compile_visual_fill_effect",
     "compile_visualization_overlay_effect",
     "decode_visual_fill_effect",

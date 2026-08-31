@@ -35,12 +35,13 @@ class ActionConfig:
         if not self.motion_list:
             raise ValueError("Action motion_list must not be empty")
         from fastsim_plugin_mission.task.motions.models import (
+            FluidMotion,
             JointMotion,
             NavigationMotion,
             PoseMotion,
         )
 
-        motion_types = (PoseMotion, JointMotion, NavigationMotion)
+        motion_types = (PoseMotion, JointMotion, NavigationMotion, FluidMotion)
         if any(not isinstance(motion, motion_types) for motion in self.motion_list):
             raise TypeError("Action motion_list contains an unsupported Motion DTO")
         motion_names = [motion.name for motion in self.motion_list]

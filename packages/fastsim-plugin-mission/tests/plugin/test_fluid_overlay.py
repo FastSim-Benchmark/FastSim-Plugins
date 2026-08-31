@@ -105,7 +105,6 @@ def _effect() -> VisualFillEffect:
     return VisualFillEffect(
         verification=FluidEffectVerification.VISUAL_ONLY,
         renderer=FluidEffectRenderer.VISUALIZATION_OVERLAY,
-        receiver_alias="cup",
         source=FluidSource(
             kind=FluidSourceKind.ENTITY,
             entity_alias="faucet",
@@ -124,21 +123,21 @@ def _effect() -> VisualFillEffect:
 
 def _capture() -> MissionFluidCaptureEvidence:
     return MissionFluidCaptureEvidence(
-        capture_id="capture-fill",
+        capture_id="capture-fluid",
         run_id="run-fill",
         generation=4,
         sim_tick=20,
-        attachment_revision=7,
-        attachment_id="attachment-cup",
-        robot_entity_id="robots.mobile_manipulator",
-        receiver_entity_id="objects.cup",
         source_entity_id="objects.faucet",
         source_link_name=None,
         source_frame_id="frame.objects.faucet",
     )
 
 
-def _acquire(*, timeline: list[str] | None = None):
+def _acquire(
+    *,
+    evidence: MissionFluidCaptureEvidence | None = None,
+    timeline: list[str] | None = None,
+):
     async def acquire() -> MissionFluidAuthorization:
         if timeline is not None:
             timeline.append("capture.acquired")
@@ -147,7 +146,7 @@ def _acquire(*, timeline: list[str] | None = None):
             if timeline is not None:
                 timeline.append("capture.closed")
 
-        return MissionFluidAuthorization(evidence=_capture(), close=close)
+        return MissionFluidAuthorization(evidence=_capture() if evidence is None else evidence, close=close)
 
     return acquire
 
@@ -170,6 +169,7 @@ async def _execute(tail: MissionVisualizationOverlayTail):
     effect = _effect()
     return await tail.execute(
         _admission(effect),
+        motion_ordinal=2,
         acquire_authorization=_acquire(),
     )
 
@@ -177,15 +177,17 @@ async def _execute(tail: MissionVisualizationOverlayTail):
 def _admission(
     effect: VisualFillEffect | None = None,
     *,
-    operation_scope: str = "run-fill:mission:0004:fill-cup",
+    motion_name: str = "dispense",
+    operation_scope: str = "run-fill:mission:0004:emit-water",
     timeout_s: float = 1.0,
 ) -> MissionVisualizationOverlayAdmission:
     return admit_visualization_overlay_effect(
         _effect() if effect is None else effect,
-        action_name="fill-cup",
+        action_name="emit-water",
         action_ordinal=4,
+        motion_name=motion_name,
         operation_scope=operation_scope,
-        entity_aliases={"cup": "objects.cup", "faucet": "objects.faucet"},
+        entity_aliases={"faucet": "objects.faucet"},
         timeout_s=timeout_s,
     )
 
@@ -210,23 +212,24 @@ async def test_overlay_publishes_holds_and_clears_strict_public_visual_evidence(
     identity_fields = (
         "renderer",
         "evidence_mode",
+        "motion",
+        "ordinal",
         "operation_id",
         "request_sha256",
         "fluid_label",
-        "receiver_entity_id",
         "source_entity_id",
         "source_frame_id",
         "capture_id",
         "capture_run_id",
         "capture_generation",
         "capture_sim_tick",
-        "attachment_revision",
-        "attachment_id",
     )
     for field_name in identity_fields:
         assert requested[field_name] == started[field_name] == settled[field_name]
     assert settled["renderer"] == "visualization_overlay"
     assert settled["evidence_mode"] == "visualization_overlay"
+    assert settled["motion"] == "dispense"
+    assert settled["ordinal"] == 2
     assert settled["fluid_label"] == "water"
     assert settled["claims_particle_state"] is False
     assert settled["claims_reservoir_state"] is False
@@ -242,7 +245,17 @@ async def test_overlay_publishes_holds_and_clears_strict_public_visual_evidence(
     assert settled["overlay_clear_generation"] == 4
     assert settled["overlay_clear_sim_tick"] == 22
     assert settled["overlay_clear_cleared_count"] == 1
-    forbidden = {"emitted_particles", "emitted_volume_ml", "reservoir_id", "received_volume_ml"}
+    forbidden = {
+        "attachment_id",
+        "attachment_revision",
+        "emitted_particles",
+        "emitted_volume_ml",
+        "received_volume_ml",
+        "receiver_alias",
+        "receiver_entity_id",
+        "reservoir_id",
+        "robot_entity_id",
+    }
     assert all(not forbidden.intersection(payload) for _, payload in events)
 
     primitives, event_id, expected_generation, publish_deadline = backend.published[0]
@@ -276,6 +289,7 @@ async def test_overlay_execution_reuses_the_admitted_plan_without_recompiling(mo
 
     receipt = await _tail(backend, [], clock=_Clock()).execute(
         admission,
+        motion_ordinal=2,
         acquire_authorization=_acquire(),
     )
 
@@ -302,6 +316,8 @@ async def test_overlay_rejects_lossy_publish_and_still_clears_the_exact_key() ->
     assert caught.value.code is VisualizationOverlayErrorCode.INVALID_RECEIPT
     assert len(backend.cleared) == 1
     assert events[-1][0] == "mission.liquid.failed"
+    assert events[-1][1]["motion"] == "dispense"
+    assert events[-1][1]["ordinal"] == 2
     assert events[-1][1]["cleanup_verified"] is True
     assert events[-1][1]["overlay_publish_dropped_count"] == 1
     assert events[-1][1]["overlay_clear_cleared_count"] == 0
@@ -319,8 +335,9 @@ async def test_overlay_spray_angle_expands_the_bounded_point_stream() -> None:
     await straight_tail.execute(
         _admission(
             straight_effect,
-            operation_scope="run-fill:mission:0004:fill-cup-straight",
+            operation_scope="run-fill:mission:0004:emit-water-straight",
         ),
+        motion_ordinal=2,
         acquire_authorization=_acquire(),
     )
 
@@ -330,6 +347,28 @@ async def test_overlay_spray_angle_expands_the_bounded_point_stream() -> None:
     straight_radius = (straight_points[-1][0] ** 2 + straight_points[-1][1] ** 2) ** 0.5
     assert spread_radius > straight_radius
     assert spread_radius <= 1.0
+
+
+@pytest.mark.asyncio
+async def test_overlay_rejects_capture_for_a_different_source_without_publishing() -> None:
+    backend = _VisualizationBackend()
+    events: list[tuple[str, dict[str, object]]] = []
+    timeline: list[str] = []
+
+    with pytest.raises(ValueError, match="capture source differs"):
+        await _tail(backend, events, clock=_Clock()).execute(
+            _admission(),
+            motion_ordinal=2,
+            acquire_authorization=_acquire(
+                evidence=replace(_capture(), source_entity_id="objects.other_faucet"),
+                timeline=timeline,
+            ),
+        )
+
+    assert backend.published == []
+    assert backend.cleared == []
+    assert timeline == ["capture.acquired", "capture.closed"]
+    assert events[-1][0] == "mission.liquid.failed"
 
 
 @pytest.mark.asyncio
@@ -361,6 +400,8 @@ async def test_overlay_rejects_impossible_multi_clear_after_publish_failure() ->
     assert caught.value.code is VisualizationOverlayErrorCode.SERVICE_FAILURE
     assert len(backend.cleared) == 1
     assert events[-1][0] == "mission.liquid.settlement_unknown"
+    assert events[-1][1]["motion"] == "dispense"
+    assert events[-1][1]["ordinal"] == 2
     assert events[-1][1]["cleanup_verified"] is False
     assert "overlay_clear_cleared_count" not in events[-1][1]
 
@@ -426,3 +467,29 @@ def test_overlay_requires_both_public_visualization_ports() -> None:
             SimpleNamespace(publish=lambda *args, **kwargs: None),
             lambda topic, payload: (topic, payload),
         )
+
+
+@pytest.mark.parametrize("motion_name", ["", " "])
+def test_overlay_admission_requires_a_non_empty_motion_name(motion_name: str) -> None:
+    with pytest.raises(ValueError, match="motion_name must be a non-empty string"):
+        _admission(motion_name=motion_name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("motion_ordinal", [0, True])
+async def test_overlay_execution_requires_a_positive_integer_motion_ordinal(
+    motion_ordinal: int,
+) -> None:
+    backend = _VisualizationBackend()
+    events: list[tuple[str, dict[str, object]]] = []
+
+    with pytest.raises(ValueError, match="motion_ordinal must be a positive integer"):
+        await _tail(backend, events, clock=_Clock()).execute(
+            _admission(),
+            motion_ordinal=motion_ordinal,
+            acquire_authorization=_acquire(),
+        )
+
+    assert backend.published == []
+    assert backend.cleared == []
+    assert events == []

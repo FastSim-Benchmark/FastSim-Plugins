@@ -439,3 +439,93 @@ Superseded by D032.
 - 影响：新接入使用 Task 层 solver composition value 创建 `TaskExecution`，并由
   Simulator adapter 实现 Task planning snapshot。session/backend 创建、取消、
   错误转译和逆序幂等清理全部是内部职责。
+
+## D034 — Extend Motion with an ordered fluid execution step
+
+- Decision: Mission's Motion algebra represents ordered executable Task steps,
+  not only commanded kinematic target shapes. Add the closed `fluid`
+  discriminator and `FluidMotion` DTO. This supersedes only D032's closed
+  three-value Motion-kind set; D032's separation of kinematic target shape from
+  solver routing remains in force for `pose`, `joints`, and `navigation`.
+- Decision: The `fill` Action recipe is exactly
+  `pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`. The required
+  `fill` Pose remains the positioning command, while `dispense` is an explicit
+  ordered operation rather than an Action-level tail. Other Action definitions
+  reject `FluidMotion` unless their closed recipe explicitly includes it.
+- Decision: `FluidMotion` has no `arm`, `solver_profile`, or `attachment`; the
+  strict external codec rejects all three fields because dispensing submits no
+  kinematic target and cannot change attachment state. Within the closed `fill`
+  recipe, the required preceding `fill` Pose supplies the arm-bearing execution
+  context from which the FastSim adapter derives its internal target for a fresh
+  static source identity/frame capture.
+- Decision: The serialized `fluid` Motion is flat: its typed effect fields are
+  siblings of `kind`. The Python DTO instead contains one closed
+  `effect` value so renderer-specific validation and execution remain reusable.
+  A configured `particle_emitter` effect carries only `fluid` and `emitter`
+  references after the common `verification` and `renderer` fields. Its outlet
+  source, flow, seed, and finite completion limit come
+  from the matching Core-owned locked
+  `scenario.scene.fluids.<fluid>.emitters.<emitter>` declaration. Mission pins
+  that declaration during admission and controls the Core-created emitter only
+  behind a fresh static source capture; the emitter `bind` names the outlet
+  source, not a receiver. Mission does not duplicate the declaration or create
+  a second emitter. The `visualization_overlay` variant remains a closed inline
+  visual emission with an optional source. Neither renderer associates a
+  receiver or guarantees where the emitted fluid lands. The former `receiver`
+  field is outside both closed schemas and is rejected.
+- Decision: A configured effect's `emitter` value is the ID of its locked Core
+  declaration, not a trigger time. That declaration stays disabled with
+  `trigger.mode: manual`; reaching the ordered `dispense` Motion is the trigger
+  for Mission to call `set_enabled(true)`. A time-bounded emission declares
+  `limit.duration_s` in Core, while volume and particle limits are the other
+  admitted mutually exclusive completion bounds.
+- Basis: Positioning, dispensing, and retreating have distinct completion and
+  evidence boundaries. Making dispensing a named Motion removes the hidden
+  `special.liquid`/`motion.name == "fill"` coupling while preserving the required
+  positioning Pose and Core's ownership of physical fluid configuration. The
+  upper-level `fill` composition does not turn FluidMotion into container or
+  received-volume evidence.
+- Impact: This is an authorized breaking V1 schema and Python API change.
+  `special.liquid` is removed rather than retained as an alias; producers,
+  adapters, examples, and evidence tests migrate atomically. FastSim's Mission
+  adapter executes `FluidMotion`, while runtimes without a fluid Motion adapter
+  reject it before executing any Task step.
+
+## D034 — 用有序流体执行步骤扩展 Motion
+
+- 决策：Mission 的 Motion 代数表示 Task 中有序、可执行的步骤，而不只表示运动学
+  命令的目标形态。新增封闭判别值 `fluid` 和 `FluidMotion` DTO。本决策仅取代
+  D032 关于 Motion kind 只有三个取值的封闭集合；对于 `pose`、`joints` 和
+  `navigation`，D032 中“运动学目标形态与 solver 路由分离”的约束仍然有效。
+- 决策：`fill` Action 的 recipe 固定为
+  `pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`。必需的 `fill`
+  Pose 继续负责定位，`dispense` 则是显式的有序操作，而不是 Action 层 tail。除非
+  其他 Action 的封闭 recipe 明确包含 `FluidMotion`，否则一律拒绝它。
+- 决策：`FluidMotion` 没有 `arm`、`solver_profile` 或 `attachment`；dispense 不提交
+  运动学 target，也不能改变 attachment 状态，因此严格外部 codec 必须拒绝这三个字段。
+  在封闭的 `fill` recipe 内，必需且先执行的 `fill` Pose 提供带 arm 的执行上下文，
+  FastSim adapter 从中派生 fresh static source identity/frame capture 使用的内部 target。
+- 决策：序列化的 `fluid` Motion 使用扁平结构，其 typed effect 字段与 `kind`
+  同级；Python DTO 内部则持有一个封闭的 `effect` value，以复用各 renderer
+  的校验与执行逻辑。configured `particle_emitter` effect 除通用的
+  `verification` 和 `renderer` 外，只携带 `fluid` 和 `emitter` 引用；outlet source、
+  flow、seed 和有限 completion limit 均来自
+  对应、由 Core 持有的 locked
+  `scenario.scene.fluids.<fluid>.emitters.<emitter>` 声明。Mission 在 admission
+  阶段固定该声明，并且只在 fresh static source capture 后控制由 Core 创建的
+  emitter；emitter `bind` 描述的是出口 source，不是 receiver。Mission 不复制该声明，
+  也不创建第二个 emitter。`visualization_overlay` variant 仍是带可选 source 的封闭
+  inline visual emission。两种 renderer 都不关联 receiver，也不保证流体落点；旧
+  `receiver` 字段位于两种封闭 schema 之外，必须拒绝。
+- 决策：configured effect 的 `emitter` 值是 Core locked declaration 的 ID，不是触发
+  时间。该声明保持 disabled 且 `trigger.mode: manual`；执行到有序的 `dispense` Motion
+  才触发 Mission 调用 `set_enabled(true)`。按时间结束的出液在 Core 中声明
+  `limit.duration_s`，volume 与 particle limit 是另外两种互斥的 completion bound。
+- 依据：定位、dispense 和 retreat 具有不同的完成与证据边界。把 dispense 建模为
+  具名 Motion，既消除了 `special.liquid` 与 `motion.name == "fill"` 的隐藏耦合，
+  又保留必需的定位 Pose 以及 Core 对物理流体配置的所有权。上层 `fill` 组合不会让
+  FluidMotion 成为容器关联或接收体积证据。
+- 影响：这是已授权的 V1 schema 与 Python API 破坏性变更。
+  `special.liquid` 直接删除，不保留为别名；配置生产方、adapter、示例和证据测试
+  必须原子迁移。FastSim 的 Mission adapter 执行 `FluidMotion`；没有 fluid Motion
+  adapter 的 runtime 必须在执行任何 Task 步骤前拒绝它。

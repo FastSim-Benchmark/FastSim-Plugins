@@ -69,6 +69,16 @@ class ArmLockedJointStateProvider(Protocol):
 
 
 @runtime_checkable
+class ArmLockedJointStateConsumer(Protocol):
+    """Optional runtime update seam for backend fixed-kinematics state."""
+
+    def apply_locked_joint_positions(
+        self,
+        positions: tuple[tuple[str, float], ...],
+    ) -> bool: ...
+
+
+@runtime_checkable
 class ArmKinematics(Protocol):
     def solve_ik(self, request: IkRequest) -> IkResult: ...
 

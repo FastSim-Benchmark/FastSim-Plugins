@@ -16,11 +16,11 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
     assert manifest["schema"] == "fastsim-component/2"
     assert manifest["id"] == "plugin://fastsim/mission"
-    assert manifest["version"] == "0.1.12"
+    assert manifest["version"] == "0.1.13"
     assert manifest["semantics"]["plugin"]["role"] == "control_producer"
     runtime = manifest["semantics"]["plugin"]["runtime"]
     assert runtime["distribution"] == "fastsim-plugin-mission"
-    assert runtime["distribution_version"] == "0.1.12"
+    assert runtime["distribution_version"] == "0.1.13"
     assert runtime["entry_point"] == "fastsim.mission"
     assert runtime["value"] == "fastsim_plugin_mission.factory:plugin_factory"
     assert "floor" not in manifest["config_schema"]["properties"]
@@ -38,9 +38,9 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
 def test_distribution_publishes_navigation_extra_and_only_core_entry_points() -> None:
     project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.1.12"
+    assert project["project"]["version"] == "0.1.13"
     assert project["project"]["dependencies"] == [
-        "fastsim>=0.1.0a20,<0.2",
+        "fastsim>=0.1.0a21,<0.2",
         "fastsim-control-producer-kit>=0.2.8,<0.3",
         "PyYAML>=6.0,<7",
     ]
@@ -51,7 +51,7 @@ def test_distribution_publishes_navigation_extra_and_only_core_entry_points() ->
     }
 
 
-def test_catalog_preserves_released_manifests_and_publishes_0_1_12() -> None:
+def test_catalog_preserves_released_manifests_and_publishes_0_1_13() -> None:
     catalog = PROJECT_ROOT / "src" / "fastsim_plugin_mission" / "catalog"
     legacy_digest = hashlib.sha256((catalog / "mission-0.1.2.yaml").read_bytes()).hexdigest()
     previous_digest = hashlib.sha256((catalog / "mission-0.1.3.yaml").read_bytes()).hexdigest()
@@ -63,6 +63,7 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_12() -> None:
     a13_archive_digest = hashlib.sha256((catalog / "mission-0.1.9.yaml").read_bytes()).hexdigest()
     a14_archive_digest = hashlib.sha256((catalog / "mission-0.1.10.yaml").read_bytes()).hexdigest()
     a15_archive_digest = hashlib.sha256((catalog / "mission-0.1.11.yaml").read_bytes()).hexdigest()
+    a16_archive_digest = hashlib.sha256((catalog / "mission-0.1.12.yaml").read_bytes()).hexdigest()
     current_digest = hashlib.sha256((catalog / "mission.yaml").read_bytes()).hexdigest()
     assert legacy_digest == "8b09e8b5458ecaa4bd0e3f18a290d3efb229bf34fab12ed1cced2198d355f673"
     assert previous_digest == "c3c895ca1a40c32d1a51dc0f634262254316e3cb77d2a1d40283ee5b8c5f0902"
@@ -74,11 +75,12 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_12() -> None:
     assert a13_archive_digest == "933fd613304feafcbc7dd28dc1001627b2453c5100a8df5b4ffc7ea600531c45"
     assert a14_archive_digest == "dc403664ee5bb33eb5947240e37de4118e93a173d3cc355d2fc5d49ae2f98d6d"
     assert a15_archive_digest == "cebfea7e33ae13c60f72b4bfe5fc118bf35e0065c6c7420fd2ad6f804e5b3eff"
-    assert current_digest == "b8ea589c2cd17388eef37064e798cab4461e4f60471e1edfcd2e816b182a0d8a"
+    assert a16_archive_digest == "b8ea589c2cd17388eef37064e798cab4461e4f60471e1edfcd2e816b182a0d8a"
+    assert current_digest == "a1d076dbddff0db1411acdade194e4758e2a78fd6f9ec6673985b937282f319c"
     index = yaml.safe_load((catalog / "index.yaml").read_text(encoding="utf-8"))
     component = index["components"]["plugin://fastsim/mission"]
     releases = component["releases"]
-    assert component["stable"] == "0.1.12"
+    assert component["stable"] == "0.1.13"
     assert releases["0.1.9"] == {
         "manifest": "mission-0.1.9.yaml",
         "sha256": a13_archive_digest,
@@ -92,6 +94,10 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_12() -> None:
         "sha256": a15_archive_digest,
     }
     assert releases["0.1.12"] == {
+        "manifest": "mission-0.1.12.yaml",
+        "sha256": a16_archive_digest,
+    }
+    assert releases["0.1.13"] == {
         "manifest": "mission.yaml",
         "sha256": current_digest,
     }
@@ -108,12 +114,13 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_12() -> None:
             a13_archive_digest,
             a14_archive_digest,
             a15_archive_digest,
+            a16_archive_digest,
             current_digest,
         )
     )
-    archived_manifest = yaml.safe_load((catalog / "mission-0.1.11.yaml").read_text(encoding="utf-8"))
-    assert archived_manifest["version"] == "0.1.11"
-    assert archived_manifest["semantics"]["plugin"]["runtime"]["distribution_version"] == "0.1.11"
+    archived_manifest = yaml.safe_load((catalog / "mission-0.1.12.yaml").read_text(encoding="utf-8"))
+    assert archived_manifest["version"] == "0.1.12"
+    assert archived_manifest["semantics"]["plugin"]["runtime"]["distribution_version"] == "0.1.12"
 
 
 def test_legacy_distribution_artifacts_are_absent() -> None:

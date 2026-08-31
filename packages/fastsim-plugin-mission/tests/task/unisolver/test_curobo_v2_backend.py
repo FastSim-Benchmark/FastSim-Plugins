@@ -6,6 +6,7 @@ import struct
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 import torch
@@ -91,6 +92,53 @@ _G2_ROOT = Path(
 _REAL_SCENE_MESH_CACHE = os.environ.get("FASTSIM_CUROBO_REAL_MESH_CACHE")
 _G2_CASES = (
     (
+        "base_navigation",
+        {},
+        "base_link",
+        "mobile_base_link",
+        (
+            "joint_mobile_forward",
+            "joint_mobile_side",
+            "joint_mobile_yaw",
+        ),
+    ),
+    (
+        "mobile_manipulation_left",
+        {},
+        "base_link",
+        "left_gripper_center",
+        (
+            "joint_mobile_forward",
+            "joint_mobile_side",
+            "joint_mobile_yaw",
+            "idx21_arm_l_joint1",
+            "idx22_arm_l_joint2",
+            "idx23_arm_l_joint3",
+            "idx24_arm_l_joint4",
+            "idx25_arm_l_joint5",
+            "idx26_arm_l_joint6",
+            "idx27_arm_l_joint7",
+        ),
+    ),
+    (
+        "mobile_manipulation_right",
+        {},
+        "base_link",
+        "right_gripper_center",
+        (
+            "joint_mobile_forward",
+            "joint_mobile_side",
+            "joint_mobile_yaw",
+            "idx61_arm_r_joint1",
+            "idx62_arm_r_joint2",
+            "idx63_arm_r_joint3",
+            "idx64_arm_r_joint4",
+            "idx65_arm_r_joint5",
+            "idx66_arm_r_joint6",
+            "idx67_arm_r_joint7",
+        ),
+    ),
+    (
         "split_left",
         {},
         "mobile_base_link",
@@ -169,6 +217,65 @@ _G2_CASES = (
         ),
     ),
 )
+_G2_FROZEN_CARRIER = (
+    "joint_mobile_forward",
+    "joint_mobile_side",
+    "joint_mobile_yaw",
+)
+_G2_RUNTIME_LOCK_OVERLAYS = {
+    "base_navigation": {},
+    "mobile_manipulation_left": {},
+    "mobile_manipulation_right": {},
+    "split_left": {},
+    "split_right": {},
+    "whole_body_left": {
+        **{name: 0.0 for name in _G2_FROZEN_CARRIER},
+        "idx31_gripper_l_inner_joint1": -0.7,
+    },
+    "whole_body_right": {
+        **{name: 0.0 for name in _G2_FROZEN_CARRIER},
+        "idx71_gripper_r_inner_joint1": -0.7,
+    },
+}
+_G2_EFFECTIVE_LOCK_COUNTS = {
+    "base_navigation": 24,
+    "mobile_manipulation_left": 17,
+    "mobile_manipulation_right": 17,
+    "split_left": 16,
+    "split_right": 16,
+    "whole_body_left": 15,
+    "whole_body_right": 15,
+}
+
+
+def _urdf_joint_limits(path: str | Path) -> dict[str, tuple[float, float]]:
+    root = ElementTree.parse(path).getroot()
+    limits: dict[str, tuple[float, float]] = {}
+    for joint in root.findall("joint"):
+        limit = joint.find("limit")
+        if limit is None or "lower" not in limit.attrib or "upper" not in limit.attrib:
+            continue
+        limits[joint.attrib["name"]] = (
+            float(limit.attrib["lower"]),
+            float(limit.attrib["upper"]),
+        )
+    return limits
+
+
+def _bounded_joint_perturbation(
+    joint_name: str,
+    value: float,
+    limits: dict[str, tuple[float, float]],
+) -> float:
+    lower, upper = limits[joint_name]
+    down_margin = value - lower
+    up_margin = upper - value
+    direction, available = (1.0, up_margin) if up_margin >= down_margin else (-1.0, down_margin)
+    delta = min(0.1, 0.5 * available)
+    assert delta >= 1.0e-3
+    candidate = value + direction * delta
+    assert lower < candidate < upper
+    return candidate
 
 
 def _box_projection(
@@ -287,8 +394,14 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
             use_cuda_graph=False,
         )
     )
-    cspace = backend.robot_config["robot_cfg"]["kinematics"]["cspace"]
+    kinematics = backend.robot_config["robot_cfg"]["kinematics"]
+    cspace = kinematics["cspace"]
     names = backend.plannable_joint_names
+    assert kinematics["base_link"] == root_link
+    expected_tool_frames = [ee_link]
+    if config_name != "base_navigation":
+        expected_tool_frames.append("attached_object")
+    assert kinematics["tool_frames"] == expected_tool_frames
     assert "retract_config" not in cspace
     declared_positions = dict(zip(cspace["joint_names"], cspace["default_joint_position"], strict=True))
     positions = tuple(float(declared_positions[name]) for name in names)
@@ -304,7 +417,7 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     plan = backend.plan_to_joints(JointPlanRequest(state, state))
     mobile_plan = None
     mobile_goal_positions = None
-    if config_name.startswith("whole_body_"):
+    if names[:3] == _G2_FROZEN_CARRIER:
         mobile_goal_positions = list(positions)
         mobile_goal_positions[0] += 0.30
         mobile_goal_positions[1] += 0.25
@@ -332,11 +445,16 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     assert set(fk.link_poses) == {root_link, ee_link}
     assert len(spheres) == 154
     assert len(backend.robot_alignment_source.sphere_templates) == 154
-    assert backend.robot_config["robot_cfg"]["kinematics"]["extra_collision_spheres"]["attached_object"] == 16
+    extra_sphere_slots = backend.robot_config["robot_cfg"]["kinematics"].get("extra_collision_spheres", {})
     assert backend._motion is not None
     attachment_manager = backend._motion.attachment_manager
-    assert attachment_manager.kinematics_params.get_number_of_spheres("attached_object") == 16
-    assert torch.all(attachment_manager.kinematics_params.get_link_spheres("attached_object")[:, 3] < 0)
+    if config_name == "base_navigation":
+        assert "attached_object" not in extra_sphere_slots
+        assert "attached_object" not in backend.robot_config["robot_cfg"]["kinematics"]["collision_link_names"]
+    else:
+        assert extra_sphere_slots["attached_object"] == 16
+        assert attachment_manager.kinematics_params.get_number_of_spheres("attached_object") == 16
+        assert torch.all(attachment_manager.kinematics_params.get_link_spheres("attached_object")[:, 3] < 0)
     assert {item.link_id for item in spheres} == {
         item.link_id for item in backend.robot_alignment_source.sphere_templates
     }
@@ -363,6 +481,136 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     assert len(backend.arm_model_descriptor.model_sha256) == 64
     assert len(backend.robot_alignment_source.joint_layout_sha256) == 64
     backend.close()
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not (_G2_ROOT / "configs/curobo").is_dir(),
+    reason="real G2 cuRobo integration requires CUDA and a G2 config root",
+)
+@pytest.mark.parametrize(
+    "config_name",
+    tuple(_G2_RUNTIME_LOCK_OVERLAYS),
+)
+def test_real_g2_each_runtime_locked_joint_rebuilds_matching_collision_spheres(
+    config_name: str,
+) -> None:
+    """Every non-carrier lock value must affect the loaded empty-world model."""
+
+    config_path = _G2_ROOT / f"configs/curobo/{config_name}.yml"
+    config_kwargs = {
+        "robot_config": config_path,
+        "device": "cuda",
+        "locked_joints": _G2_RUNTIME_LOCK_OVERLAYS[config_name],
+        "publish_model_descriptor": True,
+        "use_cuda_graph": False,
+    }
+    backend = CuroboBackend(CuroboConfig(**config_kwargs))
+    try:
+        cspace = backend.robot_config["robot_cfg"]["kinematics"]["cspace"]
+        declared = dict(
+            zip(
+                cspace["joint_names"],
+                cspace["default_joint_position"],
+                strict=True,
+            )
+        )
+        active_names = backend.plannable_joint_names
+        active_state = JointState(
+            "g2",
+            FrameId.world(),
+            active_names,
+            tuple(float(declared[name]) for name in active_names),
+        )
+        baseline_locks = dict(backend.locked_joint_positions)
+        assert len(baseline_locks) == _G2_EFFECTIVE_LOCK_COUNTS[config_name]
+        baseline_spheres = {
+            item.sphere_id: item
+            for item in backend.compute_collision_spheres(FkRequest(active_state))
+        }
+        baseline_model_sha256 = backend.arm_model_descriptor.model_sha256
+        joint_limits = _urdf_joint_limits(
+            backend.robot_config["robot_cfg"]["kinematics"]["urdf_path"],
+        )
+        frozen_carrier = set(_G2_FROZEN_CARRIER) & set(baseline_locks)
+        assert all(baseline_locks[name] == 0.0 for name in frozen_carrier)
+        tested_names: list[str] = []
+
+        for joint_name in sorted(set(baseline_locks) - frozen_carrier):
+            candidate_locks = dict(baseline_locks)
+            candidate_locks[joint_name] = _bounded_joint_perturbation(
+                joint_name,
+                baseline_locks[joint_name],
+                joint_limits,
+            )
+            candidate_positions = tuple(sorted(candidate_locks.items()))
+
+            assert backend.apply_locked_joint_positions(candidate_positions) is True
+            assert backend.locked_joint_positions == candidate_positions
+            assert backend.arm_model_descriptor.model_sha256 != baseline_model_sha256
+            assert backend.robot_alignment_source.joint_ids == active_names
+            assert all(backend.locked_joints[name] == 0.0 for name in frozen_carrier)
+
+            actual = {
+                item.sphere_id: item
+                for item in backend.compute_collision_spheres(FkRequest(active_state))
+            }
+            assert actual.keys() == baseline_spheres.keys()
+            changed_centers = tuple(
+                sphere_id
+                for sphere_id, sphere in actual.items()
+                if math.dist(sphere.center, baseline_spheres[sphere_id].center) > 1.0e-5
+            )
+            assert changed_centers, f"{config_name}:{joint_name} did not move a collision sphere"
+            assert max(
+                math.dist(sphere.center, baseline_spheres[sphere_id].center)
+                for sphere_id, sphere in actual.items()
+            ) > 1.0e-3
+            assert all(
+                actual[sphere_id].link_id == baseline_spheres[sphere_id].link_id
+                and actual[sphere_id].radius == pytest.approx(
+                    baseline_spheres[sphere_id].radius,
+                    abs=1.0e-6,
+                )
+                for sphere_id in actual
+            )
+
+            reference = CuroboBackend(
+                CuroboConfig(
+                    robot_config=config_path,
+                    device="cuda",
+                    locked_joints=candidate_locks,
+                    publish_model_descriptor=True,
+                    use_cuda_graph=False,
+                )
+            )
+            try:
+                expected = {
+                    item.sphere_id: item
+                    for item in reference.compute_collision_spheres(FkRequest(active_state))
+                }
+                assert expected.keys() == actual.keys()
+                assert max(
+                    math.dist(actual[sphere_id].center, expected[sphere_id].center)
+                    for sphere_id in actual
+                ) <= 2.0e-6
+                assert max(
+                    abs(actual[sphere_id].radius - expected[sphere_id].radius)
+                    for sphere_id in actual
+                ) <= 1.0e-6
+                assert (
+                    reference.arm_model_descriptor.model_sha256
+                    == backend.arm_model_descriptor.model_sha256
+                )
+            finally:
+                reference.close()
+            tested_names.append(joint_name)
+
+        assert tuple(tested_names) == tuple(sorted(set(baseline_locks) - frozen_carrier))
+        last_model = backend._native_robot_model
+        assert backend.apply_locked_joint_positions(backend.locked_joint_positions) is False
+        assert backend._native_robot_model is last_model
+    finally:
+        backend.close()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="cuRobo v2 requires CUDA")

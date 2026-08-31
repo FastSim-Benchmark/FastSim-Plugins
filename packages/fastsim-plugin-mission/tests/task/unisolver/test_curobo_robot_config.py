@@ -9,6 +9,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.config import (
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.robot_config import (
     load_robot_config,
+    robot_config_with_locked_joint_positions,
 )
 from fastsim_plugin_mission.task.unisolver.core.errors import ConfigurationError
 
@@ -218,3 +219,53 @@ def test_mapping_config_requires_absolute_urdf_for_outside_cspace_overlay() -> N
                 locked_joints={"joint_mobile_forward": 0.0},
             )
         )
+
+
+def test_runtime_lock_values_preserve_declared_names_order_and_source() -> None:
+    source = {
+        "robot_cfg": {
+            "kinematics": {
+                "lock_joints": {"joint_z": 0.3, "joint_a": -0.2},
+                "cspace": {"joint_names": ["active"]},
+            }
+        }
+    }
+
+    candidate = robot_config_with_locked_joint_positions(
+        source,
+        (("joint_a", 0.7), ("joint_z", -0.4)),
+    )
+
+    assert candidate["robot_cfg"]["kinematics"]["lock_joints"] == {
+        "joint_z": -0.4,
+        "joint_a": 0.7,
+    }
+    assert tuple(candidate["robot_cfg"]["kinematics"]["lock_joints"]) == (
+        "joint_z",
+        "joint_a",
+    )
+    assert source["robot_cfg"]["kinematics"]["lock_joints"] == {
+        "joint_z": 0.3,
+        "joint_a": -0.2,
+    }
+
+
+@pytest.mark.parametrize(
+    "positions",
+    (
+        (("joint_z", -0.4), ("joint_a", 0.7)),
+        (("joint_a", 0.7),),
+        (("joint_a", 0.7), ("joint_z", 0)),
+    ),
+)
+def test_runtime_lock_values_reject_noncanonical_or_incomplete_state(positions) -> None:
+    source = {
+        "robot_cfg": {
+            "kinematics": {
+                "lock_joints": {"joint_z": 0.3, "joint_a": -0.2},
+            }
+        }
+    }
+
+    with pytest.raises((TypeError, ValueError, ConfigurationError)):
+        robot_config_with_locked_joint_positions(source, positions)

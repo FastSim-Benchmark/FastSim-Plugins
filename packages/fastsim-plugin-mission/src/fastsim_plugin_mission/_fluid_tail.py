@@ -1,4 +1,4 @@
-"""Mission-owned execution and evidence for one visual fill tail."""
+"""Mission-owned execution and evidence adapter for one FluidMotion."""
 
 from __future__ import annotations
 
@@ -12,12 +12,15 @@ from fastsim.api.planning import PlanningCaptureView
 from fastsim.runtime import FluidEmitterState, FluidEmitterStatus
 
 from .task.effects import (
+    ConfiguredFluidEffect,
     FluidEffectCleanupOutcome,
     FluidEffectErrorCode,
     FluidEffectExecutionError,
+    FluidEffectPlan,
     FluidEffectReceipt,
     FluidEffectRunner,
     FluidEmitterPort,
+    FluidFillEffect,
     FluidSourceKind,
     VisualFillEffect,
     compile_visual_fill_effect,
@@ -26,16 +29,12 @@ from .task.effects import (
 
 @dataclass(frozen=True, slots=True)
 class MissionFluidCaptureEvidence:
-    """Fresh public planning-capture proof used to authorize visual dispensing."""
+    """Fresh public planning-capture proof for the declared fluid source."""
 
     capture_id: str
     run_id: str
     generation: int
     sim_tick: int
-    attachment_revision: int
-    attachment_id: str
-    robot_entity_id: str
-    receiver_entity_id: str
     source_entity_id: str | None
     source_link_name: str | None
     source_frame_id: str
@@ -44,9 +43,6 @@ class MissionFluidCaptureEvidence:
         for name in (
             "capture_id",
             "run_id",
-            "attachment_id",
-            "robot_entity_id",
-            "receiver_entity_id",
             "source_frame_id",
         ):
             if type(getattr(self, name)) is not str or not getattr(self, name):
@@ -55,7 +51,7 @@ class MissionFluidCaptureEvidence:
             value = getattr(self, name)
             if value is not None and (type(value) is not str or not value):
                 raise ValueError(f"{name} must be a non-empty string or None")
-        for name in ("generation", "sim_tick", "attachment_revision"):
+        for name in ("generation", "sim_tick"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
@@ -76,7 +72,7 @@ class MissionFluidAuthorization:
 
 
 class MissionFluidTail:
-    """Run a deterministic visual-only emitter and publish bounded evidence."""
+    """Run one deterministic visual-only FluidMotion and publish bounded evidence."""
 
     def __init__(
         self,
@@ -95,21 +91,28 @@ class MissionFluidTail:
 
     async def execute(
         self,
-        effect: VisualFillEffect,
+        effect: FluidFillEffect,
         *,
         action_name: str,
         action_ordinal: int,
-        operation_scope: str,
-        entity_aliases: Mapping[str, str],
+        motion_name: str,
+        motion_ordinal: int,
+        operation_scope: str | None = None,
+        entity_aliases: Mapping[str, str] | None = None,
+        configured_plan: FluidEffectPlan | None = None,
         acquire_authorization: Callable[[], Awaitable[MissionFluidAuthorization]],
         timeout_s: float,
     ) -> FluidEffectReceipt:
-        """Reserve paused, capture fresh geometry, activate, and settle."""
+        """Reserve paused, capture fresh source identity, activate, and settle."""
 
         if type(action_name) is not str or not action_name:
             raise ValueError("action_name must be a non-empty string")
         if type(action_ordinal) is not int or action_ordinal < 1:
             raise ValueError("action_ordinal must be a positive integer")
+        if type(motion_name) is not str or not motion_name:
+            raise ValueError("motion_name must be a non-empty string")
+        if type(motion_ordinal) is not int or motion_ordinal < 1:
+            raise ValueError("motion_ordinal must be a positive integer")
         if not callable(acquire_authorization):
             raise TypeError("acquire_authorization must be callable")
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
@@ -118,20 +121,34 @@ class MissionFluidTail:
         if not math.isfinite(timeout) or timeout <= 0.0:
             raise ValueError("timeout_s must be a finite positive number")
 
-        plan = compile_visual_fill_effect(
-            effect,
-            operation_scope=operation_scope,
-            entity_aliases=entity_aliases,
-        )
+        if type(effect) is ConfiguredFluidEffect:
+            if type(configured_plan) is not FluidEffectPlan or not configured_plan.configured:
+                raise TypeError("configured fluid effect requires its exact prepared configured plan")
+            plan = configured_plan
+            if plan.request.fluid_id != effect.fluid_id or plan.emitter_id != effect.emitter_id:
+                raise ValueError("configured fluid effect differs from its prepared plan")
+        elif type(effect) is VisualFillEffect:
+            if configured_plan is not None or operation_scope is None or entity_aliases is None:
+                raise TypeError("dynamic fluid effect requires operation_scope and entity_aliases only")
+            plan = compile_visual_fill_effect(
+                effect,
+                operation_scope=operation_scope,
+                entity_aliases=entity_aliases,
+            )
+        else:
+            raise TypeError("effect must be an exact configured or dynamic fluid effect")
+        request = plan.request
         attachment = plan.request.attachment
         source_entity_id = None if attachment is None else attachment.parent
         common = self._common_payload(
             effect,
+            plan=plan,
             action_name=action_name,
             action_ordinal=action_ordinal,
+            motion_name=motion_name,
+            motion_ordinal=motion_ordinal,
             operation_id=plan.operation_id,
             digest_sha256=plan.digest_sha256,
-            receiver_entity_id=plan.receiver_entity_id,
             source_entity_id=source_entity_id,
             capture=None,
         )
@@ -148,8 +165,7 @@ class MissionFluidTail:
             capture = authorization.evidence
             try:
                 self._validate_capture(
-                    effect,
-                    receiver_entity_id=plan.receiver_entity_id,
+                    plan,
                     source_entity_id=source_entity_id,
                     capture=capture,
                 )
@@ -167,11 +183,13 @@ class MissionFluidTail:
                     )
                 common = self._common_payload(
                     effect,
+                    plan=plan,
                     action_name=action_name,
                     action_ordinal=action_ordinal,
+                    motion_name=motion_name,
+                    motion_ordinal=motion_ordinal,
                     operation_id=plan.operation_id,
                     digest_sha256=plan.digest_sha256,
-                    receiver_entity_id=plan.receiver_entity_id,
                     source_entity_id=source_entity_id,
                     capture=capture,
                 )
@@ -179,11 +197,11 @@ class MissionFluidTail:
                     "mission.liquid.requested",
                     {
                         **common,
-                        "rate_ml_s": effect.rate_ml_s,
-                        "volume_ml": effect.completion.volume_ml,
-                        "duration_s": effect.completion.duration_s,
-                        "particle_count": effect.completion.particle_count,
-                        "seed": effect.seed,
+                        "rate_ml_s": request.flow_rate_ml_s,
+                        "volume_ml": request.volume_ml,
+                        "duration_s": request.duration_s,
+                        "particle_count": request.particle_count,
+                        "seed": request.seed,
                         "emitter_state": prepared.state.value,
                         "emitter_generation": prepared.generation,
                         "started_tick": prepared.started_tick,
@@ -296,42 +314,49 @@ class MissionFluidTail:
 
     @staticmethod
     def _validate_capture(
-        effect: VisualFillEffect,
+        plan: FluidEffectPlan,
         *,
-        receiver_entity_id: str,
         source_entity_id: str | None,
         capture: MissionFluidCaptureEvidence,
     ) -> None:
-        if capture.receiver_entity_id != receiver_entity_id:
-            raise ValueError("fluid capture receiver differs from the compiled effect receiver")
         if capture.source_entity_id != source_entity_id:
             raise ValueError("fluid capture source entity differs from the compiled effect source")
-        expected_link = effect.source.link_name
+        attachment = plan.request.attachment
+        expected_link = None if attachment is None else attachment.link_name
         if capture.source_link_name != expected_link:
             raise ValueError("fluid capture source link differs from the compiled effect source")
-        if effect.source.kind is FluidSourceKind.WORLD and (
-            capture.source_entity_id is not None or capture.source_link_name is not None
-        ):
+        if attachment is None and (capture.source_entity_id is not None or capture.source_link_name is not None):
             raise ValueError("world fluid source cannot carry captured entity or link evidence")
-        if capture.robot_entity_id == capture.receiver_entity_id:
-            raise ValueError("fluid receiver cannot be the robot entity itself")
 
     @staticmethod
     def _common_payload(
-        effect: VisualFillEffect,
+        effect: FluidFillEffect,
         *,
+        plan: FluidEffectPlan,
         action_name: str,
         action_ordinal: int,
+        motion_name: str,
+        motion_ordinal: int,
         operation_id: str,
         digest_sha256: str,
-        receiver_entity_id: str,
         source_entity_id: str | None,
         capture: MissionFluidCaptureEvidence | None,
     ) -> dict[str, object]:
+        attachment = plan.request.attachment
+        source_kind = (
+            FluidSourceKind.WORLD
+            if attachment is None
+            else FluidSourceKind.LINK
+            if attachment.link_name is not None
+            else FluidSourceKind.ENTITY
+        )
         return {
             "action": action_name,
             "action_ordinal": action_ordinal,
+            "motion": motion_name,
+            "ordinal": motion_ordinal,
             "operation_id": operation_id,
+            "emitter_id": plan.emitter_id,
             "request_sha256": digest_sha256,
             "verification": effect.verification.value,
             "renderer": "particle_emitter",
@@ -339,20 +364,15 @@ class MissionFluidTail:
             "claims_particle_state": True,
             "claims_reservoir_state": False,
             "claims_received_volume": False,
-            "receiver_alias": effect.receiver_alias,
-            "receiver_entity_id": receiver_entity_id,
-            "robot_entity_id": None if capture is None else capture.robot_entity_id,
-            "source_kind": effect.source.kind.value,
+            "source_kind": source_kind.value,
             "source_entity_id": source_entity_id,
-            "source_link_name": effect.source.link_name,
+            "source_link_name": None if attachment is None else attachment.link_name,
             "source_frame_id": None if capture is None else capture.source_frame_id,
-            "fluid_id": effect.fluid_id,
+            "fluid_id": plan.request.fluid_id,
             "capture_id": None if capture is None else capture.capture_id,
             "capture_run_id": None if capture is None else capture.run_id,
             "capture_generation": None if capture is None else capture.generation,
             "capture_sim_tick": None if capture is None else capture.sim_tick,
-            "attachment_revision": None if capture is None else capture.attachment_revision,
-            "attachment_id": None if capture is None else capture.attachment_id,
         }
 
     def _publish_failure_safely(
@@ -444,31 +464,23 @@ class MissionFluidTail:
         )
 
 
-def capture_visual_fill_evidence(
+def capture_fluid_source_evidence(
     view: PlanningCaptureView,
     *,
     expected_run_id: str,
-    robot_entity_id: str,
-    receiver_entity_id: str,
     source_entity_id: str | None,
     source_link_name: str | None,
 ) -> MissionFluidCaptureEvidence:
-    """Validate a fresh capture before allowing either visual renderer to start."""
+    """Validate fresh public identity and frame evidence for a fluid source."""
 
     if type(expected_run_id) is not str or not expected_run_id:
         raise ValueError("expected_run_id must be a non-empty string")
-    if type(robot_entity_id) is not str or not robot_entity_id:
-        raise ValueError("robot_entity_id must be a non-empty string")
-    if type(receiver_entity_id) is not str or not receiver_entity_id:
-        raise ValueError("receiver_entity_id must be a non-empty string")
     if source_entity_id is not None and (type(source_entity_id) is not str or not source_entity_id):
         raise ValueError("source_entity_id must be a non-empty string or None")
     if source_link_name is not None and (type(source_link_name) is not str or not source_link_name):
         raise ValueError("source_link_name must be a non-empty string or None")
     if source_link_name is not None and source_entity_id is None:
         raise ValueError("source_link_name requires source_entity_id")
-    if source_entity_id == receiver_entity_id:
-        raise ValueError("visual fill source and receiver must be different entities")
 
     scene = view.scene_state
     catalog = view.scene_catalog
@@ -480,18 +492,6 @@ def capture_visual_fill_evidence(
         raise ValueError("fluid capture publication and scene tick differ")
     if scene.catalog_revision != catalog.catalog_revision:
         raise ValueError("fluid capture catalog revisions differ")
-
-    receiver_descriptors = tuple(item for item in catalog.entities if item.entity_id == receiver_entity_id)
-    if len(receiver_descriptors) != 1:
-        raise ValueError("fluid receiver is absent from the captured scene catalog")
-    receiver_attachments = tuple(item for item in scene.attachments if item.child_entity_id == receiver_entity_id)
-    if len(receiver_attachments) != 1:
-        raise ValueError("fluid receiver must have exactly one captured attachment")
-    attachment = receiver_attachments[0]
-    if attachment.parent_entity_id != robot_entity_id:
-        raise ValueError("fluid receiver is not attached to the executing robot")
-    if not attachment.geometry_ids:
-        raise ValueError("fluid receiver attachment has no collision geometry evidence")
 
     if source_entity_id is not None:
         source_descriptors = tuple(item for item in catalog.entities if item.entity_id == source_entity_id)
@@ -510,7 +510,18 @@ def capture_visual_fill_evidence(
     if frame_catalog.run_id != expected_run_id or frame_catalog.generation != view.generation:
         raise ValueError("fluid capture frame identity is inconsistent")
     if source_link_name is not None:
-        source_frame_id = source_links[0].frame_id
+        source_link = source_links[0]
+        source_frames = tuple(
+            item
+            for item in frame_catalog.frames
+            if item.frame_id == source_link.frame_id
+            and item.kind is FrameKind.LINK
+            and item.owner_entity_id == source_entity_id
+            and item.owner_link_id == source_link.link_id
+        )
+        if len(source_frames) != 1:
+            raise ValueError("fluid source link frame has no unique captured frame identity")
+        source_frame_id = source_frames[0].frame_id
     elif source_entity_id is not None:
         source_frames = tuple(
             item
@@ -531,10 +542,6 @@ def capture_visual_fill_evidence(
         run_id=view.run_id,
         generation=view.generation,
         sim_tick=scene.sim_tick,
-        attachment_revision=scene.attachment_revision,
-        attachment_id=attachment.attachment_id,
-        robot_entity_id=robot_entity_id,
-        receiver_entity_id=receiver_entity_id,
         source_entity_id=source_entity_id,
         source_link_name=source_link_name,
         source_frame_id=source_frame_id,
@@ -545,5 +552,5 @@ __all__ = (
     "MissionFluidAuthorization",
     "MissionFluidCaptureEvidence",
     "MissionFluidTail",
-    "capture_visual_fill_evidence",
+    "capture_fluid_source_evidence",
 )

@@ -7,7 +7,7 @@ FastSim SDK lifecycle，执行状态依次为
 `READY -> RUNNING -> POSTPROCESSING -> FINALIZING -> SUCCEEDED`；取消或失败时则进入
 相应终态。本文同步 Task API 继续作为内部/test 接入 seam。
 
-核心包含严格 JSON/YAML 解码、Task admission、21 种封闭 Action recipe、
+核心包含严格 JSON/YAML 解码、Task admission、22 种封闭 Action recipe、
 Solver/Simulator 编排、retry/snapshot 恢复、确定性 trace 和 Task 聚合根。
 `TaskExecution` 是保留的同步聚合根：每次执行独占一个 UniSolver session 及其
 backend。在异步 Plugin 路径中，`AsyncTaskRuntime` 只接收 episode 范围的
@@ -23,18 +23,27 @@ FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service
 
 - Action 只包含 `name`、`type`、`robot`、`motions` 和可选的
   `special.pose_bindings`。
-- Motion DTO 分为 `PoseMotion`、`JointMotion` 和 `NavigationMotion`，互不继承。
-- Motion body 使用 `kind`，且只能取 `pose`、`joints` 或 `navigation`；只有外层
-  Action 使用 `type`。
-- 每个 Motion 可指定一个 `solver_profile`；省略时绕过规划。profile 由 Task
-  持有的 solver configuration 解析，Action 配置不持有 backend object。
+- Motion DTO 分为 `PoseMotion`、`JointMotion`、`NavigationMotion` 和
+  `FluidMotion`，互不继承。
+- Motion body 使用 `kind`，且只能取 `pose`、`joints`、`navigation` 或 `fluid`；
+  只有外层 Action 使用 `type`。
+- pose、joint 与 navigation Motion 可指定一个 `solver_profile`；省略时绕过规划。
+  profile 由 Task 持有的 solver configuration 解析，Action 配置不持有 backend object。
+- FluidMotion 拒绝 `arm`、`solver_profile` 与 `attachment`；renderer 专用的外部配置
+  只与 `kind` 同级平铺，Python DTO 则持有对应的封闭 typed `effect`。当前 `fill`
+  recipe 由必需的定位 Pose 提供 adapter 内部的 source-capture target；该 target 不属于
+  流体发射配置。
 - local/remote pose 在 admission 时只冻结一次；动态 frame 在每个 attempt 从
   Simulator 实时状态解析。
-- attachment 属于 Motion 成功条件。retry 属于 Task，恢复 Action 前 snapshot 与
+- attachment 只属于运动学 Motion 的成功条件。retry 属于 Task，恢复 Action 前 snapshot 与
   Task 已观察的 attachment selection 后，从第一个 Motion 重试。
 - 不存在 Goal/Evaluator/Behavior、Action 继承、子 Action 或隐藏 Motion 生成。
 
-完整 Pick 示例见 [examples/pick_task.yaml](../../examples/pick_task.yaml)，21 种
+`fill` recipe 为
+`pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`，因此定位与视觉
+出水具有独立的完成/证据边界。
+
+完整 Pick 示例见 [examples/pick_task.yaml](../../examples/pick_task.yaml)，22 种
 recipe 见 [Action support matrix](../reference/action-support-matrix.md)，中文接入
 契约见[接入指南](../interfaces/integration-guide.md)，中英文公共 API 索引分别见
 [中文版](../interfaces/public-api.zh-CN.md)和[英文版](../interfaces/public-api.md)。
@@ -79,6 +88,10 @@ Task 与 solver 的取消。
 solver-required world capture、sealed planned-trajectory submission、attachment-tail
 `scene.command`、事件发布与 Run 结束。物理 attachment settlement 会重新 capture 到
 Task-owned 中心 collision/attachment 事实，而不会保存在第二份 cuRobo-owned state 中。
+
+保留的同步与异步 Task runtime 没有 FluidMotion adapter；它们会在执行任何 Action 前
+拒绝包含 FluidMotion 的 Task。该 Motion 的受支持执行入口是已安装的 FastSim Mission
+adapter。
 
 ## 验证
 

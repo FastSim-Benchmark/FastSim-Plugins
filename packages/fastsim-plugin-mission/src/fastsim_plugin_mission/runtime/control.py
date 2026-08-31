@@ -18,8 +18,10 @@ from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
+    FluidMotion,
     JointMotion,
     MotionConfig,
+    NavigationMotion,
     PoseMotion,
 )
 from fastsim_plugin_mission.task.ports.models import (
@@ -609,6 +611,13 @@ def _primary_command(
                 "planned Pose Motion requires a trajectory",
             )
         return Ok(_joint_trajectory(trajectory, group="arm", arm=motion.arm))
+    if isinstance(motion, FluidMotion):
+        return _encoding_error(
+            ControlEncodingErrorCode.MOTION_MISMATCH,
+            path,
+            "FluidMotion must be executed by the FastSim Mission fluid adapter",
+        )
+    assert isinstance(motion, NavigationMotion)
     if motion.solver_profile is None:
         if trajectory is not None:
             return _encoding_error(
