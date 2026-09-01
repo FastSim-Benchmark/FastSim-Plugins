@@ -14,6 +14,7 @@ from fastsim.api.geometry import (
     GeometryMotionClass,
     GeometryPurpose,
     GeometryRepresentation,
+    GeometryResourceReadResult,
     InlineBox,
 )
 from fastsim.api.scene import Pose
@@ -135,6 +136,41 @@ class _MeshGeometryService(_GeometryService):
         return lease
 
 
+class _BatchLease:
+    def __init__(self, geometry_id: str, raw: bytes) -> None:
+        lease = _Lease(geometry_id, raw)
+        lease.descriptor.representation = GeometryRepresentation.TRIANGLE_MESH
+        self.descriptors = (lease.descriptor,)
+        self.raw = raw
+        self.requests = []
+        self.closed = False
+
+    def read_many(self, requests, *, max_total_bytes):
+        self.requests.append((requests, max_total_bytes))
+        return tuple(
+            GeometryResourceReadResult(request, self.raw[request.offset : request.offset + request.length])
+            for request in requests
+        )
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _BatchMeshGeometryService(_MeshGeometryService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.batch = None
+        self.resolved_ids = None
+
+    async def resolve(self, geometry_id, representation):
+        raise AssertionError("point resolve must not be used when resolve_many is available")
+
+    async def resolve_many(self, geometry_ids):
+        self.resolved_ids = geometry_ids
+        self.batch = _BatchLease(geometry_ids[0], self.raw)
+        return self.batch
+
+
 def test_geometry_capture_writes_one_index_asset_and_dynamic_transform_query() -> None:
     service = _GeometryService()
     bundle = asyncio.run(capture_geometry_assets(service))
@@ -165,7 +201,20 @@ def test_mesh_geometry_is_bounded_compressed_and_referenced_by_the_index() -> No
     index = json.loads(zlib.decompress(index_asset.payload))
     recorded = index["entries"][0]["resource"]
     assert recorded["sha256"] == hashlib.sha256(service.raw).hexdigest()
-    assert recorded["chunks"] == [
-        {"asset_id": resource.asset_id, "raw_length": len(service.raw), "raw_offset": 0}
-    ]
+    assert recorded["chunks"] == [{"asset_id": resource.asset_id, "raw_length": len(service.raw), "raw_offset": 0}]
     assert service.leases[0].closed is True
+
+
+def test_mesh_geometry_uses_bounded_batch_resource_operations_when_available() -> None:
+    service = _BatchMeshGeometryService()
+    bundle = asyncio.run(capture_geometry_assets(service))
+
+    assert service.resolved_ids == ("geometry.triangle",)
+    assert service.batch is not None
+    assert service.batch.closed is True
+    assert len(service.batch.requests) == 1
+    requests, max_total_bytes = service.batch.requests[0]
+    assert len(requests) == 1
+    assert requests[0].geometry_id == "geometry.triangle"
+    assert max_total_bytes == len(service.raw)
+    assert zlib.decompress(bundle.assets[0].payload) == service.raw

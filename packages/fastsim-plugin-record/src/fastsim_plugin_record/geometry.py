@@ -13,9 +13,12 @@ from types import MappingProxyType
 from typing import Any
 
 from fastsim.api.geometry import (
+    GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES,
     GeometryMotionClass,
     GeometryPurpose,
     GeometryQuery,
+    GeometryResourceReadRequest,
+    GeometryResourceReadResult,
 )
 
 from .model import EmbeddedAsset
@@ -52,21 +55,18 @@ async def capture_geometry_assets(service: object) -> GeometryCaptureBundle:
     initial = service.transforms(query)  # type: ignore[attr-defined]
     initial_by_id = {item.geometry_id: item for item in initial.transforms}
 
-    assets: list[EmbeddedAsset] = []
-    resources: dict[tuple[str, str], Mapping[str, Any]] = {}
-    emitted_resource_assets: set[str] = set()
+    resource_entries: dict[tuple[str, str], Any] = {}
+    for entry in catalog.entries:
+        if entry.sha256 is not None:
+            resource_entries.setdefault((entry.sha256, entry.representation.value), entry)
+    resources, resource_assets = await _capture_resources(service, tuple(resource_entries.values()))
+    assets: list[EmbeddedAsset] = list(resource_assets)
     entries: list[dict[str, Any]] = []
     for entry in catalog.entries:
         resource = None
         if entry.sha256 is not None:
             resource_key = (entry.sha256, entry.representation.value)
-            resource = resources.get(resource_key)
-            if resource is None:
-                resource, chunks = await _capture_resource(service, entry)
-                resources[resource_key] = resource
-                if entry.sha256 not in emitted_resource_assets:
-                    assets.extend(chunks)
-                    emitted_resource_assets.add(entry.sha256)
+            resource = resources[resource_key]
         transform = initial_by_id.get(entry.geometry_id)
         entries.append(
             {
@@ -132,6 +132,137 @@ async def capture_geometry_assets(service: object) -> GeometryCaptureBundle:
     return GeometryCaptureBundle(tuple(assets), dynamic_query, len(entries))
 
 
+async def _capture_resources(
+    service: object,
+    entries: tuple[Any, ...],
+) -> tuple[dict[tuple[str, str], Mapping[str, Any]], tuple[EmbeddedAsset, ...]]:
+    if not entries:
+        return {}, ()
+    resolve_many = getattr(service, "resolve_many", None)
+    if callable(resolve_many):
+        return await _capture_resource_batch(resolve_many, entries)
+
+    resources: dict[tuple[str, str], Mapping[str, Any]] = {}
+    assets: list[EmbeddedAsset] = []
+    emitted_resource_assets: set[str] = set()
+    for entry in entries:
+        resource, chunks = await _capture_resource(service, entry)
+        resources[(entry.sha256, entry.representation.value)] = resource
+        if entry.sha256 not in emitted_resource_assets:
+            assets.extend(chunks)
+            emitted_resource_assets.add(entry.sha256)
+    return resources, tuple(assets)
+
+
+async def _capture_resource_batch(
+    resolve_many: Any,
+    entries: tuple[Any, ...],
+) -> tuple[dict[tuple[str, str], Mapping[str, Any]], tuple[EmbeddedAsset, ...]]:
+    """Read one static catalog through bounded batch authority operations."""
+
+    geometry_ids = tuple(entry.geometry_id for entry in entries)
+    batch = await resolve_many(geometry_ids)
+    try:
+        descriptors = tuple(batch.descriptors)
+        descriptor_by_id = {descriptor.geometry_id: descriptor for descriptor in descriptors}
+        if len(descriptor_by_id) != len(descriptors) or set(descriptor_by_id) != set(geometry_ids):
+            raise RuntimeError("scene geometry batch descriptors differ from the requested resources")
+
+        planned: list[tuple[Any, GeometryResourceReadRequest, int]] = []
+        digests: dict[str, Any] = {}
+        chunk_refs: dict[str, list[dict[str, Any]]] = {}
+        chunks: dict[str, list[EmbeddedAsset]] = {}
+        for entry in entries:
+            descriptor = descriptor_by_id[entry.geometry_id]
+            if descriptor.sha256 != entry.sha256 or descriptor.representation is not entry.representation:
+                raise RuntimeError(f"scene geometry resource {entry.geometry_id!r} differs from its catalog entry")
+            digests[entry.geometry_id] = hashlib.sha256()
+            chunk_refs[entry.geometry_id] = []
+            chunks[entry.geometry_id] = []
+            offset = 0
+            chunk_index = 0
+            while offset < descriptor.byte_size:
+                length = min(_RESOURCE_CHUNK_BYTES, descriptor.byte_size - offset)
+                request = GeometryResourceReadRequest(entry.geometry_id, offset, length)
+                planned.append((descriptor, request, chunk_index))
+                offset += length
+                chunk_index += 1
+
+        next_index = 0
+        while next_index < len(planned):
+            group_end = next_index
+            group_bytes = 0
+            while group_end < len(planned):
+                request = planned[group_end][1]
+                assert request.length is not None
+                if group_bytes and group_bytes + request.length > GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES:
+                    break
+                group_bytes += request.length
+                group_end += 1
+            requests = tuple(item[1] for item in planned[next_index:group_end])
+            results = batch.read_many(requests, max_total_bytes=group_bytes)
+            if (
+                type(results) is not tuple
+                or len(results) != len(requests)
+                or any(type(result) is not GeometryResourceReadResult for result in results)
+            ):
+                raise RuntimeError("scene geometry batch returned invalid ordered read results")
+            for result, (descriptor, request, chunk_index) in zip(
+                results,
+                planned[next_index:group_end],
+                strict=True,
+            ):
+                if result.request != request or len(result.data) != request.length:
+                    raise RuntimeError("scene geometry batch returned bytes outside the requested span")
+                raw = result.data
+                digests[descriptor.geometry_id].update(raw)
+                encoded = zlib.compress(raw, level=1)
+                asset_id = f"scene.geometry.resource.{descriptor.sha256}.part.{chunk_index}"
+                chunks[descriptor.geometry_id].append(
+                    EmbeddedAsset(
+                        asset_id=asset_id,
+                        media_type="application/vnd.fastsim.geometry-resource",
+                        payload_codec=SCENE_GEOMETRY_CHUNK_CODEC,
+                        attributes=MappingProxyType(
+                            {
+                                "chunk_index": chunk_index,
+                                "geometry_id": descriptor.geometry_id,
+                                "raw_length": len(raw),
+                                "raw_offset": request.offset,
+                                "resource_sha256": descriptor.sha256,
+                            }
+                        ),
+                        payload=encoded,
+                    )
+                )
+                chunk_refs[descriptor.geometry_id].append(
+                    {
+                        "asset_id": asset_id,
+                        "raw_length": len(raw),
+                        "raw_offset": request.offset,
+                    }
+                )
+            next_index = group_end
+
+        resources: dict[tuple[str, str], Mapping[str, Any]] = {}
+        assets: list[EmbeddedAsset] = []
+        emitted_resource_assets: set[str] = set()
+        for entry in entries:
+            descriptor = descriptor_by_id[entry.geometry_id]
+            if digests[entry.geometry_id].hexdigest() != descriptor.sha256:
+                raise RuntimeError(f"scene geometry resource {entry.geometry_id!r} differs from its SHA-256")
+            resources[(entry.sha256, entry.representation.value)] = _resource_mapping(
+                descriptor,
+                chunk_refs[entry.geometry_id],
+            )
+            if descriptor.sha256 not in emitted_resource_assets:
+                assets.extend(chunks[entry.geometry_id])
+                emitted_resource_assets.add(descriptor.sha256)
+        return resources, tuple(assets)
+    finally:
+        batch.close()
+
+
 async def _capture_resource(service: object, entry: Any) -> tuple[Mapping[str, Any], tuple[EmbeddedAsset, ...]]:
     lease = await service.resolve(entry.geometry_id, entry.representation)  # type: ignore[attr-defined]
     try:
@@ -176,20 +307,21 @@ async def _capture_resource(service: object, entry: Any) -> tuple[Mapping[str, A
             chunk_index += 1
         if digest.hexdigest() != descriptor.sha256:
             raise RuntimeError(f"scene geometry resource {entry.geometry_id!r} differs from its SHA-256")
-        return (
-            {
-                "axis_convention": _portable(descriptor.axis_convention),
-                "byte_size": descriptor.byte_size,
-                "chunks": chunk_refs,
-                "content_profile": descriptor.format.value,
-                "schema": _portable(descriptor.schema),
-                "sha256": descriptor.sha256,
-                "units": descriptor.units,
-            },
-            tuple(chunks),
-        )
+        return _resource_mapping(descriptor, chunk_refs), tuple(chunks)
     finally:
         lease.close()
+
+
+def _resource_mapping(descriptor: Any, chunks: list[dict[str, Any]]) -> Mapping[str, Any]:
+    return {
+        "axis_convention": _portable(descriptor.axis_convention),
+        "byte_size": descriptor.byte_size,
+        "chunks": chunks,
+        "content_profile": descriptor.format.value,
+        "schema": _portable(descriptor.schema),
+        "sha256": descriptor.sha256,
+        "units": descriptor.units,
+    }
 
 
 def _pose(value: object) -> dict[str, Any]:
