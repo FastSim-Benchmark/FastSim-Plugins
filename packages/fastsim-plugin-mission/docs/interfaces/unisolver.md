@@ -408,10 +408,16 @@ state. Carrier x/y/yaw remain strict configured zeros. Sealed capture `C2`
 validates the `C1` values and drift but never performs another update.
 
 `CuroboConfig.world_filter_radius` defaults to `4.0` metres. Filtering occurs
-after conversion into robot-root coordinates and uses conservative primitive
-bounds or a mesh's static `bounding_radius`. Set it to `None` to disable the
-filter. A root movement invalidates the native collision view even when the
-source world revision is unchanged.
+after conversion into cuRobo solver-root coordinates and uses conservative
+primitive bounds or a mesh's static `bounding_radius`. Set it to `None` to
+disable the radial filter. Independently, the materializer applies a fixed,
+non-configurable support-floor cutoff: a whole collider is omitted only when
+its verified maximum Z relative to the captured native robot-entity root is at
+or below `+0.15 m`. Geometry crossing that plane is retained whole. Only this
+maximum-Z test uses the native root; obstacle poses, radius filtering,
+kinematics, and goals remain solver-root-relative. Movement of either root
+invalidates the native collision view even when the source world revision is
+unchanged.
 
 Robot YAML/URDF topology, planning and locked joint name sets, end-effector
 configuration, self-collision, and robot collision geometry remain entirely
@@ -521,14 +527,17 @@ Before every Task-integrated arm solve, `apply_arm_context` forwards one
 atomic `ArmPlanningContext` envelope:
 
 ```text
-revision + CollisionWorld + RobotRootState + RobotAttachmentState
+revision + CollisionWorld + solver RobotRootState + RobotAttachmentState
+         + optional native-filter RobotRootState
 ```
 
 The envelope rejects revision regression and conflicting contents at one
 revision. A backend must validate the complete candidate before mutating any
 retained field. Granular world/root mutations invalidate the accepted
 envelope, preventing later code from treating a partially updated state as an
-exact Task snapshot.
+exact Task snapshot. The optional native-filter root is backward-compatible
+for generic projection paths and is used only by cuRobo's fixed floor
+maximum-Z test.
 
 The cuRobo backend advertises `world.attachment_control` for MotionPlanner and
 accepts zero or one payload in `RobotAttachmentState`. It preserves the payload

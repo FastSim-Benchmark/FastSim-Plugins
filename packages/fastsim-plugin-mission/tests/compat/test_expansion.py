@@ -109,68 +109,42 @@ def test_click_vector_expands_to_explicit_recipe() -> None:
 
 
 def test_twist_geometry_expands_to_contiguous_bound_waypoints() -> None:
-    action = materialize_twist_action(
-        name="twist_handle",
-        robot="robot",
-        arm="arm",
-        grasp_pose=pose(),
-        attachment_object="handle",
-        attachment_link=None,
-        close_joints={"finger": 0.0},
-        open_joints={"finger": 0.04},
-        pivot=(0.0, 0.0, 0.0),
-        axis=(0.0, 0.0, 1.0),
-        angle=math.pi / 2.0,
-        waypoint_count=2,
-        pre_grasp_distance=0.1,
-    )
-    validate_action(action)
-    assert [motion.name for motion in action.motion_list] == [
-        "pre_grasp",
-        "grasp",
-        "close",
-        "twist_001",
-        "twist_002",
-        "open",
-    ]
-    final = action.motion_list[4]
-    assert final.pose.data[0].position == pytest.approx((0.0, 1.0, 0.0), abs=1e-7)
-    assert action.special.pose_bindings[0].motions == (
-        "pre_grasp",
-        "grasp",
-        "twist_001",
-        "twist_002",
-    )
+    with pytest.raises(CompatibilityImportError, match="independent Action"):
+        materialize_twist_action(
+            name="twist_handle",
+            robot="robot",
+            arm="arm",
+            grasp_pose=pose(),
+            attachment_object="handle",
+            attachment_link=None,
+            close_joints={"finger": 0.0},
+            open_joints={"finger": 0.04},
+            pivot=(0.0, 0.0, 0.0),
+            axis=(0.0, 0.0, 1.0),
+            angle=math.pi / 2.0,
+            waypoint_count=2,
+            pre_grasp_distance=0.1,
+        )
 
 
 def test_revolute_geometry_expands_without_runtime_action_calls() -> None:
-    action = materialize_pull_revolute_action(
-        name="pull_door",
-        robot="robot",
-        arm="arm",
-        grasp_pose=pose(),
-        retreat_pose=pose(),
-        attachment_object="door",
-        attachment_link="handle",
-        close_joints={"finger": 0.0},
-        partial_open_joints={"finger": 0.02},
-        open_joints={"finger": 0.04},
-        pivot=(0.0, 0.0, 0.0),
-        axis=(0.0, 0.0, 1.0),
-        angle=math.pi / 4.0,
-        waypoint_count=3,
-    )
-    validate_action(action)
-    assert [motion.name for motion in action.motion_list] == [
-        "grasp",
-        "close",
-        "pull_arc_001",
-        "pull_arc_002",
-        "pull_arc_003",
-        "partial_open",
-        "retreat",
-        "open",
-    ]
+    with pytest.raises(CompatibilityImportError, match="independent Action"):
+        materialize_pull_revolute_action(
+            name="pull_door",
+            robot="robot",
+            arm="arm",
+            grasp_pose=pose(),
+            retreat_pose=pose(),
+            attachment_object="door",
+            attachment_link="handle",
+            close_joints={"finger": 0.0},
+            partial_open_joints={"finger": 0.02},
+            open_joints={"finger": 0.04},
+            pivot=(0.0, 0.0, 0.0),
+            axis=(0.0, 0.0, 1.0),
+            angle=math.pi / 4.0,
+            waypoint_count=3,
+        )
     engine_source = (
         Path(__file__).resolve().parents[2]
         / "src"

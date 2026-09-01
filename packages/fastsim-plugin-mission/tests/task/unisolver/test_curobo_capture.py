@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import struct
 from dataclasses import replace
 from threading import Event, get_ident
 from types import SimpleNamespace
 
 import pytest
-from fastsim.api.frames import FrameKind
 from fastsim.api.geometry import (
     CollisionFilterMetadata,
     GeometryAttachmentRecord,
@@ -63,7 +63,10 @@ from fastsim_plugin_mission.task.unisolver.core.attachments import (
 )
 from fastsim_plugin_mission.task.unisolver.core.collision_world import CollisionWorld
 from fastsim_plugin_mission.task.unisolver.core.geometry import Cuboid, TriangleMesh
-from fastsim_plugin_mission.task.unisolver.core.models import Transform
+from fastsim_plugin_mission.task.unisolver.core.models import (
+    Pose as SolverPose,
+)
+from fastsim_plugin_mission.task.unisolver.core.models import RobotRootState, Transform
 
 RUN = "run.capture"
 PLAN = "a" * 64
@@ -474,6 +477,7 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
         "objects.payload-b": pytest.approx((0.1, 0.0, 0.0)),
     }
     assert result.robot_root.pose.position == (0.3, 0.0, 0.0)
+    assert result.native_filter_root.pose.position == (0.0, 0.0, 0.0)
     assert result.simulator_alignment.solver_root_world_pose.position_m == (0.3, 0.0, 0.0)
     assert tuple(item.link_id for item in result.simulator_alignment.link_world_poses) == (ROOT_LINK,)
     assert result.simulator_alignment.expected_obstacle_ids == (
@@ -522,8 +526,28 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
         result.collision_world,
         result.robot_root,
         result.attachments,
+        native_filter_root=result.native_filter_root,
     )
     assert context.collision_world is result.collision_world
+    assert context.native_filter_root is result.native_filter_root
+    with pytest.raises(TypeError, match="exact RobotRootState"):
+        replace(result, native_filter_root=object())
+    with pytest.raises(TypeError, match="exact RobotRootState"):
+        ArmPlanningContext(
+            result.collision_world.revision,
+            result.collision_world,
+            result.robot_root,
+            result.attachments,
+            native_filter_root=object(),  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="belong to one robot"):
+        replace(
+            result,
+            native_filter_root=RobotRootState.identity(
+                "robots.other",
+                result.robot_root.frame_id,
+            ),
+        )
     environment_only = CollisionWorld(
         result.collision_world.frame_id,
         result.collision_world.revision,
@@ -589,10 +613,9 @@ def test_effective_entries_preserve_catalog_geometry_without_squaring_scenario_s
     assert effective[0].world_pose is world_pose
 
 
-def test_capture_maps_virtual_solver_root_through_locked_reference_frame(tmp_path) -> None:
+def test_capture_maps_virtual_solver_root_through_fixed_urdf_reference(tmp_path) -> None:
     planning, ref, payload, schema = _planning()
     assert ref is not None and payload is not None and schema is not None
-    reference_frame_id = "frames.robots.g2.virtual-base-link"
     root_world_pose = _pose(0.05, 0.0, 0.0)
     direct, transitive = planning.geometry_transforms.attachments
     carrier_frame = f"frame.{CARRIER_LINK}"
@@ -608,24 +631,9 @@ def test_capture_maps_virtual_solver_root_through_locked_reference_frame(tmp_pat
     planning.scene_catalog.links = tuple(
         item for item in planning.scene_catalog.links if item.authored_name != ROOT_LINK
     )
+    planning.scene_catalog.links[0].parent_link_id = None
     planning.scene_state.link_states = tuple(
         item for item in planning.scene_state.link_states if item.link_id != LINK
-    )
-    planning.frame_catalog.frames = (
-        SimpleNamespace(
-            frame_id=reference_frame_id,
-            kind=FrameKind.REFERENCE,
-            owner_entity_id=ROBOT,
-            owner_link_id=CARRIER_LINK,
-            name=ROOT_LINK,
-        ),
-    )
-    planning.frame_transforms += (
-        SimpleNamespace(
-            target_frame=WORLD,
-            source_frame=reference_frame_id,
-            target_T_source=root_world_pose,
-        ),
     )
     source = RobotAlignmentSource(
         MODEL,
@@ -633,6 +641,12 @@ def test_capture_maps_virtual_solver_root_through_locked_reference_frame(tmp_pat
         ROOT_LINK,
         (JOINT_NAME,),
         (CollisionSphereTemplate("sphere-0", "base_x_link", (0.0, 0.0, 0.0), 0.2),),
+        reference_links=(
+            ArmSolverReferenceLink(
+                "base_x_link",
+                Transform((0.05, 0.0, 0.0)),
+            ),
+        ),
     )
 
     result = asyncio.run(
@@ -659,9 +673,9 @@ def test_capture_maps_virtual_solver_root_through_locked_reference_frame(tmp_pat
 
 @pytest.mark.parametrize(
     "invalid_reference",
-    ("missing", "wrong_owner", "wrong_owner_link", "wrong_kind", "missing_transform"),
+    ("missing", "ambiguous_root", "missing_state"),
 )
-def test_virtual_solver_root_requires_one_exact_locked_reference_frame(
+def test_virtual_solver_root_requires_one_fixed_urdf_reference(
     invalid_reference,
     tmp_path,
 ) -> None:
@@ -670,36 +684,37 @@ def test_virtual_solver_root_requires_one_exact_locked_reference_frame(
     planning.scene_catalog.links = tuple(
         item for item in planning.scene_catalog.links if item.authored_name != ROOT_LINK
     )
+    planning.scene_catalog.links[0].parent_link_id = None
     planning.scene_state.link_states = tuple(
         item for item in planning.scene_state.link_states if item.link_id != LINK
     )
     planning.geometry_transforms.attachments = ()
-    reference_frame_id = "frames.robots.g2.virtual-base-link"
-    planning.frame_catalog.frames = ()
+    references = ()
     if invalid_reference != "missing":
-        planning.frame_catalog.frames = (
+        references = (
+            ArmSolverReferenceLink("base_x_link", Transform((0.05, 0.0, 0.0))),
+        )
+    if invalid_reference == "ambiguous_root":
+        planning.scene_catalog.links += (
             SimpleNamespace(
-                frame_id=reference_frame_id,
-                kind=(FrameKind.TOOL if invalid_reference == "wrong_kind" else FrameKind.REFERENCE),
-                owner_entity_id=("robots.other" if invalid_reference == "wrong_owner" else ROBOT),
-                owner_link_id=("robots.g2/unknown-link" if invalid_reference == "wrong_owner_link" else CARRIER_LINK),
-                name=ROOT_LINK,
+                entity_id=ROBOT,
+                link_id="robots.g2/base_x_duplicate",
+                authored_name="base_x_link",
+                parent_link_id=None,
             ),
         )
-    if invalid_reference != "missing_transform":
-        planning.frame_transforms += (
-            SimpleNamespace(
-                target_frame=WORLD,
-                source_frame=reference_frame_id,
-                target_T_source=_pose(0.05, 0.0, 0.0),
-            ),
-        )
+    if invalid_reference == "missing_state":
+        planning.scene_state.link_states = ()
     resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
 
     expected = (
-        "no unique captured world transform"
-        if invalid_reference == "missing_transform"
-        else "does not map to one physical-link-owned reference frame"
+        "physical root link has no unique captured live pose"
+        if invalid_reference == "missing_state"
+        else (
+            "captured robot authored link names are ambiguous"
+            if invalid_reference == "ambiguous_root"
+            else "does not map through one digest-locked fixed URDF reference"
+        )
     )
     with pytest.raises(CuroboCaptureError, match=expected):
         asyncio.run(
@@ -708,7 +723,18 @@ def test_virtual_solver_root_requires_one_exact_locked_reference_frame(
                 resolver,
                 NavigationEntityScales({}),
                 robot_entity_id=ROBOT,
-                alignment_source=_source(),
+                alignment_source=RobotAlignmentSource(
+                    MODEL,
+                    LAYOUT,
+                    ROOT_LINK,
+                    (JOINT_NAME,),
+                    (
+                        CollisionSphereTemplate(
+                            "sphere-0", ROOT_LINK, (0.0, 0.0, 0.0), 0.2
+                        ),
+                    ),
+                    reference_links=references,
+                ),
                 mesh_store=DirectoryMeshArtifactStore(tmp_path),
             )
         )
@@ -948,15 +974,17 @@ def test_scaled_mesh_bound_is_applied_once_at_three_metre_filter_boundary(
         replace(entry, scale_xyz=(scale, scale, scale)) if entry.geometry_id == "geometry.far-mesh" else entry
         for entry in planning.geometry_catalog.entries
     )
-    boundary_x = 0.3 + 3.0 + 0.2 * scale
+    boundary_z = 0.2
+    boundary_distance = 3.0 + 0.2 * scale
+    boundary_x = 0.3 + math.sqrt(boundary_distance * boundary_distance - boundary_z * boundary_z)
     planning.geometry_transforms.transforms = tuple(
-        replace(transform, world_pose=_pose(boundary_x, 0.0, 0.0))
+        replace(transform, world_pose=_pose(boundary_x, 0.0, boundary_z))
         if transform.geometry_id == "geometry.far-mesh"
         else transform
         for transform in planning.geometry_transforms.transforms
     )
     planning.scene_state.entity_states = tuple(
-        replace(state, pose=_pose(boundary_x, 0.0, 0.0)) if state.entity_id == "objects.far-mesh" else state
+        replace(state, pose=_pose(boundary_x, 0.0, boundary_z)) if state.entity_id == "objects.far-mesh" else state
         for state in planning.scene_state.entity_states
     )
     resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
@@ -1246,6 +1274,14 @@ def test_compound_collision_parts_keep_exact_ids_through_radius_materialization(
     materialized = CuroboWorldMaterializer(_NativeWorldConfig).materialize_with_facts(
         result.collision_world,
         result.robot_root,
+        floor_filter_root=RobotRootState(
+            result.robot_root.robot_id,
+            SolverPose(
+                result.robot_root.frame_id,
+                (0.0, 0.0, -0.2),
+                (1.0, 0.0, 0.0, 0.0),
+            ),
+        ),
         filter_radius=3.0,
     )
     admitted_ids = tuple(sorted(item.collision_id for item in materialized.geometries))

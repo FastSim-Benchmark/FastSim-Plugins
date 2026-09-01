@@ -32,7 +32,13 @@ from fastsim_plugin_mission.task.config.admission import admit_task
 from fastsim_plugin_mission.task.config.codec import loads_task, task_to_dict
 from fastsim_plugin_mission.task.config.models import TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
-from fastsim_plugin_mission.task.motions import NavigationMotion, PoseMotion
+from fastsim_plugin_mission.task.motions import (
+    CuroboAttachmentMotion,
+    JointMotion,
+    NavigationMotion,
+    PhysicalAttachmentMotion,
+    PoseMotion,
+)
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
 
@@ -85,8 +91,8 @@ def _task_object_names(task: TaskConfig) -> frozenset[str]:
         for motion in action.motion_list:
             if isinstance(motion, PoseMotion) and motion.pose.object is not None:
                 names.add(motion.pose.object)
-            if motion.attachment is not None:
-                names.add(motion.attachment.object)
+            if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
+                names.add(motion.object)
     return frozenset(names)
 
 
@@ -243,14 +249,12 @@ def _check_planner_dependencies(
     task: TaskConfig,
 ) -> Result[None, PluginCompileError]:
     requires_manipulation = any(
-        motion.solver_profile is not None
-        and not isinstance(motion, NavigationMotion)
+        isinstance(motion, (JointMotion, PoseMotion, CuroboAttachmentMotion)) and motion.solver_profile is not None
         for action in task.actions
         for motion in action.motion_list
     )
     requires_navigation = any(
-        isinstance(motion, NavigationMotion)
-        and motion.solver_profile is not None
+        isinstance(motion, NavigationMotion) and motion.solver_profile is not None
         for action in task.actions
         for motion in action.motion_list
     )
@@ -277,7 +281,7 @@ def _required_capabilities(task: TaskConfig) -> frozenset[PluginCapability]:
         required.add(PluginCapability.SNAPSHOT_RESTORE)
     for action in task.actions:
         for motion in action.motion_list:
-            if motion.attachment is not None:
+            if isinstance(motion, PhysicalAttachmentMotion):
                 required.add(PluginCapability.ATTACHMENT_COMMAND)
             if isinstance(motion, PoseMotion) and motion.solver_profile is None:
                 required.add(PluginCapability.ABSOLUTE_EE_POSE_COMMAND)
@@ -312,11 +316,7 @@ def _requirements(task: TaskConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
         "robot.ee_pose",
         "scene.entity_pose",
     }
-    if any(
-        isinstance(motion, NavigationMotion)
-        for action in task.actions
-        for motion in action.motion_list
-    ):
+    if any(isinstance(motion, NavigationMotion) for action in task.actions for motion in action.motion_list):
         command_groups.add("base")
         observations.add("robot.base_pose")
     return tuple(sorted(command_groups)), tuple(sorted(observations))

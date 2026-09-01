@@ -3,7 +3,6 @@
 from fastsim_plugin_mission.task.actions.definitions import (
     ACTION_DEFINITIONS,
     ActionDefinition,
-    AttachmentRule,
     DefinitionValidationContext,
     RecipeStep,
     authored_motion_slots,
@@ -18,7 +17,6 @@ __all__ = [
     "ACTION_DEFINITIONS",
     "ActionDefinition",
     "ActionSpecial",
-    "AttachmentRule",
     "DefinitionValidationContext",
     "PoseBinding",
     "RecipeStep",

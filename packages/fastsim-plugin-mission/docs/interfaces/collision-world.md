@@ -191,14 +191,22 @@ FK poses returned by cuRobo are transformed back with
 no spatial transform.
 
 The configured `world_filter_radius` is applied only after collision geometry
-has entered the robot-root frame. Primitive bounds and a triangle mesh's
+has entered the cuRobo solver-root frame. Primitive bounds and a triangle mesh's
 static `bounding_radius` are tested conservatively. When a mesh omits the
 bound, its collision origin is used. Geometry and bounds are retained once;
 realtime updates still upload poses only.
 
-Moving the robot root invalidates each cuRobo world view even when the source
+After that radial test, a fixed support-floor rule omits a whole collider only
+when its verified maximum Z relative to the captured native robot-entity root
+is at or below `+0.15 m`. The 15 cm cutoff is not configurable. A collider that
+crosses the plane is retained whole, and an unverifiable bound is retained
+rather than silently excluded. This maximum-Z test alone uses the native root;
+obstacle poses, radius filtering, kinematics, and goals use the solver root.
+
+Moving either root invalidates each cuRobo world view even when the source
 world revision is unchanged. Cache identity includes the complete source
-world, root revision and pose, collision policy, and backend filter config.
+world, solver-root and native-filter-root revisions and poses, collision
+policy, and backend filter contract.
 
 ## Navigation boundary
 

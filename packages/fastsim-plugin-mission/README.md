@@ -229,12 +229,17 @@ production `+/-pi` or multi-turn evidence.
 Capture does not pre-apply the configured radius. It closes the complete set of
 eligible `COLLISION` geometry exposed by FastSim's public composed-Stage
 collision capture after collision-filter and moving robot/payload exclusions;
-this path is not a legacy `UsdHelper` Stage scan. The cuRobo materializer alone applies the required
-`world_filter_radius: 3.0`: a collider is admitted when its conservative shape
-bound intersects the closed 3D ball of radius 3 m centered at the captured
-robot root. The materializer's admitted and excluded ID sets are disjoint and
-their union must exactly equal the captured expected set; there is no silent
-drop or second radius filter.
+this path is not a legacy `UsdHelper` Stage scan. The cuRobo materializer alone
+applies the required `world_filter_radius: 3.0`: a collider is admitted when
+its conservative shape bound intersects the closed 3D ball of radius 3 m
+centered at the captured cuRobo solver root. It then omits a whole collider
+when that collider's verified highest point relative to the captured native
+robot-entity root is at or below `+0.15 m`. This fixed 15 cm support-floor
+cutoff is not configurable; a collider that crosses the plane is retained in
+full. Only this maximum-Z test uses the native root; obstacle poses, radius
+filtering, kinematics, and goals remain solver-root-relative. The materializer's
+admitted and excluded ID sets are disjoint and their union must exactly equal
+the captured expected set; there is no silent drop or second radius filter.
 
 cuRobo v2 does not load analytic primitive buckets into this Scene path.
 Cuboids therefore remain native cuboids, while spheres, cylinders, and capsules
@@ -369,33 +374,42 @@ scenario:
 FastSim keeps `behavior` as a mapping and locks it into the ExecutionPlan. The
 Mission plugin rejects unknown `behavior` fields and empty Task lists.
 
-An attachment operation is a tail on its owning Motion. It runs only after the
-motion has converged and postprocessing has succeeded:
+Physical and cuRobo attachment changes are independent Actions. They execute at
+their authored positions in the Task; Mission does not force the two states to
+stay synchronized:
 
 ```yaml
 scenario:
   behavior:
     task:
-      - name: acquire
-        type: acquire
+      - name: physically-attach-dish
+        type: physical_attachment
         robot: g2
         motions:
-          close:
-            kind: joints
+          change:
+            kind: physical_attachment
             arm: left_gripper
-            joints: {left_gripper_joint: -0.7}
-            attachment:
-              operation: attach
-              object: dish
-              link: left_gripper_link
+            operation: attach
+            object: dish
+            link: ee
+      - name: add-dish-to-curobo
+        type: curobo_attachment
+        robot: g2
+        motions:
+          change:
+            kind: curobo_attachment
+            solver_profile: left_curobo
+            operation: attach
+            object: dish
 ```
 
-The object name is resolved only through the locked Scenario alias map. Mission
-derives deterministic command and attachment IDs, calls the granted public
+The object name is resolved only through the locked Scenario alias map. A
+physical `link` accepts either a declared semantic frame or a direct authored
+link name. Mission derives deterministic command and attachment IDs, calls the granted public
 `scene.command` service, then verifies the settled scene and geometry
-attachment records in a newer coherent capture. A detach tail uses the same
-shape with `operation: detach`; absent, ambiguous, stale, or partial physical
-evidence fails the Motion.
+attachment records in a newer coherent capture; physical detach omits `link`.
+The cuRobo Motion has no `arm` or `link`: its solver configuration owns the
+native attachment link. Kinematic and Fluid Motions reject `attachment`.
 
 A visual cup-fill is a separate `fill` Action. Its exact recipe is
 `pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`. The required
@@ -581,7 +595,7 @@ volume; those are outside the FluidMotion contract.
 - required `control`, `control.targets`, `event.publish`, `run.lifecycle`, and
   `scenario.read` services, plus catalog-optional `fluid.emitters`,
   `planning.capture`, `scene.command`, and `visualization` dependencies that
-  become mandatory for a selected FluidMotion renderer, solver, or attachment tail as
+  become mandatory for a selected FluidMotion renderer, solver, or attachment Motion as
   applicable (`particle_emitter` requires `fluid.emitters`, while
   `visualization_overlay` and profiled cuRobo arm alignment require
   `visualization`);
@@ -600,7 +614,7 @@ volume; those are outside the FluidMotion contract.
 - profiled cuRobo `JointMotion` and `PoseMotion`, with native v2 cspace/pose
   planning, fixed world-alignment gating, public overlays, strict planning
   revalidation, and sealed multi-frame arm control for non-stationary results;
-- post-Motion attach/detach tails through public `scene.command`, followed by an
+- standalone physical attach/detach Motions through public `scene.command`, followed by an
   authoritative collision-aware capture that verifies the complete attachment
   record before `mission.motion.completed`;
 - a typed visual-only FluidMotion emission composed by `fill`, with an explicit
@@ -632,7 +646,7 @@ The current FastSim public plugin surface still does not provide:
 Mission reports the remaining cases as explicit admission failures. Inline
 profiled pose planning, sealed cuRobo arm submission, and attachment mutation
 do not depend on those gaps: Mission owns its declared UniSolver session, uses
-Core's standard planning submission handle, and executes attachment tails only
+Core's standard planning submission handle, and executes physical attachment Motions only
 through the granted `scene.command` service. Native profiled navigation remains
 unchanged and does not depend on a Core planner grant.
 

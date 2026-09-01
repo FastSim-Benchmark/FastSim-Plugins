@@ -7,26 +7,28 @@ from fastsim_plugin_mission.task.motions.codec import (
     encode_motion_slot,
 )
 from fastsim_plugin_mission.task.motions.models import (
-    AttachmentConfig,
     AttachmentOperation,
+    CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
     NavigationMotion,
     NavigationPose,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 
 __all__ = [
-    "AttachmentConfig",
     "AttachmentOperation",
+    "CuroboAttachmentMotion",
     "FluidMotion",
     "JointMotion",
     "MotionConfig",
     "MotionKind",
     "NavigationMotion",
     "NavigationPose",
+    "PhysicalAttachmentMotion",
     "PoseMotion",
     "decode_motion",
     "decode_motion_slot",

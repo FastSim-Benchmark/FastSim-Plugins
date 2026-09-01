@@ -10,8 +10,6 @@ from fastsim_plugin_mission.task.actions.special import ActionSpecial, PoseBindi
 from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.motions.models import (
-    AttachmentConfig,
-    AttachmentOperation,
     JointMotion,
     MotionConfig,
     MotionKind,
@@ -80,9 +78,7 @@ def _axis_angle_quaternion(
 
 def _inline_like(template: PoseConfig, entries: tuple[PoseEntry, ...]) -> PoseConfig:
     if not isinstance(template.data, tuple):
-        raise CompatibilityImportError(
-            "compact geometry expansion requires admitted or inline PoseEntry data"
-        )
+        raise CompatibilityImportError("compact geometry expansion requires admitted or inline PoseEntry data")
     return PoseConfig(
         source=PoseSource.INLINE,
         frame=template.frame,
@@ -101,9 +97,7 @@ def materialize_approach_pose(
     """Expand an approach distance into absolute PoseEntry positions."""
 
     if not isinstance(pose.data, tuple):
-        raise CompatibilityImportError(
-            "approach expansion requires admitted or inline PoseEntry data"
-        )
+        raise CompatibilityImportError("approach expansion requires admitted or inline PoseEntry data")
     distance_value = float(distance)
     if not math.isfinite(distance_value) or distance_value < 0.0:
         raise CompatibilityImportError("approach distance must be finite and non-negative")
@@ -113,10 +107,7 @@ def materialize_approach_pose(
         direction = _rotate_vector(item.quaternion, axis)
         position = cast(
             tuple[float, float, float],
-            tuple(
-                item.position[index] - direction[index] * distance_value
-                for index in range(3)
-            ),
+            tuple(item.position[index] - direction[index] * distance_value for index in range(3)),
         )
         entries.append(
             PoseEntry(
@@ -138,16 +129,12 @@ def materialize_arc_pose(
     """Rotate every candidate pose around an axis in its authored frame."""
 
     if not isinstance(pose.data, tuple):
-        raise CompatibilityImportError(
-            "arc expansion requires admitted or inline PoseEntry data"
-        )
+        raise CompatibilityImportError("arc expansion requires admitted or inline PoseEntry data")
     pivot_value = _vec3(pivot, "pivot")
     rotation = _axis_angle_quaternion(axis, angle)
     entries: list[PoseEntry] = []
     for item in pose.data:
-        relative = tuple(
-            item.position[index] - pivot_value[index] for index in range(3)
-        )
+        relative = tuple(item.position[index] - pivot_value[index] for index in range(3))
         rotated = _rotate_vector(rotation, relative)
         position = cast(
             tuple[float, float, float],
@@ -181,34 +168,24 @@ def materialize_joint_action(
         ActionType.RESTORE_JOINT_STATE,
     }:
         raise CompatibilityImportError(
-            "joint compatibility expansion supports move_to_joint_state or "
-            "restore_joint_state"
+            "joint compatibility expansion supports move_to_joint_state or restore_joint_state"
         )
     if relative:
         if baseline is None:
-            raise CompatibilityImportError(
-                "relative joint expansion requires an explicit baseline"
-            )
+            raise CompatibilityImportError("relative joint expansion requires an explicit baseline")
         unknown = set(targets) - set(baseline)
         if unknown:
-            raise CompatibilityImportError(
-                f"relative joint targets are absent from baseline: {sorted(unknown)}"
-            )
+            raise CompatibilityImportError(f"relative joint targets are absent from baseline: {sorted(unknown)}")
         if type is ActionType.MOVE_TO_JOINT_STATE:
             absolute = {joint: float(value) for joint, value in baseline.items()}
             for joint, delta in targets.items():
                 absolute[joint] = float(baseline[joint]) + float(delta)
         else:
-            absolute = {
-                joint: float(baseline[joint]) + float(delta)
-                for joint, delta in targets.items()
-            }
+            absolute = {joint: float(baseline[joint]) + float(delta) for joint, delta in targets.items()}
     else:
         absolute = {joint: float(value) for joint, value in targets.items()}
     if type is ActionType.MOVE_TO_JOINT_STATE and baseline is not None and set(absolute) != set(baseline):
-        raise CompatibilityImportError(
-            "move_to_joint_state expansion must produce the complete baseline joint set"
-        )
+        raise CompatibilityImportError("move_to_joint_state expansion must produce the complete baseline joint set")
     motion_name = "move" if type is ActionType.MOVE_TO_JOINT_STATE else "restore"
     return ActionConfig(
         name=name,
@@ -357,6 +334,12 @@ def materialize_twist_action(
 ) -> ActionConfig:
     """Materialize compact twist geometry as contiguous explicit waypoints."""
 
+    raise CompatibilityImportError(
+        "compact twist expansion cannot preserve attachment ordering after attachment "
+        "became an independent Action; author the twist and physical/curobo attachment "
+        "Actions explicitly"
+    )
+
     if waypoint_count < 1:
         raise CompatibilityImportError("waypoint_count must be >= 1")
     motions: list[MotionConfig] = []
@@ -366,7 +349,7 @@ def materialize_twist_action(
             PoseMotion(
                 name="pre_grasp",
                 kind=MotionKind.POSE,
-            solver_profile="default",
+                solver_profile="default",
                 arm=arm,
                 pose=materialize_approach_pose(grasp_pose, pre_grasp_distance),
             )
@@ -388,11 +371,6 @@ def materialize_twist_action(
             kind=MotionKind.JOINTS,
             arm=arm,
             joints=close_joints,
-            attachment=AttachmentConfig(
-                operation=AttachmentOperation.ATTACH,
-                object=attachment_object,
-                link=attachment_link,
-            ),
         )
     )
     for index in range(1, waypoint_count + 1):
@@ -401,7 +379,7 @@ def materialize_twist_action(
             PoseMotion(
                 name=motion_name,
                 kind=MotionKind.POSE,
-            solver_profile="default",
+                solver_profile="default",
                 arm=arm,
                 pose=materialize_arc_pose(
                     grasp_pose,
@@ -418,11 +396,6 @@ def materialize_twist_action(
             kind=MotionKind.JOINTS,
             arm=arm,
             joints=open_joints,
-            attachment=AttachmentConfig(
-                operation=AttachmentOperation.DETACH,
-                object=attachment_object,
-                link=attachment_link,
-            ),
         )
     )
     if retreat_pose is not None:
@@ -430,7 +403,7 @@ def materialize_twist_action(
             PoseMotion(
                 name="retreat",
                 kind=MotionKind.POSE,
-            solver_profile="default",
+                solver_profile="default",
                 arm=arm,
                 pose=retreat_pose,
             )
@@ -464,6 +437,12 @@ def materialize_pull_revolute_action(
 ) -> ActionConfig:
     """Materialize compact revolute pull geometry as explicit arc Motions."""
 
+    raise CompatibilityImportError(
+        "compact revolute-pull expansion cannot preserve attachment ordering after "
+        "attachment became an independent Action; author the pull and physical/curobo "
+        "attachment Actions explicitly"
+    )
+
     if waypoint_count < 1:
         raise CompatibilityImportError("waypoint_count must be >= 1")
     motions: list[MotionConfig] = []
@@ -473,7 +452,7 @@ def materialize_pull_revolute_action(
             PoseMotion(
                 name="pre_grasp",
                 kind=MotionKind.POSE,
-            solver_profile="default",
+                solver_profile="default",
                 arm=arm,
                 pose=materialize_approach_pose(grasp_pose, pre_grasp_distance),
             )
@@ -495,11 +474,6 @@ def materialize_pull_revolute_action(
             kind=MotionKind.JOINTS,
             arm=arm,
             joints=close_joints,
-            attachment=AttachmentConfig(
-                operation=AttachmentOperation.ATTACH,
-                object=attachment_object,
-                link=attachment_link,
-            ),
         )
     )
     for index in range(1, waypoint_count + 1):
@@ -508,7 +482,7 @@ def materialize_pull_revolute_action(
             PoseMotion(
                 name=motion_name,
                 kind=MotionKind.POSE,
-            solver_profile="default",
+                solver_profile="default",
                 arm=arm,
                 pose=materialize_arc_pose(
                     grasp_pose,
@@ -526,16 +500,11 @@ def materialize_pull_revolute_action(
                 kind=MotionKind.JOINTS,
                 arm=arm,
                 joints=partial_open_joints,
-                attachment=AttachmentConfig(
-                    operation=AttachmentOperation.DETACH,
-                    object=attachment_object,
-                    link=attachment_link,
-                ),
             ),
             PoseMotion(
                 name="retreat",
                 kind=MotionKind.POSE,
-            solver_profile="default",
+                solver_profile="default",
                 arm=arm,
                 pose=retreat_pose,
             ),

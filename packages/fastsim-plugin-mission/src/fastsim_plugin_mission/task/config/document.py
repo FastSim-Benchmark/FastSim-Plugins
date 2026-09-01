@@ -70,12 +70,15 @@ def dump_document(
     selected = _coerce_format(format)
     if selected is SerializationFormat.JSON:
         return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-    return yaml.safe_dump(
+    document = yaml.safe_dump(
         dict(value),
         sort_keys=False,
         allow_unicode=True,
         default_flow_style=False,
     )
+    if not isinstance(document, str):
+        raise TypeError("YAML serialization did not return text")
+    return document
 
 
 def validate_task_envelope(value: object) -> Mapping[str, object]:

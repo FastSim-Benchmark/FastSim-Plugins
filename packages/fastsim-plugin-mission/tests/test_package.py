@@ -4,7 +4,7 @@ import fastsim_plugin_mission
 
 
 def test_root_package_exports_only_the_formal_mission_surface() -> None:
-    assert fastsim_plugin_mission.__version__ == "0.1.14"
+    assert fastsim_plugin_mission.__version__ == "0.1.15"
     assert fastsim_plugin_mission.PLUGIN_ID == "plugin://fastsim/mission"
     assert fastsim_plugin_mission.PLUGIN_API_VERSION == "fastsim-plugin-runtime/1"
     assert fastsim_plugin_mission.MissionExecutionState.SUCCEEDED == "succeeded"

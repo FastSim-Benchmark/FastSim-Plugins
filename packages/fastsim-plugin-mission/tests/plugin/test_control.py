@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from fastsim_plugin_mission.runtime import (
-    AttachmentCommand,
     ControlEncodingErrorCode,
     ControlResult,
     ControlResultStatus,
@@ -118,7 +119,7 @@ def test_encode_direct_pose_uses_resolved_world_target() -> None:
     assert command.position == target.position
 
 
-def test_encode_attachment_in_same_chunk_after_primary_command() -> None:
+def test_legacy_control_encoder_rejects_standalone_attachment_motion() -> None:
     compiled = compile_plugin_plan(
         config(bindings={"cube": "cube"}),
         FakeCompileContext(
@@ -131,22 +132,8 @@ def test_encode_attachment_in_same_chunk_after_primary_command() -> None:
     action = plan.task.task.actions[0]
     motion = action.motion_list[0]
 
-    encoded = encode_control_chunk(
-        plan=plan,
-        action=action,
-        command=MotionExecutionCommand(motion, None, BASIS.world_revision),
-        based_on=BASIS,
-        sequence=1,
-    )
-
-    assert isinstance(encoded, Ok)
-    assert len(encoded.value.commands) == 2
-    primary = encoded.value.commands[0]
-    assert isinstance(primary, JointPositionCommand)
-    assert primary.group == "gripper"
-    attachment = encoded.value.commands[1]
-    assert isinstance(attachment, AttachmentCommand)
-    assert attachment.entity_id == "entity:cube"
+    with pytest.raises(TypeError, match="canonical Motion DTO"):
+        MotionExecutionCommand(motion, None, BASIS.world_revision)
 
 
 def test_encode_planned_joint_trajectory_as_finite_chunk() -> None:

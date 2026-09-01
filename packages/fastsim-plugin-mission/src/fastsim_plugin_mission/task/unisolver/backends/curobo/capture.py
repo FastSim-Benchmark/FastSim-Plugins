@@ -24,7 +24,6 @@ from fastsim_plugin_mission.curobo_fastsim import (
     GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES,
     CollisionFilterMetadata,
     FastSimPose,
-    FrameKind,
     GeometryAttachmentRecord,
     GeometryAxis,
     GeometryAxisConvention,
@@ -52,7 +51,10 @@ from fastsim_plugin_mission.curobo_fastsim import (
     validate_geometry_projection,
 )
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
-from fastsim_plugin_mission.task.unisolver.arm.model import ArmSolverModelDescriptor
+from fastsim_plugin_mission.task.unisolver.arm.model import (
+    ArmSolverModelDescriptor,
+    ArmSolverReferenceLink,
+)
 from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     AlignmentIdentity,
     CollisionSphereTemplate,
@@ -220,6 +222,8 @@ class RobotAlignmentSource:
     root_link: str
     joint_ids: tuple[str, ...]
     sphere_templates: tuple[CollisionSphereTemplate, ...]
+    attachment_link: str | None = None
+    reference_links: tuple[ArmSolverReferenceLink, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("model_sha256", "joint_layout_sha256"):
@@ -240,6 +244,30 @@ class RobotAlignmentSource:
         if len({item.sphere_id for item in values}) != len(values):
             raise CuroboCaptureError("sphere template IDs must be unique")
         object.__setattr__(self, "sphere_templates", values)
+        if self.attachment_link is not None and (
+            type(self.attachment_link) is not str or not self.attachment_link
+        ):
+            raise CuroboCaptureError("attachment_link must be non-empty exact text or None")
+        if type(self.reference_links) is not tuple or any(
+            type(item) is not ArmSolverReferenceLink for item in self.reference_links
+        ):
+            raise CuroboCaptureError(
+                "reference_links must be an exact ArmSolverReferenceLink tuple"
+            )
+        names = tuple(item.link_id for item in self.reference_links)
+        if len(names) != len(set(names)):
+            raise CuroboCaptureError("reference link names must be unique")
+
+
+@dataclass(frozen=True, slots=True)
+class CuroboAttachmentSelection:
+    """One explicitly requested payload; its anchor is solver-owned."""
+
+    object_entity_id: str
+
+    def __post_init__(self) -> None:
+        if type(self.object_entity_id) is not str or not self.object_entity_id:
+            raise CuroboCaptureError("attachment object_entity_id must be non-empty exact text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,15 +284,26 @@ class CapturedGeometryEvidence:
 class CuroboCaptureProjection:
     collision_world: CollisionWorld
     robot_root: RobotRootState
+    native_filter_root: RobotRootState
     attachments: RobotAttachmentState
     simulator_alignment: SimulationAlignmentFacts
     geometry_evidence: tuple[CapturedGeometryEvidence, ...]
     excluded_payload_entity_ids: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        if type(self.native_filter_root) is not RobotRootState:
+            raise TypeError("native_filter_root must be an exact RobotRootState")
+        if self.native_filter_root.frame_id != self.robot_root.frame_id:
+            raise ValueError("native filter root and solver root must share one frame")
+        if self.native_filter_root.robot_id != self.robot_root.robot_id:
+            raise ValueError("native filter root and solver root must belong to one robot")
+
 
 def alignment_source_from_model_descriptor(
     descriptor: ArmSolverModelDescriptor,
     sphere_templates: tuple[CollisionSphereTemplate, ...],
+    *,
+    attachment_link: str | None = None,
 ) -> RobotAlignmentSource:
     """Bind backend-authored sphere templates to its public model descriptor.
 
@@ -293,6 +332,8 @@ def alignment_source_from_model_descriptor(
         descriptor.root_link,
         descriptor.joint_names,
         sphere_templates,
+        attachment_link,
+        descriptor.reference_links,
     )
 
 
@@ -440,6 +481,41 @@ def _moving_entities(
             changed = True
     payload_ids = tuple(sorted(moving - {robot_entity_id}))
     return payload_ids, anchor_by_entity
+
+
+def _selected_moving_entities(
+    planning: PlanningCaptureView,
+    robot_entity_id: str,
+    collision_entries: tuple[_EffectiveEntry, ...],
+    selections: tuple[CuroboAttachmentSelection, ...],
+    attachment_link: str | None,
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    if len(selections) > 1:
+        raise _fail("cuRobo attachment policy supports exactly one explicit payload")
+    if not selections:
+        return (), {}
+    if attachment_link is None:
+        raise _fail("selected cuRobo solver does not publish an attachment link")
+    object_id = selections[0].object_entity_id
+    if object_id == robot_entity_id:
+        raise _fail("the target robot cannot be its own cuRobo payload")
+    collision_ids = {
+        item.entry.geometry_id
+        for item in collision_entries
+        if item.entry.entity_id == object_id
+    }
+    if not collision_ids:
+        raise _fail(f"explicit cuRobo payload {object_id!r} has no collision geometry")
+    links = tuple(
+        item
+        for item in planning.scene_catalog.links
+        if item.entity_id == robot_entity_id and item.authored_name == attachment_link
+    )
+    if len(links) != 1:
+        raise _fail(
+            f"solver-owned cuRobo attachment link {attachment_link!r} does not map to one captured robot link"
+        )
+    return (object_id,), {object_id: links[0].link_id}
 
 
 def _authored_attachment_links(
@@ -899,6 +975,12 @@ def _assemble_projection(
         revision=transforms.sequence,
         timestamp_s=transforms.sim_time_s,
     )
+    native_filter_root = RobotRootState(
+        robot_entity_id,
+        _core_pose(frame_id, robot_state.pose),
+        revision=transforms.sequence,
+        timestamp_s=transforms.sim_time_s,
+    )
 
     attachments: list[AttachedObject] = []
     for payload_id in payload_ids:
@@ -989,10 +1071,9 @@ def _assemble_projection(
         for authored_name, descriptor in robot_link_by_authored_name.items()
         if descriptor.link_id in link_states
     }
-    # A solver model may be rooted at a digest-locked virtual frame (for
-    # example, the empty URDF ``base_link`` above a mobile articulation's first
-    # rigid body).  The public planning-frame contract supplies that exact live
-    # pose even though SceneCatalog correctly contains only physical links.
+    # A solver model may have a virtual root above the first physical rigid
+    # link. Its digest-locked URDF fixed transform maps that physical root back
+    # to the exact solver root without changing the simulator asset.
     authored_pose_by_name.setdefault(alignment_source.root_link, root_world_pose)
     expected_attachments: list[ExpectedAttachedObject] = []
     for attachment in sorted(
@@ -1052,12 +1133,13 @@ def _assemble_projection(
         expected_attachments=tuple(expected_attachments),
     )
     return CuroboCaptureProjection(
-        world,
-        robot_root,
-        attachment_state,
-        alignment,
-        tuple(sorted(evidence, key=lambda item: item.geometry_id)),
-        payload_ids,
+        collision_world=world,
+        robot_root=robot_root,
+        native_filter_root=native_filter_root,
+        attachments=attachment_state,
+        simulator_alignment=alignment,
+        geometry_evidence=tuple(sorted(evidence, key=lambda item: item.geometry_id)),
+        excluded_payload_entity_ids=payload_ids,
     )
 
 
@@ -1069,6 +1151,7 @@ async def capture_curobo_projection(
     robot_entity_id: str,
     alignment_source: RobotAlignmentSource,
     mesh_store: MeshArtifactStore,
+    attachment_selections: tuple[CuroboAttachmentSelection, ...] | None = None,
     timeout: float | None = None,
 ) -> CuroboCaptureProjection:
     """Convert one coherent capture without applying CuRobo's radius filter."""
@@ -1088,7 +1171,24 @@ async def capture_curobo_projection(
     assert geometry_transforms is not None
     effective = _effective_entries(planning, entries, world_poses, entity_scales)
     collision_entries = tuple(item for item in effective if item.entry.purpose is GeometryPurpose.COLLISION)
-    payload_ids, anchor_by_entity = _moving_entities(planning, robot_entity_id, collision_entries)
+    if attachment_selections is None:
+        payload_ids, anchor_by_entity = _moving_entities(
+            planning,
+            robot_entity_id,
+            collision_entries,
+        )
+    else:
+        if type(attachment_selections) is not tuple or any(
+            type(item) is not CuroboAttachmentSelection for item in attachment_selections
+        ):
+            raise TypeError("attachment_selections must be an exact CuroboAttachmentSelection tuple")
+        payload_ids, anchor_by_entity = _selected_moving_entities(
+            planning,
+            robot_entity_id,
+            collision_entries,
+            attachment_selections,
+            alignment_source.attachment_link,
+        )
     moving_ids = frozenset((robot_entity_id, *payload_ids))
     selected = _selected_obstacles(collision_entries, moving_ids)
     obstacle_geometry_ids = frozenset(item.entry.geometry_id for item in selected)
@@ -1116,29 +1216,39 @@ async def capture_curobo_projection(
             raise _fail("solver root link has no unique captured live pose")
         root_world_pose = root_states[0].pose
     else:
-        robot_link_ids = {item.link_id for item in robot_links}
-        root_frames = tuple(
-            item
-            for item in planning.frame_catalog.frames
-            if item.owner_entity_id == robot_entity_id
-            and item.owner_link_id in robot_link_ids
-            and item.kind is FrameKind.REFERENCE
-            and item.name == alignment_source.root_link
+        native_roots = tuple(
+            item for item in robot_links if item.parent_link_id is None
         )
-        if len(root_frames) != 1:
+        reference_by_name = {
+            item.link_id: item for item in alignment_source.reference_links
+        }
+        candidates = tuple(
+            (descriptor, reference_by_name[descriptor.authored_name])
+            for descriptor in native_roots
+            if descriptor.authored_name in reference_by_name
+        )
+        if len(candidates) != 1:
             raise _fail(
-                "solver root is absent from captured authored links and does not map to one "
-                "physical-link-owned reference frame"
+                "solver root is absent from captured authored links and does not map "
+                "through one digest-locked fixed URDF reference to the physical root"
             )
-        root_transforms = tuple(
+        root_states = tuple(
             item
-            for item in planning.frame_transforms
-            if item.target_frame == geometry_transforms.world_frame_id
-            and item.source_frame == root_frames[0].frame_id
+            for item in planning.scene_state.link_states
+            if item.link_id == candidates[0][0].link_id
         )
-        if len(root_transforms) != 1:
-            raise _fail("solver-root reference frame has no unique captured world transform")
-        root_world_pose = root_transforms[0].target_T_source
+        if len(root_states) != 1:
+            raise _fail("physical root link has no unique captured live pose")
+        world_from_physical = _core_transform(root_states[0].pose)
+        world_from_solver = world_from_physical.compose(
+            candidates[0][1].solver_root_to_link_neutral.inverse()
+        )
+        w, x, y, z = world_from_solver.quaternion
+        root_world_pose = FastSimPose(
+            root_states[0].pose.frame_id,
+            world_from_solver.position,
+            (x, y, z, w),
+        )
     joint_state_digest = robot_joint_state_sha256(
         planning,
         robot_entity_id,
@@ -1165,6 +1275,7 @@ async def capture_curobo_projection(
 
 __all__ = [
     "CapturedGeometryEvidence",
+    "CuroboAttachmentSelection",
     "CuroboCaptureError",
     "CuroboCaptureProjection",
     "DirectoryMeshArtifactStore",

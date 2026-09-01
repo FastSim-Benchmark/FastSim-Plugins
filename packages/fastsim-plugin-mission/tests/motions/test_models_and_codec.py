@@ -6,8 +6,10 @@ import pytest
 from fastsim_plugin_mission.task import Err, Ok
 from fastsim_plugin_mission.task.config import dumps_task, loads_task, task_from_dict, task_to_dict
 from fastsim_plugin_mission.task.motions import (
+    CuroboAttachmentMotion,
     JointMotion,
     NavigationMotion,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 
@@ -81,10 +83,33 @@ def complete_document() -> dict[str, object]:
                         "kind": "joints",
                         "arm": "left_arm",
                         "joints": {"finger_left": 0.04, "finger_right": 0.04},
-                        "attachment": {
-                            "operation": "detach",
-                            "object": "cup",
-                        },
+                    }
+                },
+            },
+            {
+                "name": "physical_attach",
+                "type": "physical_attachment",
+                "robot": "robot",
+                "motions": {
+                    "change": {
+                        "kind": "physical_attachment",
+                        "arm": "left_arm",
+                        "operation": "attach",
+                        "object": "cup",
+                        "link": "ee",
+                    }
+                },
+            },
+            {
+                "name": "curobo_attach",
+                "type": "curobo_attachment",
+                "robot": "robot",
+                "motions": {
+                    "change": {
+                        "kind": "curobo_attachment",
+                        "solver_profile": "default",
+                        "operation": "attach",
+                        "object": "cup",
                     }
                 },
             },
@@ -106,12 +131,16 @@ def test_three_motion_kinds_decode_to_independent_dtos() -> None:
         JointMotion,
         NavigationMotion,
         JointMotion,
+        PhysicalAttachmentMotion,
+        CuroboAttachmentMotion,
     ]
     assert [motion.name for motion in motions] == [
         "move",
         "restore",
         "navigate",
         "open",
+        "change",
+        "change",
     ]
     assert all(
         cls.__bases__ == (object,)
@@ -119,8 +148,11 @@ def test_three_motion_kinds_decode_to_independent_dtos() -> None:
             PoseMotion,
             JointMotion,
             NavigationMotion,
+            PhysicalAttachmentMotion,
+            CuroboAttachmentMotion,
         )
     )
+    assert all(not hasattr(motion, "attachment") for motion in motions)
 
 
 @pytest.mark.parametrize("format", ["json", "yaml"])
@@ -140,6 +172,33 @@ def test_task_codec_round_trips_every_motion(format: str) -> None:
     assert "name" not in encoded_action["motions"]["move"]
     assert encoded_action["motions"]["move"]["solver_profile"] == "default"
     assert "solver_profile" not in encoded_mapping.value["actions"][3]["motions"]["open"]
+
+
+@pytest.mark.parametrize("field", ["arm", "link", "collision"])
+def test_curobo_attachment_rejects_non_solver_fields(field: str) -> None:
+    value = complete_document()
+    motion = value["actions"][5]["motions"]["change"]
+    motion[field] = "left_arm"
+
+    invalid = task_from_dict(value)
+
+    assert isinstance(invalid, Err)
+    assert "unknown field" in str(invalid.error)
+    assert field in str(invalid.error)
+
+
+def test_kinematic_motion_rejects_legacy_attachment_tail() -> None:
+    value = complete_document()
+    value["actions"][3]["motions"]["open"]["attachment"] = {
+        "operation": "detach",
+        "object": "cup",
+    }
+
+    invalid = task_from_dict(value)
+
+    assert isinstance(invalid, Err)
+    assert "unknown field" in str(invalid.error)
+    assert "attachment" in str(invalid.error)
 
 
 def test_legacy_motion_type_discriminator_is_rejected() -> None:
@@ -270,9 +329,7 @@ def test_inline_pose_rejects_duplicate_candidates_and_non_unit_quaternion() -> N
     assert "PoseEntry names must be unique" in str(invalid.error)
 
     non_unit = complete_document()
-    non_unit["actions"][0]["motions"]["move"]["pose"]["data"][0][
-        "quaternion"
-    ] = [2.0, 0.0, 0.0, 0.0]
+    non_unit["actions"][0]["motions"]["move"]["pose"]["data"][0]["quaternion"] = [2.0, 0.0, 0.0, 0.0]
     invalid = task_from_dict(non_unit)
     assert isinstance(invalid, Err)
     assert "unit length" in str(invalid.error)
@@ -280,9 +337,7 @@ def test_inline_pose_rejects_duplicate_candidates_and_non_unit_quaternion() -> N
 
 def test_pose_cannot_appear_on_non_pose_motion() -> None:
     value = complete_document()
-    value["actions"][1]["motions"]["restore"]["pose"] = deepcopy(
-        value["actions"][0]["motions"]["move"]["pose"]
-    )
+    value["actions"][1]["motions"]["restore"]["pose"] = deepcopy(value["actions"][0]["motions"]["move"]["pose"])
     invalid = task_from_dict(value)
     assert isinstance(invalid, Err)
     assert "unknown field" in str(invalid.error)

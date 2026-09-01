@@ -10,12 +10,17 @@ from fastsim_plugin_mission.task.unisolver.core.models import RobotRootState
 
 @dataclass(frozen=True, slots=True)
 class ArmPlanningContext:
-    """One complete Task-pushed arm planning context at a monotonic revision."""
+    """One complete Task-pushed arm planning context at a monotonic revision.
+
+    ``robot_root`` is the solver root.  ``native_filter_root`` is an optional
+    captured robot-entity root reserved for backend-specific floor filtering.
+    """
 
     revision: int
     collision_world: CollisionWorld
     robot_root: RobotRootState
     attachments: RobotAttachmentState
+    native_filter_root: RobotRootState | None = None
 
     def __post_init__(self) -> None:
         revision = int(self.revision)
@@ -27,8 +32,15 @@ class ArmPlanningContext:
             raise TypeError("robot_root must be a RobotRootState")
         if not isinstance(self.attachments, RobotAttachmentState):
             raise TypeError("attachments must be a RobotAttachmentState")
+        if self.native_filter_root is not None and type(self.native_filter_root) is not RobotRootState:
+            raise TypeError("native_filter_root must be an exact RobotRootState or None")
         if self.collision_world.frame_id != self.robot_root.frame_id:
             raise ValueError("collision world and robot root must share one frame")
+        if self.native_filter_root is not None:
+            if self.native_filter_root.frame_id != self.robot_root.frame_id:
+                raise ValueError("native filter root and solver root must share one frame")
+            if self.native_filter_root.robot_id != self.robot_root.robot_id:
+                raise ValueError("native filter root and solver root must belong to one robot")
         if self.robot_root.robot_id != self.attachments.robot_id:
             raise ValueError("robot root and attachments must belong to one robot")
         known_objects = {item.object_id for item in self.collision_world.objects}

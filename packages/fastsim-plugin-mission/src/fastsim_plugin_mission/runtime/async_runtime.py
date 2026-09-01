@@ -28,11 +28,12 @@ from fastsim_plugin_mission.runtime.runtime_store import (
 )
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.motions.models import (
-    AttachmentOperation,
+    CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
     MotionConfig,
     NavigationMotion,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 from fastsim_plugin_mission.task.ports.models import (
@@ -105,9 +106,7 @@ class AsyncTaskRuntime:
         self._stop_result: Result[None, PluginRuntimeError] | None = None
         self._stop_lock = asyncio.Lock()
         self._active_attachments: tuple[GeometryAttachment, ...] = ()
-        self._geometry_entity_ids = tuple(
-            sorted({binding.entity_id for binding in plan.bindings})
-        )
+        self._geometry_entity_ids = tuple(sorted({binding.entity_id for binding in plan.bindings}))
 
     @property
     def state(self) -> AsyncTaskRuntimeState:
@@ -227,10 +226,7 @@ class AsyncTaskRuntime:
                     f"{control_error.message}; {planner_error.message}",
                     "runtime_storage+planner",
                     ticket_id=control_error.ticket_id,
-                    cleanup_errors=(
-                        control_error.cleanup_errors
-                        + planner_error.cleanup_errors
-                    ),
+                    cleanup_errors=(control_error.cleanup_errors + planner_error.cleanup_errors),
                 )
             )
             return self._stop_result
@@ -364,10 +360,7 @@ class AsyncTaskRuntime:
                         attempt=attempt,
                         state_revision=observation.basis.world_revision,
                         checkpoint_id=snapshot.id,
-                        message=(
-                            "attempt-local pose, candidate, and trajectory values "
-                            "discarded"
-                        ),
+                        message=("attempt-local pose, candidate, and trajectory values discarded"),
                     )
             if self._cancellation.is_cancelled:
                 return self._cancelled_action_result(
@@ -471,11 +464,7 @@ class AsyncTaskRuntime:
                         action,
                         motion,
                         attempt,
-                        (
-                            error.world_revision
-                            if error.world_revision is not None
-                            else 0
-                        ),
+                        (error.world_revision if error.world_revision is not None else 0),
                         None,
                     )
                 return self._service_failure_record(
@@ -629,6 +618,17 @@ class AsyncTaskRuntime:
     ) -> _PlanOutcome:
         observation = capture.observation
         revision = observation.basis.world_revision
+        if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
+            return _PlanOutcome(
+                ExecutionStatus.FAILED,
+                revision,
+                error_code="ATTACHMENT_ADAPTER_UNAVAILABLE",
+                message=(
+                    f"Action {action.name!r} declares attachment Motion {motion.name!r}, "
+                    "but this legacy runtime has no attachment Motion adapter"
+                ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
         if isinstance(motion, JointMotion):
             if motion.solver_profile is None:
                 return _PlanOutcome(ExecutionStatus.SUCCEEDED, revision)
@@ -697,12 +697,8 @@ class AsyncTaskRuntime:
         binding_index = binding.index if binding is not None else None
         if binding is not None:
             selected = binding_selections.get(binding.index)
-            allowed = frozenset(
-                (selected,) if selected is not None else binding.candidate_names
-            )
-            candidates = tuple(
-                candidate for candidate in candidates if candidate.name in allowed
-            )
+            allowed = frozenset((selected,) if selected is not None else binding.candidate_names)
+            candidates = tuple(candidate for candidate in candidates if candidate.name in allowed)
         last_failure: _PlanOutcome | None = None
         pose_geometry = capture.geometry
         for candidate in candidates:
@@ -776,10 +772,7 @@ class AsyncTaskRuntime:
                 binding_index,
                 target,
             )
-            if (
-                isinstance(solved, Ok)
-                and solved.value.status is SolveStatus.NO_SOLUTION
-            ):
+            if isinstance(solved, Ok) and solved.value.status is SolveStatus.NO_SOLUTION:
                 last_failure = outcome
                 self._emit(
                     TraceEventKind.SOLVER_CANDIDATE_REJECTED,
@@ -807,27 +800,19 @@ class AsyncTaskRuntime:
         action: ActionConfig,
         motion: MotionConfig,
     ) -> Result[RuntimeCaptureRequest, RuntimeServiceError]:
-        if motion.solver_profile is None:
-            return Ok(
-                RuntimeCaptureRequest(self.plan.required_observation_channels)
-            )
+        if getattr(motion, "solver_profile", None) is None:
+            return Ok(RuntimeCaptureRequest(self.plan.required_observation_channels))
         robot_entity_id = self._bound_entity_id(action.robot, "robot")
         if robot_entity_id is None:
             return Err(
                 RuntimeServiceError(
                     code="GEOMETRY_ROBOT_BINDING_MISSING",
-                    message=(
-                        f"compiled plan has no robot binding for {action.robot!r}"
-                    ),
+                    message=(f"compiled plan has no robot binding for {action.robot!r}"),
                     origin="configuration",
                     operation="build_capture_request",
                 )
             )
-        attachments = tuple(
-            item
-            for item in self._active_attachments
-            if item.robot_entity_id == robot_entity_id
-        )
+        attachments = tuple(item for item in self._active_attachments if item.robot_entity_id == robot_entity_id)
         return Ok(
             RuntimeCaptureRequest(
                 self.plan.required_observation_channels,
@@ -845,39 +830,8 @@ class AsyncTaskRuntime:
         action: ActionConfig,
         motion: MotionConfig,
     ) -> Result[tuple[GeometryAttachment, ...], RuntimeServiceError]:
-        attachment = motion.attachment
-        if attachment is None:
-            return Ok(self._active_attachments)
-        robot_entity_id = self._bound_entity_id(action.robot, "robot")
-        object_entity_id = self._bound_entity_id(attachment.object, "entity")
-        if robot_entity_id is None or object_entity_id is None:
-            return Err(
-                RuntimeServiceError(
-                    code="ATTACHMENT_BINDING_MISSING",
-                    message="compiled attachment has no robot or object entity binding",
-                    origin="configuration",
-                )
-            )
-        remaining = tuple(
-            item
-            for item in self._active_attachments
-            if item.object_entity_id != object_entity_id
-        )
-        if attachment.operation is AttachmentOperation.DETACH:
-            return Ok(remaining)
-        attached = GeometryAttachment(
-            object_entity_id=object_entity_id,
-            robot_entity_id=robot_entity_id,
-            robot_link=attachment.link,
-        )
-        return Ok(
-            tuple(
-                sorted(
-                    (*remaining, attached),
-                    key=lambda item: item.object_entity_id,
-                )
-            )
-        )
+        del action, motion
+        return Ok(self._active_attachments)
 
     def _bound_entity_id(self, logical_name: str, role: str) -> str | None:
         return next(
@@ -955,11 +909,7 @@ class AsyncTaskRuntime:
                 binding_index=binding_index,
             )
         return _PlanOutcome(
-            (
-                ExecutionStatus.CANCELLED
-                if result.status is SolveStatus.CANCELLED
-                else ExecutionStatus.FAILED
-            ),
+            (ExecutionStatus.CANCELLED if result.status is SolveStatus.CANCELLED else ExecutionStatus.FAILED),
             revision,
             candidate_name=candidate_name,
             resolved_target=resolved_target,
@@ -967,9 +917,7 @@ class AsyncTaskRuntime:
             error_code=result.error_code,
             message=result.message,
             failure_origin=(
-                FailureOrigin.CANCELLATION
-                if result.status is SolveStatus.CANCELLED
-                else FailureOrigin.SOLVER
+                FailureOrigin.CANCELLATION if result.status is SolveStatus.CANCELLED else FailureOrigin.SOLVER
             ),
         )
 
@@ -986,10 +934,14 @@ class AsyncTaskRuntime:
             kind = TraceEventKind.MOTION_SUCCEEDED
             origin = None
             error_code = None
-        elif result.status in {
-            MotionExecutionStatus.CANCELLED,
-            MotionExecutionStatus.PREEMPTED,
-        } or self._cancellation.is_cancelled:
+        elif (
+            result.status
+            in {
+                MotionExecutionStatus.CANCELLED,
+                MotionExecutionStatus.PREEMPTED,
+            }
+            or self._cancellation.is_cancelled
+        ):
             status = ExecutionStatus.CANCELLED
             kind = TraceEventKind.MOTION_CANCELLED
             origin = FailureOrigin.CANCELLATION
@@ -1032,11 +984,7 @@ class AsyncTaskRuntime:
             candidate_name=candidate_name,
             state_revision=result.state_revision,
             failure_origin=origin,
-            retry_hint=(
-                result.retry_hint
-                if status is ExecutionStatus.FAILED
-                else RetryHint.DO_NOT_RETRY
-            ),
+            retry_hint=(result.retry_hint if status is ExecutionStatus.FAILED else RetryHint.DO_NOT_RETRY),
             error_code=error_code,
             message=result.message,
         )

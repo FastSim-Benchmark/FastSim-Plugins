@@ -14,10 +14,18 @@ from fastsim_plugin_mission.task.unisolver.core.collision_world import (
 )
 from fastsim_plugin_mission.task.unisolver.core.errors import FrameMismatchError, UnsupportedCapabilityError
 from fastsim_plugin_mission.task.unisolver.core.geometry import Capsule, Cuboid, Cylinder, Sphere, TriangleMesh
+from fastsim_plugin_mission.task.unisolver.core.math import rotate_vector
 from fastsim_plugin_mission.task.unisolver.core.models import Pose, RobotRootState, Transform
 
 Vector3 = tuple[float, float, float]
 Triangle = tuple[int, int, int]
+
+_NATIVE_ROOT_FLOOR_CUTOFF_M = 0.15
+# Quaternion normalization and support projection can accumulate a few dozen
+# ULPs at an analytically exact boundary; this guard is still below 2e-15 m.
+_NATIVE_ROOT_FLOOR_CUTOFF_ROUNDING_GUARD_M = 64.0 * math.ulp(
+    _NATIVE_ROOT_FLOOR_CUTOFF_M
+)
 
 
 def _pose_values(transform: Transform) -> list[float]:
@@ -62,6 +70,83 @@ def _inside_filter(pose: Transform, shape: Any, radius: float | None) -> bool:
         )
     centre_distance = math.sqrt(sum(value * value for value in pose.position))
     return centre_distance - bounds <= radius
+
+
+def _primitive_highest_z(
+    pose: Transform,
+    shape: Cuboid | Sphere | Cylinder | Capsule,
+) -> float:
+    """Return the exact support height of a primitive in the root frame."""
+
+    if isinstance(shape, Sphere):
+        return pose.position[2] + shape.radius
+    local_x_z = rotate_vector(pose.quaternion, (1.0, 0.0, 0.0))[2]
+    local_y_z = rotate_vector(pose.quaternion, (0.0, 1.0, 0.0))[2]
+    local_z_z = rotate_vector(pose.quaternion, (0.0, 0.0, 1.0))[2]
+    if isinstance(shape, Cuboid):
+        support = 0.5 * (
+            abs(local_x_z) * shape.size[0]
+            + abs(local_y_z) * shape.size[1]
+            + abs(local_z_z) * shape.size[2]
+        )
+        return pose.position[2] + support
+    if isinstance(shape, Cylinder):
+        radial_support = shape.radius * math.hypot(local_x_z, local_y_z)
+        axial_support = 0.5 * shape.height * abs(local_z_z)
+        return pose.position[2] + radial_support + axial_support
+    return max(
+        pose.position[2] + rotate_vector(pose.quaternion, endpoint)[2]
+        for endpoint in (shape.base, shape.tip)
+    ) + shape.radius
+
+
+def _is_content_addressed_obj(shape: TriangleMesh) -> bool:
+    source_digest = Path(shape.file_path).stem
+    return len(source_digest) == 64 and all(
+        character in "0123456789abcdef" for character in source_digest
+    )
+
+
+def _mesh_for_floor_filter(
+    shape: TriangleMesh,
+) -> tuple[tuple[Vector3, ...], tuple[Triangle, ...], str] | None:
+    """Load only attested OBJ vertices used to prove a mesh is below the floor."""
+
+    if not _is_content_addressed_obj(shape):
+        return None
+    try:
+        return _triangle_mesh(shape)
+    except UnsupportedCapabilityError:
+        # An unreadable mesh cannot be proven absent.  Preserve it in the
+        # native scene unless its authored conservative sphere proves the same
+        # result below.
+        return None
+
+
+def _conservative_highest_z(
+    pose: Transform,
+    shape: Cuboid | Sphere | Cylinder | Capsule | TriangleMesh,
+    materialized_mesh: tuple[
+        tuple[Vector3, ...],
+        tuple[Triangle, ...],
+        str,
+    ]
+    | None,
+) -> float | None:
+    """Return a root-frame upper Z bound, or ``None`` when it is unknown."""
+
+    if not isinstance(shape, TriangleMesh):
+        return _primitive_highest_z(pose, shape)
+    if materialized_mesh is not None:
+        vertices, _, _ = materialized_mesh
+        return max(
+            pose.position[2] + rotate_vector(pose.quaternion, vertex)[2]
+            for vertex in vertices
+        )
+    bounds = _bounding_radius(shape)
+    if bounds is None:
+        return None
+    return pose.position[2] + bounds
 
 
 def _box_mesh(size: Vector3) -> tuple[tuple[Vector3, ...], tuple[Triangle, ...]]:
@@ -489,11 +574,13 @@ class CuroboWorldMaterialization:
 
 
 class CuroboWorldMaterializer:
-    """Create a robot-origin cuRobo world from environment-only collision data.
+    """Create a solver-root cuRobo world from environment-only collision data.
 
     ``moving_object_ids`` is the caller's explicit robot/payload exclusion fact.
     When omitted, a world that visibly contains ``robot_root.robot_id`` is
     rejected instead of treating the robot as its own environment obstacle.
+    ``floor_filter_root`` affects only the fixed support-floor maximum-Z test;
+    solver geometry poses and the radius test remain relative to ``robot_root``.
     """
 
     def __init__(self, world_config_cls: Any) -> None:
@@ -505,6 +592,7 @@ class CuroboWorldMaterializer:
         robot_root: RobotRootState,
         policy: CollisionPolicy | None = None,
         *,
+        floor_filter_root: RobotRootState | None = None,
         filter_radius: float | None = None,
         moving_object_ids: frozenset[str] | None = None,
     ) -> Any:
@@ -512,6 +600,7 @@ class CuroboWorldMaterializer:
             world,
             robot_root,
             policy,
+            floor_filter_root=floor_filter_root,
             filter_radius=filter_radius,
             moving_object_ids=moving_object_ids,
             include_geometry_facts=False,
@@ -523,6 +612,7 @@ class CuroboWorldMaterializer:
         robot_root: RobotRootState,
         policy: CollisionPolicy | None = None,
         *,
+        floor_filter_root: RobotRootState | None = None,
         filter_radius: float | None = None,
         moving_object_ids: frozenset[str] | None = None,
     ) -> CuroboWorldMaterialization:
@@ -530,6 +620,7 @@ class CuroboWorldMaterializer:
             world,
             robot_root,
             policy,
+            floor_filter_root=floor_filter_root,
             filter_radius=filter_radius,
             moving_object_ids=moving_object_ids,
             include_geometry_facts=True,
@@ -541,6 +632,7 @@ class CuroboWorldMaterializer:
         robot_root: RobotRootState,
         policy: CollisionPolicy | None = None,
         *,
+        floor_filter_root: RobotRootState | None = None,
         filter_radius: float | None = None,
         moving_object_ids: frozenset[str] | None = None,
     ) -> CuroboWorldMaterialization:
@@ -550,6 +642,7 @@ class CuroboWorldMaterializer:
             world,
             robot_root,
             policy,
+            floor_filter_root=floor_filter_root,
             filter_radius=filter_radius,
             moving_object_ids=moving_object_ids,
             include_geometry_facts=False,
@@ -561,11 +654,22 @@ class CuroboWorldMaterializer:
         robot_root: RobotRootState,
         policy: CollisionPolicy | None,
         *,
+        floor_filter_root: RobotRootState | None,
         filter_radius: float | None,
         moving_object_ids: frozenset[str] | None,
         include_geometry_facts: bool,
     ) -> CuroboWorldMaterialization:
         policy = CollisionPolicy() if policy is None else policy
+        if floor_filter_root is None:
+            floor_filter_root = robot_root
+        elif type(floor_filter_root) is not RobotRootState:
+            raise TypeError("floor_filter_root must be an exact RobotRootState or None")
+        if floor_filter_root.robot_id != robot_root.robot_id:
+            raise ValueError("floor filter root and solver root must belong to one robot")
+        if floor_filter_root.frame_id != robot_root.frame_id:
+            raise FrameMismatchError(
+                "floor filter root and solver root must use the same frame"
+            )
         buckets: dict[str, dict[str, dict[str, Any]]] = {}
         if world is None:
             signatures: tuple[tuple[str, str], ...] = ()
@@ -616,15 +720,28 @@ class CuroboWorldMaterializer:
             if collision.collision_id in policy.disabled_collision_ids:
                 continue
             pose = _robot_relative_pose(collision.pose, robot_root)
+            floor_filter_pose = _robot_relative_pose(collision.pose, floor_filter_root)
             shape = collision.geometry
             if not _inside_filter(pose, shape, filter_radius):
                 continue
+            materialized_mesh = (
+                _mesh_for_floor_filter(shape)
+                if isinstance(shape, TriangleMesh)
+                else None
+            )
+            highest_z = _conservative_highest_z(
+                floor_filter_pose,
+                shape,
+                materialized_mesh,
+            )
+            if (
+                highest_z is not None
+                and highest_z
+                <= _NATIVE_ROOT_FLOOR_CUTOFF_M
+                + _NATIVE_ROOT_FLOOR_CUTOFF_ROUNDING_GUARD_M
+            ):
+                continue
             spec: dict[str, Any] = {"pose": _pose_values(pose)}
-            materialized_mesh: tuple[
-                tuple[Vector3, ...],
-                tuple[Triangle, ...],
-                str,
-            ] | None = None
             if isinstance(shape, Cuboid):
                 kind = "cuboid"
                 spec["dims"] = list(shape.size)

@@ -33,9 +33,10 @@ world。
 
 `UniSolverSession` 只接受 Task 推入的、冻结且带 revision 的 value，不接收
 Simulator port、callback、USD handle 或 scene query object。arm 规划前，Task
-原子应用一个包含 collision world、robot-root observation 和 attachment
-observation 的 `ArmPlanningContext`，然后才调用 `plan_to_pose` 或
-`plan_to_joints`。
+原子应用一个包含 collision world、solver-root observation、attachment
+observation 与可选 native-filter-root observation 的 `ArmPlanningContext`，然后才调用
+`plan_to_pose` 或 `plan_to_joints`。可选 root 只用于 cuRobo 固定地板 maximum-Z 判断；
+其他 backend 与通用 projection 路径可以省略它。
 
 session 生命周期为 `created -> prepared -> closed`。`create` 创建 backend 并
 校验契约；`prepare` 构建 navigation backend；`close` 按配置逆序释放全部所持有
@@ -109,8 +110,12 @@ active carrier axis。只有显式设置 `config.planned_carrier: true`、target
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
 exclusion 后，FastSim 公开 composed-Stage collision capture 中完整的合格 `COLLISION`
 集合；这不是 legacy `UsdHelper` Stage 扫描。capture adapter 特意不做 3 m 空间预筛选。
-只有 collider 的 conservative shape bound 与以 captured robot root 为球心、半径 3 m
+只有 collider 的 conservative shape bound 与以 captured cuRobo solver root 为球心、半径 3 m
 的闭合三维球相交时，cuRobo world materializer 才接纳它。
+随后，固定支撑地板规则只在 collider 相对 captured native robot-entity root 的已验证
+最高 Z 小于等于 `+0.15 m` 时整项排除；跨过该平面的 geometry 会完整保留，且该
+阈值不可配置。只有这项 maximum-Z 判断使用 native root；obstacle pose、半径过滤、
+运动学和 goal 仍以 solver root 为参考。
 `admitted_obstacle_ids` 与 `excluded_obstacle_ids` 必须互斥并精确闭合 captured expected
 ID；admitted ID 还必须与 materialized mesh fact 精确一致。
 
@@ -193,7 +198,7 @@ mesh collision 或静默丢弃 mesh 仍会削弱已验收的碰撞合同，不�
 普通安装或 editable 安装 Mission 及原生导航求解器：
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.14'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.15'
 python -m pip install -e '.[navigation]'
 ```
 

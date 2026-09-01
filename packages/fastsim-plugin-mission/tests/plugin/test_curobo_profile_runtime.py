@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -23,8 +24,8 @@ from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.task.actions import validate_action
 from fastsim_plugin_mission.task.config import ActionConfig, ActionType
 from fastsim_plugin_mission.task.motions import (
-    AttachmentConfig,
     AttachmentOperation,
+    CuroboAttachmentMotion,
     JointMotion,
     MotionKind,
     PoseMotion,
@@ -110,25 +111,13 @@ def _planning(
     gripper_position: float = -0.7,
     gripper_velocity: float = 0.0,
 ) -> SimpleNamespace:
-    root_quaternion = _yaw_quaternion_wxyz(
-        carrier_position[2] if root_yaw is None else root_yaw
-    )
+    root_quaternion = _yaw_quaternion_wxyz(carrier_position[2] if root_yaw is None else root_yaw)
     joints = (
-        SimpleNamespace(
-            authored_name="base_x", joint_id="canonical.base_x", position_unit="m"
-        ),
-        SimpleNamespace(
-            authored_name="joint2", joint_id="canonical.joint2", position_unit="rad"
-        ),
-        SimpleNamespace(
-            authored_name="base_yaw", joint_id="canonical.base_yaw", position_unit="rad"
-        ),
-        SimpleNamespace(
-            authored_name="base_y", joint_id="canonical.base_y", position_unit="m"
-        ),
-        SimpleNamespace(
-            authored_name="joint1", joint_id="canonical.joint1", position_unit="rad"
-        ),
+        SimpleNamespace(authored_name="base_x", joint_id="canonical.base_x", position_unit="m"),
+        SimpleNamespace(authored_name="joint2", joint_id="canonical.joint2", position_unit="rad"),
+        SimpleNamespace(authored_name="base_yaw", joint_id="canonical.base_yaw", position_unit="rad"),
+        SimpleNamespace(authored_name="base_y", joint_id="canonical.base_y", position_unit="m"),
+        SimpleNamespace(authored_name="joint1", joint_id="canonical.joint1", position_unit="rad"),
         SimpleNamespace(
             authored_name="gripper_leader",
             joint_id="canonical.gripper_leader",
@@ -246,12 +235,7 @@ def _projection(
     root_pose = WorldPose(_ROOT_POSITION_M, root_quaternion)
     world = collision_world or CollisionWorld.empty(frame, revision=7)
     collision_ids = tuple(
-        sorted(
-            collision.collision_id
-            for item in world.objects
-            for link in item.links
-            for collision in link.collisions
-        )
+        sorted(collision.collision_id for item in world.objects for link in item.links for collision in link.collisions)
     )
     obstacle_meshes = tuple(
         WorldMeshProjection(
@@ -272,12 +256,13 @@ def _projection(
         obstacle_meshes=obstacle_meshes,
     )
     return CuroboCaptureProjection(
-        world,
-        root,
-        RobotAttachmentState.empty("robots.arm", revision=7),
-        simulation,
-        (),
-        (),
+        collision_world=world,
+        robot_root=root,
+        native_filter_root=root,
+        attachments=RobotAttachmentState.empty("robots.arm", revision=7),
+        simulator_alignment=simulation,
+        geometry_evidence=(),
+        excluded_payload_entity_ids=(),
     )
 
 
@@ -289,21 +274,9 @@ def _curobo_facts(
 ) -> CuroboAlignmentFacts:
     identity = AlignmentIdentity("frame.world", source.model_sha256, source.joint_layout_sha256)
     expected = () if simulation is None else simulation.expected_obstacle_ids
-    admitted = tuple(
-        collision_id
-        for collision_id in expected
-        if collision_id not in disabled_collision_ids
-    )
-    excluded = tuple(
-        collision_id
-        for collision_id in expected
-        if collision_id in disabled_collision_ids
-    )
-    source_meshes = (
-        {}
-        if simulation is None
-        else {item.geometry_id: item for item in simulation.obstacle_meshes}
-    )
+    admitted = tuple(collision_id for collision_id in expected if collision_id not in disabled_collision_ids)
+    excluded = tuple(collision_id for collision_id in expected if collision_id in disabled_collision_ids)
+    source_meshes = {} if simulation is None else {item.geometry_id: item for item in simulation.obstacle_meshes}
     return CuroboAlignmentFacts(
         identity=identity,
         joint_state_sha256="d" * 64,
@@ -810,9 +783,7 @@ async def _configured_plugin(
     service = _PlanningService(lease)
 
     async def capture_projection(*args, **kwargs):
-        assert [topic for topic, _ in plugin._events.events] == [
-            "mission.curobo.locked_state.verified"
-        ]
+        assert [topic for topic, _ in plugin._events.events] == ["mission.curobo.locked_state.verified"]
         assert args[0] is planning
         assert args[1] is lease
         assert kwargs["robot_entity_id"] == "robots.arm"
@@ -897,14 +868,8 @@ def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
         assert request.collision_policy.disabled_collision_ids == frozenset()
         assert alignment_request.collision_policy == request.collision_policy
         assert outcome.postprocess_payload is not None
-        assert outcome.postprocess_payload["collision_policy"][
-            "disabled_collision_id_count"
-        ] == 0
-        sample = next(
-            payload
-            for topic, payload in plugin._events.events
-            if topic == "mission.curobo.alignment.sample"
-        )
+        assert outcome.postprocess_payload["collision_policy"]["disabled_collision_id_count"] == 0
+        sample = next(payload for topic, payload in plugin._events.events if topic == "mission.curobo.alignment.sample")
         assert sample["excluded_obstacle_ids"] == ()
         assert sample["admitted_obstacle_ids"] == (
             "counter/collision/top",
@@ -915,7 +880,65 @@ def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
     asyncio.run(scenario())
 
 
-def test_world_frame_profiled_grasp_uses_attach_target_only_through_alignment_and_plan(
+def test_curobo_attachment_motion_is_explicit_and_independent_of_physical_state(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, _lease, _service, solver = await _configured_plugin(
+            monkeypatch,
+            tmp_path,
+        )
+        plugin._attachment_entity_ids = {"mug": "objects.mug"}
+        observed_selections: list[tuple[object, ...]] = []
+
+        async def capture_projection(*_args, **kwargs):
+            observed_selections.append(kwargs["attachment_selections"])
+            return _projection(solver.source)
+
+        monkeypatch.setattr(
+            mission_module,
+            "capture_curobo_projection",
+            capture_projection,
+        )
+        attach = CuroboAttachmentMotion(
+            name="change",
+            kind=MotionKind.CUROBO_ATTACHMENT,
+            solver_profile="left_curobo",
+            operation=AttachmentOperation.ATTACH,
+            object="mug",
+        )
+        assert not hasattr(attach, "arm")
+        assert not hasattr(attach, "link")
+
+        await plugin._execute_curobo_attachment_motion(
+            action_name="add-mug-to-curobo",
+            motion=attach,
+            target=target,
+            ordinal=4,
+        )
+        assert observed_selections[0][0].object_entity_id == "objects.mug"
+        assert plugin._curobo_attachment_selections["left_curobo"].object_entity_id == "objects.mug"
+
+        await plugin._execute_curobo_attachment_motion(
+            action_name="remove-mug-from-curobo",
+            motion=replace(attach, operation=AttachmentOperation.DETACH),
+            target=target,
+            ordinal=7,
+        )
+        assert observed_selections[1] == ()
+        assert plugin._curobo_attachment_selections == {}
+        settled = [
+            payload
+            for topic, payload in plugin._events.events
+            if topic == "mission.curobo_attachment.settled"
+        ]
+        assert [payload["operation"] for payload in settled] == ["attach", "detach"]
+
+    asyncio.run(scenario())
+
+
+def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_policy(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -939,34 +962,26 @@ def test_world_frame_profiled_grasp_uses_attach_target_only_through_alignment_an
             capture_projection,
         )
         motion = _profiled_pose_motion("grasp")
-        close = JointMotion(
-            "close",
-            MotionKind.JOINTS,
-            "arm",
-            {"gripper_leader": -0.7},
-            attachment=AttachmentConfig(
-                AttachmentOperation.ATTACH,
-                "mug",
-                "right_gripper_center",
-            ),
+        collision_motion = replace(
+            motion,
+            pose=replace(motion.pose, frame=PoseFrame.OBJECT, object="mug"),
         )
+        close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
         action = ActionConfig(
             "acquire",
             ActionType.ACQUIRE,
             "arm",
-            (motion, close),
+            (collision_motion, close),
         )
         validate_action(action)
         plugin._attachment_entity_ids = {"mug": "objects.mug"}
-        plugin._pose_entity_ids = {}
+        plugin._pose_entity_ids = {"mug": "objects.mug"}
         grasp_collision_entity_id = plugin._grasp_collision_entity_id(
             action,
-            motion,
+            collision_motion,
         )
         assert grasp_collision_entity_id == "objects.mug"
-        expected = frozenset(
-            {"mug/collision/body", "mug/collision/handle"}
-        )
+        expected = frozenset({"mug/collision/body", "mug/collision/handle"})
 
         outcome = await plugin._submit_profiled_arm_bounded(
             target=target,
@@ -991,11 +1006,7 @@ def test_world_frame_profiled_grasp_uses_attach_target_only_through_alignment_an
             "mug/collision/body",
             "mug/collision/handle",
         }
-        sample = next(
-            payload
-            for topic, payload in plugin._events.events
-            if topic == "mission.curobo.alignment.sample"
-        )
+        sample = next(payload for topic, payload in plugin._events.events if topic == "mission.curobo.alignment.sample")
         assert sample["admitted_obstacle_ids"] == ("counter/collision/top",)
         assert sample["excluded_obstacle_ids"] == (
             "mug/collision/body",
@@ -1017,9 +1028,7 @@ def test_world_frame_profiled_grasp_uses_attach_target_only_through_alignment_an
         assert outcome.postprocess_payload is not None
         assert outcome.postprocess_payload["collision_policy"] == evidence
         capture = next(
-            payload
-            for topic, payload in plugin._events.events
-            if topic == "mission.curobo.capture.completed"
+            payload for topic, payload in plugin._events.events if topic == "mission.curobo.capture.completed"
         )
         assert capture["schema_version"] == "fastsim-mission-curobo-capture/5"
         assert capture["collision_policy"] == evidence
@@ -1027,7 +1036,7 @@ def test_world_frame_profiled_grasp_uses_attach_target_only_through_alignment_an
     asyncio.run(scenario())
 
 
-def test_object_frame_grasp_target_binding_rejects_mismatched_alias() -> None:
+def test_object_frame_grasp_target_binding_uses_pose_alias_only() -> None:
     plugin = plugin_factory().create(_binding())
     plugin._pose_entity_ids = {"other": "objects.other"}
     plugin._attachment_entity_ids = {"mug": "objects.mug"}
@@ -1038,17 +1047,7 @@ def test_object_frame_grasp_target_binding_rejects_mismatched_alias() -> None:
         object="other",
     )
     grasp = PoseMotion("grasp", MotionKind.POSE, "arm", grasp_pose)
-    close = JointMotion(
-        "close",
-        MotionKind.JOINTS,
-        "arm",
-        {"gripper_leader": -0.7},
-        attachment=AttachmentConfig(
-            AttachmentOperation.ATTACH,
-            "mug",
-            "right_gripper_center",
-        ),
-    )
+    close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
         ActionType.ACQUIRE,
@@ -1056,11 +1055,7 @@ def test_object_frame_grasp_target_binding_rejects_mismatched_alias() -> None:
         (grasp, close),
     )
 
-    with pytest.raises(
-        mission_module.PluginContractError,
-        match="differs from attachment object",
-    ):
-        plugin._grasp_collision_entity_id(action, grasp)
+    assert plugin._grasp_collision_entity_id(action, grasp) == "objects.other"
 
 
 def test_profiled_grasp_plan_failure_reports_exact_request_collision_policy(
@@ -1107,9 +1102,7 @@ def test_profiled_grasp_plan_failure_reports_exact_request_collision_policy(
 
         payload = plugin._events.events[-1][1]
         assert plugin._events.events[-1][0] == "mission.curobo.plan.failed"
-        assert payload["schema_version"] == (
-            "fastsim-mission-curobo-plan-failure/2"
-        )
+        assert payload["schema_version"] == ("fastsim-mission-curobo-plan-failure/2")
         assert payload["collision_policy"] == {
             "schema_version": "fastsim-mission-collision-policy/1",
             "scope": "request_only",
@@ -1166,7 +1159,7 @@ def test_grasp_collision_policy_fails_closed_for_missing_ambiguous_or_empty_targ
         )
 
 
-def test_grasp_target_binding_rejects_divergent_frozen_alias_entities() -> None:
+def test_grasp_target_binding_is_independent_of_attachment_aliases() -> None:
     plugin = plugin_factory().create(_binding())
     plugin._pose_entity_ids = {"mug": "objects.mug"}
     plugin._attachment_entity_ids = {"mug": "objects.other"}
@@ -1177,17 +1170,7 @@ def test_grasp_target_binding_rejects_divergent_frozen_alias_entities() -> None:
         object="mug",
     )
     grasp = PoseMotion("grasp", MotionKind.POSE, "arm", grasp_pose)
-    close = JointMotion(
-        "close",
-        MotionKind.JOINTS,
-        "gripper",
-        {"gripper_leader": -0.7},
-        attachment=AttachmentConfig(
-            AttachmentOperation.ATTACH,
-            "mug",
-            "right_gripper_center",
-        ),
-    )
+    close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
         ActionType.ACQUIRE,
@@ -1195,11 +1178,7 @@ def test_grasp_target_binding_rejects_divergent_frozen_alias_entities() -> None:
         (grasp, close),
     )
 
-    with pytest.raises(
-        mission_module.PluginContractError,
-        match="different locked Scenario entities",
-    ):
-        plugin._grasp_collision_entity_id(action, grasp)
+    assert plugin._grasp_collision_entity_id(action, grasp) == "objects.mug"
 
 
 @pytest.mark.parametrize(
@@ -1298,10 +1277,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
             "mission.curobo.capture.completed",
         ]
         locked_payload = plugin._events.events[0][1]
-        assert (
-            locked_payload["locked_joint_source"]
-            == "sim_capture_non_carrier_plus_zero_frozen_carrier"
-        )
+        assert locked_payload["locked_joint_source"] == "sim_capture_non_carrier_plus_zero_frozen_carrier"
         assert locked_payload["locked_joint_count"] == 0
         assert locked_payload["physical_base_control_submission"] == "none"
         sample_payload = plugin._events.events[1][1]
@@ -1315,9 +1291,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
         assert artifact_payload["object_count"] == 0
         assert artifact_payload["vertex_count"] == 0
         assert artifact_payload["triangle_count"] == 0
-        assert artifact_payload["curobo_obstacle_content_sha256"] == sample_payload[
-            "curobo_obstacle_content_sha256"
-        ]
+        assert artifact_payload["curobo_obstacle_content_sha256"] == sample_payload["curobo_obstacle_content_sha256"]
         assert artifact_payload["surface_asset"]["complete"] is True
         assert artifact_payload["public_live_overlay"] == {
             "role": "diagnostics_only",
@@ -1341,9 +1315,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
         assert capture_payload["frozen_carrier_joint_ids"] == ()
         assert capture_payload["frozen_carrier_exact_zero"] is False
         assert capture_payload["robot_root_world_position_m"] == _ROOT_POSITION_M
-        assert capture_payload["robot_root_world_quaternion_wxyz"] == _yaw_quaternion_wxyz(
-            carrier_position[2]
-        )
+        assert capture_payload["robot_root_world_quaternion_wxyz"] == _yaw_quaternion_wxyz(carrier_position[2])
 
     asyncio.run(scenario())
 
@@ -1416,12 +1388,8 @@ def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_comma
         assert locked_payload["frozen_carrier_exact_zero"] is True
         capture_payload = plugin._events.events[-1][1]
         assert capture_payload["locked_joint_count"] == 4
-        assert capture_payload["locked_joint_state_sha256"] == payload[
-            "locked_joint_state_sha256"
-        ]
-        assert capture_payload["frozen_carrier_state_sha256"] == payload[
-            "frozen_carrier_state_sha256"
-        ]
+        assert capture_payload["locked_joint_state_sha256"] == payload["locked_joint_state_sha256"]
+        assert capture_payload["frozen_carrier_state_sha256"] == payload["frozen_carrier_state_sha256"]
         assert capture_payload["physical_base_control_submission"] == "none"
         assert lease.closed is True
 
@@ -1605,21 +1573,17 @@ def test_profiled_arm_records_non_carrier_velocity_without_recapture(
             gripper_velocity=1.5713524771854281e-3,
             locked_joints={"gripper_leader": -0.7},
         )
-        captured_lease, heartbeat, planning, evidence = (
-            await plugin._capture_profiled_arm_source(
-                planning_service=service,
-                control_session=plugin._session,
-                target=target,
-                solver_profile="left_curobo",
-            )
+        captured_lease, heartbeat, planning, evidence = await plugin._capture_profiled_arm_source(
+            planning_service=service,
+            control_session=plugin._session,
+            target=target,
+            solver_profile="left_curobo",
         )
 
         assert captured_lease is lease
         assert planning is lease.view
         assert evidence.velocities == (1.5713524771854281e-3,)
-        assert evidence.non_carrier_velocity_diagnostic_outlier_joint_ids == (
-            "gripper_leader",
-        )
+        assert evidence.non_carrier_velocity_diagnostic_outlier_joint_ids == ("gripper_leader",)
         plugin._publish_curobo_locked_state_verified(
             planning,
             target,
@@ -1635,12 +1599,8 @@ def test_profiled_arm_records_non_carrier_velocity_without_recapture(
         assert event["schema_version"] == "fastsim-mission-curobo-locked-state/4"
         assert event["locked_position_model_bound"] is True
         assert event["non_carrier_velocity_diagnostic_abs_tolerance_si_per_s"] == 1.0e-3
-        assert event["non_carrier_velocity_diagnostic_outlier_joint_ids"] == (
-            "gripper_leader",
-        )
-        assert event["locked_joint_velocities"] == (
-            1.5713524771854281e-3,
-        )
+        assert event["non_carrier_velocity_diagnostic_outlier_joint_ids"] == ("gripper_leader",)
+        assert event["locked_joint_velocities"] == (1.5713524771854281e-3,)
         assert lease.closed is False
         assert service.calls == [("session-curobo", True, 30.0)]
         await plugin._close_planning_lease(heartbeat, lease)
@@ -1985,7 +1945,7 @@ def test_profiled_arm_non_same_state_is_revalidated_and_submitted_with_sealed_au
         assert solver.requests[0][1].start_state.position == (0.4, 0.5)
         assert solver.requests[0][1].goal_state.position == (0.6, 0.5)
         assert solver.lock_updates == [()]
-        assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
+        assert lease.revalidation_calls == [(("robots.arm",), 30.0)]
         session = plugin._session
         assert isinstance(session, _ControlSession)
         assert len(session.submissions) == 1
@@ -2001,13 +1961,8 @@ def test_profiled_arm_non_same_state_is_revalidated_and_submitted_with_sealed_au
             (0.4, 0.5),
             (0.6, 0.5),
         )
-        assert set(chunk.tracks[0].frames[0].axes).isdisjoint(
-            {"base_x", "base_y", "base_yaw"}
-        )
-        assert (
-            chunk.provenance.details["fastsim.planning_dependency"]
-            == lease.revalidation.provenance_details
-        )
+        assert set(chunk.tracks[0].frames[0].axes).isdisjoint({"base_x", "base_y", "base_yaw"})
+        assert chunk.provenance.details["fastsim.planning_dependency"] == lease.revalidation.provenance_details
         assert lease.closed is True
         assert lease.revalidation.closed is True
         assert [topic for topic, _ in plugin._events.events] == [
@@ -2073,7 +2028,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
             ),
         )
         assert request.robot_root == solver.contexts[0][1].robot_root
-        assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
+        assert lease.revalidation_calls == [(("robots.arm",), 30.0)]
         session = plugin._session
         assert isinstance(session, _ControlSession)
         chunk = session.submissions[0][0]
@@ -2295,9 +2250,7 @@ def test_profiled_arm_moving_trajectory_uses_position_handoff_for_noisy_locked_v
         assert len(session.submissions) == 1
         payload = outcome.postprocess_payload
         assert payload is not None
-        assert payload["non_carrier_velocity_diagnostic_outlier_joint_ids"] == (
-            "gripper_leader",
-        )
+        assert payload["non_carrier_velocity_diagnostic_outlier_joint_ids"] == ("gripper_leader",)
         assert payload["backend_reported_velocity_semantics"] == "diagnostic_only"
         assert payload["non_carrier_velocity_diagnostic_abs_tolerance_si_per_s"] == 1.0e-3
         assert payload["non_carrier_handoff_envelope_verified"] is True
@@ -2305,7 +2258,7 @@ def test_profiled_arm_moving_trajectory_uses_position_handoff_for_noisy_locked_v
         assert payload["non_carrier_handoff_maximum_projected_position_envelope_si"] == 0.0
         assert solver.lock_updates == [(("gripper_leader", -0.7),)]
         assert len(payload["non_carrier_handoff_evidence_sha256"]) == 64
-        assert lease.revalidation_calls == [(('robots.arm',), 30.0)]
+        assert lease.revalidation_calls == [(("robots.arm",), 30.0)]
         assert lease.revalidation.closed is True
         assert lease.closed is True
         assert "mission.capture.completed" in [topic for topic, _ in plugin._events.events]

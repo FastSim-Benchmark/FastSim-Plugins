@@ -221,7 +221,6 @@ def _materialized_task(
                     arm=motion.arm,
                     pose=pose,
                     solver_profile=motion.solver_profile,
-                    attachment=motion.attachment,
                 )
             )
         actions.append(

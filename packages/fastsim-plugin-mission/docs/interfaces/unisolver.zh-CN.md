@@ -364,10 +364,13 @@ collision-sphere ID layout 必须保持不变；model digest 与由 capture 派�
 locked value，active axis 也使用同一 capture 作为 start state。carrier x/y/yaw 始终保持
 配置中的严格零值。sealed capture `C2` 只校验 `C1` value 与 drift，绝不再次更新。
 
-`CuroboConfig.world_filter_radius` 默认是 `4.0` 米。过滤在转换到 robot-root 坐标
-后执行，使用 primitive 的保守包围范围或 mesh 的静态 `bounding_radius`。设为
-`None` 可关闭过滤。即使 source world revision 不变，root 移动也会使原生碰撞
-视图失效。
+`CuroboConfig.world_filter_radius` 默认是 `4.0` 米。过滤在转换到 cuRobo solver-root
+坐标后执行，使用 primitive 的保守包围范围或 mesh 的静态 `bounding_radius`。设为
+`None` 可关闭半径过滤。materializer 还会独立应用固定且不可配置的支撑地板阈值：
+只有 collider 相对 captured native robot-entity root 的已验证最高 Z 小于等于
+`+0.15 m` 时才整项省略，跨过该平面的 geometry 会完整保留。只有这项 maximum-Z
+判断使用 native root；obstacle pose、半径过滤、运动学和 goal 仍以 solver root 为参考。
+即使 source world revision 不变，任一 root 移动也会使原生碰撞视图失效。
 
 机器人 YAML/URDF 拓扑、planning/locked joint 名称集合、末端配置、自碰撞和机器人自身
 collision geometry 始终完全属于 cuRobo 配置及其 adapter。运行时 locked-joint value
@@ -463,12 +466,14 @@ created --prepare()--> prepared --close()--> closed
 `ArmPlanningContext` envelope：
 
 ```text
-revision + CollisionWorld + RobotRootState + RobotAttachmentState
+revision + CollisionWorld + solver RobotRootState + RobotAttachmentState
+         + optional native-filter RobotRootState
 ```
 
 envelope 拒绝 revision 回退和同 revision 内容冲突。backend 必须先校验完整候选，
 再修改任何保留字段。粒度较细的 world/root mutation 会使已接受 envelope 失效，
-避免后续代码把部分更新状态误认为精确 Task snapshot。
+避免后续代码把部分更新状态误认为精确 Task snapshot。可选 native-filter root 对通用
+projection 路径保持向后兼容，并且只用于 cuRobo 固定地板 maximum-Z 判断。
 
 cuRobo backend 在 MotionPlanner 路径声明 `world.attachment_control`，并在
 `RobotAttachmentState` 中接受零或一个 payload。payload 保留在中心

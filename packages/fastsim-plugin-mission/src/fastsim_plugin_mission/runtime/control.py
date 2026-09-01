@@ -18,10 +18,12 @@ from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
+    CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
     MotionConfig,
     NavigationMotion,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 from fastsim_plugin_mission.task.ports.models import (
@@ -313,10 +315,7 @@ def validate_observation_basis(
         return Err(
             RuntimeServiceError(
                 code="OBSERVATION_BASIS_INVALID",
-                message=(
-                    "Observation basis contains an invalid identity, generation, "
-                    "revision, or time"
-                ),
+                message=("Observation basis contains an invalid identity, generation, revision, or time"),
                 origin="observation",
             )
         )
@@ -326,11 +325,7 @@ def validate_observation_basis(
 def validate_control_ticket(
     ticket: object,
 ) -> Result[None, RuntimeServiceError]:
-    if (
-        not isinstance(ticket, ExecutionReceipt)
-        or not isinstance(ticket.id, str)
-        or not ticket.id.strip()
-    ):
+    if not isinstance(ticket, ExecutionReceipt) or not isinstance(ticket.id, str) or not ticket.id.strip():
         return Err(
             RuntimeServiceError(
                 code="CONTROL_TICKET_INVALID",
@@ -425,9 +420,7 @@ def validate_control_result(
                 world_revision=result.state_revision,
             )
         )
-    if result.error_code is not None and (
-        not isinstance(result.error_code, str) or not result.error_code.strip()
-    ):
+    if result.error_code is not None and (not isinstance(result.error_code, str) or not result.error_code.strip()):
         return Err(
             RuntimeServiceError(
                 code="CONTROL_ERROR_CODE_INVALID",
@@ -438,8 +431,7 @@ def validate_control_result(
             )
         )
     if result.status is MotionExecutionStatus.SUCCEEDED and (
-        result.error_code is not None
-        or result.retry_hint is not RetryHint.DO_NOT_RETRY
+        result.error_code is not None or result.retry_hint is not RetryHint.DO_NOT_RETRY
     ):
         return Err(
             RuntimeServiceError(
@@ -473,16 +465,10 @@ def _valid_observation_basis(value: object) -> bool:
         return False
     if not _valid_revision(value.world_revision):
         return False
-    if (
-        isinstance(value.generation, bool)
-        or not isinstance(value.generation, int)
-        or value.generation < 0
-    ):
+    if isinstance(value.generation, bool) or not isinstance(value.generation, int) or value.generation < 0:
         return False
     simulation_time = value.simulation_time_s
-    if isinstance(simulation_time, bool) or not isinstance(
-        simulation_time, (int, float)
-    ):
+    if isinstance(simulation_time, bool) or not isinstance(simulation_time, (int, float)):
         return False
     if simulation_time < 0.0:
         return False
@@ -495,11 +481,7 @@ def _binding(
     role: str,
 ) -> ResolvedBinding | None:
     return next(
-        (
-            binding
-            for binding in bindings
-            if binding.logical_name == logical_name and binding.role == role
-        ),
+        (binding for binding in bindings if binding.logical_name == logical_name and binding.role == role),
         None,
     )
 
@@ -515,13 +497,8 @@ def _joint_trajectory(
         group=group,
         arm=arm,
         joint_names=names,
-        positions=tuple(
-            tuple(point.joints[name] for name in names)
-            for point in trajectory.points
-        ),
-        time_from_start_s=tuple(
-            point.time_from_start for point in trajectory.points
-        ),
+        positions=tuple(tuple(point.joints[name] for name in names) for point in trajectory.points),
+        time_from_start_s=tuple(point.time_from_start for point in trajectory.points),
     )
 
 
@@ -547,9 +524,7 @@ def _navigation_path(
                 )
                 for point in trajectory.points
             ),
-            time_from_start_s=tuple(
-                point.time_from_start for point in trajectory.points
-            ),
+            time_from_start_s=tuple(point.time_from_start for point in trajectory.points),
         )
     )
 
@@ -616,6 +591,12 @@ def _primary_command(
             ControlEncodingErrorCode.MOTION_MISMATCH,
             path,
             "FluidMotion must be executed by the FastSim Mission fluid adapter",
+        )
+    if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
+        return _encoding_error(
+            ControlEncodingErrorCode.MOTION_MISMATCH,
+            path,
+            "attachment Motions must be executed by the FastSim Mission attachment adapter",
         )
     assert isinstance(motion, NavigationMotion)
     if motion.solver_profile is None:
@@ -697,30 +678,12 @@ def build_motion_intent(
             return Err(error)
         case Ok(primary_command):
             pass
-    commands: list[ControlCommand] = [primary_command]
-    attachment = motion.attachment
-    if attachment is not None:
-        entity = _binding(plan.bindings, attachment.object, "entity")
-        if entity is None:
-            return _encoding_error(
-                ControlEncodingErrorCode.OBJECT_BINDING_MISSING,
-                f"$.bindings.{attachment.object}",
-                "compiled plan has no attachment object binding",
-            )
-        commands.append(
-            AttachmentCommand(
-                group="gripper",
-                operation=attachment.operation,
-                entity_id=entity.entity_id,
-                link=attachment.link,
-            )
-        )
     return Ok(
         ScenarioMotionIntent(
             sequence=sequence,
             target=robot.entity_id,
             based_on=based_on,
-            commands=tuple(commands),
+            commands=(primary_command,),
         )
     )
 

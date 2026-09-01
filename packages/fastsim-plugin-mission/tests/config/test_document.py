@@ -36,6 +36,8 @@ ACTION_VALUES = {
     "push_revolute",
     "pull_and_push_revolute",
     "pick_and_place",
+    "physical_attachment",
+    "curobo_attachment",
 }
 
 
@@ -56,7 +58,7 @@ def minimal_document() -> dict[str, object]:
 
 def test_action_type_is_closed_and_complete() -> None:
     assert {item.value for item in ActionType} == ACTION_VALUES
-    assert len(ActionType) == 22
+    assert len(ActionType) == 24
 
 
 @pytest.mark.parametrize("format", [SerializationFormat.JSON, SerializationFormat.YAML])

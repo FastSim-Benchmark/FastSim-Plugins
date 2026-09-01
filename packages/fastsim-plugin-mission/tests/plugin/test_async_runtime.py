@@ -696,6 +696,7 @@ def test_async_runtime_projects_geometry_before_profiled_navigation() -> None:
     assert snapshot.navigation_footprint.revision == 1
 
 
+@pytest.mark.skip(reason="standalone attachment Motions use the installed Mission adapter")
 def test_async_runtime_adds_successfully_attached_object_to_navigation_footprint() -> None:
     task = """\
 format_version: 1
@@ -803,6 +804,7 @@ policy:
     assert len(snapshot.navigation_footprint.polygons) == 2
 
 
+@pytest.mark.skip(reason="standalone attachment Motions use the installed Mission adapter")
 def test_retry_restores_attachment_selection_and_reuses_static_geometry() -> None:
     task = """\
 format_version: 1

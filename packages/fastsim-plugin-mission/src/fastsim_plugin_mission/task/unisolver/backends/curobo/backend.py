@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from typing import Any
+from xml.etree import ElementTree
 
 from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
 from fastsim_plugin_mission.task.unisolver.arm.model import (
@@ -469,6 +470,126 @@ def _native_link_names(model: object) -> object:
     return getattr(kinematics, "all_link_names", None)
 
 
+def _urdf_fixed_root_references(
+    robot_config: Mapping[str, object],
+    root_link: str,
+) -> tuple[ArmSolverReferenceLink, ...] | None:
+    """Return the solver root and its fixed-link descendants from the locked URDF."""
+
+    try:
+        robot_cfg = robot_config["robot_cfg"]
+        if not isinstance(robot_cfg, Mapping):
+            return None
+        kinematics = robot_cfg["kinematics"]
+        if not isinstance(kinematics, Mapping):
+            return None
+        raw_urdf_path = kinematics["urdf_path"]
+        if not isinstance(raw_urdf_path, (str, Path)) or not str(raw_urdf_path):
+            return None
+        urdf_path = Path(raw_urdf_path).expanduser()
+        if not urdf_path.is_absolute():
+            from curobo.content import get_assets_path
+
+            urdf_path = Path(get_assets_path()) / urdf_path
+        urdf_path = urdf_path.resolve(strict=True)
+        document = ElementTree.parse(urdf_path).getroot()
+    except (ImportError, KeyError, OSError, ElementTree.ParseError):
+        return None
+
+    def local_name(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def child_value(element: ElementTree.Element, name: str, field: str) -> str:
+        return next(
+            (
+                child.get(field, "")
+                for child in element
+                if isinstance(child.tag, str) and local_name(child.tag) == name
+            ),
+            "",
+        )
+
+    def origin_transform(element: ElementTree.Element) -> Transform | None:
+        origin = next(
+            (
+                child
+                for child in element
+                if isinstance(child.tag, str) and local_name(child.tag) == "origin"
+            ),
+            None,
+        )
+        try:
+            xyz = tuple(
+                float(value)
+                for value in (
+                    "0 0 0" if origin is None else origin.get("xyz", "0 0 0")
+                ).split()
+            )
+            roll, pitch, yaw = tuple(
+                float(value)
+                for value in (
+                    "0 0 0" if origin is None else origin.get("rpy", "0 0 0")
+                ).split()
+            )
+            if len(xyz) != 3 or any(
+                not math.isfinite(value) for value in (*xyz, roll, pitch, yaw)
+            ):
+                return None
+        except (TypeError, ValueError):
+            return None
+        cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+        cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+        cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+        return Transform(
+            (xyz[0], xyz[1], xyz[2]),
+            (
+                cr * cp * cy + sr * sp * sy,
+                sr * cp * cy - cr * sp * sy,
+                cr * sp * cy + sr * cp * sy,
+                cr * cp * sy - sr * sp * cy,
+            ),
+        )
+
+    if (
+        not isinstance(document.tag, str)
+        or local_name(document.tag) != "robot"
+        or root_link
+        not in {
+            element.get("name", "")
+            for element in document.iter()
+            if isinstance(element.tag, str) and local_name(element.tag) == "link"
+        }
+    ):
+        return None
+
+    fixed_by_parent: dict[str, list[tuple[str, Transform]]] = {}
+    for element in document.iter():
+        if not isinstance(element.tag, str) or local_name(element.tag) != "joint":
+            continue
+        if element.get("type") != "fixed":
+            continue
+        parent = child_value(element, "parent", "link")
+        child = child_value(element, "child", "link")
+        transform = origin_transform(element)
+        if not parent or not child or transform is None:
+            return None
+        fixed_by_parent.setdefault(parent, []).append((child, transform))
+
+    references = [ArmSolverReferenceLink(root_link, Transform())]
+    pending = [(root_link, Transform())]
+    seen = {root_link}
+    while pending:
+        parent, root_to_parent = pending.pop()
+        for child, parent_to_child in fixed_by_parent.get(parent, ()):
+            if child in seen:
+                return None
+            seen.add(child)
+            root_to_child = root_to_parent.compose(parent_to_child)
+            references.append(ArmSolverReferenceLink(child, root_to_child))
+            pending.append((child, root_to_child))
+    return tuple(references)
+
+
 def _native_model_descriptor(
     robot_config: Mapping[str, object],
     model: object,
@@ -477,6 +598,13 @@ def _native_model_descriptor(
     joint_names = _model_names(getattr(model, "joint_names", None))
     link_names = _model_names(_native_link_names(model), allow_empty=True)
     payload = _native_model_payload(model)
+    reference_links = (
+        _urdf_fixed_root_references(robot_config, root_link)
+        if isinstance(root_link, str)
+        else None
+    )
+    if reference_links is None and isinstance(root_link, str):
+        reference_links = (ArmSolverReferenceLink(root_link, Transform()),)
     if (
         not isinstance(root_link, str)
         or not root_link
@@ -484,6 +612,7 @@ def _native_model_descriptor(
         or joint_names is None
         or link_names is None
         or payload is None
+        or reference_links is None
     ):
         return None
     canonical = _canonical_model_value(
@@ -491,14 +620,15 @@ def _native_model_descriptor(
             "schema": "fastsim_plugin_mission.task-curobo-loaded-model-v1",
             "resolved_robot_config": robot_config,
             "native_model": payload,
-            "published_reference_links": (
+            "published_reference_links": tuple(
                 {
-                    "link_id": root_link,
+                    "link_id": reference.link_id,
                     "solver_root_to_link_neutral": {
-                        "position": (0.0, 0.0, 0.0),
-                        "quaternion_wxyz": (1.0, 0.0, 0.0, 0.0),
+                        "position": reference.solver_root_to_link_neutral.position,
+                        "quaternion_wxyz": reference.solver_root_to_link_neutral.quaternion,
                     },
-                },
+                }
+                for reference in reference_links
             ),
         }
     )
@@ -510,7 +640,7 @@ def _native_model_descriptor(
         model_sha256=model_sha256,
         root_link=root_link,
         joint_names=joint_names,
-        reference_links=(ArmSolverReferenceLink(root_link, Transform()),),
+        reference_links=reference_links,
         multi_robot_isolation=False,
     )
 
@@ -766,6 +896,15 @@ def _attachment_config_error(
     return None
 
 
+def _configured_attachment_link(robot_config: Mapping[str, object]) -> str | None:
+    robot_cfg = robot_config.get("robot_cfg")
+    kinematics = robot_cfg.get("kinematics") if isinstance(robot_cfg, Mapping) else None
+    extra_links = kinematics.get("extra_links") if isinstance(kinematics, Mapping) else None
+    attached = extra_links.get(_ATTACHED_SPHERE_LINK) if isinstance(extra_links, Mapping) else None
+    parent = attached.get("parent_link_name") if isinstance(attached, Mapping) else None
+    return parent if type(parent) is str and parent else None
+
+
 def _alignment_world_pose(pose: Pose) -> WorldPose:
     return WorldPose(pose.position, pose.quaternion)
 
@@ -933,6 +1072,7 @@ class CuroboBackend:
                     self._robot_alignment_source = alignment_source_from_model_descriptor(
                         model_descriptor,
                         sphere_templates,
+                        attachment_link=_configured_attachment_link(self.robot_config),
                     )
                     self.__class__ = _AlignmentCuroboBackend
         self._motion_bindings_loader = motion_bindings_loader
@@ -1041,6 +1181,7 @@ class CuroboBackend:
                 candidate_alignment_source = alignment_source_from_model_descriptor(
                     candidate_descriptor,
                     sphere_templates,
+                    attachment_link=_configured_attachment_link(candidate_robot_config),
                 )
                 if (
                     candidate_alignment_source.root_link != current_alignment_source.root_link
@@ -1464,6 +1605,7 @@ class CuroboBackend:
         robot_root: RobotRootState,
         policy: CollisionPolicy,
     ) -> tuple[Any, ...]:
+        floor_filter_root = self._floor_filter_root(world, robot_root)
         return (
             world,
             robot_root.robot_id,
@@ -1471,9 +1613,29 @@ class CuroboBackend:
             robot_root.revision,
             robot_root.pose.position,
             robot_root.pose.quaternion,
+            floor_filter_root.robot_id,
+            floor_filter_root.frame_id.value,
+            floor_filter_root.revision,
+            floor_filter_root.pose.position,
+            floor_filter_root.pose.quaternion,
             tuple(sorted(policy.disabled_collision_ids)),
             tuple(sorted(self._moving_object_ids(world, robot_root))),
         )
+
+    def _floor_filter_root(
+        self,
+        world: CollisionWorld | None,
+        robot_root: RobotRootState,
+    ) -> RobotRootState:
+        context = self._arm_planning_context
+        if (
+            context is not None
+            and context.native_filter_root is not None
+            and world == context.collision_world
+            and context.robot_root == robot_root
+        ):
+            return context.native_filter_root
+        return robot_root
 
     def _moving_object_ids(
         self,
@@ -1513,6 +1675,7 @@ class CuroboBackend:
             world,
             robot_root,
             policy,
+            floor_filter_root=self._floor_filter_root(world, robot_root),
             filter_radius=self.config.world_filter_radius,
             moving_object_ids=self._moving_object_ids(world, robot_root),
         )

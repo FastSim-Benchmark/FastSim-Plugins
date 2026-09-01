@@ -23,8 +23,8 @@ FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service
 
 - Action 只包含 `name`、`type`、`robot`、`motions` 和可选的
   `special.pose_bindings`。
-- Motion DTO 分为 `PoseMotion`、`JointMotion`、`NavigationMotion` 和
-  `FluidMotion`，互不继承。
+- Motion DTO 分为 `PoseMotion`、`JointMotion`、`NavigationMotion`、
+  `FluidMotion`、`PhysicalAttachmentMotion` 与 `CuroboAttachmentMotion`，互不继承。
 - Motion body 使用 `kind`，且只能取 `pose`、`joints`、`navigation` 或 `fluid`；
   只有外层 Action 使用 `type`。
 - pose、joint 与 navigation Motion 可指定一个 `solver_profile`；省略时绕过规划。
@@ -35,15 +35,17 @@ FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service
   流体发射配置。
 - local/remote pose 在 admission 时只冻结一次；动态 frame 在每个 attempt 从
   Simulator 实时状态解析。
-- attachment 只属于运动学 Motion 的成功条件。retry 属于 Task，恢复 Action 前 snapshot 与
-  Task 已观察的 attachment selection 后，从第一个 Motion 重试。
+- 物理与 cuRobo attachment 都是独立 Motion。物理 Motion 选择 arm，并允许语义名或直接
+  link 名；cuRobo Motion 在 operation/object 之外只选择 solver profile，原生 link 来自
+  solver 配置。作者通过 Action 顺序完全控制执行时机，两份状态允许暂时不同步。
+- retry 属于 Task，恢复 Action 前 snapshot 后，从第一个 Motion 重试。
 - 不存在 Goal/Evaluator/Behavior、Action 继承、子 Action 或隐藏 Motion 生成。
 
 `fill` recipe 为
 `pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`，因此定位与视觉
 出水具有独立的完成/证据边界。
 
-完整 Pick 示例见 [examples/pick_task.yaml](../../examples/pick_task.yaml)，22 种
+完整 Pick 示例见 [examples/pick_task.yaml](../../examples/pick_task.yaml)，24 种
 recipe 见 [Action support matrix](../reference/action-support-matrix.md)，中文接入
 契约见[接入指南](../interfaces/integration-guide.md)，中英文公共 API 索引分别见
 [中文版](../interfaces/public-api.zh-CN.md)和[英文版](../interfaces/public-api.md)。
@@ -85,7 +87,7 @@ Task 与 solver 的取消。
 接口。目标 FastSim 接入由
 [Plugin 契约](../interfaces/fastsim-plugin.md#fastsim-plugin-契约)中的 adapter/storage
 边界定义；已安装的 Plugin 路径使用 Core 公共服务完成控制、可选 world capture、
-solver-required world capture、sealed planned-trajectory submission、attachment-tail
+solver-required world capture、sealed planned-trajectory submission、独立 attachment
 `scene.command`、事件发布与 Run 结束。物理 attachment settlement 会重新 capture 到
 Task-owned 中心 collision/attachment 事实，而不会保存在第二份 cuRobo-owned state 中。
 

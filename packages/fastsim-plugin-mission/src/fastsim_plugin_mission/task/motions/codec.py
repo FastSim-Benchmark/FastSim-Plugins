@@ -17,43 +17,18 @@ from fastsim_plugin_mission.task.effects import (
 )
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions.models import (
-    AttachmentConfig,
     AttachmentOperation,
+    CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
     NavigationMotion,
     NavigationPose,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 from fastsim_plugin_mission.task.pose.codec import decode_pose, encode_pose
-
-
-def decode_attachment(value: object, path: str) -> AttachmentConfig:
-    mapping = as_mapping(value, path)
-    reject_unknown_fields(mapping, {"operation", "object", "link"}, path)
-    require_fields(mapping, {"operation", "object"}, path)
-    link = None
-    if "link" in mapping:
-        link = as_non_empty_string(mapping["link"], child_path(path, "link"))
-    return AttachmentConfig(
-        operation=as_enum(
-            mapping["operation"], AttachmentOperation, child_path(path, "operation")
-        ),
-        object=as_non_empty_string(mapping["object"], child_path(path, "object")),
-        link=link,
-    )
-
-
-def encode_attachment(value: AttachmentConfig) -> dict[str, object]:
-    result: dict[str, object] = {
-        "operation": value.operation.value,
-        "object": value.object,
-    }
-    if value.link is not None:
-        result["link"] = value.link
-    return result
 
 
 def _decode_joints(value: object, path: str) -> dict[str, float]:
@@ -83,22 +58,15 @@ def decode_motion(value: object, path: str) -> MotionConfig:
     require_fields(mapping, {"name", "kind"}, path)
     name = as_non_empty_string(mapping["name"], child_path(path, "name"))
     motion_kind = as_enum(mapping["kind"], MotionKind, child_path(path, "kind"))
-    attachment = None
-    if "attachment" in mapping:
-        attachment = decode_attachment(
-            mapping["attachment"], child_path(path, "attachment")
-        )
     solver_profile = None
     if "solver_profile" in mapping:
-        solver_profile = as_non_empty_string(
-            mapping["solver_profile"], child_path(path, "solver_profile")
-        )
+        solver_profile = as_non_empty_string(mapping["solver_profile"], child_path(path, "solver_profile"))
 
     try:
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "pose", "solver_profile", "attachment"},
+                {"name", "kind", "arm", "pose", "solver_profile"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "arm", "pose"}, path)
@@ -108,12 +76,11 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
                 pose=decode_pose(mapping["pose"], child_path(path, "pose")),
                 solver_profile=solver_profile,
-                attachment=attachment,
             )
         if motion_kind is MotionKind.JOINTS:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "joints", "solver_profile", "attachment"},
+                {"name", "kind", "arm", "joints", "solver_profile"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "arm", "joints"}, path)
@@ -123,7 +90,6 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
                 joints=_decode_joints(mapping["joints"], child_path(path, "joints")),
                 solver_profile=solver_profile,
-                attachment=attachment,
             )
         if motion_kind is MotionKind.FLUID:
             effect_mapping = {key: item for key, item in mapping.items() if key not in {"name", "kind"}}
@@ -132,16 +98,50 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 kind=motion_kind,
                 effect=decode_visual_fill_effect(effect_mapping, path),
             )
-        reject_unknown_fields(
-            mapping, {"name", "kind", "pose", "solver_profile", "attachment"}, path
-        )
+        if motion_kind in {
+            MotionKind.PHYSICAL_ATTACHMENT,
+            MotionKind.CUROBO_ATTACHMENT,
+        }:
+            allowed = {"name", "kind", "operation", "object"}
+            if motion_kind is MotionKind.PHYSICAL_ATTACHMENT:
+                allowed.update({"arm", "link"})
+            else:
+                allowed.add("solver_profile")
+            reject_unknown_fields(mapping, allowed, path)
+            required = {"name", "kind", "operation", "object"}
+            required.add("arm" if motion_kind is MotionKind.PHYSICAL_ATTACHMENT else "solver_profile")
+            require_fields(mapping, required, path)
+            operation = as_enum(
+                mapping["operation"],
+                AttachmentOperation,
+                child_path(path, "operation"),
+            )
+            link = as_non_empty_string(mapping["link"], child_path(path, "link")) if "link" in mapping else None
+            object_name = as_non_empty_string(mapping["object"], child_path(path, "object"))
+            if motion_kind is MotionKind.PHYSICAL_ATTACHMENT:
+                return PhysicalAttachmentMotion(
+                    name=name,
+                    kind=motion_kind,
+                    arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
+                    operation=operation,
+                    object=object_name,
+                    link=link,
+                )
+            assert solver_profile is not None
+            return CuroboAttachmentMotion(
+                name=name,
+                kind=motion_kind,
+                solver_profile=solver_profile,
+                operation=operation,
+                object=object_name,
+            )
+        reject_unknown_fields(mapping, {"name", "kind", "pose", "solver_profile"}, path)
         require_fields(mapping, {"name", "kind", "pose"}, path)
         return NavigationMotion(
             name=name,
             kind=motion_kind,
             pose=_decode_navigation_pose(mapping["pose"], child_path(path, "pose")),
             solver_profile=solver_profile,
-            attachment=attachment,
         )
     except (TypeError, ValueError) as error:
         if isinstance(error, ConfigurationError):
@@ -194,12 +194,22 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             "kind": value.kind.value,
             **encode_visual_fill_effect(value.effect),
         }
+    elif isinstance(value, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
+        result = {
+            "name": value.name,
+            "kind": value.kind.value,
+            "operation": value.operation.value,
+            "object": value.object,
+        }
+        if isinstance(value, PhysicalAttachmentMotion):
+            result["arm"] = value.arm
+        if isinstance(value, PhysicalAttachmentMotion) and value.link is not None:
+            result["link"] = value.link
     else:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")
-    if value.solver_profile is not None:
-        result["solver_profile"] = value.solver_profile
-    if value.attachment is not None:
-        result["attachment"] = encode_attachment(value.attachment)
+    solver_profile = getattr(value, "solver_profile", None)
+    if solver_profile is not None:
+        result["solver_profile"] = solver_profile
     return result
 
 

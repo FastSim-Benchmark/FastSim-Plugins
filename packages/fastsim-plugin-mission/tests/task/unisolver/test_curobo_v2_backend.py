@@ -649,7 +649,7 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
         def context(revision: int, radius: float, x: float) -> ArmPlanningContext:
             obstacle = CollisionObject(
                 "mutable",
-                Pose(frame, (x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (x, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -703,7 +703,7 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
                 ),
                 source.sphere_templates,
                 ("mutable/geometry",),
-                (_sphere_projection("mutable/geometry", (x, 0.0, 0.0), radius),),
+                    (_sphere_projection("mutable/geometry", (x, 0.0, 0.2), radius),),
             )
 
         first_context = context(1, 0.1, 2.0)
@@ -789,7 +789,7 @@ f 1 4 2
         geometry = TriangleMesh(str(mesh_path), (1.0, 1.0, 1.0), math.sqrt(2.0))
         obstacle = CollisionObject(
             "processed",
-            Pose(frame, (2.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            Pose(frame, (2.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
             (
                 CollisionLink(
                     "root",
@@ -808,12 +808,12 @@ f 1 4 2
         authored_links = tuple(sorted({item.link_id for item in source.sphere_templates}))
         link_poses = backend.solve_fk(FkRequest(state, authored_links, robot_root=root)).link_poses
         source_vertices = (
-            (2.0, 0.0, 0.0),
-            (3.0, 0.0, 0.0),
-            (2.0, 1.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (3.0, 0.0, 0.0),
-            (2.0, 1.0, 0.0),
+            (2.0, 0.0, 0.2),
+            (3.0, 0.0, 0.2),
+            (2.0, 1.0, 0.2),
+            (2.0, 0.0, 0.2),
+            (3.0, 0.0, 0.2),
+            (2.0, 1.0, 0.2),
         )
         simulation = SimulationAlignmentFacts(
             AlignmentIdentity(
@@ -979,7 +979,7 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
 
     near = CollisionObject(
         "near",
-        Pose(FrameId.world(), (1.0, 4.0, 3.0), (1.0, 0.0, 0.0, 0.0)),
+        Pose(FrameId.world(), (1.0, 4.0, 3.2), (1.0, 0.0, 0.0, 0.0)),
         (
             CollisionLink(
                 "near-link",
@@ -989,7 +989,7 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
     )
     far = CollisionObject(
         "far",
-        Pose(FrameId.world(), (1.0, 7.0, 3.0), (1.0, 0.0, 0.0, 0.0)),
+        Pose(FrameId.world(), (1.0, 7.0, 3.2), (1.0, 0.0, 0.0, 0.0)),
         (
             CollisionLink(
                 "far-link",
@@ -1032,8 +1032,8 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
         source.sphere_templates,
         ("far-geometry", "near-geometry"),
         (
-            _box_projection("far-geometry", (1.0, 7.0, 3.0)),
-            _box_projection("near-geometry", (1.0, 4.0, 3.0)),
+                _box_projection("far-geometry", (1.0, 7.0, 3.2)),
+                _box_projection("near-geometry", (1.0, 4.0, 3.2)),
         ),
     )
 

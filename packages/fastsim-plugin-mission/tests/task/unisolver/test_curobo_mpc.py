@@ -231,7 +231,7 @@ def test_mpc_root_motion_refreshes_world_and_world_fixed_goal() -> None:
         (
             CollisionObject(
                 "box",
-                Pose(frame, (11.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (11.0, 0.0, 0.3), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -257,7 +257,7 @@ def test_mpc_root_motion_refreshes_world_and_world_fixed_goal() -> None:
         )
     )
     assert FakeMpcConfig.last_world["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx(
-        (1.0, 0.0, 0.0)
+        (1.0, 0.0, 0.3)
     )
 
     moved_root = RobotRootState(
@@ -274,7 +274,7 @@ def test_mpc_root_motion_refreshes_world_and_world_fixed_goal() -> None:
 
     assert result.feasible
     assert backend._mpc.worlds[-1]["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx(
-        (0.0, 0.0, 0.0)
+        (0.0, 0.0, 0.3)
     )
     assert backend._mpc.goals[-1].goal_pose.position.tolist() == pytest.approx(
         [-0.6, 0.0, 0.5]

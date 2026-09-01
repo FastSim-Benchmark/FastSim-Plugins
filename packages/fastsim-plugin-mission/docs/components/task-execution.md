@@ -29,8 +29,9 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
 - An authored Action has exactly `name`, `type`, `robot`, `motions`, and optional
   typed `special.pose_bindings`. `motions` is a recipe-shaped name-to-Motion
   mapping; the key is the Motion name and is not repeated inside its body.
-- Four Motion DTOs are independent classes: `PoseMotion`, `JointMotion`,
-  `NavigationMotion`, and `FluidMotion`.
+- Six Motion DTOs are independent classes: `PoseMotion`, `JointMotion`,
+  `NavigationMotion`, `FluidMotion`, `PhysicalAttachmentMotion`, and
+  `CuroboAttachmentMotion`.
 - A Motion body uses `kind`, with exactly one of `pose`, `joints`, `navigation`,
   or `fluid`. The enclosing Action alone uses `type`.
 - Pose, joint, and navigation Motions may name one `solver_profile`; omitting it
@@ -44,8 +45,11 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
 - Pose targets live only inside their Motion. Local and remote candidate data
   is frozen once by Task admission; dynamic frames are resolved from live
   Simulator state on every attempt.
-- Attachment is an optional tail operation on a kinematic Motion. The Motion succeeds
-  only after its attachment operation succeeds.
+- Physical and cuRobo attachment changes are standalone Motions. The physical
+  variant selects an arm and semantic-or-authored link; the cuRobo variant
+  selects only its solver profile beyond operation/object and gets its native
+  link from solver configuration. Their authored Action order controls timing,
+  and their states may intentionally differ.
 - Retry and snapshot policy belongs to the Task. A retryable Simulator failure
   restores the pre-Action snapshot and Task-observed attachment selection, then
   reruns from the first Motion.
@@ -111,7 +115,7 @@ low-level migration and test surface. Target FastSim integration is defined by
 the adapter/storage boundary in the
 [Plugin contract](../interfaces/fastsim-plugin.md). The installed Plugin path
 uses Core public services for control, optional/solver-required world capture,
-sealed planned-trajectory submission, attachment-tail `scene.command`, events,
+sealed planned-trajectory submission, standalone attachment `scene.command`, events,
 and Run completion. Its physical attachment settlement is captured back into
 the central Task-owned collision/attachment facts rather than stored as a
 second cuRobo-owned state.

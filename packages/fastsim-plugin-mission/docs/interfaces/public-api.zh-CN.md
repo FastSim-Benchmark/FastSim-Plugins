@@ -69,12 +69,9 @@ planning 中只禁用该目标的全部 ID。`pre_grasp` 和其他 Motion 的 po
 与 postprocess payload 会报告有界排序 ID sample、count、SHA-256 与 `request_only`
 scope；保留的 source world 不会被修改。
 
-只有 `acquire` 或 `pick` 中带 attachment 的 `close` 可以使用与 `grasp` 不同的 control
-group。该特例要求 `close` 是不带 solver profile 的 direct `JointMotion`，只显式编写一个
-active joint，并提供非空 attach link。有已准入的 capability fact 时，该 joint 必须属于
-close group 且与 grasp group 不相交；两个 group 必须至少共享一个 axis，且 close group
-中所有未显式编写的 axis 都必须属于 grasp group。所有 PoseMotion 与其他 arm-bearing
-Motion 仍须使用 grasp group；其他 Action recipe 仍遵守单一 group 规则。
+运动学 Motion 不再携带 attachment 状态。独立 `PhysicalAttachmentMotion` 用 `arm` 选择
+物理 control group；独立 `CuroboAttachmentMotion` 则只选择 solver profile，该 solver
+的原生模型关节布局必须在 Action 指定机器人下唯一匹配一个 control target。
 
 如果强类型 cuRobo `MotionPlanResult` 不是成功终态，Mission 会在继续传播原始契约错误前
 发布 schema 为 `fastsim-mission-curobo-plan-failure/2` 的
@@ -89,11 +86,15 @@ payload exclusion、request collision-policy evidence，以及 attachment revisi
 coverage/gap/protrusion/volume metric。实际数量可以少于预算，且不要求全覆盖；缺失、无效或
 超容量的 sphere fact 会 fail closed。
 
-## 公共 attachment settlement
+## 独立 attachment settlement
 
-attachment tail 只在所属 Motion 成功后调用可选公共 `scene.command` 服务。
+独立物理 attachment Motion 调用可选公共 `scene.command` 服务。
 `mission.attachment.settled` 报告确定性的 command/attachment identity，以及闭合 scene
 和 collision-geometry record 的更新 capture。`mission.attachment.failed` 与
 `mission.attachment.settlement_unknown` 保留失败或取消边界证据。这些事件只是公共
-authority 结果的镜像；Mission 不维护第二份物理 attachment registry。经校验的事实会进入
-后续导航与 cuRobo 规划所用的中心 `CollisionWorld`/`RobotAttachmentState` projection。
+authority 结果的镜像；Mission 不维护第二份物理 attachment registry。经校验的物理事实
+只进入后续物理世界与导航 capture。
+
+独立 cuRobo attachment Motion 使用 solver 配置声明的原生 attachment parent link，重建并
+应用该 solver profile 的 context。`mission.curobo_attachment.settled` 记录显式逻辑状态
+变化；它既不读取也不修改物理 attachment 状态。

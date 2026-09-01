@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import math
+import struct
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -17,15 +21,29 @@ from fastsim_plugin_mission.task.unisolver.arm import (
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
 from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
+    AlignmentBatch,
+    AlignmentDisposition,
     AlignmentIdentity,
+    AlignmentIssueCode,
+    AlignmentSample,
+    CollisionSphereTemplate,
+    LinkPoseFact,
     SimulationAlignmentFacts,
     WorldMeshProjection,
     WorldPose,
+    evaluate_alignment,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import (
+    RobotCollisionSphere,
+    _urdf_fixed_root_references,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import CuroboBindings
 from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
     RobotAlignmentSource,
     solver_joint_state_sha256,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
+    _primitive_mesh as _native_primitive_mesh,
 )
 from fastsim_plugin_mission.task.unisolver.core import (
     ArmContextErrorCode,
@@ -58,6 +76,49 @@ class FakeWorldConfig:
     @classmethod
     def from_dict(cls, data):
         return data
+
+
+def test_fixed_root_references_resolve_curobo_relative_urdf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urdf = tmp_path / "robot" / "g2.urdf"
+    urdf.parent.mkdir()
+    urdf.write_text(
+        """<robot name="g2">
+  <link name="base_link"/>
+  <link name="base_x_link"/>
+  <joint name="base_fixed" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_x_link"/>
+    <origin xyz="0 0 0.040822" rpy="0 0 0"/>
+  </joint>
+</robot>
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("curobo.content.get_assets_path", lambda: tmp_path)
+
+    references = _urdf_fixed_root_references(
+        {
+            "robot_cfg": {
+                "kinematics": {
+                    "urdf_path": "robot/g2.urdf",
+                }
+            }
+        },
+        "base_link",
+    )
+
+    assert references is not None
+    assert tuple(item.link_id for item in references) == (
+        "base_link",
+        "base_x_link",
+    )
+    assert references[0].solver_root_to_link_neutral == Transform()
+    assert references[1].solver_root_to_link_neutral == Transform(
+        (0.0, 0.0, 0.040822)
+    )
 
 
 class FakePose:
@@ -424,7 +485,7 @@ def _large_native_world(revision: int, *, mesh_count: int) -> CollisionWorld:
     entries = [
         CollisionObject(
             f"sphere-{index}",
-            Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            Pose(frame, (0.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
             (
                 CollisionLink(
                     "root",
@@ -442,7 +503,7 @@ def _large_native_world(revision: int, *, mesh_count: int) -> CollisionWorld:
     entries.extend(
         CollisionObject(
             f"cuboid-{index}",
-            Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+            Pose(frame, (0.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
             (
                 CollisionLink(
                     "root",
@@ -460,6 +521,65 @@ def _large_native_world(revision: int, *, mesh_count: int) -> CollisionWorld:
     return CollisionWorld(frame, revision, tuple(entries))
 
 
+def _cuboid_projection(
+    geometry_id: str,
+    center_world_m: tuple[float, float, float],
+    size_m: tuple[float, float, float],
+) -> WorldMeshProjection:
+    vertices, triangles = _native_primitive_mesh(Cuboid(size_m))
+    digest = sha256()
+    for vertex in vertices:
+        digest.update(struct.pack("<3d", *vertex))
+    for triangle in triangles:
+        digest.update(struct.pack("<3Q", *triangle))
+    return WorldMeshProjection(
+        geometry_id,
+        digest.hexdigest(),
+        tuple(tuple(center_world_m[axis] + vertex[axis] for axis in range(3)) for vertex in vertices),
+        triangles,
+    )
+
+
+def _floor_cutoff_world(revision: int = 1) -> CollisionWorld:
+    frame = FrameId.world()
+    return CollisionWorld(
+        frame,
+        revision,
+        (
+            CollisionObject(
+                "floor",
+                Pose(frame, (0.0, 0.0, 0.066), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                "floor/collision/0",
+                                Cuboid((1.0, 1.0, 0.132)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            CollisionObject(
+                "obstacle",
+                Pose(frame, (0.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                "obstacle/collision/0",
+                                Cuboid((0.02, 0.02, 0.02)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
 def _single_native_mesh_world(
     revision: int,
     geometry: Sphere | TriangleMesh,
@@ -474,7 +594,7 @@ def _single_native_mesh_world(
         (
             CollisionObject(
                 "obstacle",
-                Pose(frame, (pose_x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (pose_x, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -525,6 +645,248 @@ def test_v2_motion_cache_grows_to_exact_scene_and_rebuilds_when_needed() -> None
         "mesh": 106,
     }
     assert len(second.scene_collision_checker.get_obstacle_names()) == 110
+
+
+def test_alignment_accepts_floor_cutoff_as_an_exact_loaded_world_partition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 2, "mesh": 0},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    frame = FrameId.world()
+    root = RobotRootState(
+        "robot",
+        Pose(frame, (0.0, 0.0, -0.040822), (1.0, 0.0, 0.0, 0.0)),
+        revision=1,
+    )
+    native_root = RobotRootState.identity("robot", frame, revision=1)
+    world = _floor_cutoff_world()
+    context = ArmPlanningContext(
+        1,
+        world,
+        root,
+        RobotAttachmentState.empty("robot", revision=1),
+        native_filter_root=native_root,
+    )
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+
+    source = RobotAlignmentSource(
+        "a" * 64,
+        "b" * 64,
+        "root",
+        ("joint_a", "joint_b"),
+        (
+            CollisionSphereTemplate(
+                "root/sphere/0",
+                "root",
+                (0.0, 0.0, 0.0),
+                0.1,
+            ),
+        ),
+    )
+    state = JointState(
+        "robot",
+        frame,
+        source.joint_ids,
+        (0.0, 0.0),
+    )
+    request = FkRequest(state)
+    identity = AlignmentIdentity(
+        frame.value,
+        source.model_sha256,
+        source.joint_layout_sha256,
+    )
+    simulation = SimulationAlignmentFacts(
+        identity,
+        solver_joint_state_sha256(
+            state.robot_id,
+            state.joint_names,
+            state.position,
+        ),
+        WorldPose(root.pose.position, root.pose.quaternion),
+        (LinkPoseFact("root", WorldPose(root.pose.position, root.pose.quaternion)),),
+        source.sphere_templates,
+        ("floor/collision/0", "obstacle/collision/0"),
+        (
+            _cuboid_projection(
+                "floor/collision/0",
+                (0.0, 0.0, 0.066),
+                (1.0, 1.0, 0.132),
+            ),
+            _cuboid_projection(
+                "obstacle/collision/0",
+                (0.0, 0.0, 0.2),
+                (0.02, 0.02, 0.02),
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        backend,
+        "solve_fk",
+        lambda _request: FkResult(
+            root.pose,
+            {
+                "root": root.pose,
+            },
+        ),
+    )
+    monkeypatch.setattr(
+        backend,
+        "compute_collision_spheres",
+        lambda _request: (
+            RobotCollisionSphere(
+                "root/sphere/0",
+                "root",
+                frame,
+                root.pose.position,
+                0.1,
+            ),
+        ),
+    )
+
+    facts = backend._capture_alignment_facts(request, simulation, source)
+    report = evaluate_alignment(AlignmentBatch((AlignmentSample("floor-cutoff", simulation, facts),)))
+
+    solver = FakeV2MotionSolver.instances[-1]
+    assert set(solver.worlds[-1]["cuboid"]) == {"obstacle/collision/0"}
+    assert solver.worlds[-1]["cuboid"]["obstacle/collision/0"]["pose"][2] == pytest.approx(0.240822)
+    assert tuple(item.geometry_id for item in facts.obstacle_meshes) == ("obstacle/collision/0",)
+    assert facts.admitted_obstacle_ids == ("obstacle/collision/0",)
+    assert facts.excluded_obstacle_ids == ("floor/collision/0",)
+    assert report.disposition is AlignmentDisposition.ACCEPT, report.issues
+
+    wrong_partition = replace(facts, excluded_obstacle_ids=())
+    rejected = evaluate_alignment(
+        AlignmentBatch(
+            (
+                AlignmentSample(
+                    "floor-cutoff-wrong-partition",
+                    simulation,
+                    wrong_partition,
+                ),
+            )
+        )
+    )
+    assert rejected.disposition is AlignmentDisposition.REJECT
+    assert AlignmentIssueCode.OBSTACLE_SET_MISMATCH in {issue.code for issue in rejected.issues}
+
+
+def test_v2_motion_root_change_recomputes_floor_admission_without_stale_world() -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 2, "mesh": 0},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    frame = FrameId.world()
+    world = _floor_cutoff_world()
+    root_at_floor = RobotRootState.identity("robot", frame, revision=1)
+
+    _, first = backend._ensure_motion(
+        world,
+        root_at_floor,
+        CollisionPolicy(),
+    )
+    assert set(first.worlds[-1]["cuboid"]) == {"obstacle/collision/0"}
+
+    root_below_floor = RobotRootState(
+        "robot",
+        Pose(frame, (0.0, 0.0, -0.15), (1.0, 0.0, 0.0, 0.0)),
+        revision=2,
+    )
+    _, moved = backend._ensure_motion(
+        world,
+        root_below_floor,
+        CollisionPolicy(),
+    )
+
+    assert moved is first
+    assert len(moved.worlds) == 2
+    assert set(moved.worlds[-1]["cuboid"]) == {
+        "floor/collision/0",
+        "obstacle/collision/0",
+    }
+    assert moved.worlds[-1]["cuboid"]["floor/collision/0"]["pose"][2] == (pytest.approx(0.216))
+
+    _, repeated = backend._ensure_motion(
+        world,
+        root_below_floor,
+        CollisionPolicy(),
+    )
+    assert repeated is moved
+    assert len(repeated.worlds) == 2
+
+
+def test_v2_world_key_and_sync_track_native_filter_root_independently() -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 2, "mesh": 0},
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    frame = FrameId.world()
+    world = _floor_cutoff_world()
+    solver_root = RobotRootState(
+        "robot",
+        Pose(frame, (0.0, 0.0, -0.040822), (1.0, 0.0, 0.0, 0.0)),
+        revision=1,
+    )
+    attachments = RobotAttachmentState.empty("robot", revision=1)
+    first_context = ArmPlanningContext(
+        1,
+        world,
+        solver_root,
+        attachments,
+        native_filter_root=RobotRootState.identity("robot", frame, revision=1),
+    )
+    assert backend.apply_arm_planning_context(first_context) == Ok(None)
+    first_key = backend._world_key(world, solver_root, CollisionPolicy())
+
+    _, solver = backend._ensure_motion(
+        world,
+        solver_root,
+        CollisionPolicy(),
+    )
+    assert set(solver.worlds[-1]["cuboid"]) == {"obstacle/collision/0"}
+
+    moved_native_context = ArmPlanningContext(
+        2,
+        world,
+        solver_root,
+        attachments,
+        native_filter_root=RobotRootState(
+            "robot",
+            Pose(frame, (0.0, 0.0, -0.15), (1.0, 0.0, 0.0, 0.0)),
+            revision=2,
+        ),
+    )
+    assert backend.apply_arm_planning_context(moved_native_context) == Ok(None)
+    second_key = backend._world_key(world, solver_root, CollisionPolicy())
+    assert second_key != first_key
+
+    _, resynced = backend._ensure_motion(
+        world,
+        solver_root,
+        CollisionPolicy(),
+    )
+    assert resynced is solver
+    assert len(resynced.worlds) == 2
+    assert set(resynced.worlds[-1]["cuboid"]) == {
+        "floor/collision/0",
+        "obstacle/collision/0",
+    }
 
 
 def test_v2_motion_rejects_a_native_world_with_missing_loaded_ids(
@@ -956,7 +1318,7 @@ def test_robot_root_moves_goal_world_and_fk_across_curobo_origin() -> None:
         (
             CollisionObject(
                 "box",
-                Pose(frame, (11.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (11.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -976,7 +1338,7 @@ def test_robot_root_moves_goal_world_and_fk_across_curobo_origin() -> None:
         )
     )
     assert result.success
-    assert backend._motion.config.world["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx((1.0, 0.0, 0.0))
+    assert backend._motion.config.world["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx((1.0, 0.0, 0.2))
 
     moved_root = RobotRootState(
         "robot",
@@ -993,7 +1355,7 @@ def test_robot_root_moves_goal_world_and_fk_across_curobo_origin() -> None:
             (Pose(frame, (11.4, 0.1, 0.5), (1.0, 0.0, 0.0, 0.0)),),
         )
     )
-    assert backend._motion.worlds[-1]["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx((0.0, 0.0, 0.0))
+    assert backend._motion.worlds[-1]["cuboid"]["box/collision/0"]["pose"][:3] == pytest.approx((0.0, 0.0, 0.2))
 
     fk_state = JointState(
         robot_id="robot",

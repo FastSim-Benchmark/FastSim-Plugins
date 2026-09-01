@@ -5,26 +5,17 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 from types import MappingProxyType
 
 from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions.models import (
-    AttachmentOperation,
     JointMotion,
     MotionConfig,
     MotionKind,
     PoseMotion,
 )
-from fastsim_plugin_mission.task.pose.models import PoseFrame
-
-
-class AttachmentRule(StrEnum):
-    FORBIDDEN = "forbidden"
-    ATTACH = "attach"
-    DETACH = "detach"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +26,6 @@ class RecipeStep:
     name: str | None = None
     series_prefix: str | None = None
     optional: bool = False
-    attachment: AttachmentRule = AttachmentRule.FORBIDDEN
 
     def __post_init__(self) -> None:
         if (self.name is None) == (self.series_prefix is None):
@@ -81,8 +71,6 @@ class ActionDefinition:
             )
         self._validate_recipe(action, path)
         self._validate_arm_consistency(action, path, context)
-        self._validate_attachment_identity(action, path)
-        self._validate_grasp_attachment_identity(action, path)
         self._validate_pose_bindings(action, path)
         self._validate_joint_capability(action, path, context)
 
@@ -272,24 +260,6 @@ class ActionDefinition:
                 f"{motion_path}.kind",
                 f"Motion {motion.name!r} must be {step.motion_kind.value!r}",
             )
-        attachment = motion.attachment
-        if step.attachment is AttachmentRule.FORBIDDEN:
-            if attachment is not None:
-                raise ConfigurationError(
-                    f"{motion_path}.attachment",
-                    f"Motion {motion.name!r} must not change attachment state",
-                )
-            return
-        required = (
-            AttachmentOperation.ATTACH
-            if step.attachment is AttachmentRule.ATTACH
-            else AttachmentOperation.DETACH
-        )
-        if attachment is None or attachment.operation is not required:
-            raise ConfigurationError(
-                f"{motion_path}.attachment",
-                f"Motion {motion.name!r} requires operation {required.value!r}",
-            )
 
     @staticmethod
     def _validate_arm_consistency(
@@ -321,30 +291,6 @@ class ActionDefinition:
             ),
             None,
         )
-        attachment_close = next(
-            (
-                motion
-                for motion in arm_motions
-                if isinstance(motion, JointMotion)
-                and motion.name == "close"
-                and motion.attachment is not None
-                and motion.attachment.operation is AttachmentOperation.ATTACH
-            ),
-            None,
-        )
-        relaxed_close = (
-            action.type in {ActionType.ACQUIRE, ActionType.PICK}
-            and grasp is not None
-            and attachment_close is not None
-            and sum(
-                1
-                for motion in arm_motions
-                if isinstance(motion, JointMotion)
-                and motion.attachment is not None
-                and motion.attachment.operation is AttachmentOperation.ATTACH
-            )
-            == 1
-        )
         reference_arm = (
             grasp.arm
             if grasp is not None
@@ -354,157 +300,13 @@ class ActionDefinition:
             motion.arm
             for motion in arm_motions
             if motion.arm != reference_arm
-            and not (relaxed_close and motion is attachment_close)
         }
         if inconsistent:
             arms = sorted({motion.arm for motion in arm_motions})
             raise ConfigurationError(
                 f"{path}.motions",
-                "all arm-bearing Motions in one Action must use one arm except an "
-                "attachment-bearing close; "
+                "all arm-bearing Motions in one Action must use one arm; "
                 f"got {arms}",
-            )
-
-        if not relaxed_close:
-            return
-        assert grasp is not None
-        assert attachment_close is not None
-        if (
-            attachment_close.arm != grasp.arm
-            and attachment_close.solver_profile is not None
-        ):
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.solver_profile",
-                "a cross-group attachment-bearing close must be a direct "
-                "JointMotion without a solver_profile",
-            )
-        if (
-            attachment_close.arm != grasp.arm
-            and attachment_close.attachment is not None
-            and attachment_close.attachment.link is None
-        ):
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.attachment.link",
-                "a cross-group attachment-bearing close requires a non-empty "
-                "robot link anchor",
-            )
-        if attachment_close.arm == grasp.arm or context is None:
-            if (
-                attachment_close.arm != grasp.arm
-                and len(attachment_close.joints) != 1
-            ):
-                raise ConfigurationError(
-                    f"{path}.motions.{attachment_close.name}.joints",
-                    "a cross-group attachment-bearing close must author exactly "
-                    "one active joint",
-                )
-            return
-        if len(attachment_close.joints) != 1:
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.joints",
-                "a cross-group attachment-bearing close must author exactly one "
-                "active joint",
-            )
-        close_key = (action.robot, attachment_close.arm)
-        close_axes = context.arm_joint_names.get(close_key)
-        if close_axes is None:
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.arm",
-                "no joint capability is available for the attachment-bearing "
-                f"close group robot={action.robot!r}, arm={attachment_close.arm!r}",
-            )
-        authored_close_axes = set(attachment_close.joints)
-        if not authored_close_axes.issubset(close_axes):
-            extra = sorted(authored_close_axes - set(close_axes))
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.joints",
-                f"attachment-bearing close contains joints outside its group: {extra}",
-            )
-        grasp_key = (action.robot, grasp.arm)
-        grasp_axes = context.arm_joint_names.get(grasp_key)
-        if grasp_axes is None:
-            raise ConfigurationError(
-                f"{path}.motions.{grasp.name}.arm",
-                "no joint capability is available for the grasp group "
-                f"robot={action.robot!r}, arm={grasp.arm!r}",
-            )
-        overlap = sorted(authored_close_axes & set(grasp_axes))
-        if overlap:
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.joints",
-                "attachment-bearing close joints must be disjoint from the grasp "
-                f"group axes; overlap={overlap}",
-            )
-        shared_axes = set(close_axes) & set(grasp_axes)
-        if not shared_axes:
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.arm",
-                "attachment-bearing close and grasp groups must share at least "
-                "one kinematic axis",
-            )
-        uncovered = sorted(
-            set(close_axes) - authored_close_axes - set(grasp_axes)
-        )
-        if uncovered:
-            raise ConfigurationError(
-                f"{path}.motions.{attachment_close.name}.arm",
-                "every non-authored close-group axis must belong to the grasp "
-                f"group; uncovered={uncovered}",
-            )
-
-    @staticmethod
-    def _validate_attachment_identity(action: ActionConfig, path: str) -> None:
-        attachments = [
-            motion.attachment
-            for motion in action.motion_list
-            if motion.attachment is not None
-        ]
-        if not attachments:
-            return
-        objects = {attachment.object for attachment in attachments}
-        if len(objects) > 1:
-            raise ConfigurationError(
-                f"{path}.motions",
-                "all attachment operations in one Action must reference one object",
-            )
-        links = {attachment.link for attachment in attachments if attachment.link is not None}
-        if len(links) > 1:
-            raise ConfigurationError(
-                f"{path}.motions",
-                "non-empty attachment links must agree within one Action",
-            )
-
-    @staticmethod
-    def _validate_grasp_attachment_identity(
-        action: ActionConfig,
-        path: str,
-    ) -> None:
-        if action.type not in {ActionType.ACQUIRE, ActionType.PICK}:
-            return
-        grasp = next(
-            (
-                motion
-                for motion in action.motion_list
-                if isinstance(motion, PoseMotion) and motion.name == "grasp"
-            ),
-            None,
-        )
-        attached = tuple(
-            motion.attachment
-            for motion in action.motion_list
-            if motion.attachment is not None
-            and motion.attachment.operation is AttachmentOperation.ATTACH
-        )
-        if grasp is None or not attached:
-            return
-        if grasp.pose.frame not in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
-            return
-        attachment = attached[0]
-        if grasp.pose.object != attachment.object:
-            raise ConfigurationError(
-                f"{path}.motions.{grasp.name}.pose.object",
-                "object-framed grasp pose object must exactly match its attachment object; "
-                f"pose={grasp.pose.object!r}, attachment={attachment.object!r}",
             )
 
     @staticmethod
@@ -579,13 +381,11 @@ def _step(
     name: str,
     *,
     optional: bool = False,
-    attachment: AttachmentRule = AttachmentRule.FORBIDDEN,
 ) -> RecipeStep:
     return RecipeStep(
         motion_kind=motion_kind,
         name=name,
         optional=optional,
-        attachment=attachment,
     )
 
 
@@ -598,8 +398,8 @@ J = MotionKind.JOINTS
 N = MotionKind.NAVIGATION
 F = MotionKind.FLUID
 E = MotionKind.JOINTS
-A = AttachmentRule.ATTACH
-D = AttachmentRule.DETACH
+PA = MotionKind.PHYSICAL_ATTACHMENT
+CA = MotionKind.CUROBO_ATTACHMENT
 
 
 _DEFINITIONS = {
@@ -620,12 +420,12 @@ _DEFINITIONS = {
     ActionType.RETREAT: ActionDefinition(ActionType.RETREAT, (_step(C, "retreat"),)),
     ActionType.GRASP: ActionDefinition(ActionType.GRASP, (_step(E, "close"),)),
     ActionType.RELEASE: ActionDefinition(
-        ActionType.RELEASE, (_step(E, "open", attachment=D),)
+        ActionType.RELEASE, (_step(E, "open"),)
     ),
     ActionType.SAFE_RELEASE: ActionDefinition(
         ActionType.SAFE_RELEASE,
         (
-            _step(E, "partial_open", attachment=D),
+            _step(E, "partial_open"),
             _step(C, "retreat"),
             _step(E, "open"),
         ),
@@ -635,7 +435,7 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
         ),
     ),
     ActionType.PICK: ActionDefinition(
@@ -643,7 +443,7 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
             _step(C, "lift"),
             _step(C, "orient", optional=True),
         ),
@@ -653,7 +453,7 @@ _DEFINITIONS = {
         (
             _step(C, "pre_place", optional=True),
             _step(C, "place"),
-            _step(E, "open", attachment=D),
+            _step(E, "open"),
             _step(C, "retreat", optional=True),
         ),
     ),
@@ -662,7 +462,7 @@ _DEFINITIONS = {
         (
             _step(C, "pre_insert", optional=True),
             _step(C, "insert"),
-            _step(E, "open", optional=True, attachment=D),
+            _step(E, "open", optional=True),
             _step(C, "retreat", optional=True),
         ),
     ),
@@ -671,7 +471,7 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
             _step(C, "pull"),
         ),
     ),
@@ -699,9 +499,9 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
             _series(C, "twist"),
-            _step(E, "open", attachment=D),
+            _step(E, "open"),
             _step(C, "retreat", optional=True),
         ),
     ),
@@ -723,9 +523,9 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
             _series(C, "pull_arc"),
-            _step(E, "partial_open", attachment=D),
+            _step(E, "partial_open"),
             _step(C, "retreat"),
             _step(E, "open"),
         ),
@@ -745,10 +545,10 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
             _series(C, "pull_arc"),
             _series(C, "push_arc"),
-            _step(E, "partial_open", attachment=D),
+            _step(E, "partial_open"),
             _step(C, "retreat"),
             _step(E, "open"),
         ),
@@ -758,13 +558,21 @@ _DEFINITIONS = {
         (
             _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
-            _step(E, "close", attachment=A),
+            _step(E, "close"),
             _step(C, "lift"),
             _step(C, "pre_place", optional=True),
             _step(C, "place"),
-            _step(E, "open", attachment=D),
+            _step(E, "open"),
             _step(C, "retreat", optional=True),
         ),
+    ),
+    ActionType.PHYSICAL_ATTACHMENT: ActionDefinition(
+        ActionType.PHYSICAL_ATTACHMENT,
+        (_step(PA, "change"),),
+    ),
+    ActionType.CUROBO_ATTACHMENT: ActionDefinition(
+        ActionType.CUROBO_ATTACHMENT,
+        (_step(CA, "change"),),
     ),
 }
 

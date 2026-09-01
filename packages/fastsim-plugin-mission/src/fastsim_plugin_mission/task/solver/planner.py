@@ -139,7 +139,7 @@ class OwnedUniSolverPlanner(SolverPort):
         requires_physical_snapshot = False
         for action in config.actions:
             for motion in action.motion_list:
-                profile_name = motion.solver_profile
+                profile_name = getattr(motion, "solver_profile", None)
                 if profile_name is None:
                     continue
                 if profile_name not in self._profiles:

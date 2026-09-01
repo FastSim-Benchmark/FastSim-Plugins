@@ -1,4 +1,4 @@
-"""Independent canonical Motion DTOs and tail attachments."""
+"""Independent canonical Motion DTOs."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class MotionKind(StrEnum):
     JOINTS = "joints"
     NAVIGATION = "navigation"
     FLUID = "fluid"
+    PHYSICAL_ATTACHMENT = "physical_attachment"
+    CUROBO_ATTACHMENT = "curobo_attachment"
 
 
 class AttachmentOperation(StrEnum):
@@ -50,20 +52,22 @@ def _freeze_joints(value: Mapping[str, float]) -> Mapping[str, float]:
     return MappingProxyType(frozen)
 
 
-@dataclass(frozen=True, slots=True)
-class AttachmentConfig:
-    """An attachment operation executed after its owning Motion succeeds."""
-
-    operation: AttachmentOperation
-    object: str
-    link: str | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.operation, AttachmentOperation):
-            raise TypeError("operation must be an AttachmentOperation")
-        _validate_name(self.object, "attachment object")
-        if self.link is not None:
-            _validate_name(self.link, "attachment link")
+def _validate_attachment_fields(
+    operation: AttachmentOperation,
+    object_name: str,
+    link: str | None,
+    *,
+    label: str,
+) -> None:
+    if not isinstance(operation, AttachmentOperation):
+        raise TypeError(f"{label} operation must be an AttachmentOperation")
+    _validate_name(object_name, f"{label} object")
+    if operation is AttachmentOperation.ATTACH:
+        if link is None:
+            raise ValueError(f"{label} attach requires link")
+        _validate_name(link, f"{label} link")
+    elif link is not None:
+        raise ValueError(f"{label} detach must not declare link")
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +95,6 @@ class PoseMotion:
     arm: str
     pose: PoseConfig
     solver_profile: str | None = None
-    attachment: AttachmentConfig | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, "PoseMotion name")
@@ -102,10 +105,6 @@ class PoseMotion:
             raise TypeError("PoseMotion pose must be a PoseConfig")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "PoseMotion solver_profile")
-        if self.attachment is not None and not isinstance(
-            self.attachment, AttachmentConfig
-        ):
-            raise TypeError("attachment must be an AttachmentConfig")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +114,6 @@ class JointMotion:
     arm: str
     joints: Mapping[str, float]
     solver_profile: str | None = None
-    attachment: AttachmentConfig | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, "JointMotion name")
@@ -125,10 +123,6 @@ class JointMotion:
         object.__setattr__(self, "joints", _freeze_joints(self.joints))
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "JointMotion solver_profile")
-        if self.attachment is not None and not isinstance(
-            self.attachment, AttachmentConfig
-        ):
-            raise TypeError("attachment must be an AttachmentConfig")
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +131,6 @@ class NavigationMotion:
     kind: MotionKind
     pose: NavigationPose
     solver_profile: str | None = None
-    attachment: AttachmentConfig | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, "NavigationMotion name")
@@ -147,10 +140,6 @@ class NavigationMotion:
             raise TypeError("NavigationMotion pose must be a NavigationPose")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "NavigationMotion solver_profile")
-        if self.attachment is not None and not isinstance(
-            self.attachment, AttachmentConfig
-        ):
-            raise TypeError("attachment must be an AttachmentConfig")
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,17 +162,51 @@ class FluidMotion:
         ):
             raise ValueError("FluidMotion inline fields require renderer='visualization_overlay'")
 
-    @property
-    def solver_profile(self) -> None:
-        """Fluid Motions do not invoke a kinematics solver."""
 
-        return None
+@dataclass(frozen=True, slots=True)
+class PhysicalAttachmentMotion:
+    """Create or remove one simulator-owned physical relationship."""
 
-    @property
-    def attachment(self) -> None:
-        """Fluid Motions cannot change attachment state."""
+    name: str
+    kind: MotionKind
+    arm: str
+    operation: AttachmentOperation
+    object: str
+    link: str | None = None
 
-        return None
+    def __post_init__(self) -> None:
+        _validate_name(self.name, "PhysicalAttachmentMotion name")
+        if self.kind is not MotionKind.PHYSICAL_ATTACHMENT:
+            raise ValueError("PhysicalAttachmentMotion kind must be 'physical_attachment'")
+        _validate_name(self.arm, "PhysicalAttachmentMotion arm")
+        _validate_attachment_fields(
+            self.operation,
+            self.object,
+            self.link,
+            label="physical attachment",
+        )
 
 
-MotionConfig: TypeAlias = PoseMotion | JointMotion | NavigationMotion | FluidMotion
+@dataclass(frozen=True, slots=True)
+class CuroboAttachmentMotion:
+    """Create or remove one explicitly controlled cuRobo collision payload."""
+
+    name: str
+    kind: MotionKind
+    solver_profile: str
+    operation: AttachmentOperation
+    object: str
+
+    def __post_init__(self) -> None:
+        _validate_name(self.name, "CuroboAttachmentMotion name")
+        if self.kind is not MotionKind.CUROBO_ATTACHMENT:
+            raise ValueError("CuroboAttachmentMotion kind must be 'curobo_attachment'")
+        _validate_name(self.solver_profile, "CuroboAttachmentMotion solver_profile")
+        if not isinstance(self.operation, AttachmentOperation):
+            raise TypeError("cuRobo attachment operation must be an AttachmentOperation")
+        _validate_name(self.object, "cuRobo attachment object")
+
+
+MotionConfig: TypeAlias = (
+    PoseMotion | JointMotion | NavigationMotion | FluidMotion | PhysicalAttachmentMotion | CuroboAttachmentMotion
+)

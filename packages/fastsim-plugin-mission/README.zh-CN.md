@@ -184,7 +184,11 @@ capture 不会预先应用配置半径。它在 collision filter 与运动 robot
 之后，闭合 FastSim 公开 composed-Stage collision capture 暴露的完整合格
 `COLLISION` geometry 集合；这条路径不是 legacy `UsdHelper` Stage 扫描。只有 cuRobo materializer 应用
 强制的 `world_filter_radius: 3.0`：当 collider 的 conservative shape bound 与以 captured
-robot root 为球心、半径 3 m 的闭合三维球相交时才接纳。materializer 的 admitted 与
+cuRobo solver root 为球心、半径 3 m 的闭合三维球相交时才接纳。随后，如果整个
+collider 相对 captured native robot-entity root 的已验证最高点小于等于 `+0.15 m`，
+则整项省略。这个固定的 15 cm 支撑地板阈值不可配置；跨过该平面的 collider 会完整
+保留。只有这项 maximum-Z 判断使用 native root；obstacle pose、半径过滤、运动学和
+goal 仍以 solver root 为参考。materializer 的 admitted 与
 excluded ID 集合互斥，二者并集必须精确等于 captured expected set；不存在静默丢弃或
 第二次半径筛选。
 
@@ -291,31 +295,40 @@ scenario:
 FastSim 要求 `behavior` 是 mapping，并把它锁进 ExecutionPlan。Mission 会拒绝
 未知的 `behavior` 字段和空 Task 列表。
 
-attachment operation 是所属 Motion 的后置 tail，只有 Motion 已收敛且 postprocess
-成功后才执行：
+物理 attachment 与 cuRobo attachment 是两个独立 Action。它们严格在 Task 中作者写下的
+位置执行，Mission 不强制两份状态同步：
 
 ```yaml
 scenario:
   behavior:
     task:
-      - name: acquire
-        type: acquire
+      - name: physically-attach-dish
+        type: physical_attachment
         robot: g2
         motions:
-          close:
-            kind: joints
+          change:
+            kind: physical_attachment
             arm: left_gripper
-            joints: {left_gripper_joint: -0.7}
-            attachment:
-              operation: attach
-              object: dish
-              link: left_gripper_link
+            operation: attach
+            object: dish
+            link: ee
+      - name: add-dish-to-curobo
+        type: curobo_attachment
+        robot: g2
+        motions:
+          change:
+            kind: curobo_attachment
+            solver_profile: left_curobo
+            operation: attach
+            object: dish
 ```
 
-object 名称只能通过锁定的 Scenario alias map 解析。Mission 派生确定性的 command 与
+object 名称只能通过锁定的 Scenario alias map 解析。物理 `link` 同时支持声明过的语义
+frame 名称和直接 authored link 名称。Mission 派生确定性的 command 与
 attachment ID，调用已授权的公共 `scene.command` 服务，再用更新的 coherent capture
-校验已 settle 的 scene/geometry attachment record。detach tail 使用相同结构并把
-`operation` 设为 `detach`；缺失、歧义、过期或不完整的物理证据都会使 Motion 失败。
+校验已 settle 的 scene/geometry attachment record；物理 detach 不写 `link`。cuRobo
+Motion 没有 `arm` 或 `link`，原生 attachment link 由所选 solver 配置持有。运动学 Motion
+与 FluidMotion 都会拒绝 `attachment` 字段。
 
 用水杯视觉打水是独立的 `fill` Action。精确配方为
 `pose:pre_fill? -> pose:fill -> fluid:dispense -> pose:retreat?`。必需的
@@ -493,7 +506,7 @@ emitter 计数也只证明有界视觉出水；二者都不能证明流体落点
 - 带 profile 的 cuRobo `JointMotion` 与 `PoseMotion`：执行原生 v2 cspace/pose 规划、
   固定 world alignment gate、公共 overlay、strict planning revalidation，以及针对非静止
   结果的 sealed 多帧手臂 control；
-- 通过公共 `scene.command` 执行 Motion 后置 attach/detach tail，并在
+- 通过公共 `scene.command` 执行独立的物理 attach/detach Motion，并在
   `mission.motion.completed` 前用权威 collision-aware capture 校验完整 attachment record；
 - 执行由 `fill` 组合的类型化纯视觉 FluidMotion emission，并显式选择公共 renderer：
   严格 publish/hold/clear 的 `visualization` overlay，或先 PAUSED 预留、再通过静态
@@ -522,7 +535,7 @@ Hybrid A* 链路。只有控制器已收敛并通过后处理的 segment 才会�
 Mission 会把这些剩余情况报告成明确的 admission failure。inline 带 profile pose 规划、
 sealed cuRobo 手臂提交与 attachment mutation 不依赖上述缺口：Mission 持有所声明的
 UniSolver session，使用 Core 标准 planning submission handle，并且只通过已授权的
-`scene.command` 服务执行 attachment tail。原生带 profile 导航路径保持不变，也不依赖
+`scene.command` 服务执行物理 attachment Motion。原生带 profile 导航路径保持不变，也不依赖
 Core planner grant。
 
 ## 安装与验证

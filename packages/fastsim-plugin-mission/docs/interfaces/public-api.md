@@ -85,14 +85,11 @@ postprocess payloads include the bounded sorted ID sample, count, SHA-256, and
 These events and overlays are observation interfaces; they do not grant control
 authority or replace a sealed submission handle.
 
-Only an `acquire` or `pick` attachment-bearing `close` may use a control group
-different from `grasp`. This exception requires a direct `JointMotion` without
-a solver profile, one authored active joint, and an explicit non-empty attach
-link. With admitted capability facts, that joint must belong to the close group
-and be disjoint from the grasp group; the groups must share at least one axis,
-and every non-authored close-group axis must belong to the grasp group. All
-PoseMotions and all other arm-bearing Motions remain on the grasp group. Other
-Action recipes retain the single-group rule.
+Kinematic Motions never carry attachment state. A standalone
+`PhysicalAttachmentMotion` selects its physical control group with `arm`. A
+standalone `CuroboAttachmentMotion` instead selects only a solver profile; the
+solver's native model joint layout must uniquely match one control target for
+the Action robot.
 
 If a typed cuRobo `MotionPlanResult` is non-successful, Mission publishes
 `mission.curobo.plan.failed` with schema
@@ -110,14 +107,18 @@ coverage/gap/protrusion/volume metrics. The actual count may be lower than the
 budget and full coverage is not an acceptance requirement. Missing, invalid,
 or over-capacity sphere facts fail closed.
 
-## Public attachment settlement
+## Independent attachment settlement
 
-An attachment tail uses the optional public `scene.command` service only after
-its owning Motion succeeds. `mission.attachment.settled` reports the
-deterministic command/attachment identities and the newer capture that closed
-the scene and collision-geometry records. `mission.attachment.failed` and
+A standalone physical attachment Motion uses the optional public
+`scene.command` service. `mission.attachment.settled` reports the deterministic
+command/attachment identities and the newer capture that closed the scene and
+collision-geometry records. `mission.attachment.failed` and
 `mission.attachment.settlement_unknown` preserve failed or cancellation-boundary
 evidence. These events mirror public authority results; Mission does not keep a
-second physical attachment registry. The verified attachment facts feed the
-central `CollisionWorld`/`RobotAttachmentState` projection used by later
-navigation and cuRobo planning.
+second physical attachment registry. The verified physical facts feed later
+physical-world and navigation captures.
+
+A standalone cuRobo attachment Motion rebuilds and applies that solver
+profile's context, using the native attachment parent link declared by the
+solver configuration. `mission.curobo_attachment.settled` records the explicit
+logical transition. It neither reads nor changes physical attachment state.

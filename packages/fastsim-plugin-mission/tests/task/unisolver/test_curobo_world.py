@@ -170,7 +170,7 @@ def test_analytic_primitives_use_the_same_inline_mesh_as_alignment_facts() -> No
         tuple(
             CollisionObject(
                 collision_id,
-                Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (0.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -297,13 +297,13 @@ def test_world_materializer_moves_world_into_robot_origin_and_filters_by_radius(
                     ),
                 )
                 for object_id, position in (
-                    ("near", (11.0, 1.0, 0.0)),
-                    ("far", (20.0, 0.0, 0.0)),
+                    ("near", (11.0, 1.0, 0.2)),
+                    ("far", (20.0, 0.0, 0.2)),
                 )
             ),
             CollisionObject(
                 "far_mesh",
-                Pose(frame, (20.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (20.0, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -327,7 +327,7 @@ def test_world_materializer_moves_world_into_robot_origin_and_filters_by_radius(
     )
 
     assert native["cuboid"]["near/collision/0"]["pose"][:3] == pytest.approx(
-        (1.0, 1.0, 0.0)
+        (1.0, 1.0, 0.2)
     )
     assert "far/collision/0" not in native["cuboid"]
     assert "mesh" not in native
@@ -341,7 +341,7 @@ def test_world_materializer_applies_robot_root_orientation() -> None:
         (
             CollisionObject(
                 "box",
-                Pose(frame, (10.0, 1.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (10.0, 1.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -365,7 +365,7 @@ def test_world_materializer_applies_robot_root_orientation() -> None:
     )
 
     pose = native["cuboid"]["box/collision/0"]["pose"]
-    assert pose[:3] == pytest.approx((1.0, 0.0, 0.0), abs=1e-12)
+    assert pose[:3] == pytest.approx((1.0, 0.0, 0.2), abs=1e-12)
     assert pose[3:] == pytest.approx(
         (half_sqrt, 0.0, 0.0, -half_sqrt),
         abs=1e-12,
@@ -378,9 +378,9 @@ def test_world_materializer_uses_scaled_mesh_bound_at_filter_boundary() -> None:
         frame,
         1,
         tuple(
-            CollisionObject(
-                object_id,
-                Pose(frame, (x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                CollisionObject(
+                    object_id,
+                    Pose(frame, (x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -462,7 +462,7 @@ def test_world_materializer_requires_and_excludes_explicit_moving_objects() -> N
         tuple(
             CollisionObject(
                 object_id,
-                Pose(frame, (x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                Pose(frame, (x, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
                 (
                     CollisionLink(
                         "root",
@@ -499,3 +499,431 @@ def test_world_materializer_requires_and_excludes_explicit_moving_objects() -> N
     )
 
     assert set(native["cuboid"]) == {"wall/collision/0"}
+
+
+@pytest.mark.parametrize(
+    ("shape", "boundary_z"),
+    (
+        (Cuboid((0.02, 0.02, 0.01)), 0.145),
+        (Sphere(0.01), 0.14),
+        (Cylinder(0.01, 0.02), 0.14),
+        (Capsule(0.005, (0.0, 0.0, -0.01), (0.0, 0.0, 0.0)), 0.145),
+    ),
+)
+def test_floor_filter_excludes_primitive_at_boundary_and_retains_crossing_shape(
+    shape: Cuboid | Sphere | Cylinder | Capsule,
+    boundary_z: float,
+) -> None:
+    frame = FrameId.world()
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(
+                    frame,
+                    (0.0, 0.0, boundary_z + offset),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement(object_id, shape),),
+                    ),
+                ),
+            )
+            for object_id, offset in (("boundary", 0.0), ("crossing", 1.0e-6))
+        ),
+    )
+
+    materialized = CuroboWorldMaterializer(WorldConfig).materialize_with_facts(
+        world,
+        RobotRootState.identity("robot", frame),
+        moving_object_ids=frozenset(),
+    )
+
+    assert materialized.obstacle_ids == ("crossing",)
+    assert tuple(item.collision_id for item in materialized.geometries) == (
+        "crossing",
+    )
+
+
+def test_floor_filter_uses_rotated_robot_root_frame() -> None:
+    frame = FrameId.world()
+    half_sqrt = math.sqrt(0.5)
+    root = RobotRootState(
+        "robot",
+        Pose(frame, (0.0, 0.0, 0.0), (half_sqrt, 0.0, half_sqrt, 0.0)),
+    )
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(frame, (world_x, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                object_id,
+                                Cuboid((0.01, 0.02, 0.02)),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            for object_id, world_x in (
+                ("root-z-boundary", 0.145),
+                ("root-z-above", 0.145001),
+            )
+        ),
+    )
+
+    native = CuroboWorldMaterializer(WorldConfig).materialize(
+        world,
+        root,
+        moving_object_ids=frozenset(),
+    )
+
+    assert set(native["cuboid"]) == {"root-z-above"}
+    assert native["cuboid"]["root-z-above"]["pose"][2] == pytest.approx(
+        0.145001,
+        abs=1.0e-12,
+    )
+
+
+def test_floor_filter_uses_robot_root_translation_at_boundary() -> None:
+    frame = FrameId.world()
+    root = RobotRootState(
+        "robot",
+        Pose(frame, (4.0, -3.0, 1.0), (1.0, 0.0, 0.0, 0.0)),
+    )
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(
+                    frame,
+                    (4.0, -3.0, 1.0 + root_z),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement(object_id, Cuboid((0.01, 0.01, 0.01))),),
+                    ),
+                ),
+            )
+            for object_id, root_z in (
+                ("translated-boundary", 0.145),
+                ("translated-above", 0.145001),
+            )
+        ),
+    )
+
+    native = CuroboWorldMaterializer(WorldConfig).materialize(
+        world,
+        root,
+        moving_object_ids=frozenset(),
+    )
+
+    assert set(native["cuboid"]) == {"translated-above"}
+
+
+def test_floor_filter_uses_native_root_but_keeps_solver_relative_scene_poses() -> None:
+    frame = FrameId.world()
+    solver_root = RobotRootState(
+        "robot",
+        Pose(frame, (0.0, 0.0, -0.040822), (1.0, 0.0, 0.0, 0.0)),
+        revision=7,
+    )
+    native_root = RobotRootState.identity("robot", frame, revision=7)
+    world = CollisionWorld(
+        frame,
+        7,
+        (
+            CollisionObject(
+                "floor",
+                Pose(frame, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement("floor", Cuboid((0.01, 0.01, 0.01))),),
+                    ),
+                ),
+            ),
+            CollisionObject(
+                "low-platform",
+                Pose(
+                    frame,
+                    (0.0, 0.0, 0.066),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                "low-platform",
+                                Cuboid((1.0, 1.0, 0.132)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            CollisionObject(
+                "crossing-cutoff",
+                Pose(
+                    frame,
+                    (0.0, 0.0, 0.149501),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                "crossing-cutoff",
+                                Cuboid((0.001, 0.001, 0.001)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    materialized = CuroboWorldMaterializer(WorldConfig).materialize_with_facts(
+        world,
+        solver_root,
+        floor_filter_root=native_root,
+        moving_object_ids=frozenset(),
+    )
+
+    assert materialized.obstacle_ids == ("crossing-cutoff",)
+    assert materialized.native_world["cuboid"]["crossing-cutoff"]["pose"][2] == pytest.approx(0.190323)
+    assert materialized.geometries[0].robot_root_from_geometry.position[2] == pytest.approx(0.190323)
+
+    solver_root_filtered = CuroboWorldMaterializer(WorldConfig).materialize(
+        world,
+        solver_root,
+        moving_object_ids=frozenset(),
+    )
+    assert set(solver_root_filtered["cuboid"]) == {
+        "crossing-cutoff",
+        "low-platform",
+    }
+
+
+@pytest.mark.parametrize(
+    "shape",
+    (
+        Cylinder(0.005, 0.2),
+        Capsule(0.005, (0.0, 0.0, -0.1), (0.0, 0.0, 0.1)),
+    ),
+)
+def test_floor_filter_rotates_cylinder_and_capsule_support(
+    shape: Cylinder | Capsule,
+) -> None:
+    frame = FrameId.world()
+    half_sqrt = math.sqrt(0.5)
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(
+                    frame,
+                    (0.0, 0.0, z),
+                    (half_sqrt, 0.0, half_sqrt, 0.0),
+                ),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement(object_id, shape),),
+                    ),
+                ),
+            )
+            for object_id, z in (("rotated-boundary", 0.145), ("rotated-above", 0.145001))
+        ),
+    )
+
+    materialized = CuroboWorldMaterializer(WorldConfig).materialize_with_facts(
+        world,
+        RobotRootState.identity("robot", frame),
+        moving_object_ids=frozenset(),
+    )
+
+    assert materialized.obstacle_ids == ("rotated-above",)
+
+
+def test_floor_filter_uses_content_addressed_mesh_vertices_not_center_or_radius(
+    tmp_path,
+) -> None:
+    mesh_path = tmp_path / f"{'a' * 64}.obj"
+    mesh_path.write_text(
+        "\n".join(
+            (
+                "v -1 0 -0.02",
+                "v 1 0 -0.02",
+                "v 0 1 0.01",
+                "f 1 2 3",
+            )
+        ),
+        encoding="ascii",
+    )
+    frame = FrameId.world()
+    shape = TriangleMesh(str(mesh_path), bounding_radius=100.0)
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(frame, (0.0, 0.0, pose_z), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement(object_id, shape),),
+                    ),
+                ),
+            )
+            for object_id, pose_z in (
+                ("mesh-boundary", 0.14),
+                ("mesh-crossing", 0.140001),
+                ("mesh-max-z-0.132", 0.122),
+            )
+        ),
+    )
+
+    materialized = CuroboWorldMaterializer(WorldConfig).materialize_with_facts(
+        world,
+        RobotRootState.identity("robot", frame),
+        moving_object_ids=frozenset(),
+    )
+
+    assert materialized.obstacle_ids == ("mesh-crossing",)
+    assert tuple(item.collision_id for item in materialized.geometries) == ("mesh-crossing",)
+    assert set(materialized.native_world["mesh"]) == {"mesh-crossing"}
+
+
+def test_floor_filter_falls_back_to_scaled_mesh_bound_and_preserves_unknown_mesh() -> None:
+    frame = FrameId.world()
+    bounded = TriangleMesh(
+        "non-content-addressed.obj",
+        scale=(2.0, 1.0, 1.0),
+        bounding_radius=0.01,
+    )
+    world = CollisionWorld(
+        frame,
+        1,
+        (
+            CollisionObject(
+                "bound-boundary",
+                Pose(frame, (0.0, 0.0, 0.13), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement("bound-boundary", bounded),),
+                    ),
+                ),
+            ),
+            CollisionObject(
+                "bound-above",
+                Pose(frame, (0.0, 0.0, 0.130001), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (CollisionElement("bound-above", bounded),),
+                    ),
+                ),
+            ),
+            CollisionObject(
+                "unknown-bound",
+                Pose(frame, (0.0, 0.0, -100.0), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                "unknown-bound",
+                                TriangleMesh("unknown.obj"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    native = CuroboWorldMaterializer(WorldConfig).materialize(
+        world,
+        RobotRootState.identity("robot", frame),
+        moving_object_ids=frozenset(),
+    )
+
+    assert set(native["mesh"]) == {"bound-above", "unknown-bound"}
+
+
+def test_floor_filter_composes_after_moving_policy_and_radius_filters() -> None:
+    frame = FrameId.world()
+
+    def obstacle(object_id: str, collision_id: str, position) -> CollisionObject:
+        return CollisionObject(
+            object_id,
+            Pose(frame, position, (1.0, 0.0, 0.0, 0.0)),
+            (
+                CollisionLink(
+                    "root",
+                    (
+                        CollisionElement(
+                            collision_id,
+                            Cuboid((0.01, 0.01, 0.01)),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+    world = CollisionWorld(
+        frame,
+        1,
+        (
+            obstacle("floor", "floor/collision", (0.0, 0.0, 0.0)),
+            obstacle("disabled", "disabled/collision", (0.1, 0.0, 0.1)),
+            obstacle("payload", "payload/collision", (0.2, 0.0, 0.1)),
+            obstacle("far", "far/collision", (10.0, 0.0, 0.1)),
+            obstacle("keep", "keep/collision", (0.3, 0.0, 0.2)),
+        ),
+    )
+
+    materialized = CuroboWorldMaterializer(WorldConfig).materialize_with_facts(
+        world,
+        RobotRootState.identity("robot", frame),
+        CollisionPolicy(frozenset({"disabled/collision"})),
+        filter_radius=1.0,
+        moving_object_ids=frozenset({"payload"}),
+    )
+
+    assert materialized.obstacle_ids == ("keep/collision",)
+    assert tuple(item.collision_id for item in materialized.geometries) == (
+        "keep/collision",
+    )
+    assert materialized.collision_cache_requirements == {"cuboid": 1, "mesh": 0}
+    expected_environment_ids = {
+        "disabled/collision",
+        "far/collision",
+        "floor/collision",
+        "keep/collision",
+    }
+    assert expected_environment_ids - set(materialized.obstacle_ids) == {
+        "disabled/collision",
+        "far/collision",
+        "floor/collision",
+    }

@@ -12,8 +12,6 @@ from fastsim_plugin_mission.task.config import (
     TaskPolicy,
 )
 from fastsim_plugin_mission.task.motions import (
-    AttachmentConfig,
-    AttachmentOperation,
     JointMotion,
     MotionKind,
     PoseMotion,
@@ -318,42 +316,6 @@ def test_solver_no_solution_uses_candidates_without_restore_or_action_retry() ->
     assert simulator.commands == []
     assert simulator.restored == []
     assert len(simulator.created_snapshots) == 1
-
-
-def test_attachment_tail_failure_is_a_motion_failure_and_retries_whole_action() -> None:
-    open_motion = JointMotion(
-        name="open",
-        kind=MotionKind.JOINTS,
-        arm="arm",
-        joints={"finger": 0.04},
-        attachment=AttachmentConfig(
-            operation=AttachmentOperation.DETACH,
-            object="object",
-        ),
-    )
-    task = TaskConfig(
-        format_version=1,
-        name="retry_detach",
-        actions=(
-            ActionConfig(
-                name="release_action",
-                type=ActionType.RELEASE,
-                robot="robot",
-                motion_list=(open_motion,),
-            ),
-        ),
-        policy=retry_policy(2),
-    )
-    simulator = FakeSimulator(
-        results=(failed_result(1, code="ATTACHMENT_FAILED"), MotionResult.succeeded(3))
-    )
-    result = TaskExecutionEngine(task, FakeSolver(), simulator).run()
-    assert isinstance(result, Ok)
-    result = result.value
-    assert result.succeeded
-    assert result.actions[0].attempts == 2
-    assert [command.motion for command in simulator.commands] == [open_motion, open_motion]
-    assert len(simulator.restored) == 1
 
 
 class RestoreFailureSimulator(FakeSimulator):

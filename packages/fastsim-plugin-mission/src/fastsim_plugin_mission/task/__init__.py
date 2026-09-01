@@ -30,14 +30,15 @@ from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.config.policy import RetryPolicy, SnapshotPolicy, TaskPolicy
 from fastsim_plugin_mission.task.motions import (
-    AttachmentConfig,
     AttachmentOperation,
+    CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
     NavigationMotion,
     NavigationPose,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 from fastsim_plugin_mission.task.ports import (
@@ -146,7 +147,7 @@ from fastsim_plugin_mission.task.unisolver import (
     TriangleMesh,
 )
 
-__version__ = "0.1.14"
+__version__ = "0.1.15"
 
 __all__ = [
     "ACTION_DEFINITIONS",
@@ -159,7 +160,6 @@ __all__ = [
     "AdmittedTask",
     "ArmPlanningContext",
     "AttachedObject",
-    "AttachmentConfig",
     "AttachmentOperation",
     "CancellationToken",
     "Capsule",
@@ -171,6 +171,7 @@ __all__ = [
     "CollisionShape",
     "CollisionWorld",
     "Cuboid",
+    "CuroboAttachmentMotion",
     "Cylinder",
     "DefinitionValidationContext",
     "EEPoseSolveRequest",
@@ -192,6 +193,7 @@ __all__ = [
     "NavigationMotion",
     "NavigationPose",
     "Ok",
+    "PhysicalAttachmentMotion",
     "PhysicalJointKind",
     "PhysicalJointLimits",
     "PhysicalJointModel",

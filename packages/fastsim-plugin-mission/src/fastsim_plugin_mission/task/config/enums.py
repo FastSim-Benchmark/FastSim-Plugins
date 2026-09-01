@@ -28,3 +28,5 @@ class ActionType(StrEnum):
     PUSH_REVOLUTE = "push_revolute"
     PULL_AND_PUSH_REVOLUTE = "pull_and_push_revolute"
     PICK_AND_PLACE = "pick_and_place"
+    PHYSICAL_ATTACHMENT = "physical_attachment"
+    CUROBO_ATTACHMENT = "curobo_attachment"

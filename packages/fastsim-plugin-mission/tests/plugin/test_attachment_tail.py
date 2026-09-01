@@ -27,10 +27,9 @@ from fastsim_plugin_mission import PLUGIN_ID, PLUGIN_VERSION
 from fastsim_plugin_mission.behavior import admit_behavior_task
 from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.task.motions import (
-    AttachmentConfig,
     AttachmentOperation,
-    JointMotion,
     MotionKind,
+    PhysicalAttachmentMotion,
 )
 from fastsim_plugin_mission.task.result import Ok
 
@@ -61,14 +60,15 @@ def _binding() -> PluginBinding:
 def _motion(
     operation: AttachmentOperation = AttachmentOperation.ATTACH,
     *,
-    link: str | None = "body",
-) -> JointMotion:
-    return JointMotion(
-        name="close" if operation is AttachmentOperation.ATTACH else "open",
-        kind=MotionKind.JOINTS,
+    link: str | None = None,
+) -> PhysicalAttachmentMotion:
+    return PhysicalAttachmentMotion(
+        name="change",
+        kind=MotionKind.PHYSICAL_ATTACHMENT,
         arm="arm",
-        joints={"finger": 0.0},
-        attachment=AttachmentConfig(operation, "cube", link),
+        operation=operation,
+        object="cube",
+        link="body" if operation is AttachmentOperation.ATTACH and link is None else link,
     )
 
 
@@ -187,9 +187,29 @@ class _Client:
         timeout: float | None = None,
     ) -> _Capture:
         self.calls.append((actor, group, geometry, timeout))
-        command = self.service.commands[-1][0]
-        result = self.service.result
-        assert result is not None
+        if self.service.commands:
+            command = self.service.commands[-1][0]
+            result = self.service.result
+            assert result is not None
+        else:
+            command = SceneCommand(
+                command_id="preflight",
+                entity_id="objects.cube",
+                kind=SceneCommandKind.DETACH,
+                attachment_id="preflight",
+            )
+            result = SceneCommandResult(
+                command_id=command.command_id,
+                entity_id=command.entity_id,
+                kind=command.kind,
+                status=SceneCommandStatus.APPLIED,
+                run_id="run-attachment",
+                generation=3,
+                scene_sequence=7,
+                sim_tick=11,
+                sim_time_s=0.11,
+                attachment_id=command.attachment_id,
+            )
         source = _Capture(_planning_view(command, result, mismatch=self.mismatch))
         self.sources.append(source)
         return source
@@ -303,6 +323,15 @@ def _planning_view(
                 ),
             )
         ),
+        frame_catalog=SimpleNamespace(
+            frames=(
+                SimpleNamespace(
+                    name="ee",
+                    owner_entity_id="robots.arm",
+                    owner_link_id=parent_link_id,
+                ),
+            )
+        ),
         scene_state=SimpleNamespace(
             run_id=result.run_id,
             generation=generation,
@@ -367,7 +396,7 @@ def test_attachment_tail_accepts_applied_and_duplicate_with_verified_capture(
         plugin, service, client, events, target = _prepared_tail(status)
         motion = _motion()
 
-        await plugin._execute_attachment_tail(
+        await plugin._execute_physical_attachment_motion(
             action_name="pick",
             motion=motion,
             target=target,
@@ -385,8 +414,11 @@ def test_attachment_tail_accepts_applied_and_duplicate_with_verified_capture(
         assert command.command_id.startswith("mission-attach-")
         assert command.attachment_id is not None
         assert command.attachment_id.startswith("mission-attachment-")
-        assert client.calls == [("arm", "arm", True, 1.0)]
-        assert client.sources[0].closed is True
+        assert client.calls == [
+            ("arm", "arm", True, 1.0),
+            ("arm", "arm", True, 1.0),
+        ]
+        assert all(source.closed for source in client.sources)
         assert [topic for topic, _payload in events.events] == ["mission.attachment.settled"]
         payload = events.events[0][1]
         assert payload["status"] == status.value
@@ -417,19 +449,35 @@ def test_attachment_tail_accepts_applied_and_duplicate_with_verified_capture(
     asyncio.run(scenario())
 
 
+def test_physical_attachment_accepts_semantic_frame_name() -> None:
+    async def scenario() -> None:
+        plugin, service, _client, _events, target = _prepared_tail(SceneCommandStatus.APPLIED)
+
+        await plugin._execute_physical_attachment_motion(
+            action_name="pick",
+            motion=_motion(link="ee"),
+            target=target,
+            ordinal=1,
+        )
+
+        assert service.commands[0][0].parent_link_name == "body"
+
+    asyncio.run(scenario())
+
+
 def test_attachment_tail_rejected_settlement_fails_without_capture() -> None:
     async def scenario() -> None:
         plugin, _service, client, events, target = _prepared_tail(SceneCommandStatus.REJECTED)
 
         with pytest.raises(PluginContractError, match="was rejected"):
-            await plugin._execute_attachment_tail(
+            await plugin._execute_physical_attachment_motion(
                 action_name="pick",
                 motion=_motion(),
                 target=target,
                 ordinal=1,
             )
 
-        assert client.calls == []
+        assert client.calls == [("arm", "arm", True, 1.0)]
         assert [topic for topic, _payload in events.events] == ["mission.attachment.failed"]
         payload = events.events[0][1]
         assert payload["status"] == "rejected"
@@ -449,7 +497,7 @@ def test_attachment_tail_mismatched_exact_result_is_not_published_as_settlement(
         client.service = service
 
         with pytest.raises(PluginContractError, match="mismatched attachment settlement evidence"):
-            await plugin._execute_attachment_tail(
+            await plugin._execute_physical_attachment_motion(
                 action_name="pick",
                 motion=_motion(),
                 target=target,
@@ -458,7 +506,7 @@ def test_attachment_tail_mismatched_exact_result_is_not_published_as_settlement(
 
         assert service.result is not None
         assert service.result.status is SceneCommandStatus.APPLIED
-        assert client.calls == []
+        assert client.calls == [("arm", "arm", True, 1.0)]
         assert [topic for topic, _payload in events.events] == ["mission.attachment.failed"]
         payload = events.events[0][1]
         assert payload["status"] == "not_settled"
@@ -471,21 +519,16 @@ def test_attachment_tail_mismatched_exact_result_is_not_published_as_settlement(
     asyncio.run(scenario())
 
 
-def test_attach_without_authored_link_verifies_the_resolved_parent_root_link() -> None:
-    async def scenario() -> None:
-        plugin, service, _client, events, target = _prepared_tail(SceneCommandStatus.APPLIED)
-
-        await plugin._execute_attachment_tail(
-            action_name="pick",
-            motion=_motion(link=None),
-            target=target,
-            ordinal=1,
+def test_attach_requires_an_explicit_semantic_or_authored_link_selector() -> None:
+    with pytest.raises(ValueError, match="attach requires link"):
+        PhysicalAttachmentMotion(
+            name="change",
+            kind=MotionKind.PHYSICAL_ATTACHMENT,
+            arm="arm",
+            operation=AttachmentOperation.ATTACH,
+            object="cube",
+            link=None,
         )
-
-        assert service.commands[0][0].parent_link_name is None
-        assert [topic for topic, _payload in events.events] == ["mission.attachment.settled"]
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(
@@ -513,7 +556,7 @@ def test_attachment_tail_fails_closed_on_authoritative_evidence_mismatch(
         )
 
         with pytest.raises(PluginContractError):
-            await plugin._execute_attachment_tail(
+            await plugin._execute_physical_attachment_motion(
                 action_name="pick",
                 motion=_motion(),
                 target=target,
@@ -531,7 +574,7 @@ def test_detach_tail_requires_authoritative_attachment_absence() -> None:
     async def scenario() -> None:
         plugin, service, client, events, target = _prepared_tail(SceneCommandStatus.APPLIED)
 
-        await plugin._execute_attachment_tail(
+        await plugin._execute_physical_attachment_motion(
             action_name="release",
             motion=_motion(AttachmentOperation.DETACH),
             target=target,
@@ -556,7 +599,7 @@ def test_detach_tail_rejects_a_second_attachment_for_the_same_child() -> None:
         )
 
         with pytest.raises(PluginContractError, match="still observes an attachment"):
-            await plugin._execute_attachment_tail(
+            await plugin._execute_physical_attachment_motion(
                 action_name="release",
                 motion=_motion(AttachmentOperation.DETACH),
                 target=target,
@@ -575,7 +618,7 @@ def test_attachment_tail_rejects_robot_as_its_own_child_before_scene_command() -
         plugin._attachment_entity_ids = {"cube": "robots.arm"}
 
         with pytest.raises(PluginContractError, match="child cannot equal"):
-            await plugin._execute_attachment_tail(
+            await plugin._execute_physical_attachment_motion(
                 action_name="pick",
                 motion=_motion(),
                 target=target,
@@ -583,7 +626,7 @@ def test_attachment_tail_rejects_robot_as_its_own_child_before_scene_command() -
             )
 
         assert service.commands == []
-        assert client.calls == []
+        assert client.calls == [("arm", "arm", True, 1.0)]
         assert [topic for topic, _payload in events.events] == ["mission.attachment.failed"]
 
     asyncio.run(scenario())
@@ -599,7 +642,7 @@ def test_attachment_tail_cancellation_retains_canonical_result_after_command_dra
         plugin._scene_command = service
         client.service = service
         task = asyncio.create_task(
-            plugin._execute_attachment_tail(
+            plugin._execute_physical_attachment_motion(
                 action_name="pick",
                 motion=_motion(),
                 target=target,
@@ -618,7 +661,7 @@ def test_attachment_tail_cancellation_retains_canonical_result_after_command_dra
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert client.calls == []
+        assert client.calls == [("arm", "arm", True, 1.0)]
         assert [topic for topic, _payload in events.events] == ["mission.attachment.settlement_unknown"]
         payload = events.events[0][1]
         assert payload["terminal_status"] == "unknown"
@@ -639,7 +682,7 @@ def test_attachment_tail_cancellation_uses_not_settled_only_without_canonical_re
         plugin._scene_command = service
         client.service = service
         task = asyncio.create_task(
-            plugin._execute_attachment_tail(
+            plugin._execute_physical_attachment_motion(
                 action_name="pick",
                 motion=_motion(),
                 target=target,
@@ -658,7 +701,7 @@ def test_attachment_tail_cancellation_uses_not_settled_only_without_canonical_re
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert client.calls == []
+        assert client.calls == [("arm", "arm", True, 1.0)]
         assert [topic for topic, _payload in events.events] == ["mission.attachment.settlement_unknown"]
         payload = events.events[0][1]
         assert payload["terminal_status"] == "unknown"
@@ -672,7 +715,7 @@ def test_attachment_tail_cancellation_uses_not_settled_only_without_canonical_re
     asyncio.run(scenario())
 
 
-def test_attachment_settled_event_precedes_owning_motion_completion() -> None:
+def test_attachment_settled_event_precedes_standalone_motion_completion() -> None:
     async def scenario() -> None:
         plugin, _service, client, events, target = _prepared_tail(SceneCommandStatus.APPLIED)
         target.positions = (0.5,)
@@ -682,19 +725,15 @@ def test_attachment_settled_event_precedes_owning_motion_completion() -> None:
                 {
                     "task": [
                         {
-                            "name": "release",
-                            "type": "release",
+                            "name": "physical-detach",
+                            "type": "physical_attachment",
                             "robot": "arm",
                             "motions": {
-                                "open": {
-                                    "kind": "joints",
+                                "change": {
+                                    "kind": "physical_attachment",
                                     "arm": "arm",
-                                    "joints": {"finger": 0.0},
-                                    "attachment": {
-                                        "operation": "detach",
-                                        "object": "cube",
-                                        "link": "body",
-                                    },
+                                    "operation": "detach",
+                                    "object": "cube",
                                 }
                             },
                         }
@@ -705,30 +744,17 @@ def test_attachment_settled_event_precedes_owning_motion_completion() -> None:
         )
         assert isinstance(admitted, Ok)
 
-        async def submit(_client, *, target, motion, ordinal):
-            del _client, target, motion, ordinal
-            return mission_module._CapturedMotionOutcome(
-                (0.0,),
-                None,
-                {"verification_mode": "test"},
-            )
-
-        plugin._submit_captured_motion = submit
         summary = await plugin._execute_task(admitted.value, SimpleNamespace())
 
         assert summary.motion_count == 1
         topics = [topic for topic, _payload in events.events]
-        assert (
-            topics.index("mission.motion.postprocessed")
-            < topics.index("mission.attachment.settled")
-            < topics.index("mission.motion.completed")
-        )
+        assert topics.index("mission.attachment.settled") < topics.index("mission.motion.completed")
         assert client.closed is True
 
     asyncio.run(scenario())
 
 
-def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
+def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None:
     async def scenario() -> None:
         plugin, service, client, events, target = _prepared_tail(SceneCommandStatus.APPLIED)
         target.positions = (0.5,)
@@ -760,8 +786,8 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
                 {
                     "task": [
                         {
-                            "name": "pick",
-                            "type": "pick",
+                            "name": "acquire",
+                            "type": "acquire",
                             "robot": "arm",
                             "motions": {
                                 "pre_grasp": None,
@@ -770,16 +796,29 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
                                     "kind": "joints",
                                     "arm": "arm",
                                     "joints": {"finger": 0.0},
-                                    "attachment": {
-                                        "operation": "attach",
-                                        "object": "cube",
-                                        "link": "body",
-                                    },
                                 },
-                                "lift": pose_motion(),
-                                "orient": None,
                             },
-                        }
+                        },
+                        {
+                            "name": "physical-attach",
+                            "type": "physical_attachment",
+                            "robot": "arm",
+                            "motions": {
+                                "change": {
+                                    "kind": "physical_attachment",
+                                    "arm": "arm",
+                                    "operation": "attach",
+                                    "object": "cube",
+                                    "link": "body",
+                                }
+                            },
+                        },
+                        {
+                            "name": "lift",
+                            "type": "move",
+                            "robot": "arm",
+                            "motions": {"move": pose_motion()},
+                        },
                     ]
                 }
             ),
@@ -799,7 +838,7 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
         ):
             del _client, target, ordinal, grasp_collision_entity_id
             submitted.append(motion.name)
-            if motion.name == "lift":
+            if motion.name == "move":
                 assert "mission.attachment.settled" in [topic for topic, _payload in events.events]
             selected = None
             if pose_candidates is not None:
@@ -815,23 +854,23 @@ def test_canonical_pick_runs_grasp_then_close_attach_then_lift() -> None:
         plugin._submit_captured_motion = submit
         summary = await plugin._execute_task(admitted.value, SimpleNamespace())
 
-        assert summary.motion_count == 3
-        assert submitted == ["grasp", "close", "lift"]
+        assert summary.motion_count == 4
+        assert submitted == ["grasp", "close", "move"]
         assert len(service.commands) == 1
         assert service.commands[0][0].kind is SceneCommandKind.ATTACH
         topics = [topic for topic, _payload in events.events]
         attachment_index = topics.index("mission.attachment.settled")
-        close_completion_index = next(
+        attach_completion_index = next(
             index
             for index, (topic, payload) in enumerate(events.events)
-            if topic == "mission.motion.completed" and payload["motion"] == "close"
+            if topic == "mission.motion.completed" and payload["motion"] == "change"
         )
         lift_start_index = next(
             index
             for index, (topic, payload) in enumerate(events.events)
-            if topic == "mission.motion.started" and payload["motion"] == "lift"
+            if topic == "mission.motion.started" and payload["motion"] == "move"
         )
-        assert attachment_index < close_completion_index < lift_start_index
+        assert attachment_index < attach_completion_index < lift_start_index
         assert client.closed is True
 
     asyncio.run(scenario())

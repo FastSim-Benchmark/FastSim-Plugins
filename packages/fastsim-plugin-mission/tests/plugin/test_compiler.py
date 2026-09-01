@@ -85,18 +85,15 @@ ATTACHMENT_TASK = """\
 format_version: 1
 name: release_object
 actions:
-  - name: release
-    type: release
+  - name: detach
+    type: physical_attachment
     robot: robot
     motions:
-      open:
-        kind: joints
+      change:
+        kind: physical_attachment
         arm: arm
-        joints:
-          finger: 1.0
-        attachment:
-          operation: detach
-          object: cube
+        operation: detach
+        object: cube
 policy:
   retry:
     max_attempts: 1

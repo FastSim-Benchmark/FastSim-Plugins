@@ -9,10 +9,12 @@ from fastsim.plan import FrozenDict, thaw
 from .task.config.admission import AdmittedTask, admit_task
 from .task.config.codec import task_from_dict
 from .task.motions import (
+    CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
     MotionConfig,
     NavigationMotion,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 from .task.result import Err, Ok, Result
@@ -30,10 +32,13 @@ def _error(code: str, path: str, message: str) -> Err[MissionBehaviorError]:
 
 
 def _unsupported_motion(motion: MotionConfig, path: str) -> MissionBehaviorError | None:
-    if isinstance(motion, FluidMotion):
+    if isinstance(
+        motion,
+        (FluidMotion, PhysicalAttachmentMotion, CuroboAttachmentMotion),
+    ):
         return None
     if isinstance(motion, PoseMotion):
-        if motion.solver_profile is not None:
+        if getattr(motion, "solver_profile", None) is not None:
             return None
         return MissionBehaviorError(
             "MOTION_ADAPTER_UNAVAILABLE",

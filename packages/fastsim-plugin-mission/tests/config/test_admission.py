@@ -18,8 +18,6 @@ from fastsim_plugin_mission.task.config import (
     load_and_admit_task,
 )
 from fastsim_plugin_mission.task.motions import (
-    AttachmentConfig,
-    AttachmentOperation,
     JointMotion,
     MotionKind,
     PoseMotion,
@@ -251,19 +249,12 @@ def test_dynamic_object_frame_is_resolved_again_after_snapshot_restore() -> None
     assert [request.target.position[0] for request in solver.ee_requests] == [0.0, 2.0]
 
 
-def ee(
-    name: str,
-    operation: AttachmentOperation | None = None,
-) -> JointMotion:
-    attachment = None
-    if operation is not None:
-        attachment = AttachmentConfig(operation=operation, object="box")
+def ee(name: str) -> JointMotion:
     return JointMotion(
         name=name,
         kind=MotionKind.JOINTS,
         arm="arm",
         joints={"finger": 0.0},
-        attachment=attachment,
     )
 
 
@@ -281,10 +272,10 @@ def pick_and_place_task(
                 robot="robot",
                 motion_list=(
                     pose_motion("grasp", grasp_pose),
-                    ee("close", AttachmentOperation.ATTACH),
+                    ee("close"),
                     pose_motion("lift", inline_pose("lift")),
                     pose_motion("place", place_pose),
-                    ee("open", AttachmentOperation.DETACH),
+                    ee("open"),
                 ),
                 special=ActionSpecial(
                     pose_bindings=(PoseBinding(motions=("grasp", "place")),)

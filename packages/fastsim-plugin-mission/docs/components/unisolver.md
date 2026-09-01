@@ -39,8 +39,10 @@ operations do not read a simulator scene or update the world implicitly.
 `UniSolverSession` accepts only frozen, revisioned values pushed by Task. It
 never accepts a Simulator port, callback, USD handle, or scene query object.
 For arm planning, Task atomically applies an `ArmPlanningContext` containing
-the collision world, robot-root observation, and attachment observation before
-calling `plan_to_pose` or `plan_to_joints`.
+the collision world, solver-root observation, attachment observation, and an
+optional native-filter-root observation before calling `plan_to_pose` or
+`plan_to_joints`. The optional root is used only by cuRobo's fixed floor
+maximum-Z test; other backends and generic projection paths may omit it.
 
 Session lifecycle is `created -> prepared -> closed`. Backend construction and
 contract validation happen during `create`; navigation backends build during
@@ -138,7 +140,13 @@ set from FastSim's public composed-Stage collision capture after collision
 filtering and robot/attached-payload exclusion. This is not a legacy `UsdHelper`
 Stage scan. The capture adapter deliberately performs no 3 m spatial prefilter. The cuRobo world
 materializer admits a collider exactly when its conservative shape bound
-intersects the closed 3D ball of radius 3 m around the captured robot root. Its
+intersects the closed 3D ball of radius 3 m around the captured cuRobo solver
+root. Its fixed support-floor rule then excludes the whole collider only when
+its verified maximum Z relative to the captured native robot-entity root is at
+or below `+0.15 m`; geometry that crosses this plane is retained whole, and
+the cutoff is not configurable. Only that maximum-Z test uses the native root;
+obstacle poses, radius filtering, kinematics, and goals remain relative to the
+solver root. Its
 `admitted_obstacle_ids` and `excluded_obstacle_ids` must be disjoint and close
 exactly over the captured expected IDs; the admitted IDs must also exactly
 match the materialized mesh facts.
@@ -244,7 +252,7 @@ Install Mission with the native navigation solver, for either a regular or an
 editable installation:
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.14'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.15'
 python -m pip install -e '.[navigation]'
 ```
 

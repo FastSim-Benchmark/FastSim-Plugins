@@ -115,6 +115,22 @@ def _release_action(*, object_alias: str = "cube") -> dict[str, object]:
     }
 
 
+def _physical_detach_action(*, object_alias: str = "cube") -> dict[str, object]:
+    return {
+        "name": "physical-detach",
+        "type": "physical_attachment",
+        "robot": "arm",
+        "motions": {
+            "change": {
+                "kind": "physical_attachment",
+                "arm": "arm",
+                "operation": "detach",
+                "object": object_alias,
+            }
+        },
+    }
+
+
 def _navigation_action(
     name: str,
     *,
@@ -501,13 +517,48 @@ def test_factory_decodes_inline_mission_solver_configuration() -> None:
     assert solver.config.allow_in_place_rotation is True
 
 
-def test_attachment_is_admitted_while_unsupported_pose_motion_is_rejected() -> None:
-    attachment = admit_behavior_task(freeze({"task": [_action(attachment=True)]}), task_name="mission")
-    assert isinstance(attachment, Err)
-    assert attachment.error.code == "MOTION_ADAPTER_UNAVAILABLE"
+def test_explicit_attachments_are_admitted_while_unsupported_pose_motion_is_rejected() -> None:
+    attachments = admit_behavior_task(
+        freeze(
+            {
+                "task": [
+                    {
+                        "name": "physical-attach",
+                        "type": "physical_attachment",
+                        "robot": "arm",
+                        "motions": {
+                            "change": {
+                                "kind": "physical_attachment",
+                                "arm": "arm",
+                                "operation": "attach",
+                                "object": "cube",
+                                "link": "body",
+                            }
+                        },
+                    },
+                    {
+                        "name": "curobo-attach",
+                        "type": "curobo_attachment",
+                        "robot": "arm",
+                        "motions": {
+                            "change": {
+                                "kind": "curobo_attachment",
+                                "solver_profile": "left_curobo",
+                                "operation": "attach",
+                                "object": "cube",
+                            }
+                        },
+                    },
+                ]
+            }
+        ),
+        task_name="mission",
+    )
+    assert isinstance(attachments, Ok)
 
-    release = admit_behavior_task(freeze({"task": [_release_action()]}), task_name="mission")
-    assert isinstance(release, Ok)
+    legacy_tail = admit_behavior_task(freeze({"task": [_release_action()]}), task_name="mission")
+    assert isinstance(legacy_tail, Err)
+    assert legacy_tail.error.code == "TASK_INVALID"
 
     pose = admit_behavior_task(
         freeze(
@@ -603,11 +654,6 @@ def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
                                 "kind": "joints",
                                 "arm": "arm",
                                 "joints": {"joint1": 0.0, "joint2": 0.0},
-                                "attachment": {
-                                    "operation": "attach",
-                                    "object": "cube",
-                                    "link": "body",
-                                },
                             },
                             "lift": lift,
                             "orient": None,
@@ -747,6 +793,47 @@ def test_arm_solver_model_joint_layout_must_exactly_match_the_control_group() ->
 
     with pytest.raises(PluginContractError, match="joint layout differs"):
         plugin._validate_arm_solver_targets(admitted.value, session, _Targets())
+
+
+def test_standalone_curobo_attachment_resolves_target_from_solver_model() -> None:
+    action = {
+        "name": "add-cube-to-curobo",
+        "type": "curobo_attachment",
+        "robot": "arm",
+        "motions": {
+            "change": {
+                "kind": "curobo_attachment",
+                "solver_profile": "arm_solver",
+                "operation": "attach",
+                "object": "cube",
+            }
+        },
+    }
+    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    assert isinstance(admitted, Ok)
+    targets = _Targets()
+    plugin = plugin_factory().create(_binding())
+    plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
+        admitted.value,
+        targets,
+        _Scenario("run-mission", "a" * 64).get(ScenarioSection.SCENE),
+        require_locked_positions=False,
+    )
+    model = ArmSolverModelDescriptor(
+        model_id="test-arm",
+        model_sha256="b" * 64,
+        root_link="base_link",
+        joint_names=("joint1", "joint2"),
+        reference_links=(ArmSolverReferenceLink("base_link", Transform()),),
+    )
+    session = SimpleNamespace(
+        arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_locked_joint_positions=lambda _profile: SolverOk(()),
+    )
+
+    plugin._validate_arm_solver_targets(admitted.value, session, targets)
+
+    assert plugin._curobo_profile_targets == {("arm_solver", "arm"): plugin._targets["arm", "arm"]}
 
 
 def test_arm_solver_model_requires_explicit_planned_carrier_for_base_axes() -> None:
@@ -1100,7 +1187,7 @@ def test_prepare_requires_scene_command_only_for_attachment_tasks() -> None:
                 "objects": {"cube": {"id": "objects.cube"}},
             }
         )
-        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_release_action()]})
+        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_physical_detach_action()]})
         services = PluginServices(
             {
                 "scenario.read": scenario,
@@ -1119,7 +1206,7 @@ def test_prepare_requires_scene_command_only_for_attachment_tasks() -> None:
 
 def test_attachment_object_must_be_a_locked_scene_alias_not_an_arbitrary_entity_id() -> None:
     admitted = admit_behavior_task(
-        freeze({"task": [_release_action(object_alias="objects.cube")]}),
+        freeze({"task": [_physical_detach_action(object_alias="objects.cube")]}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
@@ -1144,7 +1231,7 @@ def test_prepare_rejects_incompatible_scene_command_service_identity() -> None:
                 "objects": {"cube": {"id": "objects.cube"}},
             }
         )
-        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_release_action()]})
+        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_physical_detach_action()]})
         services = PluginServices(
             {
                 "scenario.read": scenario,

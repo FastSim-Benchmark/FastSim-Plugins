@@ -23,8 +23,9 @@ to that Action.
 
 Version `0.1.14` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
-profiled cuRobo `kind: joints` and `kind: pose` Motions, and bounded
-`kind: fluid` Motions. A PoseMotion must select a cuRobo arm profile; it is
+profiled cuRobo `kind: joints` and `kind: pose` Motions, bounded
+`kind: fluid` Motions, and independent `kind: physical_attachment` and
+`kind: curobo_attachment` Motions. A PoseMotion must select a cuRobo arm profile; it is
 resolved through coherent captured frame facts and routed to the v2 pose
 planner. A PoseMotion without a profile is rejected. A FluidMotion requires
 no `arm`, `solver_profile`, or `attachment`, and executes its renderer without
@@ -203,7 +204,7 @@ an exact restricted access block, that block must include `planning.capture`,
 `control`, and `control.targets`; otherwise `prepare` fails before simulation
 control begins. A selected cuRobo arm profile additionally requires the public
 `visualization` service for mandatory alignment overlays and metrics. Any Task
-with an attachment tail requires `scene.command`; Mission also requires
+with a `physical_attachment` Motion requires `scene.command`; Mission also requires
 collision-aware `planning.capture` to verify the settled physical attachment
 record before completing the Motion.
 
@@ -416,7 +417,13 @@ test only that utility layer; they are not production Mission evidence.
 The capture adapter closes the complete eligible `COLLISION` set after
 collision-filter and moving robot/payload exclusions and does not run the 3 m
 filter itself. The materializer admits exactly those shapes whose conservative
-bounds intersect the closed 3D ball of radius 3 m around the captured robot root.
+bounds intersect the closed 3D ball of radius 3 m around the captured cuRobo
+solver root. It then omits a whole collider only when its verified maximum Z
+relative to the captured native robot-entity root is at or below the fixed
+`+0.15 m` support-floor cutoff. This cutoff is not a YAML option, and geometry
+crossing the plane is retained whole. Only this maximum-Z test uses the native
+root; obstacle poses, radius filtering, kinematics, and goals remain relative
+to the solver root.
 Its disjoint admitted/excluded ID sets must close over every expected captured
 collider; admitted IDs must exactly match the meshes actually given to cuRobo.
 
@@ -461,37 +468,52 @@ handle. The controller must converge. Frozen profiles submit no base control;
 planned profiles submit the carrier prefix and arm axes together in one atomic
 track. `PoseMotion` is never silently translated to joints.
 
-### Attachment tail
+### Independent attachment Motions
 
-An attachment operation belongs to the Motion that establishes its physical
-precondition and executes only after that Motion converges and postprocesses:
+Physical and cuRobo attachment state are changed only by their own Actions.
+Authors place these Actions anywhere in the Task, so the two states may
+intentionally differ until another authored Action changes them:
 
 ```yaml
-close:
-  kind: joints
-  arm: left_gripper
-  joints: {left_gripper_joint: -0.7}
-  attachment:
-    operation: attach
-    object: dish
-    link: left_gripper_link
+- name: physically-attach-dish
+  type: physical_attachment
+  robot: g2
+  motions:
+    change:
+      kind: physical_attachment
+      arm: left_gripper
+      operation: attach
+      object: dish
+      link: ee
+
+- name: add-dish-to-curobo
+  type: curobo_attachment
+  robot: g2
+  motions:
+    change:
+      kind: curobo_attachment
+      solver_profile: left_curobo
+      operation: attach
+      object: dish
 ```
 
-`object` is a locked Scenario alias. Mission calls public `scene.command` with
+`object` is a locked Scenario alias. A physical attach `link` may be either a
+declared planning-frame semantic name such as `ee`, or a direct authored robot
+link name such as `left_gripper_link`; it must resolve to exactly one physical
+link. Physical detach omits `link`. Mission calls public `scene.command` with
 deterministic IDs, then captures and verifies the newer scene and collision
-attachment records before publishing Motion completion. Use
-`operation: detach` for release. Missing, ambiguous, stale, partial, or
-wrong-parent evidence fails closed. The resulting physical attachment record,
-not a second solver-owned registry, feeds the next navigation or cuRobo solve.
-For `acquire` and `pick`, an object/object-link `grasp` pose must use exactly
-the attach-tail alias. World/robot/EE poses have no object alias and use the
-frozen attach-tail alias as the collision target identity.
-Only their attachment-bearing `close` may use a different control group: it
-must name a non-empty `link` and be a direct JointMotion that authors exactly
-one active joint; that joint
-belongs to the close group and is disjoint from the grasp group, the two groups
-share kinematic axes, and every remaining close-group axis belongs to the grasp
-group. All PoseMotions and every other arm-bearing Motion retain one group.
+attachment records before publishing Motion completion. Missing, ambiguous,
+stale, partial, or wrong-parent evidence fails closed.
+
+A cuRobo attachment Motion has no `arm` or `link`. It names the solver profile,
+operation, and object. The selected cuRobo robot configuration owns its native
+attachment link (for example,
+`robot_cfg.kinematics.extra_links.attached_object.parent_link_name`). Mission
+applies the rebuilt solver context and synchronizes the native attachment
+manager before publishing completion. It never infers this state from the
+physical scene attachment. Kinematic and Fluid Motions reject an `attachment`
+field; close/open, pick/place, and fluid recipes therefore contain only their
+own motion data.
 
 The checked-out third-party cuRobo dependency has been repaired at the Warp
 1.13 compatibility boundary: legacy `wp.torch.device_from_torch` calls now use

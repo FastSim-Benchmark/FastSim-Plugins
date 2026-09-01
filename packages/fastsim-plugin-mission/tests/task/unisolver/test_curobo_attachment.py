@@ -261,7 +261,7 @@ def _context(
     )
     obstacle = CollisionObject(
         "table",
-        Pose(frame, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+        Pose(frame, (0.0, 1.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
         (
             CollisionLink(
                 "table-root",
