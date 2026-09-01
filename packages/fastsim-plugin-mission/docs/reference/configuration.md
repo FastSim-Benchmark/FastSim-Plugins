@@ -337,11 +337,12 @@ the Task pose-binding result.
 
 `world_filter_radius` must be exactly 3 m and
 `publish_model_descriptor` must be true. The selected resource group's ordered
-joint axes must exactly match the cuRobo model descriptor. Embedded-base axes
-remain denied by default. To plan them, set `config.planned_carrier: true`; the
-effective descriptor must then contain the complete manifest-declared SI
-`(x, y, yaw)` triplet as its ordered prefix, with none of those axes locked.
-Mission submits that prefix and all remaining descriptor axes together in one
+joint axes must exactly match the cuRobo model descriptor. That effective
+solver model is the sole authority for active axes; there is no
+`planned_carrier` option. If its ordered layout contains the complete
+manifest-declared SI `(x, y, yaw)` triplet as a prefix and none of those axes is
+locked, Mission rebases the captured base to `(0, 0, 0)` for cuRobo, restores
+the returned SE(2) coordinates, and submits that prefix with all remaining descriptor axes in one
 atomic `ControlTrack`. Partial/reordered carrier layouts and yaw trajectories
 that cross an unauthenticated periodic branch or complete a turn fail closed.
 The same carrier axes may also belong to the robot's navigation group because
@@ -570,7 +571,6 @@ existing `GeometryQuery(entity_ids=...)` and transform-delta services are
 reserved for a future feeder. Deformable shapes require their own revisioned
 shape-update contract and are not accepted as rigid pose updates.
 
-`fastsim_navigation` defaults to allowing both reverse motion and in-place
 For Lula, `robot_description_path`, `urdf_path`, and `end_effector_frame` are
 required. `robot_root_frame` may name a live simulator link used as the dynamic
 model root. `cspace_velocity_limits`, `cspace_acceleration_limits`, and
@@ -581,6 +581,7 @@ when supplied. `interpolation_dt` is the minimum uniform command period;
 JointMotion and collision-policy exclusions rather than falling back to IK
 interpolation.
 
+`fastsim_navigation` defaults to allowing both reverse motion and in-place
 rotation. Most runs can therefore use an empty backend configuration. Common
 backend overrides can remain small:
 

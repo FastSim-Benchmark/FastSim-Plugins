@@ -205,7 +205,7 @@ def _compile_frozen(
     layout: tuple[str, ...] = ("arm_joint",),
 ):
     result = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.FROZEN),
+        ProjectionDefinition("base_link"),
         model,
         layout,
     )
@@ -215,7 +215,7 @@ def _compile_frozen(
 
 def _compile_planned(model: PhysicalRobotModel):
     result = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.PLANNED),
+        ProjectionDefinition("base_link"),
         model,
         ("carrier_x", "carrier_y", "carrier_yaw", "arm_joint"),
     )
@@ -226,12 +226,12 @@ def _compile_planned(model: PhysicalRobotModel):
 def test_compile_infers_identity_and_se2_without_joint_name_rules() -> None:
     model = _mobile_model()
     identity = compile_projection(
-        ProjectionDefinition("native_root", CarrierMode.FROZEN),
+        ProjectionDefinition("native_root"),
         model,
         ("arm_joint",),
     )
     se2 = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.FROZEN),
+        ProjectionDefinition("base_link"),
         model,
         ("arm_joint",),
     )
@@ -268,7 +268,7 @@ def test_compile_treats_fixed_only_reference_path_as_rigid_identity() -> None:
     )
 
     result = compile_projection(
-        ProjectionDefinition("fixed_reference", CarrierMode.FROZEN),
+        ProjectionDefinition("fixed_reference"),
         fixed_model,
         ("arm_joint",),
     )
@@ -282,7 +282,7 @@ def test_compile_treats_fixed_only_reference_path_as_rigid_identity() -> None:
 def test_compile_rejects_partial_carrier_layout_and_nonplanar_path() -> None:
     model = _mobile_model()
     partial = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.FROZEN),
+        ProjectionDefinition("base_link"),
         model,
         ("carrier_x", "arm_joint"),
     )
@@ -296,7 +296,7 @@ def test_compile_rejects_partial_carrier_layout_and_nonplanar_path() -> None:
         ),
     )
     nonplanar = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.FROZEN),
+        ProjectionDefinition("base_link"),
         bad_yaw,
         ("arm_joint",),
     )
@@ -366,7 +366,7 @@ def test_frozen_projection_rebases_root_and_restores_captured_carrier() -> None:
 def test_explicit_solver_reference_transform_allows_a_different_fixed_offset() -> None:
     model = _mobile_model()
     compiled = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.FROZEN),
+        ProjectionDefinition("base_link"),
         model,
         ("arm_joint",),
         Transform(),
@@ -392,7 +392,7 @@ def test_explicit_solver_reference_transform_allows_a_different_fixed_offset() -
 
 def test_compile_rejects_an_invalid_explicit_solver_reference_transform() -> None:
     result = compile_projection(
-        ProjectionDefinition("base_link", CarrierMode.FROZEN),
+        ProjectionDefinition("base_link"),
         _mobile_model(),
         ("arm_joint",),
         object(),
@@ -405,7 +405,7 @@ def test_compile_rejects_an_invalid_explicit_solver_reference_transform() -> Non
 def test_native_reference_can_rebase_from_a_different_solver_root() -> None:
     model = _mobile_model()
     compiled = compile_projection(
-        ProjectionDefinition("native_root", CarrierMode.FROZEN),
+        ProjectionDefinition("native_root"),
         model,
         ("arm_joint",),
         Transform(position=(0.25, 0.0, 0.0)),
@@ -425,12 +425,9 @@ def test_native_reference_can_rebase_from_a_different_solver_root() -> None:
     )
 
 
-def test_frozen_projection_rejects_any_solver_carrier_motion() -> None:
+def test_complete_solver_carrier_layout_restores_carrier_motion() -> None:
     model = _mobile_model()
-    spec = _compile_frozen(
-        model,
-        ("carrier_x", "carrier_y", "carrier_yaw", "arm_joint"),
-    )
+    spec = _compile_planned(model)
     projected = project_robot_state(
         "request-2",
         _snapshot(model),
@@ -451,16 +448,14 @@ def test_frozen_projection_rejects_any_solver_carrier_motion() -> None:
         context,
     )
 
-    assert isinstance(restored, Err)
-    assert restored.error.code is ProjectionErrorCode.FROZEN_CARRIER_MOVED
+    assert isinstance(restored, Ok)
+    assert spec.carrier_mode is CarrierMode.PLANNED
+    assert restored.value.position[1][:3] != restored.value.position[0][:3]
 
 
-def test_frozen_virtual_carrier_zero_restores_limits_and_near_negative_pi() -> None:
+def test_planned_virtual_carrier_zero_restores_limits_and_near_negative_pi() -> None:
     model = _mobile_model()
-    spec = _compile_frozen(
-        model,
-        ("carrier_x", "carrier_y", "carrier_yaw", "arm_joint"),
-    )
+    spec = _compile_planned(model)
     projected = project_robot_state(
         "request-frozen-boundary",
         _snapshot(
@@ -692,38 +687,27 @@ def test_restore_rejects_first_waypoint_discontinuity() -> None:
     assert restored.error.code is ProjectionErrorCode.TRAJECTORY_DISCONTINUITY
 
 
-def test_planned_projection_is_capability_gated_at_project_and_restore() -> None:
+def test_solver_layout_is_the_only_carrier_motion_authority() -> None:
     model = _mobile_model()
     spec = _compile_planned(model)
-    denied = project_robot_state(
+    projected = project_robot_state(
         "request-planned",
         _snapshot(model),
         "robot-1",
         spec,
-    )
-    allowed = project_robot_state(
-        "request-planned",
-        _snapshot(model),
-        "robot-1",
-        spec,
-        capabilities=ProjectionCapabilities(planned_carrier_execution=True),
     )
 
-    assert isinstance(denied, Err)
-    assert denied.error.code is ProjectionErrorCode.PLANNED_EXECUTION_UNSUPPORTED
-    assert isinstance(allowed, Ok)
+    assert spec.carrier_mode is CarrierMode.PLANNED
+    assert isinstance(projected, Ok)
     trajectory = SolverJointTrajectory(
-        request_id=allowed.value.context.request_id,
-        solver_input_digest=allowed.value.context.solver_input_digest,
+        request_id=projected.value.context.request_id,
+        solver_input_digest=projected.value.context.solver_input_digest,
         joint_names=spec.solver_joint_layout,
         position=((0.0, 0.0, 0.0, 0.25),),
     )
-    denied_restore = restore_trajectory(spec, trajectory, allowed.value.context)
-    assert isinstance(denied_restore, Err)
-    assert (
-        denied_restore.error.code
-        is ProjectionErrorCode.PLANNED_EXECUTION_UNSUPPORTED
-    )
+    restored = restore_trajectory(spec, trajectory, projected.value.context)
+    assert isinstance(restored, Ok)
+    assert restored.value.joint_names == spec.physical_joint_layout
 
 
 def test_projection_rejects_string_and_integer_capability_values() -> None:
@@ -735,7 +719,7 @@ def test_projection_rejects_string_and_integer_capability_values() -> None:
         "robot-1",
         spec,
         capabilities=ProjectionCapabilities(
-            planned_carrier_execution="true",  # type: ignore[arg-type]
+            carrier_prefix_preserved="true",  # type: ignore[arg-type]
         ),
     )
     valid_project = project_robot_state(
@@ -743,7 +727,7 @@ def test_projection_rejects_string_and_integer_capability_values() -> None:
         _snapshot(model),
         "robot-1",
         spec,
-        capabilities=ProjectionCapabilities(planned_carrier_execution=True),
+        capabilities=ProjectionCapabilities(),
     )
     assert isinstance(valid_project, Ok)
     context = valid_project.value.context
@@ -758,7 +742,6 @@ def test_projection_rejects_string_and_integer_capability_values() -> None:
         context,
         capabilities=ProjectionCapabilities(
             frozen_carrier_hold=1,  # type: ignore[arg-type]
-            planned_carrier_execution=True,
         ),
     )
 
@@ -788,7 +771,7 @@ def test_carrier_dynamics_are_rejected_when_frozen_and_rebased_when_planned() ->
         _compile_frozen(model),
     )
     planned_spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     planned = project_robot_state(
         "request-moving-planned",
         moving_snapshot,
@@ -826,7 +809,7 @@ def test_carrier_dynamics_are_rejected_when_frozen_and_rebased_when_planned() ->
 def test_planned_restore_uses_se2_group_math_and_keeps_yaw_continuous() -> None:
     model = _mobile_model()
     spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     projected = project_robot_state(
         "request-se2",
         _snapshot(model, yaw=3.13),
@@ -868,7 +851,7 @@ def test_wrapped_planned_yaw_requires_exact_lift() -> None:
         yaw_reporting=PhysicalJointPositionReporting.WRAPPED,
     )
     spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     snapshot = _snapshot(model, yaw=-3.13)
     missing = project_robot_state(
         "request-wrapped",
@@ -943,7 +926,7 @@ def test_wrapped_planned_yaw_requires_exact_lift() -> None:
 def test_planned_restore_rejects_unintended_complete_turn() -> None:
     model = _mobile_model()
     spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     projected = project_robot_state(
         "request-turn",
         _snapshot(model, yaw=0.0),
@@ -1018,7 +1001,7 @@ def test_planned_restore_rejects_unintended_complete_turn() -> None:
 def test_exact_half_period_uses_deterministic_positive_direction() -> None:
     model = _mobile_model()
     spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     projected = project_robot_state(
         "request-pi",
         _snapshot(model, yaw=0.0),
@@ -1050,7 +1033,7 @@ def test_exact_half_period_uses_deterministic_positive_direction() -> None:
 def test_planned_restore_requires_explicit_two_turn_intent() -> None:
     model = _mobile_model()
     spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     projected = project_robot_state(
         "request-two-turns",
         _snapshot(model, yaw=0.0),
@@ -1101,7 +1084,7 @@ def test_planned_restore_rejects_restored_physical_joint_limit_violation(
 ) -> None:
     model = _mobile_model()
     spec = _compile_planned(model)
-    capabilities = ProjectionCapabilities(planned_carrier_execution=True)
+    capabilities = ProjectionCapabilities()
     projected = project_robot_state(
         "request-limit",
         snapshot,

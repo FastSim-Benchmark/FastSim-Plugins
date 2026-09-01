@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
@@ -195,6 +195,7 @@ from .task.unisolver.backends.curobo.alignment import (
     AlignmentReport,
     AlignmentSample,
     CuroboAlignmentFacts,
+    WorldPose,
     alignment_event_payload,
     alignment_render_data,
     evaluate_alignment,
@@ -205,6 +206,7 @@ from .task.unisolver.backends.curobo.capture import (
     DirectoryMeshArtifactStore,
     RobotAlignmentSource,
     capture_curobo_projection,
+    solver_joint_state_sha256,
 )
 from .task.unisolver.backends.curobo.visualization import (
     AlignmentVisualizationSink,
@@ -895,14 +897,14 @@ class MissionPlugin:
         self._lifecycle: _RunLifecycle | None = None
         self._navigation_groups: dict[str, str] = {}
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
-        self._curobo_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
-        self._embedded_base_contracts: dict[str, _EmbeddedBaseContract] = {}
-        self._planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         self._arm_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
-        self._session: ScopedControlSession | None = None
+        self._curobo_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._solver_backends = {
             solver.key: solver.backend for solver in solver_configuration.solvers
         }
+        self._embedded_base_contracts: dict[str, _EmbeddedBaseContract] = {}
+        self._planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+        self._session: ScopedControlSession | None = None
         self._heartbeat: asyncio.Task[None] | None = None
         self._client: PluginClient | None = None
         self._solver_session: UniSolverSession | None = None
@@ -1056,12 +1058,12 @@ class MissionPlugin:
             profile for profile, role in profile_roles.items() if role is TaskSolverRole.NAVIGATION
         )
         arm_profiles = tuple(profile for profile, role in profile_roles.items() if role is TaskSolverRole.ARM)
-        if profile_roles:
-            try:
-                entity_scales = decode_navigation_entity_scales(scene)
         curobo_arm_profiles = tuple(
             profile for profile in arm_profiles if self._solver_backends.get(profile) == "curobo"
         )
+        if profile_roles:
+            try:
+                entity_scales = decode_navigation_entity_scales(scene)
             except NavigationScaleError as error:
                 qualifier = "navigation" if navigation_profiles else "arm planning"
                 raise PluginContractError(f"invalid locked Scene {qualifier} scale facts: {error}") from error
@@ -2157,9 +2159,6 @@ class MissionPlugin:
                     raise PluginContractError(
                         f"arm solver profile {profile!r} must select a supported Mission arm backend"
                     )
-            selected.append(solver.to_unisolver_spec())
-        created = UniSolverSession.create(
-            tuple(selected),
                 if solver.backend == "curobo":
                     if getattr(solver.config, "world_filter_radius", None) != 3.0:
                         raise PluginContractError(
@@ -2170,6 +2169,9 @@ class MissionPlugin:
                             f"arm solver profile {profile!r} must enable publish_model_descriptor for "
                             "model-bound capture alignment"
                         )
+            selected.append(solver.to_unisolver_spec())
+        created = UniSolverSession.create(
+            tuple(selected),
             backend_registry=self._solver_configuration.backend_registry,
         )
         if isinstance(created, SolverErr):
@@ -2215,9 +2217,6 @@ class MissionPlugin:
                     requested_group = motion.arm
                 else:
                     continue
-                model_result = session.arm_model_descriptor(solver_profile)
-                if isinstance(model_result, SolverErr):
-                    raise PluginContractError(
                 solver = solver_by_key.get(solver_profile)
                 if solver is not None and solver.backend == "lula":
                     if isinstance(motion, CuroboAttachmentMotion):
@@ -2252,6 +2251,9 @@ class MissionPlugin:
                         )
                     validated.add(key)
                     continue
+                model_result = session.arm_model_descriptor(solver_profile)
+                if isinstance(model_result, SolverErr):
+                    raise PluginContractError(
                         f"arm solver profile {solver_profile!r} has no valid loaded model descriptor: "
                         f"{model_result.error.message}"
                     )
@@ -2293,15 +2295,6 @@ class MissionPlugin:
                     )
                 locked_joints = dict(locked_result.value)
                 carrier_contract = embedded_by_entity.get(target.entity_id)
-                solver = solver_by_key.get(solver_profile)
-                planned_carrier_enabled = bool(
-                    solver is not None and getattr(solver.config, "planned_carrier", False) is True
-                )
-                if carrier_contract is None and planned_carrier_enabled:
-                    raise PluginContractError(
-                        f"arm solver profile {solver_profile!r} enables planned_carrier but its "
-                        "robot has no manifest-declared embedded base"
-                    )
                 if carrier_contract is not None:
                     planned_carrier = tuple(
                         joint_id for joint_id in model.joint_names if joint_id in carrier_contract.joint_ids
@@ -2316,16 +2309,6 @@ class MissionPlugin:
                         raise PluginContractError(
                             f"arm solver profile {solver_profile!r} has a partial planned-carrier "
                             f"layout; missing {missing!r}"
-                        )
-                    if planned_carrier and not planned_carrier_enabled:
-                        raise PluginContractError(
-                            f"arm solver profile {solver_profile!r} must explicitly enable "
-                            "config.planned_carrier before it can plan embedded-base axes"
-                        )
-                    if planned_carrier_enabled and not planned_carrier:
-                        raise PluginContractError(
-                            f"arm solver profile {solver_profile!r} enables planned_carrier but its "
-                            "effective model contains no embedded-base axes"
                         )
                     if planned_carrier and (
                         model.joint_names[: len(carrier_contract.joint_ids)] != carrier_contract.joint_ids
@@ -2999,15 +2982,6 @@ class MissionPlugin:
                     pose_candidates=pose_candidates,
                     grasp_collision_entity_id=grasp_collision_entity_id,
                 )
-            if self._solver_backends.get(motion.solver_profile) == "lula":
-                return await self._submit_lula_arm_bounded(
-                    client=client,
-                    target=target,
-                    motion=motion,
-                    ordinal=ordinal,
-                    pose_candidates=pose_candidates,
-                    grasp_collision_entity_id=grasp_collision_entity_id,
-                )
         except TimeoutError as error:
             raise PluginContractError(
                 f"Mission Motion {motion.name!r} exceeded its end-to-end motion_timeout_s={self._motion_timeout_s:g}"
@@ -3024,6 +2998,15 @@ class MissionPlugin:
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
         if isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
+            if self._solver_backends.get(motion.solver_profile) == "lula":
+                return await self._submit_lula_arm_bounded(
+                    client=client,
+                    target=target,
+                    motion=motion,
+                    ordinal=ordinal,
+                    pose_candidates=pose_candidates,
+                    grasp_collision_entity_id=grasp_collision_entity_id,
+                )
             return await self._submit_profiled_arm_bounded(
                 target=target,
                 motion=motion,
@@ -3110,6 +3093,22 @@ class MissionPlugin:
                         "sim_tick": evidence.sim_tick,
                         "world_revision": evidence.world_revision,
                         "catalog_revision": evidence.catalog_revision,
+                        "geometry_revision": evidence.geometry_revision,
+                        "geometry_transform_revision": evidence.geometry_transform_revision,
+                        "geometry_transform_count": evidence.geometry_transform_count,
+                        "geometry_resource_reference_count": evidence.geometry_resource_reference_count,
+                        "geometry_resource_count": len(evidence.resources),
+                        "scene_state_sha256": evidence.scene_state_sha256,
+                        "frame_transforms_sha256": evidence.frame_transforms_sha256,
+                        "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
+                    },
+                )
+                return _CapturedMotionOutcome(positions, control_observation)
+            finally:
+                if not source.closed:
+                    await source.close()
+        raise AssertionError("bounded Mission capture-stale retry loop did not return")
+
     async def _submit_lula_arm_bounded(
         self,
         *,
@@ -3522,22 +3521,6 @@ class MissionPlugin:
             },
         )
 
-                        "geometry_revision": evidence.geometry_revision,
-                        "geometry_transform_revision": evidence.geometry_transform_revision,
-                        "geometry_transform_count": evidence.geometry_transform_count,
-                        "geometry_resource_reference_count": evidence.geometry_resource_reference_count,
-                        "geometry_resource_count": len(evidence.resources),
-                        "scene_state_sha256": evidence.scene_state_sha256,
-                        "frame_transforms_sha256": evidence.frame_transforms_sha256,
-                        "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
-                    },
-                )
-                return _CapturedMotionOutcome(positions, control_observation)
-            finally:
-                if not source.closed:
-                    await source.close()
-        raise AssertionError("bounded Mission capture-stale retry loop did not return")
-
     async def _submit_profiled_arm_bounded(
         self,
         *,
@@ -3615,10 +3598,10 @@ class MissionPlugin:
                     ),
                     timeout=self._motion_timeout_s,
                 )
-                start = self._captured_arm_joint_state(planning, target, source, projection)
+                physical_start = self._captured_arm_joint_state(planning, target, source, projection)
                 planned_carrier_c0_evidence = (
                     self._planned_carrier_stationary_evidence(
-                        start,
+                        physical_start,
                         target,
                         planned_carrier_joint_ids,
                         phase="C0",
@@ -3626,6 +3609,16 @@ class MissionPlugin:
                     if planned_carrier_joint_ids
                     else None
                 )
+                carrier_anchor: tuple[float, float, float] | None = None
+                if planned_carrier_joint_ids:
+                    projection, start, carrier_anchor = self._rebase_curobo_planar_base(
+                        projection,
+                        physical_start,
+                        source,
+                        planned_carrier_joint_ids,
+                    )
+                else:
+                    start = physical_start
                 selected_candidates: tuple[PoseEntry, ...] = ()
                 goal: JointState | None = None
                 request: JointPlanRequest | PosePlanRequest
@@ -3635,9 +3628,21 @@ class MissionPlugin:
                 )
                 if isinstance(motion, JointMotion):
                     authored = dict(motion.joints)
-                    goal_positions = tuple(
+                    physical_goal_positions = tuple(
                         authored.get(joint_id, current)
-                        for joint_id, current in zip(start.joint_names, start.position, strict=True)
+                        for joint_id, current in zip(
+                            physical_start.joint_names,
+                            physical_start.position,
+                            strict=True,
+                        )
+                    )
+                    goal_positions = (
+                        self._curobo_planar_base_to_solver(
+                            physical_goal_positions,
+                            carrier_anchor,
+                        )
+                        if carrier_anchor is not None
+                        else physical_goal_positions
                     )
                     goal = JointState(
                         robot_id=start.robot_id,
@@ -3698,8 +3703,8 @@ class MissionPlugin:
                     request,
                     on_cancel=self._cancel_active_solver,
                 )
-                trajectory = plan.trajectory
-                if plan.status is not PlanStatus.SUCCESS or trajectory is None:
+                solver_trajectory = plan.trajectory
+                if plan.status is not PlanStatus.SUCCESS or solver_trajectory is None:
                     failure = PluginContractError(
                         f"Mission arm solver {profile!r} failed with status {plan.status.value}"
                     )
@@ -3723,13 +3728,21 @@ class MissionPlugin:
                     raise failure
                 tolerance = 1.0e-5
                 self._validate_profiled_arm_trajectory(
-                    trajectory,
+                    solver_trajectory,
                     target=target,
                     start=start,
                     goal=goal,
                     solver_profile=profile,
                     planned_carrier_joint_ids=planned_carrier_joint_ids,
                     tolerance=tolerance,
+                )
+                trajectory = (
+                    self._restore_curobo_planar_base_trajectory(
+                        solver_trajectory,
+                        carrier_anchor,
+                    )
+                    if carrier_anchor is not None
+                    else solver_trajectory
                 )
                 selected_pose_candidate: str | None = None
                 if isinstance(motion, PoseMotion):
@@ -3748,9 +3761,9 @@ class MissionPlugin:
                 same_state = all(
                     abs(value - expected) <= tolerance
                     for waypoint in trajectory.position
-                    for value, expected in zip(waypoint, start.position, strict=True)
+                    for value, expected in zip(waypoint, physical_start.position, strict=True)
                 )
-                evidence = self._capture_evidence_from_view(planning, target, start.position)
+                evidence = self._capture_evidence_from_view(planning, target, physical_start.position)
                 common_postprocess = {
                     "collision_policy": self._collision_policy_evidence(request.collision_policy),
                     "carrier_mode": carrier_mode,
@@ -4410,6 +4423,201 @@ class MissionPlugin:
             maximum_projected_position_envelope_si=maximum_projected_position_envelope_si,
             outlier_joint_ids=tuple(outlier_joint_ids),
             evidence_sha256=_sha256_json(payload),
+        )
+
+    @staticmethod
+    def _curobo_planar_base_to_solver(
+        physical_positions: tuple[float, ...],
+        anchor: tuple[float, float, float],
+    ) -> tuple[float, ...]:
+        """Express one physical joint row in the capture-local CuRobo base frame."""
+
+        if len(physical_positions) < 3 or any(not math.isfinite(value) for value in (*anchor, *physical_positions)):
+            raise PluginContractError("CuRobo planar-base projection requires finite x/y/yaw joint rows")
+        anchor_x, anchor_y, anchor_yaw = anchor
+        physical_x, physical_y, physical_yaw = physical_positions[:3]
+        delta_x = physical_x - anchor_x
+        delta_y = physical_y - anchor_y
+        cosine = math.cos(anchor_yaw)
+        sine = math.sin(anchor_yaw)
+        return (
+            cosine * delta_x + sine * delta_y,
+            -sine * delta_x + cosine * delta_y,
+            physical_yaw - anchor_yaw,
+            *physical_positions[3:],
+        )
+
+    @staticmethod
+    def _curobo_planar_base_to_physical(
+        solver_positions: tuple[float, ...],
+        anchor: tuple[float, float, float],
+    ) -> tuple[float, ...]:
+        """Restore one capture-local CuRobo row to ordinary physical joints."""
+
+        if len(solver_positions) < 3 or any(not math.isfinite(value) for value in (*anchor, *solver_positions)):
+            raise PluginContractError("CuRobo planar-base restoration requires finite x/y/yaw joint rows")
+        anchor_x, anchor_y, anchor_yaw = anchor
+        solver_x, solver_y, solver_yaw = solver_positions[:3]
+        cosine = math.cos(anchor_yaw)
+        sine = math.sin(anchor_yaw)
+        return (
+            anchor_x + cosine * solver_x - sine * solver_y,
+            anchor_y + sine * solver_x + cosine * solver_y,
+            anchor_yaw + solver_yaw,
+            *solver_positions[3:],
+        )
+
+    @staticmethod
+    def _curobo_planar_base_derivative_to_solver(
+        physical_values: tuple[float, ...] | None,
+        anchor_yaw: float,
+    ) -> tuple[float, ...] | None:
+        if physical_values is None:
+            return None
+        if len(physical_values) < 3 or any(not math.isfinite(value) for value in physical_values):
+            raise PluginContractError("CuRobo planar-base derivative projection requires finite joint rows")
+        cosine = math.cos(anchor_yaw)
+        sine = math.sin(anchor_yaw)
+        return (
+            cosine * physical_values[0] + sine * physical_values[1],
+            -sine * physical_values[0] + cosine * physical_values[1],
+            physical_values[2],
+            *physical_values[3:],
+        )
+
+    @staticmethod
+    def _curobo_planar_base_derivative_to_physical(
+        solver_values: tuple[float, ...],
+        anchor_yaw: float,
+    ) -> tuple[float, ...]:
+        if len(solver_values) < 3 or any(not math.isfinite(value) for value in solver_values):
+            raise PluginContractError("CuRobo planar-base derivative restoration requires finite joint rows")
+        cosine = math.cos(anchor_yaw)
+        sine = math.sin(anchor_yaw)
+        return (
+            cosine * solver_values[0] - sine * solver_values[1],
+            sine * solver_values[0] + cosine * solver_values[1],
+            solver_values[2],
+            *solver_values[3:],
+        )
+
+    @classmethod
+    def _rebase_curobo_planar_base(
+        cls,
+        projection: CuroboCaptureProjection,
+        physical_start: JointState,
+        source: RobotAlignmentSource,
+        carrier_joint_ids: tuple[str, ...],
+    ) -> tuple[CuroboCaptureProjection, JointState, tuple[float, float, float]]:
+        """Put CuRobo x/y/yaw at zero while retaining the captured world pose."""
+
+        if (
+            len(carrier_joint_ids) != 3
+            or physical_start.joint_names[:3] != carrier_joint_ids
+            or source.joint_ids[:3] != carrier_joint_ids
+        ):
+            raise PluginContractError("CuRobo planar-base rebase requires the exact ordered x/y/yaw prefix")
+        anchor = cast(tuple[float, float, float], physical_start.position[:3])
+        normalized_position = cls._curobo_planar_base_to_solver(physical_start.position, anchor)
+        normalized_velocity = cls._curobo_planar_base_derivative_to_solver(
+            physical_start.velocity,
+            anchor[2],
+        )
+        normalized_acceleration = cls._curobo_planar_base_derivative_to_solver(
+            physical_start.acceleration,
+            anchor[2],
+        )
+        half_yaw = 0.5 * anchor[2]
+        rebased_pose = projection.robot_root.pose.compose(
+            Transform(
+                (anchor[0], anchor[1], 0.0),
+                (math.cos(half_yaw), 0.0, 0.0, math.sin(half_yaw)),
+            )
+        )
+        rebased_root = RobotRootState(
+            robot_id=projection.robot_root.robot_id,
+            pose=rebased_pose,
+            revision=projection.robot_root.revision,
+            timestamp_s=projection.robot_root.timestamp_s,
+        )
+        rebased_world_pose = WorldPose(rebased_pose.position, rebased_pose.quaternion)
+        root_fact_count = sum(
+            fact.link_id == source.root_link
+            for fact in projection.simulator_alignment.link_world_poses
+        )
+        if root_fact_count != 1:
+            raise PluginContractError("CuRobo alignment did not publish one exact solver-root link fact")
+        alignment = replace(
+            projection.simulator_alignment,
+            joint_state_sha256=solver_joint_state_sha256(
+                physical_start.robot_id,
+                physical_start.joint_names,
+                normalized_position,
+            ),
+            solver_root_world_pose=rebased_world_pose,
+            link_world_poses=tuple(
+                replace(fact, world_pose=rebased_world_pose)
+                if fact.link_id == source.root_link
+                else fact
+                for fact in projection.simulator_alignment.link_world_poses
+            ),
+        )
+        rebased_projection = replace(
+            projection,
+            robot_root=rebased_root,
+            simulator_alignment=alignment,
+        )
+        normalized_start = JointState(
+            robot_id=physical_start.robot_id,
+            frame_id=physical_start.frame_id,
+            joint_names=physical_start.joint_names,
+            position=normalized_position,
+            velocity=normalized_velocity,
+            acceleration=normalized_acceleration,
+            revision=physical_start.revision,
+        )
+        return rebased_projection, normalized_start, anchor
+
+    @classmethod
+    def _restore_curobo_planar_base_trajectory(
+        cls,
+        trajectory: JointTrajectory,
+        anchor: tuple[float, float, float],
+    ) -> JointTrajectory:
+        """Restore every CuRobo output column to the physical control frame."""
+
+        return JointTrajectory(
+            frame_id=trajectory.frame_id,
+            joint_names=trajectory.joint_names,
+            position=tuple(
+                cls._curobo_planar_base_to_physical(row, anchor)
+                for row in trajectory.position
+            ),
+            velocity=(
+                None
+                if trajectory.velocity is None
+                else tuple(
+                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2])
+                    for row in trajectory.velocity
+                )
+            ),
+            acceleration=(
+                None
+                if trajectory.acceleration is None
+                else tuple(
+                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2])
+                    for row in trajectory.acceleration
+                )
+            ),
+            jerk=(
+                None
+                if trajectory.jerk is None
+                else tuple(
+                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2])
+                    for row in trajectory.jerk
+                )
+            ),
+            dt=trajectory.dt,
         )
 
     @staticmethod

@@ -56,7 +56,6 @@ from fastsim_plugin_mission.task.ports import (
     PhysicalRobotState,
 )
 from fastsim_plugin_mission.task.solver import (
-    CarrierMode,
     PlanningSnapshotError,
     PlanningSnapshotErrorCode,
     ProjectionDefinition,
@@ -562,7 +561,6 @@ def _configuration(backend: RecordingArmBackend) -> TaskSolverConfiguration:
 def _projected_configuration(
     backend: RecordingArmBackend,
     *,
-    mode: CarrierMode = CarrierMode.FROZEN,
     physical_model_sha256: str = "a" * 64,
     solver_root_link: str = "base_link",
 ) -> TaskSolverConfiguration:
@@ -579,11 +577,11 @@ def _projected_configuration(
                 role=TaskSolverRole.ARM,
                 config=None,
                 model=TaskSolverModelDescriptor(
-                    solver_model_id="recording-mobile-arm",
-                    solver_model_sha256="b" * 64,
+                    solver_model_id=backend.arm_model_descriptor.model_id,
+                    solver_model_sha256=backend.arm_model_descriptor.model_sha256,
                     physical_model_sha256=physical_model_sha256,
                     solver_root_link=solver_root_link,
-                    joint_names=("j1", "j2"),
+                    joint_names=backend.arm_model_descriptor.joint_names,
                     reference_links=(
                         TaskSolverReferenceLink("base_link", Transform()),
                     ),
@@ -598,7 +596,6 @@ def _projected_configuration(
                 arm="arm",
                 definition=ProjectionDefinition(
                     reference_link="base_link",
-                    carrier_mode=mode,
                 ),
             ),
         ),
@@ -1016,22 +1013,50 @@ def test_projection_rejects_an_invalid_definition_without_raising() -> None:
     assert backend.joint_requests == []
 
 
-def test_planned_carrier_is_gated_before_any_solver_request() -> None:
-    backend = RecordingArmBackend()
+def test_solver_model_carrier_axes_are_preserved_in_the_physical_command() -> None:
+    backend = RecordingArmBackend(
+        replace(
+            _RECORDING_ARM_MODEL,
+            joint_names=("base_x", "base_y", "base_yaw", "j1", "j2"),
+        )
+    )
     simulator = PhysicalPlanningSimulator()
+    simulator.model = replace(
+        simulator.model,
+        joints=tuple(
+            replace(
+                joint,
+                periodicity=replace(
+                    joint.periodicity,
+                    reported_as=PhysicalJointPositionReporting.UNBOUNDED,
+                ),
+            )
+            if joint.joint_id == "base_yaw"
+            else joint
+            for joint in simulator.model.joints
+        ),
+    )
 
     created = _create_projected(
         _joint_task(),
         simulator,
-        _projected_configuration(backend, mode=CarrierMode.PLANNED),
+        _projected_configuration(backend),
     )
 
-    assert isinstance(created, TaskErr)
-    assert created.error.code is TaskExecutionErrorCode.SOLVER_BINDING_FAILED
-    assert "atomic coordinated base and arm control" in created.error.message
-    assert "periodic lift and turn intent" in created.error.message
-    assert simulator.physical_model_requests == []
-    assert backend.joint_requests == []
+    assert isinstance(created, TaskOk)
+    completed = created.value.run()
+    assert isinstance(completed, TaskOk)
+    assert completed.value.status is ExecutionStatus.SUCCEEDED
+    assert backend.joint_requests[0].start_state.joint_names == (
+        "base_x",
+        "base_y",
+        "base_yaw",
+        "j1",
+        "j2",
+    )
+    trajectory = simulator.commands[0].trajectory
+    assert trajectory is not None
+    assert tuple(trajectory.points[0].joints) == backend.arm_model_descriptor.joint_names
     assert backend.closed
 
 

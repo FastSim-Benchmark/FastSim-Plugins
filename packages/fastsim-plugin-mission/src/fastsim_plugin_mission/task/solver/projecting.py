@@ -31,7 +31,6 @@ from fastsim_plugin_mission.task.solver.models import (
     TaskSolverReferenceLink,
 )
 from fastsim_plugin_mission.task.solver.projection import (
-    CarrierMode,
     CompiledProjectionSpec,
     PeriodicJointLift,
     PeriodicTurnIntent,
@@ -75,7 +74,6 @@ class ProjectingPlannerErrorCode(StrEnum):
     SOLVER_MODEL_MISMATCH = "solver_model_mismatch"
     PROJECTION_COMPILE_FAILED = "projection_compile_failed"
     PROJECTION_SAFETY_EVIDENCE_REQUIRED = "projection_safety_evidence_required"
-    PLANNED_EXECUTION_UNSUPPORTED = "planned_execution_unsupported"
     SNAPSHOT_UNAVAILABLE = "snapshot_unavailable"
     SNAPSHOT_INVALID = "snapshot_invalid"
     PROJECTION_FAILED = "projection_failed"
@@ -390,14 +388,6 @@ def prepare_projection_bindings(
                 binding=key,
             )
         solver_robots.add(binding.robot)
-        if binding.definition.carrier_mode is CarrierMode.PLANNED:
-            return _error(
-                ProjectingPlannerErrorCode.PLANNED_EXECUTION_UNSUPPORTED,
-                "planned carrier execution requires atomic coordinated base and arm "
-                "control with authenticated periodic lift and turn intent",
-                "prepare_projection_bindings",
-                binding=key,
-            )
         physical_model = physical_models.get(binding.robot)
         if physical_model is None:
             model_result = provider.physical_robot_model(binding.robot)

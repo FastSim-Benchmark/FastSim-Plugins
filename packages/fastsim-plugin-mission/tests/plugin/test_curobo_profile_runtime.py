@@ -1977,6 +1977,80 @@ def test_profiled_arm_non_same_state_is_revalidated_and_submitted_with_sealed_au
     asyncio.run(scenario())
 
 
+def test_profiled_arm_accepts_revalidated_start_drift_within_dedicated_tolerance(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
+        validated_state = copy.deepcopy(lease.revalidation.validated_at.scene_state)
+        articulation = validated_state.articulation_states[0]
+        positions = list(articulation.positions)
+        positions[articulation.joint_ids.index("canonical.joint1")] += 9.0e-4
+        articulation.positions = tuple(positions)
+        lease.revalidation.validated_at.scene_state = validated_state
+        motion = JointMotion(
+            "accept-small-revalidated-start-drift",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.6},
+            solver_profile="left_curobo",
+        )
+
+        outcome = await plugin._submit_profiled_arm_bounded(
+            target=target,
+            motion=motion,
+            ordinal=1,
+        )
+
+        session = plugin._session
+        assert isinstance(session, _ControlSession)
+        assert len(session.submissions) == 1
+        assert outcome.positions == (0.6, 0.5)
+        assert lease.revalidation_calls == [(("robots.arm",), 30.0)]
+
+    asyncio.run(scenario())
+
+
+def test_profiled_arm_rejects_revalidated_start_drift_above_dedicated_tolerance(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
+        validated_state = copy.deepcopy(lease.revalidation.validated_at.scene_state)
+        articulation = validated_state.articulation_states[0]
+        positions = list(articulation.positions)
+        positions[articulation.joint_ids.index("canonical.joint1")] += 1.1e-3
+        articulation.positions = tuple(positions)
+        lease.revalidation.validated_at.scene_state = validated_state
+        monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 0)
+        motion = JointMotion(
+            "reject-large-revalidated-start-drift",
+            MotionKind.JOINTS,
+            "arm",
+            {"joint1": 0.6},
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match=r"CAPTURE_STALE.*arm trajectory start changed",
+        ):
+            await plugin._submit_profiled_arm_bounded(
+                target=target,
+                motion=motion,
+                ordinal=1,
+            )
+
+        session = plugin._session
+        assert isinstance(session, _ControlSession)
+        assert session.submissions == []
+        assert lease.revalidation_calls == [(("robots.arm",), 30.0)]
+
+    asyncio.run(scenario())
+
+
 def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candidate(
     monkeypatch,
     tmp_path,

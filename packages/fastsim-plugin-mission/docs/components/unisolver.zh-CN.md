@@ -105,9 +105,10 @@ projection/restoration 路径。因此 `-pi`/`+pi` 附近的单测不代表 Miss
 已具备通用周期转向能力。
 
 另外三份 G2 V2 文件——`base_navigation.yml` 与左右 `mobile_manipulation` profile——会测试
-active carrier axis。只有显式设置 `config.planned_carrier: true`、target/model layout 精确
-一致且完整 SI `(x, y, yaw)` carrier 是有序前缀时，Mission 才把它们作为 arm-role profile
-接纳。carrier 与其余 model axis 由同一个原子 control track 提交；部分、被锁定、乱序、
+active carrier axis。当 backend 的 effective joint model 与 target 精确一致，并把完整 SI
+`(x, y, yaw)` carrier 作为有序前缀时，Mission 就把它们作为 arm-role profile 接纳；不存在
+额外的 carrier-motion 开关。cuRobo 在 captured 底盘位置以 `(0, 0, 0)` 求解，Mission 恢复
+SE(2) 输出后将 carrier 与其余 model axis 由同一个原子 control track 提交；部分、被锁定、乱序、
 跨 periodic branch 或完整转圈的 carrier trajectory 均 fail closed。
 
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload

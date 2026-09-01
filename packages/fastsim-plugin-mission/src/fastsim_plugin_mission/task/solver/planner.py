@@ -449,16 +449,11 @@ def _physical_trajectory(
             "Task execution requires a timed restored physical trajectory",
         )
     spec = projected.projection.spec
-    carrier = set(spec.carrier_joint_ids)
-    command_names = tuple(
-        name
-        for name in spec.solver_joint_layout
-        if name not in carrier
-    )
+    command_names = spec.solver_joint_layout
     if not command_names:
         return _failed(
             "PROJECTION_COMMAND_LAYOUT_EMPTY",
-            "frozen carrier projection produced no arm command joints",
+            "solver produced no command joints",
         )
     physical_index = {
         name: index for index, name in enumerate(trajectory.joint_names)
@@ -466,7 +461,7 @@ def _physical_trajectory(
     if any(name not in physical_index for name in command_names):
         return _failed(
             "PROJECTION_COMMAND_LAYOUT_INVALID",
-            "restored physical trajectory is missing a solver command joint",
+            "restored physical trajectory is missing a physical command joint",
         )
     return TimedTrajectory(
         points=tuple(

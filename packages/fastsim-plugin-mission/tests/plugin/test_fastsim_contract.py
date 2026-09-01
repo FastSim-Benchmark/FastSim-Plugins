@@ -42,9 +42,22 @@ from fastsim_plugin_mission.task.unisolver import (
     FrameId,
     JointState,
     JointTrajectory,
+    RobotAttachmentState,
+    RobotRootState,
     Transform,
 )
 from fastsim_plugin_mission.task.unisolver import Ok as SolverOk
+from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
+    AlignmentIdentity,
+    LinkPoseFact,
+    SimulationAlignmentFacts,
+    WorldPose,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+    CuroboCaptureProjection,
+    RobotAlignmentSource,
+    solver_joint_state_sha256,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -416,7 +429,7 @@ def _mobile_manipulation_action() -> dict[str, object]:
     return action
 
 
-def _planned_carrier_plugin():
+def _mobile_curobo_plugin():
     return plugin_factory().create(
         _binding(
             config={
@@ -426,7 +439,6 @@ def _planned_carrier_plugin():
                         "role": "arm",
                         "config": {
                             "robot_config": {"robot_cfg": {}},
-                            "planned_carrier": True,
                             "world_filter_radius": 3.0,
                             "publish_model_descriptor": True,
                         },
@@ -747,18 +759,6 @@ def test_arm_and_navigation_profiles_prepare_in_one_task_owned_session(monkeypat
     assert tuple(spec.role.value for spec in recorded[0]) == ("arm", "navigation")
 
 
-def test_joint_profile_requires_an_arm_solver_declaration() -> None:
-    action = _action()
-    action["motions"]["close"]["solver_profile"] = "wrong_role"
-    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
-    assert isinstance(admitted, Ok)
-    plugin = plugin_factory().create(
-        _binding(
-            config={
-                "solvers": {
-                    "wrong_role": {
-                        "backend": "fastsim_navigation",
-                        "role": "navigation",
 def test_lula_pose_profile_prepares_and_binds_its_exact_control_group(
     monkeypatch,
 ) -> None:
@@ -885,6 +885,18 @@ def test_lula_root_frame_uses_the_captured_live_link_pose() -> None:
     assert root.pose.quaternion == pytest.approx((0.8, 0.0, 0.0, 0.6))
 
 
+def test_joint_profile_requires_an_arm_solver_declaration() -> None:
+    action = _action()
+    action["motions"]["close"]["solver_profile"] = "wrong_role"
+    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    assert isinstance(admitted, Ok)
+    plugin = plugin_factory().create(
+        _binding(
+            config={
+                "solvers": {
+                    "wrong_role": {
+                        "backend": "fastsim_navigation",
+                        "role": "navigation",
                         "config": {},
                     }
                 }
@@ -962,7 +974,7 @@ def test_standalone_curobo_attachment_resolves_target_from_solver_model() -> Non
     assert plugin._curobo_profile_targets == {("arm_solver", "arm"): plugin._targets["arm", "arm"]}
 
 
-def test_arm_solver_model_requires_explicit_planned_carrier_for_base_axes() -> None:
+def test_arm_solver_model_itself_declares_active_base_axes() -> None:
     action = _action()
     action["motions"]["close"]["solver_profile"] = "arm_solver"
     action["motions"]["close"]["joints"] = {"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0}
@@ -997,8 +1009,11 @@ def test_arm_solver_model_requires_explicit_planned_carrier_for_base_axes() -> N
         arm_locked_joint_positions=lambda _profile: SolverOk(()),
     )
 
-    with pytest.raises(PluginContractError, match=r"must explicitly enable config\.planned_carrier"):
-        plugin._validate_arm_solver_targets(admitted.value, session, targets)
+    plugin._validate_arm_solver_targets(admitted.value, session, targets)
+
+    assert plugin._planned_carrier_joints == {
+        ("arm_solver", "arm", "arm"): ("base_x", "base_y", "base_yaw")
+    }
 
 
 def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> None:
@@ -1015,7 +1030,7 @@ def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> N
     assert tuple(axis.name for axis in mobile_manipulation.command_spaces[0].axes) == (
         _MOBILE_MANIPULATION_RIGHT_JOINTS
     )
-    plugin = _planned_carrier_plugin()
+    plugin = _mobile_curobo_plugin()
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1206,12 +1221,106 @@ def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> N
         )
 
 
+def test_curobo_planar_base_is_zero_at_capture_and_restored_as_physical_joints() -> None:
+    anchor = (1.0, 2.0, math.pi / 2.0)
+    physical_start = (*anchor, 0.4)
+
+    solver_start = mission_module.MissionPlugin._curobo_planar_base_to_solver(
+        physical_start,
+        anchor,
+    )
+    restored_start = mission_module.MissionPlugin._curobo_planar_base_to_physical(
+        solver_start,
+        anchor,
+    )
+    restored_trajectory = mission_module.MissionPlugin._restore_curobo_planar_base_trajectory(
+        JointTrajectory(
+            FrameId("frame.world"),
+            ("base_x", "base_y", "base_yaw", "arm"),
+            (
+                solver_start,
+                (0.5, -0.25, 0.2, 0.8),
+            ),
+            velocity=((0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.1, 0.2)),
+            dt=0.1,
+        ),
+        anchor,
+    )
+
+    assert solver_start[:3] == (0.0, 0.0, 0.0)
+    assert restored_start == pytest.approx(physical_start)
+    assert restored_trajectory.position[1] == pytest.approx((1.25, 2.5, math.pi / 2.0 + 0.2, 0.8))
+    assert restored_trajectory.velocity is not None
+    assert restored_trajectory.velocity[1] == pytest.approx((0.0, 1.0, 0.1, 0.2))
+
+
+def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> None:
+    frame = FrameId("frame.world")
+    root = RobotRootState.identity("robots.arm", frame, revision=7)
+    alignment = SimulationAlignmentFacts(
+        identity=AlignmentIdentity(frame.value, "a" * 64, "b" * 64),
+        joint_state_sha256=solver_joint_state_sha256(
+            "robots.arm",
+            ("base_x", "base_y", "base_yaw", "arm"),
+            (1.0, 2.0, math.pi / 2.0, 0.4),
+        ),
+        solver_root_world_pose=WorldPose((0.0, 0.0, 0.0)),
+        link_world_poses=(LinkPoseFact("base_link", WorldPose((0.0, 0.0, 0.0))),),
+        sphere_templates=(),
+        expected_obstacle_ids=(),
+        obstacle_meshes=(),
+    )
+    projection = CuroboCaptureProjection(
+        collision_world=mission_module.CollisionWorld.empty(frame, revision=7),
+        robot_root=root,
+        native_filter_root=root,
+        attachments=RobotAttachmentState.empty("robots.arm", revision=7),
+        simulator_alignment=alignment,
+        geometry_evidence=(),
+        excluded_payload_entity_ids=(),
+    )
+    source = RobotAlignmentSource(
+        model_sha256="a" * 64,
+        joint_layout_sha256="b" * 64,
+        root_link="base_link",
+        joint_ids=("base_x", "base_y", "base_yaw", "arm"),
+        sphere_templates=(),
+    )
+    physical = JointState(
+        "robots.arm",
+        frame,
+        source.joint_ids,
+        (1.0, 2.0, math.pi / 2.0, 0.4),
+        velocity=(0.0, 0.0, 0.0, 0.0),
+        revision=7,
+    )
+
+    rebased, normalized, anchor = mission_module.MissionPlugin._rebase_curobo_planar_base(
+        projection,
+        physical,
+        source,
+        ("base_x", "base_y", "base_yaw"),
+    )
+
+    assert anchor == physical.position[:3]
+    assert normalized.position == (0.0, 0.0, 0.0, 0.4)
+    assert rebased.robot_root.pose.position == pytest.approx((1.0, 2.0, 0.0))
+    assert rebased.native_filter_root == root
+    expected_pose = WorldPose(rebased.robot_root.pose.position, rebased.robot_root.pose.quaternion)
+    assert rebased.simulator_alignment.solver_root_world_pose == expected_pose
+    assert rebased.simulator_alignment.link_world_poses[0].world_pose == expected_pose
+    assert rebased.simulator_alignment.joint_state_sha256 == solver_joint_state_sha256(
+        physical.robot_id,
+        physical.joint_names,
+        normalized.position,
+    )
+
+
 @pytest.mark.parametrize(
     ("joint_ids", "expected"),
     (
         (("base_x", "base_y", *_RIGHT_ARM_JOINTS), "partial planned-carrier"),
         (("base_y", "base_x", "base_yaw", *_RIGHT_ARM_JOINTS), "planned-carrier layout"),
-        (_RIGHT_ARM_JOINTS, "effective model contains no embedded-base axes"),
     ),
 )
 def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
@@ -1224,7 +1333,7 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
     )
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets(joint_ids)
-    plugin = _planned_carrier_plugin()
+    plugin = _mobile_curobo_plugin()
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1254,7 +1363,7 @@ def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
     )
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets()
-    plugin = _planned_carrier_plugin()
+    plugin = _mobile_curobo_plugin()
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,

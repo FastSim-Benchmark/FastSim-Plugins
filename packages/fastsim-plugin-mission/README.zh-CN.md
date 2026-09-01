@@ -246,8 +246,9 @@ waypoint 都保持 captured state，并在不提交控制的情况下记录成�
 或 pose plan，Mission 会严格 revalidate planning capture，把精确多帧手臂
 `ControlChunk` 与所得 one-shot `PlanningSubmissionHandle` 绑定，通过 scoped control
 session 提交并要求 controller convergence。frozen profile 不提交物理 base control。
-对于显式设置 `config.planned_carrier: true` 的 profile，Mission 也允许把完整
-manifest `(x, y, yaw)` carrier 作为 model 的有序前缀，并把底盘与其余 model axis 放进
+当 backend 的 effective model 自身把完整 manifest `(x, y, yaw)` carrier 作为有序前缀时，
+这些轴无需额外 Mission 权限开关即为 active。Mission 会把 captured 物理底盘重锚成
+cuRobo 请求中的 `(0, 0, 0)`，再把返回的 SE(2) 采样恢复为物理关节坐标，并把底盘与其余 model axis 放进
 同一个原子 `ControlTrack`。stale handoff evidence 只在固定界限内重试；其他 authority、alignment、trajectory
 或 control failure 均 fail closed。
 mobile-manipulation 与 navigation group 的重叠轴只支持在一个 Mission execution 内串行
@@ -260,8 +261,8 @@ whole-body profile 使用上述最终有效的原生十二轴 upper-body group�
 descriptor 精确一致。四个验收 profile 都保持 frozen carrier，且不下发任何物理 base
 control。G2 资产矩阵另外加载 `base_navigation.yml` 与
 `mobile_manipulation_left.yml` / `mobile_manipulation_right.yml`，分别暴露三轴活动底盘
-和十轴底盘加单臂 layout。只有 resource group 与 effective descriptor 精确一致且显式
-设置 `planned_carrier: true` 时，Mission 才接纳它们；部分、乱序、被锁定、非 SI 或非前缀
+和十轴底盘加单臂 layout。只有 resource group 与 backend effective descriptor 精确
+匹配时，Mission 才接纳它们；不再需要 `planned_carrier` 配置。部分、乱序、被锁定、非 SI 或非前缀
 carrier 均 fail closed。当前 production 路径也拒绝未经认证的 yaw branch 跨越与完整转圈，
 不声称支持通用 periodic projection。现有 `run.yaml` 仍是导航 demo，特意保持不变。当前 checkout 中的
 第三方 cuRobo 已在 Warp 1.13 兼容边界更新：旧的

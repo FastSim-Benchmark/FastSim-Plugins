@@ -92,13 +92,11 @@ def test_attached_object_sphere_budget_is_positive_exact_int() -> None:
         )
 
 
-def test_planned_carrier_is_an_explicit_boolean_opt_in() -> None:
+def test_planned_carrier_is_not_a_backend_configuration_option() -> None:
     source = {"robot_cfg": {"kinematics": {}}}
 
-    assert CuroboConfig(robot_config=source).planned_carrier is False
-    assert CuroboConfig(robot_config=source, planned_carrier=True).planned_carrier is True
     with pytest.raises(TypeError, match="planned_carrier"):
-        CuroboConfig(robot_config=source, planned_carrier=1)  # type: ignore[arg-type]
+        CuroboConfig(robot_config=source, planned_carrier=True)  # type: ignore[call-arg]
 
 
 def test_attachment_budget_overlays_declared_link_without_mutating_source(

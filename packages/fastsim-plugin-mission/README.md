@@ -314,10 +314,12 @@ plan, Mission strictly revalidates the planning capture, binds the exact
 multi-frame arm `ControlChunk` to the resulting one-shot
 `PlanningSubmissionHandle`, submits through the scoped control session, and
 requires controller convergence. Frozen profiles submit no physical base
-control. A profile with `config.planned_carrier: true` may instead include the
-complete manifest-declared `(x, y, yaw)` carrier as the ordered model prefix;
-Mission then submits that carrier and the remaining model axes in one atomic
-`ControlTrack`. Stale handoff evidence retries within the fixed
+control. When the backend's effective model itself includes the complete
+manifest-declared `(x, y, yaw)` carrier as its ordered prefix, those axes are
+active without a separate Mission permission switch. Mission rebases the
+cuRobo request so the captured physical base is `(0, 0, 0)`, restores returned
+SE(2) samples to physical joint coordinates, and submits the carrier and the
+remaining model axes in one atomic `ControlTrack`. Stale handoff evidence retries within the fixed
 bound; other authority, alignment, trajectory, or control failures fail closed.
 Overlapping mobile-manipulation and navigation groups are supported serially
 inside one Mission execution; a Run must not grant those aliased physical axes
@@ -335,8 +337,8 @@ The G2 asset matrix additionally loads `base_navigation.yml` and
 `mobile_manipulation_left.yml` / `mobile_manipulation_right.yml`. They expose
 active carrier layouts of three axes and carrier-plus-arm layouts of ten axes,
 respectively. Mission accepts either layout only when the selected resource
-group exactly matches the effective descriptor and `planned_carrier: true` is
-explicit. Partial, reordered, locked, non-SI, or non-prefix carrier layouts fail
+group exactly matches the backend's effective descriptor. Partial, reordered,
+locked, non-SI, or non-prefix carrier layouts fail
 closed. The current production path also rejects unauthenticated yaw branch
 crossings and complete turns; it does not claim generic periodic projection.
 The existing `run.yaml` remains the navigation demo and is intentionally

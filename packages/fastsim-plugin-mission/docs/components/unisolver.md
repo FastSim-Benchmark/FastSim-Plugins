@@ -134,9 +134,11 @@ claim general periodic-turn support for Mission runtime.
 
 Three additional G2 V2 files—`base_navigation.yml` and the left/right
 `mobile_manipulation` profiles—exercise active carrier axes. Mission admits
-these as arm-role profiles only with explicit `config.planned_carrier: true`, an
-exact target/model layout, and the complete SI `(x, y, yaw)` carrier as the
-ordered prefix. Carrier and non-carrier model axes are submitted in one atomic
+these as arm-role profiles when the backend's effective joint model exactly
+matches the target and contains the complete SI `(x, y, yaw)` carrier as the
+ordered prefix. No separate carrier-motion option exists. CuRobo sees the
+captured base as `(0, 0, 0)` and Mission restores its SE(2) output before
+carrier and non-carrier model axes are submitted in one atomic
 control track. Partial, locked, reordered, periodic-branch-crossing, or
 complete-turn carrier trajectories fail closed.
 

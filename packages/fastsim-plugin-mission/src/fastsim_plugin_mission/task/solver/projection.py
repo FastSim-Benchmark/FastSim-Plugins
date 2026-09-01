@@ -62,7 +62,6 @@ class ProjectionErrorCode(StrEnum):
     JOINT_LAYOUT_MISMATCH = "joint_layout_mismatch"
     REFERENCE_POSE_MISSING = "reference_pose_missing"
     INVALID_CAPABILITIES = "invalid_capabilities"
-    PLANNED_EXECUTION_UNSUPPORTED = "planned_execution_unsupported"
     PERIODIC_LIFT_REQUIRED = "periodic_lift_required"
     PERIODIC_LIFT_MISMATCH = "periodic_lift_mismatch"
     CARRIER_NOT_SETTLED = "carrier_not_settled"
@@ -92,10 +91,9 @@ class ProjectionError:
 
 @dataclass(frozen=True, slots=True)
 class ProjectionDefinition:
-    """Minimal planning semantics for one physical robot model."""
+    """Select the physical reference link used for solver coordinates."""
 
     reference_link: str
-    carrier_mode: CarrierMode = CarrierMode.FROZEN
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +102,6 @@ class ProjectionCapabilities:
 
     carrier_prefix_preserved: bool = False
     frozen_carrier_hold: bool = False
-    planned_carrier_execution: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +146,7 @@ class ProjectedPlanningState:
 class CompiledProjectionSpec:
     definition: ProjectionDefinition
     kind: ProjectionKind
+    carrier_mode: CarrierMode
     physical_model: PhysicalRobotModel
     model_token: PhysicalModelToken
     native_root_link: str
@@ -287,7 +285,6 @@ def _valid_projection_capabilities(
         isinstance(value, ProjectionCapabilities)
         and type(value.carrier_prefix_preserved) is bool
         and type(value.frozen_carrier_hold) is bool
-        and type(value.planned_carrier_execution) is bool
     )
 
 
@@ -419,6 +416,7 @@ def _transform_text(value: Transform) -> tuple[str, ...]:
 def _projection_spec_digest(
     definition: ProjectionDefinition,
     kind: ProjectionKind,
+    carrier_mode: CarrierMode,
     model_token: PhysicalModelToken,
     native_root_link: str,
     physical_joint_layout: tuple[str, ...],
@@ -434,7 +432,7 @@ def _projection_spec_digest(
     parts = (
         "robot-planning-projection-v1",
         definition.reference_link,
-        definition.carrier_mode.value,
+        carrier_mode.value,
         kind.value,
         model_token.model_id,
         _revision_text(model_token.revision),
@@ -573,11 +571,10 @@ def compile_projection(
     if (
         not isinstance(definition, ProjectionDefinition)
         or not _valid_name(definition.reference_link)
-        or not isinstance(definition.carrier_mode, CarrierMode)
     ):
         return _error(
             ProjectionErrorCode.INVALID_DEFINITION,
-            "projection definition requires a reference link and typed carrier mode",
+            "projection definition requires a reference link",
             "compile_projection",
         )
     model_result = validate_physical_robot_model(physical_model)
@@ -637,6 +634,7 @@ def compile_projection(
     )
     if not movable_path:
         kind = ProjectionKind.IDENTITY
+        carrier_mode = CarrierMode.FROZEN
         carrier_ids: tuple[str, ...] = ()
         carrier_neutral: tuple[float, ...] = ()
         carrier_signs: tuple[float, ...] = ()
@@ -658,22 +656,18 @@ def compile_projection(
             joint_id in solver_joint_layout for joint_id in carrier_ids
         )
         required_count = len(carrier_ids)
-        if (
-            definition.carrier_mode is CarrierMode.PLANNED
-            and carrier_count != required_count
-        ) or (
-            definition.carrier_mode is CarrierMode.FROZEN
-            and carrier_count not in (0, required_count)
-        ):
+        if carrier_count not in (0, required_count):
             return _error(
                 ProjectionErrorCode.INVALID_SOLVER_LAYOUT,
                 "solver layout must contain either the complete carrier group or none of it",
                 "compile_projection",
             )
+        carrier_mode = CarrierMode.PLANNED if carrier_count == required_count else CarrierMode.FROZEN
     carrier_path_ids = tuple(joint.joint_id for joint in path)
     digest = _projection_spec_digest(
         definition,
         kind,
+        carrier_mode,
         model.token,
         model.native_root_link,
         physical_layout,
@@ -690,6 +684,7 @@ def compile_projection(
         CompiledProjectionSpec(
             definition=definition,
             kind=kind,
+            carrier_mode=carrier_mode,
             physical_model=model,
             model_token=model.token,
             native_root_link=model.native_root_link,
@@ -980,7 +975,7 @@ def _selected_yaw_position(
     if (
         joint_model.periodicity.reported_as
         is PhysicalJointPositionReporting.WRAPPED
-        and spec.definition.carrier_mode is CarrierMode.PLANNED
+        and spec.carrier_mode is CarrierMode.PLANNED
         and lift is None
     ):
         return _error(
@@ -1057,7 +1052,7 @@ def _projected_derivative_values(
     physical_derivative_by_joint: dict[str, float | None],
 ) -> tuple[float | None, ...]:
     carrier_derivative_by_joint: dict[str, float | None] = {}
-    if spec.definition.carrier_mode is CarrierMode.FROZEN:
+    if spec.carrier_mode is CarrierMode.FROZEN:
         carrier_derivative_by_joint = {
             joint_id: 0.0 for joint_id in spec.carrier_joint_ids
         }
@@ -1132,17 +1127,6 @@ def project_robot_state(
             request_id=request_id,
             robot_instance_id=robot_instance_id,
         )
-    if (
-        compiled.definition.carrier_mode is CarrierMode.PLANNED
-        and not capabilities.planned_carrier_execution
-    ):
-        return _error(
-            ProjectionErrorCode.PLANNED_EXECUTION_UNSUPPORTED,
-            "planned carrier projection requires atomic carrier execution capability",
-            "project_robot_state",
-            request_id=request_id,
-            robot_instance_id=robot_instance_id,
-        )
     if not _snapshot_basis_valid(snapshot):
         return _error(
             ProjectionErrorCode.SNAPSHOT_INVALID,
@@ -1208,7 +1192,7 @@ def project_robot_state(
             pass
     state_by_joint = {joint.joint_id: joint for joint in valid_state.joints}
     if (
-        compiled.definition.carrier_mode is CarrierMode.FROZEN
+        compiled.carrier_mode is CarrierMode.FROZEN
         and compiled.carrier_joint_ids
         and not _carrier_is_settled(compiled, state_by_joint)
     ):
@@ -1567,7 +1551,7 @@ def _validated_context(
             if joint.joint_id == spec.yaw_joint_id
         )
         yaw_branch_valid = (
-            spec.definition.carrier_mode is CarrierMode.FROZEN
+            spec.carrier_mode is CarrierMode.FROZEN
             and yaw_model.periodicity.reported_as
             is PhysicalJointPositionReporting.WRAPPED
         )
@@ -1964,7 +1948,7 @@ def _restore_position_rows(
     )
     if (
         spec.kind is ProjectionKind.PLANAR_SE2
-        and spec.definition.carrier_mode is CarrierMode.PLANNED
+        and spec.carrier_mode is CarrierMode.PLANNED
     ):
         carrier_solver_indices = tuple(
             solver_index[joint_id] for joint_id in spec.carrier_joint_ids
@@ -1992,7 +1976,7 @@ def _restore_position_rows(
                 physical_row[physical_index[joint_id]] = solver_row[index]
         if (
             spec.kind is ProjectionKind.PLANAR_SE2
-            and spec.definition.carrier_mode is CarrierMode.PLANNED
+            and spec.carrier_mode is CarrierMode.PLANNED
         ):
             solver_carrier = tuple(
                 solver_row[index] for index in carrier_solver_indices
@@ -2029,7 +2013,7 @@ def _restore_derivative_rows(
     carrier_set = set(spec.carrier_joint_ids)
     if (
         spec.kind is ProjectionKind.PLANAR_SE2
-        and spec.definition.carrier_mode is CarrierMode.PLANNED
+        and spec.carrier_mode is CarrierMode.PLANNED
     ):
         carrier_solver_indices = tuple(
             solver_index[joint_id] for joint_id in spec.carrier_joint_ids
@@ -2150,17 +2134,6 @@ def restore_trajectory(
             request_id=valid_context.request_id,
             robot_instance_id=valid_context.robot_instance_id,
         )
-    if (
-        compiled.definition.carrier_mode is CarrierMode.PLANNED
-        and not capabilities.planned_carrier_execution
-    ):
-        return _error(
-            ProjectionErrorCode.PLANNED_EXECUTION_UNSUPPORTED,
-            "planned carrier restore requires atomic carrier execution capability",
-            "restore_trajectory",
-            request_id=valid_context.request_id,
-            robot_instance_id=valid_context.robot_instance_id,
-        )
     trajectory_result = _validated_trajectory(trajectory, valid_context)
     match trajectory_result:
         case Err(error):
@@ -2168,7 +2141,7 @@ def restore_trajectory(
         case Ok(valid_trajectory):
             pass
     if (
-        compiled.definition.carrier_mode is CarrierMode.FROZEN
+        compiled.carrier_mode is CarrierMode.FROZEN
         and not _frozen_carrier_unchanged(compiled, valid_trajectory)
     ):
         return _error(
@@ -2187,7 +2160,7 @@ def restore_trajectory(
     solver_positions = valid_trajectory.position
     if (
         compiled.kind is ProjectionKind.PLANAR_SE2
-        and compiled.definition.carrier_mode is CarrierMode.PLANNED
+        and compiled.carrier_mode is CarrierMode.PLANNED
         and compiled.yaw_joint_id is not None
         and compiled.yaw_period is not None
     ):
