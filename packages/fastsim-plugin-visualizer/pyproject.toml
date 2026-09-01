@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-visualizer"
-version = "0.1.1"
+version = "0.1.2"
 description = "Native overlays and live visual diagnostics for FastSim"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
-dependencies = ["fastsim>=0.1.0a19,<0.2"]
+dependencies = ["fastsim>=0.1.0a26,<0.2"]
 
 [project.optional-dependencies]
 web = ["fastapi>=0.115,<1", "pillow>=10,<13", "uvicorn>=0.30,<1"]

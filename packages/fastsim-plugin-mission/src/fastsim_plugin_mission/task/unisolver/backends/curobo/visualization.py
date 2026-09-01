@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Protocol, TypeVar
 
 from fastsim_plugin_mission.curobo_fastsim import (
     VisualizationEventRecord,
+    VisualizationMeshResource,
+    VisualizationMeshStyle,
     VisualizationMetricRecord,
     VisualizationPrimitive,
     VisualizationPublishResult,
     lines,
+    mesh_instances,
+    mesh_resource,
     poses,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
@@ -24,6 +30,8 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     AlignmentSample,
     PairedTriangleWitness,
     RenderLayer,
+    WorldCollisionSphere,
+    WorldMeshProjection,
     alignment_render_data,
 )
 
@@ -43,6 +51,16 @@ _TRIANGLE_ENCODING_VERSION = 1
 _SAMPLING_STRATEGY = "diagnostics-complete-paired-triangle-midpoint-strata-v2"
 _SAMPLING_FORMULA = "floor((2*i+1)*T/(2*q)); each triangle expands to 3 ordered edges"
 _ValueT = TypeVar("_ValueT")
+_IDENTITY_XYZW = (0.0, 0.0, 0.0, 1.0)
+_UNIT_SCALE = (1.0, 1.0, 1.0)
+_MESH_PALETTE = (
+    (0.18, 0.58, 0.96, 0.52),
+    (0.20, 0.82, 0.48, 0.52),
+    (0.96, 0.58, 0.16, 0.52),
+    (0.70, 0.35, 0.94, 0.52),
+    (0.12, 0.78, 0.82, 0.52),
+    (0.94, 0.30, 0.38, 0.52),
+)
 
 
 class _Digest(Protocol):
@@ -56,6 +74,7 @@ class AlignmentVisualizationSink(Protocol):
         self,
         primitives: Sequence[VisualizationPrimitive],
         *,
+        mesh_resources: Sequence[VisualizationMeshResource] = (),
         event_id: str | None = None,
         expected_generation: int | None = None,
         deadline_s: float | None = None,
@@ -108,6 +127,12 @@ class _RenderSelection:
     @property
     def sampled(self) -> bool:
         return self.source_segment_counts != self.published_segment_counts
+
+
+@dataclass(frozen=True, slots=True)
+class _FilledCuroboWorld:
+    primitives: tuple[VisualizationPrimitive, ...]
+    resources: tuple[VisualizationMeshResource, ...]
 
 
 def publish_alignment_visualization(
@@ -249,10 +274,20 @@ def publish_alignment_snapshot(
                     },
                 )
             )
+    filled_world = _filled_curobo_world(
+        sample.curobo.obstacle_meshes,
+        sample.curobo.collision_spheres,
+        () if sample.curobo.attached_spheres is None else sample.curobo.attached_spheres.world_spheres,
+        token=token,
+        group=group,
+        world_frame_id=render.world_frame_id,
+    )
+    primitives.extend(filled_world.primitives)
     if not primitives:
         raise ValueError("alignment visualization produced no public primitives")
     published = sink.publish(
         tuple(primitives),
+        mesh_resources=filled_world.resources,
         event_id=f"curobo.alignment.render.{token}",
         expected_generation=expected_generation,
         deadline_s=deadline_s,
@@ -324,6 +359,143 @@ def publish_alignment_transition(
         severity=payload.severity,
         metadata=dict(payload.fields),
     )
+
+
+def _filled_curobo_world(
+    obstacle_meshes: tuple[WorldMeshProjection, ...],
+    collision_spheres: tuple[WorldCollisionSphere, ...],
+    attached_spheres: tuple[WorldCollisionSphere, ...],
+    *,
+    token: str,
+    group: str,
+    world_frame_id: str,
+) -> _FilledCuroboWorld:
+    """Build the old cuRobo-world visual language from loaded-checker facts."""
+
+    primitives: list[VisualizationPrimitive] = []
+    resources: list[VisualizationMeshResource] = []
+    mesh_groups: list[list[WorldMeshProjection]] = [[] for _ in _MESH_PALETTE]
+    for mesh in obstacle_meshes:
+        palette_index = hashlib.sha256(mesh.geometry_id.encode("utf-8")).digest()[0] % len(_MESH_PALETTE)
+        mesh_groups[palette_index].append(mesh)
+    for palette_index, meshes in enumerate(mesh_groups):
+        if not meshes:
+            continue
+        resource = _merged_world_mesh_resource(tuple(meshes), palette_index)
+        resources.append(resource)
+        primitives.append(
+            mesh_instances(
+                f"world_mesh_{token}_{palette_index}",
+                resource.resource_id,
+                (((0.0, 0.0, 0.0), _IDENTITY_XYZW, _UNIT_SCALE),),
+                style=VisualizationMeshStyle.SOLID,
+                layer="curobo_world.obstacles",
+                group=group,
+                frame_id=world_frame_id,
+                color_rgba=_MESH_PALETTE[palette_index],
+                source="mission",
+                metadata={
+                    "source": "curobo_loaded_collision_checker",
+                    "world_frame_id": world_frame_id,
+                    "geometry_ids": tuple(mesh.geometry_id for mesh in meshes),
+                    "mesh_count": len(meshes),
+                },
+            )
+        )
+    sphere_resource = None
+    for name, spheres, color in (
+        ("robot_spheres", collision_spheres, (0.20, 1.0, 0.30, 0.42)),
+        ("attached_spheres", attached_spheres, (1.0, 0.62, 0.12, 0.48)),
+    ):
+        if not spheres:
+            continue
+        if sphere_resource is None:
+            sphere_resource = _unit_sphere_resource()
+            resources.append(sphere_resource)
+        primitives.append(
+            mesh_instances(
+                f"{name}_{token}",
+                sphere_resource.resource_id,
+                tuple(
+                    (
+                        sphere.center_world_m,
+                        _IDENTITY_XYZW,
+                        (sphere.radius_m, sphere.radius_m, sphere.radius_m),
+                    )
+                    for sphere in spheres
+                ),
+                style=VisualizationMeshStyle.SOLID,
+                layer=f"curobo_world.{name}",
+                group=group,
+                frame_id=world_frame_id,
+                color_rgba=color,
+                source="mission",
+                metadata={
+                    "source": "curobo_loaded_collision_checker",
+                    "world_frame_id": world_frame_id,
+                    "sphere_count": len(spheres),
+                },
+            )
+        )
+    return _FilledCuroboWorld(tuple(primitives), tuple(resources))
+
+
+def _merged_world_mesh_resource(
+    meshes: tuple[WorldMeshProjection, ...],
+    palette_index: int,
+) -> VisualizationMeshResource:
+    digest = hashlib.sha256(b"fastsim-curobo-world-visual-mesh-v1\0")
+    vertices: list[tuple[float, float, float]] = []
+    triangles: list[tuple[int, int, int]] = []
+    for mesh in meshes:
+        digest.update(mesh.geometry_id.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(mesh.content_sha256.encode("ascii"))
+        offset = len(vertices)
+        vertices.extend(mesh.vertices_world_m)
+        triangles.extend(
+            (triangle[0] + offset, triangle[1] + offset, triangle[2] + offset)
+            for triangle in mesh.triangles
+        )
+    resource_id = f"curobo_world.palette_{palette_index}.{digest.hexdigest()[:24]}"
+    return mesh_resource(resource_id, vertices, triangles)
+
+
+@lru_cache(maxsize=1)
+def _unit_sphere_resource() -> VisualizationMeshResource:
+    latitude_segments = 12
+    longitude_segments = 24
+    vertices: list[tuple[float, float, float]] = [(0.0, 0.0, 1.0)]
+    for latitude in range(1, latitude_segments):
+        theta = math.pi * latitude / latitude_segments
+        sin_theta = math.sin(theta)
+        cos_theta = math.cos(theta)
+        vertices.extend(
+            (
+                sin_theta * math.cos(2.0 * math.pi * longitude / longitude_segments),
+                sin_theta * math.sin(2.0 * math.pi * longitude / longitude_segments),
+                cos_theta,
+            )
+            for longitude in range(longitude_segments)
+        )
+    bottom = len(vertices)
+    vertices.append((0.0, 0.0, -1.0))
+    triangles: list[tuple[int, int, int]] = []
+    for longitude in range(longitude_segments):
+        following = (longitude + 1) % longitude_segments
+        triangles.append((0, 1 + longitude, 1 + following))
+    for latitude in range(latitude_segments - 2):
+        first = 1 + latitude * longitude_segments
+        following_ring = first + longitude_segments
+        for longitude in range(longitude_segments):
+            following = (longitude + 1) % longitude_segments
+            triangles.append((first + longitude, following_ring + longitude, following_ring + following))
+            triangles.append((first + longitude, following_ring + following, first + following))
+    final_ring = 1 + (latitude_segments - 2) * longitude_segments
+    for longitude in range(longitude_segments):
+        following = (longitude + 1) % longitude_segments
+        triangles.append((final_ring + longitude, bottom, final_ring + following))
+    return mesh_resource("curobo_world.unit_sphere.v1", vertices, triangles)
 
 
 def _select_render_layers(render: AlignmentRenderData) -> _RenderSelection:

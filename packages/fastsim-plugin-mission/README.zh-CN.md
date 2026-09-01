@@ -540,7 +540,7 @@ Core planner grant。
 
 ## 安装与验证
 
-使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a21,<0.2` 与 Producer Kit
+使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a26,<0.2` 与 Producer Kit
 `>=0.2.8,<0.3`：
 
 ```bash

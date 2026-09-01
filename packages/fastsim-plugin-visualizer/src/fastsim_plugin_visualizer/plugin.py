@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import time
 from collections.abc import Mapping
@@ -12,13 +13,24 @@ from typing import Any, cast
 
 from fastsim.api.geometry import (
     GeometryCatalogEntry,
+    GeometryDType,
     InlineBox,
     InlineCapsule,
     InlineCompound,
     InlineCylinder,
     InlineSphere,
+    MeshResourceSchema,
 )
-from fastsim.api.visualization import boxes, labels, lines, poses
+from fastsim.api.visualization import (
+    VisualizationMeshResource,
+    VisualizationMeshStyle,
+    boxes,
+    labels,
+    lines,
+    mesh_instances,
+    mesh_resource,
+    poses,
+)
 from fastsim.control import ControlAuditKind
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
 
@@ -52,6 +64,10 @@ class VisualizerPlugin:
         self._visualization: object | None = None
         self._geometry_items = 0
         self._dropped_geometry_items = 0
+        self._geometry_mesh_resources: dict[
+            str,
+            tuple[str, VisualizationMeshResource],
+        ] = {}
         self._last_error: str | None = None
         self._web: Any | None = None
         self._last_commands: dict[tuple[str, str], tuple[float, str]] = {}
@@ -130,7 +146,7 @@ class VisualizerPlugin:
             self._services["scene.geometry"] = context.services.require("scene.geometry")
         self._capture()
         if self._config.native.planning_geometry:
-            self._publish_geometry()
+            await self._publish_geometry()
         if self._config.web.enabled:
             from .web import VisualizerWebServer
 
@@ -220,7 +236,7 @@ class VisualizerPlugin:
         while True:
             await asyncio.sleep(interval)
             try:
-                self._publish_geometry()
+                await self._publish_geometry()
             except Exception as error:
                 self._last_error = f"planning geometry visualization failed: {type(error).__name__}: {error}"
 
@@ -482,13 +498,18 @@ class VisualizerPlugin:
             metadata={"publisher": publisher, "topic": topic},
         )
 
-    def _publish_geometry(self) -> None:
+    async def _publish_geometry(self) -> None:
         geometry = self._services["scene.geometry"]
         catalog = geometry.catalog()
         transforms = geometry.transforms()
         entries = {item.geometry_id: item for item in catalog.entries}
         box_values: list[tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]] = []
         pose_values: list[tuple[tuple[float, ...], tuple[float, ...]]] = []
+        mesh_values: dict[
+            str,
+            list[tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]],
+        ] = {}
+        mesh_resources: dict[str, VisualizationMeshResource] = {}
         maximum = self._config.native.max_geometry_items
         visible = transforms.transforms[:maximum]
         self._geometry_items = len(visible)
@@ -500,7 +521,13 @@ class VisualizerPlugin:
             if entry is None:
                 continue
             dimensions = _box_dimensions(entry)
-            if dimensions is None:
+            if entry.resource_id is not None:
+                resource = await self._mesh_resource(geometry, entry)
+                mesh_resources[resource.resource_id] = resource
+                mesh_values.setdefault(resource.resource_id, []).append(
+                    (transform.world_pose.xyz_m, transform.world_pose.quat_xyzw, entry.scale_xyz)
+                )
+            elif dimensions is None:
                 pose_values.append((transform.world_pose.xyz_m, transform.world_pose.quat_xyzw))
             else:
                 box_values.append((transform.world_pose.xyz_m, dimensions, transform.world_pose.quat_xyzw))
@@ -517,9 +544,57 @@ class VisualizerPlugin:
             primitives.append(
                 poses("resource_geometry_frames", pose_values, group="resource_frames", size=0.08, **common)
             )
+        for resource_id, values in sorted(mesh_values.items()):
+            token = hashlib.sha256(resource_id.encode("utf-8")).hexdigest()[:20]
+            primitives.append(
+                mesh_instances(
+                    f"collision_mesh_{token}",
+                    resource_id,
+                    tuple(values),
+                    style=VisualizationMeshStyle.SOLID_WITH_EDGES,
+                    group="collision_meshes",
+                    size=0.001,
+                    **common,
+                )
+            )
         self._services["visualization"].clear(layer="planning_geometry")
         if primitives:
-            self._services["visualization"].publish(tuple(primitives), event_id="visualizer.geometry")
+            self._services["visualization"].publish(
+                tuple(primitives),
+                mesh_resources=tuple(mesh_resources[key] for key in sorted(mesh_resources)),
+                event_id="visualizer.geometry",
+            )
+
+    async def _mesh_resource(self, geometry: object, entry: GeometryCatalogEntry) -> VisualizationMeshResource:
+        assert entry.resource_id is not None
+        assert entry.sha256 is not None
+        cached = self._geometry_mesh_resources.get(entry.resource_id)
+        if cached is not None and cached[0] == entry.sha256:
+            return cached[1]
+        lease = await cast(Any, geometry).resolve(entry.geometry_id, entry.representation)
+        try:
+            descriptor = lease.descriptor
+            schema = descriptor.schema
+            if type(schema) is not MeshResourceSchema:
+                raise PluginContractError(
+                    f"planning geometry {entry.geometry_id!r} does not expose a mesh resource schema"
+                )
+            payload = bytearray()
+            offset = 0
+            while offset < descriptor.byte_size:
+                chunk = lease.read(offset)
+                if not chunk:
+                    raise PluginContractError(
+                        f"planning geometry {entry.geometry_id!r} returned an incomplete mesh resource"
+                    )
+                payload.extend(chunk)
+                offset += len(chunk)
+            resource = _decode_mesh_resource(entry.resource_id, schema, bytes(payload))
+        finally:
+            lease.close()
+        self._geometry_mesh_resources[entry.resource_id] = (entry.sha256, resource)
+        return resource
+
     def _layer_visible(self, layer: str) -> bool:
         web = self._web
         return web is None or web.is_layer_visible(layer)
@@ -545,6 +620,43 @@ def _box_dimensions(entry: GeometryCatalogEntry) -> tuple[float, float, float] |
     else:
         return None
     return cast(tuple[float, float, float], tuple(value * factor for value, factor in zip(raw, scale, strict=True)))
+
+
+def _decode_mesh_resource(
+    resource_id: str,
+    schema: MeshResourceSchema,
+    payload: bytes,
+) -> VisualizationMeshResource:
+    import numpy as np
+
+    if len(payload) != schema.decoded_byte_size:
+        raise PluginContractError("planning geometry mesh bytes differ from the declared schema")
+    dtype_names = {
+        GeometryDType.FLOAT32: "<f4",
+        GeometryDType.FLOAT64: "<f8",
+        GeometryDType.UINT16: "<u2",
+        GeometryDType.UINT32: "<u4",
+        GeometryDType.UINT64: "<u8",
+    }
+    vertex_dtype = dtype_names.get(schema.vertex_dtype)
+    index_dtype = dtype_names.get(schema.index_dtype)
+    if vertex_dtype is None or index_dtype is None:
+        raise PluginContractError("planning geometry mesh uses an unsupported numeric layout")
+    vertices_array = np.frombuffer(
+        payload,
+        dtype=vertex_dtype,
+        count=schema.vertex_shape[0] * 3,
+        offset=0,
+    ).reshape(schema.vertex_shape)
+    indices_array = np.frombuffer(
+        payload,
+        dtype=index_dtype,
+        count=schema.index_shape[0] * 3,
+        offset=schema.index_byte_offset,
+    ).reshape(schema.index_shape)
+    vertices = tuple(tuple(float(value) for value in row) for row in vertices_array)
+    triangles = tuple(tuple(int(value) for value in row) for row in indices_array)
+    return mesh_resource(resource_id, vertices, triangles)
 
 
 def _bounded_visualization_snapshot(

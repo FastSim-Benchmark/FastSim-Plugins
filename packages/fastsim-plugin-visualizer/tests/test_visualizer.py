@@ -9,10 +9,12 @@ import pytest
 from fastsim.api.geometry import (
     CollisionFilterMetadata,
     GeometryCatalogEntry,
+    GeometryDType,
     GeometryMotionClass,
     GeometryPurpose,
     GeometryRepresentation,
     InlineBox,
+    MeshResourceSchema,
 )
 from fastsim.api.scene import Pose
 from fastsim.control import ControlAuditKind
@@ -31,12 +33,14 @@ class VisualizationService:
         self.published: list[tuple[object, ...]] = []
         self.cleared: list[dict[str, object]] = []
         self.metrics: list[tuple[str, dict[str, float], dict[str, object]]] = []
+        self.publish_options: list[dict[str, object]] = []
 
     def snapshot(self) -> object:
         return SimpleNamespace(active_primitives=(), metric_samples=(), events=())
 
     def publish(self, values: tuple[object, ...], **kwargs: object) -> object:
         self.published.append(values)
+        self.publish_options.append(dict(kwargs))
         return SimpleNamespace(accepted_count=len(values))
 
     def clear(self, **kwargs: object) -> object:
@@ -79,6 +83,59 @@ class GeometryService:
         return self._transforms
 
 
+class MeshGeometryService:
+    service_id = "fastsim.scene.geometry@2"
+
+    def __init__(self) -> None:
+        schema = MeshResourceSchema(
+            GeometryDType.FLOAT32,
+            (3, 3),
+            GeometryDType.UINT32,
+            (1, 3),
+        )
+        vertices = np.asarray(((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), dtype="<f4")
+        indices = np.asarray(((0, 1, 2),), dtype="<u4")
+        self.payload = vertices.tobytes() + indices.tobytes()
+        self.schema = schema
+        self.closed = False
+        entry = SimpleNamespace(
+            geometry_id="object/mesh/collision",
+            resource_id="resource.object_mesh",
+            sha256="d" * 64,
+            representation=GeometryRepresentation.TRIANGLE_MESH,
+            scale_xyz=(0.5, 0.75, 1.25),
+            inline=None,
+        )
+        transform = SimpleNamespace(
+            geometry_id=entry.geometry_id,
+            world_pose=Pose("world", (1.0, 2.0, 3.0), (0.0, 0.0, 0.0, 1.0)),
+        )
+        self._catalog = SimpleNamespace(entries=(entry,))
+        self._transforms = SimpleNamespace(world_frame_id="world", transforms=(transform,))
+
+    def catalog(self) -> object:
+        return self._catalog
+
+    def transforms(self) -> object:
+        return self._transforms
+
+    async def resolve(self, geometry_id: str, representation: object) -> object:
+        assert geometry_id == "object/mesh/collision"
+        assert representation is GeometryRepresentation.TRIANGLE_MESH
+        owner = self
+
+        class Lease:
+            descriptor = SimpleNamespace(schema=owner.schema, byte_size=len(owner.payload))
+
+            def read(self, offset: int = 0, length: int | None = None) -> bytes:
+                return owner.payload[offset:] if length is None else owner.payload[offset : offset + length]
+
+            def close(self) -> None:
+                owner.closed = True
+
+        return Lease()
+
+
 @dataclass(frozen=True)
 class _VisualizationSnapshot:
     metric_samples: tuple[object, ...]
@@ -89,7 +146,7 @@ def _binding(config: dict[str, object]) -> PluginBinding:
     component = freeze(
         {
             "identity": "plugin://fastsim/visualizer",
-            "version": "0.1.1",
+            "version": "0.1.2",
             "variant": "*",
             "manifest_sha256": "b" * 64,
         }
@@ -237,6 +294,25 @@ async def test_planning_geometry_publishes_native_box_overlay() -> None:
     assert primitive.group == "collision"
     assert primitive.primitive_id == "collision_boxes"
     assert plugin.status.geometry_items == 1
+
+
+@pytest.mark.asyncio
+async def test_planning_mesh_geometry_publishes_filled_cached_resource_instances() -> None:
+    binding = _binding(_config(enabled=True, planning_geometry=True))
+    visualization = VisualizationService()
+    geometry = MeshGeometryService()
+    services = PluginServices({"visualization": visualization, "scene.geometry": geometry})
+    plugin = VisualizerPlugin(binding)
+
+    await plugin.prepare(PluginRuntimeContext("run-1", "c" * 64, binding, services))
+
+    assert geometry.closed
+    primitive = visualization.published[0][0]
+    assert primitive.kind.value == "mesh_instance"
+    assert primitive.geometry_m.values[7:10] == (0.5, 0.75, 1.25)
+    resources = visualization.publish_options[0]["mesh_resources"]
+    assert len(resources) == 1
+    assert resources[0].triangle_count == 1
 
 
 @pytest.mark.asyncio

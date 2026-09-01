@@ -1,0 +1,99 @@
+schema: fastsim-component/2
+id: plugin://fastsim/visualizer
+version: 0.1.1
+kind: plugin
+capabilities: []
+defaults:
+  enabled: false
+  native:
+    enabled: true
+    planning_geometry: false
+    geometry_update_hz: 2.0
+    max_geometry_items: 2000
+    geometry_color_rgba: [0.12, 0.72, 1.0, 0.35]
+  telemetry:
+    enabled: true
+    sample_hz: 10.0
+    history_seconds: 600.0
+    max_series: 256
+  web:
+    enabled: false
+    host: 127.0.0.1
+    port: 8030
+    update_hz: 10.0
+    cameras: {}
+    camera_mode: explicit
+    jpeg_quality: 88
+semantics:
+  plugin:
+    role: interface
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-visualizer
+      distribution_version: 0.1.1
+      entry_point: fastsim.visualizer
+      value: fastsim_plugin_visualizer.factory:plugin_factory
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    services:
+      required: [visualization]
+      optional:
+        - control.audit
+        - event.subscribe
+        - observations
+        - run.lifecycle
+        - scene.geometry
+        - scene.query
+    observation_demand:
+      selectors: [web.cameras.*]
+      expansion:
+        selector: web.camera_mode
+        values: {explicit: none}
+config_schema:
+  type: object
+  properties:
+    enabled: {type: boolean}
+    native:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        planning_geometry: {type: boolean}
+        geometry_update_hz: {type: number, minimum: 0.1, maximum: 60.0}
+        max_geometry_items: {type: integer, minimum: 1, maximum: 100000}
+        geometry_color_rgba:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: {type: number, minimum: 0.0, maximum: 1.0}
+      required: [enabled, planning_geometry, geometry_update_hz, max_geometry_items, geometry_color_rgba]
+      additionalProperties: false
+    telemetry:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        sample_hz: {type: number, minimum: 0.1, maximum: 120.0}
+        history_seconds: {type: number, minimum: 0.1, maximum: 86400.0}
+        max_series: {type: integer, minimum: 1, maximum: 4096}
+      required: [enabled, sample_hz, history_seconds, max_series]
+      additionalProperties: false
+    web:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        host: {type: string}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        update_hz: {type: number, minimum: 0.1, maximum: 60.0}
+        cameras:
+          type: object
+          additionalProperties: {type: string}
+        camera_mode: {type: string, enum: [explicit]}
+        jpeg_quality: {type: integer, minimum: 40, maximum: 95}
+        operator_url: {type: string}
+      required: [enabled, host, port, update_hz, cameras, camera_mode, jpeg_quality]
+      additionalProperties: false
+  required: [enabled, native, telemetry, web]
+  additionalProperties: false
+variants:
+  "*": {}

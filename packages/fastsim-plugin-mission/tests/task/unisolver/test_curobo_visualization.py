@@ -9,6 +9,7 @@ from typing import Protocol
 import pytest
 from fastsim.api.visualization import (
     VisualizationEventRecord,
+    VisualizationMeshResource,
     VisualizationMetricRecord,
     VisualizationPrimitive,
     VisualizationPublishResult,
@@ -50,6 +51,7 @@ class _Digest(Protocol):
 class _Sink:
     def __init__(self) -> None:
         self.primitives: tuple[VisualizationPrimitive, ...] = ()
+        self.mesh_resources: tuple[VisualizationMeshResource, ...] = ()
         self.metrics: list[tuple[str, Mapping[str, float], Mapping[str, object]]] = []
         self.events: list[tuple[str, str, str, str, Mapping[str, object]]] = []
 
@@ -57,11 +59,13 @@ class _Sink:
         self,
         primitives: Sequence[VisualizationPrimitive],
         *,
+        mesh_resources: Sequence[VisualizationMeshResource] = (),
         event_id: str | None = None,
         expected_generation: int | None = None,
         deadline_s: float | None = None,
     ) -> VisualizationPublishResult:
         self.primitives = tuple(primitives)
+        self.mesh_resources = tuple(mesh_resources)
         return VisualizationPublishResult(
             "run",
             1,
@@ -124,11 +128,13 @@ class _DroppingSink(_Sink):
         self,
         primitives: Sequence[VisualizationPrimitive],
         *,
+        mesh_resources: Sequence[VisualizationMeshResource] = (),
         event_id: str | None = None,
         expected_generation: int | None = None,
         deadline_s: float | None = None,
     ) -> VisualizationPublishResult:
         self.primitives = tuple(primitives)
+        self.mesh_resources = tuple(mesh_resources)
         return VisualizationPublishResult(
             "run",
             1,
@@ -305,6 +311,16 @@ def test_publish_alignment_visualization_uses_world_layers_metrics_and_alarm() -
         "curobo_alignment.curobo_obstacles",
         "curobo_alignment.curobo_spheres",
         "curobo_alignment.link_errors",
+        "curobo_world.obstacles",
+        "curobo_world.robot_spheres",
+    }
+    assert {resource.resource_id for resource in sink.mesh_resources} == {
+        next(
+            primitive.mesh_resource_id
+            for primitive in sink.primitives
+            if primitive.layer == "curobo_world.obstacles"
+        ),
+        "curobo_world.unit_sphere.v1",
     }
     assert result.publish.accepted_count == len(sink.primitives)
     assert sink.metrics[0][0] == "mission.curobo.alignment"
@@ -523,7 +539,8 @@ def test_public_surface_payload_digests_and_frame_roles_close_actual_geometry() 
         primitive.metadata["chunk_segment_count"]
         == sum(len(environment) for environment in primitive.geometry_m.nested())
         for primitive in sink.primitives
-        if primitive.layer != "curobo_alignment.frames"
+        if primitive.layer.startswith("curobo_alignment.")
+        and primitive.layer != "curobo_alignment.frames"
     )
 
 

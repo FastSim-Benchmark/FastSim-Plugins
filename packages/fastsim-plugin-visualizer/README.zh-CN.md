@@ -12,7 +12,7 @@
 
 ## 安装
 
-先安装 FastSim Core `0.1.0a19` 或兼容的后续 `0.1.x` 版本：
+先安装 FastSim Core `0.1.0a26` 或兼容的后续 `0.1.x` 版本：
 
 ```bash
 python -m pip install ./packages/fastsim-plugin-visualizer

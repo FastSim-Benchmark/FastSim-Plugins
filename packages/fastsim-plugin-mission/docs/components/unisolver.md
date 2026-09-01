@@ -252,7 +252,7 @@ Install Mission with the native navigation solver, for either a regular or an
 editable installation:
 
 ```bash
-python -m pip install 'fastsim-plugin-mission[navigation]==0.1.15'
+python -m pip install 'fastsim-plugin-mission[navigation]==0.1.16'
 python -m pip install -e '.[navigation]'
 ```
 

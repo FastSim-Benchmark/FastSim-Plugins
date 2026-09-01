@@ -14,7 +14,7 @@ geometry, or add a tick callback.
 
 ## Installation
 
-Install FastSim Core `0.1.0a19` or a compatible later `0.1.x` build first:
+Install FastSim Core `0.1.0a26` or a compatible later `0.1.x` build first:
 
 ```bash
 python -m pip install ./packages/fastsim-plugin-visualizer

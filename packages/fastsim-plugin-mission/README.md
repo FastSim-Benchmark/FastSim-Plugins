@@ -652,7 +652,7 @@ unchanged and does not depend on a Core planner grant.
 
 ## Install and verify
 
-Use Python 3.11 or 3.12 with FastSim `>=0.1.0a21,<0.2` and Producer Kit
+Use Python 3.11 or 3.12 with FastSim `>=0.1.0a26,<0.2` and Producer Kit
 `>=0.2.8,<0.3`:
 
 ```bash
