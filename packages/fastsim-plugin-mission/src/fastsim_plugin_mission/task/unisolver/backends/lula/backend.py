@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from threading import RLock
 from typing import Any
 
+from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
 from fastsim_plugin_mission.task.unisolver.arm.types import (
     BatchIkRequest,
     BatchIkResult,
@@ -13,15 +15,25 @@ from fastsim_plugin_mission.task.unisolver.arm.types import (
     IkRequest,
     IkResult,
     IkSolution,
+    JointPlanRequest,
+    JointTrajectory,
+    MotionPlanResult,
     PlanStatus,
+    PosePlanRequest,
 )
 from fastsim_plugin_mission.task.unisolver.backends.lula.bindings import (
     LulaBindings,
     load_lula_bindings,
 )
 from fastsim_plugin_mission.task.unisolver.backends.lula.config import LulaConfig
+from fastsim_plugin_mission.task.unisolver.core.attachments import (
+    ArmContextError,
+    ArmContextErrorCode,
+)
 from fastsim_plugin_mission.task.unisolver.core.capabilities import Capability, SolverDescriptor
+from fastsim_plugin_mission.task.unisolver.core.frames import FrameId
 from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, RobotRootState
+from fastsim_plugin_mission.task.unisolver.core.result import Err, Ok, Result
 
 
 def _vector(value: Any) -> tuple[float, ...]:
@@ -68,7 +80,7 @@ def _aligned_values(
 
 
 class LulaBackend:
-    """Isaac Sim Lula adapter for collision-free IK and FK.
+    """Isaac Sim Lula adapter for IK/FK and smooth task-space trajectories.
 
     The adapter owns no USD prim or Articulation. Robot topology comes only
     from the configured Lula robot-description YAML and URDF files.
@@ -77,7 +89,13 @@ class LulaBackend:
     descriptor = SolverDescriptor(
         backend_id="lula",
         backend_version="0.1",
-        capabilities=frozenset({Capability.ARM_IK, Capability.ARM_FK}),
+        capabilities=frozenset(
+            {
+                Capability.ARM_IK,
+                Capability.ARM_FK,
+                Capability.ARM_MOTION_PLANNING,
+            }
+        ),
         thread_safe=False,
     )
 
@@ -92,9 +110,30 @@ class LulaBackend:
         self._solver = self._bindings.kinematics_solver_cls(
             robot_description_path=str(config.robot_description_path),
             urdf_path=str(config.urdf_path),
+            meters_per_stage_unit=config.meters_per_stage_unit,
+        )
+        self._trajectory_generator = (
+            self._bindings.task_space_trajectory_generator_cls(
+                robot_description_path=str(config.robot_description_path),
+                urdf_path=str(config.urdf_path),
+                meters_per_stage_unit=config.meters_per_stage_unit,
+            )
         )
         self._joint_names = tuple(str(name) for name in self._solver.get_joint_names())
         self._frame_names = tuple(str(name) for name in self._solver.get_all_frame_names())
+        trajectory_joint_names = tuple(
+            str(name) for name in self._trajectory_generator.get_active_joints()
+        )
+        if trajectory_joint_names != self._joint_names:
+            raise ValueError(
+                "Lula kinematics and task-space trajectory generators disagree on active joints"
+            )
+        if config.end_effector_frame not in self._frame_names:
+            raise ValueError(
+                f"Lula end_effector_frame {config.end_effector_frame!r} is not in the loaded URDF"
+            )
+        self._configure_trajectory_generator()
+        self._arm_planning_context: ArmPlanningContext | None = None
         self._closed = False
         self._lock = RLock()
 
@@ -106,12 +145,49 @@ class LulaBackend:
     def frame_names(self) -> tuple[str, ...]:
         return self._frame_names
 
+    @property
+    def arm_planning_context(self) -> ArmPlanningContext | None:
+        return self._arm_planning_context
+
     def supports(self, capability: Capability) -> bool:
         return Capability(capability) in self.descriptor.capabilities
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            self._arm_planning_context = None
+
+    def apply_arm_planning_context(
+        self,
+        context: ArmPlanningContext,
+    ) -> Result[None, ArmContextError]:
+        """Retain root/revision facts without claiming collision-world support."""
+
+        with self._lock:
+            if self._closed:
+                return Err(
+                    ArmContextError(
+                        ArmContextErrorCode.INVALID_CONTEXT,
+                        "Lula backend is closed",
+                    )
+                )
+            if not isinstance(context, ArmPlanningContext):
+                return Err(
+                    ArmContextError(
+                        ArmContextErrorCode.INVALID_CONTEXT,
+                        "Lula arm context must be an ArmPlanningContext",
+                    )
+                )
+            current = self._arm_planning_context
+            if current is not None and context.revision < current.revision:
+                return Err(
+                    ArmContextError(
+                        ArmContextErrorCode.STALE_REVISION,
+                        "Lula arm context revision regressed",
+                    )
+                )
+            self._arm_planning_context = context
+            return Ok(None)
 
     def solve_ik(self, request: IkRequest) -> IkResult:
         with self._lock:
@@ -231,6 +307,265 @@ class LulaBackend:
             }
             return FkResult(end_effector_pose=end_effector, link_poses=links)
 
+    def plan_to_pose(self, request: PosePlanRequest) -> MotionPlanResult:
+        """Generate a smooth, time-parameterized linear task-space trajectory."""
+
+        with self._lock:
+            if self._closed:
+                return _motion_error("Lula backend is closed")
+            if request.collision_policy.disabled_collision_ids:
+                return _motion_error(
+                    "Lula task-space trajectories do not accept collision-policy exceptions"
+                )
+            start = _aligned_position(request.start_state, self._joint_names)
+            if start is None:
+                return _motion_error(_missing_joint_message(request.start_state))
+            root = request.robot_root or RobotRootState.identity(
+                request.start_state.robot_id,
+                request.start_state.frame_id,
+                revision=request.start_state.revision,
+            )
+            self._set_robot_root(root)
+            start_pose = self._compute_fk(
+                self.config.end_effector_frame,
+                start,
+                request.start_state,
+            )
+            start_local = start_pose.relative_to(root.pose)
+            started = time.perf_counter()
+            failures = 0
+            for goal_index, goal in enumerate(request.goals):
+                goal_local = goal.relative_to(root.pose)
+                positions = self._bindings.numpy.asarray(
+                    (start_local.position, goal_local.position),
+                    dtype=self._bindings.numpy.float64,
+                )
+                orientations = self._bindings.numpy.asarray(
+                    (start_local.quaternion, goal_local.quaternion),
+                    dtype=self._bindings.numpy.float64,
+                )
+                path = self._bindings.build_composite_task_space_path(
+                    self._bindings.numpy.asarray(start, dtype=self._bindings.numpy.float64),
+                    positions,
+                    orientations,
+                )
+                native = self._trajectory_generator.compute_task_space_trajectory_from_path_spec(
+                    path,
+                    self.config.end_effector_frame,
+                )
+                if native is None:
+                    failures += 1
+                    continue
+                trajectory = self._sample_trajectory(
+                    native,
+                    request.start_state.frame_id,
+                    start,
+                )
+                if trajectory is None:
+                    failures += 1
+                    continue
+                position_error, rotation_error = self._terminal_pose_error(
+                    trajectory,
+                    request.start_state,
+                    root,
+                    goal,
+                )
+                if not self._terminal_error_accepted(
+                    position_error,
+                    rotation_error,
+                ):
+                    failures += 1
+                    continue
+                return MotionPlanResult(
+                    status=PlanStatus.SUCCESS,
+                    trajectory=trajectory,
+                    selected_goal_index=goal_index,
+                    planning_time_s=time.perf_counter() - started,
+                    position_error=position_error,
+                    rotation_error=rotation_error,
+                    diagnostics={
+                        "generator": "LulaTaskSpaceTrajectoryGenerator",
+                        "task_space_interpolation": "linear",
+                        "time_parameterization": "lula_time_optimal",
+                        "collision_checked": False,
+                        "attempted_goals": goal_index + 1,
+                        "duration_s": self._trajectory_duration(trajectory),
+                    },
+                )
+            return MotionPlanResult(
+                status=PlanStatus.INFEASIBLE,
+                planning_time_s=time.perf_counter() - started,
+                diagnostics={
+                    "generator": "LulaTaskSpaceTrajectoryGenerator",
+                    "collision_checked": False,
+                    "attempted_goals": len(request.goals),
+                    "failed_goals": failures,
+                },
+            )
+
+    def plan_to_joints(self, request: JointPlanRequest) -> MotionPlanResult:
+        del request
+        return _motion_error(
+            "the Lula task-space trajectory profile supports PosePlanRequest only"
+        )
+
+    def _configure_trajectory_generator(self) -> None:
+        np = self._bindings.numpy
+        expected = len(self._joint_names)
+        setters = (
+            (
+                self.config.cspace_velocity_limits,
+                self._trajectory_generator.set_c_space_velocity_limits,
+                "cspace_velocity_limits",
+            ),
+            (
+                self.config.cspace_acceleration_limits,
+                self._trajectory_generator.set_c_space_acceleration_limits,
+                "cspace_acceleration_limits",
+            ),
+            (
+                self.config.cspace_jerk_limits,
+                self._trajectory_generator.set_c_space_jerk_limits,
+                "cspace_jerk_limits",
+            ),
+        )
+        for values, setter, name in setters:
+            if values is None:
+                continue
+            if len(values) != expected:
+                raise ValueError(
+                    f"{name} must contain one value for each of {expected} Lula active joints"
+                )
+            setter(np.asarray(values, dtype=np.float64))
+        self._trajectory_generator.set_c_space_trajectory_generator_solver_param(
+            "min_time_span",
+            self.config.min_time_span,
+        )
+
+    def _sample_trajectory(
+        self,
+        native: Any,
+        frame_id: FrameId,
+        expected_start: tuple[float, ...],
+    ) -> JointTrajectory | None:
+        start_time = float(native.start_time)
+        end_time = float(native.end_time)
+        duration = end_time - start_time
+        if not math.isfinite(duration) or duration <= 0.0:
+            return None
+        if duration < self.config.interpolation_dt:
+            return None
+        # The public control path uses one uniform period.  Choose the largest
+        # bounded interval count whose resulting period is no faster than the
+        # configured command cadence; using ceil() would silently exceed a
+        # 60 Hz target whenever the native duration is not an exact multiple.
+        intervals = max(1, math.floor(duration / self.config.interpolation_dt))
+        if intervals + 1 > self.config.max_trajectory_waypoints:
+            return None
+        dt = duration / intervals
+        position: list[tuple[float, ...]] = []
+        velocity: list[tuple[float, ...]] = []
+        for index in range(intervals + 1):
+            sample_time = end_time if index == intervals else start_time + index * dt
+            sample = native.get_joint_targets(sample_time)
+            if sample is None:
+                return None
+            positions, velocities = sample
+            position.append(_vector(positions))
+            velocity.append(_vector(velocities))
+        if any(len(row) != len(self._joint_names) for row in (*position, *velocity)):
+            return None
+        if any(
+            abs(actual - expected) > 1.0e-5
+            for actual, expected in zip(position[0], expected_start, strict=True)
+        ):
+            return None
+        if any(abs(value) > 1.0e-5 for value in (*velocity[0], *velocity[-1])):
+            return None
+        limits = self.config.cspace_velocity_limits
+        if limits is not None and any(
+            abs(value) > limit * (1.0 + 1.0e-6) + 1.0e-9
+            for row in velocity
+            for value, limit in zip(row, limits, strict=True)
+        ):
+            return None
+        return JointTrajectory(
+            frame_id=frame_id,
+            joint_names=self._joint_names,
+            position=tuple(position),
+            velocity=tuple(velocity),
+            dt=dt,
+        )
+
+    @staticmethod
+    def _trajectory_duration(trajectory: JointTrajectory) -> float:
+        if trajectory.dt is None:
+            raise ValueError("sampled Lula trajectory omitted dt")
+        return trajectory.dt * (len(trajectory.position) - 1)
+
+    def _terminal_pose_error(
+        self,
+        trajectory: JointTrajectory,
+        start_state: JointState,
+        root: RobotRootState,
+        goal: Pose,
+    ) -> tuple[float, float]:
+        terminal_state = JointState(
+            robot_id=start_state.robot_id,
+            frame_id=start_state.frame_id,
+            joint_names=trajectory.joint_names,
+            position=trajectory.position[-1],
+            revision=start_state.revision,
+        )
+        self._set_robot_root(root)
+        terminal = self._compute_fk(
+            self.config.end_effector_frame,
+            trajectory.position[-1],
+            terminal_state,
+        )
+        position_error = math.sqrt(
+            sum(
+                (actual - expected) ** 2
+                for actual, expected in zip(
+                    terminal.position,
+                    goal.position,
+                    strict=True,
+                )
+            )
+        )
+        quaternion_dot = abs(
+            sum(
+                actual * expected
+                for actual, expected in zip(
+                    terminal.quaternion,
+                    goal.quaternion,
+                    strict=True,
+                )
+            )
+        )
+        rotation_error = 2.0 * math.acos(min(1.0, quaternion_dot))
+        return position_error, rotation_error
+
+    def _terminal_error_accepted(
+        self,
+        position_error: float,
+        rotation_error: float,
+    ) -> bool:
+        position_tolerance = (
+            1.0e-3
+            if self.config.position_tolerance is None
+            else self.config.position_tolerance
+        )
+        orientation_tolerance = (
+            1.0e-2
+            if self.config.orientation_tolerance is None
+            else self.config.orientation_tolerance
+        )
+        return (
+            position_error <= position_tolerance
+            and rotation_error <= orientation_tolerance
+        )
+
     def _set_robot_root(self, root: RobotRootState) -> None:
         np = self._bindings.numpy
         scale = float(self.config.meters_per_stage_unit)
@@ -299,6 +634,13 @@ def _ik_error(message: str) -> IkResult:
     return IkResult(
         status=PlanStatus.ERROR,
         diagnostics={"backend_error": message},
+    )
+
+
+def _motion_error(message: str) -> MotionPlanResult:
+    return MotionPlanResult(
+        status=PlanStatus.ERROR,
+        diagnostics={"backend_error": message, "collision_checked": False},
     )
 
 

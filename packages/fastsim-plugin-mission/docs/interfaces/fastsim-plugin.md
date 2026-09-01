@@ -23,8 +23,9 @@ dynamic robot/articulation bindings, and requires these public services:
 `scene.command`, and `visualization` as optional at the static catalog boundary. The runtime
 requests planning capture when `config.world_capture.enabled` is true, when an
 admitted Motion names `solver_profile`, or when the Task has an attachment or
-FluidMotion. Profiled and attachment-verification captures are collision-aware;
-a FluidMotion requires only a fresh static source identity/frame capture, using
+FluidMotion. Profiled navigation and cuRobo arm captures, plus attachment
+verification, are collision-aware. A profiled Lula PoseMotion and a FluidMotion
+require only a fresh static identity/frame capture; FluidMotion uses
 the internal target derived from the required preceding `fill` Pose rather than
 an authored FluidMotion arm.
 `scene.command` is required only for Tasks with attach/detach tails, while
@@ -73,11 +74,13 @@ authored joint names, a unique convergent hold-capable controller,
 direct-navigation embedded-base declaration, and—on the default direct
 path—complete initial positions for each used target group. A profiled
 Navigation Motion must select an existing `config.solvers` declaration with
-role `navigation` and backend `fastsim_navigation`; a profiled Joint/Pose Motion
-must select role `arm` and backend `curobo`, close its model axes and frozen
-carrier contract, and use an admitted frozen pose candidate set when
-applicable. Attachment object aliases are resolved against the locked Scenario
-during this phase. Mission prepares one Task-owned `UniSolverSession`; it still
+role `navigation` and backend `fastsim_navigation`. A profiled Joint/Pose Motion
+must select role `arm`; cuRobo accepts Joint and Pose Motion, while Lula accepts
+Pose Motion only. The selected arm's granted control-joint tuple must exactly
+match the backend's active-joint layout. cuRobo additionally closes its model
+axes and frozen carrier contract. Pose Motion uses an admitted frozen pose
+candidate set. Attachment object aliases are resolved against the locked
+Scenario during this phase. Mission prepares one Task-owned `UniSolverSession`; it still
 captures no live state during `prepare`. When world capture is enabled, a
 solver is selected, or attachment verification is required, locked initial
 joint positions are not required because execution starts from captured live
@@ -190,6 +193,17 @@ bound to the one-shot planning submission handle; control must converge before
 postprocessing succeeds. Solver carrier axes stay frozen and are never placed
 in the physical control chunk.
 
+For a profiled Lula `PoseMotion`, Mission takes one coherent static capture,
+resolves the configured entity or live-link robot root and the selected pose
+candidate into that root frame, and calls
+`LulaTaskSpaceTrajectoryGenerator`. The backend produces a time-parameterized
+linear task-space path from the exact captured arm state under its configured
+c-space velocity, acceleration, and jerk limits. Mission uniformly samples
+that native trajectory, validates its joint layout, start state, endpoint, and
+command rate, then submits the samples through public bounded joint control.
+This path neither captures collision geometry nor claims collision checking;
+collision exclusions are rejected rather than ignored.
+
 An authored attachment is a post-Motion success condition. Mission resolves
 its object through the locked Scenario alias map, invokes the granted public
 `scene.command` attach/detach operation with deterministic IDs, then requires a
@@ -261,8 +275,8 @@ liquid received by a container.
 | Direct navigation target | locked entity pose + manifest-declared holonomic embedded base + `joint.position@1` | Implemented |
 | Live coherent state for direct Motion | optional `planning.capture` + public `PluginClient` revalidation | Implemented, opt-in |
 | Motion completion | `CONTROLLER_DONE` + final observation + bounded postprocess | Implemented, required |
-| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented; opt-in for direct Motion, required for profiled and attachment-aware Motion |
-| Profiled pose/EE target | frozen pose candidates + coherent frame closure + cuRobo v2 pose plan + sealed arm submission | Implemented |
+| Collision publication/resource integrity | collision-aware capture + bounded resource lease reads + SHA-256 | Implemented; opt-in for direct Motion, required for profiled navigation, cuRobo, and attachment-aware Motion |
+| Profiled pose/EE target | frozen pose candidates + coherent frame closure + cuRobo v2 collision-aware plan or Lula task-space trajectory + sealed arm submission | Implemented |
 | Profiled native navigation path | forced collision-aware `planning.capture` + Mission projection + `fastsim_navigation` + multi-frame `ControlTrack` + revalidation | Implemented |
 | Mission-owned arm trajectory | standard strict revalidation + one-shot planning submission handle + scoped `ControlChunk` | Implemented |
 | Attachment mutation | optional public `scene.command` + authoritative post-command capture | Implemented |

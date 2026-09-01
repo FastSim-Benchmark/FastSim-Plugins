@@ -52,6 +52,9 @@ capture 动态生成的 navigation context，
 并把返回的 `NavigationPath` 保留为多帧 `ControlTrack`；不带 profile 的导航仍走独立的
 direct embedded-base 路径。带 profile 的 cuRobo Joint/Pose Motion 仅通过 FastSim sealed
 planning submission contract 提交非静止结果。
+带 profile 的 Lula Pose Motion 则使用一次 coherent static capture，通过
+`LulaTaskSpaceTrajectoryGenerator` 生成带时间参数的任务空间直线路径，并经公共 capture
+revalidation 提交均匀采样的 joint path。该路径明确不做碰撞检查，也不接受 JointMotion。
 
 ## cuRobo FastSim 验收边界
 

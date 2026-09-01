@@ -54,8 +54,10 @@ base/arm track 之前，`planned` carrier execution 仍受 capability gate 限�
 当前 provenance、持有 carrier 并提交恢复后的 motion。内建 cuRobo 与 Lula backend
 中，cuRobo 可在 `CuroboConfig.publish_model_descriptor=True` 时发布经过校验、只含
 root reference 的 model descriptor；默认不发布，Lula 也没有 provider。产品尚未
-接入 evidence/admission 实现，因此 projected 产品路径仍保持关闭。当前 Scenario
-intent codec 会明确拒绝物理 trajectory provenance。
+接入 evidence/admission 实现，因此这条通用 projected 产品路径仍保持关闭。独立的
+Mission Lula profile 路径使用 coherent static capture 与精确 live-link root；它不宣称
+具备物理模型 projection 或 collision-aware admission。当前 Scenario intent codec
+会明确拒绝物理 trajectory provenance。
 
 `ObservationAdapterPort`、`GeometryAdapterPort`、`ControlAdapterPort`、
 `RecoveryAdapterPort` 与 `PoseResolutionAdapterPort` 只属于 adapter 或 storage

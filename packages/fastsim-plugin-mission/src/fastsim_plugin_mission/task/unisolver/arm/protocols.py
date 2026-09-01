@@ -79,6 +79,14 @@ class ArmLockedJointStateConsumer(Protocol):
 
 
 @runtime_checkable
+class ArmJointLayoutProvider(Protocol):
+    """Optional ordered active-joint layout published by an arm backend."""
+
+    @property
+    def joint_names(self) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
 class ArmKinematics(Protocol):
     def solve_ik(self, request: IkRequest) -> IkResult: ...
 

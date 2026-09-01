@@ -759,6 +759,132 @@ def test_joint_profile_requires_an_arm_solver_declaration() -> None:
                     "wrong_role": {
                         "backend": "fastsim_navigation",
                         "role": "navigation",
+def test_lula_pose_profile_prepares_and_binds_its_exact_control_group(
+    monkeypatch,
+) -> None:
+    pose = _pose()
+    pose["solver_profile"] = "lula_lift"
+    admitted = admit_behavior_task(
+        freeze(
+            {
+                "task": [
+                    {
+                        "name": "lift",
+                        "type": "move",
+                        "robot": "arm",
+                        "motions": {"move": pose},
+                    }
+                ]
+            }
+        ),
+        task_name="mission",
+    )
+    assert isinstance(admitted, Ok)
+    recorded: list[tuple[object, ...]] = []
+
+    class Session:
+        def prepare(self):
+            return SolverOk(None)
+
+        def close(self):
+            return SolverOk(None)
+
+        def arm_joint_names(self, _profile):
+            return SolverOk(("joint1", "joint2"))
+
+    session = Session()
+
+    class Sessions:
+        @staticmethod
+        def create(specs, *, backend_registry):
+            assert backend_registry is not None
+            recorded.append(tuple(specs))
+            return SolverOk(session)
+
+    monkeypatch.setattr(mission_module, "UniSolverSession", Sessions)
+    plugin = plugin_factory().create(
+        _binding(
+            config={
+                "solvers": {
+                    "lula_lift": {
+                        "backend": "lula",
+                        "role": "arm",
+                        "config": {
+                            "robot_description_path": "robot_description.yaml",
+                            "urdf_path": "robot.urdf",
+                            "end_effector_frame": "tool",
+                        },
+                    }
+                }
+            }
+        )
+    )
+
+    prepared = plugin._prepare_solver_session(admitted.value)
+    assert prepared is session
+    assert tuple(spec.backend_id for spec in recorded[0]) == ("lula",)
+
+    targets = _Targets()
+    plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
+        admitted.value,
+        targets,
+        _Scenario("run-mission", "a" * 64).get(ScenarioSection.SCENE),
+        require_locked_positions=False,
+    )
+    plugin._validate_arm_solver_targets(admitted.value, session, targets)
+
+    assert plugin._arm_profile_targets[("lula_lift", "arm")].joint_ids == (
+        "joint1",
+        "joint2",
+    )
+    assert plugin._curobo_profile_targets == {}
+
+
+def test_lula_root_frame_uses_the_captured_live_link_pose() -> None:
+    planning = SimpleNamespace(
+        scene_catalog=SimpleNamespace(
+            links=(
+                SimpleNamespace(
+                    entity_id="robots.arm",
+                    authored_name="mobile_base_link",
+                    link_id="link.mobile-base",
+                ),
+            )
+        ),
+        scene_state=SimpleNamespace(
+            sequence=17,
+            entity_states=(
+                SimpleNamespace(
+                    entity_id="robots.arm",
+                    pose=SimpleNamespace(frame_id="world"),
+                ),
+            ),
+            link_states=(
+                SimpleNamespace(
+                    link_id="link.mobile-base",
+                    pose=SimpleNamespace(
+                        frame_id="world",
+                        xyz_m=(1.0, 2.0, 3.0),
+                        quat_xyzw=(0.0, 0.0, 0.6, 0.8),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    root = mission_module.MissionPlugin._captured_lula_robot_root(
+        planning,
+        SimpleNamespace(entity_id="robots.arm"),
+        FrameId.world(),
+        robot_root_frame="mobile_base_link",
+    )
+
+    assert root.robot_id == "robots.arm"
+    assert root.revision == 17
+    assert root.pose.position == pytest.approx((1.0, 2.0, 3.0))
+    assert root.pose.quaternion == pytest.approx((0.8, 0.0, 0.0, 0.6))
+
+
                         "config": {},
                     }
                 }

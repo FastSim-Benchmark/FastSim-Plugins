@@ -6,6 +6,7 @@ from fastsim_plugin_mission.task.unisolver.arm.model import (
 )
 from fastsim_plugin_mission.task.unisolver.arm.protocols import (
     ArmAlignmentDiagnosticsProvider,
+    ArmJointLayoutProvider,
     ArmKinematics,
     ArmLockedJointStateConsumer,
     ArmLockedJointStateProvider,
@@ -35,6 +36,7 @@ from fastsim_plugin_mission.task.unisolver.arm.types import (
 
 __all__ = [
     "ArmAlignmentDiagnosticsProvider",
+    "ArmJointLayoutProvider",
     "ArmKinematics",
     "ArmLockedJointStateConsumer",
     "ArmLockedJointStateProvider",

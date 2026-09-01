@@ -21,13 +21,16 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.14` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.15` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
-profiled cuRobo `kind: joints` and `kind: pose` Motions, bounded
+profiled cuRobo `kind: joints` and `kind: pose` Motions, profiled Lula
+`kind: pose` Motions, bounded
 `kind: fluid` Motions, and independent `kind: physical_attachment` and
-`kind: curobo_attachment` Motions. A PoseMotion must select a cuRobo arm profile; it is
-resolved through coherent captured frame facts and routed to the v2 pose
-planner. A PoseMotion without a profile is rejected. A FluidMotion requires
+`kind: curobo_attachment` Motions. A PoseMotion must select a cuRobo or Lula arm
+profile. cuRobo uses a collision-aware capture and native v2 pose planning;
+Lula uses a static capture and `LulaTaskSpaceTrajectoryGenerator`, reports
+`collision_checked: false`, and accepts PoseMotion only. A PoseMotion without a
+profile is rejected. A FluidMotion requires
 no `arm`, `solver_profile`, or `attachment`, and executes its renderer without
 submitting a kinematic control target. The closed codec rejects all three
 fields. In the `fill` recipe, the required preceding `fill` Pose supplies the
@@ -156,8 +159,10 @@ This preserves the direct path: no planning capture, no geometry publication,
 and no geometry resource reads. Enable live public state without collision
 geometry with `enabled: true`; omitted joints then retain the captured simulator
 value rather than a Scenario-seeded cache value. This switch applies to direct
-Motions only. Any Motion with `solver_profile` always forces collision-aware
-capture, even when both values above are `false`.
+Motions only. Profiled navigation and cuRobo arm Motions always force
+collision-aware capture, even when both values above are `false`. A Lula
+PoseMotion instead forces a coherent static capture without geometry, because
+this backend's task-space generation is explicitly collision-unaware.
 
 Set both fields to `true` for a collision-aware capture. Mission reads the
 coherent scene catalog/state, entity/link/articulation poses, frame transforms,
@@ -566,6 +571,16 @@ reserved for a future feeder. Deformable shapes require their own revisioned
 shape-update contract and are not accepted as rigid pose updates.
 
 `fastsim_navigation` defaults to allowing both reverse motion and in-place
+For Lula, `robot_description_path`, `urdf_path`, and `end_effector_frame` are
+required. `robot_root_frame` may name a live simulator link used as the dynamic
+model root. `cspace_velocity_limits`, `cspace_acceleration_limits`, and
+`cspace_jerk_limits` must each contain one positive value per active Lula joint
+when supplied. `interpolation_dt` is the minimum uniform command period;
+`min_time_span` is forwarded to Lula's c-space trajectory generator, and
+`max_trajectory_waypoints` bounds sampled output at 4096. Lula profiles reject
+JointMotion and collision-policy exclusions rather than falling back to IK
+interpolation.
+
 rotation. Most runs can therefore use an empty backend configuration. Common
 backend overrides can remain small:
 

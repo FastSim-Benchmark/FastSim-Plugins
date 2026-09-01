@@ -37,7 +37,7 @@ Simulator port、callback、仿真器 object、USD prim handle 或传感器 buff
 - `fastsim_plugin_mission.task.unisolver.arm`：backend 无关的机械臂 request、result 和 protocol。
 - `fastsim_plugin_mission.task.unisolver.navigation`：backend 无关的导航 request、result 和 protocol。
 - `fastsim_plugin_mission.task.unisolver.backends.curobo`：cuRobo 配置、转换、生命周期和求解。
-- `fastsim_plugin_mission.task.unisolver.backends.lula`：Isaac Sim Lula IK/FK 配置与 adapter。
+- `fastsim_plugin_mission.task.unisolver.backends.lula`：Isaac Sim Lula 运动学与任务空间轨迹 adapter。
 - `fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation`：SE(2) Hybrid A* 导航 adapter。
 - `fastsim_plugin_mission.task.unisolver`：Task 内部使用的聚合 session 与稳定 solver 门面。
 
@@ -377,20 +377,27 @@ collision geometry 始终完全属于 cuRobo 配置及其 adapter。运行时 lo
 来自 Task 持有的 captured simulation state，并通过该 adapter 应用；不需要修改第三方
 cuRobo。
 
-## 9. Lula 运动学 backend
+## 9. Lula 任务空间 backend
 
-`lula` backend 封装独立的 `LulaKinematicsSolver`；它明确不使用
-`ArticulationKinematicsSolver`、USD prim 或 Isaac Sim `Articulation`。完整静态
-配置为：
+`lula` backend 在独立原生 Lula API 上持有轻量的 kinematics 与 task-space trajectory
+adapter；它明确不导入 Isaac Sim 已弃用的 Motion Generation wrapper、`isaacsim.core`、
+`ArticulationKinematicsSolver`、USD prim 或 Isaac Sim `Articulation`。完整静态配置为：
 
 ```python
 LulaConfig(
     robot_description_path="robot_description.yaml",
     urdf_path="robot.urdf",
     end_effector_frame="tool0",
+    robot_root_frame=None,
     meters_per_stage_unit=1.0,
     position_tolerance=None,
     orientation_tolerance=None,
+    interpolation_dt=1.0 / 60.0,
+    cspace_velocity_limits=None,
+    cspace_acceleration_limits=None,
+    cspace_jerk_limits=None,
+    min_time_span=0.05,
+    max_trajectory_waypoints=4096,
 )
 ```
 
@@ -400,22 +407,37 @@ Lula robot-description YAML 选择 active/fixed joint，并提供 USD 或 URDF �
 的机器人，这两个文件可以来自 Motion Generation extension 自带的机器人配置；
 求解器仍然不接收 USD 文件。
 
-UniSolver 的规范长度单位是米。`LulaKinematicsSolver` 内部使用 Isaac Sim stage
-unit，因此 `meters_per_stage_unit` 必须与权威 stage 设置一致。adapter 在边界转换
-root pose、goal、tolerance 与 FK 输出；四元数继续使用 `wxyz`。`JointState` 值和
-可选 retract seed 按名称对齐到 Lula active-joint 顺序。每个 request 显式提供
-`RobotRootState`，UniSolver 不读取 Simulator 状态。
+UniSolver 的规范长度单位是米。Mission 持有的 binding seam 保留显式的 Isaac Sim
+stage-unit 边界，因此 `meters_per_stage_unit` 必须与权威 stage 设置一致；它在调用长度
+单位为米的原生 Lula 前转换 root pose、goal、tolerance 与 FK 输出。四元数继续使用
+`wxyz`。`JointState` 值和可选 retract seed 按名称对齐到 Lula active-joint 顺序。
+每个 request 显式提供 `RobotRootState`，UniSolver 不读取 Simulator 状态。
 
-该 backend 只声明 `arm.ik` 和 `arm.fk`。Lula IK 不执行碰撞避障，此 adapter 也
-不声明 motion planning、realtime MPC、collision-world 或 attachment 能力。因此，
-当前要求 `arm.motion_planning` 的 Task-owned `SolverRole.ARM` 不能把 Task
-`solver_profile` 路由到 `lula`。内部直接运动学调用方可以通过 registry 创建它，
-并使用 `ArmKinematics` protocol。该边界避免把两点关节插值伪装成经过碰撞检查的
-轨迹。
+对于 `PosePlanRequest`，adapter 以精确捕获的 c-space 起点创建 Lula
+`CompositePathSpec`，通过 `LINEAR_TASK_SPACE` 添加 pose goal，然后调用
+`LulaTaskSpaceTrajectoryGenerator`。Lula 把任务空间直线段转换到 c-space，并在配置的
+速度、加速度、jerk 与 `min_time_span` 限制下生成时间最优 spline。Mission 不会改用
+“单点 IK + 自行关节插值”。连续原生轨迹按不快于 `interpolation_dt` 的均匀周期采样，
+保留精确终点，并校验 joint layout、捕获起点、首末零速度、配置的采样速度上限、
+waypoint 上限与末端 FK 误差。joint-plan request 会被明确拒绝。
 
-必须先初始化 Isaac Sim application 及其 extension，再创建 backend。Isaac Sim
-6.0 已把 Motion Generation Lula wrapper 标记为 deprecated；本 adapter 有意只
-适配当前可用的 6.0 API，并且不隐藏其生命周期要求。
+该 backend 声明 `arm.ik`、`arm.fk` 与 `arm.motion_planning`，因此 Task-owned arm
+`solver_profile` 可以为 `PoseMotion` 选择 `backend: lula`。Mission 要求 profile 与
+control group 精确同序，取得 coherent static capture，可按 `robot_root_frame` 把模型
+根移动到捕获的实时 link，在 worker thread 中规划，再通过公共 capture revalidation 与
+joint control 提交采样路径。事件和 postprocess evidence 会明确记录
+`LulaTaskSpaceTrajectoryGenerator` 与 `collision_checked: false`。
+
+本 adapter 的 Lula 任务空间生成不做碰撞检查。它拒绝 request collision exclusion，
+也不声明 realtime MPC、collision-world 或 attachment 能力。上游已经物理 attach 的
+payload 会随仿真 articulation 移动；若后续碰撞感知规划需要它的 geometry，则应在 Lula
+移动完成后另行登记到对应的 collision-aware planner。
+
+必须先初始化 Isaac Sim application，再创建 backend。它会优先导入已经暴露的
+`lula` 模块；对于 Isaac Sim 6 的 pip 安装，则只在 `ISAAC_PATH` 下发现随包提供的
+`isaacsim.robot_motion.lula/pip_prebundle`。它不会把整个 `extsDeprecated` 加回搜索路径，
+也不导入已弃用的 Motion Generation/Core Python 栈；原生 bundle 缺失时会给出可操作的
+import 错误。
 
 ## 10. 导航边界
 

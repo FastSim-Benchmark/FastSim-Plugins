@@ -37,12 +37,19 @@ def rotation_matrices_to_quaternions(rotation: np.ndarray) -> np.ndarray:
 class AnalyticPlanarLulaSolver:
     """Asset-backed Lula test double with independent analytic 2R kinematics."""
 
-    def __init__(self, *, robot_description_path: str, urdf_path: str) -> None:
+    def __init__(
+        self,
+        *,
+        robot_description_path: str,
+        urdf_path: str,
+        meters_per_stage_unit: float,
+    ) -> None:
         description = yaml.safe_load(Path(robot_description_path).read_text())
         self._joint_names = tuple(str(name) for name in description["cspace"])
-        self._meters_per_stage_unit = float(
-            description["test_meters_per_stage_unit"]
-        )
+        expected_scale = float(description["test_meters_per_stage_unit"])
+        if not math.isclose(meters_per_stage_unit, expected_scale):
+            raise ValueError("analytic Lula stage-unit scale does not match its asset")
+        self._meters_per_stage_unit = float(meters_per_stage_unit)
 
         root = ElementTree.parse(urdf_path).getroot()
         self._frame_names = tuple(
@@ -161,6 +168,49 @@ class AnalyticPlanarLulaSolver:
         return _wrap_angle(q1), _wrap_angle(q2)
 
 
+class AnalyticPlanarTrajectoryGenerator:
+    """Minimal trajectory seam; analytic tests exercise kinematics only."""
+
+    def __init__(
+        self,
+        *,
+        robot_description_path: str,
+        urdf_path: str,
+        meters_per_stage_unit: float,
+    ) -> None:
+        self._solver = AnalyticPlanarLulaSolver(
+            robot_description_path=robot_description_path,
+            urdf_path=urdf_path,
+            meters_per_stage_unit=meters_per_stage_unit,
+        )
+
+    def get_active_joints(self) -> list[str]:
+        return self._solver.get_joint_names()
+
+    def set_c_space_velocity_limits(self, _values: np.ndarray) -> None:
+        return None
+
+    def set_c_space_acceleration_limits(self, _values: np.ndarray) -> None:
+        return None
+
+    def set_c_space_jerk_limits(self, _values: np.ndarray) -> None:
+        return None
+
+    def set_c_space_trajectory_generator_solver_param(
+        self,
+        _name: str,
+        _value: float,
+    ) -> None:
+        return None
+
+    def compute_task_space_trajectory_from_path_spec(
+        self,
+        _path: object,
+        _frame_name: str,
+    ) -> None:
+        return None
+
+
 def _wrap_angle(value: float) -> float:
     return (value + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -173,6 +223,12 @@ def analytic_lula_bindings() -> LulaBindings:
     return LulaBindings(
         numpy=np,
         kinematics_solver_cls=AnalyticPlanarLulaSolver,
+        task_space_trajectory_generator_cls=AnalyticPlanarTrajectoryGenerator,
+        build_composite_task_space_path=lambda start, positions, orientations: (
+            start,
+            positions,
+            orientations,
+        ),
         rot_matrices_to_quats=rotation_matrices_to_quaternions,
     )
 

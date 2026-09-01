@@ -64,8 +64,10 @@ provenance, holds the carrier, and submits the restored motion. cuRobo can
 publish a verified root-only model descriptor when
 `CuroboConfig.publish_model_descriptor=True`; the default publishes none, and
 Lula has no provider. No product evidence/admission implementation is wired,
-so the projected product path remains closed. The current Scenario intent codec
-explicitly rejects physical trajectory provenance.
+so this generic projected product path remains closed. The separate Mission
+Lula profile path uses a coherent static capture and an exact live-link root;
+it does not claim physical-model projection or collision-aware admission. The
+current Scenario intent codec explicitly rejects physical trajectory provenance.
 
 `ObservationAdapterPort`, `GeometryAdapterPort`, `ControlAdapterPort`,
 `RecoveryAdapterPort`, and `PoseResolutionAdapterPort` belong at the adapter or

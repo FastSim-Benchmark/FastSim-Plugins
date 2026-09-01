@@ -62,6 +62,11 @@ pushes a capture-derived navigation context and preserves the returned
 remains the separate direct embedded-base path. Profiled cuRobo Joint/Pose
 Motions submit non-stationary results only through FastSim's sealed planning
 submission contract.
+Profiled Lula Pose Motions instead use one coherent static capture, generate a
+time-parameterized linear task-space path with
+`LulaTaskSpaceTrajectoryGenerator`, and submit its uniformly sampled joint path
+through public capture revalidation. They are explicitly collision-unaware and
+do not accept JointMotion.
 
 ## cuRobo FastSim acceptance boundary
 

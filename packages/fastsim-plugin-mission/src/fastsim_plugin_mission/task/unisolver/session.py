@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from fastsim_plugin_mission.task.unisolver.arm import (
     ArmAlignmentDiagnosticsProvider,
+    ArmJointLayoutProvider,
     ArmLockedJointStateProvider,
     ArmMotionPlanning,
     ArmPlanningContext,
@@ -103,6 +104,8 @@ class SolverSessionErrorCode(StrEnum):
     BACKEND_CLOSE_FAILED = "backend_close_failed"
     ARM_MODEL_DESCRIPTOR_REQUIRED = "arm_model_descriptor_required"
     ARM_MODEL_DESCRIPTOR_INVALID = "arm_model_descriptor_invalid"
+    ARM_JOINT_LAYOUT_REQUIRED = "arm_joint_layout_required"
+    ARM_JOINT_LAYOUT_INVALID = "arm_joint_layout_invalid"
     ARM_ALIGNMENT_PROVIDER_REQUIRED = "arm_alignment_provider_required"
     ARM_ALIGNMENT_SOURCE_INVALID = "arm_alignment_source_invalid"
     ARM_ALIGNMENT_FACTS_INVALID = "arm_alignment_facts_invalid"
@@ -271,6 +274,45 @@ class UniSolverSession:
                     )
                 )
             return Ok(descriptor)
+
+    def arm_joint_names(
+        self,
+        solver_key: str,
+    ) -> Result[tuple[str, ...], SolverSessionError]:
+        """Return the loaded backend's ordered active-joint layout."""
+
+        with self._lock:
+            match self._arm_backend(solver_key):
+                case Err(error):
+                    return Err(error)
+                case Ok(backend):
+                    pass
+            if not isinstance(backend, ArmJointLayoutProvider):
+                return Err(
+                    SolverSessionError(
+                        SolverSessionErrorCode.ARM_JOINT_LAYOUT_REQUIRED,
+                        "arm backend does not publish its loaded active-joint layout",
+                        solver_key=solver_key,
+                    )
+                )
+            try:
+                joint_names = backend.joint_names
+            except Exception as error:
+                return Err(_backend_failure(solver_key, "joint_names", error))
+            if (
+                type(joint_names) is not tuple
+                or not joint_names
+                or any(not _non_empty(name) for name in joint_names)
+                or len(joint_names) != len(set(joint_names))
+            ):
+                return Err(
+                    SolverSessionError(
+                        SolverSessionErrorCode.ARM_JOINT_LAYOUT_INVALID,
+                        "arm backend published an invalid active-joint layout",
+                        solver_key=solver_key,
+                    )
+                )
+            return Ok(joint_names)
 
     def arm_alignment_source(
         self,

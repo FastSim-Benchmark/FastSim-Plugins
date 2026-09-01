@@ -43,7 +43,7 @@ outside the contract.
 - `fastsim_plugin_mission.task.unisolver.arm`: backend-neutral arm requests, results, and protocols.
 - `fastsim_plugin_mission.task.unisolver.navigation`: backend-neutral navigation requests, results, and protocols.
 - `fastsim_plugin_mission.task.unisolver.backends.curobo`: cuRobo configuration, conversion, lifecycle, and solving.
-- `fastsim_plugin_mission.task.unisolver.backends.lula`: Isaac Sim Lula IK/FK configuration and adapter.
+- `fastsim_plugin_mission.task.unisolver.backends.lula`: Isaac Sim Lula kinematics and task-space trajectory adapter.
 - `fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation`: SE(2) Hybrid A* navigation adapter.
 - `fastsim_plugin_mission.task.unisolver`: the aggregate session and stable solver facade used internally by Task.
 
@@ -425,20 +425,29 @@ inside cuRobo's configuration and adapter. Runtime locked-joint values come
 from Task-owned captured simulation state and are applied through that adapter;
 this requires no modification to third-party cuRobo.
 
-## 9. Lula kinematics backend
+## 9. Lula task-space backend
 
-The `lula` backend wraps the standalone `LulaKinematicsSolver`; it deliberately
-does not use `ArticulationKinematicsSolver`, a USD prim, or an Isaac Sim
-`Articulation`. Its complete static configuration is:
+The `lula` backend owns thin kinematics and task-space trajectory adapters over
+the standalone native Lula API. It deliberately does not import Isaac Sim's
+deprecated Motion Generation wrapper, `isaacsim.core`,
+`ArticulationKinematicsSolver`, a USD prim, or an Isaac Sim `Articulation`.
+Its complete static configuration is:
 
 ```python
 LulaConfig(
     robot_description_path="robot_description.yaml",
     urdf_path="robot.urdf",
     end_effector_frame="tool0",
+    robot_root_frame=None,
     meters_per_stage_unit=1.0,
     position_tolerance=None,
     orientation_tolerance=None,
+    interpolation_dt=1.0 / 60.0,
+    cspace_velocity_limits=None,
+    cspace_acceleration_limits=None,
+    cspace_jerk_limits=None,
+    min_time_span=0.05,
+    max_trajectory_waypoints=4096,
 )
 ```
 
@@ -450,26 +459,48 @@ supported by Isaac Sim, these two files may come from the Motion Generation
 extension's bundled robot configuration; a USD file is still not passed to the
 solver.
 
-Canonical UniSolver lengths are metres. `LulaKinematicsSolver` uses Isaac Sim
-stage units internally, so `meters_per_stage_unit` must match the authoritative
-stage setting. The adapter converts root poses, goals, tolerances, and FK output
-at its boundary. Quaternions remain `wxyz`. `JointState` values and optional
-retract seeds are aligned to Lula's active-joint order by name. `RobotRootState`
-is passed explicitly for each request; no Simulator state is read by UniSolver.
+Canonical UniSolver lengths are metres. The Mission-owned binding seam retains
+the explicit Isaac Sim stage-unit boundary, so `meters_per_stage_unit` must
+match the authoritative stage setting. It converts root poses, goals,
+tolerances, and FK output before calling native Lula, whose lengths are metres.
+Quaternions remain `wxyz`. `JointState` values and optional retract seeds are
+aligned to Lula's active-joint order by name. `RobotRootState` is passed
+explicitly for each request; no Simulator state is read by UniSolver.
 
-The backend advertises only `arm.ik` and `arm.fk`. Lula IK does not perform
-collision avoidance and this adapter does not claim motion planning, realtime
-MPC, collision-world, or attachment capabilities. Consequently, the current
-Task-owned `SolverRole.ARM`, which requires `arm.motion_planning`, cannot route a
-Task `solver_profile` to `lula`. Direct internal kinematics consumers may create
-it through the registry and use the `ArmKinematics` protocol. This prevents a
-two-point joint interpolation from being represented as a collision-checked
-trajectory.
+For `PosePlanRequest`, the adapter seeds a Lula `CompositePathSpec` with the
+exact captured c-space start, adds the pose goal through
+`LINEAR_TASK_SPACE`, and calls `LulaTaskSpaceTrajectoryGenerator`. Lula converts
+that task-space segment to c-space and applies its time-optimal spline
+parameterization under the configured velocity, acceleration, jerk, and
+`min_time_span` limits. Mission never substitutes single-point IK plus an
+authored joint interpolation. It samples the continuous native trajectory at a
+uniform cadence no faster than `interpolation_dt`, includes the exact endpoint,
+and verifies joint layout, captured start, zero endpoint velocities, configured
+sampled velocity limits, waypoint bound, and terminal FK errors. Joint-plan
+requests are explicitly rejected.
 
-The backend must be created after the Isaac Sim application has initialized
-its extensions. Isaac Sim 6.0 marks the Motion Generation Lula wrapper as
-deprecated; the adapter is intentionally limited to that available 6.0 API and
-does not hide the lifecycle requirement.
+The backend advertises `arm.ik`, `arm.fk`, and `arm.motion_planning`, so a
+Task-owned arm `solver_profile` can select `backend: lula` for `PoseMotion`.
+Mission binds the profile to an exactly matching control group, obtains a
+coherent static capture, optionally relocates the model root to the live link
+named by `robot_root_frame`, plans in a worker thread, and submits the sampled
+path through public capture revalidation and joint control. The returned event
+and postprocess evidence identify `LulaTaskSpaceTrajectoryGenerator` and
+`collision_checked: false`.
+
+Lula task-space generation in this adapter is collision-unaware. It rejects
+request collision exclusions and does not claim realtime MPC, collision-world,
+or attachment capabilities. Payloads that were physically attached upstream
+move with the simulator articulation, but must be registered with a
+collision-aware planner separately after the Lula move if later planning needs
+their collision geometry.
+
+The backend must be created after the Isaac Sim application has initialized.
+It first imports an already exposed `lula` module; for Isaac Sim 6 pip installs,
+it otherwise discovers only the bundled
+`isaacsim.robot_motion.lula/pip_prebundle` below `ISAAC_PATH`. It never adds the
+whole `extsDeprecated` tree or imports the deprecated Motion Generation/Core
+Python stack. A missing native bundle fails with an actionable import error.
 
 ## 10. Navigation boundary
 

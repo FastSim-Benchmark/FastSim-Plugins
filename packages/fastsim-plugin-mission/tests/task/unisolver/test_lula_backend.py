@@ -13,7 +13,9 @@ from fastsim_plugin_mission.task.unisolver.arm import (
     BatchIkRequest,
     FkRequest,
     IkRequest,
+    JointPlanRequest,
     PlanStatus,
+    PosePlanRequest,
 )
 from fastsim_plugin_mission.task.unisolver.backends.lula import LulaBackend, LulaConfig
 from fastsim_plugin_mission.task.unisolver.backends.lula.bindings import LulaBindings
@@ -23,9 +25,16 @@ VIRTUAL_ASSET_ROOT = Path(__file__).parents[2] / "assets" / "lula" / "planar_2r"
 
 
 class FakeLulaSolver:
-    def __init__(self, *, robot_description_path: str, urdf_path: str) -> None:
+    def __init__(
+        self,
+        *,
+        robot_description_path: str,
+        urdf_path: str,
+        meters_per_stage_unit: float,
+    ) -> None:
         self.robot_description_path = robot_description_path
         self.urdf_path = urdf_path
+        self.meters_per_stage_unit = meters_per_stage_unit
         self.base_position = np.zeros(3)
         self.base_quaternion = np.asarray((1.0, 0.0, 0.0, 0.0))
         self.default_seeds = np.empty((0, 2))
@@ -65,10 +74,71 @@ class FakeLulaSolver:
         return np.asarray((x, 1.0, 5.0)), np.eye(3)
 
 
+class FakeTaskSpaceTrajectoryGenerator:
+    def __init__(
+        self,
+        *,
+        robot_description_path: str,
+        urdf_path: str,
+        meters_per_stage_unit: float,
+    ) -> None:
+        self.robot_description_path = robot_description_path
+        self.urdf_path = urdf_path
+        self.meters_per_stage_unit = meters_per_stage_unit
+        self.velocity_limits: np.ndarray | None = None
+        self.acceleration_limits: np.ndarray | None = None
+        self.jerk_limits: np.ndarray | None = None
+        self.solver_params: dict[str, float] = {}
+
+    def get_active_joints(self) -> list[str]:
+        return ["joint_a", "joint_b"]
+
+    def set_c_space_velocity_limits(self, values: np.ndarray) -> None:
+        self.velocity_limits = values
+
+    def set_c_space_acceleration_limits(self, values: np.ndarray) -> None:
+        self.acceleration_limits = values
+
+    def set_c_space_jerk_limits(self, values: np.ndarray) -> None:
+        self.jerk_limits = values
+
+    def set_c_space_trajectory_generator_solver_param(
+        self,
+        name: str,
+        value: float,
+    ) -> None:
+        self.solver_params[name] = value
+
+    def compute_task_space_trajectory_from_path_spec(
+        self,
+        path: object,
+        _frame_name: str,
+    ) -> FakeNativeTrajectory:
+        assert isinstance(path, tuple)
+        return FakeNativeTrajectory(np.asarray(path[0], dtype=np.float64))
+
+
+class FakeNativeTrajectory:
+    start_time = 0.0
+    end_time = 0.2
+
+    def __init__(self, position: np.ndarray) -> None:
+        self._position = position
+
+    def get_joint_targets(self, _time: float) -> tuple[np.ndarray, np.ndarray]:
+        return self._position.copy(), np.zeros_like(self._position)
+
+
 def fake_bindings() -> LulaBindings:
     return LulaBindings(
         numpy=np,
         kinematics_solver_cls=FakeLulaSolver,
+        task_space_trajectory_generator_cls=FakeTaskSpaceTrajectoryGenerator,
+        build_composite_task_space_path=lambda start, positions, orientations: (
+            start,
+            positions,
+            orientations,
+        ),
         rot_matrices_to_quats=lambda _rotation: np.asarray((1.0, 0.0, 0.0, 0.0)),
     )
 
@@ -82,6 +152,9 @@ def make_backend() -> LulaBackend:
             meters_per_stage_unit=0.1,
             position_tolerance=0.002,
             orientation_tolerance=0.03,
+            cspace_velocity_limits=(0.5, 0.4),
+            cspace_acceleration_limits=(1.0, 0.8),
+            cspace_jerk_limits=(4.0, 3.0),
         ),
         bindings_loader=fake_bindings,
     )
@@ -154,18 +227,88 @@ def planar_truth(state: JointState, root: RobotRootState) -> Pose:
     )
 
 
-def test_lula_config_is_frozen_and_backend_advertises_only_kinematics() -> None:
+def test_lula_config_is_frozen_and_backend_advertises_task_space_motion() -> None:
     backend = make_backend()
 
     assert isinstance(backend, ArmKinematics)
     assert backend.supports(Capability.ARM_IK)
     assert backend.supports(Capability.ARM_FK)
-    assert not backend.supports(Capability.ARM_MOTION_PLANNING)
+    assert backend.supports(Capability.ARM_MOTION_PLANNING)
     assert not backend.supports(Capability.WORLD_COLLISION_CONTROL)
     assert backend.joint_names == ("joint_a", "joint_b")
     assert backend.frame_names == ("base", "wrist", "tool")
     with pytest.raises(FrozenInstanceError):
         backend.config.end_effector_frame = "wrist"  # type: ignore[misc]
+
+
+def test_lula_task_space_generator_is_configured_sampled_and_verified() -> None:
+    backend = make_backend()
+    state = make_state()
+    goal = Pose(
+        state.frame_id,
+        (0.4, 0.1, 0.5),
+        (1.0, 0.0, 0.0, 0.0),
+    )
+
+    result = backend.plan_to_pose(PosePlanRequest(start_state=state, goals=(goal,)))
+
+    assert result.status is PlanStatus.SUCCESS
+    assert result.selected_goal_index == 0
+    assert result.trajectory is not None
+    assert result.trajectory.joint_names == ("joint_a", "joint_b")
+    assert result.trajectory.position[0] == pytest.approx((0.0, 0.1))
+    assert result.trajectory.position[-1] == pytest.approx((0.0, 0.1))
+    assert result.trajectory.velocity is not None
+    assert result.trajectory.velocity[0] == pytest.approx((0.0, 0.0))
+    assert result.trajectory.velocity[-1] == pytest.approx((0.0, 0.0))
+    assert result.trajectory.dt == pytest.approx(1.0 / 60.0)
+    assert len(result.trajectory.position) == 13
+    assert result.position_error == pytest.approx(0.0)
+    assert result.rotation_error == pytest.approx(0.0)
+    assert result.diagnostics["generator"] == "LulaTaskSpaceTrajectoryGenerator"
+    assert result.diagnostics["collision_checked"] is False
+    native = backend._trajectory_generator
+    assert native.velocity_limits.tolist() == pytest.approx([0.5, 0.4])
+    assert native.acceleration_limits.tolist() == pytest.approx([1.0, 0.8])
+    assert native.jerk_limits.tolist() == pytest.approx([4.0, 3.0])
+    assert native.solver_params == {"min_time_span": pytest.approx(0.05)}
+
+
+def test_lula_rejects_a_native_trajectory_faster_than_its_command_period(
+    monkeypatch,
+) -> None:
+    backend = make_backend()
+    state = make_state()
+    monkeypatch.setattr(FakeNativeTrajectory, "end_time", 0.01)
+
+    result = backend.plan_to_pose(
+        PosePlanRequest(
+            start_state=state,
+            goals=(
+                Pose(
+                    state.frame_id,
+                    (0.4, 0.1, 0.5),
+                    (1.0, 0.0, 0.0, 0.0),
+                ),
+            ),
+        )
+    )
+
+    assert result.status is PlanStatus.INFEASIBLE
+    assert result.trajectory is None
+
+
+def test_lula_rejects_joint_planning_without_falling_back_to_interpolation() -> None:
+    backend = make_backend()
+    state = make_state()
+
+    result = backend.plan_to_joints(
+        JointPlanRequest(start_state=state, goal_state=state)
+    )
+
+    assert result.status is PlanStatus.ERROR
+    assert "PosePlanRequest only" in result.diagnostics["backend_error"]
+    assert result.diagnostics["collision_checked"] is False
 
 
 def test_lula_ik_aligns_joints_uses_world_root_and_converts_stage_units() -> None:

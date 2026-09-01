@@ -92,9 +92,27 @@ config_schema:
               publish_model_descriptor: {type: boolean}
               robot_description_path: {type: string}
               urdf_path: {type: string}
+              robot_root_frame: {type: string}
               end_effector_frame: {type: string}
               meters_per_stage_unit: {type: number, exclusiveMinimum: 0}
               position_tolerance: {type: number, minimum: 0}
+              cspace_velocity_limits:
+                type: array
+                minItems: 1
+                maxItems: 256
+                items: {type: number, exclusiveMinimum: 0}
+              cspace_acceleration_limits:
+                type: array
+                minItems: 1
+                maxItems: 256
+                items: {type: number, exclusiveMinimum: 0}
+              cspace_jerk_limits:
+                type: array
+                minItems: 1
+                maxItems: 256
+                items: {type: number, exclusiveMinimum: 0}
+              min_time_span: {type: number, exclusiveMinimum: 0}
+              max_trajectory_waypoints: {type: integer, minimum: 2, maximum: 4096}
               orientation_tolerance: {type: number, minimum: 0}
               minimum_turning_radius: {type: number, minimum: 0}
               allow_in_place_rotation: {type: boolean}

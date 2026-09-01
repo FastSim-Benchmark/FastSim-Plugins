@@ -165,6 +165,8 @@ from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_
 from .task.unisolver import (
     ArmPlanningContext,
     CollisionPolicy,
+    CollisionWorld,
+    FrameId,
     JointPlanRequest,
     JointState,
     JointTrajectory,
@@ -177,6 +179,8 @@ from .task.unisolver import (
     NavigationPose2D,
     PlanStatus,
     PosePlanRequest,
+    RobotAttachmentState,
+    RobotRootState,
     Transform,
     UniSolverSession,
 )
@@ -894,7 +898,11 @@ class MissionPlugin:
         self._curobo_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._embedded_base_contracts: dict[str, _EmbeddedBaseContract] = {}
         self._planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+        self._arm_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._session: ScopedControlSession | None = None
+        self._solver_backends = {
+            solver.key: solver.backend for solver in solver_configuration.solvers
+        }
         self._heartbeat: asyncio.Task[None] | None = None
         self._client: PluginClient | None = None
         self._solver_session: UniSolverSession | None = None
@@ -1051,8 +1059,11 @@ class MissionPlugin:
         if profile_roles:
             try:
                 entity_scales = decode_navigation_entity_scales(scene)
+        curobo_arm_profiles = tuple(
+            profile for profile in arm_profiles if self._solver_backends.get(profile) == "curobo"
+        )
             except NavigationScaleError as error:
-                qualifier = "navigation" if navigation_profiles else "cuRobo"
+                qualifier = "navigation" if navigation_profiles else "arm planning"
                 raise PluginContractError(f"invalid locked Scene {qualifier} scale facts: {error}") from error
             self._entity_scales = entity_scales
         if navigation_profiles:
@@ -1060,7 +1071,12 @@ class MissionPlugin:
         capture_enabled = (
             self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(fluid_motions)
         )
-        capture_geometry = self._world_capture.geometry or bool(profile_roles) or bool(attachment_aliases)
+        capture_geometry = (
+            self._world_capture.geometry
+            or bool(navigation_profiles)
+            or bool(curobo_arm_profiles)
+            or bool(attachment_aliases)
+        )
         targets = context.services.require("control.targets")
         if not isinstance(targets, ScopedControlTargetService) or targets.service_id != CONTROL_TARGET_SERVICE_ID:
             raise PluginContractError("control.targets has an incompatible public contract")
@@ -1097,13 +1113,15 @@ class MissionPlugin:
         ):
             raise PluginContractError("event.publish has an incompatible public contract")
         visualization = (
-            context.services.require(VISUALIZATION_SERVICE_KEY) if arm_profiles or uses_visualization_overlay else None
+            context.services.require(VISUALIZATION_SERVICE_KEY)
+            if curobo_arm_profiles or uses_visualization_overlay
+            else None
         )
         if visualization is not None:
             invalid_visualization = getattr(
                 visualization, "service_id", None
             ) != VISUALIZATION_SERVICE_ID or not callable(getattr(visualization, "publish", None))
-            if arm_profiles:
+            if curobo_arm_profiles:
                 invalid_visualization = (
                     invalid_visualization
                     or not callable(getattr(visualization, "metric", None))
@@ -1146,7 +1164,7 @@ class MissionPlugin:
         if navigation_profiles:
             run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
             self._navigation_debug_root = Path(tempfile.gettempdir()).resolve() / "fastsim-navigation-debug" / run_token
-        if arm_profiles:
+        if curobo_arm_profiles:
             run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
             self._curobo_mesh_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-mesh" / run_token
             self._curobo_artifact_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-artifacts" / run_token
@@ -2135,23 +2153,23 @@ class MissionPlugin:
                     f"{expected_role.value} solver profile {profile!r} does not select an {expected_role.value} backend"
                 )
             if expected_role is TaskSolverRole.ARM:
-                if solver.backend != "curobo":
+                if solver.backend not in {"curobo", "lula"}:
                     raise PluginContractError(
-                        f"arm solver profile {profile!r} must select the curobo backend for the public "
-                        "collision/alignment adapter"
-                    )
-                if getattr(solver.config, "world_filter_radius", None) != 3.0:
-                    raise PluginContractError(
-                        f"arm solver profile {profile!r} must set world_filter_radius to exactly 3.0 metres"
-                    )
-                if getattr(solver.config, "publish_model_descriptor", None) is not True:
-                    raise PluginContractError(
-                        f"arm solver profile {profile!r} must enable publish_model_descriptor for "
-                        "model-bound capture alignment"
+                        f"arm solver profile {profile!r} must select a supported Mission arm backend"
                     )
             selected.append(solver.to_unisolver_spec())
         created = UniSolverSession.create(
             tuple(selected),
+                if solver.backend == "curobo":
+                    if getattr(solver.config, "world_filter_radius", None) != 3.0:
+                        raise PluginContractError(
+                            f"arm solver profile {profile!r} must set world_filter_radius to exactly 3.0 metres"
+                        )
+                    if getattr(solver.config, "publish_model_descriptor", None) is not True:
+                        raise PluginContractError(
+                            f"arm solver profile {profile!r} must enable publish_model_descriptor for "
+                            "model-bound capture alignment"
+                        )
             backend_registry=self._solver_configuration.backend_registry,
         )
         if isinstance(created, SolverErr):
@@ -2200,6 +2218,40 @@ class MissionPlugin:
                 model_result = session.arm_model_descriptor(solver_profile)
                 if isinstance(model_result, SolverErr):
                     raise PluginContractError(
+                solver = solver_by_key.get(solver_profile)
+                if solver is not None and solver.backend == "lula":
+                    if isinstance(motion, CuroboAttachmentMotion):
+                        raise PluginContractError(
+                            f"cuRobo attachment Motion {motion.name!r} cannot select Lula solver profile "
+                            f"{solver_profile!r}"
+                        )
+                    if isinstance(motion, JointMotion):
+                        raise PluginContractError(
+                            f"Lula solver profile {solver_profile!r} supports PoseMotion only"
+                        )
+                    assert requested_group is not None
+                    target = self._targets[action.robot, requested_group]
+                    layout_result = session.arm_joint_names(solver_profile)
+                    if isinstance(layout_result, SolverErr):
+                        raise PluginContractError(
+                            f"Lula solver profile {solver_profile!r} has no valid loaded joint layout: "
+                            f"{layout_result.error.message}"
+                        )
+                    if layout_result.value != target.joint_ids:
+                        raise PluginContractError(
+                            f"Lula solver profile {solver_profile!r} joint layout differs from Mission target "
+                            f"{action.robot!r}/{requested_group!r}"
+                        )
+                    key = (solver_profile, action.robot, target.group)
+                    profile_key = (solver_profile, action.robot)
+                    previous_target = profile_targets.setdefault(profile_key, target)
+                    if previous_target is not target:
+                        raise PluginContractError(
+                            f"arm solver profile {solver_profile!r} is bound to multiple Mission targets "
+                            f"for robot {action.robot!r}"
+                        )
+                    validated.add(key)
+                    continue
                         f"arm solver profile {solver_profile!r} has no valid loaded model descriptor: "
                         f"{model_result.error.message}"
                     )
@@ -2318,7 +2370,12 @@ class MissionPlugin:
                     )
         self._embedded_base_contracts = embedded_by_entity
         self._planned_carrier_joints = planned_carrier_joints
-        self._curobo_profile_targets = profile_targets
+        self._arm_profile_targets = profile_targets
+        self._curobo_profile_targets = {
+            key: target
+            for key, target in profile_targets.items()
+            if self._solver_backends.get(key[0], "curobo") == "curobo"
+        }
 
     def _planned_carrier_for(
         self,
@@ -2942,6 +2999,15 @@ class MissionPlugin:
                     pose_candidates=pose_candidates,
                     grasp_collision_entity_id=grasp_collision_entity_id,
                 )
+            if self._solver_backends.get(motion.solver_profile) == "lula":
+                return await self._submit_lula_arm_bounded(
+                    client=client,
+                    target=target,
+                    motion=motion,
+                    ordinal=ordinal,
+                    pose_candidates=pose_candidates,
+                    grasp_collision_entity_id=grasp_collision_entity_id,
+                )
         except TimeoutError as error:
             raise PluginContractError(
                 f"Mission Motion {motion.name!r} exceeded its end-to-end motion_timeout_s={self._motion_timeout_s:g}"
@@ -2974,7 +3040,7 @@ class MissionPlugin:
             return _CapturedMotionOutcome(positions, observation)
 
         if isinstance(motion, PoseMotion):
-            raise PluginContractError(f"Mission PoseMotion {motion.name!r} requires a cuRobo solver_profile")
+            raise PluginContractError(f"Mission PoseMotion {motion.name!r} requires an arm solver_profile")
 
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             source = await client.capture(
@@ -3044,6 +3110,418 @@ class MissionPlugin:
                         "sim_tick": evidence.sim_tick,
                         "world_revision": evidence.world_revision,
                         "catalog_revision": evidence.catalog_revision,
+    async def _submit_lula_arm_bounded(
+        self,
+        *,
+        client: PluginClient,
+        target: _MissionTargetState,
+        motion: JointMotion | PoseMotion,
+        ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None,
+        grasp_collision_entity_id: str | None,
+    ) -> _CapturedMotionOutcome:
+        """Plan one pose path with Lula and submit its sampled trajectory."""
+
+        profile = motion.solver_profile
+        solver_session = self._solver_session
+        if profile is None or solver_session is None:
+            raise PluginContractError("Lula planning requires a Task-owned solver session")
+        if not isinstance(motion, PoseMotion):
+            raise PluginContractError(f"Lula solver profile {profile!r} supports PoseMotion only")
+        if not pose_candidates:
+            raise PluginContractError(f"Mission PoseMotion {motion.name!r} has no frozen admitted pose candidates")
+        if grasp_collision_entity_id is not None:
+            raise PluginContractError(
+                "Lula task-space trajectories are collision-unaware and cannot be used for collision-filtered grasp"
+            )
+
+        for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+            source = await client.capture(
+                target.actor,
+                target.group,
+                ee=(motion.arm if motion.pose.frame is PoseFrame.EE else None),
+                geometry=False,
+                timeout=self._motion_timeout_s,
+            )
+            try:
+                live = source.view.target(target.actor, target.group)
+                self._validate_captured_target(target, live)
+                planning = source.view.planning
+                if planning.profile != "static":
+                    raise PluginContractError("Lula planning requires a static public planning capture")
+                frame_id = FrameId.planning(
+                    target.entity_id,
+                    planning.scene_state.sequence,
+                    planning.capture_id,
+                )
+                solver_config = next(
+                    solver.config
+                    for solver in self._solver_configuration.solvers
+                    if solver.key == profile
+                )
+                robot_root_frame = getattr(solver_config, "robot_root_frame", None)
+                robot_root = self._captured_lula_robot_root(
+                    planning,
+                    target,
+                    frame_id,
+                    robot_root_frame=robot_root_frame,
+                )
+                start = JointState(
+                    robot_id=target.entity_id,
+                    frame_id=frame_id,
+                    joint_names=live.joint_ids,
+                    position=live.positions,
+                    velocity=live.velocities,
+                    revision=planning.scene_state.sequence,
+                )
+                request = PosePlanRequest(
+                    start_state=start,
+                    goals=self._captured_lula_pose_goals(
+                        planning,
+                        live,
+                        target,
+                        motion,
+                        pose_candidates,
+                        frame_id,
+                        robot_root,
+                    ),
+                    robot_root=robot_root,
+                )
+                context_result = solver_session.apply_arm_context(
+                    profile,
+                    ArmPlanningContext(
+                        revision=planning.scene_state.sequence,
+                        collision_world=CollisionWorld.empty(
+                            frame_id,
+                            revision=planning.scene_state.sequence,
+                        ),
+                        robot_root=robot_root,
+                        attachments=RobotAttachmentState.empty(
+                            target.entity_id,
+                            revision=planning.scene_state.sequence,
+                        ),
+                    ),
+                )
+                if isinstance(context_result, SolverErr):
+                    raise PluginContractError(
+                        f"Mission Lula context update failed: {context_result.error.message}"
+                    )
+                plan = await self._run_retained_thread(
+                    f"lula-plan:{ordinal:08d}:{attempt:04d}",
+                    self._plan_profiled_arm,
+                    profile,
+                    request,
+                    on_cancel=self._cancel_active_solver,
+                )
+                trajectory = plan.trajectory
+                if plan.status is not PlanStatus.SUCCESS or trajectory is None:
+                    raise PluginContractError(
+                        f"Mission Lula solver {profile!r} failed with status {plan.status.value}"
+                    )
+                if plan.diagnostics.get("generator") != "LulaTaskSpaceTrajectoryGenerator":
+                    raise PluginContractError(
+                        f"Mission Lula solver {profile!r} did not identify the required task-space generator"
+                    )
+                if plan.diagnostics.get("collision_checked") is not False:
+                    raise PluginContractError(
+                        f"Mission Lula solver {profile!r} reported invalid collision-checking semantics"
+                    )
+                self._validate_profiled_arm_trajectory(
+                    trajectory,
+                    target=target,
+                    start=start,
+                    goal=None,
+                    solver_profile=profile,
+                    tolerance=1.0e-5,
+                )
+                if trajectory.dt is None:
+                    raise PluginContractError(f"Mission Lula solver {profile!r} trajectory omitted dt")
+                command_rate_hz = 1.0 / trajectory.dt
+                if command_rate_hz > live.descriptor.max_command_rate_hz * (1.0 + 1.0e-9):
+                    raise PluginContractError(
+                        f"Mission Lula solver {profile!r} sampled at {command_rate_hz:g} Hz, above the "
+                        f"target limit {live.descriptor.max_command_rate_hz:g} Hz"
+                    )
+                selected_goal_index = plan.selected_goal_index
+                if selected_goal_index is None and len(pose_candidates) == 1:
+                    selected_goal_index = 0
+                if (
+                    type(selected_goal_index) is not int
+                    or selected_goal_index < 0
+                    or selected_goal_index >= len(pose_candidates)
+                ):
+                    raise PluginContractError(
+                        f"Mission Lula solver {profile!r} omitted a valid selected pose-goal index"
+                    )
+                selected_pose_candidate = pose_candidates[selected_goal_index].name
+                evidence = self._capture_evidence_from_view(planning, target, live.positions)
+                same_state = all(
+                    abs(value - expected) <= 1.0e-5
+                    for waypoint in trajectory.position
+                    for value, expected in zip(waypoint, start.position, strict=True)
+                )
+                common_postprocess = {
+                    "verification_mode": "lula_task_space_trajectory",
+                    "collision_checked": False,
+                    "control_submission": (
+                        "none_same_state" if same_state else "fastsim_easy_joint_path"
+                    ),
+                    "solver_profile": profile,
+                    "solver_operation": "plan_to_pose",
+                    "trajectory_generator": "LulaTaskSpaceTrajectoryGenerator",
+                    "trajectory_waypoint_count": len(trajectory.position),
+                    "trajectory_dt_s": trajectory.dt,
+                    "trajectory_duration_s": trajectory.dt * (len(trajectory.position) - 1),
+                    "trajectory_sha256": _sha256_json(trajectory.position),
+                    "verified_target_positions_sha256": _sha256_json(trajectory.position[-1]),
+                    "selected_pose_candidate": selected_pose_candidate,
+                    "capture_id": planning.capture_id,
+                    "generation": planning.generation,
+                    "sim_tick": planning.publication.sim_tick,
+                    "position_units": target.position_units,
+                }
+                if same_state:
+                    self._world_capture_evidence.append(evidence)
+                    self._publish_lula_capture_completed(
+                        evidence,
+                        target=target,
+                        solver_profile=profile,
+                        ordinal=ordinal,
+                        trajectory=trajectory,
+                    )
+                    return _CapturedMotionOutcome(
+                        trajectory.position[-1],
+                        None,
+                        postprocess_payload=common_postprocess,
+                        selected_pose_candidate=selected_pose_candidate,
+                    )
+
+                result = await client.control.joints(
+                    trajectory.position,
+                    source=source,
+                    dt=trajectory.dt,
+                    expected_motion_entities=(target.entity_id,),
+                    wait_until_settled=True,
+                    timeout=self._motion_timeout_s,
+                )
+                if not result.ok and result.status is PluginControlStatus.CAPTURE_STALE:
+                    if attempt < _CAPTURE_STALE_RETRY_LIMIT:
+                        continue
+                    raise PluginContractError(
+                        f"Mission Lula Motion {motion.name!r} capture/control remained stale: {result.message}"
+                    )
+                if not result.ok:
+                    status = (
+                        result.status.value
+                        if isinstance(result.status, PluginControlStatus)
+                        else str(result.status)
+                    )
+                    raise PluginContractError(
+                        f"Mission Lula Motion {motion.name!r} public control failed with "
+                        f"{status}: {result.message}"
+                    )
+                control_observation = self._require_controller_convergence(
+                    result.raw.terminal,
+                    motion_name=motion.name,
+                )
+                self._world_capture_evidence.append(evidence)
+                self._publish_lula_capture_completed(
+                    evidence,
+                    target=target,
+                    solver_profile=profile,
+                    ordinal=ordinal,
+                    trajectory=trajectory,
+                )
+                return _CapturedMotionOutcome(
+                    trajectory.position[-1],
+                    control_observation,
+                    postprocess_payload=common_postprocess,
+                    selected_pose_candidate=selected_pose_candidate,
+                )
+            finally:
+                if not source.closed:
+                    await source.close()
+        raise AssertionError("bounded Mission Lula capture-stale retry loop did not return")
+
+    @staticmethod
+    def _captured_lula_robot_root(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        frame_id: FrameId,
+        *,
+        robot_root_frame: str | None,
+    ) -> RobotRootState:
+        if robot_root_frame is None:
+            entity_states = tuple(
+                item
+                for item in planning.scene_state.entity_states
+                if item.entity_id == target.entity_id
+            )
+            if len(entity_states) != 1:
+                raise PluginContractError("public planning capture omitted the Lula robot root pose")
+            pose = entity_states[0].pose
+        else:
+            links = tuple(
+                item
+                for item in planning.scene_catalog.links
+                if item.entity_id == target.entity_id
+                and item.authored_name == robot_root_frame
+            )
+            if len(links) != 1:
+                raise PluginContractError(
+                    f"public planning capture omitted unique Lula root link {robot_root_frame!r}"
+                )
+            link_states = tuple(
+                item
+                for item in planning.scene_state.link_states
+                if item.link_id == links[0].link_id
+            )
+            if len(link_states) != 1:
+                raise PluginContractError(
+                    f"public planning capture omitted live Lula root link {robot_root_frame!r}"
+                )
+            pose = link_states[0].pose
+        if pose.frame_id != MissionPlugin._captured_lula_world_frame(planning, target):
+            raise PluginContractError(
+                "public planning Lula root pose differs from the robot world frame"
+            )
+        x, y, z, w = pose.quat_xyzw
+        return RobotRootState(
+            target.entity_id,
+            SolverPose(frame_id, pose.xyz_m, (w, x, y, z)),
+            revision=planning.scene_state.sequence,
+        )
+
+    def _captured_lula_pose_goals(
+        self,
+        planning: PlanningCaptureView,
+        live: PluginTargetView,
+        target: _MissionTargetState,
+        motion: PoseMotion,
+        candidates: tuple[PoseEntry, ...],
+        frame_id: FrameId,
+        robot_root: RobotRootState,
+    ) -> tuple[SolverPose, ...]:
+        frame = motion.pose.frame
+        base = Transform()
+        expected_world_frame = self._captured_lula_world_frame(planning, target)
+        if frame is PoseFrame.ROBOT:
+            base = robot_root.pose.transform
+        elif frame in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
+            object_alias = motion.pose.object
+            assert object_alias is not None
+            entity_id = self._pose_entity_ids.get(object_alias)
+            if entity_id is None:
+                raise PluginContractError(
+                    f"Mission pose object {object_alias!r} has no frozen Scenario entity identity"
+                )
+            if frame is PoseFrame.OBJECT:
+                object_states = tuple(
+                    item for item in planning.scene_state.entity_states if item.entity_id == entity_id
+                )
+                if len(object_states) != 1:
+                    raise PluginContractError(
+                        f"public planning capture omitted unique pose state for object {object_alias!r}"
+                    )
+                base = self._fastsim_pose_transform(
+                    object_states[0].pose,
+                    expected_world_frame,
+                )
+            else:
+                assert motion.pose.link is not None
+                links = tuple(
+                    item
+                    for item in planning.scene_catalog.links
+                    if item.entity_id == entity_id and item.authored_name == motion.pose.link
+                )
+                if len(links) != 1:
+                    raise PluginContractError(
+                        f"public planning capture omitted unique link {motion.pose.link!r} for "
+                        f"object {object_alias!r}"
+                    )
+                link_states = tuple(
+                    item for item in planning.scene_state.link_states if item.link_id == links[0].link_id
+                )
+                if len(link_states) != 1:
+                    raise PluginContractError(
+                        f"public planning capture omitted live link pose {motion.pose.link!r} for "
+                        f"object {object_alias!r}"
+                    )
+                base = self._fastsim_pose_transform(
+                    link_states[0].pose,
+                    expected_world_frame,
+                )
+        elif frame is PoseFrame.EE:
+            if live.world_T_ee is None:
+                raise PluginContractError(
+                    f"public planning capture omitted the live EE transform for arm {motion.arm!r}"
+                )
+            base = self._fastsim_pose_transform(
+                live.world_T_ee.target_T_source,
+                expected_world_frame,
+            )
+        elif frame is not PoseFrame.WORLD:
+            raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
+
+        goals = tuple(
+            base.compose(Transform(candidate.position, candidate.quaternion))
+            for candidate in candidates
+        )
+        return tuple(
+            SolverPose(frame_id, goal.position, goal.quaternion) for goal in goals
+        )
+
+    @staticmethod
+    def _captured_lula_world_frame(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+    ) -> str:
+        states = tuple(
+            item for item in planning.scene_state.entity_states if item.entity_id == target.entity_id
+        )
+        if len(states) != 1:
+            raise PluginContractError("public planning capture omitted the Lula robot root pose")
+        return states[0].pose.frame_id
+
+    @staticmethod
+    def _fastsim_pose_transform(pose: Pose, expected_world_frame: str) -> Transform:
+        if pose.frame_id != expected_world_frame:
+            raise PluginContractError("public planning pose differs from the Lula planning world frame")
+        x, y, z, w = pose.quat_xyzw
+        return Transform(pose.xyz_m, (w, x, y, z))
+
+    def _publish_lula_capture_completed(
+        self,
+        evidence: MissionWorldCaptureEvidence,
+        *,
+        target: _MissionTargetState,
+        solver_profile: str,
+        ordinal: int,
+        trajectory: JointTrajectory,
+    ) -> None:
+        self._publish(
+            "mission.lula.capture.completed",
+            {
+                "schema_version": "fastsim-mission-lula-capture/1",
+                "ordinal": ordinal,
+                "solver_profile": solver_profile,
+                "generator": "LulaTaskSpaceTrajectoryGenerator",
+                "collision_checked": False,
+                "capture_id": evidence.capture_id,
+                "generation": evidence.generation,
+                "sim_tick": evidence.sim_tick,
+                "actor": target.actor,
+                "entity_id": target.entity_id,
+                "group": target.group,
+                "joint_ids": trajectory.joint_names,
+                "trajectory_waypoint_count": len(trajectory.position),
+                "trajectory_dt_s": trajectory.dt,
+                "trajectory_sha256": _sha256_json(trajectory.position),
+                "scene_state_sha256": evidence.scene_state_sha256,
+                "frame_transforms_sha256": evidence.frame_transforms_sha256,
+            },
+        )
+
                         "geometry_revision": evidence.geometry_revision,
                         "geometry_transform_revision": evidence.geometry_transform_revision,
                         "geometry_transform_count": evidence.geometry_transform_count,
