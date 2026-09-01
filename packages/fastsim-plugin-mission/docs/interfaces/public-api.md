@@ -59,10 +59,12 @@ carrier trajectory plus both stationary-capture digests.
 
 Before the real v2 `plan_cspace` call, Mission publishes one
 `mission.curobo.alignment.sample` event and a public visualization snapshot.
-The snapshot contains the `curobo_alignment.frames`,
-`curobo_alignment.sim_obstacles`, `curobo_alignment.curobo_obstacles`,
-`curobo_alignment.curobo_spheres`, and `curobo_alignment.link_errors` layers,
-plus the `mission.curobo.alignment` metric series. The fixed alignment
+The snapshot contains solid entities read from the actual loaded collision
+checker: `curobo_world.collision_bodies`, `curobo_world.robot_spheres`, and,
+when a payload is attached, `curobo_world.attached_spheres`. It no longer
+publishes mesh wireframes, sphere wireframes, root frames, or link-error
+segments. The snapshot also carries the `mission.curobo.alignment` metric
+series. The fixed alignment
 thresholds are not a public configuration surface. A transition is also
 published as `mission.curobo.alignment.alarm`: failure is immediate, duplicate
 steady-state alarms are suppressed, and recovery requires three consecutive
@@ -74,6 +76,9 @@ For a successful same-state acceptance, `mission.capture.completed` and
 exclusions, captured robot-root world pose, and any planned-carrier
 stationary-start evidence. The admitted/excluded obstacle
 partition is carried by the alignment sample and visualization metric metadata.
+Entity rendering is built only from admitted loaded-checker facts; objects
+excluded by the 3 m world filter enter neither numeric cuRobo geometry validation
+nor the visualization entities.
 For `acquire` and `pick`, only the `grasp` PoseMotion receives a request-scoped
 target-contact policy. For an object/object-link pose, its alias must exactly
 match the unique attach-tail alias and both frozen maps must resolve to the same

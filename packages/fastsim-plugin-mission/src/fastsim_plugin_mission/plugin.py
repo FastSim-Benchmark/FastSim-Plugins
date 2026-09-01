@@ -5239,12 +5239,38 @@ class MissionPlugin:
                     for issue in report.issues[:32]
                 ),
                 "render_layers": tuple(
-                    {
-                        "layer": layer.layer,
-                        "color_rgba": layer.color_rgba,
-                        "segment_count": len(layer.segments_world_m),
-                    }
-                    for layer in render.layers
+                    layer
+                    for layer in (
+                        (
+                            {
+                                "layer": "curobo_world.collision_bodies",
+                                "primitive_kind": "mesh_instance",
+                                "entity_count": len(sample.curobo.obstacle_meshes),
+                            }
+                            if sample.curobo.obstacle_meshes
+                            else None
+                        ),
+                        (
+                            {
+                                "layer": "curobo_world.robot_spheres",
+                                "primitive_kind": "mesh_instance",
+                                "entity_count": len(sample.curobo.collision_spheres),
+                            }
+                            if sample.curobo.collision_spheres
+                            else None
+                        ),
+                        (
+                            {
+                                "layer": "curobo_world.attached_spheres",
+                                "primitive_kind": "mesh_instance",
+                                "entity_count": len(sample.curobo.attached_spheres.world_spheres),
+                            }
+                            if sample.curobo.attached_spheres is not None
+                            and sample.curobo.attached_spheres.world_spheres
+                            else None
+                        ),
+                    )
+                    if layer is not None
                 ),
             },
         )

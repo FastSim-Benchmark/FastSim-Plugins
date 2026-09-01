@@ -21,7 +21,7 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.15` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.16` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
 profiled cuRobo `kind: joints` and `kind: pose` Motions, profiled Lula
 `kind: pose` Motions, bounded
@@ -454,16 +454,14 @@ samples.
 
 The Stage/FastSim capture and the collision world passed to cuRobo remain
 complete indexed triangle surfaces. Solver geometry is not converted to lines.
-The current public debug primitive supports only `LINE_LIST`, so each sampled
-triangle crosses that visualization boundary as a closed ordered three-edge
-loop. The former implementation sampled the flattened FastSim and cuRobo edge
-streams independently and could therefore draw a false offset even when the
-complete meshes agreed. The current pipeline pairs one deterministic
-`geometry_id`/triangle-index sample across both layers; the observer checks
-world-frame, chunk-closure, and digest evidence and reconstructs FastSim,
-cuRobo, and paired-overlay surface panels with `Poly3DCollection`. Public and
-offline rendering budgets affect only this visual witness. The alignment gate
-still compares all complete, unsampled facts.
+The public overlay uses resource-backed mesh instances for admitted loaded
+collision bodies and one shared unit-sphere resource for loaded robot and
+attached-payload collision spheres. It publishes no mesh/sphere wireframes,
+root frames, or link-error segments. Objects fully outside the conservative
+`world_filter_radius` bound are absent from the loaded checker, numeric obstacle
+comparison, and entity overlay; an overlap with the closed bound retains the
+whole object. The alignment gate still compares every complete admitted fact,
+and offline artifacts retain the complete indexed surfaces.
 
 A same-state goal still calls the real cuRobo v2 cspace or pose planner. All
 returned waypoints must remain at the captured state, after which Mission

@@ -208,8 +208,10 @@ worst object's delta, scale, float32 ULP, multiplier, and resulting bound.
 
 Any missing fact or threshold violation rejects the Motion before planning.
 Every sample is published as `mission.curobo.alignment.sample`, rendered through
-the public visualization service as world-coordinate roots, captured/materialized
-meshes, cuRobo spheres, and link-error segments, and reported in the
+the public visualization service as solid admitted collision bodies, robot
+collision spheres, and attached-payload spheres read from the actual loaded
+collision checker. Mesh/sphere wireframes, root frames, and link-error segments
+are no longer drawn. Each sample is also reported in the
 `mission.curobo.alignment` metric series. The transition-only alarm rejects
 immediately and reports recovery only after three consecutive accepted samples.
 
@@ -226,16 +228,14 @@ aggregate obstacle-content digest.
 FastSim's public composed-Stage collision capture and the world passed to cuRobo
 are complete indexed triangle surfaces, not line meshes. Final geometry evidence
 is read from the actual loaded collision checker rather than reconstructed from
-the materializer input. Lines exist only at the public debug
-transport boundary because the available primitive is `LINE_LIST`. Each sampled
-triangle is encoded as a closed ordered three-edge loop, with the same
-deterministic `geometry_id`/triangle-index sample used for the FastSim and
-cuRobo layers. This replaces the former independent edge sampling that could
-create a false visual offset. This bounded public overlay is live diagnostics
-only. Offline acceptance validates oriented triangle-surface content digests
-over the complete PLY and uses the artifact's filled-surface PNG; raw PLY
-topology is diagnostic and it never substitutes the sampled `LINE_LIST` image
-for the loaded collision checker.
+the materializer input. Public debug transport uses resource-backed mesh
+instances: collision bodies retain their world-space triangle surfaces, while
+collision spheres instance one shared unit-sphere resource at their loaded
+centres and radii. The conservative `world_filter_radius` bound retains an
+object whenever the closed filter region overlaps its bound; an object fully
+outside that bound enters neither the loaded checker, numeric surface gate, nor
+the entity overlay. Offline acceptance still validates oriented triangle-surface
+content digests over the complete PLY and uses the artifact's filled-surface PNG.
 
 An accepted same-state Joint/Pose Motion still calls the real cuRobo v2 planner;
 every returned waypoint must remain at the captured state. Mission then records

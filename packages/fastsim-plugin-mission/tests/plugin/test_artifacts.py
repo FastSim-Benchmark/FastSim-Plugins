@@ -40,7 +40,7 @@ def test_distribution_publishes_navigation_extra_and_only_core_entry_points() ->
     project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["project"]["version"] == "0.1.16"
     assert project["project"]["dependencies"] == [
-        "fastsim>=0.1.0a26,<0.2",
+        "fastsim>=0.1.0a27,<0.2",
         "fastsim-control-producer-kit>=0.2.8,<0.3",
         "PyYAML>=6.0,<7",
     ]

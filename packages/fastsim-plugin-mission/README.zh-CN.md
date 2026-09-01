@@ -231,15 +231,15 @@ API 发布每个 sample 及其 overlay，并发布仅在状态转换时触发的
 
 FastSim 公开 composed-Stage collision capture 与 materialize 给 cuRobo 的 world 都保留
 完整的索引三角 surface；送入 solver 的几何没有被转成线。最终证据来自实际
-loaded collision checker，不是用 materializer 输入重建。当前 FastSim 公共 debug primitive
-只提供 `LINE_LIST`，因此有界 overlay 会把每个被选三角形编码为按顺序闭合的
-三条边。旧 overlay 把 FastSim 与 cuRobo 的展平边流独立抽样，因此完整 mesh
-即使一致，也可能在图上显得错位。新 overlay 在两侧共用同一组确定性
-`geometry_id`/三角索引样本；该 overlay 只用于 live diagnostics。Mission 另行从
-loaded collision checker 原子发布完整 binary PLY、object manifest 和填充 PNG。
+loaded collision checker，不是用 materializer 输入重建。公共 overlay 直接使用
+resource-backed mesh instance 显示 admitted 碰撞体，并以共享 unit-sphere resource
+实例化机器人和 attached payload 的实际 collision sphere；不再绘制 mesh/球线框、
+root 坐标轴或 link-error 线段。`world_filter_radius` 的闭区间与对象保守 bound 有交集时
+保留对象；完全位于 bound 外的对象不会进入 loaded checker、数值校验或实体 overlay。
+Mission 另行从 loaded collision checker 原子发布完整 binary PLY、object manifest 和填充 PNG。
 observer 流式读取每个 PLY 顶点与面、重算 oriented triangle-surface 的
 object/集合 content digest，并以该填充 PNG 作为验收图；raw PLY topology 只用于
-diagnostics，绝不会回退到抽样线框。
+diagnostics。
 
 同状态请求通过 gate 后仍会真实调用 cuRobo v2 planner；Mission 校验返回的每个
 waypoint 都保持 captured state，并在不提交控制的情况下记录成功。对于非同状态 cspace
@@ -541,7 +541,7 @@ Core planner grant。
 
 ## 安装与验证
 
-使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a26,<0.2` 与 Producer Kit
+使用 Python 3.11 或 3.12，并安装 FastSim `>=0.1.0a27,<0.2` 与 Producer Kit
 `>=0.2.8,<0.3`：
 
 ```bash

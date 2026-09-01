@@ -163,8 +163,9 @@ scale，接近零的轴也不例外。姿态角仍限制为 1 µrad。每条 ali
 scale、float32 ULP、multiplier 与最终阈值。
 
 缺失任何 fact 或超过任一阈值，都会在规划前拒绝 Motion。每个 sample 都会发布为
-`mission.curobo.alignment.sample`，并通过公共 visualization 服务按 world 坐标渲染 root、
-captured/materialized mesh、cuRobo sphere 与 link-error segment，同时写入
+`mission.curobo.alignment.sample`，并通过公共 visualization 服务把实际 loaded collision
+checker 中 admitted 的碰撞体、机器人 collision sphere 与 attached-payload sphere 渲染成
+实体；不再绘制 mesh/球线框、root 坐标轴或 link-error segment。同时写入
 `mission.curobo.alignment` metric series。仅在状态转换时触发的 alarm 会在首次拒绝时
 立即报告，并仅在连续三个 sample 被接纳后报告恢复。
 
@@ -177,13 +178,11 @@ projection `content_sha256`。event、manifest、PLY、preview 与 alignment rep
 
 FastSim 公开 composed-Stage collision capture 几何与送入 cuRobo 的 world 都是完整的
 索引三角 surface，不是线 mesh。最终几何证据从实际 loaded collision checker 回读，
-不是用 materializer 输入重建。只有公共 debug 传输边界使用线，因为当前可用的
-primitive 是 `LINE_LIST`。每个抽样三角形会编码为按顺序闭合的三条边，
-FastSim 与 cuRobo layer 共用同一组确定性 `geometry_id`/三角索引样本。
-这取代了会造成假性视觉错位的旧独立边抽样。该有界公共 overlay 只承担 live
-diagnostics。离线验收会对完整 PLY 验证 oriented triangle-surface content digest，并使用
-artifact 中的填充 surface PNG；raw PLY topology 只用于 diagnostics，绝不会用抽样
-`LINE_LIST` 图替代真实 loaded collision checker。
+不是用 materializer 输入重建。公共 debug 传输使用 resource-backed mesh instances：
+碰撞体按实际 world-space triangle surface 显示，碰撞球使用共享 unit-sphere resource 加
+位置和半径实例化。`world_filter_radius` 的保守 bound 与闭区间相交即保留对象；完全位于
+bound 外的对象不进入 loaded checker、数值 surface gate 或实体 overlay。离线验收仍会对
+完整 PLY 验证 oriented triangle-surface content digest，并使用 artifact 中的填充 surface PNG。
 
 通过 gate 的同状态 Joint/Pose Motion 仍会真实调用 cuRobo v2 planner；返回的每个
 waypoint 都必须保持 captured state。随后 Mission 在不提交 control chunk 的情况下记录

@@ -294,18 +294,18 @@ three consecutive accepted samples.
 FastSim's public composed-Stage collision capture and the world materialized for
 cuRobo both retain complete indexed triangle surfaces; solver input is not
 converted to line geometry. Final evidence comes from the actual loaded
-collision checker, not from reconstruction of the materializer input. FastSim's
-current public debug primitive exposes `LINE_LIST`, so the
-bounded overlay transports each selected triangle as one ordered, closed
-three-edge loop. The former overlay sampled the flattened FastSim and cuRobo
-edge streams independently, which could make identical complete meshes appear
-offset. The current overlay instead selects the same deterministic
-`geometry_id`/triangle-index sample on both sides. This overlay is live
-diagnostics only. Mission separately atomically publishes a complete binary PLY,
+collision checker, not from reconstruction of the materializer input. The public
+overlay renders admitted collision bodies as resource-backed mesh instances and
+instances one shared unit-sphere resource for the actual robot and attached-payload
+collision spheres. It no longer draws mesh/sphere wireframes, root frames, or
+link-error segments. The closed `world_filter_radius` region retains an object
+whenever it overlaps the object's conservative bound; objects fully outside that
+bound enter neither the loaded checker, numeric validation, nor the entity overlay.
+Mission separately atomically publishes a complete binary PLY,
 object manifest, and filled PNG from the loaded collision checker. The observer
 streams every PLY vertex and face, recomputes oriented triangle-surface object
 and aggregate content digests, and uses that filled PNG for acceptance; raw PLY
-topology is diagnostic and it never falls back to the sampled lines.
+topology remains diagnostic.
 
 An accepted same-state request still invokes the real cuRobo v2 planner;
 Mission verifies that every returned waypoint remains at the captured state and
@@ -654,7 +654,7 @@ unchanged and does not depend on a Core planner grant.
 
 ## Install and verify
 
-Use Python 3.11 or 3.12 with FastSim `>=0.1.0a26,<0.2` and Producer Kit
+Use Python 3.11 or 3.12 with FastSim `>=0.1.0a27,<0.2` and Producer Kit
 `>=0.2.8,<0.3`:
 
 ```bash

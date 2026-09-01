@@ -678,19 +678,12 @@ def test_alarm_emits_transitions_immediately_on_failure_and_after_fixed_recovery
     assert alarm.observe(accepted) is None
 
 
-def test_render_data_contains_two_mesh_layers_sphere_wireframes_and_root_frames() -> None:
+def test_render_data_selects_loaded_world_partition_without_line_geometry() -> None:
     rendered = alignment_render_data(_sample())
 
-    layers = {layer.layer: layer for layer in rendered.layers}
     assert rendered.world_frame_id == "world"
-    assert {frame.frame_id for frame in rendered.frames} == {
-        "simulation_solver_root",
-        "curobo_solver_root",
-    }
-    assert len(layers["curobo_alignment.sim_obstacles"].segments_world_m) == 3
-    assert len(layers["curobo_alignment.curobo_obstacles"].segments_world_m) == 3
-    assert len(layers["curobo_alignment.curobo_spheres"].segments_world_m) == 3 * 24
-    assert len(layers["curobo_alignment.link_errors"].segments_world_m) == 1
+    assert rendered.admitted_obstacle_ids == ("counter/collision/0",)
+    assert rendered.excluded_obstacle_ids == ()
 
 
 def test_invalid_mesh_and_nonfinite_fact_are_rejected_at_the_boundary() -> None:

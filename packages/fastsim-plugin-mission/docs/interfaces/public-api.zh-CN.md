@@ -47,9 +47,10 @@ capture value、drift 与 planned-carrier 静止门槛，不会刷新 model。pl
 
 真实 v2 `plan_cspace` 调用前，Mission 会发布一条
 `mission.curobo.alignment.sample` 事件和一份公共 visualization snapshot。snapshot 包含
-`curobo_alignment.frames`、`curobo_alignment.sim_obstacles`、
-`curobo_alignment.curobo_obstacles`、`curobo_alignment.curobo_spheres` 与
-`curobo_alignment.link_errors` layer，以及 `mission.curobo.alignment` metric series。
+来自实际 loaded collision checker 的实体 layer：`curobo_world.collision_bodies`、
+`curobo_world.robot_spheres`，存在 attached payload 时还包括
+`curobo_world.attached_spheres`；不再发布 mesh 线框、球线框、坐标轴或 link-error 线段。
+snapshot 同时包含 `mission.curobo.alignment` metric series。
 固定 alignment threshold 不属于公共配置面。同时会以
 `mission.curobo.alignment.alarm` 发布状态转换：失败立即报告，稳态重复 alarm 被抑制，
 恢复则要求连续三个 accepted sample。
@@ -59,7 +60,9 @@ capture value、drift 与 planned-carrier 静止门槛，不会刷新 model。pl
 capture identity、3 m world-filter policy、collision count、captured geometry count、payload
 exclusion、captured robot-root world pose 与 planned-carrier stationary-start evidence。
 alignment sample 和 visualization metric metadata 携带 admitted/excluded
-obstacle partition。这些事件与 overlay 只是观察接口，不授予 control authority，也不能
+obstacle partition。实体 overlay 只从 admitted 的 loaded-checker fact 构建；被 3 m
+world filter 排除的对象不会进入 cuRobo 数值几何校验，也不会生成可视化实体。这些事件与
+overlay 只是观察接口，不授予 control authority，也不能
 替代 sealed submission handle。
 对 `acquire` 和 `pick`，只有 `grasp` PoseMotion 会获得 request-scoped target-contact
 policy。对于 object/object-link pose，其 alias 必须与唯一 attach tail alias 完全一致，

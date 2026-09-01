@@ -10,12 +10,10 @@ from __future__ import annotations
 import hashlib
 import math
 import struct
-from bisect import bisect_right
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import product
-from typing import Protocol, cast, overload, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 from fastsim_plugin_mission.task.unisolver.core.math import (
     finite_tuple,
@@ -25,7 +23,6 @@ from fastsim_plugin_mission.task.unisolver.core.math import (
 
 Vector3 = tuple[float, float, float]
 Quaternion = tuple[float, float, float, float]
-LineSegment = tuple[Vector3, Vector3]
 Triangle = tuple[int, int, int]
 QuantizedPoint = tuple[int, int, int]
 QuantizedTriangle = tuple[QuantizedPoint, QuantizedPoint, QuantizedPoint]
@@ -43,7 +40,6 @@ _MAX_SPHERES = 16_384
 _MAX_MESHES = 8_192
 _MAX_VERTICES_PER_MESH = 250_000
 _MAX_TRIANGLES_PER_MESH = 500_000
-_SPHERE_RING_SEGMENTS = 24
 _SURFACE_QUANTIZATION_PER_M = 1_000_000.0
 _MAX_SURFACE_POINT_CANDIDATES = 4_096
 CUROBO_LOADED_COLLISION_SOURCE = "curobo-loaded-collision-checker"
@@ -1547,286 +1543,24 @@ class AlignmentAlarm:
 
 
 @dataclass(frozen=True, slots=True)
-class RenderLayer:
-    layer: str
-    color_rgba: tuple[float, float, float, float]
-    segments_world_m: Sequence[LineSegment]
-
-
-@dataclass(frozen=True, slots=True)
-class RenderFrame:
-    frame_id: str
-    world_pose: WorldPose
-
-
-@dataclass(frozen=True, slots=True)
-class PairedTriangleMesh:
-    """One geometry's matching FastSim/CuRobo triangle-index namespace."""
-
-    geometry_id: str
-    simulation: WorldMeshProjection
-    curobo: WorldMeshProjection
-    triangle_count: int = field(init=False)
-
-    def __post_init__(self) -> None:
-        if self.geometry_id != self.simulation.geometry_id or self.geometry_id != self.curobo.geometry_id:
-            raise ValueError("paired render meshes must use one geometry_id")
-        if self.simulation.triangles != self.curobo.triangles:
-            raise ValueError("paired render meshes require identical triangle topology")
-        object.__setattr__(self, "triangle_count", len(self.simulation.triangles))
-
-
-@dataclass(frozen=True, slots=True)
-class PairedTriangleWitness:
-    """Compact source for a deterministic paired surface witness."""
-
-    world_frame_id: str
-    meshes: tuple[PairedTriangleMesh, ...]
-    source_sha256: str = field(init=False)
-    triangle_count: int = field(init=False)
-    _stops: tuple[int, ...] = field(init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        world_frame_id = _name(self.world_frame_id, "paired render world_frame_id")
-        if tuple(mesh.geometry_id for mesh in self.meshes) != tuple(sorted(mesh.geometry_id for mesh in self.meshes)):
-            raise ValueError("paired render meshes must use deterministic geometry order")
-        stops: list[int] = []
-        total = 0
-        digest = hashlib.sha256(b"fastsim-curobo-paired-triangle-source-v2\0")
-        _update_digest_text(digest, world_frame_id)
-        digest.update(len(self.meshes).to_bytes(8, "big"))
-        for mesh in self.meshes:
-            total += mesh.triangle_count
-            stops.append(total)
-            _update_digest_text(digest, mesh.geometry_id)
-            digest.update(bytes.fromhex(mesh.simulation.mesh_sha256))
-            digest.update(bytes.fromhex(mesh.curobo.mesh_sha256))
-            digest.update(mesh.triangle_count.to_bytes(8, "big"))
-            for triangle in mesh.simulation.triangles:
-                digest.update(struct.pack(">QQQ", *triangle))
-            for side, projection in (
-                (b"s", mesh.simulation),
-                (b"c", mesh.curobo),
-            ):
-                digest.update(side)
-                digest.update(len(projection.vertices_world_m).to_bytes(8, "big"))
-                for vertex in projection.vertices_world_m:
-                    digest.update(struct.pack(">ddd", *vertex))
-        object.__setattr__(self, "world_frame_id", world_frame_id)
-        object.__setattr__(self, "triangle_count", total)
-        object.__setattr__(self, "_stops", tuple(stops))
-        object.__setattr__(self, "source_sha256", digest.hexdigest())
-
-    def key(self, flat_index: int) -> tuple[str, int]:
-        mesh, triangle_index = self._location(flat_index)
-        return mesh.geometry_id, triangle_index
-
-    def vertices(
-        self,
-        side: str,
-        flat_index: int,
-    ) -> tuple[Vector3, Vector3, Vector3]:
-        mesh, triangle_index = self._location(flat_index)
-        projection = mesh.simulation if side == "simulation" else mesh.curobo
-        triangle = projection.triangles[triangle_index]
-        return tuple(projection.vertices_world_m[index] for index in triangle)  # type: ignore[return-value]
-
-    def sample_sha256(self, flat_indices: Sequence[int]) -> str:
-        digest = hashlib.sha256(b"fastsim-curobo-paired-triangle-sample-v2\0")
-        digest.update(bytes.fromhex(self.source_sha256))
-        digest.update(self.triangle_count.to_bytes(8, "big"))
-        digest.update(len(flat_indices).to_bytes(8, "big"))
-        for flat_index in flat_indices:
-            self._location(flat_index)
-            digest.update(flat_index.to_bytes(8, "big"))
-        return digest.hexdigest()
-
-    def _location(self, flat_index: int) -> tuple[PairedTriangleMesh, int]:
-        if flat_index < 0:
-            flat_index += self.triangle_count
-        if not 0 <= flat_index < self.triangle_count:
-            raise IndexError("paired triangle index is out of range")
-        mesh_index = bisect_right(self._stops, flat_index)
-        start = 0 if mesh_index == 0 else self._stops[mesh_index - 1]
-        return self.meshes[mesh_index], flat_index - start
-
-
-class _TriangleEdgeSequence(Sequence[LineSegment]):
-    """Lazy three-edge loop view over one side of a paired triangle witness."""
-
-    __slots__ = ("_side", "_witness")
-
-    def __init__(self, witness: PairedTriangleWitness, side: str) -> None:
-        self._witness = witness
-        self._side = side
-
-    def __len__(self) -> int:
-        return self._witness.triangle_count * 3
-
-    @overload
-    def __getitem__(self, index: int) -> LineSegment: ...
-
-    @overload
-    def __getitem__(self, index: slice) -> Sequence[LineSegment]: ...
-
-    def __getitem__(self, index: int | slice) -> LineSegment | Sequence[LineSegment]:
-        if isinstance(index, slice):
-            return tuple(self[item] for item in range(*index.indices(len(self))))
-        if index < 0:
-            index += len(self)
-        if not 0 <= index < len(self):
-            raise IndexError("triangle edge index is out of range")
-        triangle_index, edge_index = divmod(index, 3)
-        vertices = self._witness.vertices(self._side, triangle_index)
-        left, right = ((0, 1), (1, 2), (2, 0))[edge_index]
-        return vertices[left], vertices[right]
-
-
-class _MeshTriangleEdgeSequence(Sequence[LineSegment]):
-    """Lazy three-edge loops for a render failure diagnostic layer."""
-
-    __slots__ = ("_meshes", "_stops")
-
-    def __init__(self, meshes: tuple[WorldMeshProjection, ...]) -> None:
-        self._meshes = meshes
-        total = 0
-        stops = []
-        for mesh in meshes:
-            total += len(mesh.triangles)
-            stops.append(total)
-        self._stops = tuple(stops)
-
-    def __len__(self) -> int:
-        return (self._stops[-1] if self._stops else 0) * 3
-
-    @overload
-    def __getitem__(self, index: int) -> LineSegment: ...
-
-    @overload
-    def __getitem__(self, index: slice) -> Sequence[LineSegment]: ...
-
-    def __getitem__(self, index: int | slice) -> LineSegment | Sequence[LineSegment]:
-        if isinstance(index, slice):
-            return tuple(self[item] for item in range(*index.indices(len(self))))
-        if index < 0:
-            index += len(self)
-        if not 0 <= index < len(self):
-            raise IndexError("mesh triangle edge index is out of range")
-        flat_triangle_index, edge_index = divmod(index, 3)
-        mesh_index = bisect_right(self._stops, flat_triangle_index)
-        start = 0 if mesh_index == 0 else self._stops[mesh_index - 1]
-        mesh = self._meshes[mesh_index]
-        triangle = mesh.triangles[flat_triangle_index - start]
-        left, right = ((0, 1), (1, 2), (2, 0))[edge_index]
-        return mesh.vertices_world_m[triangle[left]], mesh.vertices_world_m[triangle[right]]
-
-
-@dataclass(frozen=True, slots=True)
 class AlignmentRenderData:
     sample_id: str
     world_frame_id: str
     admitted_obstacle_ids: tuple[str, ...]
     excluded_obstacle_ids: tuple[str, ...]
-    frames: tuple[RenderFrame, ...]
-    layers: tuple[RenderLayer, ...]
-    triangle_witness: PairedTriangleWitness | None = None
-    triangle_witness_error: str | None = None
 
 
 def alignment_render_data(sample: AlignmentSample) -> AlignmentRenderData:
-    """Create deterministic world-coordinate surface evidence and diagnostics."""
+    """Select the loaded cuRobo collision-world partition for entity rendering."""
 
     if not isinstance(sample, AlignmentSample):
         raise TypeError("alignment rendering requires an AlignmentSample")
-    simulation_by_id = {mesh.geometry_id: mesh for mesh in sample.simulation.obstacle_meshes}
-    curobo_by_id = {mesh.geometry_id: mesh for mesh in sample.curobo.obstacle_meshes}
-    admitted_ids = sample.curobo.admitted_obstacle_ids
-    triangle_witness_error = None
-    if any(geometry_id not in simulation_by_id for geometry_id in admitted_ids):
-        triangle_witness = None
-        triangle_witness_error = "paired triangle witness is missing an admitted FastSim geometry"
-    elif any(
-        simulation_by_id[geometry_id].triangles != curobo_by_id[geometry_id].triangles for geometry_id in admitted_ids
-    ):
-        triangle_witness = None
-        triangle_witness_error = "paired triangle witness requires identical FastSim/CuRobo topology"
-    else:
-        paired_meshes = tuple(
-            PairedTriangleMesh(geometry_id, simulation_by_id[geometry_id], curobo_by_id[geometry_id])
-            for geometry_id in admitted_ids
-        )
-        triangle_witness = PairedTriangleWitness(
-            sample.simulation.identity.world_frame_id,
-            paired_meshes,
-        )
-    simulation_meshes: Sequence[LineSegment]
-    curobo_meshes: Sequence[LineSegment]
-    if triangle_witness is None:
-        simulation_meshes = _MeshTriangleEdgeSequence(
-            tuple(simulation_by_id[geometry_id] for geometry_id in admitted_ids if geometry_id in simulation_by_id)
-        )
-        curobo_meshes = _MeshTriangleEdgeSequence(tuple(curobo_by_id[geometry_id] for geometry_id in admitted_ids))
-    else:
-        simulation_meshes = _TriangleEdgeSequence(triangle_witness, "simulation")
-        curobo_meshes = _TriangleEdgeSequence(triangle_witness, "curobo")
-    sphere_segments = tuple(
-        segment for sphere in sample.curobo.collision_spheres for segment in _sphere_wireframe(sphere)
-    )
-    attached_sphere_segments = tuple(
-        segment
-        for sphere in (() if sample.curobo.attached_spheres is None else sample.curobo.attached_spheres.world_spheres)
-        for segment in _sphere_wireframe(sphere)
-    )
-    simulation_links = {link.link_id: link for link in sample.simulation.link_world_poses}
-    error_segments = tuple(
-        (
-            simulation_links[link.link_id].world_pose.position_m,
-            link.world_pose.position_m,
-        )
-        for link in sample.curobo.link_world_poses
-        if link.link_id in simulation_links
-    )
     return AlignmentRenderData(
         sample_id=sample.sample_id,
         world_frame_id=sample.simulation.identity.world_frame_id,
         admitted_obstacle_ids=sample.curobo.admitted_obstacle_ids,
         excluded_obstacle_ids=sample.curobo.excluded_obstacle_ids,
-        frames=(
-            RenderFrame("simulation_solver_root", sample.simulation.solver_root_world_pose),
-            RenderFrame("curobo_solver_root", sample.curobo.solver_root_world_pose),
-        ),
-        layers=(
-            RenderLayer("curobo_alignment.sim_obstacles", (0.0, 0.85, 1.0, 1.0), simulation_meshes),
-            RenderLayer("curobo_alignment.curobo_obstacles", (1.0, 0.1, 0.75, 1.0), curobo_meshes),
-            RenderLayer("curobo_alignment.curobo_spheres", (1.0, 0.55, 0.0, 1.0), sphere_segments),
-            RenderLayer(
-                "curobo_alignment.curobo_attached_spheres",
-                (0.35, 1.0, 0.25, 1.0),
-                attached_sphere_segments,
-            ),
-            RenderLayer("curobo_alignment.link_errors", (1.0, 0.0, 0.0, 1.0), error_segments),
-        ),
-        triangle_witness=triangle_witness,
-        triangle_witness_error=triangle_witness_error,
     )
-
-
-def _sphere_wireframe(sphere: WorldCollisionSphere) -> tuple[LineSegment, ...]:
-    result: list[LineSegment] = []
-    for plane in range(3):
-        ring: list[Vector3] = []
-        for index in range(_SPHERE_RING_SEGMENTS):
-            angle = math.tau * index / _SPHERE_RING_SEGMENTS
-            first = sphere.radius_m * math.cos(angle)
-            second = sphere.radius_m * math.sin(angle)
-            offset = (
-                (0.0, first, second) if plane == 0 else (first, 0.0, second) if plane == 1 else (first, second, 0.0)
-            )
-            ring.append(
-                tuple(center + component for center, component in zip(sphere.center_world_m, offset, strict=True))  # type: ignore[arg-type]
-            )
-        result.extend((ring[index], ring[(index + 1) % len(ring)]) for index in range(len(ring)))
-    return tuple(result)
 
 
 def _update_digest_text(digest: _Digest, value: str) -> None:
@@ -1858,10 +1592,6 @@ __all__ = [
     "ExpectedAttachedObject",
     "LinkPoseFact",
     "LoadedObstaclePoseAttestation",
-    "PairedTriangleMesh",
-    "PairedTriangleWitness",
-    "RenderFrame",
-    "RenderLayer",
     "SimulationAlignmentFacts",
     "WorldCollisionSphere",
     "WorldMeshProjection",
