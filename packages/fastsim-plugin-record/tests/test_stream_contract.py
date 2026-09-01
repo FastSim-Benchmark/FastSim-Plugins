@@ -1,15 +1,97 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+from dataclasses import dataclass
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
+from fastsim.application.recording_services import PluginEventEnvelope, RunLifecycleEnvelope
+from fastsim.plan import freeze
+from fastsim.runtime import CommittedTickEnvelope
 
+from fastsim_plugin_record.pumps import translate_event, translate_lifecycle
 from fastsim_plugin_record.streams import (
     control_applied_stream,
     control_authored_stream,
     fluid_emission_stream,
+    lifecycle_stream,
+    plugin_event_stream,
     render_state_stream,
 )
+
+
+def test_core_event_size_facts_bound_exact_worker_payload_without_becoming_fsr_fields() -> None:
+    committed = CommittedTickEnvelope(
+        run_id="run-1",
+        generation=1,
+        sim_tick=2,
+        sim_time_s=1.0 / 30.0,
+        observation_sequence=3,
+        captured_monotonic_ns=4,
+    )
+    lifecycle = RunLifecycleEnvelope(
+        record_sequence=1,
+        lifecycle_sequence=1,
+        run_id="run-1",
+        plan_digest="a" * 64,
+        event_kind="prepared",
+        runtime_state="ready",
+        published_monotonic_ns=1,
+        committed=committed,
+        details=freeze({"phase": "prepare"}),
+    )
+    event = PluginEventEnvelope(
+        record_sequence=2,
+        journal_sequence=1,
+        run_id="run-1",
+        plan_digest="a" * 64,
+        publisher_instance="mission",
+        local_topic="prepared",
+        qualified_topic="plugin/mission/prepared",
+        published_monotonic_ns=2,
+        committed=committed,
+        payload=MappingProxyType({"ready": True}),
+    )
+
+    lifecycle_payload = lifecycle_stream().encoder(lifecycle)
+    event_payload = plugin_event_stream().encoder(event)
+    lifecycle_capture = translate_lifecycle(lifecycle).capture
+    event_capture = translate_event(event).capture
+
+    assert lifecycle_capture.estimated_size_bytes == lifecycle.estimated_size_bytes == len(lifecycle_payload)
+    assert event_capture.estimated_size_bytes == event.estimated_size_bytes == len(event_payload)
+    assert lifecycle_capture.estimated_size_bytes < 4096
+    assert event_capture.estimated_size_bytes < 4096
+    assert b"estimated_size_bytes" not in lifecycle_payload
+    assert b"estimated_size_bytes" not in event_payload
+
+
+def test_pre_size_fact_core_envelopes_keep_the_safe_legacy_ceiling() -> None:
+    @dataclass(frozen=True, slots=True)
+    class LegacyLifecycleEnvelope:
+        record_sequence: int
+        lifecycle_sequence: int
+        run_id: str
+        plan_digest: str
+        event_kind: str
+        runtime_state: str
+        published_monotonic_ns: int
+        committed: object | None
+        details: object
+        schema: str
+
+    legacy = LegacyLifecycleEnvelope(
+        1,
+        1,
+        "run-1",
+        "a" * 64,
+        "prepared",
+        "ready",
+        1,
+        None,
+        freeze({}),
+        "fastsim-run-lifecycle-envelope/1",
+    )
+    assert translate_lifecycle(legacy).capture.estimated_size_bytes == 1_048_576
 
 
 def test_authored_control_stream_contract_is_frozen_for_replay() -> None:

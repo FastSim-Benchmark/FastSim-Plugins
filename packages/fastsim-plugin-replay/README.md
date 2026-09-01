@@ -16,7 +16,7 @@ The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBu
 NumPy, or a rendering SDK.
 
 Version `0.2.16` aligns the managed Replay extra with FastSim Core `>=0.1.0a21,<0.2`,
-Record `0.3.9`, and `fastsim-recording-format[images]==0.3.2`. It validates and reconstructs
+Record `0.3.10`, and `fastsim-recording-format[images]==0.3.2`. It validates and reconstructs
 bounded `render.state` trajectories during prepare and applies them on Core's paused
 render-frame clock as fast as valid. It also validates and reconstructs
 compact `fluid.emissions` batches into exact Core replay envelopes during prepare, then

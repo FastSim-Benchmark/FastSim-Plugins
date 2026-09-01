@@ -13,7 +13,7 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.9` aligns Record with FastSim Core `>=0.1.0a23,<0.2` and
+Version `0.3.10` aligns Record with FastSim Core `>=0.1.0a23,<0.2` and
 `fastsim-recording-format[images]==0.3.2`. It adds optional scene-geometry capture while
 keeping that path disabled by default. Its component schema matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
@@ -26,6 +26,11 @@ Core exposes `fluid.audit`, Record subscribes to compact accepted emission batch
 writes the required `fluid.emissions` / `fastsim-fluid-emission-batch/1` stream. JSON
 encoding remains in the writer worker, and runs without that optional service retain
 the previous stream set and cost profile.
+
+Core `0.1.0a33` additionally supplies the actual portable byte size of lifecycle and
+plugin-event envelopes. Record uses that producer-computed fact for lossless critical
+lane admission instead of charging every small event at the 1 MiB service ceiling.
+Older compatible Core releases retain the conservative ceiling as a safe fallback.
 
 Camera RGB now defaults to JPEG quality 92 with 4:4:4 chroma sampling. This keeps
 ordinary simulation datasets substantially smaller while preserving a high-quality
@@ -56,7 +61,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.8` for existing locks, while new compilation selects `0.3.9`.
+all manifests through `0.3.9` for existing locks, while new compilation selects `0.3.10`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -74,7 +79,7 @@ before the plugin:
 ```bash
 python -m pip install "fastsim>=0.1.0a23,<0.2" \
   "fastsim-recording-format[images]==0.3.2" \
-  "fastsim-plugin-record==0.3.9"
+  "fastsim-plugin-record==0.3.10"
 ```
 
 For a source checkout:

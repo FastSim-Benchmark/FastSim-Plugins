@@ -171,7 +171,7 @@ def test_lossy_optional_explicit_numeric_and_camera_streams_are_valid() -> None:
 def test_catalog_index_digest_matches_record_manifest() -> None:
     index_path = component_index()
     manifest_path = index_path.with_name("record.yaml")
-    previous_current_manifest_path = index_path.with_name("record-0.3.7.yaml")
+    previous_current_manifest_path = index_path.with_name("record-0.3.9.yaml")
     latest_stable_manifest_path = index_path.with_name("record-0.3.6.yaml")
     previous_stable_manifest_path = index_path.with_name("record-0.3.5.yaml")
     a14_archive_manifest_path = index_path.with_name("record-0.3.4.yaml")
@@ -198,8 +198,8 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "4f4269b17d9822409dcec08a01c74567d7eb65dae7e23b4381617169c5babab7"
-    assert previous_current_digest == "ff35d56edcbdb3347894c6e67e93a7b97896b3e72a852829683001ce7fe1ab48"
+    assert digest == "fe89eb97c791936906dd7f760ee8b0c6ddb703451794c357f216ba9dcf19ee9c"
+    assert previous_current_digest == "4f4269b17d9822409dcec08a01c74567d7eb65dae7e23b4381617169c5babab7"
     assert latest_stable_digest == "00864b971aab1b58868f494b6bb74500daf2de3ca9342088a3b756adeb3149f0"
     assert previous_stable_digest == "70a0b533fd9539ba87986ec0aba8e1c165196eac3b094ac0fdc611c10d2b0d30"
     assert a14_archive_digest == "ab7ad9d11222b006d118e6f8e531c4dce197eef57eec432067df29cee69d8bf2"
@@ -228,7 +228,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.3.9" in index_text
+    assert "stable: 0.3.10" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text
@@ -243,6 +243,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert "record-0.3.6.yaml" in index_text
     assert "record-0.3.7.yaml" in index_text
     assert "record-0.3.8.yaml" in index_text
+    assert "record-0.3.9.yaml" in index_text
 
 
 def test_catalog_is_exact_data_consumer_with_frozen_service_set() -> None:

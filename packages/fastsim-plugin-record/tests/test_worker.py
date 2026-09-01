@@ -6,6 +6,8 @@ import threading
 import time
 
 import pytest
+from fastsim.application.recording_services import RunLifecycleEnvelope
+from fastsim.plan import freeze
 from fastsim_recording_format import (
     FAST_INTEGRITY_PROFILE,
     STRONG_INTEGRITY_PROFILE,
@@ -27,6 +29,8 @@ from fastsim_plugin_record.model import (
     StreamSpec,
 )
 from fastsim_plugin_record.ports import BoundedReadbackLeasePort
+from fastsim_plugin_record.pumps import translate_lifecycle
+from fastsim_plugin_record.streams import lifecycle_stream
 from fastsim_plugin_record.worker import RecordWorker
 
 
@@ -272,6 +276,60 @@ def test_worker_embeds_geometry_assets_before_temporal_records() -> None:
     metadata, payload = reader.read_asset("scene.geometry.index")
     assert metadata["payload_codec"] == "fastsim-scene-geometry-zlib-json-v1"
     assert payload == b"compressed-index"
+
+
+def test_large_geometry_startup_prefix_does_not_false_overload_default_critical_bytes() -> None:
+    critical = BoundedLane(
+        LaneName.CRITICAL,
+        max_items=4096,
+        max_bytes=64 << 20,
+        overload=OverloadPolicy.FAIL_RUN,
+        all_streams_optional=False,
+    )
+    lease = FakeWriteLease(delay_s=0.0001)
+    asset_payload = b"geometry" * (1 << 19)
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(lifecycle_stream(),),
+        manifest={"run_id": "large-geometry-history"},
+        batching=batching(),
+        assets=(
+            EmbeddedAsset(
+                asset_id="scene.geometry.resource.large.part.0",
+                media_type="application/vnd.fastsim.geometry-resource",
+                payload_codec="fastsim-scene-geometry-zlib-v1",
+                attributes={"raw_length": len(asset_payload)},
+                payload=asset_payload,
+            ),
+        ),
+    )
+    worker.start()
+    assert worker.wait_ready(5.0)
+
+    for sequence in range(1, 97):
+        envelope = RunLifecycleEnvelope(
+            record_sequence=sequence,
+            lifecycle_sequence=sequence,
+            run_id="run-1",
+            plan_digest="a" * 64,
+            event_kind="prepared",
+            runtime_state="ready",
+            published_monotonic_ns=sequence,
+            committed=None,
+            details=freeze({"sequence": sequence}),
+        )
+        assert critical.try_publish(translate_lifecycle(envelope).capture) is PublishStatus.ACCEPTED
+    worker.notify()
+
+    metrics = critical.metrics()
+    assert metrics.high_water_items == 96
+    assert metrics.high_water_bytes < 64 << 20
+    assert metrics.failed is False
+    reader = finish(worker, lease, cut=96)
+    assert len(reader.records()) == 96
+    assert tuple(reader.assets) == ("scene.geometry.resource.large.part.0",)
+    assert reader.read_asset("scene.geometry.resource.large.part.0")[1] == asset_payload
 
 
 def test_one_shared_lane_accepts_concurrent_source_arrival_out_of_global_order() -> None:

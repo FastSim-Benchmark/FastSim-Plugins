@@ -1081,7 +1081,7 @@ def translate_lifecycle(value: object) -> PumpEmission:
         tick,
         sim_time,
         ImmutableEnvelope(value),
-        1_048_576,
+        _portable_envelope_size(value),
         {"event_kind": str(event_kind)},
     )
     return PumpEmission(capture, SOURCE_LIFECYCLE, source_sequence, terminal)
@@ -1101,7 +1101,7 @@ def translate_event(value: object) -> PumpEmission:
         tick,
         sim_time,
         ImmutableEnvelope(value),
-        1_048_576,
+        _portable_envelope_size(value),
         {"topic": str(getattr(value, "qualified_topic", "unknown"))},
     )
     return PumpEmission(capture, SOURCE_EVENTS, source_sequence)
@@ -1115,6 +1115,17 @@ def _clock(committed: object) -> tuple[int, int, float]:
         _nonnegative(getattr(committed, "sim_tick", None), "committed tick"),
         _optional_nonnegative_float(getattr(committed, "sim_time_s", None)) or 0.0,
     )
+
+
+def _portable_envelope_size(value: object) -> int:
+    """Use the producer's one-time size fact without serializing on a pump thread."""
+
+    estimated = getattr(value, "estimated_size_bytes", None)
+    if estimated is None:
+        # FastSim Core releases before the size fact used the public 1 MiB item
+        # ceiling. Keep that safe fallback so Record remains backward compatible.
+        return 1_048_576
+    return _positive(estimated, "portable envelope estimated_size_bytes")
 
 
 def _cut_source_target(cut: TerminalSemanticCut, source: str) -> int:
