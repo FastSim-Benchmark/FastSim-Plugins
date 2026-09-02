@@ -84,6 +84,9 @@ ordinal/profile/operation、capture identity、精确起始关节、joint goal �
 goal digest、plan status/timing/error/diagnostics、collision-world 计数与 object digest、
 payload exclusion、request collision-policy evidence，以及 attachment revision/state digest。附加证据发布失败只会作为 note
 附着，绝不会替换原 planning error。
+每个 cuRobo profile 都可设置 `motion_plan_max_attempts`（默认 `30`）；Mission 会把
+这个正整数上限写入每个 pose 与 joint planning request，同时保留 profile 的端到端
+`motion_timeout_s` 边界。
 
 存在物理 attached payload 时，alignment event 的 `attached_sphere_fits` 会记录请求预算
 （默认 16）、实际 active 数量、配置容量、sphere-set digest、公共 fitter mode/seed，以及

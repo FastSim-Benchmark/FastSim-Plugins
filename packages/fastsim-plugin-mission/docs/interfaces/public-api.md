@@ -106,6 +106,9 @@ capture identity, exact start joints, joint or sampled pose goals and goal diges
 plan status/timing/errors/diagnostics, collision-world counts and object digest,
 payload exclusions, request collision-policy evidence, and attachment revision/state digest. Failure to publish this
 additional observation is attached as a note and never replaces the planning error.
+Each cuRobo profile may set `motion_plan_max_attempts` (default `30`); Mission
+copies that positive bound into every pose and joint planning request without
+changing the profile's end-to-end `motion_timeout_s` fence.
 
 When a physical payload is attached, the alignment event's
 `attached_sphere_fits` records the requested budget (default 16), actual active

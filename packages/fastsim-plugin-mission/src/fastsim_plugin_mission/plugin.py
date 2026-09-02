@@ -171,6 +171,7 @@ from .task.unisolver import (
     JointPlanRequest,
     JointState,
     JointTrajectory,
+    MotionPlanOptions,
     MotionPlanResult,
     NavigationPath,
     NavigationPathValidationRequest,
@@ -209,6 +210,7 @@ from .task.unisolver.backends.curobo.capture import (
     capture_curobo_projection,
     solver_joint_state_sha256,
 )
+from .task.unisolver.backends.curobo.config import CuroboConfig
 from .task.unisolver.backends.curobo.visualization import (
     AlignmentVisualizationSink,
     clear_alignment_snapshot,
@@ -3615,6 +3617,14 @@ class MissionPlugin:
         if grasp_collision_entity_id is not None and (not isinstance(motion, PoseMotion) or motion.name != "grasp"):
             raise PluginContractError("Mission grasp collision target may only be bound to the grasp PoseMotion")
         planned_carrier_joint_ids = self._planned_carrier_for(profile, target)
+        solver_backend = next(
+            item for item in self._solver_configuration.solvers if item.key == profile
+        )
+        curobo_config = cast(CuroboConfig, solver_backend.config)
+        motion_plan_options = MotionPlanOptions(
+            max_attempts=curobo_config.motion_plan_max_attempts,
+            timeout_s=self._motion_timeout_s,
+        )
         carrier_mode = "planned" if planned_carrier_joint_ids else "frozen"
         physical_base_control_submission = "atomic_with_arm" if planned_carrier_joint_ids else "none"
         mesh_store = self._curobo_mesh_store
@@ -3728,6 +3738,7 @@ class MissionPlugin:
                     request = JointPlanRequest(
                         start_state=start,
                         goal_state=goal,
+                        options=motion_plan_options,
                         robot_root=projection.robot_root,
                     )
                 else:
@@ -3743,6 +3754,7 @@ class MissionPlugin:
                             selected_candidates,
                         ),
                         collision_policy=collision_policy,
+                        options=motion_plan_options,
                         robot_root=projection.robot_root,
                     )
                 curobo_facts = await self._run_retained_thread(
@@ -3791,8 +3803,15 @@ class MissionPlugin:
                 await self._clear_curobo_alignment(sample.sample_id)
                 solver_trajectory = plan.trajectory
                 if plan.status is not PlanStatus.SUCCESS or solver_trajectory is None:
+                    pose_detail = (
+                        ""
+                        if not isinstance(motion, PoseMotion)
+                        else " targeting pose candidates "
+                        + repr(tuple(candidate.name for candidate in pose_candidates or ()))
+                    )
                     failure = PluginContractError(
-                        f"Mission arm solver {profile!r} failed with status {plan.status.value}"
+                        f"Mission arm solver {profile!r} for motion {motion.name!r} "
+                        f"failed with status {plan.status.value}{pose_detail}"
                     )
                     try:
                         self._publish_curobo_plan_failure(

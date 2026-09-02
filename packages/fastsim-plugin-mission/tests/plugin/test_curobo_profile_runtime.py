@@ -762,6 +762,7 @@ async def _configured_plugin(
     gripper_position: float = -0.7,
     gripper_velocity: float = 0.0,
     locked_joints: dict[str, float] | None = None,
+    motion_plan_max_attempts: int = 30,
     failure: bool = False,
 ):
     plugin = plugin_factory().create(_binding())
@@ -820,6 +821,7 @@ async def _configured_plugin(
                         }
                     },
                     locked_joints=locks,
+                    motion_plan_max_attempts=motion_plan_max_attempts,
                 ),
             ),
         ),
@@ -847,6 +849,7 @@ def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
         plugin, target, _lease, _service, solver = await _configured_plugin(
             monkeypatch,
             tmp_path,
+            motion_plan_max_attempts=3,
         )
         projection = _projection(
             solver.source,
@@ -876,6 +879,8 @@ def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
         assert visualization.primitives == ()
 
         request = solver.requests[0][1]
+        assert request.options.max_attempts == 3
+        assert request.options.timeout_s == 30.0
         alignment_request = solver.alignment_requests[0][1]
         assert request.collision_policy.disabled_collision_ids == frozenset()
         assert alignment_request.collision_policy == request.collision_policy
@@ -1733,7 +1738,10 @@ def test_profiled_joint_plan_result_failure_publishes_json_safe_evidence_and_pre
 
         with pytest.raises(
             mission_module.PluginContractError,
-            match="Mission arm solver 'left_curobo' failed with status infeasible",
+            match=(
+                "Mission arm solver 'left_curobo' for motion 'blocked-left' "
+                "failed with status infeasible"
+            ),
         ):
             await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=17)
 
@@ -1843,12 +1851,18 @@ def test_profiled_plan_failure_publication_error_is_only_an_added_note(
 
         with pytest.raises(
             mission_module.PluginContractError,
-            match="Mission arm solver 'left_curobo' failed with status infeasible",
+            match=(
+                "Mission arm solver 'left_curobo' for motion 'blocked-left' "
+                "failed with status infeasible"
+            ),
         ) as caught:
             await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=19)
 
         assert lease.closed is True
-        assert str(caught.value) == "Mission arm solver 'left_curobo' failed with status infeasible"
+        assert str(caught.value) == (
+            "Mission arm solver 'left_curobo' for motion 'blocked-left' "
+            "failed with status infeasible"
+        )
         assert any(
             note
             == (
@@ -1892,7 +1906,11 @@ def test_profiled_pose_plan_result_failure_publishes_exact_frozen_pose_goals(
 
         with pytest.raises(
             mission_module.PluginContractError,
-            match="Mission arm solver 'left_curobo' failed with status timeout",
+            match=(
+                "Mission arm solver 'left_curobo' for motion 'blocked-pose' "
+                "failed with status timeout targeting pose candidates "
+                "\\('primary', 'alternate'\\)"
+            ),
         ):
             await plugin._submit_profiled_arm_bounded(
                 target=target,

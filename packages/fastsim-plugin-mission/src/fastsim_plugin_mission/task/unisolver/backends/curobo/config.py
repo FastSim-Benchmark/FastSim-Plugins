@@ -19,6 +19,7 @@ class CuroboConfig:
     warmup_graph: bool = True
     seed: int = 0
     ik_num_seeds: int = 32
+    motion_plan_max_attempts: int = 30
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 30, "mesh": 100})
     attached_object_sphere_budget: int = 16
     locked_joints: Mapping[str, float] = field(default_factory=dict)
@@ -51,7 +52,7 @@ class CuroboConfig:
             if not math.isfinite(radius) or radius < 0.0:
                 raise ValueError("world_filter_radius must be finite and non-negative")
             object.__setattr__(self, "world_filter_radius", radius)
-        for name in ("ik_num_seeds", "mpc_step_max_attempts"):
+        for name in ("ik_num_seeds", "motion_plan_max_attempts", "mpc_step_max_attempts"):
             value = int(getattr(self, name))
             if value < 1:
                 raise ValueError(f"{name} must be positive")

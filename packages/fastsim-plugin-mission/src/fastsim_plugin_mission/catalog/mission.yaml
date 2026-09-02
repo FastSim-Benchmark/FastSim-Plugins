@@ -76,6 +76,7 @@ config_schema:
               warmup_graph: {type: boolean}
               seed: {type: integer}
               ik_num_seeds: {type: integer, minimum: 1}
+              motion_plan_max_attempts: {type: integer, minimum: 1}
               collision_cache:
                 type: object
                 additionalProperties: {type: integer, minimum: 0}

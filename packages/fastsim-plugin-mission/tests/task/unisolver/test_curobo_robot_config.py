@@ -113,6 +113,14 @@ def test_collision_exclusion_objects_are_validated_and_frozen() -> None:
         )
 
 
+def test_motion_plan_max_attempts_is_positive() -> None:
+    source = {"robot_cfg": {"kinematics": {}}}
+    assert CuroboConfig(robot_config=source).motion_plan_max_attempts == 30
+    assert CuroboConfig(robot_config=source, motion_plan_max_attempts=3).motion_plan_max_attempts == 3
+    with pytest.raises(ValueError, match="motion_plan_max_attempts must be positive"):
+        CuroboConfig(robot_config=source, motion_plan_max_attempts=0)
+
+
 def test_attachment_budget_overlays_declared_link_without_mutating_source(
     tmp_path: Path,
 ) -> None:
