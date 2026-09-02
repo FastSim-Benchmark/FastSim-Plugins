@@ -24,8 +24,10 @@ Task 进入终态后，Mission 通过 Core 公共 `run.lifecycle` 服务，以
 
 应用只在 `plugins.mission.config.solvers` 配置 cuRobo solver，并由
 `JointMotion` 或 `PoseMotion` 的 `solver_profile` 选择；应用不直接构造或调用内部
-alignment、capture、materializer 或 backend 模块。Mission 会在 cuRobo v2 pose 调用前
-闭合 pose candidate 与实时 frame 事实。非同状态手臂轨迹只有在标准 strict revalidation
+alignment、capture、materializer 或 backend 模块。每个 PoseMotion 提供一个具名
+`target`（一个 `pose` 加零个或多个 `trans` 关系）。Mission 会从同一次 capture 闭合
+pose candidate、实时根 frame 事实与 attachment-backed 关系，再计算最终 pose 并调用
+cuRobo v2 pose；target 计算既不选择 solver，也不声明被控 link。非同状态手臂轨迹只有在标准 strict revalidation
 为精确多帧 `ControlChunk` 生成 one-shot 公共 planning handle 后才会提交。
 
 Mission 获取 coherent capture `C1` 后、解析任何 geometry resource 或 materialize

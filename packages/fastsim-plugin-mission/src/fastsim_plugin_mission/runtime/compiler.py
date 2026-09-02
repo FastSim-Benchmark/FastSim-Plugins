@@ -89,8 +89,14 @@ def _task_object_names(task: TaskConfig) -> frozenset[str]:
     names: set[str] = set()
     for action in task.actions:
         for motion in action.motion_list:
-            if isinstance(motion, PoseMotion) and motion.pose.object is not None:
-                names.add(motion.pose.object)
+            if isinstance(motion, PoseMotion) and motion.target.pose.object is not None:
+                names.add(motion.target.pose.object)
+            if isinstance(motion, PoseMotion):
+                names.update(
+                    item.from_object
+                    for item in motion.target.trans
+                    if item.from_object is not None
+                )
             if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
                 names.add(motion.object)
     return frozenset(names)

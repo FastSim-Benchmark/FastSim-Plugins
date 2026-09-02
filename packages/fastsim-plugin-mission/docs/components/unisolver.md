@@ -75,10 +75,10 @@ A cuRobo profile is declared under `plugins.mission.config.solvers` with
 `publish_model_descriptor: true`. A `JointMotion` or `PoseMotion` selects that declaration by
 key through `solver_profile`; solver configuration is never embedded in
 `scenario.behavior.task`. The selected FastSim resource group must exactly
-match the model descriptor's ordered cspace. Pose candidates are frozen at
-admission; `world`, `robot`, `object`, `object_link`, and `ee` frames resolve
-from the coherent capture before the public adapter calls cuRobo v2
-`plan_to_pose`.
+match the model descriptor's ordered cspace. The PoseMotion `target` root
+candidates are frozen at admission; root frames and any attachment-backed
+`trans` relations resolve from the same coherent capture before the target
+evaluator produces the final pose for cuRobo v2 `plan_to_pose`.
 
 The G2 matrix contains exactly `split_left.yml`, `split_right.yml`,
 `whole_body_left.yml`, and `whole_body_right.yml`. The split models have eight

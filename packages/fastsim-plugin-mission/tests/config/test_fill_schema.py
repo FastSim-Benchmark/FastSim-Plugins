@@ -20,16 +20,20 @@ def _pose_motion() -> dict[str, object]:
         "kind": "pose",
         "arm": "left_arm",
         "solver_profile": "left_curobo",
-        "pose": {
-            "source": "inline",
-            "frame": "world",
-            "data": [
-                {
-                    "name": "candidate",
-                    "position": [0.0, 0.0, 0.5],
-                    "quaternion": [1.0, 0.0, 0.0, 0.0],
-                }
-            ],
+        "target": {
+            "name": "world_to_ee",
+            "pose": {
+                "source": "inline",
+                "frame": "world",
+                "data": [
+                    {
+                        "name": "candidate",
+                        "position": [0.0, 0.0, 0.5],
+                        "quaternion": [1.0, 0.0, 0.0, 0.0],
+                    }
+                ],
+            },
+            "trans": [],
         },
     }
 

@@ -28,7 +28,7 @@ from fastsim_plugin_mission.task.motions.models import (
     PhysicalAttachmentMotion,
     PoseMotion,
 )
-from fastsim_plugin_mission.task.pose.codec import decode_pose, encode_pose
+from fastsim_plugin_mission.task.pose.codec import decode_target, encode_target
 
 
 def _decode_joints(value: object, path: str) -> dict[str, float]:
@@ -66,15 +66,15 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "pose", "solver_profile"},
+                {"name", "kind", "arm", "target", "solver_profile"},
                 path,
             )
-            require_fields(mapping, {"name", "kind", "arm", "pose"}, path)
+            require_fields(mapping, {"name", "kind", "arm", "target"}, path)
             return PoseMotion(
                 name=name,
                 kind=motion_kind,
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
-                pose=decode_pose(mapping["pose"], child_path(path, "pose")),
+                target=decode_target(mapping["target"], child_path(path, "target")),
                 solver_profile=solver_profile,
             )
         if motion_kind is MotionKind.JOINTS:
@@ -169,7 +169,7 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             "name": value.name,
             "kind": value.kind.value,
             "arm": value.arm,
-            "pose": encode_pose(value.pose),
+            "target": encode_target(value.target),
         }
     elif isinstance(value, JointMotion):
         result = {

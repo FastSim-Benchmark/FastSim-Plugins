@@ -183,7 +183,7 @@ def _admit_task(
         for motion in action.motion_list:
             if not isinstance(motion, PoseMotion):
                 continue
-            pose = motion.pose
+            pose = motion.target.pose
             if pose.source is PoseSource.INLINE:
                 assert isinstance(pose.data, tuple)
                 entries = pose.data

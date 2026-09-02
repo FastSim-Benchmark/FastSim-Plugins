@@ -184,9 +184,11 @@ closed.
 
 For a profiled cuRobo `JointMotion` or `PoseMotion`, Mission applies the same
 central capture to its Task-owned `CollisionWorld`, `RobotRootState`, and
-`RobotAttachmentState`. Pose candidates are frozen at admission and their
-`world`, `robot`, `object`, `object_link`, or `ee` frame is resolved from live
-captured facts before the v2 pose call. After fixed alignment acceptance, a
+`RobotAttachmentState`. A PoseMotion target resolves its frozen root candidate's
+`world`, `robot`, `object`, `object_link`, or `ee` frame from live facts, then
+evaluates every named `trans` relation in order. Attachment relations use only
+the captured `parent_T_child`; the calculation does not read the object's current
+world pose. After fixed alignment acceptance, a
 stationary result is recorded without control. A non-stationary trajectory is
 strictly revalidated and lowered to an exact multi-frame arm `ControlChunk`
 bound to the one-shot planning submission handle; control must converge before

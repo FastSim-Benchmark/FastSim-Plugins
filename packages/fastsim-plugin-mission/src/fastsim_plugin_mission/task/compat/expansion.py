@@ -15,7 +15,17 @@ from fastsim_plugin_mission.task.motions.models import (
     MotionKind,
     PoseMotion,
 )
-from fastsim_plugin_mission.task.pose.models import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose.models import (
+    PoseConfig,
+    PoseEntry,
+    PoseFrame,
+    PoseSource,
+    PoseTarget,
+)
+
+
+def _target(name: str, pose: PoseConfig) -> PoseTarget:
+    return PoseTarget(name="world_to_ee", pose=pose)
 
 
 class CompatibilityImportError(ValueError):
@@ -277,21 +287,21 @@ def materialize_click_action(
             kind=MotionKind.POSE,
             solver_profile="default",
             arm=arm,
-            pose=point("click", -approach),
+            target=_target("approach", point("click", -approach)),
         ),
         PoseMotion(
             name="press",
             kind=MotionKind.POSE,
             solver_profile="default",
             arm=arm,
-            pose=point("click", overtravel),
+            target=_target("press", point("click", overtravel)),
         ),
         PoseMotion(
             name="retreat",
             kind=MotionKind.POSE,
             solver_profile="default",
             arm=arm,
-            pose=point("click", -(approach + extra)),
+            target=_target("retreat", point("click", -(approach + extra))),
         ),
     ]
     if open_joints is not None:
@@ -351,7 +361,10 @@ def materialize_twist_action(
                 kind=MotionKind.POSE,
                 solver_profile="default",
                 arm=arm,
-                pose=materialize_approach_pose(grasp_pose, pre_grasp_distance),
+                target=_target(
+                    "pre_grasp",
+                    materialize_approach_pose(grasp_pose, pre_grasp_distance),
+                ),
             )
         )
         bound_names.append("pre_grasp")
@@ -361,7 +374,7 @@ def materialize_twist_action(
             kind=MotionKind.POSE,
             solver_profile="default",
             arm=arm,
-            pose=grasp_pose,
+            target=_target("grasp", grasp_pose),
         )
     )
     bound_names.append("grasp")
@@ -381,11 +394,14 @@ def materialize_twist_action(
                 kind=MotionKind.POSE,
                 solver_profile="default",
                 arm=arm,
-                pose=materialize_arc_pose(
-                    grasp_pose,
-                    pivot=pivot,
-                    axis=axis,
-                    angle=float(angle) * index / waypoint_count,
+                target=_target(
+                    motion_name,
+                    materialize_arc_pose(
+                        grasp_pose,
+                        pivot=pivot,
+                        axis=axis,
+                        angle=float(angle) * index / waypoint_count,
+                    ),
                 ),
             )
         )
@@ -405,7 +421,7 @@ def materialize_twist_action(
                 kind=MotionKind.POSE,
                 solver_profile="default",
                 arm=arm,
-                pose=retreat_pose,
+                target=_target("retreat", retreat_pose),
             )
         )
     return ActionConfig(
@@ -454,7 +470,10 @@ def materialize_pull_revolute_action(
                 kind=MotionKind.POSE,
                 solver_profile="default",
                 arm=arm,
-                pose=materialize_approach_pose(grasp_pose, pre_grasp_distance),
+                target=_target(
+                    "pre_grasp",
+                    materialize_approach_pose(grasp_pose, pre_grasp_distance),
+                ),
             )
         )
         bound_names.append("pre_grasp")
@@ -464,7 +483,7 @@ def materialize_pull_revolute_action(
             kind=MotionKind.POSE,
             solver_profile="default",
             arm=arm,
-            pose=grasp_pose,
+            target=_target("grasp", grasp_pose),
         )
     )
     bound_names.append("grasp")
@@ -484,11 +503,14 @@ def materialize_pull_revolute_action(
                 kind=MotionKind.POSE,
                 solver_profile="default",
                 arm=arm,
-                pose=materialize_arc_pose(
-                    grasp_pose,
-                    pivot=pivot,
-                    axis=axis,
-                    angle=float(angle) * index / waypoint_count,
+                target=_target(
+                    motion_name,
+                    materialize_arc_pose(
+                        grasp_pose,
+                        pivot=pivot,
+                        axis=axis,
+                        angle=float(angle) * index / waypoint_count,
+                    ),
                 ),
             )
         )
@@ -506,7 +528,7 @@ def materialize_pull_revolute_action(
                 kind=MotionKind.POSE,
                 solver_profile="default",
                 arm=arm,
-                pose=retreat_pose,
+                target=_target("retreat", retreat_pose),
             ),
             JointMotion(
                 name="open",

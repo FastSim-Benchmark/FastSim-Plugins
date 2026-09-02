@@ -62,9 +62,9 @@ cuRobo profile 在 `plugins.mission.config.solvers` 下声明，使用 `backend:
 `role: arm`、精确的 `world_filter_radius: 3.0` 与
 `publish_model_descriptor: true`。`JointMotion` 或 `PoseMotion` 通过 `solver_profile` key 选择该声明；
 solver 配置绝不会嵌入 `scenario.behavior.task`。所选 FastSim resource group 必须与 model
-descriptor 的有序 cspace 精确一致。pose candidate 在 admission 时冻结；公共 adapter
-依据 coherent capture 解析 `world`、`robot`、`object`、`object_link` 与 `ee` frame 后，
-调用 cuRobo v2 `plan_to_pose`。
+descriptor 的有序 cspace 精确一致。PoseMotion `target` 的根 candidate 在 admission 时
+冻结；公共 adapter 从同一次 coherent capture 解析根 frame 与所有 attachment-backed
+`trans`，target evaluator 产出最终 pose 后才调用 cuRobo v2 `plan_to_pose`。
 
 G2 矩阵精确包含 `split_left.yml`、`split_right.yml`、`whole_body_left.yml` 与
 `whole_body_right.yml`。split model 有八个规划轴；whole-body model 应用 lock overlay

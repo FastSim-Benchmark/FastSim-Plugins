@@ -52,14 +52,17 @@ actions:
         kind: pose
         arm: arm
         solver_profile: default
-        pose:
-          source: inline
-          frame: object
-          object: cube
-          data:
-            - name: target
-              position: [0.0, 0.0, 0.0]
-              quaternion: [1.0, 0.0, 0.0, 0.0]
+        target:
+          name: world_to_ee
+          pose:
+            source: inline
+            frame: object
+            object: cube
+            data:
+              - name: target
+                position: [0.0, 0.0, 0.0]
+                quaternion: [1.0, 0.0, 0.0, 0.0]
+          trans: []
 policy:
   retry:
     max_attempts: 1
@@ -70,11 +73,11 @@ policy:
 
 LOCAL_POSE_TASK = OBJECT_TASK.replace(
     (
-        "source: inline\n          frame: object\n          object: cube\n          data:\n"
-        "            - name: target\n              position: [0.0, 0.0, 0.0]\n"
-        "              quaternion: [1.0, 0.0, 0.0, 0.0]"
+        "source: inline\n            frame: object\n            object: cube\n            data:\n"
+        "              - name: target\n                position: [0.0, 0.0, 0.0]\n"
+        "                quaternion: [1.0, 0.0, 0.0, 0.0]"
     ),
-    "source: local\n          frame: object\n          object: cube\n          data: missing-poses.yaml",
+    "source: local\n            frame: object\n            object: cube\n            data: missing-poses.yaml",
 )
 
 

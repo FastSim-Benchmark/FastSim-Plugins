@@ -26,7 +26,7 @@ from fastsim_plugin_mission.task.config.codec import task_from_dict, task_to_dic
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
 from fastsim_plugin_mission.task.motions.models import MotionConfig, PoseMotion
-from fastsim_plugin_mission.task.pose.models import PoseConfig, PoseSource
+from fastsim_plugin_mission.task.pose.models import PoseConfig, PoseSource, PoseTarget
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
 _BEHAVIOUR_FIELDS = frozenset(
@@ -209,17 +209,21 @@ def _materialized_task(
             frozen = pose_sets[(action.name, motion.name)]
             pose = PoseConfig(
                 source=PoseSource.INLINE,
-                frame=motion.pose.frame,
+                frame=motion.target.pose.frame,
                 data=frozen.entries,
-                object=motion.pose.object,
-                link=motion.pose.link,
+                object=motion.target.pose.object,
+                link=motion.target.pose.link,
             )
             motions.append(
                 PoseMotion(
                     name=motion.name,
                     kind=motion.kind,
                     arm=motion.arm,
-                    pose=pose,
+                    target=PoseTarget(
+                        name=motion.target.name,
+                        pose=pose,
+                        trans=motion.target.trans,
+                    ),
                     solver_profile=motion.solver_profile,
                 )
             )
@@ -597,7 +601,7 @@ def _decode_tasks(
         case Ok(materialized):
             pass
     if any(
-        isinstance(motion, PoseMotion) and motion.pose.source is not PoseSource.INLINE
+        isinstance(motion, PoseMotion) and motion.target.pose.source is not PoseSource.INLINE
         for action in materialized.actions
         for motion in action.motion_list
     ):

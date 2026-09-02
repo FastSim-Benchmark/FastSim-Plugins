@@ -15,7 +15,7 @@ from fastsim_plugin_mission.task.effects import (
     FluidFillEffect,
     VisualFillEffect,
 )
-from fastsim_plugin_mission.task.pose.models import PoseConfig
+from fastsim_plugin_mission.task.pose.models import PoseTarget
 
 
 class MotionKind(StrEnum):
@@ -93,7 +93,7 @@ class PoseMotion:
     name: str
     kind: MotionKind
     arm: str
-    pose: PoseConfig
+    target: PoseTarget
     solver_profile: str | None = None
 
     def __post_init__(self) -> None:
@@ -101,8 +101,8 @@ class PoseMotion:
         if self.kind is not MotionKind.POSE:
             raise ValueError("PoseMotion kind must be 'pose'")
         _validate_name(self.arm, "PoseMotion arm")
-        if not isinstance(self.pose, PoseConfig):
-            raise TypeError("PoseMotion pose must be a PoseConfig")
+        if not isinstance(self.target, PoseTarget):
+            raise TypeError("PoseMotion target must be a PoseTarget")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "PoseMotion solver_profile")
 

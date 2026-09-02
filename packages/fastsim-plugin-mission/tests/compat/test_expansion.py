@@ -102,7 +102,7 @@ def test_click_vector_expands_to_explicit_recipe() -> None:
         motion for motion in action.motion_list if isinstance(motion, PoseMotion)
     ]
     assert [
-        motion.pose.data[0].position[0] for motion in pose_motions
+        motion.target.pose.data[0].position[0] for motion in pose_motions
     ] == pytest.approx(
         [0.9, 1.02, 0.85]
     )

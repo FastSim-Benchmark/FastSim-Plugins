@@ -104,7 +104,11 @@ def _pose(*, object_alias: str | None = None) -> dict[str, object]:
     return {
         "kind": "pose",
         "arm": "arm",
-        "pose": pose,
+        "target": {
+            "name": "world_to_ee",
+            "pose": pose,
+            "trans": [],
+        },
     }
 
 

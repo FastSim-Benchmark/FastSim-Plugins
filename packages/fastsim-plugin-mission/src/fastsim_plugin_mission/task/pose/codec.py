@@ -15,7 +15,14 @@ from fastsim_plugin_mission.task.config._validation import (
     require_fields,
 )
 from fastsim_plugin_mission.task.errors import ConfigurationError
-from fastsim_plugin_mission.task.pose.models import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose.models import (
+    PoseConfig,
+    PoseEntry,
+    PoseFrame,
+    PoseSource,
+    PoseTarget,
+    PoseTrans,
+)
 
 
 def _decode_vector(value: object, size: int, path: str) -> tuple[float, ...]:
@@ -112,3 +119,112 @@ def encode_pose(pose: PoseConfig) -> dict[str, object]:
     if pose.link is not None:
         result["link"] = pose.link
     return result
+
+
+def _decode_trans(value: object, path: str) -> PoseTrans:
+    mapping = as_mapping(value, path)
+    common = {"name"}
+    inline = {"position", "quaternion"}
+    lookup = {"from_object", "to_link"}
+    sampled = {"position", "rotation_axis", "samples"}
+    fields = set(mapping)
+    if fields == common | inline:
+        position = cast(
+            tuple[float, float, float],
+            _decode_vector(mapping["position"], 3, child_path(path, "position")),
+        )
+        quaternion = cast(
+            tuple[float, float, float, float],
+            _decode_vector(mapping["quaternion"], 4, child_path(path, "quaternion")),
+        )
+        from_object = None
+        to_link = None
+        rotation_axis = None
+        samples = None
+    elif fields == common | lookup:
+        position = None
+        quaternion = None
+        from_object = as_non_empty_string(
+            mapping["from_object"], child_path(path, "from_object")
+        )
+        to_link = as_non_empty_string(mapping["to_link"], child_path(path, "to_link"))
+        rotation_axis = None
+        samples = None
+    elif fields == common | sampled:
+        position = cast(
+            tuple[float, float, float],
+            _decode_vector(mapping["position"], 3, child_path(path, "position")),
+        )
+        quaternion = None
+        from_object = None
+        to_link = None
+        rotation_axis = as_non_empty_string(
+            mapping["rotation_axis"], child_path(path, "rotation_axis")
+        )
+        sample_value = mapping["samples"]
+        if type(sample_value) is not int:
+            raise ConfigurationError(child_path(path, "samples"), "must be an integer")
+        samples = sample_value
+    else:
+        reject_unknown_fields(mapping, common | inline | lookup | sampled, path)
+        require_fields(mapping, common, path)
+        raise ConfigurationError(
+            path,
+            "must contain name with exactly one constant, object/link lookup, or sampled relation",
+        )
+    try:
+        return PoseTrans(
+            name=as_non_empty_string(mapping["name"], child_path(path, "name")),
+            position=position,
+            quaternion=quaternion,
+            from_object=from_object,
+            to_link=to_link,
+            rotation_axis=rotation_axis,
+            samples=samples,
+        )
+    except (TypeError, ValueError) as error:
+        raise ConfigurationError(path, str(error)) from error
+
+
+def decode_target(value: object, path: str) -> PoseTarget:
+    mapping = as_mapping(value, path)
+    reject_unknown_fields(mapping, {"name", "pose", "trans"}, path)
+    require_fields(mapping, {"name", "pose", "trans"}, path)
+    trans_values = as_sequence(mapping["trans"], child_path(path, "trans"))
+    transforms = tuple(
+        _decode_trans(item, child_path(child_path(path, "trans"), index))
+        for index, item in enumerate(trans_values)
+    )
+    try:
+        return PoseTarget(
+            name=as_non_empty_string(mapping["name"], child_path(path, "name")),
+            pose=decode_pose(mapping["pose"], child_path(path, "pose")),
+            trans=transforms,
+        )
+    except (TypeError, ValueError) as error:
+        raise ConfigurationError(path, str(error)) from error
+
+
+def encode_target(target: PoseTarget) -> dict[str, object]:
+    transforms: list[dict[str, object]] = []
+    for item in target.trans:
+        encoded: dict[str, object] = {"name": item.name}
+        if item.from_object is not None:
+            assert item.to_link is not None
+            encoded["from_object"] = item.from_object
+            encoded["to_link"] = item.to_link
+        elif item.rotation_axis is not None:
+            assert item.position is not None and item.samples is not None
+            encoded["position"] = list(item.position)
+            encoded["rotation_axis"] = item.rotation_axis
+            encoded["samples"] = item.samples
+        else:
+            assert item.position is not None and item.quaternion is not None
+            encoded["position"] = list(item.position)
+            encoded["quaternion"] = list(item.quaternion)
+        transforms.append(encoded)
+    return {
+        "name": target.name,
+        "pose": encode_pose(target.pose),
+        "trans": transforms,
+    }

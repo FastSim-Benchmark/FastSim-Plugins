@@ -71,7 +71,10 @@ motions:
     kind: pose
     arm: left_curobo
     solver_profile: left_curobo
-    pose: {source: inline, frame: world, data: [...]}
+    target:
+      name: world_to_ee
+      pose: {source: inline, frame: world, data: [...]}
+      trans: []
   dispense:
     kind: fluid
     verification: visual_only
@@ -325,20 +328,66 @@ scenario:
             kind: pose
             arm: left_curobo
             solver_profile: left_curobo
-            pose:
-              source: inline
-              frame: object
-              object: dish
-              data:
-                - name: grasp
-                  position: [0.0, 0.0, 0.08]
-                  quaternion: [1.0, 0.0, 0.0, 0.0]
+            target:
+              name: world_to_ee
+              pose:
+                source: inline
+                frame: object
+                object: dish
+                data:
+                  - name: grasp
+                    position: [0.0, 0.0, 0.08]
+                    quaternion: [1.0, 0.0, 0.0, 0.0]
+              trans: []
 ```
 
 Pose quaternions are WXYZ. `world`, `robot`, `object`, `object_link`, and `ee`
 frames are resolved against the coherent captured state. Multiple named
 candidates are passed to the v2 pose planner; its selected index is frozen into
 the Task pose-binding result.
+
+Every PoseMotion uses this `target` shape. `name` names the root result after
+the nested pose has been resolved into world coordinates. `trans` is a finite
+linear calculation chain and may be empty. Names encode transform direction and
+adjacent names must close. Evaluation composes the forward relations:
+
+```text
+world_T_next = world_T_current * current_T_next
+```
+
+For example, placement authors the desired cup pose and derives the required EE
+pose from the live attachment relation, without reading or composing the cup's
+current world pose:
+
+```yaml
+target:
+  name: world_to_place
+  pose:
+    source: inline
+    frame: world
+    data:
+      - name: cup-on-pad
+        position: [3.4, -0.8, 0.07]
+        quaternion: [1.0, 0.0, 0.0, 0.0]
+  trans:
+    - name: place_to_cup
+      position: [0.0, 0.0, 0.0]
+      rotation_axis: z
+      samples: 16
+    - name: cup_to_ee
+      from_object: cup
+      to_link: ee
+```
+
+`place_to_cup` holds the position and Z-axis alignment while producing 16 evenly
+spaced yaw candidates. `cup_to_ee` resolves the unique live cup-to-`ee` relation
+from the attachment in the same planning capture. It uses the attachment's
+relative transform directly and never reads the cup's current world pose. A
+constant relation instead uses exactly `position` and WXYZ `quaternion`.
+The target module computes poses only: `arm` and
+`solver_profile` stay on the PoseMotion, and no solver/EE ownership is encoded
+inside the chain. Broken name continuity, mixed value forms, invalid sample
+counts, missing link/object identities, and ambiguous live relations fail closed.
 
 `world_filter_radius` must be exactly 3 m and
 `publish_model_descriptor` must be true. The selected resource group's ordered

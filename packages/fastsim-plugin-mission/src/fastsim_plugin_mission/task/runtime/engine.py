@@ -650,6 +650,19 @@ class TaskExecutionEngine:
                 token,
             )
         assert isinstance(motion, PoseMotion)
+        if motion.target.trans:
+            return _PlanOutcome(
+                status=ExecutionStatus.FAILED,
+                trajectory=None,
+                candidate_name=None,
+                state_revision=state.revision,
+                error_code="POSE_TARGET_TRANS_UNSUPPORTED",
+                message=(
+                    "the retained synchronous Task runtime cannot resolve PoseTarget "
+                    "trans relations; use the installed MissionPlugin planning capture"
+                ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
         candidate_result = self._pose_candidates(action, motion)
         match candidate_result:
             case Err():
@@ -716,7 +729,7 @@ class TaskExecutionEngine:
                     PoseResolutionRequest(
                         robot=action.robot,
                         arm=motion.arm,
-                        pose=motion.pose,
+                        pose=motion.target.pose,
                         candidate=candidate,
                         state_revision=state.revision,
                     )
@@ -836,8 +849,8 @@ class TaskExecutionEngine:
                     )
                 case Ok(entries):
                     return Ok(entries)
-        if isinstance(motion.pose.data, tuple):
-            return Ok(motion.pose.data)
+        if isinstance(motion.target.pose.data, tuple):
+            return Ok(motion.target.pose.data)
         return Err(
             EngineError(
                 code="TASK_NOT_ADMITTED",
@@ -873,9 +886,9 @@ class TaskExecutionEngine:
             for motion_name in pose_binding.motions:
                 bound = motion_by_name[motion_name]
                 assert isinstance(bound, PoseMotion)
-                if not isinstance(bound.pose.data, tuple):
+                if not isinstance(bound.target.pose.data, tuple):
                     raise KeyError((action.name, bound.name))
-                entry_lists.append(bound.pose.data)
+                entry_lists.append(bound.target.pose.data)
             common = set.intersection(
                 *({entry.name for entry in entries} for entries in entry_lists)
             )

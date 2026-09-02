@@ -1,4 +1,4 @@
-"""Canonical authored pose DTOs."""
+"""Canonical authored pose-target calculation DTOs."""
 
 from __future__ import annotations
 
@@ -113,3 +113,119 @@ class PoseConfig:
             raise ValueError(
                 f"{self.frame.value} frame does not allow pose.object or pose.link"
             )
+
+
+@dataclass(frozen=True, slots=True)
+class PoseTrans:
+    """One named forward relative transform in a pose-target chain."""
+
+    name: str
+    position: tuple[float, float, float] | None = None
+    quaternion: tuple[float, float, float, float] | None = None
+    from_object: str | None = None
+    to_link: str | None = None
+    rotation_axis: str | None = None
+    samples: int | None = None
+
+    def __post_init__(self) -> None:
+        _relation_frames(self.name, "PoseTrans name")
+        inline = self.quaternion is not None
+        lookup = self.from_object is not None or self.to_link is not None
+        sampled = self.rotation_axis is not None or self.samples is not None
+        if sum((inline, lookup, sampled)) != 1:
+            raise ValueError("PoseTrans requires exactly one constant, lookup, or sampled relation")
+        if inline or sampled:
+            if self.position is None:
+                raise ValueError("constant and sampled PoseTrans require position")
+            position = cast(
+                tuple[float, float, float],
+                _finite_tuple(self.position, 3, "PoseTrans position"),
+            )
+            object.__setattr__(self, "position", position)
+        elif self.position is not None:
+            raise ValueError("lookup PoseTrans does not allow position")
+        if inline:
+            if self.position is None or self.quaternion is None:
+                raise ValueError("inline PoseTrans requires both position and quaternion")
+            quaternion = cast(
+                tuple[float, float, float, float],
+                _finite_tuple(self.quaternion, 4, "PoseTrans quaternion"),
+            )
+            norm = math.sqrt(sum(component * component for component in quaternion))
+            if norm == 0.0:
+                raise ValueError("PoseTrans quaternion must be non-zero")
+            if abs(norm - 1.0) > 1e-3:
+                raise ValueError("PoseTrans quaternion must be unit length within 1e-3")
+            object.__setattr__(self, "quaternion", quaternion)
+            return
+        if lookup:
+            for label, value in (
+                ("PoseTrans from_object", self.from_object),
+                ("PoseTrans to_link", self.to_link),
+            ):
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"{label} must be a non-empty string")
+            if self.name != f"{self.from_object}_to_{self.to_link}":
+                raise ValueError(
+                    "lookup PoseTrans name must match '<from_object>_to_<to_link>'"
+                )
+            return
+        if self.rotation_axis != "z":
+            raise ValueError("sampled PoseTrans currently supports only rotation_axis 'z'")
+        if type(self.samples) is not int or not 1 <= self.samples <= 360:
+            raise ValueError("sampled PoseTrans samples must be an integer from 1 to 360")
+
+    @property
+    def variant_count(self) -> int:
+        return self.samples or 1
+
+
+@dataclass(frozen=True, slots=True)
+class PoseTarget:
+    """One named root pose followed by an arbitrary finite transform chain."""
+
+    name: str
+    pose: PoseConfig
+    trans: tuple[PoseTrans, ...] = ()
+
+    def __post_init__(self) -> None:
+        root_from, current = _relation_frames(self.name, "PoseTarget name")
+        if root_from != "world":
+            raise ValueError("PoseTarget name must describe a world_to_* root relation")
+        if not isinstance(self.pose, PoseConfig):
+            raise TypeError("PoseTarget pose must be a PoseConfig")
+        if not isinstance(self.trans, tuple):
+            raise TypeError("PoseTarget trans must be a tuple")
+        if any(not isinstance(item, PoseTrans) for item in self.trans):
+            raise TypeError("PoseTarget trans must contain only PoseTrans values")
+        names = [self.name, *(item.name for item in self.trans)]
+        if len(names) != len(set(names)):
+            raise ValueError("PoseTarget calculation names must be unique")
+        for item in self.trans:
+            trans_from, trans_to = _relation_frames(item.name, "PoseTrans name")
+            if trans_from != current:
+                raise ValueError(
+                    f"PoseTrans {item.name!r} must start from preceding frame {current!r}"
+                )
+            current = trans_to
+
+    @property
+    def result(self) -> str:
+        _, result_frame = _relation_frames(
+            self.trans[-1].name if self.trans else self.name,
+            "target relation name",
+        )
+        return f"world_to_{result_frame}"
+
+    @property
+    def variants_per_root(self) -> int:
+        return math.prod(item.variant_count for item in self.trans)
+
+
+def _relation_frames(value: object, label: str) -> tuple[str, str]:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    frames = value.split("_to_")
+    if len(frames) != 2 or not all(frame.strip() for frame in frames):
+        raise ValueError(f"{label} must use the '<from>_to_<to>' form")
+    return frames[0], frames[1]

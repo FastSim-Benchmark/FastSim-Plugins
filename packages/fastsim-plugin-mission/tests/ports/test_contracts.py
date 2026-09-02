@@ -25,7 +25,7 @@ from fastsim_plugin_mission.task.ports import (
     TimedTrajectoryPoint,
     validate_physical_trajectory_provenance,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource, PoseTarget
 from fastsim_plugin_mission.task.result import Err, Ok
 
 ENTRY = PoseEntry(
@@ -42,7 +42,7 @@ PLANNED_POSE = PoseMotion(
     name="move",
     kind=MotionKind.POSE,
     arm="arm",
-    pose=POSE,
+    target=PoseTarget(name="world_to_ee", pose=POSE),
     solver_profile="default",
 )
 DIRECT_JOINTS = JointMotion(

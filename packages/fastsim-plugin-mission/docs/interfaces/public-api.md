@@ -28,8 +28,12 @@ termination interface.
 Applications configure a cuRobo solver only at
 `plugins.mission.config.solvers` and select it from a `JointMotion` or `PoseMotion` with
 `solver_profile`. They do not construct or call the internal alignment,
-capture, materializer, or backend modules. Pose candidates and live frame facts
-are closed by Mission before the cuRobo v2 pose call. A non-same-state arm
+capture, materializer, or backend modules. Every PoseMotion supplies one named
+`target` (`pose` plus zero or more `trans` relations). Pose candidates, live
+root-frame facts, and attachment-backed relations are closed from the same
+capture before Mission evaluates the final pose and makes the cuRobo v2 pose
+call. The target calculation neither chooses a solver nor declares a controlled
+link. A non-same-state arm
 trajectory is submitted only after standard strict revalidation yields the
 one-shot public planning handle for the exact multi-frame `ControlChunk`.
 

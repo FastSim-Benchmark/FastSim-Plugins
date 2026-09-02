@@ -28,23 +28,33 @@ def complete_document() -> dict[str, object]:
                         "kind": "pose",
                         "arm": "left_arm",
                         "solver_profile": "default",
-                        "pose": {
-                            "source": "inline",
-                            "frame": "object_link",
-                            "data": [
+                        "target": {
+                            "name": "world_to_goal",
+                            "pose": {
+                                "source": "inline",
+                                "frame": "object_link",
+                                "data": [
+                                    {
+                                        "name": "candidate_a",
+                                        "position": [0.1, 0.2, 0.3],
+                                        "quaternion": [1.0, 0.0, 0.0, 0.0],
+                                    },
+                                    {
+                                        "name": "candidate_b",
+                                        "position": [0.2, 0.2, 0.3],
+                                        "quaternion": [0.0, 0.0, 0.0, 1.0],
+                                    },
+                                ],
+                                "object": "cabinet",
+                                "link": "handle",
+                            },
+                            "trans": [
                                 {
-                                    "name": "candidate_a",
-                                    "position": [0.1, 0.2, 0.3],
+                                    "name": "goal_to_ee",
+                                    "position": [0.0, 0.0, 0.1],
                                     "quaternion": [1.0, 0.0, 0.0, 0.0],
-                                },
-                                {
-                                    "name": "candidate_b",
-                                    "position": [0.2, 0.2, 0.3],
-                                    "quaternion": [0.0, 0.0, 0.0, 1.0],
-                                },
+                                }
                             ],
-                            "object": "cabinet",
-                            "link": "handle",
                         },
                     }
                 },
@@ -171,7 +181,77 @@ def test_task_codec_round_trips_every_motion(format: str) -> None:
     assert list(encoded_action) == ["name", "type", "robot", "motions"]
     assert "name" not in encoded_action["motions"]["move"]
     assert encoded_action["motions"]["move"]["solver_profile"] == "default"
+    assert encoded_action["motions"]["move"]["target"]["trans"][0]["name"] == "goal_to_ee"
     assert "solver_profile" not in encoded_mapping.value["actions"][3]["motions"]["open"]
+
+
+def test_pose_target_requires_a_strict_linear_named_chain() -> None:
+    value = complete_document()
+    trans = value["actions"][0]["motions"]["move"]["target"]["trans"][0]
+    trans["name"] = "other_to_ee"
+
+    invalid = task_from_dict(value)
+
+    assert isinstance(invalid, Err)
+    assert "must start from preceding frame 'goal'" in str(invalid.error)
+
+
+def test_pose_target_round_trips_sampled_and_live_relative_transforms() -> None:
+    value = complete_document()
+    target = value["actions"][0]["motions"]["move"]["target"]
+    target["name"] = "world_to_place"
+    target["trans"] = [
+        {
+            "name": "place_to_cup",
+            "position": [0.0, 0.0, 0.0],
+            "rotation_axis": "z",
+            "samples": 8,
+        },
+        {"name": "cup_to_ee", "from_object": "cup", "to_link": "ee"},
+    ]
+
+    decoded = task_from_dict(value)
+
+    assert isinstance(decoded, Ok)
+    motion = decoded.value.actions[0].motion_list[0]
+    assert isinstance(motion, PoseMotion)
+    assert motion.target.result == "world_to_ee"
+    assert motion.target.variants_per_root == 8
+    encoded = task_to_dict(decoded.value)
+    assert isinstance(encoded, Ok)
+    assert encoded.value["actions"][0]["motions"]["move"]["target"] == target
+
+
+@pytest.mark.parametrize("samples", (0, 361, 1.5))
+def test_pose_target_rejects_unbounded_or_noninteger_sampling(samples: object) -> None:
+    value = complete_document()
+    target = value["actions"][0]["motions"]["move"]["target"]
+    target["name"] = "world_to_place"
+    target["trans"] = [
+        {
+            "name": "place_to_cup",
+            "position": [0.0, 0.0, 0.0],
+            "rotation_axis": "z",
+            "samples": samples,
+        }
+    ]
+
+    invalid = task_from_dict(value)
+
+    assert isinstance(invalid, Err)
+    assert "samples" in str(invalid.error)
+
+
+def test_pose_target_rejects_the_removed_direct_pose_field() -> None:
+    value = complete_document()
+    motion = value["actions"][0]["motions"]["move"]
+    motion["pose"] = motion.pop("target")["pose"]
+
+    invalid = task_from_dict(value)
+
+    assert isinstance(invalid, Err)
+    assert "unknown field" in str(invalid.error)
+    assert "pose" in str(invalid.error)
 
 
 @pytest.mark.parametrize("field", ["arm", "link", "collision"])
@@ -239,7 +319,7 @@ def test_joint_maps_are_absolute_read_only_and_finite() -> None:
     assert "must be finite" in str(invalid.error)
 
 
-@pytest.mark.parametrize("field", ["relative", "target", "speed", "collision"])
+@pytest.mark.parametrize("field", ["relative", "pose", "speed", "collision"])
 def test_arm_joint_and_pose_removed_fields_are_rejected(field: str) -> None:
     value = complete_document()
     if field == "relative":
@@ -297,7 +377,7 @@ def test_pose_frame_requirements(
     message: str,
 ) -> None:
     value = complete_document()
-    pose = value["actions"][0]["motions"]["move"]["pose"]
+    pose = value["actions"][0]["motions"]["move"]["target"]["pose"]
     pose["frame"] = frame
     pose.pop("object", None)
     pose.pop("link", None)
@@ -313,7 +393,7 @@ def test_pose_frame_requirements(
 @pytest.mark.parametrize("source", ["local", "remote"])
 def test_external_pose_sources_require_string_data(source: str) -> None:
     value = complete_document()
-    pose = value["actions"][0]["motions"]["move"]["pose"]
+    pose = value["actions"][0]["motions"]["move"]["target"]["pose"]
     pose["source"] = source
     invalid = task_from_dict(value)
     assert isinstance(invalid, Err)
@@ -322,14 +402,16 @@ def test_external_pose_sources_require_string_data(source: str) -> None:
 
 def test_inline_pose_rejects_duplicate_candidates_and_non_unit_quaternion() -> None:
     duplicate = complete_document()
-    entries = duplicate["actions"][0]["motions"]["move"]["pose"]["data"]
+    entries = duplicate["actions"][0]["motions"]["move"]["target"]["pose"]["data"]
     entries[1]["name"] = entries[0]["name"]
     invalid = task_from_dict(duplicate)
     assert isinstance(invalid, Err)
     assert "PoseEntry names must be unique" in str(invalid.error)
 
     non_unit = complete_document()
-    non_unit["actions"][0]["motions"]["move"]["pose"]["data"][0]["quaternion"] = [2.0, 0.0, 0.0, 0.0]
+    non_unit["actions"][0]["motions"]["move"]["target"]["pose"]["data"][0][
+        "quaternion"
+    ] = [2.0, 0.0, 0.0, 0.0]
     invalid = task_from_dict(non_unit)
     assert isinstance(invalid, Err)
     assert "unit length" in str(invalid.error)
@@ -337,7 +419,9 @@ def test_inline_pose_rejects_duplicate_candidates_and_non_unit_quaternion() -> N
 
 def test_pose_cannot_appear_on_non_pose_motion() -> None:
     value = complete_document()
-    value["actions"][1]["motions"]["restore"]["pose"] = deepcopy(value["actions"][0]["motions"]["move"]["pose"])
+    value["actions"][1]["motions"]["restore"]["pose"] = deepcopy(
+        value["actions"][0]["motions"]["move"]["target"]["pose"]
+    )
     invalid = task_from_dict(value)
     assert isinstance(invalid, Err)
     assert "unknown field" in str(invalid.error)

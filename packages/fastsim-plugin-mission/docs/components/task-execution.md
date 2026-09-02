@@ -32,8 +32,10 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
 - Six Motion DTOs are independent classes: `PoseMotion`, `JointMotion`,
   `NavigationMotion`, `FluidMotion`, `PhysicalAttachmentMotion`, and
   `CuroboAttachmentMotion`.
-- A Motion body uses `kind`, with exactly one of `pose`, `joints`, `navigation`,
-  or `fluid`. The enclosing Action alone uses `type`.
+- A Motion body uses `kind`. A `PoseMotion` carries `target`, a `JointMotion`
+  carries `joints`, a `NavigationMotion` carries planar `pose`, and a
+  `FluidMotion` carries its renderer-specific fields. The enclosing Action alone
+  uses `type`.
 - Pose, joint, and navigation Motions may name one `solver_profile`; omitting it
   bypasses planning. Profiles are resolved by the Task-owned solver
   configuration and are not backend objects stored in Action configuration.
@@ -42,9 +44,15 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
   contains the corresponding closed typed `effect` value. In the current
   `fill` recipe, the required positioning Pose supplies the adapter's internal
   source-capture target; that target is not part of fluid-emission authoring.
-- Pose targets live only inside their Motion. Local and remote candidate data
-  is frozen once by Task admission; dynamic frames are resolved from live
-  Simulator state on every attempt.
+- Pose targets live only inside their Motion. A target has a named root `pose`
+  and a finite `trans` tuple. Names encode each forward relation and adjacent
+  names must close, such as `world_to_place`, `place_to_cup`, `cup_to_ee`.
+  Relations may be constant, sampled around Z, or resolved live from an object
+  to a robot link. Local and remote root candidates are frozen once by Task
+  admission; dynamic root frames and attachment-backed transforms are resolved
+  from one live planning capture on every attempt. The target evaluator only
+  computes the final pose; solver and controlled-link selection remain caller
+  responsibilities.
 - Physical and cuRobo attachment changes are standalone Motions. The physical
   variant selects an arm and semantic-or-authored link; the cuRobo variant
   selects only its solver profile beyond operation/object and gets its native

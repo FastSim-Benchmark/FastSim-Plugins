@@ -28,7 +28,13 @@ from fastsim_plugin_mission.task.ports import (
     RetryHint,
     SolveResult,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import (
+    PoseConfig,
+    PoseEntry,
+    PoseFrame,
+    PoseSource,
+    PoseTarget,
+)
 from fastsim_plugin_mission.task.runtime import ExecutionStatus, TaskExecutionEngine
 
 
@@ -60,7 +66,7 @@ def pose_motion(name: str, pose_config: PoseConfig) -> PoseMotion:
         name=name,
         kind=MotionKind.POSE,
         arm="arm",
-        pose=pose_config,
+        target=PoseTarget(name="world_to_ee", pose=pose_config),
         solver_profile="default",
     )
 
@@ -335,10 +341,13 @@ def test_load_and_admit_resolves_relative_path_from_task_file(tmp_path) -> None:
             "        kind: pose\n"
             "        arm: arm\n"
             "        solver_profile: default\n"
-        "        pose:\n"
-        "          source: local\n"
-        "          frame: world\n"
-        "          data: poses.yaml\n",
+        "        target:\n"
+        "          name: world_to_ee\n"
+        "          pose:\n"
+        "            source: local\n"
+        "            frame: world\n"
+        "            data: poses.yaml\n"
+        "          trans: []\n",
         encoding="utf-8",
     )
     admitted = load_and_admit_task(task_file)

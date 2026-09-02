@@ -453,11 +453,11 @@ def test_async_runtime_rejects_nonterminal_ticket_result() -> None:
 
 def test_async_runtime_tries_pose_candidates_in_admitted_order() -> None:
     task = OBJECT_TASK.replace(
-        "            - name: target\n",
-        "            - name: first\n"
-        "              position: [0.0, 0.0, 0.0]\n"
-        "              quaternion: [1.0, 0.0, 0.0, 0.0]\n"
-        "            - name: target\n",
+        "              - name: target\n",
+        "              - name: first\n"
+        "                position: [0.0, 0.0, 0.0]\n"
+        "                quaternion: [1.0, 0.0, 0.0, 0.0]\n"
+        "              - name: target\n",
     )
     compiled = compile_plugin_plan(
         config(
@@ -710,14 +710,17 @@ actions:
       grasp:
         kind: pose
         arm: arm
-        pose:
-          source: inline
-          frame: object
-          object: cube
-          data:
-            - name: target
-              position: [0.0, 0.0, 0.0]
-              quaternion: [1.0, 0.0, 0.0, 0.0]
+        target:
+          name: world_to_ee
+          pose:
+            source: inline
+            frame: object
+            object: cube
+            data:
+              - name: target
+                position: [0.0, 0.0, 0.0]
+                quaternion: [1.0, 0.0, 0.0, 0.0]
+          trans: []
       close:
         kind: joints
         arm: arm
@@ -818,14 +821,17 @@ actions:
       grasp:
         kind: pose
         arm: arm
-        pose:
-          source: inline
-          frame: object
-          object: cube
-          data:
-            - name: target
-              position: [0.0, 0.0, 0.0]
-              quaternion: [1.0, 0.0, 0.0, 0.0]
+        target:
+          name: world_to_ee
+          pose:
+            source: inline
+            frame: object
+            object: cube
+            data:
+              - name: target
+                position: [0.0, 0.0, 0.0]
+                quaternion: [1.0, 0.0, 0.0, 0.0]
+          trans: []
       close:
         kind: joints
         arm: arm
@@ -844,14 +850,17 @@ actions:
         kind: pose
         arm: arm
         solver_profile: default
-        pose:
-          source: inline
-          frame: object
-          object: cube
-          data:
-            - name: target
-              position: [0.0, 0.0, 0.0]
-              quaternion: [1.0, 0.0, 0.0, 0.0]
+        target:
+          name: world_to_ee
+          pose:
+            source: inline
+            frame: object
+            object: cube
+            data:
+              - name: target
+                position: [0.0, 0.0, 0.0]
+                quaternion: [1.0, 0.0, 0.0, 0.0]
+          trans: []
       open:
         kind: joints
         arm: arm
@@ -864,13 +873,16 @@ actions:
       retreat:
         kind: pose
         arm: arm
-        pose:
-          source: inline
-          frame: ee
-          data:
-            - name: target
-              position: [0.0, 0.0, 0.1]
-              quaternion: [1.0, 0.0, 0.0, 0.0]
+        target:
+          name: world_to_ee
+          pose:
+            source: inline
+            frame: ee
+            data:
+              - name: target
+                position: [0.0, 0.0, 0.1]
+                quaternion: [1.0, 0.0, 0.0, 0.0]
+          trans: []
 policy:
   retry:
     max_attempts: 2

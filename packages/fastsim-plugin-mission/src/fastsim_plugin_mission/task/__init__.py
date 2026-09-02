@@ -85,7 +85,16 @@ from fastsim_plugin_mission.task.ports import (
     validate_physical_robot_state,
     validate_physical_trajectory_provenance,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import (
+    ChainTransform,
+    PoseConfig,
+    PoseEntry,
+    PoseFrame,
+    PoseSource,
+    PoseTarget,
+    PoseTrans,
+    evaluate_target_chain,
+)
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 from fastsim_plugin_mission.task.runtime import (
     CancellationToken,
@@ -164,6 +173,7 @@ __all__ = [
     "CancellationToken",
     "Capsule",
     "CarrierMode",
+    "ChainTransform",
     "CollisionElement",
     "CollisionLink",
     "CollisionObject",
@@ -221,6 +231,8 @@ __all__ = [
     "PoseMotion",
     "PoseResolutionRequest",
     "PoseSource",
+    "PoseTarget",
+    "PoseTrans",
     "ProjectedMotionAdmissionError",
     "ProjectedMotionAdmissionErrorCode",
     "ProjectedMotionAdmissionPort",
@@ -274,6 +286,7 @@ __all__ = [
     "__version__",
     "admit_task",
     "dumps_task",
+    "evaluate_target_chain",
     "execution_result_to_dict",
     "load_and_admit_task",
     "load_task",

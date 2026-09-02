@@ -681,6 +681,17 @@ class AsyncTaskRuntime:
                 failure_origin=FailureOrigin.CONFIGURATION,
             )
         assert isinstance(motion, PoseMotion)
+        if motion.target.trans:
+            return _PlanOutcome(
+                ExecutionStatus.FAILED,
+                revision,
+                error_code="POSE_TARGET_TRANS_UNSUPPORTED",
+                message=(
+                    "the retained AsyncTaskRuntime cannot resolve PoseTarget trans "
+                    "relations; use the installed MissionPlugin planning capture"
+                ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
         pose_set_result = self.plan.task.candidates_for(action.name, motion.name)
         match pose_set_result:
             case Err(admission_error):
@@ -872,7 +883,7 @@ class AsyncTaskRuntime:
         return PoseResolutionRequest(
             robot=action.robot,
             arm=motion.arm,
-            pose=motion.pose,
+            pose=motion.target.pose,
             candidate=candidate,
             state_revision=revision,
         )

@@ -31,10 +31,18 @@ from fastsim_plugin_mission.task.ports import (
     TimedTrajectory,
     TimedTrajectoryPoint,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import (
+    PoseConfig,
+    PoseEntry,
+    PoseFrame,
+    PoseSource,
+    PoseTarget,
+    PoseTrans,
+)
 from fastsim_plugin_mission.task.runtime import (
     EngineState,
     ExecutionStatus,
+    FailureOrigin,
     HostState,
     TaskExecutionEngine,
     TaskExecutionHost,
@@ -67,7 +75,10 @@ def c(name: str, *candidates: str) -> PoseMotion:
         name=name,
         kind=MotionKind.POSE,
         arm="arm",
-        pose=pose(*(candidates or ("candidate",))),
+        target=PoseTarget(
+            name="world_to_ee",
+            pose=pose(*(candidates or ("candidate",)),),
+        ),
         solver_profile="default",
     )
 
@@ -220,7 +231,7 @@ def test_solver_free_pose_submits_resolved_target_directly() -> None:
         name="move",
         kind=MotionKind.POSE,
         arm="arm",
-        pose=pose("direct"),
+        target=PoseTarget(name="world_to_ee", pose=pose("direct")),
     )
     task = TaskConfig(
         format_version=1,
@@ -244,6 +255,46 @@ def test_solver_free_pose_submits_resolved_target_directly() -> None:
     assert simulator.commands[0].trajectory is None
     assert simulator.commands[0].resolved_target is not None
     assert simulator.commands[0].resolved_target.name == "direct"
+
+
+def test_retained_sync_runtime_rejects_nonempty_target_chain_without_capture() -> None:
+    motion = PoseMotion(
+        name="move",
+        kind=MotionKind.POSE,
+        arm="arm",
+        target=PoseTarget(
+            name="world_to_object",
+            pose=pose("direct"),
+            trans=(
+                PoseTrans(
+                    "object_to_ee",
+                    position=(0.1, 0.0, 0.0),
+                    quaternion=(1.0, 0.0, 0.0, 0.0),
+                ),
+            ),
+        ),
+    )
+    task = TaskConfig(
+        format_version=1,
+        name="target_chain_requires_capture",
+        actions=(
+            ActionConfig(
+                name="move_action",
+                type=ActionType.MOVE,
+                robot="robot",
+                motion_list=(motion,),
+            ),
+        ),
+        policy=NO_SNAPSHOT_POLICY,
+    )
+
+    result = TaskExecutionEngine(task, None, FakeSimulator()).run()
+
+    assert isinstance(result, Ok)
+    record = result.value.actions[0].motions[0]
+    assert record.status is ExecutionStatus.FAILED
+    assert record.error_code == "POSE_TARGET_TRANS_UNSUPPORTED"
+    assert record.failure_origin is FailureOrigin.CONFIGURATION
 
 
 def test_solver_free_navigation_submits_without_joint_solve() -> None:

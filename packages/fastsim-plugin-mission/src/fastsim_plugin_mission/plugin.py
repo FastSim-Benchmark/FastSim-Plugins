@@ -159,7 +159,7 @@ from .task.motions import (
     PhysicalAttachmentMotion,
     PoseMotion,
 )
-from .task.pose import PoseEntry, PoseFrame
+from .task.pose import PoseEntry, PoseFrame, PoseTrans, evaluate_target_chain
 from .task.result import Err as TaskErr
 from .task.result import Ok as TaskOk
 from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
@@ -1282,16 +1282,20 @@ class MissionPlugin:
 
     @staticmethod
     def _task_pose_aliases(task: AdmittedTask) -> tuple[str, ...]:
-        return tuple(
-            sorted(
-                {
-                    motion.pose.object
-                    for action in task.task.actions
-                    for motion in action.motion_list
-                    if isinstance(motion, PoseMotion) and motion.pose.object is not None
-                }
-            )
-        )
+        aliases: set[str] = set()
+        for action in task.task.actions:
+            for motion in action.motion_list:
+                if not isinstance(motion, PoseMotion):
+                    continue
+                pose_object = motion.target.pose.object
+                if pose_object is not None:
+                    aliases.add(pose_object)
+                aliases.update(
+                    item.from_object
+                    for item in motion.target.trans
+                    if item.from_object is not None
+                )
+        return tuple(sorted(aliases))
 
     def _grasp_collision_entity_id(
         self,
@@ -1306,9 +1310,9 @@ class MissionPlugin:
             or motion.name != "grasp"
         ):
             return None
-        if motion.pose.frame not in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
+        if motion.target.pose.frame not in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
             return None
-        pose_alias = motion.pose.object
+        pose_alias = motion.target.pose.object
         assert pose_alias is not None
         pose_entity_id = self._pose_entity_ids.get(pose_alias)
         if pose_entity_id is None:
@@ -3149,12 +3153,17 @@ class MissionPlugin:
             raise PluginContractError(
                 "Lula task-space trajectories are collision-unaware and cannot be used for collision-filtered grasp"
             )
+        goal_candidates = tuple(
+            candidate
+            for candidate in pose_candidates
+            for _ in range(motion.target.variants_per_root)
+        )
 
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             source = await client.capture(
                 target.actor,
                 target.group,
-                ee=(motion.arm if motion.pose.frame is PoseFrame.EE else None),
+                ee=(motion.arm if motion.target.pose.frame is PoseFrame.EE else None),
                 geometry=False,
                 timeout=self._motion_timeout_s,
             )
@@ -3261,17 +3270,17 @@ class MissionPlugin:
                     raise AssertionError("resampled Mission Lula trajectory omitted dt")
                 trajectory_dt = trajectory.dt
                 selected_goal_index = plan.selected_goal_index
-                if selected_goal_index is None and len(pose_candidates) == 1:
+                if selected_goal_index is None and len(goal_candidates) == 1:
                     selected_goal_index = 0
                 if (
                     type(selected_goal_index) is not int
                     or selected_goal_index < 0
-                    or selected_goal_index >= len(pose_candidates)
+                    or selected_goal_index >= len(goal_candidates)
                 ):
                     raise PluginContractError(
                         f"Mission Lula solver {profile!r} omitted a valid selected pose-goal index"
                     )
-                selected_pose_candidate = pose_candidates[selected_goal_index].name
+                selected_pose_candidate = goal_candidates[selected_goal_index].name
                 evidence = self._capture_evidence_from_view(planning, target, live.positions)
                 same_state = all(
                     abs(value - expected) <= 1.0e-5
@@ -3468,13 +3477,14 @@ class MissionPlugin:
         frame_id: FrameId,
         robot_root: RobotRootState,
     ) -> tuple[SolverPose, ...]:
-        frame = motion.pose.frame
+        pose = motion.target.pose
+        frame = pose.frame
         base = Transform()
         expected_world_frame = self._captured_lula_world_frame(planning, target)
         if frame is PoseFrame.ROBOT:
             base = robot_root.pose.transform
         elif frame in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
-            object_alias = motion.pose.object
+            object_alias = pose.object
             assert object_alias is not None
             entity_id = self._pose_entity_ids.get(object_alias)
             if entity_id is None:
@@ -3494,15 +3504,15 @@ class MissionPlugin:
                     expected_world_frame,
                 )
             else:
-                assert motion.pose.link is not None
+                assert pose.link is not None
                 links = tuple(
                     item
                     for item in planning.scene_catalog.links
-                    if item.entity_id == entity_id and item.authored_name == motion.pose.link
+                    if item.entity_id == entity_id and item.authored_name == pose.link
                 )
                 if len(links) != 1:
                     raise PluginContractError(
-                        f"public planning capture omitted unique link {motion.pose.link!r} for "
+                        f"public planning capture omitted unique link {pose.link!r} for "
                         f"object {object_alias!r}"
                     )
                 link_states = tuple(
@@ -3510,7 +3520,7 @@ class MissionPlugin:
                 )
                 if len(link_states) != 1:
                     raise PluginContractError(
-                        f"public planning capture omitted live link pose {motion.pose.link!r} for "
+                        f"public planning capture omitted live link pose {pose.link!r} for "
                         f"object {object_alias!r}"
                     )
                 base = self._fastsim_pose_transform(
@@ -3533,6 +3543,7 @@ class MissionPlugin:
             base.compose(Transform(candidate.position, candidate.quaternion))
             for candidate in candidates
         )
+        goals = self._apply_pose_target_trans(planning, target, motion, goals)
         return tuple(
             SolverPose(frame_id, goal.position, goal.quaternion) for goal in goals
         )
@@ -3552,9 +3563,96 @@ class MissionPlugin:
     @staticmethod
     def _fastsim_pose_transform(pose: Pose, expected_world_frame: str) -> Transform:
         if pose.frame_id != expected_world_frame:
-            raise PluginContractError("public planning pose differs from the Lula planning world frame")
+            raise PluginContractError("public planning pose differs from its declared target frame")
         x, y, z, w = pose.quat_xyzw
         return Transform(pose.xyz_m, (w, x, y, z))
+
+    def _apply_pose_target_trans(
+        self,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        motion: PoseMotion,
+        roots: tuple[Transform, ...],
+    ) -> tuple[Transform, ...]:
+        """Evaluate the solver-independent named target transform chain."""
+
+        def relations_for(item: PoseTrans) -> tuple[Transform, ...]:
+            if item.quaternion is not None:
+                assert item.position is not None and item.quaternion is not None
+                return (Transform(item.position, item.quaternion),)
+            if item.rotation_axis is not None:
+                assert item.position is not None and item.samples is not None
+                return tuple(
+                    Transform(
+                        item.position,
+                        (
+                            math.cos(math.pi * index / item.samples),
+                            0.0,
+                            0.0,
+                            math.sin(math.pi * index / item.samples),
+                        ),
+                    )
+                    for index in range(item.samples)
+                )
+            assert item.from_object is not None and item.to_link is not None
+            child_entity_id = self._pose_entity_ids.get(item.from_object)
+            if child_entity_id is None:
+                raise PluginContractError(
+                    f"Mission target trans object {item.from_object!r} has no frozen Scenario entity identity"
+                )
+            link_id = self._captured_target_link_id(
+                planning,
+                target,
+                item.to_link,
+            )
+            attachments = tuple(
+                attachment
+                for attachment in planning.scene_state.attachments
+                if attachment.parent_entity_id == target.entity_id
+                and attachment.child_entity_id == child_entity_id
+                and attachment.parent_link_id == link_id
+            )
+            if len(attachments) != 1:
+                raise PluginContractError(
+                    f"Mission target trans {item.name!r} requires exactly one captured relation; "
+                    f"found {len(attachments)}"
+                )
+            attachment = attachments[0]
+            return (
+                self._fastsim_pose_transform(
+                    attachment.parent_T_child,
+                    attachment.parent_frame_id,
+                ).inverse(),
+            )
+
+        return evaluate_target_chain(motion.target, roots, relations_for)
+
+    @staticmethod
+    def _captured_target_link_id(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        selector: str,
+    ) -> str:
+        robot_links = tuple(
+            item for item in planning.scene_catalog.links if item.entity_id == target.entity_id
+        )
+        links_by_id = {item.link_id: item for item in robot_links}
+        candidate_ids = {
+            item.link_id for item in robot_links if item.authored_name == selector
+        }
+        candidate_ids.update(
+            item.owner_link_id
+            for item in planning.frame_catalog.frames
+            if item.owner_entity_id == target.entity_id
+            and item.name == selector
+            and item.owner_link_id in links_by_id
+        )
+        if len(candidate_ids) != 1:
+            raise PluginContractError(
+                f"Mission target link {selector!r} does not resolve uniquely as a robot "
+                "semantic frame or authored link"
+            )
+        return next(iter(candidate_ids))
 
     def _publish_lula_capture_completed(
         self,
@@ -3743,7 +3841,11 @@ class MissionPlugin:
                     )
                 else:
                     assert pose_candidates is not None
-                    selected_candidates = pose_candidates
+                    selected_candidates = tuple(
+                        candidate
+                        for candidate in pose_candidates
+                        for _ in range(motion.target.variants_per_root)
+                    )
                     request = PosePlanRequest(
                         start_state=start,
                         goals=self._captured_pose_goals(
@@ -4165,7 +4267,7 @@ class MissionPlugin:
         if solver is None:
             raise PluginContractError(f"Mission solver profile {profile!r} is unavailable")
         aliases = getattr(solver.config, "collision_exclusion_objects", ())
-        if not isinstance(motion, PoseMotion) or motion.pose.object not in aliases:
+        if not isinstance(motion, PoseMotion) or motion.target.pose.object not in aliases:
             return CollisionPolicy()
         entity_ids: list[str] = []
         for alias in aliases:
@@ -4858,7 +4960,7 @@ class MissionPlugin:
         motion: PoseMotion,
         candidates: tuple[PoseEntry, ...],
     ) -> tuple[SolverPose, ...]:
-        pose = motion.pose
+        pose = motion.target.pose
         frame = pose.frame
         base = Transform()
         if frame is PoseFrame.ROBOT:
@@ -4927,6 +5029,7 @@ class MissionPlugin:
             raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
 
         goals = tuple(base.compose(Transform(candidate.position, candidate.quaternion)) for candidate in candidates)
+        goals = self._apply_pose_target_trans(planning, target, motion, goals)
         return tuple(SolverPose(projection.robot_root.frame_id, goal.position, goal.quaternion) for goal in goals)
 
     @staticmethod

@@ -172,10 +172,18 @@ mandatory atomic evidence step with no configuration switch.
 The FastSim cuRobo adapter accepts `JointMotion` and `PoseMotion` values that
 name an arm-role solver profile. The solver declaration belongs at
 `plugins.mission.config.solvers`; the Scenario Motion contains only the
-`solver_profile` key that selects it. A profiled `PoseMotion` freezes its named
-candidate set at admission, resolves `world`, `robot`, `object`, `object_link`,
-or `ee` against the coherent planning capture, and calls cuRobo v2
-`plan_to_pose`. The returned selected-goal index closes the Task pose binding.
+`solver_profile` key that selects it. Every `PoseMotion` contains one `target`:
+a named root `pose` followed by a finite `trans` list. The
+root freezes its named candidate set at admission and resolves `world`,
+`robot`, `object`, `object_link`, or `ee` against the coherent planning capture.
+Names state the transform direction: `world_to_place`, `place_to_cup`, then
+`cup_to_ee`. Adjacent names must close, and Mission composes each forward
+relation as `world_T_next = world_T_current * current_T_next`. An empty list is
+a direct pose target. A transform may be constant, sample free yaw around its Z
+axis, or resolve `from_object` to `to_link` from the live attachment in the same
+capture. The last form does not read the object's current world pose. The target
+calculation does not select a solver or a controlled link; the PoseMotion adapter
+passes its final pose candidates to the selected solver.
 
 Each profiled arm Motion takes one complete collision-aware capture and derives
 the world collision set, captured joints, and solver root from it. The root is
@@ -436,7 +444,10 @@ as its own ordered step before an authored `retreat`:
       kind: pose
       arm: left_curobo
       solver_profile: left_curobo
-      pose: {source: inline, frame: world, data: [...]}
+      target:
+        name: world_to_ee
+        pose: {source: inline, frame: world, data: [...]}
+        trans: []
     dispense:
       kind: fluid
       verification: visual_only
@@ -490,7 +501,10 @@ scenario:
             kind: pose
             arm: left_curobo
             solver_profile: left_curobo
-            pose: {source: inline, frame: world, data: [...]}
+            target:
+              name: world_to_ee
+              pose: {source: inline, frame: world, data: [...]}
+              trans: []
           dispense:
             kind: fluid
             verification: visual_only

@@ -20,6 +20,7 @@ from fastsim_plugin_mission.task import (
     PoseFrame,
     PoseMotion,
     PoseSource,
+    PoseTarget,
     ProjectedMotionAdmissionError,
     ProjectedMotionAdmissionErrorCode,
     RetryPolicy,
@@ -651,14 +652,17 @@ def _pose_motion() -> PoseMotion:
         name="move",
         kind=MotionKind.POSE,
         arm="arm",
-        pose=PoseConfig(
-            source=PoseSource.INLINE,
-            frame=PoseFrame.WORLD,
-            data=(
-                PoseEntry(
-                    name="target",
-                    position=(0.4, 0.1, 0.5),
-                    quaternion=(1.0, 0.0, 0.0, 0.0),
+        target=PoseTarget(
+            name="world_to_ee",
+            pose=PoseConfig(
+                source=PoseSource.INLINE,
+                frame=PoseFrame.WORLD,
+                data=(
+                    PoseEntry(
+                        name="target",
+                        position=(0.4, 0.1, 0.5),
+                        quaternion=(1.0, 0.0, 0.0, 0.0),
+                    ),
                 ),
             ),
         ),
@@ -1369,7 +1373,7 @@ def test_solver_free_task_uses_the_same_aggregate_without_a_session_backend() ->
         name=direct_motion.name,
         kind=direct_motion.kind,
         arm=direct_motion.arm,
-        pose=direct_motion.pose,
+        target=direct_motion.target,
     )
     task = TaskConfig(
         format_version=1,

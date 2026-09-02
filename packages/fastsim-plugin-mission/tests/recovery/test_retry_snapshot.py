@@ -24,7 +24,7 @@ from fastsim_plugin_mission.task.ports import (
     TimedTrajectory,
     TimedTrajectoryPoint,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource, PoseTarget
 from fastsim_plugin_mission.task.runtime import (
     ExecutionStatus,
     FailureOrigin,
@@ -61,7 +61,10 @@ def c(name: str, *names: str) -> PoseMotion:
         name=name,
         kind=MotionKind.POSE,
         arm="arm",
-        pose=pose(*(names or ("candidate",))),
+        target=PoseTarget(
+            name="world_to_ee",
+            pose=pose(*(names or ("candidate",)),),
+        ),
         solver_profile="default",
     )
 

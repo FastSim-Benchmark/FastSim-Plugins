@@ -30,7 +30,14 @@ from fastsim_plugin_mission.task.motions import (
     MotionKind,
     PoseMotion,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import (
+    PoseConfig,
+    PoseEntry,
+    PoseFrame,
+    PoseSource,
+    PoseTarget,
+    PoseTrans,
+)
 from fastsim_plugin_mission.task.solver import (
     TaskSolverBackend,
     TaskSolverConfiguration,
@@ -81,13 +88,19 @@ def _yaw_quaternion_wxyz(yaw: float) -> tuple[float, float, float, float]:
 def _pose(
     position_m: tuple[float, float, float] = (0.0, 0.0, 0.0),
     quaternion_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+    *,
+    frame_id: str = "frame.world",
 ) -> SimpleNamespace:
     w, x, y, z = quaternion_wxyz
     return SimpleNamespace(
-        frame_id="frame.world",
+        frame_id=frame_id,
         xyz_m=position_m,
         quat_xyzw=(x, y, z, w),
     )
+
+
+def _pose_target(_name: str, pose: PoseConfig) -> PoseTarget:
+    return PoseTarget("world_to_ee", pose)
 
 
 def _alignment_source() -> RobotAlignmentSource:
@@ -735,14 +748,17 @@ def _profiled_pose_motion(name: str) -> PoseMotion:
         name,
         MotionKind.POSE,
         "arm",
-        PoseConfig(
-            PoseSource.INLINE,
-            PoseFrame.WORLD,
-            (
-                PoseEntry(
-                    "candidate",
-                    (0.6, 0.0, 0.8),
-                    (1.0, 0.0, 0.0, 0.0),
+        _pose_target(
+            name,
+            PoseConfig(
+                PoseSource.INLINE,
+                PoseFrame.WORLD,
+                (
+                    PoseEntry(
+                        "candidate",
+                        (0.6, 0.0, 0.8),
+                        (1.0, 0.0, 0.0, 0.0),
+                    ),
                 ),
             ),
         ),
@@ -870,7 +886,7 @@ def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
             target=target,
             motion=motion,
             ordinal=1,
-            pose_candidates=motion.pose.data,
+            pose_candidates=motion.target.pose.data,
         )
 
         visualization = plugin._visualization
@@ -981,7 +997,10 @@ def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_poli
         motion = _profiled_pose_motion("grasp")
         collision_motion = replace(
             motion,
-            pose=replace(motion.pose, frame=PoseFrame.OBJECT, object="mug"),
+            target=replace(
+                motion.target,
+                pose=replace(motion.target.pose, frame=PoseFrame.OBJECT, object="mug"),
+            ),
         )
         close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
         action = ActionConfig(
@@ -1004,7 +1023,7 @@ def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_poli
             target=target,
             motion=motion,
             ordinal=1,
-            pose_candidates=motion.pose.data,
+            pose_candidates=motion.target.pose.data,
             grasp_collision_entity_id=grasp_collision_entity_id,
         )
 
@@ -1063,7 +1082,7 @@ def test_object_frame_grasp_target_binding_uses_pose_alias_only() -> None:
         (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         object="other",
     )
-    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", grasp_pose)
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose))
     close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
@@ -1113,7 +1132,7 @@ def test_profiled_grasp_plan_failure_reports_exact_request_collision_policy(
                 target=target,
                 motion=motion,
                 ordinal=2,
-                pose_candidates=motion.pose.data,
+                pose_candidates=motion.target.pose.data,
                 grasp_collision_entity_id="objects.mug",
             )
 
@@ -1191,7 +1210,7 @@ def test_grasp_target_binding_is_independent_of_attachment_aliases() -> None:
         (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         object="mug",
     )
-    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", grasp_pose)
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose))
     close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
@@ -1900,7 +1919,10 @@ def test_profiled_pose_plan_result_failure_publishes_exact_frozen_pose_goals(
             "blocked-pose",
             MotionKind.POSE,
             "arm",
-            PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, candidates),
+            _pose_target(
+                "blocked-pose",
+                PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, candidates),
+            ),
             solver_profile="left_curobo",
         )
 
@@ -2101,10 +2123,13 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
             "lift",
             MotionKind.POSE,
             "arm",
-            PoseConfig(
-                PoseSource.INLINE,
-                PoseFrame.WORLD,
-                (candidate,),
+            _pose_target(
+                "lift",
+                PoseConfig(
+                    PoseSource.INLINE,
+                    PoseFrame.WORLD,
+                    (candidate,),
+                ),
             ),
             solver_profile="left_curobo",
         )
@@ -2149,6 +2174,194 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
     asyncio.run(scenario())
 
 
+def test_pose_goal_evaluates_arbitrarily_named_inline_transform_chain(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        root = PoseEntry(
+            "root",
+            (10.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0, 0.0),
+        )
+        motion = PoseMotion(
+            "chain",
+            MotionKind.POSE,
+            "arm",
+            PoseTarget(
+                "world_to_a",
+                PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, (root,)),
+                (
+                    PoseTrans(
+                        "a_to_b",
+                        position=(1.0, 0.0, 0.0),
+                        quaternion=(1.0, 0.0, 0.0, 0.0),
+                    ),
+                    PoseTrans(
+                        "b_to_c",
+                        position=(0.0, 2.0, 0.0),
+                        quaternion=(1.0, 0.0, 0.0, 0.0),
+                    ),
+                ),
+            ),
+            solver_profile="left_curobo",
+        )
+
+        goals = plugin._captured_pose_goals(
+            lease.view,
+            _projection(solver.source),
+            target,
+            motion,
+            (root,),
+        )
+
+        assert motion.target.result == "world_to_c"
+        assert goals[0].position == pytest.approx((11.0, 2.0, 0.0))
+
+    asyncio.run(scenario())
+
+
+def test_pose_goal_samples_free_yaw_then_resolves_live_cup_to_ee(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._pose_entity_ids = {"cup": "objects.cup"}
+        lease.view.scene_catalog.links = (
+            SimpleNamespace(
+                entity_id="robots.arm",
+                link_id="links.arm.ee",
+                authored_name="tool_link",
+            ),
+        )
+        lease.view.frame_catalog.frames = (
+            SimpleNamespace(
+                owner_entity_id="robots.arm",
+                owner_link_id="links.arm.ee",
+                name="ee",
+            ),
+        )
+        lease.view.scene_state.attachments = (
+            SimpleNamespace(
+                parent_entity_id="robots.arm",
+                child_entity_id="objects.cup",
+                parent_link_id="links.arm.ee",
+                parent_frame_id="frames.robots.arm.ee",
+                parent_T_child=_pose(
+                    (0.2, 0.0, 0.0),
+                    frame_id="frames.robots.arm.ee",
+                ),
+            ),
+        )
+        root = PoseEntry(
+            "cup-goal",
+            (3.0, 4.0, 5.0),
+            (1.0, 0.0, 0.0, 0.0),
+        )
+        motion = PoseMotion(
+            "place",
+            MotionKind.POSE,
+            "arm",
+            PoseTarget(
+                "world_to_place",
+                PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, (root,)),
+                (
+                    PoseTrans(
+                        "place_to_cup",
+                        position=(0.0, 0.0, 0.0),
+                        rotation_axis="z",
+                        samples=4,
+                    ),
+                    PoseTrans("cup_to_ee", from_object="cup", to_link="ee"),
+                ),
+            ),
+            solver_profile="left_curobo",
+        )
+
+        goals = plugin._captured_pose_goals(
+            lease.view,
+            _projection(solver.source),
+            target,
+            motion,
+            (root,),
+        )
+
+        expected = (
+            (2.8, 4.0, 5.0),
+            (3.0, 3.8, 5.0),
+            (3.2, 4.0, 5.0),
+            (3.0, 4.2, 5.0),
+        )
+        assert len(goals) == len(expected)
+        for goal, position in zip(goals, expected, strict=True):
+            assert goal.position == pytest.approx(position)
+            assert goal.quaternion[1:3] == pytest.approx((0.0, 0.0))
+            assert sum(value * value for value in goal.quaternion) == pytest.approx(1.0)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("count", (0, 2))
+def test_pose_goal_rejects_missing_or_ambiguous_attachment_transform(
+    monkeypatch,
+    tmp_path,
+    count,
+) -> None:
+    async def scenario() -> None:
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._pose_entity_ids = {"cup": "objects.cup"}
+        lease.view.scene_catalog.links = (
+            SimpleNamespace(
+                entity_id="robots.arm",
+                link_id="links.arm.ee",
+                authored_name="tool_link",
+            ),
+        )
+        lease.view.frame_catalog.frames = (
+            SimpleNamespace(
+                owner_entity_id="robots.arm",
+                owner_link_id="links.arm.ee",
+                name="ee",
+            ),
+        )
+        attachment = SimpleNamespace(
+            parent_entity_id="robots.arm",
+            child_entity_id="objects.cup",
+            parent_link_id="links.arm.ee",
+            parent_frame_id="frames.robots.arm.ee",
+            parent_T_child=_pose(frame_id="frames.robots.arm.ee"),
+        )
+        lease.view.scene_state.attachments = (attachment,) * count
+        root = PoseEntry("cup-goal", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+        motion = PoseMotion(
+            "place",
+            MotionKind.POSE,
+            "arm",
+            PoseTarget(
+                "world_to_cup",
+                PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, (root,)),
+                (PoseTrans("cup_to_ee", from_object="cup", to_link="ee"),),
+            ),
+            solver_profile="left_curobo",
+        )
+
+        with pytest.raises(
+            mission_module.PluginContractError,
+            match=f"requires exactly one captured relation.*found {count}",
+        ):
+            plugin._captured_pose_goals(
+                lease.view,
+                _projection(solver.source),
+                target,
+                motion,
+                (root,),
+            )
+
+    asyncio.run(scenario())
+
+
 def test_pose_goal_robot_frame_uses_captured_solver_root_not_entity_root(
     monkeypatch,
     tmp_path,
@@ -2171,10 +2384,13 @@ def test_pose_goal_robot_frame_uses_captured_solver_root_not_entity_root(
             "approach",
             MotionKind.POSE,
             "arm",
-            PoseConfig(
-                PoseSource.INLINE,
-                PoseFrame.ROBOT,
-                (candidate,),
+            _pose_target(
+                "approach",
+                PoseConfig(
+                    PoseSource.INLINE,
+                    PoseFrame.ROBOT,
+                    (candidate,),
+                ),
             ),
             solver_profile="left_curobo",
         )
@@ -2231,10 +2447,13 @@ def test_pose_goal_ee_frame_uses_captured_world_transform(monkeypatch, tmp_path)
             "retreat",
             MotionKind.POSE,
             "arm",
-            PoseConfig(
-                PoseSource.INLINE,
-                PoseFrame.EE,
-                (candidate,),
+            _pose_target(
+                "retreat",
+                PoseConfig(
+                    PoseSource.INLINE,
+                    PoseFrame.EE,
+                    (candidate,),
+                ),
             ),
             solver_profile="left_curobo",
         )
@@ -2304,12 +2523,15 @@ def test_pose_goal_is_resolved_from_same_public_capture_object_frame(
             "grasp",
             MotionKind.POSE,
             "arm",
-            PoseConfig(
-                PoseSource.INLINE,
-                pose_frame,
-                (candidate,),
-                object="dish",
-                link=link_name,
+            _pose_target(
+                "grasp",
+                PoseConfig(
+                    PoseSource.INLINE,
+                    pose_frame,
+                    (candidate,),
+                    object="dish",
+                    link=link_name,
+                ),
             ),
             solver_profile="left_curobo",
         )

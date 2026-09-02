@@ -529,3 +529,43 @@ Superseded by D032.
   `special.liquid` 直接删除，不保留为别名；配置生产方、adapter、示例和证据测试
   必须原子迁移。FastSim 的 Mission adapter 执行 `FluidMotion`；没有 fluid Motion
   adapter 的 runtime 必须在执行任何 Task 步骤前拒绝它。
+
+## D035 — Represent every pose target as one named transform chain
+
+- Decision: Replace the direct serialized `PoseMotion.pose` field with one
+  required `PoseMotion.target`. A target contains a named root `pose` plus a
+  finite `trans` tuple. An empty tuple is the direct-pose case; no separate
+  alignment or place-target variant exists.
+- Decision: Root and trans names encode forward relation direction. Adjacent
+  names must close (`world_to_place`, `place_to_cup`, `cup_to_ee`) and evaluation
+  is `world_T_next = world_T_current * current_T_next`. A trans is either a
+  constant position/WXYZ quaternion, a bounded Z-axis rotation sample, or one
+  live `from_object`-to-`to_link` relation resolved from the planning capture.
+- Basis: Grasp, carry, placement, and longer frame calculations differ only in
+  chain length. The calculation should consume declared pose relations without
+  reading an object's current world pose or encoding solver/controlled-link
+  ownership.
+- Impact: This is an authorized breaking V1 schema and Python API change. The
+  strict codec rejects `PoseMotion.pose`. Names are unique, relation endpoints
+  close, and live lookup is unique and fail-closed. The installed MissionPlugin
+  evaluates constant, sampled, and live relations; the
+  retained test/migration runtimes reject non-empty chains because their legacy
+  ports do not carry a coherent attachment relation.
+
+## D035 — 将所有 pose target 表示为一条具名变换链
+
+- 决策：用必需的 `PoseMotion.target` 取代直接序列化的 `PoseMotion.pose` 字段。target
+  包含一个具名根 `pose` 和有限 `trans` tuple。空 tuple 就是直接 pose，不再定义单独的
+  alignment 或 place-target 变体。
+- 决策：根与 trans 的名称编码正向变换方向，相邻名称必须闭合，例如
+  `world_to_place`、`place_to_cup`、`cup_to_ee`；计算恒为
+  `world_T_next = world_T_current * current_T_next`。trans 可以是 position/WXYZ
+  quaternion 常量、有限的 Z 轴旋转采样，或从 planning capture 现场解析的一条
+  `from_object` 到 `to_link` 关系。
+- 依据：抓取、搬运、放置以及更长的 frame 计算本质上只有链长不同。计算模块只应消费
+  已声明的 pose 关系，不读取物体当前 world pose，也不编码 solver 或被控 link 的归属。
+- 影响：这是已授权的 V1 schema 与 Python API 破坏性变更。严格 codec 拒绝
+  `PoseMotion.pose`。名称必须唯一、关系端点必须闭合，live 查询必须唯一并 fail closed。
+  已安装 MissionPlugin 支持常量、采样与现场关系；保留的
+  test/migration runtime 因 legacy port 不携带 coherent attachment relation，会明确拒绝
+  非空链条。

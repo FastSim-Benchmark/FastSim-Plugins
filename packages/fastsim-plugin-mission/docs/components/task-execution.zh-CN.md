@@ -25,16 +25,21 @@ FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service
   `special.pose_bindings`。
 - Motion DTO 分为 `PoseMotion`、`JointMotion`、`NavigationMotion`、
   `FluidMotion`、`PhysicalAttachmentMotion` 与 `CuroboAttachmentMotion`，互不继承。
-- Motion body 使用 `kind`，且只能取 `pose`、`joints`、`navigation` 或 `fluid`；
-  只有外层 Action 使用 `type`。
+- Motion body 使用 `kind`。`PoseMotion` 持有 `target`，`JointMotion` 持有 `joints`，
+  `NavigationMotion` 持有平面 `pose`，`FluidMotion` 持有 renderer 专用字段；只有外层
+  Action 使用 `type`。
 - pose、joint 与 navigation Motion 可指定一个 `solver_profile`；省略时绕过规划。
   profile 由 Task 持有的 solver configuration 解析，Action 配置不持有 backend object。
 - FluidMotion 拒绝 `arm`、`solver_profile` 与 `attachment`；renderer 专用的外部配置
   只与 `kind` 同级平铺，Python DTO 则持有对应的封闭 typed `effect`。当前 `fill`
   recipe 由必需的定位 Pose 提供 adapter 内部的 source-capture target；该 target 不属于
   流体发射配置。
-- local/remote pose 在 admission 时只冻结一次；动态 frame 在每个 attempt 从
-  Simulator 实时状态解析。
+- pose target 只存在于所属 Motion 内部。target 由一个具名根 `pose` 和有限的 `trans`
+  tuple 组成；名称表达每一段正向相对关系，相邻名称必须闭合，例如
+  `world_to_place`、`place_to_cup`、`cup_to_ee`。关系可以是常量、绕 Z 轴采样，或现场求
+  object 到 robot link 的相对位姿。local/remote 根 candidate 在 admission 时只冻结一次；
+  动态根 frame 与 live trans 在每个 attempt 从同一次实时 planning capture 解析。
+  target evaluator 只计算最终 pose，不负责选择 solver 或被控 link。
 - 物理与 cuRobo attachment 都是独立 Motion。物理 Motion 选择 arm，并允许语义名或直接
   link 名；cuRobo Motion 在 operation/object 之外只选择 solver profile，原生 link 来自
   solver 配置。作者通过 Action 顺序完全控制执行时机，两份状态允许暂时不同步。

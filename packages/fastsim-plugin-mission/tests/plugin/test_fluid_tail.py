@@ -331,16 +331,20 @@ def _fill_action(*, renderer: str = "particle_emitter") -> dict[str, object]:
                 "kind": "pose",
                 "arm": "arm",
                 "solver_profile": "arm_solver",
-                "pose": {
-                    "source": "inline",
-                    "frame": "world",
-                    "data": [
-                        {
-                            "name": "under-faucet",
-                            "position": [0.0, 0.0, 0.0],
-                            "quaternion": [1.0, 0.0, 0.0, 0.0],
-                        }
-                    ],
+                "target": {
+                    "name": "world_to_ee",
+                    "pose": {
+                        "source": "inline",
+                        "frame": "world",
+                        "data": [
+                            {
+                                "name": "under-faucet",
+                                "position": [0.0, 0.0, 0.0],
+                                "quaternion": [1.0, 0.0, 0.0, 0.0],
+                            }
+                        ],
+                    },
+                    "trans": [],
                 },
             },
             "dispense": {

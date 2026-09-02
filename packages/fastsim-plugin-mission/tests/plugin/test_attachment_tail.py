@@ -778,7 +778,11 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
                 "kind": "pose",
                 "arm": "arm",
                 "solver_profile": "left_curobo",
-                "pose": pose,
+                "target": {
+                    "name": "world_to_ee",
+                    "pose": pose,
+                    "trans": [],
+                },
             }
 
         admitted = admit_behavior_task(

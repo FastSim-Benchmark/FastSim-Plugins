@@ -29,7 +29,7 @@ from fastsim_plugin_mission.task.motions import (
     PhysicalAttachmentMotion,
     PoseMotion,
 )
-from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource
+from fastsim_plugin_mission.task.pose import PoseConfig, PoseEntry, PoseFrame, PoseSource, PoseTarget
 
 POSE = PoseConfig(
     source=PoseSource.INLINE,
@@ -56,7 +56,10 @@ def c(name: str, *, arm: str = "arm") -> PoseMotion:
         name=name,
         kind=MotionKind.POSE,
         arm=arm,
-        pose=GRASP_POSE if name == "grasp" else POSE,
+        target=PoseTarget(
+            name="world_to_ee",
+            pose=GRASP_POSE if name == "grasp" else POSE,
+        ),
     )
 
 

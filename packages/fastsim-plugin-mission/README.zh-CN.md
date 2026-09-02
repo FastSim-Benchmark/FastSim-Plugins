@@ -140,10 +140,15 @@ fresh `C1`/`C2` handoff window；写图仍是无配置开关的强制、原子�
 
 FastSim cuRobo adapter 接纳指定 arm-role solver profile 的 `JointMotion` 与
 `PoseMotion`。solver 声明位于 `plugins.mission.config.solvers`；Scenario Motion 只包含
-用于选择声明的 `solver_profile` key。带 profile 的 `PoseMotion` 会在 admission 时冻结
-具名 candidate 集合，依据 coherent planning capture 解析 `world`、`robot`、`object`、
-`object_link` 或 `ee` frame，并调用 cuRobo v2 `plan_to_pose`。返回的 selected-goal
-index 会与 Task pose binding 精确闭合。
+用于选择声明的 `solver_profile` key。每个 `PoseMotion` 都只有一个 `target`：一个具名
+根 `pose`，后接有限的 `trans` 列表。根 pose 的具名 candidate 集合在
+admission 时冻结，并依据同一次 coherent planning capture 解析 `world`、`robot`、
+`object`、`object_link` 或 `ee` frame。名称直接表达变换方向，例如
+`world_to_place`、`place_to_cup`、`cup_to_ee`；相邻名称必须闭合，计算恒为
+`world_T_next = world_T_current * current_T_next`。空列表就是直接 pose target。trans
+可以是常量、绕自身 Z 轴采样自由 yaw，或通过 `from_object`/`to_link` 从同一次 capture
+的实时 attachment 求相对位姿；最后一种不会读取 object 当前 world pose。target 计算本身
+不选择 solver，也不声明被控 link；PoseMotion adapter 只把最终 pose candidates 交给 solver。
 
 每个带 profile 的手臂 Motion 都会获取一次完整 collision-aware capture，并从中派生
 world collision set、captured joints 与 solver root。root 来自 solver model 物理根 link
@@ -353,7 +358,10 @@ Motion 没有 `arm` 或 `link`，原生 attachment link 由所选 solver 配置�
       kind: pose
       arm: left_curobo
       solver_profile: left_curobo
-      pose: {source: inline, frame: world, data: [...]}
+      target:
+        name: world_to_ee
+        pose: {source: inline, frame: world, data: [...]}
+        trans: []
     dispense:
       kind: fluid
       verification: visual_only
@@ -406,7 +414,10 @@ scenario:
             kind: pose
             arm: left_curobo
             solver_profile: left_curobo
-            pose: {source: inline, frame: world, data: [...]}
+            target:
+              name: world_to_ee
+              pose: {source: inline, frame: world, data: [...]}
+              trans: []
           dispense:
             kind: fluid
             verification: visual_only
