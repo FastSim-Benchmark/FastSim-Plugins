@@ -13,6 +13,7 @@ defaults:
   postprocess:
     position_tolerance_m: 0.001
     position_tolerance_rad: 0.05
+    accept_controller_settle_timeout: false
 semantics:
   plugin:
     role: control_producer
@@ -33,7 +34,14 @@ semantics:
       behavior: required
       evaluation: none
     services:
-      required: [control, control.targets, event.publish, run.lifecycle, scenario.read]
+      required:
+        - control
+        - control.targets
+        - event.publish
+        - run.lifecycle
+        - scenario.read
+        - service: checkpoint
+          when: {path: checkpoint.enabled, equals: true}
       optional: [fluid.emitters, planning.capture, scene.command, visualization]
     session:
       defaults:
@@ -87,7 +95,9 @@ config_schema:
                 type: array
                 items: {type: string}
               world_filter_radius: {type: number, minimum: 0}
+              world_filter_link: {type: string}
               attached_object_sphere_budget: {type: integer, minimum: 1}
+              attached_object_sphere_radius: {type: number, exclusiveMinimum: 0}
               mpc_use_mppi: {type: boolean}
               mpc_use_lbfgs: {type: boolean}
               mpc_collision_activation_distance: {type: number, exclusiveMinimum: 0}
@@ -151,11 +161,29 @@ config_schema:
         enabled: {type: boolean}
         geometry: {type: boolean}
       additionalProperties: false
+    checkpoint:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        before_action: {type: string}
+        path: {type: string}
+        additional:
+          type: array
+          items:
+            type: object
+            properties:
+              before_action: {type: string}
+              path: {type: string}
+            required: [before_action, path]
+            additionalProperties: false
+      required: [enabled]
+      additionalProperties: false
     postprocess:
       type: object
       properties:
         position_tolerance_m: {type: number, exclusiveMinimum: 0, maximum: 1}
         position_tolerance_rad: {type: number, exclusiveMinimum: 0, maximum: 3.141592653589793}
+        accept_controller_settle_timeout: {type: boolean}
       additionalProperties: false
   additionalProperties: false
 variants:

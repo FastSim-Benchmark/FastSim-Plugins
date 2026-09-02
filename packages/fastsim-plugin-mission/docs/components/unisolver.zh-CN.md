@@ -114,12 +114,13 @@ SE(2) 输出后将 carrier 与其余 model axis 由同一个原子 control track
 一次 collision-aware planning capture 提供经 collision filter 与 robot/attached-payload
 exclusion 后，FastSim 公开 composed-Stage collision capture 中完整的合格 `COLLISION`
 集合；这不是 legacy `UsdHelper` Stage 扫描。capture adapter 特意不做 3 m 空间预筛选。
-只有 collider 的 conservative shape bound 与以 captured cuRobo solver root 为球心、半径 3 m
-的闭合三维球相交时，cuRobo world materializer 才接纳它。
+只有 collider 的 conservative shape bound 与以 coherent simulation capture 中配置的
+`world_filter_link` world 位姿（未配置时为 solver root）为球心、半径 3 m 的闭合三维球相交时，cuRobo world
+materializer 才接纳它；该 link 位姿变化会重建选中的障碍物集合。
 随后，固定支撑地板规则只在 collider 相对 captured native robot-entity root 的已验证
 最高 Z 小于等于 `+0.15 m` 时整项排除；跨过该平面的 geometry 会完整保留，且该
-阈值不可配置。只有这项 maximum-Z 判断使用 native root；obstacle pose、半径过滤、
-运动学和 goal 仍以 solver root 为参考。
+阈值不可配置。只有这项 maximum-Z 判断使用 native root；obstacle pose、运动学和 goal
+仍以 solver root 为参考，只有半径接纳判断可以使用配置的 link。
 `admitted_obstacle_ids` 与 `excluded_obstacle_ids` 必须互斥并精确闭合 captured expected
 ID；admitted ID 还必须与 materialized mesh fact 精确一致。
 
@@ -133,7 +134,9 @@ checker-data adapter 冻结同一 solver 的 active slot 与 Warp BVH，并立�
 
 robot config 声明 fixed `attached_object` extra link 时，
 `attached_object_sphere_budget` 会覆盖其 native sphere 容量，默认值为 16。Mission 以该
-显式预算调用公共 `fit_spheres_to_mesh`；实际 active 数量可以更少。它通过 link-local
+显式预算调用公共 `fit_spheres_to_mesh`，默认使用 MorphIt。将
+`attached_object_sphere_radius` 设为以米为单位的正半径时，改用公共 surface fit，并把每个
+active sphere 固定为该半径；实际 active 数量仍可少于预算。它通过 link-local
 readback、公共 FK 与 digest 校验精确的有限正 sphere 集合。coverage、surface gap、
 protrusion 与 volume metric 只作为证据，不构成全覆盖 acceptance gate。实际数量超过
 容量时 fail closed，绝不截断。

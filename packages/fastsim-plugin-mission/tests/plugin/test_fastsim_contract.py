@@ -42,6 +42,7 @@ from fastsim_plugin_mission.task.unisolver import (
     FrameId,
     JointState,
     JointTrajectory,
+    Pose,
     RobotAttachmentState,
     RobotRootState,
     Transform,
@@ -483,14 +484,24 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "behavior": "required",
         "evaluation": "none",
     }
-    assert manifest["semantics"]["plugin"]["services"] == {
-        "required": ["control", "control.targets", "event.publish", "run.lifecycle", "scenario.read"],
-        "optional": ["fluid.emitters", "planning.capture", "scene.command", "visualization"],
+    services = manifest["semantics"]["plugin"]["services"]
+    assert services["required"][:5] == [
+        "control",
+        "control.targets",
+        "event.publish",
+        "run.lifecycle",
+        "scenario.read",
+    ]
+    assert services["required"][5] == {
+        "service": "checkpoint",
+        "when": {"path": "checkpoint.enabled", "equals": True},
     }
+    assert services["optional"] == ["fluid.emitters", "planning.capture", "scene.command", "visualization"]
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
     assert manifest["defaults"]["postprocess"] == {
         "position_tolerance_m": 0.001,
         "position_tolerance_rad": 0.05,
+        "accept_controller_settle_timeout": False,
     }
     assert (
         index["components"][PLUGIN_ID]["releases"][PLUGIN_VERSION]["sha256"]
@@ -531,6 +542,117 @@ def test_factory_decodes_inline_mission_solver_configuration() -> None:
     assert solver.key == "navigation"
     assert solver.config.allow_reverse is True
     assert solver.config.allow_in_place_rotation is True
+
+
+def test_checkpoint_config_and_resume_prefix_reconstruct_curobo_payload(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "before-place.fsc"
+    next_checkpoint = tmp_path / "before-detach.fsc"
+    plugin = plugin_factory().create(
+        _binding(
+            config={
+                "checkpoint": {
+                    "enabled": True,
+                    "before_action": "place",
+                    "path": str(checkpoint),
+                    "additional": [
+                        {
+                            "before_action": "detach",
+                            "path": str(next_checkpoint),
+                        }
+                    ],
+                },
+                "solvers": {},
+            }
+        )
+    )
+    assert plugin._checkpoint_config == mission_module._CheckpointConfig(
+        "place",
+        checkpoint.resolve(),
+        (mission_module._CheckpointBoundary("detach", next_checkpoint.resolve()),),
+    )
+
+    admitted = admit_behavior_task(
+        freeze(
+            {
+                "task": [
+                    {
+                        "name": "curobo-attach",
+                        "type": "curobo_attachment",
+                        "robot": "arm",
+                        "motions": {
+                            "change": {
+                                "kind": "curobo_attachment",
+                                "solver_profile": "arm_solver",
+                                "operation": "attach",
+                                "object": "cube",
+                            }
+                        },
+                    },
+                    {
+                        "name": "place",
+                        "type": "grasp",
+                        "robot": "arm",
+                        "motions": {"close": _action()["motions"]["close"]},
+                    },
+                    {
+                        "name": "detach",
+                        "type": "curobo_attachment",
+                        "robot": "arm",
+                        "motions": {
+                            "change": {
+                                "kind": "curobo_attachment",
+                                "solver_profile": "arm_solver",
+                                "operation": "detach",
+                                "object": "cube",
+                            }
+                        },
+                    },
+                ]
+            }
+        ),
+        task_name="mission",
+    )
+    assert isinstance(admitted, Ok)
+    assert plugin._checkpoint_actions(admitted.value) == (
+        (mission_module._CheckpointBoundary("place", checkpoint.resolve()), 2),
+        (mission_module._CheckpointBoundary("detach", next_checkpoint.resolve()), 3),
+    )
+    motion_count, selections = plugin._resume_prefix_state(
+        admitted.value,
+        2,
+        {"cube": "objects.cube"},
+    )
+    assert motion_count == 1
+    assert selections["arm_solver"].object_entity_id == "objects.cube"
+
+
+def test_startup_checkpoint_identity_comes_only_from_initial_restore_event() -> None:
+    class Subscription:
+        def __init__(self) -> None:
+            self.events = [
+                SimpleNamespace(event_kind="prepared", details={}),
+                SimpleNamespace(
+                    event_kind="checkpoint_restored",
+                    details={"checkpoint_id": "before-place", "initial_commit": True},
+                ),
+            ]
+            self.closed = False
+
+        def get(self, timeout: float = 0.0):
+            assert timeout == 0.0
+            if not self.events:
+                raise TimeoutError
+            return self.events.pop(0)
+
+        def close(self) -> None:
+            self.closed = True
+
+    subscription = Subscription()
+    lifecycle = SimpleNamespace(
+        subscribe=lambda **kwargs: subscription,
+    )
+    assert mission_module.MissionPlugin._startup_checkpoint_id(lifecycle) == "before-place"
+    assert subscription.closed is True
 
 
 def test_explicit_attachments_are_admitted_while_unsupported_pose_motion_is_rejected() -> None:
@@ -1300,6 +1422,15 @@ def test_curobo_planar_base_is_zero_at_capture_and_restored_as_physical_joints()
 def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> None:
     frame = FrameId("frame.world")
     root = RobotRootState.identity("robots.arm", frame, revision=7)
+    visual_base = RobotRootState(
+        "robots.arm",
+        Pose(
+            frame,
+            (1.0, 2.0, 0.0),
+            (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5)),
+        ),
+        revision=7,
+    )
     alignment = SimulationAlignmentFacts(
         identity=AlignmentIdentity(frame.value, "a" * 64, "b" * 64),
         joint_state_sha256=solver_joint_state_sha256(
@@ -1308,7 +1439,16 @@ def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> No
             (1.0, 2.0, math.pi / 2.0, 0.4),
         ),
         solver_root_world_pose=WorldPose((0.0, 0.0, 0.0)),
-        link_world_poses=(LinkPoseFact("base_link", WorldPose((0.0, 0.0, 0.0))),),
+        link_world_poses=(
+            LinkPoseFact("base_link", WorldPose((0.0, 0.0, 0.0))),
+            LinkPoseFact(
+                "mobile_base_link",
+                WorldPose(
+                    visual_base.pose.position,
+                    visual_base.pose.quaternion,
+                ),
+            ),
+        ),
         sphere_templates=(),
         expected_obstacle_ids=(),
         obstacle_meshes=(),
@@ -1321,6 +1461,8 @@ def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> No
         simulator_alignment=alignment,
         geometry_evidence=(),
         excluded_payload_entity_ids=(),
+        world_filter_link="mobile_base_link",
+        world_filter_root=visual_base,
     )
     source = RobotAlignmentSource(
         model_sha256="a" * 64,
@@ -1349,9 +1491,15 @@ def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> No
     assert normalized.position == (0.0, 0.0, 0.0, 0.4)
     assert rebased.robot_root.pose.position == pytest.approx((1.0, 2.0, 0.0))
     assert rebased.native_filter_root == root
+    assert rebased.world_filter_link == "mobile_base_link"
+    assert rebased.world_filter_root is visual_base
     expected_pose = WorldPose(rebased.robot_root.pose.position, rebased.robot_root.pose.quaternion)
     assert rebased.simulator_alignment.solver_root_world_pose == expected_pose
     assert rebased.simulator_alignment.link_world_poses[0].world_pose == expected_pose
+    assert rebased.simulator_alignment.link_world_poses[1].world_pose == WorldPose(
+        visual_base.pose.position,
+        visual_base.pose.quaternion,
+    )
     assert rebased.simulator_alignment.joint_state_sha256 == solver_joint_state_sha256(
         physical.robot_id,
         physical.joint_names,

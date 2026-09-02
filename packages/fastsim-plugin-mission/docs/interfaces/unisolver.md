@@ -407,17 +407,22 @@ from coherent capture `C1`; active axes use the same capture as their start
 state. Carrier x/y/yaw remain strict configured zeros. Sealed capture `C2`
 validates the `C1` values and drift but never performs another update.
 
-`CuroboConfig.world_filter_radius` defaults to `4.0` metres. Filtering occurs
-after conversion into cuRobo solver-root coordinates and uses conservative
+`CuroboConfig.world_filter_radius` defaults to `4.0` metres and uses conservative
 primitive bounds or a mesh's static `bounding_radius`. Set it to `None` to
-disable the radial filter. Independently, the materializer applies a fixed,
+disable the radial filter. `world_filter_link` optionally names the visual robot
+link whose world pose from the coherent simulation capture centres that radius;
+a new captured pose invalidates the loaded collision-world key. This pose is not
+recomputed from the CuRobo `JointState`, which may already contain a zeroed
+mobile-base projection.
+When omitted, the solver root is the centre. Materialized obstacle poses remain
+solver-root-relative in either case. Independently, the materializer applies a fixed,
 non-configurable support-floor cutoff: a whole collider is omitted only when
 its verified maximum Z relative to the captured native robot-entity root is at
 or below `+0.15 m`. Geometry crossing that plane is retained whole. Only this
-maximum-Z test uses the native root; obstacle poses, radius filtering,
-kinematics, and goals remain solver-root-relative. Movement of either root
-invalidates the native collision view even when the source world revision is
-unchanged.
+maximum-Z test uses the native root; obstacle poses, kinematics, and goals remain
+solver-root-relative. Movement of the solver root, native floor-filter root, or
+configured radius-filter link invalidates the native collision view even when
+the source world revision is unchanged.
 
 Robot YAML/URDF topology, planning and locked joint name sets, end-effector
 configuration, self-collision, and robot collision geometry remain entirely

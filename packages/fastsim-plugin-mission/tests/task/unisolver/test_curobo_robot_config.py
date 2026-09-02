@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,44 @@ def test_attached_object_sphere_budget_is_positive_exact_int() -> None:
             robot_config={"robot_cfg": {"kinematics": {}}},
             attached_object_sphere_budget=0,
         )
+
+
+def test_attached_object_sphere_radius_is_optional_finite_positive() -> None:
+    source = {"robot_cfg": {"kinematics": {}}}
+
+    assert CuroboConfig(robot_config=source).attached_object_sphere_radius is None
+    assert CuroboConfig(
+        robot_config=source,
+        attached_object_sphere_radius=0.0005,
+    ).attached_object_sphere_radius == pytest.approx(0.0005)
+    with pytest.raises(TypeError, match="must be a number or None"):
+        CuroboConfig(
+            robot_config=source,
+            attached_object_sphere_radius=True,  # type: ignore[arg-type]
+        )
+    for invalid in (0.0, -0.0005, math.inf):
+        with pytest.raises(ValueError, match="must be finite and positive"):
+            CuroboConfig(
+                robot_config=source,
+                attached_object_sphere_radius=invalid,
+            )
+
+
+def test_world_filter_link_is_an_optional_exact_link_name() -> None:
+    source = {"robot_cfg": {"kinematics": {}}}
+
+    assert CuroboConfig(robot_config=source).world_filter_link is None
+    assert (
+        CuroboConfig(
+            robot_config=source,
+            world_filter_link="mobile_base_link",
+        ).world_filter_link
+        == "mobile_base_link"
+    )
+    with pytest.raises(TypeError, match="string or None"):
+        CuroboConfig(robot_config=source, world_filter_link=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-empty exact link name"):
+        CuroboConfig(robot_config=source, world_filter_link=" mobile_base_link")
 
 
 def test_planned_carrier_is_not_a_backend_configuration_option() -> None:

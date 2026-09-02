@@ -289,6 +289,8 @@ class CuroboCaptureProjection:
     simulator_alignment: SimulationAlignmentFacts
     geometry_evidence: tuple[CapturedGeometryEvidence, ...]
     excluded_payload_entity_ids: tuple[str, ...]
+    world_filter_link: str | None = None
+    world_filter_root: RobotRootState | None = None
 
     def __post_init__(self) -> None:
         if type(self.native_filter_root) is not RobotRootState:
@@ -297,6 +299,20 @@ class CuroboCaptureProjection:
             raise ValueError("native filter root and solver root must share one frame")
         if self.native_filter_root.robot_id != self.robot_root.robot_id:
             raise ValueError("native filter root and solver root must belong to one robot")
+        if self.world_filter_link is not None:
+            if type(self.world_filter_link) is not str:
+                raise TypeError("world_filter_link must be an exact string or None")
+            if not self.world_filter_link or self.world_filter_link != self.world_filter_link.strip():
+                raise ValueError("world_filter_link must be a non-empty exact link name")
+        if self.world_filter_root is not None and type(self.world_filter_root) is not RobotRootState:
+            raise TypeError("world_filter_root must be an exact RobotRootState or None")
+        if (self.world_filter_link is None) != (self.world_filter_root is None):
+            raise ValueError("world_filter_link and world_filter_root must be provided together")
+        if self.world_filter_root is not None:
+            if self.world_filter_root.frame_id != self.robot_root.frame_id:
+                raise ValueError("world filter root and solver root must share one frame")
+            if self.world_filter_root.robot_id != self.robot_root.robot_id:
+                raise ValueError("world filter root and solver root must belong to one robot")
 
 
 def alignment_source_from_model_descriptor(
@@ -960,6 +976,7 @@ def _assemble_projection(
     resource_meshes: dict[str, _Mesh],
     root_world_pose: FastSimPose,
     joint_state_digest: str,
+    world_filter_link: str | None,
 ) -> CuroboCaptureProjection:
     transforms = planning.geometry_transforms
     assert transforms is not None
@@ -1109,6 +1126,8 @@ def _assemble_projection(
         *(sphere.link_id for sphere in alignment_source.sphere_templates),
         *(attachment.robot_link for attachment in attachment_state.attachments),
     }
+    if world_filter_link is not None:
+        required_links.add(world_filter_link)
     if not required_links <= set(authored_pose_by_name):
         raise _fail("sphere templates reference links absent from captured authored link names")
     link_facts = tuple(
@@ -1120,6 +1139,16 @@ def _assemble_projection(
     )
     if {fact.link_id for fact in link_facts} != required_links:
         raise _fail("captured robot link poses do not close the cuRobo collision model")
+    world_filter_root = (
+        None
+        if world_filter_link is None
+        else RobotRootState(
+            robot_entity_id,
+            _core_pose(frame_id, authored_pose_by_name[world_filter_link]),
+            revision=transforms.sequence,
+            timestamp_s=transforms.sim_time_s,
+        )
+    )
     alignment = SimulationAlignmentFacts(
         identity=AlignmentIdentity(
             transforms.world_frame_id, alignment_source.model_sha256, alignment_source.joint_layout_sha256
@@ -1140,6 +1169,8 @@ def _assemble_projection(
         simulator_alignment=alignment,
         geometry_evidence=tuple(sorted(evidence, key=lambda item: item.geometry_id)),
         excluded_payload_entity_ids=payload_ids,
+        world_filter_link=world_filter_link,
+        world_filter_root=world_filter_root,
     )
 
 
@@ -1152,6 +1183,7 @@ async def capture_curobo_projection(
     alignment_source: RobotAlignmentSource,
     mesh_store: MeshArtifactStore,
     attachment_selections: tuple[CuroboAttachmentSelection, ...] | None = None,
+    world_filter_link: str | None = None,
     timeout: float | None = None,
 ) -> CuroboCaptureProjection:
     """Convert one coherent capture without applying CuRobo's radius filter."""
@@ -1166,6 +1198,12 @@ async def capture_curobo_projection(
         raise TypeError("alignment_source must be exact RobotAlignmentSource")
     if not isinstance(mesh_store, MeshArtifactStore):
         raise TypeError("mesh_store must implement MeshArtifactStore")
+    if world_filter_link is not None and (
+        type(world_filter_link) is not str
+        or not world_filter_link
+        or world_filter_link != world_filter_link.strip()
+    ):
+        raise ValueError("world_filter_link must be a non-empty exact link name or None")
     entries, world_poses = _validate_capture(planning)
     geometry_transforms = planning.geometry_transforms
     assert geometry_transforms is not None
@@ -1270,6 +1308,7 @@ async def capture_curobo_projection(
         resource_meshes,
         root_world_pose,
         joint_state_digest,
+        world_filter_link,
     )
 
 

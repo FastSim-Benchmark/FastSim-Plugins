@@ -79,6 +79,30 @@ joints and becomes the next Motion's committed state. This opt-in setting does
 not select a solver and cannot disable the capture required by a profiled
 Motion.
 
+For an iterative suffix workflow, Mission can persist one Runtime checkpoint at
+the idle boundary immediately before a named Action:
+
+```yaml
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    config:
+      checkpoint:
+        enabled: true
+        before_action: place-object
+        path: /trusted/run-artifacts/before-place.fsc
+        additional:
+          - before_action: detach-object
+            path: /trusted/run-artifacts/before-detach.fsc
+```
+
+Mission saves every configured boundary at its idle point. When the same Plan is
+opened with any of those `.fsc` files, Mission matches its restored identity to
+the configured path, skips the completed Action prefix, preserves the original
+motion ordinals, and reconstructs its explicit cuRobo payload selection from
+that prefix. Boundary names and paths must be unique and follow Action order. A
+changed Plan remains incompatible with the checkpoint by Core policy.
+
 ## Profiled native navigation
 
 Before each profiled Navigation Motion, Mission requests a coherent
@@ -240,12 +264,15 @@ collision capture after collision-filter and moving robot/payload exclusions;
 this path is not a legacy `UsdHelper` Stage scan. The cuRobo materializer alone
 applies the required `world_filter_radius: 3.0`: a collider is admitted when
 its conservative shape bound intersects the closed 3D ball of radius 3 m
-centered at the captured cuRobo solver root. It then omits a whole collider
+centered at the simulation-captured world pose of `world_filter_link` when
+configured, otherwise at the captured cuRobo solver root. A change in that link pose invalidates the
+loaded-world key and rebuilds the selected obstacle set. It then omits a whole collider
 when that collider's verified highest point relative to the captured native
 robot-entity root is at or below `+0.15 m`. This fixed 15 cm support-floor
 cutoff is not configurable; a collider that crosses the plane is retained in
-full. Only this maximum-Z test uses the native root; obstacle poses, radius
-filtering, kinematics, and goals remain solver-root-relative. The materializer's
+full. Only this maximum-Z test uses the native root; obstacle poses, kinematics,
+and goals remain solver-root-relative, while only radius admission may use the
+configured link. The materializer's
 admitted and excluded ID sets are disjoint and their union must exactly equal
 the captured expected set; there is no silent drop or second radius filter.
 
@@ -662,7 +689,6 @@ Unsupported Task content fails during `prepare`; it is never silently downgraded
 
 The current FastSim public plugin surface still does not provide:
 
-- plugin checkpoint/restore;
 - planner discovery and a locked planner grant;
 - a general Task/pose resource grant;
 - object bindings for dynamic plugins.

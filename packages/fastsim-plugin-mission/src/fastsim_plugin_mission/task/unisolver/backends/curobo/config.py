@@ -22,9 +22,11 @@ class CuroboConfig:
     motion_plan_max_attempts: int = 30
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 30, "mesh": 100})
     attached_object_sphere_budget: int = 16
+    attached_object_sphere_radius: float | None = None
     locked_joints: Mapping[str, float] = field(default_factory=dict)
     collision_exclusion_objects: tuple[str, ...] | list[str] = ()
     world_filter_radius: float | None = 4.0
+    world_filter_link: str | None = None
     mpc_use_mppi: bool = True
     mpc_use_lbfgs: bool = False
     mpc_collision_activation_distance: float = 0.001
@@ -52,6 +54,11 @@ class CuroboConfig:
             if not math.isfinite(radius) or radius < 0.0:
                 raise ValueError("world_filter_radius must be finite and non-negative")
             object.__setattr__(self, "world_filter_radius", radius)
+        if self.world_filter_link is not None:
+            if type(self.world_filter_link) is not str:
+                raise TypeError("world_filter_link must be a string or None")
+            if not self.world_filter_link or self.world_filter_link != self.world_filter_link.strip():
+                raise ValueError("world_filter_link must be a non-empty exact link name")
         for name in ("ik_num_seeds", "motion_plan_max_attempts", "mpc_step_max_attempts"):
             value = int(getattr(self, name))
             if value < 1:
@@ -61,6 +68,13 @@ class CuroboConfig:
             raise TypeError("attached_object_sphere_budget must be an int")
         if self.attached_object_sphere_budget < 1:
             raise ValueError("attached_object_sphere_budget must be positive")
+        if self.attached_object_sphere_radius is not None:
+            if isinstance(self.attached_object_sphere_radius, bool):
+                raise TypeError("attached_object_sphere_radius must be a number or None")
+            radius = float(self.attached_object_sphere_radius)
+            if not math.isfinite(radius) or radius <= 0.0:
+                raise ValueError("attached_object_sphere_radius must be finite and positive")
+            object.__setattr__(self, "attached_object_sphere_radius", radius)
         locked = {str(name): float(value) for name, value in self.locked_joints.items()}
         if any(not name or not math.isfinite(value) for name, value in locked.items()):
             raise ValueError("locked_joints requires non-empty names and finite values")

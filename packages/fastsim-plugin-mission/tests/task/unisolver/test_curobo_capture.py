@@ -457,6 +457,7 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
             robot_entity_id=ROBOT,
             alignment_source=_source(),
             mesh_store=DirectoryMeshArtifactStore(tmp_path),
+            world_filter_link=ROOT_LINK,
         )
     )
 
@@ -478,6 +479,9 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
     }
     assert result.robot_root.pose.position == (0.3, 0.0, 0.0)
     assert result.native_filter_root.pose.position == (0.0, 0.0, 0.0)
+    assert result.world_filter_link == ROOT_LINK
+    assert result.world_filter_root is not None
+    assert result.world_filter_root.pose.position == (0.3, 0.0, 0.0)
     assert result.simulator_alignment.solver_root_world_pose.position_m == (0.3, 0.0, 0.0)
     assert tuple(item.link_id for item in result.simulator_alignment.link_world_poses) == (ROOT_LINK,)
     assert result.simulator_alignment.expected_obstacle_ids == (
@@ -527,9 +531,12 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
         result.robot_root,
         result.attachments,
         native_filter_root=result.native_filter_root,
+        world_filter_link=result.world_filter_link,
+        world_filter_root=result.world_filter_root,
     )
     assert context.collision_world is result.collision_world
     assert context.native_filter_root is result.native_filter_root
+    assert context.world_filter_root is result.world_filter_root
     with pytest.raises(TypeError, match="exact RobotRootState"):
         replace(result, native_filter_root=object())
     with pytest.raises(TypeError, match="exact RobotRootState"):

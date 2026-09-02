@@ -779,6 +779,39 @@ def _status_from_result(result: Any) -> PlanStatus:
     return PlanStatus.TIMEOUT if "timeout" in text else PlanStatus.INFEASIBLE
 
 
+def _constraint_bounds(result: Any) -> dict[str, dict[str, float]] | None:
+    metrics = getattr(result, "metrics", None)
+    costs_and_constraints = getattr(metrics, "costs_and_constraints", None)
+    if costs_and_constraints is None:
+        return None
+    summary: dict[str, dict[str, float]] = {}
+    for group_name in ("constraints", "hybrid_costs_constraints"):
+        group = getattr(costs_and_constraints, group_name, None)
+        names = getattr(group, "names", None)
+        values = getattr(group, "values", None)
+        if not isinstance(names, (list, tuple)) or not isinstance(values, (list, tuple)):
+            continue
+        if len(names) != len(values):
+            return None
+        for name, value in zip(names, values, strict=True):
+            if not isinstance(name, str) or not name:
+                return None
+            pending = [_tolist(value)]
+            finite: list[float] = []
+            while pending:
+                item = pending.pop()
+                if isinstance(item, (list, tuple)):
+                    pending.extend(item)
+                elif type(item) in (int, float) and math.isfinite(float(item)):
+                    finite.append(float(item))
+            if finite:
+                summary[f"{group_name}.{name}"] = {
+                    "minimum": min(finite),
+                    "maximum": max(finite),
+                }
+    return summary or None
+
+
 @dataclass(frozen=True, slots=True)
 class RobotCollisionSphere:
     """One cuRobo robot collision sphere expressed in an explicit frame."""
@@ -1318,6 +1351,13 @@ class CuroboBackend:
                     "context must be an ArmPlanningContext",
                 )
             )
+        if context.world_filter_link != self.config.world_filter_link:
+            return Err(
+                ArmContextError(
+                    ArmContextErrorCode.INVALID_CONTEXT,
+                    "captured world-filter link differs from the cuRobo configuration",
+                )
+            )
         with self._lock:
             current_context = self._arm_planning_context
             if current_context is not None:
@@ -1604,8 +1644,12 @@ class CuroboBackend:
         world: CollisionWorld | None,
         robot_root: RobotRootState,
         policy: CollisionPolicy,
+        *,
+        radius_filter_root: RobotRootState | None = None,
     ) -> tuple[Any, ...]:
         floor_filter_root = self._floor_filter_root(world, robot_root)
+        if radius_filter_root is None:
+            radius_filter_root = robot_root
         return (
             world,
             robot_root.robot_id,
@@ -1613,6 +1657,11 @@ class CuroboBackend:
             robot_root.revision,
             robot_root.pose.position,
             robot_root.pose.quaternion,
+            self.config.world_filter_link,
+            radius_filter_root.robot_id,
+            radius_filter_root.frame_id.value,
+            radius_filter_root.pose.position,
+            radius_filter_root.pose.quaternion,
             floor_filter_root.robot_id,
             floor_filter_root.frame_id.value,
             floor_filter_root.revision,
@@ -1660,6 +1709,7 @@ class CuroboBackend:
         robot_root: RobotRootState,
         policy: CollisionPolicy,
         *,
+        radius_filter_root: RobotRootState | None = None,
         include_geometry_facts: bool = False,
     ) -> CuroboWorldMaterialization:
         world_config_factory = bindings.world_config_cls
@@ -1676,6 +1726,7 @@ class CuroboBackend:
             robot_root,
             policy,
             floor_filter_root=self._floor_filter_root(world, robot_root),
+            radius_filter_root=radius_filter_root,
             filter_radius=self.config.world_filter_radius,
             moving_object_ids=self._moving_object_ids(world, robot_root),
         )
@@ -1829,6 +1880,7 @@ class CuroboBackend:
         if not callable(fit_spheres) or fit_types is None or not callable(device_config_cls) or numpy is None:
             raise ConfigurationError("cuRobo public sphere_fit bindings are incomplete")
         requested_budget = self.config.attached_object_sphere_budget
+        requested_radius = self.config.attached_object_sphere_radius
         if configured_capacity != requested_budget:
             raise ConfigurationError(
                 "cuRobo attached_object native capacity differs from the public sphere budget: "
@@ -1839,6 +1891,24 @@ class CuroboBackend:
             payload,
             attachment,
         )
+        if requested_radius is None:
+            native_fit_type = getattr(fit_types, "MORPHIT", None)
+            expected_fit_type = "morphit"
+        else:
+            native_fit_type = getattr(fit_types, "SURFACE", None)
+            expected_fit_type = "surface"
+        if native_fit_type is None:
+            raise ConfigurationError(
+                f"cuRobo public sphere fit type {expected_fit_type!r} is unavailable"
+            )
+        fit_arguments: dict[str, Any] = {
+            "num_spheres": requested_budget,
+            "fit_type": native_fit_type,
+            "compute_metrics": True,
+            "device_cfg": device_config_cls(device=_native_device_name(self.config.device)),
+        }
+        if requested_radius is not None:
+            fit_arguments["surface_radius"] = requested_radius
         with _ATTACHED_FIT_LOCK:
             numpy_state = numpy.random.get_state()
             torch_state = torch.random.get_rng_state()
@@ -1853,10 +1923,7 @@ class CuroboBackend:
                     torch.cuda.manual_seed_all(self.config.seed)
                 result = fit_spheres(
                     mesh,
-                    num_spheres=requested_budget,
-                    fit_type=fit_types.MORPHIT,
-                    compute_metrics=True,
-                    device_cfg=device_config_cls(device=_native_device_name(self.config.device)),
+                    **fit_arguments,
                 )
             finally:
                 numpy.random.set_state(numpy_state)
@@ -1879,7 +1946,7 @@ class CuroboBackend:
             or debug_requested != requested_budget
             or type(debug_resolved) is not int
             or debug_resolved != requested_budget
-            or fit_type != "morphit"
+            or fit_type != expected_fit_type
         ):
             raise ConfigurationError(
                 "cuRobo attached-object fit returned inconsistent public explicit-budget algorithm attestation"
@@ -1918,6 +1985,8 @@ class CuroboBackend:
                     or not math.isfinite(radius)
                     or radius <= 0.0
                 ):
+                    raise ValueError
+                if requested_radius is not None and abs(radius - requested_radius) > _ATTACHED_RADIUS_TOLERANCE_M:
                     raise ValueError
                 center_link = attachment.link_from_object.compose(Transform(center_values)).position
                 spheres.append(
@@ -2386,12 +2455,15 @@ class CuroboBackend:
         world: CollisionWorld | None,
         robot_root: RobotRootState,
         policy: CollisionPolicy,
+        *,
+        radius_filter_root: RobotRootState | None = None,
     ) -> Any:
         return self._materialized_world(
             bindings,
             world,
             robot_root,
             policy,
+            radius_filter_root=radius_filter_root,
         ).native_world
 
     @staticmethod
@@ -2713,12 +2785,37 @@ class CuroboBackend:
             )
         )
 
+    def _world_filter_root(
+        self,
+        world: CollisionWorld | None,
+        robot_root: RobotRootState,
+    ) -> RobotRootState:
+        link_name = self.config.world_filter_link
+        if link_name is None:
+            return robot_root
+        context = self._arm_planning_context
+        if (
+            context is None
+            or context.world_filter_root is None
+            or world != context.collision_world
+            or robot_root != context.robot_root
+        ):
+            raise ConfigurationError(
+                f"world_filter_link {link_name!r} requires its captured simulation link pose"
+            )
+        if context.world_filter_link != link_name:
+            raise ConfigurationError(
+                "captured world-filter link differs from the cuRobo configuration"
+            )
+        return context.world_filter_root
+
     def _ensure_motion(
         self,
         world: CollisionWorld | None,
         robot_root: RobotRootState,
         policy: CollisionPolicy,
         *,
+        radius_filter_root: RobotRootState | None = None,
         materialized: CuroboWorldMaterialization | None = None,
     ) -> tuple[CuroboBindings, Any]:
         self._assert_open()
@@ -2729,7 +2826,13 @@ class CuroboBackend:
         if (
             self._motion is not None
             and materialized is None
-            and self._motion_world_key == self._world_key(world, robot_root, policy)
+            and self._motion_world_key
+            == self._world_key(
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
         ):
             return bindings, self._motion
         if materialized is None:
@@ -2738,6 +2841,7 @@ class CuroboBackend:
                 world,
                 robot_root,
                 policy,
+                radius_filter_root=radius_filter_root,
             )
         elif not isinstance(materialized, CuroboWorldMaterialization):
             raise TypeError("materialized must be a CuroboWorldMaterialization")
@@ -2809,6 +2913,7 @@ class CuroboBackend:
                     world,
                     robot_root,
                     policy,
+                    radius_filter_root=radius_filter_root,
                 )
                 return bindings, solver
             tensor_args = self._tensor_args(bindings)
@@ -2844,7 +2949,12 @@ class CuroboBackend:
             self._motion_collision_cache = collision_cache
             self._motion_native_mesh_signatures = dict(materialized.native_mesh_signatures)
             self._motion_native_mesh_scene_sha256 = materialized.native_mesh_scene_sha256
-            self._motion_world_key = self._world_key(world, robot_root, policy)
+            self._motion_world_key = self._world_key(
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
         else:
             try:
                 self._sync_world(
@@ -2854,6 +2964,7 @@ class CuroboBackend:
                     world,
                     robot_root,
                     policy,
+                    radius_filter_root=radius_filter_root,
                     materialized=materialized,
                 )
             except BaseException as failure:
@@ -2876,12 +2987,20 @@ class CuroboBackend:
         world: CollisionWorld | None,
         robot_root: RobotRootState,
         policy: CollisionPolicy,
+        *,
+        radius_filter_root: RobotRootState | None = None,
     ) -> tuple[CuroboBindings, Any]:
         self._assert_open()
         if self._ik is None:
             bindings = self._ik_bindings_loader()
             self._ik_bindings = bindings
-            native_world = self._world(bindings, world, robot_root, policy)
+            native_world = self._world(
+                bindings,
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
             tensor_args = self._tensor_args(bindings)
             config_cls = bindings.ik_solver_config_cls
             solver_cls = bindings.ik_solver_cls
@@ -2901,13 +3020,26 @@ class CuroboBackend:
                 **({"tensor_args": tensor_args} if tensor_args is not None else {}),
             )
             self._ik = solver_cls(config)
-            self._ik_world_key = self._world_key(world, robot_root, policy)
+            self._ik_world_key = self._world_key(
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
         else:
             cached_bindings = self._ik_bindings
             if cached_bindings is None:
                 raise ConfigurationError("cuRobo IK bindings were lost")
             bindings = cached_bindings
-            self._sync_world("ik", bindings, self._ik, world, robot_root, policy)
+            self._sync_world(
+                "ik",
+                bindings,
+                self._ik,
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
         return bindings, self._ik
 
     def _ensure_mpc(
@@ -2915,12 +3047,20 @@ class CuroboBackend:
         world: CollisionWorld | None,
         robot_root: RobotRootState,
         policy: CollisionPolicy,
+        *,
+        radius_filter_root: RobotRootState | None = None,
     ) -> tuple[CuroboBindings, Any]:
         self._assert_open()
         if self._mpc is None:
             bindings = self._mpc_bindings_loader()
             self._mpc_bindings = bindings
-            native_world = self._world(bindings, world, robot_root, policy)
+            native_world = self._world(
+                bindings,
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
             tensor_args = self._tensor_args(bindings)
             config_cls = bindings.mpc_solver_config_cls
             solver_cls = bindings.mpc_solver_cls
@@ -2939,13 +3079,26 @@ class CuroboBackend:
                 **({"tensor_args": tensor_args} if tensor_args is not None else {}),
             )
             self._mpc = solver_cls(config)
-            self._mpc_world_key = self._world_key(world, robot_root, policy)
+            self._mpc_world_key = self._world_key(
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
         else:
             cached_bindings = self._mpc_bindings
             if cached_bindings is None:
                 raise ConfigurationError("cuRobo MPC bindings were lost")
             bindings = cached_bindings
-            self._sync_world("mpc", bindings, self._mpc, world, robot_root, policy)
+            self._sync_world(
+                "mpc",
+                bindings,
+                self._mpc,
+                world,
+                robot_root,
+                policy,
+                radius_filter_root=radius_filter_root,
+            )
         return bindings, self._mpc
 
     def _tensor_args(self, bindings: CuroboBindings) -> Any | None:
@@ -2962,10 +3115,16 @@ class CuroboBackend:
         robot_root: RobotRootState,
         policy: CollisionPolicy,
         *,
+        radius_filter_root: RobotRootState | None = None,
         materialized: CuroboWorldMaterialization | None = None,
     ) -> None:
         key_name = f"_{kind}_world_key"
-        key = self._world_key(world, robot_root, policy)
+        key = self._world_key(
+            world,
+            robot_root,
+            policy,
+            radius_filter_root=radius_filter_root,
+        )
         if getattr(self, key_name) == key:
             return
         update = getattr(solver, "update_world", None)
@@ -2985,6 +3144,7 @@ class CuroboBackend:
                 world,
                 robot_root,
                 policy,
+                radius_filter_root=radius_filter_root,
             )
         update(materialized.native_world)
         self._attest_loaded_world(kind, bindings, solver, materialized)
@@ -3119,7 +3279,13 @@ class CuroboBackend:
             self._reject_attachment_outside_motion_planner("inverse kinematics")
             robot_root = self._request_root(request.current_state, request.robot_root)
             world = self._source_world
-            bindings, solver = self._ensure_ik(world, robot_root, request.collision_policy)
+            radius_filter_root = self._world_filter_root(world, robot_root)
+            bindings, solver = self._ensure_ik(
+                world,
+                robot_root,
+                request.collision_policy,
+                radius_filter_root=radius_filter_root,
+            )
             retract = None
             if request.retract_position is not None:
                 retract = bindings.torch.as_tensor(
@@ -3165,7 +3331,13 @@ class CuroboBackend:
             self._reject_attachment_outside_motion_planner("batch inverse kinematics")
             robot_root = self._request_root(request.current_state, request.robot_root)
             world = self._source_world
-            bindings, solver = self._ensure_ik(world, robot_root, request.collision_policy)
+            radius_filter_root = self._world_filter_root(world, robot_root)
+            bindings, solver = self._ensure_ik(
+                world,
+                robot_root,
+                request.collision_policy,
+                radius_filter_root=radius_filter_root,
+            )
             retract = None
             if request.retract_position is not None:
                 retract = (
@@ -3217,6 +3389,10 @@ class CuroboBackend:
                     self._source_world,
                     robot_root,
                     CollisionPolicy(),
+                    radius_filter_root=self._world_filter_root(
+                        self._source_world,
+                        robot_root,
+                    ),
                 )
             if self._ik is not None and callable(getattr(self._ik, "fk", None)):
                 return self._solve_legacy_fk(request, robot_root)
@@ -3438,17 +3614,23 @@ class CuroboBackend:
         context_obstacle_ids = tuple(sorted(item.collision_id for item in environment_collisions))
         if context_obstacle_ids != simulation.expected_obstacle_ids:
             raise ConfigurationError("captured simulation obstacle IDs differ from the applied arm context")
+        radius_filter_root = self._world_filter_root(
+            context.collision_world,
+            context.robot_root,
+        )
         materialized = self._materialized_world(
             bindings,
             context.collision_world,
             context.robot_root,
             request.collision_policy,
+            radius_filter_root=radius_filter_root,
             include_geometry_facts=True,
         )
         loaded_bindings, solver = self._ensure_motion(
             context.collision_world,
             context.robot_root,
             request.collision_policy,
+            radius_filter_root=radius_filter_root,
             materialized=materialized,
         )
         if loaded_bindings is not bindings:
@@ -3560,7 +3742,13 @@ class CuroboBackend:
         with self._lock:
             robot_root = self._request_root(request.start_state, request.robot_root)
             world = self._source_world
-            bindings, solver = self._ensure_motion(world, robot_root, request.collision_policy)
+            radius_filter_root = self._world_filter_root(world, robot_root)
+            bindings, solver = self._ensure_motion(
+                world,
+                robot_root,
+                request.collision_policy,
+                radius_filter_root=radius_filter_root,
+            )
             expected = tuple(str(name) for name in solver.kinematics.joint_names)
             start = self._joint_state(request.start_state, bindings, expected_names=expected)
             self._sync_motion_attachment(
@@ -3614,7 +3802,13 @@ class CuroboBackend:
         with self._lock:
             robot_root = self._request_root(request.start_state, request.robot_root)
             world = self._source_world
-            bindings, solver = self._ensure_motion(world, robot_root, request.collision_policy)
+            radius_filter_root = self._world_filter_root(world, robot_root)
+            bindings, solver = self._ensure_motion(
+                world,
+                robot_root,
+                request.collision_policy,
+                radius_filter_root=radius_filter_root,
+            )
             expected = tuple(str(name) for name in solver.kinematics.joint_names)
             start = self._joint_state(request.start_state, bindings, expected_names=expected)
             self._sync_motion_attachment(
@@ -3663,10 +3857,15 @@ class CuroboBackend:
             return MotionPlanResult(
                 status=status,
                 planning_time_s=elapsed,
+                position_error=_float_or_none(getattr(result, "position_error", None)),
+                rotation_error=_float_or_none(getattr(result, "rotation_error", None)),
                 diagnostics={
                     "backend_status": str(getattr(result, "status", "")),
                     "attempts": _scalar(getattr(result, "attempts", None)),
                     "debug_info": str(getattr(result, "debug_info", "")),
+                    "success": _tolist(getattr(result, "success", None)),
+                    "feasible": _tolist(getattr(result, "feasible", None)),
+                    "constraint_bounds": _constraint_bounds(result),
                 },
             )
         trajectory = result.get_interpolated_plan()
@@ -3762,7 +3961,13 @@ class CuroboBackend:
                 raise RuntimeError("cuRobo backend already owns an active MPC session")
             robot_root = self._request_root(request.current_state, request.robot_root)
             world = self._source_world
-            bindings, solver = self._ensure_mpc(world, robot_root, request.collision_policy)
+            radius_filter_root = self._world_filter_root(world, robot_root)
+            bindings, solver = self._ensure_mpc(
+                world,
+                robot_root,
+                request.collision_policy,
+                radius_filter_root=radius_filter_root,
+            )
             session = CuroboArmMpcSession(self, bindings, solver, request)
             self._active_mpc_session = session
             return session

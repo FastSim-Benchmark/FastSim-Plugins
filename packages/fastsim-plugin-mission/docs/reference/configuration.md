@@ -134,6 +134,7 @@ plugins:
       postprocess:
         position_tolerance_m: 0.001
         position_tolerance_rad: 0.05
+        accept_controller_settle_timeout: false
 ```
 
 Without world capture, postprocessing for a submitted direct Motion verifies
@@ -148,6 +149,13 @@ applicable, and verified stationary waypoints from the planning capture. A
 non-stationary profiled arm Motion must reach controller convergence and pass
 the same observed-state postprocess boundary. No path uses an arbitrary sleep
 or fabricates a controller-convergence result.
+
+For contact tasks, `accept_controller_settle_timeout: true` admits only a
+completed trajectory whose terminal reason is exactly
+`control.controller_settle_timeout`. It requires world capture and still rejects
+the Motion unless the post-motion captured joints satisfy the configured
+unit-specific tolerances. Planning, admission, stale-capture, cancellation, and
+all other control failures remain fatal.
 
 ## Optional coherent world capture
 
@@ -295,6 +303,7 @@ plugins:
             robot_config: /path/to/split_left.yml
             device: cuda
             world_filter_radius: 3.0
+            world_filter_link: mobile_base_link
             attached_object_sphere_budget: 16
             publish_model_descriptor: true
 
@@ -389,7 +398,9 @@ The target module computes poses only: `arm` and
 inside the chain. Broken name continuity, mixed value forms, invalid sample
 counts, missing link/object identities, and ambiguous live relations fail closed.
 
-`world_filter_radius` must be exactly 3 m and
+`world_filter_radius` must be exactly 3 m. `world_filter_link` may name the
+simulation-captured visual link used as that radius centre (for example
+`mobile_base_link`).
 `publish_model_descriptor` must be true. The selected resource group's ordered
 joint axes must exactly match the cuRobo model descriptor. That effective
 solver model is the sole authority for active axes; there is no
@@ -420,8 +431,10 @@ slot, so it must not be used for a motion that follows a physical attachment.
 When its robot file declares the fixed `attached_object` extra link, Mission
 overlays `extra_collision_spheres.attached_object` with
 `attached_object_sphere_budget` (default 16). The value is an explicit public
-fit budget and native capacity, not a required active count. CuRobo may return
-fewer spheres. Mission reads back and verifies exactly those active spheres and
+fit budget and native capacity, not a required active count. By default the
+backend uses MorphIt. Optional `attached_object_sphere_radius` selects the public
+surface fit and fixes every active sphere to that positive radius in metres.
+CuRobo may return fewer spheres. Mission reads back and verifies exactly those active spheres and
 records coverage, surface-gap, protrusion, and volume metrics without requiring
 full surface coverage. Invalid/empty spheres or an actual count above capacity
 fail closed; the set is never silently truncated.
@@ -477,13 +490,15 @@ test only that utility layer; they are not production Mission evidence.
 The capture adapter closes the complete eligible `COLLISION` set after
 collision-filter and moving robot/payload exclusions and does not run the 3 m
 filter itself. The materializer admits exactly those shapes whose conservative
-bounds intersect the closed 3D ball of radius 3 m around the captured cuRobo
-solver root. It then omits a whole collider only when its verified maximum Z
+bounds intersect the closed 3D ball of radius 3 m around the configured
+`world_filter_link` world pose from the coherent simulation capture, or around
+the solver root when omitted. A change in that captured link pose rebuilds the selected obstacle set. It then omits
+a whole collider only when its verified maximum Z
 relative to the captured native robot-entity root is at or below the fixed
 `+0.15 m` support-floor cutoff. This cutoff is not a YAML option, and geometry
 crossing the plane is retained whole. Only this maximum-Z test uses the native
-root; obstacle poses, radius filtering, kinematics, and goals remain relative
-to the solver root.
+root; obstacle poses, kinematics, and goals remain relative to the solver root,
+while only radius admission may use the configured link.
 Its disjoint admitted/excluded ID sets must close over every expected captured
 collider; admitted IDs must exactly match the meshes actually given to cuRobo.
 

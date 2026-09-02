@@ -70,6 +70,28 @@ reset 或 world change 会 fail closed，不会提交旧命令。控制器收敛
 一个 static capture，验证最终关节状态，并把观测值提交为下一 Motion 的内部状态。
 该可选设置不会选择 solver，也不能关闭带 profile Motion 所必需的 capture。
 
+迭代后缀 Action 时，Mission 可以在指定 Action 之前的空闲控制边界持久化一个 Runtime
+checkpoint：
+
+```yaml
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    config:
+      checkpoint:
+        enabled: true
+        before_action: place-object
+        path: /trusted/run-artifacts/before-place.fsc
+        additional:
+          - before_action: detach-object
+            path: /trusted/run-artifacts/before-detach.fsc
+```
+
+Mission 会在每个已配置边界的空闲点保存 checkpoint。使用同一个 Plan 和其中任意 `.fsc`
+启动时，Mission 会把恢复 identity 与配置路径匹配，跳过已经完成的 Action 前缀，保留原
+motion ordinal，并根据该前缀重建显式 cuRobo payload 选择。边界名称和路径必须唯一，并按
+Action 顺序排列。Core 策略仍会拒绝与 checkpoint 不同的 Plan。
+
 ## 带 profile 的原生导航
 
 每个带 profile 的 Navigation Motion 规划前，Mission 都会获取一次连贯的
@@ -546,7 +568,6 @@ Hybrid A* 链路。只有控制器已收敛并通过后处理的 segment 才会�
 
 当前公共插件接口仍未提供：
 
-- 插件 checkpoint/restore；
 - planner 发现与锁定后的 planner grant；
 - 通用 Task/pose resource grant；
 - dynamic plugin 的 object binding。

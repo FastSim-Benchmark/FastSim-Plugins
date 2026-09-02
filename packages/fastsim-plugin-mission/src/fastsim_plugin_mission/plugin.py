@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Protocol, TypeVar, cast
 from weakref import WeakValueDictionary
 
+from fastsim.api.checkpoint import (
+    CHECKPOINT_SERVICE_ID,
+    CHECKPOINT_SERVICE_KEY,
+    CheckpointHandle,
+)
 from fastsim.api.frames import FrameKind, TransformStamped
 from fastsim.api.geometry import (
     GeometryAttachmentRecord,
@@ -324,9 +329,27 @@ class _WorldCaptureConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class _CheckpointBoundary:
+    before_action: str
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckpointConfig:
+    before_action: str
+    path: Path
+    additional: tuple[_CheckpointBoundary, ...] = ()
+
+    @property
+    def boundaries(self) -> tuple[_CheckpointBoundary, ...]:
+        return (_CheckpointBoundary(self.before_action, self.path), *self.additional)
+
+
+@dataclass(frozen=True, slots=True)
 class _PostprocessConfig:
     position_tolerance_m: float = 1.0e-3
     position_tolerance_rad: float = 5.0e-2
+    accept_controller_settle_timeout: bool = False
 
 
 class _EventPublisher(Protocol):
@@ -345,6 +368,26 @@ class _RunLifecycle(Protocol):
     def service_id(self) -> str: ...
 
     def request_completion(self, request: RunCompletionRequest) -> object: ...
+
+    def subscribe(
+        self,
+        capacity: int = 64,
+        max_item_bytes: int = 1_048_576,
+        *,
+        replay_history: bool = False,
+        from_record_sequence: int | None = None,
+    ) -> object: ...
+
+
+class _CheckpointService(Protocol):
+    @property
+    def service_id(self) -> str: ...
+
+    async def create(self) -> CheckpointHandle: ...
+
+    async def save(self, handle: CheckpointHandle, path: str | Path) -> Path: ...
+
+    async def load(self, path: str | Path) -> CheckpointHandle: ...
 
 
 class _SceneCommandExecutor(Protocol):
@@ -522,14 +565,85 @@ def _world_capture_config(value: object) -> _WorldCaptureConfig:
     return _WorldCaptureConfig(enabled=enabled, geometry=geometry)
 
 
+def _checkpoint_config(value: object) -> _CheckpointConfig | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise PluginContractError("checkpoint must be a mapping")
+    unknown = sorted(set(value) - {"enabled", "before_action", "path", "additional"})
+    if unknown:
+        raise PluginContractError(f"checkpoint contains unknown field {unknown[0]!r}")
+    enabled = value.get("enabled", False)
+    if type(enabled) is not bool:
+        raise PluginContractError("checkpoint.enabled must be a boolean")
+    if not enabled:
+        if set(value) != {"enabled"}:
+            raise PluginContractError("disabled checkpoint config may contain only enabled: false")
+        return None
+    def boundary(document: Mapping[str, object], prefix: str) -> _CheckpointBoundary:
+        unknown_boundary = sorted(set(document) - {"before_action", "path"})
+        if unknown_boundary:
+            raise PluginContractError(f"{prefix} contains unknown field {unknown_boundary[0]!r}")
+        before_action = document.get("before_action")
+        path_value = document.get("path")
+        if type(before_action) is not str or not before_action.strip() or before_action != before_action.strip():
+            raise PluginContractError(f"{prefix}.before_action must be non-empty trimmed text")
+        if type(path_value) is not str or not path_value.strip() or path_value != path_value.strip():
+            raise PluginContractError(f"{prefix}.path must be non-empty trimmed text")
+        path = Path(path_value).expanduser().resolve()
+        if path.suffix.casefold() != ".fsc":
+            raise PluginContractError(f"{prefix}.path must end in .fsc")
+        return _CheckpointBoundary(before_action=before_action, path=path)
+
+    primary = boundary(
+        {
+            "before_action": value.get("before_action"),
+            "path": value.get("path"),
+        },
+        "checkpoint",
+    )
+    additional_value = value.get("additional", ())
+    if not isinstance(additional_value, (list, tuple)):
+        raise PluginContractError("checkpoint.additional must be a list")
+    additional: list[_CheckpointBoundary] = []
+    for index, item in enumerate(additional_value):
+        if not isinstance(item, Mapping):
+            raise PluginContractError(f"checkpoint.additional[{index}] must be a mapping")
+        additional.append(boundary(item, f"checkpoint.additional[{index}]"))
+    boundaries = (primary, *additional)
+    if len({item.before_action for item in boundaries}) != len(boundaries):
+        raise PluginContractError("checkpoint boundaries require unique before_action values")
+    if len({item.path for item in boundaries}) != len(boundaries):
+        raise PluginContractError("checkpoint boundaries require unique paths")
+    return _CheckpointConfig(
+        before_action=primary.before_action,
+        path=primary.path,
+        additional=tuple(additional),
+    )
+
+
 def _postprocess_config(value: object) -> _PostprocessConfig:
     if value is None:
         return _PostprocessConfig()
     if not isinstance(value, Mapping):
         raise PluginContractError("postprocess must be a mapping")
-    unknown = sorted(set(value) - {"position_tolerance_m", "position_tolerance_rad"})
+    unknown = sorted(
+        set(value)
+        - {
+            "position_tolerance_m",
+            "position_tolerance_rad",
+            "accept_controller_settle_timeout",
+        }
+    )
     if unknown:
         raise PluginContractError(f"postprocess contains unknown field {unknown[0]!r}")
+    accept_controller_settle_timeout = value.get(
+        "accept_controller_settle_timeout", False
+    )
+    if type(accept_controller_settle_timeout) is not bool:
+        raise PluginContractError(
+            "postprocess.accept_controller_settle_timeout must be a boolean"
+        )
     return _PostprocessConfig(
         position_tolerance_m=_number_config(
             value.get("position_tolerance_m", 1.0e-3),
@@ -541,6 +655,7 @@ def _postprocess_config(value: object) -> _PostprocessConfig:
             "postprocess.position_tolerance_rad",
             maximum=math.pi,
         ),
+        accept_controller_settle_timeout=accept_controller_settle_timeout,
     )
 
 
@@ -872,15 +987,23 @@ class MissionPlugin:
         except ValueError as error:
             raise PluginContractError(f"invalid Mission solver configuration: {error}") from error
         world_capture = _world_capture_config(binding.config.get("world_capture"))
+        checkpoint_config = _checkpoint_config(binding.config.get("checkpoint"))
         postprocess = _postprocess_config(binding.config.get("postprocess"))
+        if postprocess.accept_controller_settle_timeout and not world_capture.enabled:
+            raise PluginContractError(
+                "postprocess.accept_controller_settle_timeout requires "
+                "world_capture.enabled: true"
+            )
         self._binding = binding
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
         self._solver_configuration = solver_configuration
         self._world_capture = world_capture
+        self._checkpoint_config = checkpoint_config
         self._postprocess = postprocess
         self._capture_geometry = world_capture.geometry
         self._run_id: str | None = None
+        self._plan_digest: str | None = None
         self._navigation_debug_root: Path | None = None
         self._state = MissionPluginState.CREATED
         self._execution_state = MissionExecutionState.IDLE
@@ -900,6 +1023,11 @@ class MissionPlugin:
         self._events: _EventPublisher | None = None
         self._visualization: AlignmentVisualizationSink | None = None
         self._lifecycle: _RunLifecycle | None = None
+        self._checkpoint: _CheckpointService | None = None
+        self._checkpoint_boundaries: tuple[tuple[_CheckpointBoundary, int], ...] = ()
+        self._resume_checkpoint_id: str | None = None
+        self._resume_checkpoint_boundary: tuple[_CheckpointBoundary, int] | None = None
+        self._resume_motion_count = 0
         self._navigation_groups: dict[str, str] = {}
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._arm_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
@@ -1150,6 +1278,53 @@ class MissionPlugin:
             getattr(lifecycle, "request_completion", None)
         ):
             raise PluginContractError("run.lifecycle has an incompatible public contract")
+        checkpoint = (
+            context.services.require(CHECKPOINT_SERVICE_KEY)
+            if self._checkpoint_config is not None
+            else None
+        )
+        if checkpoint is not None and (
+            getattr(checkpoint, "service_id", None) != CHECKPOINT_SERVICE_ID
+            or not callable(getattr(checkpoint, "create", None))
+            or not callable(getattr(checkpoint, "save", None))
+            or not callable(getattr(checkpoint, "load", None))
+            or not callable(getattr(lifecycle, "subscribe", None))
+        ):
+            raise PluginContractError("checkpoint has an incompatible public contract")
+        checkpoint_boundaries = self._checkpoint_actions(task)
+        resume_checkpoint_id = (
+            None
+            if self._checkpoint_config is None
+            else self._startup_checkpoint_id(cast(_RunLifecycle, lifecycle))
+        )
+        resume_motion_count = 0
+        resumed_curobo_attachments: dict[str, CuroboAttachmentSelection] = {}
+        if resume_checkpoint_id is not None:
+            if checkpoint is None or self._checkpoint_config is None or not checkpoint_boundaries:
+                raise PluginContractError(
+                    "Mission cannot resume a startup checkpoint without a configured checkpoint boundary"
+                )
+            resume_boundary: tuple[_CheckpointBoundary, int] | None = None
+            for configured_boundary in checkpoint_boundaries:
+                boundary_config, _ = configured_boundary
+                if not boundary_config.path.is_file():
+                    continue
+                handle = await cast(_CheckpointService, checkpoint).load(boundary_config.path)
+                if handle.checkpoint_id == resume_checkpoint_id:
+                    resume_boundary = configured_boundary
+                    break
+            if resume_boundary is None:
+                raise PluginContractError(
+                    "startup checkpoint identity differs from all Mission checkpoint paths"
+                )
+            checkpoint_action_ordinal = resume_boundary[1]
+            resume_motion_count, resumed_curobo_attachments = self._resume_prefix_state(
+                task,
+                checkpoint_action_ordinal,
+                attachment_entity_ids,
+            )
+        else:
+            resume_boundary = None
         self._navigation_groups, self._targets = self._preflight_targets(
             task,
             targets,
@@ -1175,6 +1350,7 @@ class MissionPlugin:
         self._solver_session = solver_session
         self._capture_geometry = capture_geometry
         self._run_id = context.run_id
+        self._plan_digest = context.plan_digest
         if navigation_profiles:
             run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
             self._navigation_debug_root = Path(tempfile.gettempdir()).resolve() / "fastsim-navigation-debug" / run_token
@@ -1222,6 +1398,12 @@ class MissionPlugin:
         )
         self._visualization = cast(AlignmentVisualizationSink | None, visualization)
         self._lifecycle = cast(_RunLifecycle, lifecycle)
+        self._checkpoint = cast(_CheckpointService | None, checkpoint)
+        self._checkpoint_boundaries = checkpoint_boundaries
+        self._resume_checkpoint_id = resume_checkpoint_id
+        self._resume_checkpoint_boundary = resume_boundary
+        self._resume_motion_count = resume_motion_count
+        self._curobo_attachment_selections = resumed_curobo_attachments
         self._state = MissionPluginState.PREPARED
         self._execution_state = MissionExecutionState.READY
 
@@ -1233,6 +1415,117 @@ class MissionPlugin:
         self._worker = asyncio.create_task(
             self._run_task(self._task, self._control),
             name=f"fastsim-mission:{self._binding.instance}:task",
+        )
+
+    def _checkpoint_actions(self, task: AdmittedTask) -> tuple[tuple[_CheckpointBoundary, int], ...]:
+        config = self._checkpoint_config
+        if config is None:
+            return ()
+        resolved: list[tuple[_CheckpointBoundary, int]] = []
+        for boundary in config.boundaries:
+            matches = tuple(
+                ordinal
+                for ordinal, action in enumerate(task.task.actions, start=1)
+                if action.name == boundary.before_action
+            )
+            if len(matches) != 1:
+                raise PluginContractError(
+                    f"checkpoint before_action {boundary.before_action!r} must identify exactly one Mission Action"
+                )
+            resolved.append((boundary, matches[0]))
+        ordinals = tuple(ordinal for _, ordinal in resolved)
+        if ordinals != tuple(sorted(ordinals)):
+            raise PluginContractError("checkpoint boundaries must follow Mission Action order")
+        return tuple(resolved)
+
+    @staticmethod
+    def _startup_checkpoint_id(lifecycle: _RunLifecycle) -> str | None:
+        subscription = lifecycle.subscribe(capacity=256, replay_history=True)
+        get = getattr(subscription, "get", None)
+        close = getattr(subscription, "close", None)
+        if not callable(get) or not callable(close):
+            raise PluginContractError("run.lifecycle checkpoint replay has an incompatible subscription")
+        restored_ids: list[str] = []
+        try:
+            while True:
+                try:
+                    event = get(timeout=0.0)
+                except TimeoutError:
+                    break
+                if getattr(event, "event_kind", None) != "checkpoint_restored":
+                    continue
+                details = getattr(event, "details", None)
+                if not isinstance(details, Mapping) or details.get("initial_commit") is not True:
+                    continue
+                checkpoint_id = details.get("checkpoint_id")
+                if type(checkpoint_id) is not str or not checkpoint_id:
+                    raise PluginContractError("startup checkpoint lifecycle event has an invalid identity")
+                restored_ids.append(checkpoint_id)
+        finally:
+            close()
+        if len(restored_ids) > 1:
+            raise PluginContractError("startup lifecycle contains multiple checkpoint restore identities")
+        return None if not restored_ids else restored_ids[0]
+
+    @staticmethod
+    def _resume_prefix_state(
+        task: AdmittedTask,
+        checkpoint_action_ordinal: int,
+        attachment_entity_ids: Mapping[str, str],
+    ) -> tuple[int, dict[str, CuroboAttachmentSelection]]:
+        motion_count = 0
+        selections: dict[str, CuroboAttachmentSelection] = {}
+        for action_ordinal, action in enumerate(task.task.actions, start=1):
+            if action_ordinal >= checkpoint_action_ordinal:
+                break
+            for motion in action.motion_list:
+                motion_count += 1
+                if not isinstance(motion, CuroboAttachmentMotion):
+                    continue
+                entity_id = attachment_entity_ids.get(motion.object)
+                if entity_id is None:
+                    raise PluginContractError(
+                        f"checkpoint prefix attachment object {motion.object!r} has no resolved entity"
+                    )
+                current = selections.get(motion.solver_profile)
+                if motion.operation is AttachmentOperation.ATTACH:
+                    if current is not None:
+                        raise PluginContractError(
+                            f"checkpoint prefix attaches more than one payload to {motion.solver_profile!r}"
+                        )
+                    selections[motion.solver_profile] = CuroboAttachmentSelection(entity_id)
+                else:
+                    if current is None or current.object_entity_id != entity_id:
+                        raise PluginContractError(
+                            f"checkpoint prefix detaches an unavailable payload from {motion.solver_profile!r}"
+                        )
+                    selections.pop(motion.solver_profile)
+        return motion_count, selections
+
+    async def _save_checkpoint_before_action(
+        self,
+        action: ActionConfig,
+        action_ordinal: int,
+        boundary: _CheckpointBoundary,
+    ) -> None:
+        checkpoint = self._checkpoint
+        if checkpoint is None or self._events is None:
+            raise PluginContractError("Mission checkpoint boundary lost its prepared service")
+        handle = await checkpoint.create()
+        saved = await checkpoint.save(handle, boundary.path)
+        if saved != boundary.path:
+            raise PluginContractError("checkpoint service saved outside the configured canonical path")
+        self._publish(
+            "mission.checkpoint.created",
+            {
+                "checkpoint_id": handle.checkpoint_id,
+                "before_action": action.name,
+                "action_ordinal": action_ordinal,
+                "source_generation": handle.source_generation,
+                "source_tick": handle.source_tick,
+                "source_sim_time_s": handle.source_sim_time_s,
+                "capture_record_sequence": handle.capture_record_sequence,
+            },
         )
 
     @staticmethod
@@ -1558,13 +1851,13 @@ class MissionPlugin:
         return {alias: cast(str, resolved[alias]) for alias in aliases}
 
     def _attachment_id(self, *, parent_entity_id: str, child_entity_id: str) -> str:
-        run_id = self._run_id
-        if run_id is None:
-            raise PluginContractError("Mission attachment execution has no prepared run identity")
+        plan_digest = self._plan_digest
+        if plan_digest is None:
+            raise PluginContractError("Mission attachment execution has no prepared Plan identity")
         digest = _sha256_json(
             (
                 "fastsim-mission-attachment/1",
-                run_id,
+                plan_digest,
                 self._binding.instance,
                 parent_entity_id,
                 child_entity_id,
@@ -1816,6 +2109,19 @@ class MissionPlugin:
             raise PluginContractError(
                 "Mission cuRobo attachment Motion is missing its prepared planning or solver grants"
             )
+        solver_backend = next(
+            (
+                item
+                for item in self._solver_configuration.solvers
+                if item.key == motion.solver_profile
+            ),
+            None,
+        )
+        if solver_backend is None or solver_backend.backend != "curobo":
+            raise PluginContractError(
+                f"cuRobo attachment profile {motion.solver_profile!r} is not a cuRobo solver"
+            )
+        curobo_config = cast(CuroboConfig, solver_backend.config)
         current = self._curobo_attachment_selections.get(motion.solver_profile)
         if motion.operation is AttachmentOperation.ATTACH:
             if current is not None:
@@ -1859,6 +2165,7 @@ class MissionPlugin:
                 alignment_source=source,
                 mesh_store=mesh_store,
                 attachment_selections=(() if next_selection is None else (next_selection,)),
+                world_filter_link=curobo_config.world_filter_link,
                 timeout=self._motion_timeout_s,
             )
             start = self._captured_arm_joint_state(
@@ -1873,6 +2180,8 @@ class MissionPlugin:
                 robot_root=projection.robot_root,
                 attachments=projection.attachments,
                 native_filter_root=projection.native_filter_root,
+                world_filter_link=projection.world_filter_link,
+                world_filter_root=projection.world_filter_root,
             )
             applied = solver_session.apply_arm_context(motion.solver_profile, context)
             if isinstance(applied, SolverErr):
@@ -2530,7 +2839,12 @@ class MissionPlugin:
         task: AdmittedTask,
         control: ScopedControlService,
     ) -> MissionExecutionSummary:
-        motion_count = 0
+        motion_count = self._resume_motion_count
+        start_action_ordinal = (
+            self._resume_checkpoint_boundary[1]
+            if self._resume_checkpoint_boundary is not None
+            else 1
+        )
         session: ScopedControlSession | None = None
         if self._client is None or self._solver_session is not None:
             session = await control.open_session(self._motion_timeout_s)
@@ -2541,7 +2855,28 @@ class MissionPlugin:
             )
         primary: BaseException | None = None
         try:
+            if self._resume_checkpoint_id is not None:
+                assert self._resume_checkpoint_boundary is not None
+                resume_boundary, resume_ordinal = self._resume_checkpoint_boundary
+                self._publish(
+                    "mission.checkpoint.resumed",
+                    {
+                        "checkpoint_id": self._resume_checkpoint_id,
+                        "before_action": resume_boundary.before_action,
+                        "action_ordinal": resume_ordinal,
+                        "skipped_motion_count": self._resume_motion_count,
+                    },
+                )
             for action_ordinal, action in enumerate(task.task.actions, start=1):
+                if action_ordinal < start_action_ordinal:
+                    continue
+                for boundary, boundary_ordinal in self._checkpoint_boundaries:
+                    if action_ordinal != boundary_ordinal or (
+                        self._resume_checkpoint_boundary is not None
+                        and (boundary, boundary_ordinal) == self._resume_checkpoint_boundary
+                    ):
+                        continue
+                    await self._save_checkpoint_before_action(action, action_ordinal, boundary)
                 action_motion_count = 0
                 pose_binding_selections: dict[int, str] = {}
                 fluid_capture_group = (
@@ -3090,7 +3425,9 @@ class MissionPlugin:
                         f"Mission Motion {motion.name!r} public capture/control failed with "
                         f"{result.status.value}: {result.message}"
                     )
-                if not result.ok:
+                if not result.ok and not self._accepts_controller_settle_timeout(
+                    result.raw.terminal
+                ):
                     status = (
                         result.status.value if isinstance(result.status, PluginControlStatus) else str(result.status)
                     )
@@ -3341,7 +3678,9 @@ class MissionPlugin:
                     raise PluginContractError(
                         f"Mission Lula Motion {motion.name!r} capture/control remained stale: {result.message}"
                     )
-                if not result.ok:
+                if not result.ok and not self._accepts_controller_settle_timeout(
+                    result.raw.terminal
+                ):
                     status = (
                         result.status.value
                         if isinstance(result.status, PluginControlStatus)
@@ -3769,6 +4108,7 @@ class MissionPlugin:
                         if profile not in self._curobo_attachment_selections
                         else (self._curobo_attachment_selections[profile],)
                     ),
+                    world_filter_link=curobo_config.world_filter_link,
                     timeout=self._motion_timeout_s,
                 )
                 physical_start = self._captured_arm_joint_state(planning, target, source, projection)
@@ -5321,7 +5661,10 @@ class MissionPlugin:
         except BaseException:
             await self._cancel_and_drain_submission(session, submission)
             raise
-        if result.status is not ChunkStatus.SUCCEEDED:
+        if (
+            result.status is not ChunkStatus.SUCCEEDED
+            and not self._accepts_controller_settle_timeout(result)
+        ):
             reason = "" if result.reason_code is None else f" ({result.reason_code})"
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"
@@ -5343,6 +5686,8 @@ class MissionPlugin:
             robot_root=projection.robot_root,
             attachments=projection.attachments,
             native_filter_root=projection.native_filter_root,
+            world_filter_link=projection.world_filter_link,
+            world_filter_root=projection.world_filter_root,
         )
         applied = session.apply_arm_context(solver_profile, context)
         if isinstance(applied, SolverErr):
@@ -5846,6 +6191,17 @@ class MissionPlugin:
                 "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
                 "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids),
                 "world_filter_radius_m": 3.0,
+                "world_filter_link": projection.world_filter_link,
+                "world_filter_world_position_m": (
+                    None
+                    if projection.world_filter_root is None
+                    else projection.world_filter_root.pose.position
+                ),
+                "world_filter_world_quaternion_wxyz": (
+                    None
+                    if projection.world_filter_root is None
+                    else projection.world_filter_root.pose.quaternion
+                ),
                 "collision_object_count": len(projection.collision_world.objects),
                 "captured_geometry_count": len(projection.geometry_evidence),
                 "excluded_payload_entity_ids": projection.excluded_payload_entity_ids,
@@ -7478,15 +7834,29 @@ class MissionPlugin:
             revalidation_evidence_sha256=evidence.revalidation_sha256,
         )
 
-    @staticmethod
+    def _accepts_controller_settle_timeout(self, result: object) -> bool:
+        return (
+            self._postprocess.accept_controller_settle_timeout
+            and getattr(result, "status", None) is ChunkStatus.FAILED
+            and getattr(result, "reason_code", None)
+            == "control.controller_settle_timeout"
+        )
+
     def _require_controller_convergence(
+        self,
         result: object,
         *,
         motion_name: str,
     ) -> ControlObservationRef:
-        if result is None or getattr(result, "status", None) is not ChunkStatus.SUCCEEDED:
+        if result is None or (
+            getattr(result, "status", None) is not ChunkStatus.SUCCEEDED
+            and not self._accepts_controller_settle_timeout(result)
+        ):
             raise PluginContractError(f"Mission Motion {motion_name!r} has no successful terminal control result")
-        if getattr(result, "reason_code", None) != "control.controller_converged":
+        if (
+            getattr(result, "reason_code", None) != "control.controller_converged"
+            and not self._accepts_controller_settle_timeout(result)
+        ):
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} did not finish at a controller convergence boundary"
             )
@@ -7770,7 +8140,10 @@ class MissionPlugin:
         submission = await session.submit(chunk)
         await submission.wait_admitted_async(self._motion_timeout_s)
         result = await submission.wait_result_async(self._motion_timeout_s)
-        if result.status is not ChunkStatus.SUCCEEDED:
+        if (
+            result.status is not ChunkStatus.SUCCEEDED
+            and not self._accepts_controller_settle_timeout(result)
+        ):
             reason = "" if result.reason_code is None else f" ({result.reason_code})"
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"

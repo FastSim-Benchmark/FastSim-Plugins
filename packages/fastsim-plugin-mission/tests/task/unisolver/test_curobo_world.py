@@ -333,6 +333,51 @@ def test_world_materializer_moves_world_into_robot_origin_and_filters_by_radius(
     assert "mesh" not in native
 
 
+def test_radius_filter_root_selects_nearby_objects_without_rebasing_scene_poses() -> None:
+    frame = FrameId.world()
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(frame, (x, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                f"{object_id}/collision/0",
+                                Cuboid((0.2, 0.2, 0.2)),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            for object_id, x in (("old-nearby", 1.0), ("new-nearby", 11.0))
+        ),
+    )
+    solver_root = RobotRootState.identity("robot", frame, revision=4)
+    mobile_base = RobotRootState(
+        "robot",
+        Pose(frame, (10.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+        revision=9,
+    )
+
+    native = CuroboWorldMaterializer(WorldConfig).materialize(
+        world,
+        solver_root,
+        radius_filter_root=mobile_base,
+        filter_radius=2.0,
+        moving_object_ids=frozenset(),
+    )
+
+    assert set(native["cuboid"]) == {"new-nearby/collision/0"}
+    assert native["cuboid"]["new-nearby/collision/0"]["pose"][:3] == pytest.approx(
+        (11.0, 0.0, 0.2)
+    )
+
+
 def test_world_materializer_applies_robot_root_orientation() -> None:
     frame = FrameId.world()
     world = CollisionWorld(

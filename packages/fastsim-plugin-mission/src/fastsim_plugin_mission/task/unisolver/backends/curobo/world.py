@@ -579,8 +579,9 @@ class CuroboWorldMaterializer:
     ``moving_object_ids`` is the caller's explicit robot/payload exclusion fact.
     When omitted, a world that visibly contains ``robot_root.robot_id`` is
     rejected instead of treating the robot as its own environment obstacle.
-    ``floor_filter_root`` affects only the fixed support-floor maximum-Z test;
-    solver geometry poses and the radius test remain relative to ``robot_root``.
+    ``floor_filter_root`` affects only the fixed support-floor maximum-Z test.
+    ``radius_filter_root`` affects only radius admission. Solver geometry poses
+    always remain relative to ``robot_root``.
     """
 
     def __init__(self, world_config_cls: Any) -> None:
@@ -593,6 +594,7 @@ class CuroboWorldMaterializer:
         policy: CollisionPolicy | None = None,
         *,
         floor_filter_root: RobotRootState | None = None,
+        radius_filter_root: RobotRootState | None = None,
         filter_radius: float | None = None,
         moving_object_ids: frozenset[str] | None = None,
     ) -> Any:
@@ -601,6 +603,7 @@ class CuroboWorldMaterializer:
             robot_root,
             policy,
             floor_filter_root=floor_filter_root,
+            radius_filter_root=radius_filter_root,
             filter_radius=filter_radius,
             moving_object_ids=moving_object_ids,
             include_geometry_facts=False,
@@ -613,6 +616,7 @@ class CuroboWorldMaterializer:
         policy: CollisionPolicy | None = None,
         *,
         floor_filter_root: RobotRootState | None = None,
+        radius_filter_root: RobotRootState | None = None,
         filter_radius: float | None = None,
         moving_object_ids: frozenset[str] | None = None,
     ) -> CuroboWorldMaterialization:
@@ -621,6 +625,7 @@ class CuroboWorldMaterializer:
             robot_root,
             policy,
             floor_filter_root=floor_filter_root,
+            radius_filter_root=radius_filter_root,
             filter_radius=filter_radius,
             moving_object_ids=moving_object_ids,
             include_geometry_facts=True,
@@ -633,6 +638,7 @@ class CuroboWorldMaterializer:
         policy: CollisionPolicy | None = None,
         *,
         floor_filter_root: RobotRootState | None = None,
+        radius_filter_root: RobotRootState | None = None,
         filter_radius: float | None = None,
         moving_object_ids: frozenset[str] | None = None,
     ) -> CuroboWorldMaterialization:
@@ -643,6 +649,7 @@ class CuroboWorldMaterializer:
             robot_root,
             policy,
             floor_filter_root=floor_filter_root,
+            radius_filter_root=radius_filter_root,
             filter_radius=filter_radius,
             moving_object_ids=moving_object_ids,
             include_geometry_facts=False,
@@ -655,6 +662,7 @@ class CuroboWorldMaterializer:
         policy: CollisionPolicy | None,
         *,
         floor_filter_root: RobotRootState | None,
+        radius_filter_root: RobotRootState | None,
         filter_radius: float | None,
         moving_object_ids: frozenset[str] | None,
         include_geometry_facts: bool,
@@ -669,6 +677,16 @@ class CuroboWorldMaterializer:
         if floor_filter_root.frame_id != robot_root.frame_id:
             raise FrameMismatchError(
                 "floor filter root and solver root must use the same frame"
+            )
+        if radius_filter_root is None:
+            radius_filter_root = robot_root
+        elif type(radius_filter_root) is not RobotRootState:
+            raise TypeError("radius_filter_root must be an exact RobotRootState or None")
+        if radius_filter_root.robot_id != robot_root.robot_id:
+            raise ValueError("radius filter root and solver root must belong to one robot")
+        if radius_filter_root.frame_id != robot_root.frame_id:
+            raise FrameMismatchError(
+                "radius filter root and solver root must use the same frame"
             )
         buckets: dict[str, dict[str, dict[str, Any]]] = {}
         if world is None:
@@ -721,8 +739,9 @@ class CuroboWorldMaterializer:
                 continue
             pose = _robot_relative_pose(collision.pose, robot_root)
             floor_filter_pose = _robot_relative_pose(collision.pose, floor_filter_root)
+            radius_filter_pose = _robot_relative_pose(collision.pose, radius_filter_root)
             shape = collision.geometry
-            if not _inside_filter(pose, shape, filter_radius):
+            if not _inside_filter(radius_filter_pose, shape, filter_radius):
                 continue
             materialized_mesh = (
                 _mesh_for_floor_filter(shape)

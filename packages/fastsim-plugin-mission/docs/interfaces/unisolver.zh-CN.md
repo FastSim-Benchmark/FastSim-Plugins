@@ -364,13 +364,18 @@ collision-sphere ID layout 必须保持不变；model digest 与由 capture 派�
 locked value，active axis 也使用同一 capture 作为 start state。carrier x/y/yaw 始终保持
 配置中的严格零值。sealed capture `C2` 只校验 `C1` value 与 drift，绝不再次更新。
 
-`CuroboConfig.world_filter_radius` 默认是 `4.0` 米。过滤在转换到 cuRobo solver-root
-坐标后执行，使用 primitive 的保守包围范围或 mesh 的静态 `bounding_radius`。设为
-`None` 可关闭半径过滤。materializer 还会独立应用固定且不可配置的支撑地板阈值：
+`CuroboConfig.world_filter_radius` 默认是 `4.0` 米，使用 primitive 的保守包围范围或
+mesh 的静态 `bounding_radius`。设为 `None` 可关闭半径过滤。`world_filter_link` 可选地
+指定半径中心所在的视觉机器人 link；backend 使用 coherent simulation capture 中该 link
+的 world 位姿，其新捕获位姿会使 loaded collision-world key 失效。这个位姿不会从可能已经
+把移动底盘映射为零的 CuRobo `JointState` 反算。未配置时仍以 solver
+root 为中心；两种情况下送入 cuRobo 的 obstacle pose 都保持 solver-root-relative。
+materializer 还会独立应用固定且不可配置的支撑地板阈值：
 只有 collider 相对 captured native robot-entity root 的已验证最高 Z 小于等于
 `+0.15 m` 时才整项省略，跨过该平面的 geometry 会完整保留。只有这项 maximum-Z
-判断使用 native root；obstacle pose、半径过滤、运动学和 goal 仍以 solver root 为参考。
-即使 source world revision 不变，任一 root 移动也会使原生碰撞视图失效。
+判断使用 native root；obstacle pose、运动学和 goal 仍以 solver root 为参考。即使 source
+world revision 不变，solver root、native 地板过滤 root 或配置的半径过滤 link 发生移动，
+都会使原生碰撞视图失效。
 
 机器人 YAML/URDF 拓扑、planning/locked joint 名称集合、末端配置、自碰撞和机器人自身
 collision geometry 始终完全属于 cuRobo 配置及其 adapter。运行时 locked-joint value

@@ -12,6 +12,7 @@ REQUIRED_SERVICE_KEYS = (
     "scenario.read",
 )
 OPTIONAL_SERVICE_KEYS = (
+    "checkpoint",
     "fluid.emitters",
     "planning.capture",
     "scene.command",

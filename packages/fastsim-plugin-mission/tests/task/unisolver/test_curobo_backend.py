@@ -889,6 +889,122 @@ def test_v2_world_key_and_sync_track_native_filter_root_independently() -> None:
     }
 
 
+def test_world_filter_root_uses_the_captured_visual_link_pose() -> None:
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            world_filter_link="mobile_base_link",
+        )
+    )
+    frame = FrameId.world()
+    solver_root = RobotRootState.identity("robot", frame, revision=1)
+    visual_base = RobotRootState(
+        "robot",
+        Pose(frame, (5.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+        revision=1,
+    )
+    world = CollisionWorld.empty(frame, revision=1)
+    context = ArmPlanningContext(
+        1,
+        world,
+        solver_root,
+        RobotAttachmentState.empty("robot", revision=1),
+        world_filter_link="mobile_base_link",
+        world_filter_root=visual_base,
+    )
+
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    assert backend._world_filter_root(world, solver_root) is visual_base
+
+
+def test_moving_radius_filter_root_reselects_the_cached_motion_world() -> None:
+    FakeV2MotionSolver.instances.clear()
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            device="cpu",
+            collision_cache={"obb": 2, "mesh": 0},
+            world_filter_radius=2.0,
+            world_filter_link="mobile_base_link",
+        ),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+    frame = FrameId.world()
+    world = CollisionWorld(
+        frame,
+        1,
+        tuple(
+            CollisionObject(
+                object_id,
+                Pose(frame, (x, 0.0, 0.2), (1.0, 0.0, 0.0, 0.0)),
+                (
+                    CollisionLink(
+                        "root",
+                        (
+                            CollisionElement(
+                                f"{object_id}/collision/0",
+                                Cuboid((0.2, 0.2, 0.2)),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            for object_id, x in (("old-nearby", 1.0), ("new-nearby", 11.0))
+        ),
+    )
+    solver_root = RobotRootState.identity("robot", frame, revision=1)
+    old_filter_root = RobotRootState.identity("robot", frame, revision=1)
+    moved_filter_root = RobotRootState(
+        "robot",
+        Pose(frame, (10.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+        revision=2,
+    )
+    attachments = RobotAttachmentState.empty("robot", revision=1)
+    assert backend.apply_arm_planning_context(
+        ArmPlanningContext(
+            1,
+            world,
+            solver_root,
+            attachments,
+            world_filter_link="mobile_base_link",
+            world_filter_root=old_filter_root,
+        )
+    ) == Ok(None)
+
+    _, solver = backend._ensure_motion(
+        world,
+        solver_root,
+        CollisionPolicy(),
+        radius_filter_root=backend._world_filter_root(world, solver_root),
+    )
+    assert set(solver.worlds[-1]["cuboid"]) == {"old-nearby/collision/0"}
+
+    assert backend.apply_arm_planning_context(
+        ArmPlanningContext(
+            2,
+            world,
+            solver_root,
+            attachments,
+            world_filter_link="mobile_base_link",
+            world_filter_root=moved_filter_root,
+        )
+    ) == Ok(None)
+    _, resynced = backend._ensure_motion(
+        world,
+        solver_root,
+        CollisionPolicy(),
+        radius_filter_root=backend._world_filter_root(world, solver_root),
+    )
+
+    assert resynced is solver
+    assert len(resynced.worlds) == 2
+    assert set(resynced.worlds[-1]["cuboid"]) == {"new-nearby/collision/0"}
+    assert resynced.worlds[-1]["cuboid"]["new-nearby/collision/0"][
+        "pose"
+    ][:3] == pytest.approx((11.0, 0.0, 0.2))
+
+
 def test_v2_motion_rejects_a_native_world_with_missing_loaded_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1161,6 +1277,63 @@ def test_motion_result_projects_locked_native_joints_to_requested_group() -> Non
     assert motion.trajectory.velocity is not None
     assert motion.trajectory.velocity[0] == pytest.approx((0.0, 0.0))
     assert motion.trajectory.velocity[1] == pytest.approx((0.2, 0.1))
+
+
+def test_motion_result_preserves_native_failure_evidence() -> None:
+    backend = CuroboBackend(
+        CuroboConfig(robot_config=robot_config(), device="cpu"),
+        motion_bindings_loader=motion_bindings,
+    )
+    state = JointState(
+        robot_id="robot",
+        frame_id=FrameId.planning("robot", 1, "runtime"),
+        joint_names=("joint_a", "joint_b"),
+        position=(0.0, 0.1),
+    )
+    result = SimpleNamespace(
+        success=torch.tensor([[False, False]]),
+        feasible=torch.tensor([[False, True]]),
+        status="",
+        attempts=torch.tensor([3]),
+        position_error=torch.tensor([[0.012, 0.004]]),
+        rotation_error=torch.tensor([[0.21, 0.03]]),
+        debug_info={"solver": {"debug": []}},
+        metrics=SimpleNamespace(
+            costs_and_constraints=SimpleNamespace(
+                constraints=SimpleNamespace(
+                    names=["scene_collision", "joint_limits"],
+                    values=[
+                        torch.tensor([[[-0.02], [0.006]]]),
+                        torch.tensor([[[-0.4], [-0.1]]]),
+                    ],
+                ),
+                hybrid_costs_constraints=SimpleNamespace(names=[], values=[]),
+            )
+        ),
+    )
+
+    motion = backend._motion_result(state, result, 0.25)
+
+    assert motion.status is PlanStatus.INFEASIBLE
+    assert motion.position_error == pytest.approx(0.012)
+    assert motion.rotation_error == pytest.approx(0.21)
+    assert motion.diagnostics == {
+        "backend_status": "",
+        "attempts": 3,
+        "debug_info": "{'solver': {'debug': []}}",
+        "success": [[False, False]],
+        "feasible": [[False, True]],
+        "constraint_bounds": {
+            "constraints.scene_collision": {
+                "minimum": pytest.approx(-0.02),
+                "maximum": pytest.approx(0.006),
+            },
+            "constraints.joint_limits": {
+                "minimum": pytest.approx(-0.4),
+                "maximum": pytest.approx(-0.1),
+            },
+        },
+    }
 
 
 @pytest.mark.parametrize(
@@ -1534,6 +1707,7 @@ def test_alignment_capture_uses_attested_private_checker_readback(
         robot_root,
         policy,
         *,
+        radius_filter_root=None,
         include_geometry_facts=False,
     ):
         snapshot = original_materialized_world(
@@ -1541,6 +1715,7 @@ def test_alignment_capture_uses_attested_private_checker_readback(
             world,
             robot_root,
             policy,
+            radius_filter_root=radius_filter_root,
             include_geometry_facts=include_geometry_facts,
         )
         snapshots.append(snapshot)

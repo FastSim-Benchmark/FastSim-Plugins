@@ -172,16 +172,19 @@ robot_from_goal = robot_from_world * world_from_goal
 cuRobo 返回的 FK pose 通过 `world_from_robot * robot_from_result` 转回世界坐标。
 关节轨迹和关节命令不需要空间变换。
 
-`world_filter_radius` 只在碰撞几何进入 cuRobo solver-root frame 后应用。primitive 和
-triangle mesh 的静态 `bounding_radius` 都按保守包围范围判断。mesh 未提供
+配置 `world_filter_link` 时，`world_filter_radius` 以 coherent simulation capture 中该
+视觉 link 的 world 位姿为中心，绝不从可能已经 rebase 的 CuRobo joint state 反算；未配置时
+以 cuRobo solver root 为中心。primitive 和 triangle mesh 的静态
+`bounding_radius` 都按保守包围范围判断。filter link 位姿变化时会重建选中的障碍物集合，
+但所有接纳的 obstacle pose 仍保持 solver-root-relative。mesh 未提供
 该范围时退化为使用 collision origin。几何和包围范围只保留一次，实时更新仍然
 只上传 pose。
 
 完成半径判断后，固定支撑地板规则只在 collider 相对 captured native robot-entity
 root 的最高 Z 已验证为小于等于 `+0.15 m` 时整项省略。这个 15 cm 阈值不可配置；
 跨过该平面的 collider 会完整保留，无法验证 bound 时也会保守保留而不是静默排除。
-只有这项 maximum-Z 判断使用 native root；obstacle pose、半径过滤、运动学和 goal
-使用 solver root。
+只有这项 maximum-Z 判断使用 native root；obstacle pose、运动学和 goal 使用 solver
+root，只有半径接纳判断可以使用配置的 filter link。
 
 即使 source world revision 不变，任一 root 移动也会使所有 cuRobo world view
 失效。缓存标识包含完整 source world、solver root 与 native filter root 的位姿及

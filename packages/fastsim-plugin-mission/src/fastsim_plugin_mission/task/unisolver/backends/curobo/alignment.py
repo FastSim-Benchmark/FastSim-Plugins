@@ -318,8 +318,8 @@ class AttachedCollisionSphereAttestation:
         if type(self.fallback_used) is not bool or type(self.used_convex_hull) is not bool:
             raise TypeError("attached sphere algorithm flags must be bool values")
         fit_type = _name(self.fit_type, "attached fit_type")
-        if fit_type != "morphit":
-            raise ValueError("attached sphere attestation must identify MorphIt")
+        if fit_type not in {"morphit", "surface"}:
+            raise ValueError("attached sphere attestation must identify a supported public fit type")
         if type(self.seed) is not int:
             raise TypeError("attached sphere seed must be an int")
         local = tuple(self.local_spheres)

@@ -372,6 +372,7 @@ def _prepared_tail(
     client = _Client(service, mismatch=mismatch)
     events = _Events()
     plugin._run_id = "run-attachment"
+    plugin._plan_digest = "a" * 64
     plugin._scene_command = service
     plugin._client = client
     plugin._events = events

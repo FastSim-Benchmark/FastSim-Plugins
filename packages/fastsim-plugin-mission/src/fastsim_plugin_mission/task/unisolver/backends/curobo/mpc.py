@@ -139,6 +139,10 @@ class CuroboArmMpcSession:
                 world,
                 robot_root,
                 self._policy,
+                radius_filter_root=self._backend._world_filter_root(
+                    world,
+                    robot_root,
+                ),
             )
             if robot_root != self._robot_root:
                 self._robot_root = robot_root
