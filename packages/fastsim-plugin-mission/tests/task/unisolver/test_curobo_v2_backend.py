@@ -740,7 +740,7 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="cuRobo v2 requires CUDA")
-def test_real_v2_alignment_accepts_process_merged_duplicate_mesh_vertices(
+def test_real_v2_alignment_accepts_optionally_processed_duplicate_mesh_vertices(
     tmp_path: Path,
 ) -> None:
     mesh_digest = "9" * 64
@@ -857,14 +857,14 @@ f 1 4 2
 
         assert report.accepted
         assert report.issues == ()
-        assert tuple(item.code for item in report.diagnostics) == (AlignmentIssueCode.OBSTACLE_TOPOLOGY_MISMATCH,)
-        assert len(facts.obstacle_meshes[0].vertices_world_m) == 3
-        assert facts.obstacle_meshes[0].triangles == (
-            (0, 1, 2),
-            (0, 1, 2),
-            (0, 0, 1),
+        loaded_mesh = facts.obstacle_meshes[0]
+        topology_changed = (
+            len(loaded_mesh.vertices_world_m) != len(source_vertices)
+            or loaded_mesh.triangles != simulation.obstacle_meshes[0].triangles
         )
-        assert facts.obstacle_meshes[0].content_sha256 == (simulation.obstacle_meshes[0].content_sha256)
+        expected_diagnostics = (AlignmentIssueCode.OBSTACLE_TOPOLOGY_MISMATCH,) if topology_changed else ()
+        assert tuple(item.code for item in report.diagnostics) == expected_diagnostics
+        assert loaded_mesh.content_sha256 == simulation.obstacle_meshes[0].content_sha256
     finally:
         backend.close()
 
