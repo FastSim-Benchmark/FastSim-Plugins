@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
 from typing import Protocol, TypeVar, cast
@@ -210,6 +211,7 @@ from .task.unisolver.backends.curobo.capture import (
 )
 from .task.unisolver.backends.curobo.visualization import (
     AlignmentVisualizationSink,
+    clear_alignment_snapshot,
     publish_alignment_snapshot,
     publish_alignment_transition,
 )
@@ -234,6 +236,7 @@ _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
 _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
 _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI = 1.0e-3
 _CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI = 1.0e-3
+_CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI = 1.0e-3
 _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT = 32
 _CUROBO_PLAN_FAILURE_DIAGNOSTIC_DEPTH_LIMIT = 6
 _CUROBO_PLAN_FAILURE_DIAGNOSTIC_ITEM_LIMIT = 64
@@ -976,7 +979,14 @@ class MissionPlugin:
             for motion in action.motion_list
         )
         attachment_entity_ids = self._resolve_attachment_entity_ids(scene, attachment_aliases)
-        pose_aliases = self._task_pose_aliases(task)
+        collision_exclusion_aliases = tuple(
+            alias
+            for solver in self._solver_configuration.solvers
+            for alias in getattr(solver.config, "collision_exclusion_objects", ())
+        )
+        pose_aliases = tuple(
+            sorted(set(self._task_pose_aliases(task)) | set(collision_exclusion_aliases))
+        )
         pose_entity_ids = self._resolve_pose_entity_ids(scene, pose_aliases)
         fluid_source_aliases = self._task_fluid_source_aliases(task)
         fluid_source_entity_ids = self._resolve_fluid_source_entity_ids(scene, fluid_source_aliases)
@@ -1471,6 +1481,10 @@ class MissionPlugin:
 
         requested = frozenset(aliases)
         resolved: dict[str, str | None] = {}
+        environment = scene.get("environment")
+        if "environment" in requested and type(environment) is FrozenDict:
+            environment_id = environment.get("id")
+            resolved["environment"] = environment_id if type(environment_id) is str else None
         for collection_name in ("objects", "articulations"):
             collection = scene.get(collection_name)
             if type(collection) is not FrozenDict:
@@ -3235,12 +3249,15 @@ class MissionPlugin:
                 )
                 if trajectory.dt is None:
                     raise PluginContractError(f"Mission Lula solver {profile!r} trajectory omitted dt")
-                command_rate_hz = 1.0 / trajectory.dt
-                if command_rate_hz > live.descriptor.max_command_rate_hz * (1.0 + 1.0e-9):
-                    raise PluginContractError(
-                        f"Mission Lula solver {profile!r} sampled at {command_rate_hz:g} Hz, above the "
-                        f"target limit {live.descriptor.max_command_rate_hz:g} Hz"
-                    )
+                solver_trajectory_dt = trajectory.dt
+                solver_trajectory = trajectory
+                trajectory = self._resample_lula_trajectory(
+                    solver_trajectory,
+                    max_command_rate_hz=live.descriptor.max_command_rate_hz,
+                )
+                if trajectory.dt is None:
+                    raise AssertionError("resampled Mission Lula trajectory omitted dt")
+                trajectory_dt = trajectory.dt
                 selected_goal_index = plan.selected_goal_index
                 if selected_goal_index is None and len(pose_candidates) == 1:
                     selected_goal_index = 0
@@ -3269,9 +3286,13 @@ class MissionPlugin:
                     "solver_operation": "plan_to_pose",
                     "trajectory_generator": "LulaTaskSpaceTrajectoryGenerator",
                     "trajectory_waypoint_count": len(trajectory.position),
-                    "trajectory_dt_s": trajectory.dt,
-                    "trajectory_duration_s": trajectory.dt * (len(trajectory.position) - 1),
+                    "trajectory_dt_s": trajectory_dt,
+                    "trajectory_duration_s": trajectory_dt * (len(trajectory.position) - 1),
                     "trajectory_sha256": _sha256_json(trajectory.position),
+                    "solver_trajectory_waypoint_count": len(solver_trajectory.position),
+                    "solver_trajectory_dt_s": solver_trajectory_dt,
+                    "solver_trajectory_duration_s": solver_trajectory_dt
+                    * (len(solver_trajectory.position) - 1),
                     "verified_target_positions_sha256": _sha256_json(trajectory.position[-1]),
                     "selected_pose_candidate": selected_pose_candidate,
                     "capture_id": planning.capture_id,
@@ -3298,7 +3319,7 @@ class MissionPlugin:
                 result = await client.control.joints(
                     trajectory.position,
                     source=source,
-                    dt=trajectory.dt,
+                    dt=trajectory_dt,
                     expected_motion_entities=(target.entity_id,),
                     wait_until_settled=True,
                     timeout=self._motion_timeout_s,
@@ -3341,6 +3362,50 @@ class MissionPlugin:
                 if not source.closed:
                     await source.close()
         raise AssertionError("bounded Mission Lula capture-stale retry loop did not return")
+
+    @staticmethod
+    def _resample_lula_trajectory(
+        trajectory: JointTrajectory,
+        *,
+        max_command_rate_hz: float,
+    ) -> JointTrajectory:
+        """Resample a Lula path onto the target's exact control cadence."""
+
+        if trajectory.dt is None:
+            raise PluginContractError("Mission Lula trajectory omitted dt")
+        if (
+            type(max_command_rate_hz) not in (int, float)
+            or not math.isfinite(float(max_command_rate_hz))
+            or float(max_command_rate_hz) <= 0.0
+        ):
+            raise PluginContractError("Mission Lula target has an invalid maximum command rate")
+        source_dt = Fraction(str(trajectory.dt))
+        cadence = Fraction(str(float(max_command_rate_hz)))
+        destination_dt = 1 / cadence
+        source_duration = source_dt * (len(trajectory.position) - 1)
+        destination_interval_count = max(1, (source_duration * cadence).__ceil__())
+        positions: list[tuple[float, ...]] = []
+        for index in range(destination_interval_count + 1):
+            sample_time = min(index * destination_dt, source_duration)
+            if sample_time >= source_duration:
+                positions.append(trajectory.position[-1])
+                continue
+            source_index, remainder = divmod(sample_time, source_dt)
+            alpha = float(remainder / source_dt)
+            start = trajectory.position[source_index]
+            end = trajectory.position[source_index + 1]
+            positions.append(
+                tuple(
+                    start_value + alpha * (end_value - start_value)
+                    for start_value, end_value in zip(start, end, strict=True)
+                )
+            )
+        return JointTrajectory(
+            frame_id=trajectory.frame_id,
+            joint_names=trajectory.joint_names,
+            position=tuple(positions),
+            dt=float(destination_dt),
+        )
 
     @staticmethod
     def _captured_lula_robot_root(
@@ -3626,6 +3691,15 @@ class MissionPlugin:
                     projection,
                     grasp_collision_entity_id,
                 )
+                configured_policy = self._configured_collision_policy(
+                    projection,
+                    profile,
+                    motion,
+                )
+                collision_policy = CollisionPolicy(
+                    collision_policy.disabled_collision_ids
+                    | configured_policy.disabled_collision_ids
+                )
                 if isinstance(motion, JointMotion):
                     authored = dict(motion.joints)
                     physical_goal_positions = tuple(
@@ -3696,13 +3770,25 @@ class MissionPlugin:
                         f"cuRobo alignment sample {sample.sample_id!r} failed fixed acceptance thresholds: "
                         f"{issue_codes or 'unknown alignment error'}"
                     )
-                plan = await self._run_retained_thread(
-                    f"curobo-plan:{ordinal:08d}:{attempt:04d}",
-                    self._plan_profiled_arm,
-                    profile,
-                    request,
-                    on_cancel=self._cancel_active_solver,
-                )
+                try:
+                    plan = await self._run_retained_thread(
+                        f"curobo-plan:{ordinal:08d}:{attempt:04d}",
+                        self._plan_profiled_arm,
+                        profile,
+                        request,
+                        on_cancel=self._cancel_active_solver,
+                    )
+                except BaseException as error:
+                    try:
+                        await self._clear_curobo_alignment(sample.sample_id)
+                    except BaseException as visualization_cleanup_error:
+                        error.add_note(
+                            "additional Mission cuRobo visualization cleanup failure: "
+                            f"{type(visualization_cleanup_error).__name__}: "
+                            f"{visualization_cleanup_error}"
+                        )
+                    raise
+                await self._clear_curobo_alignment(sample.sample_id)
                 solver_trajectory = plan.trajectory
                 if plan.status is not PlanStatus.SUCCESS or solver_trajectory is None:
                     failure = PluginContractError(
@@ -3913,7 +3999,7 @@ class MissionPlugin:
                     else None
                 )
                 if any(
-                    abs(actual - expected) > tolerance
+                    abs(actual - expected) > _CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI
                     for actual, expected in zip(
                         trajectory.position[0],
                         validated_start.position,
@@ -4045,6 +4131,43 @@ class MissionPlugin:
             raise PluginContractError(f"Mission grasp target {entity_id!r} has no collision IDs in the captured world")
         if len(collision_ids) != len(set(collision_ids)):
             raise PluginContractError(f"Mission grasp target {entity_id!r} has ambiguous collision IDs")
+        return CollisionPolicy(frozenset(collision_ids))
+
+    def _configured_collision_policy(
+        self,
+        projection: CuroboCaptureProjection,
+        profile: str,
+        motion: JointMotion | PoseMotion,
+    ) -> CollisionPolicy:
+        solver = next(
+            (item for item in self._solver_configuration.solvers if item.key == profile),
+            None,
+        )
+        if solver is None:
+            raise PluginContractError(f"Mission solver profile {profile!r} is unavailable")
+        aliases = getattr(solver.config, "collision_exclusion_objects", ())
+        if not isinstance(motion, PoseMotion) or motion.pose.object not in aliases:
+            return CollisionPolicy()
+        entity_ids: list[str] = []
+        for alias in aliases:
+            entity_id = self._pose_entity_ids.get(alias)
+            if entity_id is None:
+                raise PluginContractError(
+                    f"Mission collision exclusion alias {alias!r} is not bound by a task pose"
+                )
+            entity_ids.append(entity_id)
+        collision_ids = tuple(
+            collision.collision_id
+            for entity_id in entity_ids
+            for item in projection.collision_world.objects
+            if item.object_id == entity_id
+            for link in item.links
+            for collision in link.collisions
+        )
+        if entity_ids and not collision_ids:
+            raise PluginContractError(
+                f"Mission collision exclusion aliases for profile {profile!r} have no captured collision IDs"
+            )
         return CollisionPolicy(frozenset(collision_ids))
 
     @staticmethod
@@ -5188,6 +5311,19 @@ class MissionPlugin:
                     **transition.to_dict(),
                 },
             )
+
+    async def _clear_curobo_alignment(self, sample_id: str) -> None:
+        visualization = self._visualization
+        if visualization is None:
+            raise PluginContractError("profiled cuRobo alignment requires the public visualization service")
+        result = await self._run_retained_thread(
+            f"curobo-visualization-clear:{sample_id}",
+            clear_alignment_snapshot,
+            visualization,
+            sample_id,
+        )
+        if result.cleared_count < 1:
+            raise PluginContractError("profiled cuRobo alignment visualization cleanup removed no primitives")
 
     def _publish_curobo_alignment_sample(
         self,
@@ -6718,14 +6854,67 @@ class MissionPlugin:
             goal_revision=ordinal,
         )
         solver_started_ns = time.monotonic_ns()
-        path = await self._run_retained_thread(
+        path, planning_error = await self._run_retained_thread(
             f"navigation-plan:{ordinal:08d}:{attempt:04d}",
-            self._plan_navigation,
+            self._plan_navigation_outcome,
             solver_profile,
             world,
             request,
             on_cancel=self._cancel_active_solver,
         )
+        if planning_error is not None:
+            failed_path = NavigationPath(
+                poses=(),
+                directions=(),
+                map_revision=world.costmap.revision,
+                robot_revision=request.robot_revision,
+                goal_revision=request.goal_revision,
+                diagnostics={
+                    "failure_type": type(planning_error).__name__,
+                    "failure_message": (str(planning_error) or type(planning_error).__name__)[:1024],
+                },
+            )
+            debug_started_ns = time.monotonic_ns()
+            try:
+                debug = await self._run_retained_thread(
+                    f"navigation-debug:{ordinal:08d}:{attempt:04d}:failed",
+                    self._write_navigation_debug,
+                    world,
+                    failed_path,
+                    request,
+                    solver_profile,
+                    motion.name,
+                    ordinal,
+                    attempt,
+                )
+                failed = _PlannedNavigation(
+                    path=failed_path,
+                    request=request,
+                    world=world,
+                    debug=debug,
+                    waypoint_count=0,
+                    path_sha256=_sha256_json_array(()),
+                    solver_profile=solver_profile,
+                    motion_name=motion.name,
+                    ordinal=ordinal,
+                    attempt=attempt,
+                    world_build_ms=world_build_ms,
+                    solver_plan_ms=(time.monotonic_ns() - solver_started_ns) / 1_000_000.0,
+                    debug_write_ms=(time.monotonic_ns() - debug_started_ns) / 1_000_000.0,
+                )
+                self._publish_navigation_debug(
+                    failed,
+                    final=False,
+                    stage="planning_failed",
+                )
+            except BaseException as debug_error:
+                planning_error.add_note(
+                    "additional Mission navigation failure-debug error: "
+                    f"{type(debug_error).__name__}: {debug_error}"
+                )
+            raise planning_error
+        if path is None:
+            raise AssertionError("successful Mission navigation planning outcome omitted its path")
         solver_plan_ms = (time.monotonic_ns() - solver_started_ns) / 1_000_000.0
         if any(
             pose.frame_id != world.costmap.frame_id
@@ -6922,6 +7111,17 @@ class MissionPlugin:
                 f"Mission navigation solver {solver_profile!r} returned stale or misaligned path evidence"
             )
         return path
+
+    def _plan_navigation_outcome(
+        self,
+        solver_profile: str,
+        world: NavigationWorld,
+        request: NavigationPlanRequest,
+    ) -> tuple[NavigationPath | None, Exception | None]:
+        try:
+            return self._plan_navigation(solver_profile, world, request), None
+        except Exception as error:
+            return None, error
 
     async def _validate_navigation_path_bounded(
         self,

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import math
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
 
 from fastsim_plugin_mission.curobo_fastsim import (
+    VisualizationClearResult,
     VisualizationEventRecord,
     VisualizationMeshResource,
     VisualizationMeshStyle,
@@ -55,6 +57,16 @@ class AlignmentVisualizationSink(Protocol):
         expected_generation: int | None = None,
         deadline_s: float | None = None,
     ) -> VisualizationPublishResult: ...
+
+    def clear(
+        self,
+        *,
+        layer: str | None = None,
+        group: str | None = None,
+        primitive_id: str | None = None,
+        expected_generation: int | None = None,
+        deadline_s: float | None = None,
+    ) -> VisualizationClearResult: ...
 
     def metric(
         self,
@@ -157,8 +169,8 @@ def publish_alignment_snapshot(
         "admitted_obstacle_ids": admitted_ids,
         "excluded_obstacle_ids": render.excluded_obstacle_ids,
     }
-    token = hashlib.sha256(sample.sample_id.encode("utf-8")).hexdigest()[:16]
-    group = f"sample_{token}"
+    group = alignment_visualization_group(sample.sample_id)
+    token = group.removeprefix("sample_")
     filled_world = _filled_curobo_world(
         obstacle_meshes,
         collision_spheres,
@@ -227,6 +239,31 @@ def publish_alignment_snapshot(
         },
     )
     return AlignmentVisualizationResult(published, metric, None)
+
+
+def alignment_visualization_group(sample_id: str) -> str:
+    """Return the stable visualization group owned by one alignment sample."""
+
+    if type(sample_id) is not str or not sample_id or "\x00" in sample_id:
+        raise TypeError("alignment visualization sample_id must be non-empty text")
+    token = hashlib.sha256(sample_id.encode("utf-8")).hexdigest()[:16]
+    return f"sample_{token}"
+
+
+def clear_alignment_snapshot(
+    sink: AlignmentVisualizationSink,
+    sample_id: str,
+    *,
+    expected_generation: int | None = None,
+    deadline_s: float | None = None,
+) -> VisualizationClearResult:
+    """Remove the persistent overlay owned by one completed solver sample."""
+
+    return sink.clear(
+        group=alignment_visualization_group(sample_id),
+        expected_generation=expected_generation,
+        deadline_s=deadline_s,
+    )
 
 
 def publish_alignment_transition(
@@ -340,6 +377,10 @@ def _merged_world_mesh_resource(
             (triangle[0] + offset, triangle[1] + offset, triangle[2] + offset)
             for triangle in mesh.triangles
         )
+    for vertex in vertices:
+        digest.update(struct.pack("<fff", *vertex))
+    for triangle in triangles:
+        digest.update(struct.pack("<iii", *triangle))
     resource_id = f"curobo_world.palette_{palette_index}.{digest.hexdigest()[:24]}"
     return mesh_resource(resource_id, vertices, triangles)
 
@@ -401,6 +442,8 @@ def _metric_values(report: AlignmentReport) -> dict[str, float]:
 __all__ = [
     "AlignmentVisualizationResult",
     "AlignmentVisualizationSink",
+    "alignment_visualization_group",
+    "clear_alignment_snapshot",
     "publish_alignment_snapshot",
     "publish_alignment_transition",
     "publish_alignment_visualization",

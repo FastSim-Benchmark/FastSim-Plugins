@@ -21,7 +21,7 @@ list. Each list item is an Action. `motions` remains the closed recipe mapping
 inside an Action because it identifies the ordered robot operations belonging
 to that Action.
 
-Version `0.1.16` executes direct `kind: joints` and `kind: navigation` Motions,
+Version `0.1.17` executes direct `kind: joints` and `kind: navigation` Motions,
 collision-aware `kind: navigation` Motions selected through `solver_profile`,
 profiled cuRobo `kind: joints` and `kind: pose` Motions, profiled Lula
 `kind: pose` Motions, bounded
@@ -30,7 +30,12 @@ profiled cuRobo `kind: joints` and `kind: pose` Motions, profiled Lula
 profile. cuRobo uses a collision-aware capture and native v2 pose planning;
 Lula uses a static capture and `LulaTaskSpaceTrajectoryGenerator`, reports
 `collision_checked: false`, and accepts PoseMotion only. A PoseMotion without a
-profile is rejected. A FluidMotion requires
+profile is rejected. Before public control submission, Mission linearly resamples
+Lula's generated joint path onto the selected target's exact
+`max_command_rate_hz` cadence. The submitted duration is rounded up, so this
+conversion never speeds up the solver trajectory, and the original solver cadence
+and duration remain available in the postprocess evidence under the
+`solver_trajectory_*` fields. A FluidMotion requires
 no `arm`, `solver_profile`, or `attachment`, and executes its renderer without
 submitting a kinematic control target. The closed codec rejects all three
 fields. In the `fill` recipe, the required preceding `fill` Pose supplies the

@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.16
+version: 0.1.17
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -19,7 +19,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.16
+      distribution_version: 0.1.17
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -82,6 +82,9 @@ config_schema:
               locked_joints:
                 type: object
                 additionalProperties: {type: number}
+              collision_exclusion_objects:
+                type: array
+                items: {type: string}
               world_filter_radius: {type: number, minimum: 0}
               attached_object_sphere_budget: {type: integer, minimum: 1}
               mpc_use_mppi: {type: boolean}

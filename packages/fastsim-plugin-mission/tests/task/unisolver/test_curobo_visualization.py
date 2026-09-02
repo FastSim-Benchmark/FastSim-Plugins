@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 from fastsim.api.visualization import (
+    VisualizationClearResult,
     VisualizationEventRecord,
     VisualizationMeshResource,
     VisualizationMetricRecord,
@@ -31,6 +32,8 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     evaluate_alignment,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.visualization import (
+    alignment_visualization_group,
+    clear_alignment_snapshot,
     publish_alignment_snapshot,
     publish_alignment_visualization,
 )
@@ -47,6 +50,7 @@ class _Sink:
         self.mesh_resources: tuple[VisualizationMeshResource, ...] = ()
         self.metrics: list[tuple[str, Mapping[str, float], Mapping[str, object]]] = []
         self.events: list[tuple[str, str, str, str, Mapping[str, object]]] = []
+        self.cleared_groups: list[str] = []
 
     def publish(
         self,
@@ -60,6 +64,21 @@ class _Sink:
         self.primitives = tuple(primitives)
         self.mesh_resources = tuple(mesh_resources)
         return VisualizationPublishResult("run", 1, 0, 0.0, len(self.primitives), 0, len(self.primitives))
+
+    def clear(
+        self,
+        *,
+        layer: str | None = None,
+        group: str | None = None,
+        primitive_id: str | None = None,
+        expected_generation: int | None = None,
+        deadline_s: float | None = None,
+    ) -> VisualizationClearResult:
+        assert layer is None
+        assert group is not None
+        assert primitive_id is None
+        self.cleared_groups.append(group)
+        return VisualizationClearResult("run", 1, 0, 0.0, len(self.primitives))
 
     def metric(
         self,
@@ -212,6 +231,42 @@ def test_publish_alignment_visualization_uses_only_solid_loaded_checker_entities
         "curobo.alignment.accepted",
         f"curobo.alignment.render_entities.{sink.primitives[0].group.removeprefix('sample_')}",
     }
+
+
+def test_clear_alignment_snapshot_removes_only_its_sample_group() -> None:
+    sample = _sample()
+    report = evaluate_alignment(AlignmentBatch((sample,)))
+    sink = _Sink()
+    publish_alignment_snapshot(sink, sample, report)
+
+    result = clear_alignment_snapshot(sink, sample.sample_id)
+
+    assert result.cleared_count == len(sink.primitives)
+    assert sink.cleared_groups == [alignment_visualization_group(sample.sample_id)]
+    assert {primitive.group for primitive in sink.primitives} == set(sink.cleared_groups)
+
+
+def test_world_mesh_resource_identity_changes_with_world_vertices() -> None:
+    first = _sample()
+    second = _sample()
+    shifted_mesh = replace(
+        second.curobo.obstacle_meshes[0],
+        vertices_world_m=((5.001, 2.0, 0.0), (5.1, 2.0, 0.0), (5.0, 2.1, 0.0)),
+    )
+    second = replace(second, curobo=replace(second.curobo, obstacle_meshes=(shifted_mesh,)))
+    first_sink = _Sink()
+    second_sink = _Sink()
+
+    publish_alignment_snapshot(first_sink, first, evaluate_alignment(AlignmentBatch((first,))))
+    publish_alignment_snapshot(second_sink, second, evaluate_alignment(AlignmentBatch((second,))))
+
+    first_resource = next(
+        resource for resource in first_sink.mesh_resources if resource.resource_id != "curobo_world.unit_sphere.v1"
+    )
+    second_resource = next(
+        resource for resource in second_sink.mesh_resources if resource.resource_id != "curobo_world.unit_sphere.v1"
+    )
+    assert first_resource.resource_id != second_resource.resource_id
 
 
 def test_filter_excluded_geometry_is_neither_validated_numerically_nor_rendered() -> None:

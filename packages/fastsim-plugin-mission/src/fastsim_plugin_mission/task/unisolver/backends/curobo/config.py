@@ -22,6 +22,7 @@ class CuroboConfig:
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 30, "mesh": 100})
     attached_object_sphere_budget: int = 16
     locked_joints: Mapping[str, float] = field(default_factory=dict)
+    collision_exclusion_objects: tuple[str, ...] | list[str] = ()
     world_filter_radius: float | None = 4.0
     mpc_use_mppi: bool = True
     mpc_use_lbfgs: bool = False
@@ -62,8 +63,14 @@ class CuroboConfig:
         locked = {str(name): float(value) for name, value in self.locked_joints.items()}
         if any(not name or not math.isfinite(value) for name, value in locked.items()):
             raise ValueError("locked_joints requires non-empty names and finite values")
+        exclusions = tuple(self.collision_exclusion_objects)
+        if any(type(alias) is not str or not alias or alias != alias.strip() for alias in exclusions):
+            raise ValueError("collision_exclusion_objects requires non-empty exact aliases")
+        if len(set(exclusions)) != len(exclusions):
+            raise ValueError("collision_exclusion_objects requires unique aliases")
         cache = {str(name): int(value) for name, value in self.collision_cache.items()}
         if any(not name or value < 0 for name, value in cache.items()):
             raise ValueError("collision_cache values must be non-negative")
         object.__setattr__(self, "locked_joints", locked)
+        object.__setattr__(self, "collision_exclusion_objects", exclusions)
         object.__setattr__(self, "collision_cache", cache)

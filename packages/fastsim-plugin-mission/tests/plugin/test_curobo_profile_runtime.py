@@ -515,6 +515,7 @@ class _Visualization:
 
     def __init__(self) -> None:
         self.primitives = ()
+        self.cleared_groups = []
         self.metrics = []
         self.events = []
 
@@ -526,6 +527,12 @@ class _Visualization:
             budget_exceeded=False,
             sink_failures=(),
         )
+
+    def clear(self, *, group=None, **_kwargs):
+        self.cleared_groups.append(group)
+        cleared_count = len(self.primitives)
+        self.primitives = ()
+        return SimpleNamespace(cleared_count=cleared_count)
 
     def metric(self, series_id, value, **kwargs):
         self.metrics.append((series_id, value, kwargs))
@@ -863,6 +870,11 @@ def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
             pose_candidates=motion.pose.data,
         )
 
+        visualization = plugin._visualization
+        assert isinstance(visualization, _Visualization)
+        assert len(visualization.cleared_groups) == 1
+        assert visualization.primitives == ()
+
         request = solver.requests[0][1]
         alignment_request = solver.alignment_requests[0][1]
         assert request.collision_policy.disabled_collision_ids == frozenset()
@@ -1099,6 +1111,11 @@ def test_profiled_grasp_plan_failure_reports_exact_request_collision_policy(
                 pose_candidates=motion.pose.data,
                 grasp_collision_entity_id="objects.mug",
             )
+
+        visualization = plugin._visualization
+        assert isinstance(visualization, _Visualization)
+        assert len(visualization.cleared_groups) == 1
+        assert visualization.primitives == ()
 
         payload = plugin._events.events[-1][1]
         assert plugin._events.events[-1][0] == "mission.curobo.plan.failed"

@@ -241,6 +241,14 @@ filtering, kinematics, and goals remain solver-root-relative. The materializer's
 admitted and excluded ID sets are disjoint and their union must exactly equal
 the captured expected set; there is no silent drop or second radius filter.
 
+`collision_exclusion_objects` is an explicit list of locked Scenario aliases
+for intentional contact goals. Mission applies those exclusions only to a
+cuRobo pose request whose `pose.object` names one of the listed aliases; other
+motions using the same solver keep the complete collision world. The aliases
+are resolved to canonical entity and collision IDs at capture time, including
+the reserved `environment` alias, and an unresolved or empty selection fails
+closed. This planner-only policy does not disable PhysX execution contacts.
+
 cuRobo v2 does not load analytic primitive buckets into this Scene path.
 Cuboids therefore remain native cuboids, while spheres, cylinders, and capsules
 are submitted as deterministic conservative outer triangle meshes rather than

@@ -99,6 +99,20 @@ def test_planned_carrier_is_not_a_backend_configuration_option() -> None:
         CuroboConfig(robot_config=source, planned_carrier=True)  # type: ignore[call-arg]
 
 
+def test_collision_exclusion_objects_are_validated_and_frozen() -> None:
+    config = CuroboConfig(
+        robot_config={"robot_cfg": {"kinematics": {}}},
+        collision_exclusion_objects=["coffee_machine"],
+    )
+
+    assert config.collision_exclusion_objects == ("coffee_machine",)
+    with pytest.raises(ValueError, match="unique aliases"):
+        CuroboConfig(
+            robot_config={"robot_cfg": {"kinematics": {}}},
+            collision_exclusion_objects=["coffee_machine", "coffee_machine"],
+        )
+
+
 def test_attachment_budget_overlays_declared_link_without_mutating_source(
     tmp_path: Path,
 ) -> None:

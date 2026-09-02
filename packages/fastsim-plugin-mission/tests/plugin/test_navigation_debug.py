@@ -216,6 +216,37 @@ def test_planned_path_is_rasterized_over_the_costmap(tmp_path: Path) -> None:
     assert _pixel(pixels, width, 20, 3) == (255, 255, 255)
 
 
+def test_failed_empty_path_still_rasterizes_start_goal_and_footprint() -> None:
+    frame = FrameId.world()
+    costmap = NavigationCostmap(
+        frame_id=frame,
+        cells=tuple(tuple(0 for _ in range(5)) for _ in range(3)),
+        resolution=1.0,
+        revision=7,
+    )
+    path = _path(frame, ())
+    start = _pose(frame, 0.5, 1.5)
+    goal = _pose(frame, 4.5, 1.5)
+
+    payload = render_navigation_debug_png(
+        costmap=costmap,
+        path=path,
+        start=start,
+        goal=goal,
+        footprint=CircleFootprint(0.5),
+        pixels_per_cell=8,
+    )
+
+    width, height, pixels = _decode_rgb_png(payload)
+    assert (width, height) == (40, 24)
+    assert FOOTPRINT_COLOR in {
+        _pixel(pixels, width, x, y)
+        for y in range(height)
+        for x in range(width)
+    }
+    assert _decode_navigation_metadata(payload)["path_map_revision"] == 7
+
+
 def test_each_segment_uses_its_arrival_pose_direction() -> None:
     frame = FrameId.world()
     costmap = NavigationCostmap(

@@ -1,7 +1,7 @@
 """Stable installed identity for FastSim Mission."""
 
 PLUGIN_ID = "plugin://fastsim/mission"
-PLUGIN_VERSION = "0.1.16"
+PLUGIN_VERSION = "0.1.17"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 REQUIRED_SERVICE_KEYS = (

@@ -136,12 +136,10 @@ def _validate_inputs(
         raise TypeError("path must be a NavigationPath")
     if not isinstance(start, NavigationPose2D) or not isinstance(goal, NavigationPose2D):
         raise TypeError("start and goal must be NavigationPose2D values")
-    if (
-        not path.poses
-        or len(path.poses) != len(path.directions)
-        or any(not isinstance(direction, NavigationDirection) for direction in path.directions)
+    if len(path.poses) != len(path.directions) or any(
+        not isinstance(direction, NavigationDirection) for direction in path.directions
     ):
-        raise ValueError("navigation path poses and directions must be non-empty and aligned")
+        raise ValueError("navigation path poses and directions must be aligned")
     if (
         start.frame_id != costmap.frame_id
         or goal.frame_id != costmap.frame_id
@@ -459,7 +457,7 @@ def _render_navigation_debug(
         sample_limit = 32
         sample_step = max(1, math.ceil(len(path.poses) / sample_limit))
         sampled = path.poses[::sample_step]
-        if sampled[-1] != path.poses[-1]:
+        if sampled and sampled[-1] != path.poses[-1]:
             sampled += (path.poses[-1],)
         for pose in (start, *sampled, goal):
             _draw_footprint(canvas, footprint, pose, costmap, pixels_per_cell)

@@ -192,6 +192,13 @@ goal 仍以 solver root 为参考。materializer 的 admitted 与
 excluded ID 集合互斥，二者并集必须精确等于 captured expected set；不存在静默丢弃或
 第二次半径筛选。
 
+`collision_exclusion_objects` 是面向有意接触目标的显式 locked Scenario alias 列表。
+只有当 cuRobo pose request 的 `pose.object` 命中列表中的 alias 时，Mission 才对该请求
+应用这些排除；复用同一 solver 的其他 motion 仍使用完整 collision world。alias 会在
+capture 时解析成 canonical entity 与 collision ID，其中包括保留的 `environment` alias；
+无法解析或没有 collision 的选择会 fail closed。该策略只作用于 planner，不会关闭 PhysX
+执行接触。
+
 cuRobo v2 不会在这条 Scene 路径中加载 analytic primitive bucket。因此 cuboid
 保持原生 cuboid，sphere、cylinder 与 capsule 则以确定性的保守外包三角 mesh
 提交，而不是会缩小几何的内接近似。native-mesh signature 把每个 `collision_id`

@@ -38,6 +38,7 @@ from fastsim.api.scene import Pose as FastSimPose
 from fastsim.api.visualization import (
     VISUALIZATION_SERVICE_ID,
     VISUALIZATION_SERVICE_KEY,
+    VisualizationClearResult,
     VisualizationEventRecord,
     VisualizationMeshResource,
     VisualizationMeshStyle,
@@ -81,6 +82,7 @@ __all__ = (
     "ResolvedGeometryResourceBatch",
     "SceneGeometryError",
     "SignedGeometryAxis",
+    "VisualizationClearResult",
     "VisualizationEventRecord",
     "VisualizationMeshResource",
     "VisualizationMeshStyle",

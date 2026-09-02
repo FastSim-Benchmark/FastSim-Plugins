@@ -885,6 +885,45 @@ def test_lula_root_frame_uses_the_captured_live_link_pose() -> None:
     assert root.pose.quaternion == pytest.approx((0.8, 0.0, 0.0, 0.6))
 
 
+def test_lula_trajectory_is_resampled_onto_the_exact_control_cadence() -> None:
+    trajectory = JointTrajectory(
+        frame_id=FrameId.world(),
+        joint_names=("joint1", "joint2"),
+        position=((0.0, 0.0), (1.0, 2.0), (2.0, 4.0)),
+        dt=0.016815278614469624,
+    )
+
+    resampled = mission_module.MissionPlugin._resample_lula_trajectory(
+        trajectory,
+        max_command_rate_hz=60.0,
+    )
+
+    assert resampled.dt == pytest.approx(1.0 / 60.0)
+    assert len(resampled.position) == 4
+    assert resampled.position[0] == trajectory.position[0]
+    assert resampled.position[-1] == trajectory.position[-1]
+    assert resampled.position[1][0] == pytest.approx((1.0 / 60.0) / trajectory.dt)
+    assert resampled.position[2][0] == pytest.approx(2.0 * (1.0 / 60.0) / trajectory.dt)
+    assert resampled.velocity is None
+
+
+def test_lula_trajectory_on_control_cadence_is_unchanged() -> None:
+    trajectory = JointTrajectory(
+        frame_id=FrameId.world(),
+        joint_names=("joint1",),
+        position=((0.0,), (1.0,), (2.0,)),
+        dt=1.0 / 60.0,
+    )
+
+    resampled = mission_module.MissionPlugin._resample_lula_trajectory(
+        trajectory,
+        max_command_rate_hz=60.0,
+    )
+
+    assert resampled.dt == trajectory.dt
+    assert resampled.position == trajectory.position
+
+
 def test_joint_profile_requires_an_arm_solver_declaration() -> None:
     action = _action()
     action["motions"]["close"]["solver_profile"] = "wrong_role"

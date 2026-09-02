@@ -2882,6 +2882,15 @@ def test_navigation_solver_failure_is_fail_closed(
         assert not any(
             topic in {"mission.navigation.planned", "mission.navigation.debug"} for topic, _ in events.events
         )
+        failed_debug = [
+            payload
+            for topic, payload in events.events
+            if topic == "mission.navigation.debug.attempt"
+        ]
+        assert len(failed_debug) == 1
+        assert failed_debug[0]["stage"] == "planning_failed"
+        assert failed_debug[0]["final"] is False
+        assert Path(failed_debug[0]["output_path"]).is_file()
         assert live.closed is True
         assert solver.closed is True
         assert client.closed is True
