@@ -52,7 +52,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-recording-format` | `0.3.3` | 结构完整性、类型化媒体读取与 checkpoint 分支投影的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.11` | 有序数值、相机、液体、生命周期和 checkpoint 事件采集及异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.17` | 无 SDK 数据读取，以及 checkpoint 重试后的连续最终分支回放 |
-| `fastsim-plugin-server` | `0.8.3` | 异步 HTTP、WebSocket、可选 WebRTC、公开 Kinematics、柔性体状态与可视化接口 |
+| `fastsim-plugin-server` | `0.8.4` | 异步 HTTP、WebSocket、可选 WebRTC、公开 Kinematics、柔性体状态与可视化接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | 按需启用的 Watch、断点、实体检查、生命周期控制和场景相机截图 |
 | `fastsim-plugin-visualizer` | `0.1.0` | 仿真器原生叠加、规划几何检查、实时指标与任务事件可视化 |
 | `fastsim-plugin-mcp` | `0.2.3` | 可选 MCP stdio 网关，提供配置、启动、调试包、IK、可视化、截图与控制 |
@@ -72,7 +72,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | Record `0.3.11` 与托管 Replay `0.2.17` | `>=3.11,<3.13` | Record `>=0.1.0a23`；Replay `>=0.1.0a21` | 不需要 |
 | Mission `0.1.17` | `>=3.11,<3.13` | `>=0.1.0a27,<0.2` | `>=0.2.8,<0.3` |
 | 安装态一致性检查 `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
-| Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 可选 `kinematics` Extra |
+| Server `0.8.4` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 可选 `kinematics` Extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
 | Visualizer `0.1.0` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 不需要 |
 | MCP Gateway `0.2.3` | `>=3.11,<3.13` | 可选 Kinematics Extra 对接 Server `>=0.8.3,<0.9` | 不需要 |

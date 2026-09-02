@@ -16,7 +16,7 @@ from fastsim_plugin_server.models import ServerPathLaunchSource
 
 def test_public_version_matches_package_metadata() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == project["project"]["version"] == "0.8.3"
+    assert __version__ == project["project"]["version"] == "0.8.4"
     assert "fastsim>=0.1.0a19,<0.2" in project["project"]["dependencies"]
 
 
@@ -106,6 +106,33 @@ def test_cli_can_start_an_idle_persistent_server_with_launch_roots(
     assert settings.launch_roots[0].alias == "examples"
     assert settings.launch_roots[0].path == tmp_path.resolve()
     assert callable(options["application_factory"])
+
+
+def test_dynamic_application_factory_uses_run_planning_read_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: test\n", encoding="utf-8")
+    captured: dict[str, object] = {}
+
+    def application_factory(path: Path, **kwargs: object) -> object:
+        captured["application"] = (path, kwargs)
+        return object()
+
+    def create_api(app: object, settings: object, **kwargs: object) -> object:
+        captured["http"] = (app, settings, kwargs)
+        return object()
+
+    monkeypatch.setitem(sys.modules, "fastsim", SimpleNamespace(app=application_factory))
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *args, **kwargs: None))
+    monkeypatch.setattr("fastsim_plugin_server.cli.create_http_app", create_api)
+
+    assert main(["--launch-root", f"examples={tmp_path}"]) == 0
+    factory = captured["http"][2]["application_factory"]
+    factory(LaunchMaterial(config, planning_reads_enabled=True))
+    _, application_options = captured["application"]
+    assert application_options["planning_reads"] is True
 
 
 def test_cli_rejects_lock_without_positional_config() -> None:

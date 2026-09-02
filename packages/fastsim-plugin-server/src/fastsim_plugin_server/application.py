@@ -422,6 +422,21 @@ class _ServerController:
             channel_deactivate=self._realtime_channel_deactivate,
         )
 
+    @property
+    def planning_reads_mode(self) -> bool | None:
+        """Return the declared planning-read mode for the active Run."""
+
+        material = self._active_launch_material
+        if material is not None and material.planning_reads_enabled is not None:
+            return material.planning_reads_enabled
+        return self.settings.planning_reads_enabled
+
+    @property
+    def planning_reads_enabled(self) -> bool:
+        """Treat the legacy unknown mode as available while honoring exact Run modes."""
+
+        return self.planning_reads_mode is not False
+
     async def open(self) -> None:
         # Listening and health checks do not create an application loop or open
         # a simulator.  The first Run/read/control operation enters the public
@@ -1334,6 +1349,14 @@ class _ServerController:
                         if source_task.done() and not ownership_abandoned:
                             self._pending_compile_tasks.discard(source_task)
                     material = prepared.material
+                    material = replace(
+                        material,
+                        planning_reads_enabled=(
+                            payload.planning_reads
+                            if payload.planning_reads is not None
+                            else self.settings.planning_reads_enabled is not False
+                        ),
+                    )
                     await self.emit_log(
                         level="info",
                         source="launch",
@@ -3477,7 +3500,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
     authority_value = getattr(application, "authority", "unknown") if application is not None else "unknown"
     authority = authority_value.value if isinstance(authority_value, Enum) else str(authority_value)
     control_writable = authority in {"exclusive", "operator", "background"}
-    planning = controller.settings.planning_reads_enabled is not False
+    planning = controller.planning_reads_enabled
     scene = getattr(application, "scene", None)
     pose_writable = control_writable and callable(getattr(scene, "set_pose", None))
     drag_writable = control_writable and all(
@@ -3546,7 +3569,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "kinematics_ik": kinematics_solve,
         },
         "features": {
-            "planning_reads_enabled": controller.settings.planning_reads_enabled,
+            "planning_reads_enabled": controller.planning_reads_mode,
             "application_open_timeout_s": controller.settings.application_open_timeout_s,
             "camera_depth": False,
             "camera_normals": False,
@@ -4261,7 +4284,7 @@ async def _ensure_query_open(controller: _ServerController, *, allow_draining: b
 
 
 def _require_planning_reads(controller: _ServerController) -> None:
-    if controller.settings.planning_reads_enabled is False:
+    if not controller.planning_reads_enabled:
         raise ApiError(
             501,
             "planning_reads_disabled",

@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.4 - 2026-09-02
+
+- 动态 Launch 请求新增逐 Run 的 `planning_reads` 选择；省略时继承 Server 默认值，普通 Launch 默认保持轻量。
+- 能力接口返回当前 Run 的实际规划读取模式，规划相关端点也按该模式执行门禁。
+
 ## 0.8.3 - 2026-08-29
 
 - 通过现有鉴权 HTTP 边界提供 FastSim `0.1.0a19` 的可视化发布、快照、图层显隐与

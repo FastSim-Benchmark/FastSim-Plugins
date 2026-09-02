@@ -223,6 +223,7 @@ class LaunchMaterial:
     source_dir_fd: int | None = None
     run_output_root: Path | None = field(default=None, repr=False)
     output_policy: object | None = field(default=None, repr=False)
+    planning_reads_enabled: bool | None = None
 
 
 RunApplicationFactory = Callable[[LaunchMaterial], FastSimApplicationProtocol]

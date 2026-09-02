@@ -109,12 +109,20 @@ async def _terminal(client: httpx.AsyncClient, operation_id: str) -> dict[str, o
     raise AssertionError("operation did not finish")
 
 
-def _upload_request(*, target_state: str = "running", content: str = "schema: fastsim/2\n") -> dict[str, object]:
-    return {
+def _upload_request(
+    *,
+    target_state: str = "running",
+    content: str = "schema: fastsim/2\n",
+    planning_reads: bool | None = None,
+) -> dict[str, object]:
+    request: dict[str, object] = {
         "schema": "fastsim-run-launch/1",
         "source": {"kind": "upload", "filename": "run.yaml", "content": content},
         "target_state": target_state,
     }
+    if planning_reads is not None:
+        request["planning_reads"] = planning_reads
+    return request
 
 
 def _mutation_headers(key: str, generation: int) -> dict[str, str]:
@@ -292,6 +300,41 @@ async def test_running_launch_enters_prepares_starts_then_can_close_and_relaunch
         assert second_terminal["result"]["generation"] == 2
         assert applications[1].enter_count == 1
         assert applications[1].calls == ["prepare"]
+
+
+@pytest.mark.asyncio
+async def test_launch_selects_planning_reads_per_run_and_omission_inherits_server_default() -> None:
+    materials: list[LaunchMaterial] = []
+
+    def factory(material: LaunchMaterial) -> _Application:
+        materials.append(material)
+        return _Application()
+
+    settings = ServerSettings(planning_reads_enabled=False)
+    api = create_http_app(None, settings=settings, application_factory=factory)
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        first = await client.post(
+            "/api/v1/run/launch",
+            json=_upload_request(target_state="open", planning_reads=True),
+            headers={"Idempotency-Key": "planning-enabled"},
+        )
+        assert (await _terminal(client, first.json()["operation_id"]))["state"] == "succeeded"
+        assert materials[0].planning_reads_enabled is True
+        capabilities = (await client.get("/api/v1/capabilities")).json()
+        assert capabilities["features"]["planning_reads_enabled"] is True
+
+        close = await client.post("/api/v1/run/close", headers=_mutation_headers("planning-close-1", 1))
+        assert (await _terminal(client, close.json()["operation_id"]))["state"] == "succeeded"
+
+        second = await client.post(
+            "/api/v1/run/launch",
+            json=_upload_request(target_state="open"),
+            headers={"Idempotency-Key": "planning-inherited"},
+        )
+        assert (await _terminal(client, second.json()["operation_id"]))["state"] == "succeeded"
+        assert materials[1].planning_reads_enabled is False
+        capabilities = (await client.get("/api/v1/capabilities")).json()
+        assert capabilities["features"]["planning_reads_enabled"] is False
 
 
 @pytest.mark.asyncio

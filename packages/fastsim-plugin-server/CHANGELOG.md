@@ -2,6 +2,11 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.8.4 - 2026-09-02
+
+- Added per-Run `planning_reads` selection to dynamic launch requests. Omitted values inherit the Server default, while ordinary launches remain lightweight by default.
+- Report the active Run's effective planning-read mode through capabilities and enforce planning endpoints against that exact mode.
+
 ## 0.8.3 - 2026-08-29
 
 - Expose FastSim `0.1.0a19` visualization publication, snapshot, layer visibility,

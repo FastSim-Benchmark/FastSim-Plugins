@@ -49,7 +49,7 @@ command when it is unavailable. `--media-mode snapshot` explicitly uses JPEG fra
 requests. `--media-mode auto` advertises and warns about any compatibility fallback.
 Run state still uses the persistent WebSocket session in every media mode.
 
-Package version `0.8.3` supports FastSim `>=0.1.0a19,<0.2` and retains
+Package version `0.8.4` supports FastSim `>=0.1.0a19,<0.2` and retains
 `websockets>=12,<17`. The bounded range follows the stable `fastsim-http/1` and
 public Application contracts across compatible Core alpha releases while keeping
 the next minor line as an explicit review boundary. See the
@@ -125,6 +125,11 @@ returns to `idle` and can accept another Run. `target_state` defaults to
 `running`; `prepared` enters and prepares FastSim without starting it, while
 `open` only compiles and attaches a lazy application and does not open the
 simulator.
+
+Dynamic launch also accepts optional `"planning_reads": true`. It enables
+scene, frame, and planning-geometry services for that Run only. When omitted,
+the request inherits the Server's `--planning-reads` default; without that flag,
+ordinary camera and control Runs stay lightweight.
 
 Uploaded input is one isolated configuration document. Installed component
 packages are available, but local companion files, ancestor project discovery,

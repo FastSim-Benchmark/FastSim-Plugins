@@ -229,6 +229,7 @@ class RunLaunchRequest(StrictDto):
     schema_id: Literal["fastsim-run-launch/1"] = Field(alias="schema")
     source: LaunchSource
     target_state: Literal["open", "prepared", "running"] = "running"
+    planning_reads: bool | None = Field(default=None, strict=True)
 
 
 class JointPathRequest(StrictDto):

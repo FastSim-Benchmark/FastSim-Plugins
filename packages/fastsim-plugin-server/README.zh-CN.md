@@ -44,7 +44,7 @@ python -c "from fastsim_plugin_server.media import select_media_transport; print
 降级。`--media-mode snapshot` 表示显式使用 JPEG 帧请求；`--media-mode auto` 允许带明确
 告警的兼容回退。无论采用哪种画面传输，运行状态都继续走持久 WebSocket 会话。
 
-包版本 `0.8.3` 支持 FastSim `>=0.1.0a19,<0.2`，并保持
+包版本 `0.8.4` 支持 FastSim `>=0.1.0a19,<0.2`，并保持
 `websockets>=12,<17`。该有界范围允许 Server 跟随保持公开 Application 与
 `fastsim-http/1` 契约兼容的 Core alpha 更新，同时把下一条 minor 版本线保留为
 显式复审边界。详见[变更记录](CHANGELOG.zh-CN.md)。源码树中的版本号不代表
@@ -114,6 +114,10 @@ Launch 是异步 operation，需要轮询返回的 operation URL。调用
 `POST /api/v1/run/close` 并完成应用与插件清理后，槽位回到 `idle`，可继续启动下一次
 Run。`target_state` 默认是 `running`；`prepared` 会进入并准备 FastSim，但不启动仿真；
 `open` 只编译并挂载延迟应用，不会打开仿真器。
+
+动态 Launch 还可设置 `"planning_reads": true`，只为本次 Run 启用场景、坐标系和规划
+几何服务。省略时继承 Server 的 `--planning-reads` 默认值；Server 未带该参数时，普通
+相机和控制 Run 保持轻量模式。
 
 上传模式只接收一份隔离配置文档，可以使用已安装的组件包，但不会发现上级 Project，
 也不支持本地配套文件或上传 lock。动态 server-path 同样不接收 lock；原有的

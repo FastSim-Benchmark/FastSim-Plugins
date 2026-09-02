@@ -54,7 +54,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-recording-format` | `0.3.3` | Structural integrity, typed media reads, and checkpoint branch projection for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.11` | Ordered numeric, camera, fluid, lifecycle, and checkpoint-event capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.17` | SDK-free data access and continuous terminal-branch replay after checkpoint retries |
-| `fastsim-plugin-server` | `0.8.3` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, deformable state, and visualization interface |
+| `fastsim-plugin-server` | `0.8.4` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, deformable state, and visualization interface |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
 | `fastsim-plugin-visualizer` | `0.1.0` | Simulator-native overlays, planning-geometry inspection, live metrics, and task-event visualization |
 | `fastsim-plugin-mcp` | `0.2.3` | Optional MCP stdio gateway with setup, configuration launch, debug bundles, IK, visualization, screenshots, and control |
@@ -75,7 +75,7 @@ or central registration table is required.
 | Record `0.3.11` and managed Replay `0.2.17` | `>=3.11,<3.13` | Record `>=0.1.0a23`; Replay `>=0.1.0a21` | not required |
 | Mission `0.1.17` | `>=3.11,<3.13` | `>=0.1.0a27,<0.2` | `>=0.2.8,<0.3` |
 | Installed conformance `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
-| Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | optional `kinematics` extra |
+| Server `0.8.4` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | optional `kinematics` extra |
 | Interactive Debug `0.1.3` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
 | Visualizer `0.1.0` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | not required |
 | MCP Gateway `0.2.3` | `>=3.11,<3.13` | Server `>=0.8.3,<0.9` with optional kinematics extras | not required |

@@ -248,6 +248,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("this FastSim installation does not provide fastsim.app")
 
     def build_application(material: LaunchMaterial) -> FastSimApplicationProtocol:
+        planning_reads = (
+            args.planning_reads
+            if material.planning_reads_enabled is None
+            else material.planning_reads_enabled
+        )
+
         def from_plan(plan: ExecutionPlan) -> FastSimApplicationProtocol:
             output_policy = material.output_policy
             if output_policy is None:
@@ -257,7 +263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         plan,
                         authority=args.authority,
                         timeout=facade_timeout,
-                        planning_reads=args.planning_reads,
+                        planning_reads=planning_reads,
                     ),
                 )
             application_type = getattr(fastsim, "FastSimApplication", None)
@@ -269,7 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     plan,
                     authority=args.authority,
                     timeout=facade_timeout,
-                    planning_reads=args.planning_reads,
+                    planning_reads=planning_reads,
                     output_policy=output_policy,
                 ),
             )
@@ -321,7 +327,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 lock=material.lock_path,
                 timeout=facade_timeout,
                 authority=args.authority,
-                planning_reads=args.planning_reads,
+                planning_reads=planning_reads,
             ),
         )
 

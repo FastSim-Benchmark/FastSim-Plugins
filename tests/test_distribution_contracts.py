@@ -32,7 +32,7 @@ DISTRIBUTION_RELEASES = {
     "fastsim-plugin-model": "0.2.8",
     "fastsim-plugin-record": "0.3.8",
     "fastsim-plugin-replay": "0.2.15",
-    "fastsim-plugin-server": "0.8.3",
+    "fastsim-plugin-server": "0.8.4",
     "fastsim-plugin-teleop": "0.2.8",
     "fastsim-plugin-tui": "0.1.2",
     "fastsim-plugin-visualizer": "0.1.0",
@@ -336,7 +336,7 @@ def test_server_distribution_tracks_the_public_application_contract() -> None:
         (ROOT / "packages" / "fastsim-plugin-server" / "pyproject.toml").read_text(encoding="utf-8")
     )["project"]
     assert metadata["name"] == "fastsim-plugin-server"
-    assert metadata["version"] == "0.8.3"
+    assert metadata["version"] == "0.8.4"
     assert "fastsim>=0.1.0a19,<0.2" in metadata["dependencies"]
     assert "fastapi>=0.115,<1" in metadata["dependencies"]
 
