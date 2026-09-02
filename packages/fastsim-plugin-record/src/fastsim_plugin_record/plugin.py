@@ -43,6 +43,7 @@ from .pumps import (
     FluidTranslator,
     MediaTranslator,
     ObservationChannelTranslator,
+    ObservationTranslator,
     RenderStateTranslator,
     ReplayProvenanceTracker,
     TerminalCutTracker,
@@ -208,12 +209,20 @@ class RecordPlugin:
                 self._subscriptions.append(render_state_subscription)
             observation_subscription = None
             if observations is not None:
-                observation_subscription = observations.subscribe_channels(
-                    capacity=_channel_subscription_capacity(config, capture_plan),
-                    overflow=SubscriptionOverflowPolicy.DISCONNECT,
-                    replay_history=True,
-                    from_record_sequence=1,
-                )
+                if capture_plan.requires_channel_capture:
+                    observation_subscription = observations.subscribe_channels(
+                        capacity=_channel_subscription_capacity(config, capture_plan),
+                        overflow=SubscriptionOverflowPolicy.DISCONNECT,
+                        replay_history=True,
+                        from_record_sequence=1,
+                    )
+                else:
+                    observation_subscription = observations.subscribe(
+                        capacity=config.queues[LaneName.NUMERIC].max_items,
+                        overflow=SubscriptionOverflowPolicy.DISCONNECT,
+                        replay_history=True,
+                        from_record_sequence=1,
+                    )
                 self._subscriptions.append(observation_subscription)
             media_subscription = None
             if media is not None:
@@ -308,9 +317,13 @@ class RecordPlugin:
                     )
                 )
             if observation_subscription is not None:
-                observation_translator = ObservationChannelTranslator(capture_plan)
-                self._observation_translator = observation_translator
-                observation_capacity = _channel_subscription_capacity(config, capture_plan)
+                if capture_plan.requires_channel_capture:
+                    observation_translator = ObservationChannelTranslator(capture_plan)
+                    self._observation_translator = observation_translator
+                    observation_capacity = _channel_subscription_capacity(config, capture_plan)
+                else:
+                    observation_translator = ObservationTranslator(capture_plan.observation_channels)
+                    observation_capacity = config.queues[LaneName.NUMERIC].max_items
                 pumps.append(
                     self._pump(
                         SOURCE_OBSERVATIONS,

@@ -13,7 +13,7 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.11` aligns Record with FastSim Core `>=0.1.0a23,<0.2` and
+Version `0.3.12` aligns Record with FastSim Core `>=0.1.0a36,<0.2` and
 `fastsim-recording-format[images]==0.3.3`. It adds optional scene-geometry capture while
 keeping that path disabled by default. Its component schema matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
@@ -26,6 +26,11 @@ Core exposes `fluid.audit`, Record subscribes to compact accepted emission batch
 writes the required `fluid.emissions` / `fastsim-fluid-emission-batch/1` stream. JSON
 encoding remains in the writer worker, and runs without that optional service retain
 the previous stream set and cost profile.
+
+Pure numeric observations are captured once per simulation tick as one atomic FSR
+record. A scene exposing 90 numeric channels therefore contributes 120 queue items per
+second at 120 Hz, not 10,800. Camera RGB and calibration data keep independent channel
+records and their existing codecs.
 
 Core `0.1.0a33` additionally supplies the actual portable byte size of lifecycle and
 plugin-event envelopes. Record uses that producer-computed fact for lossless critical
@@ -61,7 +66,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.9` for existing locks, while new compilation selects `0.3.11`.
+all historical manifests for existing locks, while new compilation selects `0.3.12`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -77,9 +82,9 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim>=0.1.0a23,<0.2" \
+python -m pip install "fastsim>=0.1.0a36,<0.2" \
   "fastsim-recording-format[images]==0.3.3" \
-  "fastsim-plugin-record==0.3.11"
+  "fastsim-plugin-record==0.3.12"
 ```
 
 For a source checkout:

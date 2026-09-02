@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   plugin://fastsim/record:
-    stable: 0.3.11
+    stable: 0.3.12
     releases:
       0.1.0:
         manifest: record-0.1.0.yaml
@@ -52,5 +52,8 @@ components:
         manifest: record-0.3.10.yaml
         sha256: fe89eb97c791936906dd7f760ee8b0c6ddb703451794c357f216ba9dcf19ee9c
       0.3.11:
-        manifest: record.yaml
+        manifest: record-0.3.11.yaml
         sha256: 1528a52ea7d00af88cbb65c147ccb8e4253ef3637241035365c507e35e1ad7cc
+      0.3.12:
+        manifest: record.yaml
+        sha256: f4f478e2e9955c9aa310f058719ec711c4c5ca0a591c8aae2cb58156c2478b45

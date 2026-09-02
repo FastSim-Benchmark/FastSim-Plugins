@@ -85,6 +85,12 @@ class ObservationCapturePlan:
     def has_media(self) -> bool:
         return any(route.lane is LaneName.MEDIA for route in self.routes.values())
 
+    @property
+    def requires_channel_capture(self) -> bool:
+        """Whether camera records require independent channel ordering."""
+
+        return any(route.camera_role == "rgb" for route in self.routes.values())
+
 
 def build_observation_capture_plan(
     config: RecordConfig,

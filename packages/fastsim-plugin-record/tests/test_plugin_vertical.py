@@ -26,6 +26,7 @@ from fastsim.runtime import (
     ObservationChannelGenerationBarrier,
     ObservationKey,
     ObservationSample,
+    ObservationSnapshot,
     ParticleFluidRenderState,
     RecordedRenderStateEnvelope,
     RigidRenderState,
@@ -219,7 +220,7 @@ def binding(
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.11",
+                "version": "0.3.12",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -1003,11 +1004,84 @@ def test_observation_subscription_requests_atomic_history_and_live_bootstrap() -
     )
     asyncio.run(target.plugin.prepare(target.context))
     assert target.observations is not None
-    assert target.observations.subscribe_kwargs is None
-    assert target.observations.subscribe_channels_kwargs is not None
-    assert target.observations.subscribe_channels_kwargs["replay_history"] is True
-    assert target.observations.subscribe_channels_kwargs["from_record_sequence"] == 1
-    assert target.observations.subscribe_channels_kwargs["overflow"] is SubscriptionOverflowPolicy.DISCONNECT
+    assert target.observations.subscribe_channels_kwargs is None
+    assert target.observations.subscribe_kwargs is not None
+    assert target.observations.subscribe_kwargs["replay_history"] is True
+    assert target.observations.subscribe_kwargs["from_record_sequence"] == 1
+    assert target.observations.subscribe_kwargs["overflow"] is SubscriptionOverflowPolicy.DISCONNECT
+    asyncio.run(target.plugin.close())
+
+
+def test_ninety_numeric_channels_are_one_queue_item_per_tick() -> None:
+    descriptors = tuple(
+        {
+            "key": f"robot.numeric_{index:02d}",
+            "entity_id": "robots.droid",
+            "schema": "robot.numeric-state@1",
+            "shape": [1],
+            "dtype": "float64",
+            "frame": "base",
+            "unit": "dimensionless",
+            "provenance": {},
+        }
+        for index in range(90)
+    )
+    target = harness(observation_mode="all_numeric", observation_manifest=descriptors)
+    asyncio.run(target.plugin.prepare(target.context))
+    asyncio.run(target.plugin.start())
+    assert target.observations is not None
+
+    samples: dict[str, ObservationSample] = {}
+    for index, descriptor in enumerate(descriptors):
+        channel = str(descriptor["key"])
+        samples[channel] = ObservationSample(
+            key=ObservationKey(channel),
+            entity_id=EntityId("robots.droid"),
+            value=(float(index),),
+            schema="robot.numeric-state@1",
+            schema_version="1",
+            shape=(1,),
+            dtype="float64",
+            frame="base",
+            unit="dimensionless",
+            provider="test.numeric",
+            provider_version="1",
+            run_id="run-1",
+            generation=1,
+            sim_tick=1,
+            sim_time_s=1.0 / 120.0,
+            sequence=1,
+            captured_monotonic_ns=1234,
+            provenance={},
+            freshness=Freshness.FRESH,
+        )
+    target.observations.subscription.emit(
+        ObservationSnapshot(
+            run_id="run-1",
+            generation=1,
+            sim_tick=1,
+            sim_time_s=1.0 / 120.0,
+            sequence=1,
+            captured_monotonic_ns=1234,
+            schema_version="fastsim.observation/1",
+            values=samples,
+            record_sequence=2,
+        )
+    )
+    target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 3, 1, SOURCE_CONTROL))
+    target.events.subscription.emit(capture(PLUGIN_EVENT_STREAM_ID, 4, 1, SOURCE_EVENTS))
+    cut = TerminalSemanticCut("run-1", 5, 2, 1, 1, 1)
+    target.lifecycle.subscription.emit(capture(LIFECYCLE_STREAM_ID, 5, 2, SOURCE_LIFECYCLE, cut=cut))
+    target.lifecycle.handle.activate()
+    asyncio.run(target.plugin.stop(PluginStopReason.COMPLETED))
+
+    reader = FSRReader(io.BytesIO(target.output.transaction.lease.buffer.getvalue()))
+    records = reader.records("observations.numeric")
+    assert len(records) == 1
+    assert records[0].record_sequence == 2
+    assert target.lifecycle.handle.results[0].summary["lane_metrics"]["numeric"]["enqueued"] == 1
+    payload = reader.read_payload(records[0])
+    assert sum(channel.encode() in payload for channel in samples) == 90
     asyncio.run(target.plugin.close())
 
 
