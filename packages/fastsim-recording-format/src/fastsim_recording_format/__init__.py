@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .branches import FSRBranchSegment, FSRTerminalBranch, resolve_terminal_branch
 from .errors import FSRCodecError, FSRError, FSRFormatError, FSRIntegrityError, FSRLimitError, FSRStateError
 from .model import (
     CANONICAL_PROFILE,
@@ -53,6 +54,7 @@ __all__ = [
     "BinaryWritePort",
     "DecodedRecord",
     "FSRCodecError",
+    "FSRBranchSegment",
     "FSRArticulationRenderState",
     "FSRGeometryTransform",
     "FSRGeometryTransformSnapshot",
@@ -66,6 +68,7 @@ __all__ = [
     "FSRRigidRenderState",
     "FSRTypedReader",
     "FSRStateError",
+    "FSRTerminalBranch",
     "FSRWriter",
     "FSRLimits",
     "Footer",
@@ -83,6 +86,7 @@ __all__ = [
     "decode_payload",
     "decode_render_state_payload",
     "encode_render_state_payload",
+    "resolve_terminal_branch",
 ]
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"

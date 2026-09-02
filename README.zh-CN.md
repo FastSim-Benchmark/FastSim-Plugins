@@ -49,9 +49,9 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
 | `fastsim-plugin-mission` | `0.1.17` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
-| `fastsim-recording-format` | `0.3.0` | 默认结构完整性以及 raw/JPEG/PNG 类型化读取的后端无关 `.fsr` 容器 |
-| `fastsim-plugin-record` | `0.3.8` | 有序数值、相机与紧凑液体发射采集及异步 `.fsr` 持久化 |
-| `fastsim-plugin-replay` | `0.2.15` | 无 SDK 相机/数据读取，以及 prepare 阶段命令与液体发射回放 |
+| `fastsim-recording-format` | `0.3.3` | 结构完整性、类型化媒体读取与 checkpoint 分支投影的后端无关 `.fsr` 容器 |
+| `fastsim-plugin-record` | `0.3.11` | 有序数值、相机、液体、生命周期和 checkpoint 事件采集及异步 `.fsr` 持久化 |
+| `fastsim-plugin-replay` | `0.2.17` | 无 SDK 数据读取，以及 checkpoint 重试后的连续最终分支回放 |
 | `fastsim-plugin-server` | `0.8.3` | 异步 HTTP、WebSocket、可选 WebRTC、公开 Kinematics、柔性体状态与可视化接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | 按需启用的 Watch、断点、实体检查、生命周期控制和场景相机截图 |
 | `fastsim-plugin-visualizer` | `0.1.0` | 仿真器原生叠加、规划几何检查、实时指标与任务事件可视化 |
@@ -69,7 +69,7 @@ group。接入新实现无需修改 FastSim 源码或中心注册表。
 | 版本线 | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
 | Model Host `0.2.8` 与 Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
-| Record `0.3.8` 与托管 Replay `0.2.15` | `>=3.11,<3.13` | `>=0.1.0a21,<0.2` | 不需要 |
+| Record `0.3.11` 与托管 Replay `0.2.17` | `>=3.11,<3.13` | Record `>=0.1.0a23`；Replay `>=0.1.0a21` | 不需要 |
 | Mission `0.1.17` | `>=3.11,<3.13` | `>=0.1.0a27,<0.2` | `>=0.2.8,<0.3` |
 | 安装态一致性检查 `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | 不需要 |
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | 可选 `kinematics` Extra |
@@ -432,7 +432,7 @@ python tools/test_non_mission.py --package 'fastsim-plugin-*' -- -k camera
   验证物理遥操作硬件；
 - Model 与 Teleop 的源码态 DROID 门禁使用标准 FastSim 控制链路。正式发布声明仍
   取决于发布流程记录的 resolver 安装 Wheel 和后端证据；
-- Record `0.3.8` 与托管 Replay `0.2.15` 已通过 Core `0.1.0a21` 的 CPU 录制/回放契约验证；可见 Isaac 液体回放仍属于独立验收门禁；
+- Record `0.3.11`、Replay `0.2.17` 与 Recording Format `0.3.3` 已通过完整 CPU 套件；checkpoint 重试分支提取已使用 Core `0.1.0a34` 验证，可见 Isaac 液体回放仍属于独立验收门禁；
 - Interactive Debug `0.1.3` 已通过 Core `0.1.0a20` 验证；真实可见 Isaac 验收使用
   已配置的 1280x720 场景相机，不是桌面截屏；
 - Model/Teleop `0.2.8` 与 conformance `0.1.8` 已通过 Core `0.1.0a20` 验证；

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock
 from typing import Any, BinaryIO, cast
@@ -16,10 +17,12 @@ from fastsim_recording_format import (
     FSRError,
     FSRLimits,
     FSRReader,
+    FSRTerminalBranch,
     FSRTypedReader,
     RecordRef,
     SeekMode,
     StreamDefinition,
+    resolve_terminal_branch,
 )
 from fastsim_recording_format import classify_stream as classify_fsr_stream
 
@@ -38,6 +41,7 @@ class ReplayReader:
         try:
             self._reader = FSRReader(port, limits=limits)
             self._typed_reader = FSRTypedReader.from_validated_reader(self._reader)
+            self._terminal_branch = resolve_terminal_branch(self._reader)
         except FSRError as error:
             if owns_port:
                 port.close()
@@ -133,6 +137,13 @@ class ReplayReader:
         self._require_open()
         return self._typed_reader.streams
 
+    @property
+    def terminal_branch(self) -> FSRTerminalBranch:
+        """Return the no-jump lineage selected for Replay and training export."""
+
+        self._require_open()
+        return self._terminal_branch
+
     def stream_kind(self, stream_id: str) -> StreamKind:
         self._require_open()
         return self._typed_reader.stream_kind(stream_id)
@@ -146,13 +157,17 @@ class ReplayReader:
         start_sim_time_s: float | None = None,
     ) -> Iterator[OfflineRecord]:
         self._require_open()
+        source_sequence = 0
         for ref in self._reader.iter_records(
             stream_id,
             start_generation=start_generation,
             start_tick=start_tick,
             start_sim_time_s=start_sim_time_s,
         ):
-            yield self.read(ref)
+            if not self._terminal_branch.contains(ref.record_sequence):
+                continue
+            source_sequence += 1
+            yield self._projected_record(ref, source_sequence)
 
     def iter_observations(self) -> Iterator[OfflineRecord]:
         yield from self._iter_kinds({"observation", "calibration"})
@@ -206,9 +221,17 @@ class ReplayReader:
 
     def _iter_kinds(self, accepted: set[StreamKind]) -> Iterator[OfflineRecord]:
         stream_ids = {stream.stream_id for stream in self.streams if classify_stream(stream) in accepted}
+        source_sequences: dict[str, int] = {}
         for ref in self._reader.records():
-            if ref.stream_id in stream_ids:
-                yield self.read(ref)
+            if ref.stream_id in stream_ids and self._terminal_branch.contains(ref.record_sequence):
+                source_sequence = source_sequences.get(ref.stream_id, 0) + 1
+                source_sequences[ref.stream_id] = source_sequence
+                yield self._projected_record(ref, source_sequence)
+
+    def _projected_record(self, ref: RecordRef, source_sequence: int) -> OfflineRecord:
+        record = self.read(ref)
+        projected = self._terminal_branch.project(ref, source_sequence=source_sequence)
+        return replace(record, ref=projected)
 
     def _require_open(self) -> None:
         if self._closed:

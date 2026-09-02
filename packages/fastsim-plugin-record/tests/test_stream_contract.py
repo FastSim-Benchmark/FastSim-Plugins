@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from types import MappingProxyType, SimpleNamespace
 
@@ -92,6 +93,36 @@ def test_pre_size_fact_core_envelopes_keep_the_safe_legacy_ceiling() -> None:
         "fastsim-run-lifecycle-envelope/1",
     )
     assert translate_lifecycle(legacy).capture.estimated_size_bytes == 1_048_576
+
+
+def test_checkpoint_lineage_details_are_preserved_in_lifecycle_payload() -> None:
+    committed = CommittedTickEnvelope("run-1", 1, 20, 0.2, 3, 4)
+    restored = RunLifecycleEnvelope(
+        record_sequence=9,
+        lifecycle_sequence=7,
+        run_id="run-1",
+        plan_digest="a" * 64,
+        event_kind="checkpoint_restored",
+        runtime_state="paused",
+        published_monotonic_ns=5,
+        committed=committed,
+        details=freeze(
+            {
+                "checkpoint_id": "before-place",
+                "checkpoint_capture_record_sequence": 4,
+                "external_root": False,
+            }
+        ),
+    )
+
+    payload = json.loads(lifecycle_stream().encoder(restored))
+
+    assert payload["event_kind"] == "checkpoint_restored"
+    assert payload["details"] == {
+        "checkpoint_capture_record_sequence": 4,
+        "checkpoint_id": "before-place",
+        "external_root": False,
+    }
 
 
 def test_authored_control_stream_contract_is_frozen_for_replay() -> None:

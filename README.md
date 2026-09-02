@@ -51,9 +51,9 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-plugin-teleop` | `0.2.8` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
 | `fastsim-control-source-conformance` | `0.1.8` | Installed-distribution conformance helpers for the current Core contract |
 | `fastsim-plugin-mission` | `0.1.17` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
-| `fastsim-recording-format` | `0.3.0` | Structural-by-default integrity and typed raw/JPEG/PNG reads for backend-neutral `.fsr` containers |
-| `fastsim-plugin-record` | `0.3.8` | Ordered numeric, camera, and compact fluid-emission capture with asynchronous `.fsr` persistence |
-| `fastsim-plugin-replay` | `0.2.15` | SDK-free camera/data reading plus prepare-time command and fluid-emission replay |
+| `fastsim-recording-format` | `0.3.3` | Structural integrity, typed media reads, and checkpoint branch projection for backend-neutral `.fsr` containers |
+| `fastsim-plugin-record` | `0.3.11` | Ordered numeric, camera, fluid, lifecycle, and checkpoint-event capture with asynchronous `.fsr` persistence |
+| `fastsim-plugin-replay` | `0.2.17` | SDK-free data access and continuous terminal-branch replay after checkpoint retries |
 | `fastsim-plugin-server` | `0.8.3` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, deformable state, and visualization interface |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |
 | `fastsim-plugin-visualizer` | `0.1.0` | Simulator-native overlays, planning-geometry inspection, live metrics, and task-event visualization |
@@ -72,7 +72,7 @@ or central registration table is required.
 | Release train | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
 | Model Host `0.2.8` and Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
-| Record `0.3.8` and managed Replay `0.2.15` | `>=3.11,<3.13` | `>=0.1.0a21,<0.2` | not required |
+| Record `0.3.11` and managed Replay `0.2.17` | `>=3.11,<3.13` | Record `>=0.1.0a23`; Replay `>=0.1.0a21` | not required |
 | Mission `0.1.17` | `>=3.11,<3.13` | `>=0.1.0a27,<0.2` | `>=0.2.8,<0.3` |
 | Installed conformance `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |
 | Server `0.8.3` | `>=3.11,<3.13` | `>=0.1.0a19,<0.2` | optional `kinematics` extra |
@@ -461,7 +461,7 @@ use the same installed discovery and runtime contracts as official packages.
 - Model and Teleop source-state DROID gates use the canonical FastSim control path.
   A release claim still depends on the corresponding resolver-installed Wheel and
   backend evidence recorded by the release process.
-- Record `0.3.8` and managed Replay `0.2.15` are validated with Core `0.1.0a21` for CPU record/replay contracts; visible Isaac fluid replay remains a separate acceptance gate.
+- Record `0.3.11`, Replay `0.2.17`, and Recording Format `0.3.3` pass their complete CPU suites. Checkpoint retry branch extraction is validated with Core `0.1.0a34`; visible Isaac fluid replay remains a separate acceptance gate.
 - Interactive Debug `0.1.3` is validated with Core `0.1.0a20`; its real visible Isaac
   acceptance used a configured 1280x720 scene camera rather than desktop capture.
 - Model/Teleop `0.2.8` and conformance `0.1.8` are validated with Core `0.1.0a20`.

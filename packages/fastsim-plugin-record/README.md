@@ -13,8 +13,8 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.10` aligns Record with FastSim Core `>=0.1.0a23,<0.2` and
-`fastsim-recording-format[images]==0.3.2`. It adds optional scene-geometry capture while
+Version `0.3.11` aligns Record with FastSim Core `>=0.1.0a23,<0.2` and
+`fastsim-recording-format[images]==0.3.3`. It adds optional scene-geometry capture while
 keeping that path disabled by default. Its component schema matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
 postprocessor set are rejected during compilation when authored otherwise. It uses Core's exact
@@ -61,7 +61,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all manifests through `0.3.9` for existing locks, while new compilation selects `0.3.10`.
+all manifests through `0.3.9` for existing locks, while new compilation selects `0.3.11`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -78,8 +78,8 @@ before the plugin:
 
 ```bash
 python -m pip install "fastsim>=0.1.0a23,<0.2" \
-  "fastsim-recording-format[images]==0.3.2" \
-  "fastsim-plugin-record==0.3.10"
+  "fastsim-recording-format[images]==0.3.3" \
+  "fastsim-plugin-record==0.3.11"
 ```
 
 For a source checkout:
