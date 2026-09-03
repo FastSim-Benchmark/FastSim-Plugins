@@ -496,7 +496,15 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "service": "checkpoint",
         "when": {"path": "checkpoint.enabled", "equals": True},
     }
-    assert services["optional"] == ["fluid.emitters", "planning.capture", "scene.command", "visualization"]
+    assert services["optional"] == [
+        "fluid.emitters",
+        {
+            "service": "planning.capture",
+            "when": {"path": "world_capture.enabled", "equals": True},
+        },
+        "scene.command",
+        "visualization",
+    ]
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
     assert manifest["defaults"]["postprocess"] == {
         "position_tolerance_m": 0.001,

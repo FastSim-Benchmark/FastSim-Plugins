@@ -42,7 +42,12 @@ semantics:
         - scenario.read
         - service: checkpoint
           when: {path: checkpoint.enabled, equals: true}
-      optional: [fluid.emitters, planning.capture, scene.command, visualization]
+      optional:
+        - fluid.emitters
+        - service: planning.capture
+          when: {path: world_capture.enabled, equals: true}
+        - scene.command
+        - visualization
     session:
       defaults:
         freshness: {max_observation_age_sim_s: 0.25}
