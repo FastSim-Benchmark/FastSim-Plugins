@@ -481,9 +481,16 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
     }
     assert manifest["semantics"]["plugin"]["services"] == {
         "required": ["control", "control.targets", "event.publish", "run.lifecycle", "scenario.read"],
-        "optional": ["fluid.emitters", "planning.capture", "scene.command", "visualization"],
+        "optional": ["checkpoint", "fluid.emitters", "planning.capture", "scene.command", "visualization"],
     }
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
+    assert manifest["defaults"]["checkpoint"] == {
+        "enabled": False,
+        "path": "disabled.fsc",
+        "save_after_action": "disabled",
+        "resume_from_action": "disabled",
+        "stop_after_save": True,
+    }
     assert manifest["defaults"]["postprocess"] == {
         "position_tolerance_m": 0.001,
         "position_tolerance_rad": 0.05,

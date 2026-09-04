@@ -10,6 +10,12 @@ defaults:
   world_capture:
     enabled: false
     geometry: false
+  checkpoint:
+    enabled: false
+    path: disabled.fsc
+    save_after_action: disabled
+    resume_from_action: disabled
+    stop_after_save: true
   postprocess:
     position_tolerance_m: 0.001
     position_tolerance_rad: 0.05
@@ -34,7 +40,7 @@ semantics:
       evaluation: none
     services:
       required: [control, control.targets, event.publish, run.lifecycle, scenario.read]
-      optional: [fluid.emitters, planning.capture, scene.command, visualization]
+      optional: [checkpoint, fluid.emitters, planning.capture, scene.command, visualization]
     session:
       defaults:
         freshness: {max_observation_age_sim_s: 0.25}
@@ -150,6 +156,15 @@ config_schema:
       properties:
         enabled: {type: boolean}
         geometry: {type: boolean}
+      additionalProperties: false
+    checkpoint:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        path: {type: string}
+        save_after_action: {type: string}
+        resume_from_action: {type: string}
+        stop_after_save: {type: boolean}
       additionalProperties: false
     postprocess:
       type: object

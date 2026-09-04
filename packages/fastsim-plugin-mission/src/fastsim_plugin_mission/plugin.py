@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import tempfile
 import threading
 import time
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Protocol, TypeVar, cast
 from weakref import WeakValueDictionary
 
+from fastsim.api.checkpoint import CHECKPOINT_SERVICE_ID, CHECKPOINT_SERVICE_KEY
 from fastsim.api.frames import FrameKind, TransformStamped
 from fastsim.api.geometry import (
     GeometryAttachmentRecord,
@@ -134,6 +136,7 @@ from .navigation_world import (
     NavigationWorldRevalidationDisposition,
     NavigationWorldSource,
     WorldSE2,
+    navigation_attachment_metadata_equivalent,
 )
 from .task.actions import DefinitionValidationContext, validate_action
 from .task.config.admission import AdmittedTask
@@ -223,6 +226,9 @@ _CONFIGURED_FLUID_CLAIMS: WeakValueDictionary[tuple[str, str], object] = WeakVal
 
 _CAPTURE_STALE_RETRY_LIMIT = 16
 _STRICT_HANDOFF_RETRY_LIMIT = 16
+_CHECKPOINT_ATTACHMENT_STABILITY_INTERVAL_S = 0.25
+_CHECKPOINT_ATTACHMENT_STABILITY_REQUIRED_TRANSITIONS = 2
+_CHECKPOINT_ATTACHMENT_STABILITY_MAX_CAPTURES = 24
 _GEOMETRY_RESOURCE_SAMPLE_LIMIT = 8
 _CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT = 32
 _JSON_HASH_BATCH_SIZE = 1_024
@@ -233,6 +239,8 @@ _NAVIGATION_PATH_START_TOLERANCE = 1.0e-6
 _NAVIGATION_GOAL_POSITION_TOLERANCE_M = 0.025
 _NAVIGATION_GOAL_YAW_TOLERANCE_RAD = 0.05
 _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
+_CHECKPOINT_MODE_ENV = "FASTSIM_MISSION_CHECKPOINT_MODE"
+_CHECKPOINT_MODES = frozenset({"auto", "build", "off", "resume"})
 # Non-carrier drives can expose bounded physics settling in the public capture. The frozen
 # carrier remains exact below, and the subsequent FK/sphere alignment is the geometry gate.
 _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
@@ -327,6 +335,15 @@ class _WorldCaptureConfig:
 class _PostprocessConfig:
     position_tolerance_m: float = 1.0e-3
     position_tolerance_rad: float = 5.0e-2
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckpointConfig:
+    enabled: bool = False
+    path: Path | None = None
+    save_after_action: str | None = None
+    resume_from_action: str | None = None
+    stop_after_save: bool = True
 
 
 class _EventPublisher(Protocol):
@@ -542,6 +559,53 @@ def _postprocess_config(value: object) -> _PostprocessConfig:
             maximum=math.pi,
         ),
     )
+
+
+def _checkpoint_config(value: object) -> _CheckpointConfig:
+    if value is None:
+        return _CheckpointConfig()
+    if not isinstance(value, Mapping):
+        raise PluginContractError("checkpoint must be a mapping")
+    unknown = sorted(
+        set(value)
+        - {"enabled", "path", "resume_from_action", "save_after_action", "stop_after_save"}
+    )
+    if unknown:
+        raise PluginContractError(f"checkpoint contains unknown field {unknown[0]!r}")
+    enabled = value.get("enabled", False)
+    stop_after_save = value.get("stop_after_save", True)
+    if type(enabled) is not bool or type(stop_after_save) is not bool:
+        raise PluginContractError("checkpoint.enabled and checkpoint.stop_after_save must be booleans")
+    path_value = value.get("path")
+    save_after_action = value.get("save_after_action")
+    resume_from_action = value.get("resume_from_action")
+    if not enabled:
+        return _CheckpointConfig()
+    for name, configured in (
+        ("path", path_value),
+        ("save_after_action", save_after_action),
+        ("resume_from_action", resume_from_action),
+    ):
+        if type(configured) is not str or not configured:
+            raise PluginContractError(f"checkpoint.{name} must be a non-empty string")
+    path = Path(cast(str, path_value)).expanduser()
+    if path.suffix.casefold() != ".fsc":
+        raise PluginContractError("checkpoint.path must end in .fsc")
+    return _CheckpointConfig(
+        enabled=True,
+        path=path.resolve(),
+        save_after_action=cast(str, save_after_action),
+        resume_from_action=cast(str, resume_from_action),
+        stop_after_save=stop_after_save,
+    )
+
+
+def _checkpoint_mode() -> str:
+    mode = os.environ.get(_CHECKPOINT_MODE_ENV, "auto").strip().casefold()
+    if mode not in _CHECKPOINT_MODES:
+        choices = ", ".join(sorted(_CHECKPOINT_MODES))
+        raise PluginContractError(f"{_CHECKPOINT_MODE_ENV} must be one of: {choices}")
+    return mode
 
 
 def _portable_diagnostic_text(value: str, budget: _DiagnosticSanitizationBudget) -> str:
@@ -873,12 +937,18 @@ class MissionPlugin:
             raise PluginContractError(f"invalid Mission solver configuration: {error}") from error
         world_capture = _world_capture_config(binding.config.get("world_capture"))
         postprocess = _postprocess_config(binding.config.get("postprocess"))
+        checkpoint = _checkpoint_config(binding.config.get("checkpoint"))
+        checkpoint_mode = _checkpoint_mode()
+        if checkpoint_mode == "off":
+            checkpoint = _CheckpointConfig()
         self._binding = binding
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
         self._solver_configuration = solver_configuration
         self._world_capture = world_capture
         self._postprocess = postprocess
+        self._checkpoint_config = checkpoint
+        self._checkpoint_mode = checkpoint_mode
         self._capture_geometry = world_capture.geometry
         self._run_id: str | None = None
         self._navigation_debug_root: Path | None = None
@@ -887,6 +957,9 @@ class MissionPlugin:
         self._task: AdmittedTask | None = None
         self._control: ScopedControlService | None = None
         self._planning: PlanningCaptureService | None = None
+        self._checkpoint: object | None = None
+        self._resume_from_checkpoint = False
+        self._checkpoint_attachment_stabilization_pending = False
         self._scene_command: _SceneCommandExecutor | None = None
         self._attachment_entity_ids: dict[str, str] = {}
         self._curobo_attachment_selections: dict[str, CuroboAttachmentSelection] = {}
@@ -974,6 +1047,22 @@ class MissionPlugin:
                 self._raise_behavior_error(error)
             case TaskOk(task):
                 pass
+        if self._checkpoint_config.enabled:
+            action_names = tuple(action.name for action in task.task.actions)
+            save_action = cast(str, self._checkpoint_config.save_after_action)
+            resume_action = cast(str, self._checkpoint_config.resume_from_action)
+            if save_action not in action_names:
+                raise PluginContractError(
+                    f"checkpoint.save_after_action names unknown action {save_action!r}"
+                )
+            if resume_action not in action_names:
+                raise PluginContractError(
+                    f"checkpoint.resume_from_action names unknown action {resume_action!r}"
+                )
+            if action_names.index(resume_action) <= action_names.index(save_action):
+                raise PluginContractError(
+                    "checkpoint.resume_from_action must follow checkpoint.save_after_action"
+                )
         attachment_aliases = self._task_attachment_aliases(task)
         has_physical_attachment = any(
             isinstance(motion, PhysicalAttachmentMotion)
@@ -1150,6 +1239,17 @@ class MissionPlugin:
             getattr(lifecycle, "request_completion", None)
         ):
             raise PluginContractError("run.lifecycle has an incompatible public contract")
+        checkpoint = (
+            context.services.require(CHECKPOINT_SERVICE_KEY)
+            if self._checkpoint_config.enabled
+            else None
+        )
+        if checkpoint is not None and (
+            getattr(checkpoint, "service_id", None) != CHECKPOINT_SERVICE_ID
+            or not callable(getattr(checkpoint, "create", None))
+            or not callable(getattr(checkpoint, "save", None))
+        ):
+            raise PluginContractError("checkpoint has an incompatible public contract")
         self._navigation_groups, self._targets = self._preflight_targets(
             task,
             targets,
@@ -1204,6 +1304,14 @@ class MissionPlugin:
         self._task = task
         self._control = control
         self._planning = planning
+        self._checkpoint = checkpoint
+        self._resume_from_checkpoint = bool(
+            self._checkpoint_config.enabled
+            and self._checkpoint_config.path is not None
+            and self._checkpoint_config.path.is_file()
+            and self._checkpoint_mode in {"auto", "resume"}
+        )
+        self._checkpoint_attachment_stabilization_pending = self._resume_from_checkpoint
         self._scene_command = cast(_SceneCommandExecutor | None, scene_command)
         self._attachment_entity_ids = attachment_entity_ids
         self._pose_entity_ids = pose_entity_ids
@@ -2527,6 +2635,7 @@ class MissionPlugin:
         control: ScopedControlService,
     ) -> MissionExecutionSummary:
         motion_count = 0
+        action_count = 0
         session: ScopedControlSession | None = None
         if self._client is None or self._solver_session is not None:
             session = await control.open_session(self._motion_timeout_s)
@@ -2538,6 +2647,26 @@ class MissionPlugin:
         primary: BaseException | None = None
         try:
             for action_ordinal, action in enumerate(task.task.actions, start=1):
+                if (
+                    self._resume_from_checkpoint
+                    and action.name != self._checkpoint_config.resume_from_action
+                ):
+                    self._publish(
+                        "mission.action.skipped",
+                        {
+                            "action": action.name,
+                            "robot": action.robot,
+                            "reason": "restored_checkpoint",
+                            "resume_from_action": self._checkpoint_config.resume_from_action,
+                        },
+                    )
+                    continue
+                self._resume_from_checkpoint = False
+                action_started_ns = time.monotonic_ns()
+                print(
+                    f"FastSim Mission action started: #{action_ordinal} {action.name}",
+                    flush=True,
+                )
                 action_motion_count = 0
                 pose_binding_selections: dict[int, str] = {}
                 fluid_capture_group = (
@@ -2616,6 +2745,11 @@ class MissionPlugin:
                                 )
                                 raise PluginContractError(f"Mission pose binding {binding.index} lost {qualifier}")
                     ordinal = motion_count + 1
+                    print(
+                        f"FastSim Mission motion started: #{ordinal} "
+                        f"{action.name}.{motion.name} ({type(motion).__name__})",
+                        flush=True,
+                    )
                     self._publish(
                         "mission.motion.started",
                         {
@@ -2864,8 +2998,37 @@ class MissionPlugin:
                         "terminal_status": "succeeded",
                     },
                 )
+                action_elapsed_s = (time.monotonic_ns() - action_started_ns) / 1_000_000_000.0
+                print(
+                    f"FastSim Mission action completed: #{action_ordinal} {action.name} "
+                    f"elapsed={action_elapsed_s:.3f}s",
+                    flush=True,
+                )
+                action_count += 1
+                if (
+                    self._checkpoint_config.enabled
+                    and action.name == self._checkpoint_config.save_after_action
+                ):
+                    if self._checkpoint is None or self._checkpoint_config.path is None:
+                        raise PluginContractError("Mission checkpoint service was not prepared")
+                    handle = await self._checkpoint.create()
+                    saved_path = await self._checkpoint.save(handle, self._checkpoint_config.path)
+                    self._publish(
+                        "mission.checkpoint.saved",
+                        {
+                            "action": action.name,
+                            "checkpoint_id": handle.checkpoint_id,
+                            "path": str(saved_path),
+                            "resume_from_action": self._checkpoint_config.resume_from_action,
+                            "source_generation": handle.source_generation,
+                            "source_tick": handle.source_tick,
+                            "source_sim_time_s": handle.source_sim_time_s,
+                        },
+                    )
+                    if self._checkpoint_config.stop_after_save:
+                        break
             summary = MissionExecutionSummary(
-                len(task.task.actions),
+                action_count,
                 motion_count,
                 len(self._world_capture_evidence),
                 sum(len(item.resources) for item in self._world_capture_evidence),
@@ -5751,6 +5914,72 @@ class MissionPlugin:
             },
         )
 
+    async def _capture_stable_checkpoint_navigation_source(
+        self,
+        planning_service: PlanningCaptureService,
+        session: ScopedControlSession,
+        *,
+        robot_entity_id: str,
+    ) -> PlanningGeometryBatchCaptureLease:
+        """Wait for restored attachment metadata to settle before the first plan."""
+
+        previous = await planning_service.capture(
+            session_id=session.session_id,
+            geometry=True,
+            timeout=self._motion_timeout_s,
+        )
+        if not isinstance(previous, PlanningGeometryBatchCaptureLease):
+            await previous.close()
+            raise PluginContractError(
+                "checkpoint navigation stabilization requires public batch geometry capture"
+            )
+        stable_transitions = 0
+        captures = 1
+        try:
+            while captures < _CHECKPOINT_ATTACHMENT_STABILITY_MAX_CAPTURES:
+                await asyncio.sleep(_CHECKPOINT_ATTACHMENT_STABILITY_INTERVAL_S)
+                current = await planning_service.capture(
+                    session_id=session.session_id,
+                    geometry=True,
+                    timeout=self._motion_timeout_s,
+                )
+                captures += 1
+                if not isinstance(current, PlanningGeometryBatchCaptureLease):
+                    await current.close()
+                    raise PluginContractError(
+                        "checkpoint navigation stabilization requires public batch geometry capture"
+                    )
+                previous_tick = previous.view.geometry_transforms.sim_tick
+                current_tick = current.view.geometry_transforms.sim_tick
+                equivalent = (
+                    current_tick > previous_tick
+                    and navigation_attachment_metadata_equivalent(
+                        previous.view,
+                        current.view,
+                        robot_entity_id=robot_entity_id,
+                    )
+                )
+                stable_transitions = stable_transitions + 1 if equivalent else 0
+                await previous.close()
+                previous = current
+                if stable_transitions >= _CHECKPOINT_ATTACHMENT_STABILITY_REQUIRED_TRANSITIONS:
+                    print(
+                        "FastSim Mission checkpoint attachments stabilized: "
+                        f"robot={robot_entity_id} captures={captures} sim_tick={current_tick}",
+                        flush=True,
+                    )
+                    return current
+            print(
+                "FastSim Mission checkpoint attachment stabilization reached its bounded "
+                f"capture limit: robot={robot_entity_id} captures={captures}; "
+                "continuing with normal submission revalidation",
+                flush=True,
+            )
+            return previous
+        except BaseException:
+            await previous.close()
+            raise
+
     async def _submit_profiled_navigation_bounded(
         self,
         *,
@@ -5766,11 +5995,19 @@ class MissionPlugin:
         replan_count = 0
         planning_attempt = 0
         while True:
-            planned_lease = await planning_service.capture(
-                session_id=session.session_id,
-                geometry=True,
-                timeout=self._motion_timeout_s,
-            )
+            if self._checkpoint_attachment_stabilization_pending:
+                planned_lease = await self._capture_stable_checkpoint_navigation_source(
+                    planning_service,
+                    session,
+                    robot_entity_id=target.entity_id,
+                )
+                self._checkpoint_attachment_stabilization_pending = False
+            else:
+                planned_lease = await planning_service.capture(
+                    session_id=session.session_id,
+                    geometry=True,
+                    timeout=self._motion_timeout_s,
+                )
             planned_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(planned_lease))
             planned_primary: BaseException | None = None
             try:
@@ -5824,6 +6061,14 @@ class MissionPlugin:
                     continue
                 revalidation = attempt.revalidation
                 result = attempt.result
+                print(
+                    "FastSim Mission navigation revalidation: "
+                    f"action=#{ordinal} planning_attempt={planning_attempt} "
+                    f"disposition={revalidation.disposition.value} "
+                    f"code={revalidation.code.value} rebuild_required={revalidation.rebuild_required} "
+                    f"message={revalidation.message}",
+                    flush=True,
+                )
                 self._publish_navigation_revalidation(
                     planned,
                     source_capture_id=attempt.source_capture_id,
@@ -6859,6 +7104,24 @@ class MissionPlugin:
                 f"Mission navigation world build failed ({error.code.value}){location}: {error}"
             ) from error
         world_build_ms = (time.monotonic_ns() - world_started_ns) / 1_000_000.0
+        cost_counts = [0] * 256
+        for row in world.costmap.cells:
+            for cost in row:
+                cost_counts[cost] += 1
+        total_costmap_cells = sum(cost_counts)
+        nonzero_costmap_cells = total_costmap_cells - cost_counts[0]
+        populated_costs = {
+            cost: count for cost, count in enumerate(cost_counts) if count != 0
+        }
+        print(
+            "FastSim Mission navigation costmap: "
+            f"action=#{ordinal} attempt={attempt} "
+            f"size={len(world.costmap.cells[0])}x{len(world.costmap.cells)} "
+            f"resolution_m={world.costmap.resolution} total={total_costmap_cells} "
+            f"cost_0={cost_counts[0]} cost_nonzero={nonzero_costmap_cells} "
+            f"cost_histogram={populated_costs}",
+            flush=True,
+        )
         self._next_navigation_context_revision = context_revision + 1
         request = NavigationPlanRequest(
             start=NavigationPose2D(world.costmap.frame_id, start_x, start_y, start_yaw),
@@ -6935,6 +7198,12 @@ class MissionPlugin:
         if path is None:
             raise AssertionError("successful Mission navigation planning outcome omitted its path")
         solver_plan_ms = (time.monotonic_ns() - solver_started_ns) / 1_000_000.0
+        print(
+            "FastSim Mission navigation planned: "
+            f"action=#{ordinal} attempt={attempt} world_build_ms={world_build_ms:.3f} "
+            f"solver_plan_ms={solver_plan_ms:.3f} diagnostics={dict(path.diagnostics)}",
+            flush=True,
+        )
         if any(
             pose.frame_id != world.costmap.frame_id
             or not all(math.isfinite(value) for value in (pose.x, pose.y, pose.yaw))
