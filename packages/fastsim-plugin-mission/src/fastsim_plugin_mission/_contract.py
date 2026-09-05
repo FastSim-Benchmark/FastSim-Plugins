@@ -1,6 +1,7 @@
 """Stable installed identity for FastSim Mission."""
 
 PLUGIN_ID = "plugin://fastsim/mission"
+EVALUATION_PLUGIN_ID = "plugin://fastsim/mission-evaluation"
 PLUGIN_VERSION = "0.1.17"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
@@ -20,6 +21,7 @@ OPTIONAL_SERVICE_KEYS = (
 )
 
 __all__ = (
+    "EVALUATION_PLUGIN_ID",
     "OPTIONAL_SERVICE_KEYS",
     "PLUGIN_API_VERSION",
     "PLUGIN_ID",

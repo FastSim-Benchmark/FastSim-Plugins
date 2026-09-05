@@ -1205,6 +1205,109 @@ def test_profile_forces_collision_capture_and_drives_world_solver_multiframe_con
     asyncio.run(scenario())
 
 
+def test_profile_presence_does_not_upgrade_direct_world_capture_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        direct_source = _Capture(
+            _planning("capture-direct", (0.0, 0.0, 0.0), collision_aware=False, sim_tick=8),
+            (0.0, 0.0, 0.0),
+        )
+        direct_post = _Capture(
+            _planning("capture-direct-post", (0.0, 0.0, 0.0), collision_aware=False, sim_tick=9),
+            (0.0, 0.0, 0.0),
+        )
+        live = _Capture(
+            _planning("capture-live", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=10),
+            (0.0, 0.0, 0.0),
+        )
+        submission = _Capture(
+            _planning("capture-submit", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=11),
+            (0.0, 0.0, 0.0),
+        )
+        admission = _Capture(
+            _planning("capture-admit", (0.0, 0.0, 0.0), collision_aware=True, sim_tick=12),
+            (0.0, 0.0, 0.0),
+        )
+        post = _Capture(
+            _planning("capture-post", (0.8, 0.0, 0.0), collision_aware=False, sim_tick=13),
+            (0.8, 0.0, 0.0),
+        )
+        client = _NavigationClient(
+            [direct_source, direct_post, live, submission, post],
+            [PluginControlStatus.SUCCEEDED, PluginControlStatus.SUCCEEDED],
+            strict_revalidation_captures=[admission],
+        )
+        _install_runtime(
+            monkeypatch,
+            builder=_WorldBuilder(),
+            solver=_SolverSession(_path),
+            client=client,
+        )
+        monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
+
+        locked = _NavigationScenario()
+        locked._values[ScenarioSection.BEHAVIOR] = freeze(
+            {
+                "task": [
+                    {
+                        "name": "settle-base",
+                        "type": "move_to_joint_state",
+                        "robot": "mobile_robot",
+                        "motions": {
+                            "move": {
+                                "kind": "joints",
+                                "arm": "mobile_base",
+                                "joints": {"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0},
+                            }
+                        },
+                    },
+                    _navigation_action(
+                        "navigate",
+                        x=0.8,
+                        y=0.0,
+                        yaw=0.0,
+                        solver_profile="navigation",
+                    ),
+                ]
+            }
+        )
+        config = _config()
+        config["world_capture"] = {"enabled": True, "geometry": False}
+        binding = _binding(config=config)
+        plugin = plugin_factory().create(binding)
+
+        await _run(
+            plugin,
+            PluginRuntimeContext(
+                _RUN_ID,
+                _PLAN_DIGEST,
+                binding,
+                _services(locked, _Events(), _Lifecycle()),
+            ),
+        )
+
+        assert client.capture_calls == [
+            ("mobile_robot", "mobile_base", False, 30.0),
+            ("mobile_robot", "mobile_base", False, 30.0),
+            ("mobile_robot", "mobile_base", True, 30.0),
+            ("mobile_robot", "mobile_base", True, 30.0),
+            ("mobile_robot", "mobile_base", False, 30.0),
+        ]
+        assert [item.capture_id for item in plugin.world_capture_evidence] == [
+            "capture-direct",
+            "capture-live",
+        ]
+        assert all(
+            capture.closed
+            for capture in (direct_source, direct_post, live, submission, admission, post)
+        )
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
 def test_authority_freshness_rejection_retries_new_handoff_without_replanning(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

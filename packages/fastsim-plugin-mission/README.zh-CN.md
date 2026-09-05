@@ -2,6 +2,61 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+Mission Blueprint 包含版本化 YAML 编译器、结构化调度器、指标评测、公开服务
+执行适配器，以及独立构建的[图形编辑器](editor/README.zh-CN.md)。编辑器支持
+作者编辑、离线校验、条件保存、已有 Mission 执行的调试与本地历史报告查看，不启动新 Run 或恢复
+checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-CN.md)
+记录已验证用例及其范围。
+参见[设计与当前语法](docs/design/blueprint.zh-CN.md)和[编写示例](examples/blueprint/README.zh-CN.md)。
+
+`scenario.behavior.task` 中的 `mission-blueprint/2` 将 Action、Motion 和 Evaluation
+作为独立节点，统一提供成功/失败出口。同一出口连接多条边就并行启动多个分支，
+显式 AND/OR 汇合合并分支结果。恢复路径属于原分支；OR 的其余分支取消并完成收尾后
+才继续后继。有界重试、循环和子图继续可用。详见
+[v2 执行契约](docs/design/blueprint-evaluation-control.zh-CN.md)。
+
+`scenario.evaluation` 独立声明 `mission-evaluation/2` 指标目录。Evaluation 节点选择
+`check`、`await` 或 `maintain`；最终报告可省略，启用时显式选择参与指标。
+Action/Motion 执行成功不代表评测达标。通用 `ready_after` 关系等待监测订阅真正就绪，
+`stop_when` 可在同级节点逻辑完成时终止监测；严格物理完成边界明确不支持。
+原有 v1 图、v1 评测和 Action 列表保留原义。
+
+只包含 Evaluation 与控制流的图使用 `plugin://fastsim/mission-evaluation`。
+该入口复用 Mission 运行时，角色为 `data_consumer`，不要求控制服务、机器人绑定或
+控制组；配置仅接受 `blueprint`，物理节点在接纳前拒绝。混合图继续使用
+`plugin://fastsim/mission` 控制生产者入口。
+
+蓝图运行设置位于 `plugins.mission.config.blueprint`：
+
+```yaml
+blueprint:
+  inputs: {}
+  require_evaluation_pass: false
+  control_enabled: true
+```
+
+可选的 `artifact_directory` 指定绝对路径的可信输出目录；默认使用系统临时目录。
+每次执行拥有新子目录、本地控制 socket 和最终 JSON 报告，报告事件提供路径、
+摘要和大小。Socket 请求携带 Run、插件、Plan、Blueprint 和 execution 身份。
+暂停派发、单步与取消不会改写冻结的 YAML。运行记录、编辑器布局和作者配置各自
+保存；较大结果通过摘要引用和有界分页读取，最终报告保留完整值目录供离线查看。
+
+物理节点根据实际 entity/joint 身份识别资源冲突。直接控制在每个 Motion 前读取
+当前公开场景状态，取消后再次执行也使用实际起点。资源独立的分支可并发运行；
+同步组通过一个 chunk 提交 2–16 个直接 JointMotion 轨道，带规划器的同步组尚不可用。
+独立规划运动保留严格世界重校验，动态世界中的证据可能失效而导致失败。
+配置式粒子发射器在一次执行内仍只能使用一次，Retry 不会重置发射计数。
+控制或效果无法证明已经结束时，整个执行终止。蓝图拒绝旧的
+`checkpoint.before_action`，因为图的恢复需要匹配的全局物理状态与流程状态。
+
+不启动仿真器即可验证编写契约：
+
+```bash
+conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/single-robot-parts.yaml --json
+```
+
+该命令验证图与指标语义，不验证物理能力、资产、碰撞安全或外围 FastSim Run 配置。
+
 FastSim Mission 是一个可独立安装的 FastSim `control_producer` 插件。它只通过
 FastSim 公共 `scenario.read` 服务读取不可变 Scenario，接纳
 `scenario.behavior.task`，并通过公共 scoped 服务提交有界控制。连贯的实时 world
@@ -69,9 +124,12 @@ articulation 和 frame 状态。`geometry: true` 还会捕获几何变换，并�
 reset 或 world change 会 fail closed，不会提交旧命令。控制器收敛后，Mission 会再获取
 一个 static capture，验证最终关节状态，并把观测值提交为下一 Motion 的内部状态。
 该可选设置不会选择 solver，也不能关闭带 profile Motion 所必需的 capture。
+任务中存在带 profile 的导航、cuRobo 或 attachment Motion，也不会把无关的 direct Motion
+升级成 collision-aware capture；direct 路径是否捕获 geometry 只由
+`world_capture.geometry` 控制。
 
-迭代后缀 Action 时，Mission 可以在指定 Action 之前的空闲控制边界持久化一个 Runtime
-checkpoint：
+对于原有 Action 列表入口，Mission 可以在指定 Action 之前的空闲控制边界持久化一个
+Runtime checkpoint，以支持后缀迭代：
 
 ```yaml
 plugins:
@@ -606,3 +664,14 @@ python -m build
 ```
 
 `examples/` 中的 robot 只有用于发现与编译的 metadata，不是 backend 可加载的物理资产。
+
+## Blueprint 编辑器
+
+[`editor/`](editor/README.zh-CN.md) 中的独立前端使用 React Flow 画布和 YAML 文档层
+进行作者编辑，通过包内的本地 HTTP bridge 完成校验、条件保存与已有执行的调试。
+使用 `isaac6` 中的 Node/npm 构建后，通过 bridge 的 `--assets` 选项提供
+`editor/dist`。[编辑器指南](editor/README.zh-CN.md) 说明 workspace/run 根目录、
+会话 URL、文档与布局冲突处理，以及公开 Mission 控制和本地历史报告的使用方式。
+
+编辑器连接已启动的 Run，不启动新 Run、不恢复 checkpoint，也不将修改后的草稿
+应用到正在运行的冻结定义。

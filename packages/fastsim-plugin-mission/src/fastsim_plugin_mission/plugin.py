@@ -6,18 +6,22 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import tempfile
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from typing import Protocol, TypeVar, cast
+from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from fastsim.api.checkpoint import (
@@ -56,7 +60,16 @@ from fastsim.api.scenario import (
     ScenarioReadService,
     ScenarioSection,
 )
-from fastsim.api.scene import AttachmentState, Pose, SceneStateSnapshot
+from fastsim.api.scene import (
+    SCENE_QUERY_SERVICE_ID,
+    SCENE_QUERY_SERVICE_KEY,
+    AttachmentState,
+    Pose,
+    SceneQueryError,
+    SceneQueryService,
+    SceneStateSnapshot,
+    validate_scene_state_against,
+)
 from fastsim.api.scene_command import (
     SCENE_COMMAND_SERVICE_ID,
     SCENE_COMMAND_SERVICE_KEY,
@@ -70,12 +83,14 @@ from fastsim.api.services import (
     CONTROL_SERVICE_ID,
     CONTROL_TARGET_SERVICE_ID,
     EVENT_PUBLISH_SERVICE_ID,
+    OBSERVATION_SERVICE_ID,
     ControlCommandSpaceDescriptor,
     ControlTargetDescriptor,
     PublishedPluginEvent,
     ScopedControlService,
     ScopedControlSession,
     ScopedControlTargetService,
+    ScopedObservationService,
 )
 from fastsim.control import (
     ActuatorResource,
@@ -100,10 +115,14 @@ from fastsim.control import (
 from fastsim.plan import FrozenDict, ImmutableValue
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
 from fastsim.plugins.easy import (
+    CaptureTarget,
     PluginCapture,
     PluginClient,
     PluginControlStatus,
     PluginTargetView,
+)
+from fastsim.plugins.easy import (
+    ControlResult as PluginControlResult,
 )
 from fastsim.runtime import (
     FLUID_EMITTER_SERVICE_ID,
@@ -112,7 +131,7 @@ from fastsim.runtime import (
     Freshness,
 )
 
-from ._contract import PLUGIN_ID, PLUGIN_VERSION
+from ._contract import EVALUATION_PLUGIN_ID, PLUGIN_ID, PLUGIN_VERSION
 from ._fluid_overlay import (
     MissionVisualizationOverlayAdmission,
     MissionVisualizationOverlayTail,
@@ -123,11 +142,25 @@ from ._fluid_overlay import (
 from ._fluid_tail import MissionFluidAuthorization, MissionFluidTail, capture_fluid_source_evidence
 from ._thread_runner import run_one_shot_thread
 from .behavior import MissionBehaviorError, admit_behavior_task
+from .blueprint.admission import (
+    AdmittedBlueprint,
+    AdmittedExecutionUnit,
+    ExecutionUnit,
+    StandaloneMotionUnit,
+    admit_blueprint,
+)
+from .blueprint.compiler import compile_blueprint
+from .blueprint.control import ControlIdentity, MissionControlServer
+from .blueprint.model import BlueprintNode, CompiledBlueprint, thaw_value
+from .blueprint.runtime import BlueprintExecutionError, BlueprintRuntime
+from .blueprint.settings import BlueprintSettings
 from .curobo_artifacts import (
     CuroboCollisionArtifactEvidence,
     write_curobo_collision_artifact,
 )
 from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
+from .evaluation import EvaluationProgram
+from .evaluation_wait import SceneQueryEvaluationPort
 from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_png
 from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
 from .navigation_world import (
@@ -146,6 +179,7 @@ from .task.config.enums import ActionType
 from .task.config.models import ActionConfig
 from .task.effects import (
     ConfiguredFluidEffect,
+    FluidEffectExecutionError,
     FluidEffectPlan,
     FluidEffectRenderer,
     FluidEmitterPort,
@@ -467,6 +501,25 @@ class _CapturedMotionOutcome:
     control_observation: ControlObservationRef | None
     postprocess_payload: Mapping[str, object] | None = None
     selected_pose_candidate: str | None = None
+
+
+class _CapturedControlError(PluginContractError):
+    """Keep public failure identity while retaining the ordered Task exception contract."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+    @classmethod
+    def from_result(cls, result: PluginControlResult, message: str) -> _CapturedControlError:
+        if result.status is PluginControlStatus.RESET_DURING_PLAN:
+            code = "GENERATION_CHANGED"
+        elif result.chunk_id is not None and result.raw.terminal is None:
+            # A chunk identity without a terminal receipt cannot prove settlement.
+            code = "CONTROL_SETTLEMENT_UNKNOWN"
+        else:
+            code = result.status.value if isinstance(result.status, PluginControlStatus) else "MOTION_EXECUTION_FAILED"
+        return cls(code, message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -964,18 +1017,44 @@ def _release_configured_fluid_emitters(owner: object, keys: Iterable[tuple[str, 
                 del _CONFIGURED_FLUID_CLAIMS[key]
 
 
+def _program_units(task: AdmittedTask | AdmittedBlueprint) -> tuple[ExecutionUnit, ...]:
+    """Static capability inventory; Blueprint control flow remains in its runtime."""
+
+    return task.units if isinstance(task, AdmittedBlueprint) else task.task.actions
+
+
+def _blueprint_requires_tick_notifications(blueprint: CompiledBlueprint) -> bool:
+    """Require tick authority for continuous coverage in callable graphs."""
+
+    pending = [blueprint]
+    called: set[str] = set()
+    while pending:
+        graph = pending.pop()
+        for node in graph.nodes.values():
+            if node.kind == "evaluation" and node.config.get("mode") == "maintain":
+                return True
+            if node.kind in {"wait", "evaluation"} and cast(int, node.config.get("stable_ticks", 1)) > 1:
+                return True
+            if node.kind == "subgraph":
+                graph_id = cast(str, node.config["graph"])
+                if graph_id not in called:
+                    called.add(graph_id)
+                    pending.append(blueprint.subgraphs[graph_id])
+    return False
+
+
 class MissionPlugin:
-    """Execute one admitted ``scenario.behavior.task`` as ordered direct Motions."""
+    """Execute an admitted Action list or structured Blueprint through public services."""
 
     def __init__(self, binding: PluginBinding) -> None:
         if not isinstance(binding, PluginBinding):
             raise PluginContractError("FastSim Mission requires a canonical PluginBinding")
-        if (binding.plugin_id, binding.plugin_version, binding.role) != (
-            PLUGIN_ID,
-            PLUGIN_VERSION,
-            "control_producer",
-        ):
+        expected_role = {PLUGIN_ID: "control_producer", EVALUATION_PLUGIN_ID: "data_consumer"}.get(binding.plugin_id)
+        if expected_role is None or (binding.plugin_version, binding.role) != (PLUGIN_VERSION, expected_role):
             raise PluginContractError("FastSim Mission binding differs from its component contract")
+        self._evaluation_only = binding.plugin_id == EVALUATION_PLUGIN_ID
+        if self._evaluation_only and set(binding.config) - {"blueprint"}:
+            raise PluginContractError("read-only Mission accepts only blueprint runtime settings")
         duration_s = _number_config(binding.config.get("motion_duration_s", 0.1), "motion_duration_s", maximum=60.0)
         timeout_s = _number_config(
             binding.config.get("motion_timeout_s", 30.0),
@@ -995,19 +1074,32 @@ class MissionPlugin:
                 "world_capture.enabled: true"
             )
         self._binding = binding
+        self._blueprint_settings = BlueprintSettings.from_document(binding.config.get("blueprint"))
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
         self._solver_configuration = solver_configuration
         self._world_capture = world_capture
         self._checkpoint_config = checkpoint_config
         self._postprocess = postprocess
-        self._capture_geometry = world_capture.geometry
+        self._direct_capture_geometry = world_capture.geometry
         self._run_id: str | None = None
         self._plan_digest: str | None = None
         self._navigation_debug_root: Path | None = None
         self._state = MissionPluginState.CREATED
         self._execution_state = MissionExecutionState.IDLE
-        self._task: AdmittedTask | None = None
+        self._task: AdmittedTask | AdmittedBlueprint | None = None
+        self._blueprint: BlueprintRuntime | None = None
+        self._evaluation: SceneQueryEvaluationPort | None = None
+        self._blueprint_scene_query: SceneQueryService | None = None
+        self._blueprint_generation: int | None = None
+        self._legacy_evaluation_finished = False
+        self._blueprint_control: MissionControlServer | None = None
+        self._blueprint_directory: Path | None = None
+        self._blueprint_actions_completed = 0
+        self._blueprint_motions_completed = 0
+        self._blueprint_used_emitters: set[str] = set()
+        self._blueprint_unsettled: set[str] = set()
+        self._invocation_context: ContextVar[str | None] = ContextVar("mission_invocation", default=None)
         self._control: ScopedControlService | None = None
         self._planning: PlanningCaptureService | None = None
         self._scene_command: _SceneCommandExecutor | None = None
@@ -1028,6 +1120,7 @@ class MissionPlugin:
         self._resume_checkpoint_id: str | None = None
         self._resume_checkpoint_boundary: tuple[_CheckpointBoundary, int] | None = None
         self._resume_motion_count = 0
+        self._motion_ordinal = 0
         self._navigation_groups: dict[str, str] = {}
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._arm_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
@@ -1096,16 +1189,63 @@ class MissionPlugin:
         behavior = scenario.get(ScenarioSection.BEHAVIOR)
         if type(scene) is not FrozenDict or type(behavior) is not FrozenDict:
             raise PluginContractError("FastSim Mission requires locked scene and behavior mappings")
-        admitted = admit_behavior_task(behavior, task_name=self._binding.instance)
-        match admitted:
-            case TaskErr(error):
-                self._raise_behavior_error(error)
-            case TaskOk(task):
-                pass
+        evaluation_document = scenario.get(ScenarioSection.EVALUATION)
+        evaluation_program = (
+            None if evaluation_document is None else EvaluationProgram.from_document(thaw_value(evaluation_document))
+        )
+        task: AdmittedTask | AdmittedBlueprint
+        if isinstance(behavior.get("task"), Mapping):
+            if set(behavior) != {"task"}:
+                raise PluginContractError("Blueprint behavior must contain exactly the task field")
+            descriptors = {} if evaluation_program is None else {
+                key: {
+                    "value_type": "boolean" if spec.kind == "attachment" else "number",
+                    "has_score": spec.score is not None,
+                    "has_pass": spec.kind == "attachment" or spec.tolerance is not None,
+                }
+                for key, spec in evaluation_program.metrics.items()
+            }
+            compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
+            if self._evaluation_only and compiled.leaves:
+                raise PluginContractError("read-only Mission cannot admit Action or Motion execution")
+            task = admit_blueprint(compiled)
+        else:
+            if self._evaluation_only:
+                raise PluginContractError("read-only Mission requires a Blueprint graph")
+            admitted = admit_behavior_task(behavior, task_name=self._binding.instance)
+            match admitted:
+                case TaskErr(error):
+                    self._raise_behavior_error(error)
+                case TaskOk(legacy_task):
+                    task = legacy_task
+        if evaluation_program is not None:
+            scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
+            if not isinstance(scene_query, SceneQueryService) or scene_query.service_id != SCENE_QUERY_SERVICE_ID:
+                raise PluginContractError("scene.query has an incompatible public contract")
+            requires_ticks = (
+                isinstance(task, AdmittedBlueprint) and _blueprint_requires_tick_notifications(task.blueprint)
+            )
+            observations = context.services.require("observations") if requires_ticks else None
+            if observations is not None and (
+                not isinstance(observations, ScopedObservationService)
+                or observations.service_id != OBSERVATION_SERVICE_ID
+            ):
+                raise PluginContractError("observations has an incompatible public contract")
+            self._evaluation = SceneQueryEvaluationPort(
+                evaluation_program, scene_query, observations=observations, expected_run_id=context.run_id,
+            )
+        if isinstance(task, AdmittedBlueprint) and task.units:
+            direct_scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
+            if (
+                not isinstance(direct_scene_query, SceneQueryService)
+                or direct_scene_query.service_id != SCENE_QUERY_SERVICE_ID
+            ):
+                raise PluginContractError("Blueprint physical execution requires the public scene.query contract")
+            self._blueprint_scene_query = direct_scene_query
         attachment_aliases = self._task_attachment_aliases(task)
         has_physical_attachment = any(
             isinstance(motion, PhysicalAttachmentMotion)
-            for action in task.task.actions
+            for action in _program_units(task)
             for motion in action.motion_list
         )
         attachment_entity_ids = self._resolve_attachment_entity_ids(scene, attachment_aliases)
@@ -1121,7 +1261,8 @@ class MissionPlugin:
         fluid_source_aliases = self._task_fluid_source_aliases(task)
         fluid_source_entity_ids = self._resolve_fluid_source_entity_ids(scene, fluid_source_aliases)
         fluid_motions = tuple(
-            motion for action in task.task.actions for motion in action.motion_list if isinstance(motion, FluidMotion)
+            motion for action in _program_units(task)
+            for motion in action.motion_list if isinstance(motion, FluidMotion)
         )
         uses_particle_emitter = any(
             motion.effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER for motion in fluid_motions
@@ -1132,7 +1273,7 @@ class MissionPlugin:
         configured_fluid_plans: dict[tuple[int, str], FluidEffectPlan] = {}
         overlay_admissions: dict[tuple[int, str], MissionVisualizationOverlayAdmission] = {}
         configured_emitter_actions: dict[str, str] = {}
-        for action_ordinal, action in enumerate(task.task.actions, start=1):
+        for action_ordinal, action in enumerate(_program_units(task), start=1):
             for motion in action.motion_list:
                 if not isinstance(motion, FluidMotion):
                     continue
@@ -1213,18 +1354,23 @@ class MissionPlugin:
         capture_enabled = (
             self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(fluid_motions)
         )
-        capture_geometry = (
-            self._world_capture.geometry
-            or bool(navigation_profiles)
-            or bool(curobo_arm_profiles)
-            or bool(attachment_aliases)
-        )
-        targets = context.services.require("control.targets")
-        if not isinstance(targets, ScopedControlTargetService) or targets.service_id != CONTROL_TARGET_SERVICE_ID:
-            raise PluginContractError("control.targets has an incompatible public contract")
-        control = context.services.require("control")
-        if not isinstance(control, ScopedControlService) or control.service_id != CONTROL_SERVICE_ID:
-            raise PluginContractError("control has an incompatible public contract")
+        targets: ScopedControlTargetService | None = None
+        control: ScopedControlService | None = None
+        if not self._evaluation_only:
+            required_targets = context.services.require("control.targets")
+            if (
+                not isinstance(required_targets, ScopedControlTargetService)
+                or required_targets.service_id != CONTROL_TARGET_SERVICE_ID
+            ):
+                raise PluginContractError("control.targets has an incompatible public contract")
+            targets = required_targets
+            required_control = context.services.require("control")
+            if (
+                not isinstance(required_control, ScopedControlService)
+                or required_control.service_id != CONTROL_SERVICE_ID
+            ):
+                raise PluginContractError("control has an incompatible public contract")
+            control = required_control
         fluid_emitters = context.services.require(FLUID_EMITTER_SERVICE_KEY) if uses_particle_emitter else None
         if fluid_emitters is not None and (
             getattr(fluid_emitters, "service_id", None) != FLUID_EMITTER_SERVICE_ID
@@ -1325,15 +1471,16 @@ class MissionPlugin:
             )
         else:
             resume_boundary = None
-        self._navigation_groups, self._targets = self._preflight_targets(
-            task,
-            targets,
-            scene,
-            require_locked_positions=not capture_enabled,
-        )
+        if targets is not None:
+            self._navigation_groups, self._targets = self._preflight_targets(
+                task, targets, scene,
+                require_locked_positions=not capture_enabled and not isinstance(task, AdmittedBlueprint),
+            )
         solver_session = self._prepare_solver_session(task)
         if solver_session is not None:
             try:
+                if targets is None:
+                    raise PluginContractError("solver execution requires control targets")
                 self._validate_arm_solver_targets(task, solver_session, targets)
             except BaseException:
                 solver_session.close()
@@ -1348,7 +1495,7 @@ class MissionPlugin:
                     "Mission live planning requires the public planning.capture, control, and control.targets services"
                 ) from error
         self._solver_session = solver_session
-        self._capture_geometry = capture_geometry
+        self._direct_capture_geometry = self._world_capture.geometry
         self._run_id = context.run_id
         self._plan_digest = context.plan_digest
         if navigation_profiles:
@@ -1404,11 +1551,33 @@ class MissionPlugin:
         self._resume_checkpoint_boundary = resume_boundary
         self._resume_motion_count = resume_motion_count
         self._curobo_attachment_selections = resumed_curobo_attachments
+        if isinstance(task, AdmittedBlueprint):
+            if self._blueprint_settings.require_evaluation_pass and (
+                evaluation_program is None or not evaluation_program.report_enabled
+                or not evaluation_program.aggregate.require_pass
+            ):
+                raise PluginContractError("require_evaluation_pass requires explicit aggregate pass criteria")
+            execution_id = uuid4().hex
+            self._blueprint_directory = (
+                self._blueprint_settings.artifact_directory
+                or Path(tempfile.gettempdir()) / "fastsim-mission"
+            ) / execution_id
+            self._blueprint = BlueprintRuntime(
+                task.blueprint, _BlueprintDriver(self, task),
+                ControlIdentity(context.run_id, self._binding.instance, context.plan_digest,
+                                task.blueprint.digest, execution_id),
+                evaluation=self._evaluation, inputs=self._blueprint_settings.inputs,
+                require_evaluation_pass=self._blueprint_settings.require_evaluation_pass,
+                on_event=self._publish_blueprint_event,
+            )
         self._state = MissionPluginState.PREPARED
         self._execution_state = MissionExecutionState.READY
 
     async def start(self) -> None:
-        if self._state is not MissionPluginState.PREPARED or self._task is None or self._control is None:
+        if (
+            self._state is not MissionPluginState.PREPARED or self._task is None
+            or (not self._evaluation_only and self._control is None)
+        ):
             raise PluginContractError("FastSim Mission start requires successful prepare")
         self._state = MissionPluginState.STARTED
         self._execution_state = MissionExecutionState.RUNNING
@@ -1417,15 +1586,22 @@ class MissionPlugin:
             name=f"fastsim-mission:{self._binding.instance}:task",
         )
 
-    def _checkpoint_actions(self, task: AdmittedTask) -> tuple[tuple[_CheckpointBoundary, int], ...]:
+    def _checkpoint_actions(
+        self, task: AdmittedTask | AdmittedBlueprint,
+    ) -> tuple[tuple[_CheckpointBoundary, int], ...]:
         config = self._checkpoint_config
         if config is None:
             return ()
+        if isinstance(task, AdmittedBlueprint):
+            raise PluginContractError(
+                "Blueprint checkpoints require a global quiescent boundary with matching graph state; "
+                "legacy before_action checkpoints cannot restore a Blueprint execution"
+            )
         resolved: list[tuple[_CheckpointBoundary, int]] = []
         for boundary in config.boundaries:
             matches = tuple(
                 ordinal
-                for ordinal, action in enumerate(task.task.actions, start=1)
+                for ordinal, action in enumerate(_program_units(task), start=1)
                 if action.name == boundary.before_action
             )
             if len(matches) != 1:
@@ -1469,13 +1645,13 @@ class MissionPlugin:
 
     @staticmethod
     def _resume_prefix_state(
-        task: AdmittedTask,
+        task: AdmittedTask | AdmittedBlueprint,
         checkpoint_action_ordinal: int,
         attachment_entity_ids: Mapping[str, str],
     ) -> tuple[int, dict[str, CuroboAttachmentSelection]]:
         motion_count = 0
         selections: dict[str, CuroboAttachmentSelection] = {}
-        for action_ordinal, action in enumerate(task.task.actions, start=1):
+        for action_ordinal, action in enumerate(_program_units(task), start=1):
             if action_ordinal >= checkpoint_action_ordinal:
                 break
             for motion in action.motion_list:
@@ -1529,12 +1705,12 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _navigation_solver_profiles(task: AdmittedTask) -> tuple[str, ...]:
+    def _navigation_solver_profiles(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
         return tuple(
             sorted(
                 {
                     motion.solver_profile
-                    for action in task.task.actions
+                    for action in _program_units(task)
                     for motion in action.motion_list
                     if isinstance(motion, NavigationMotion) and motion.solver_profile is not None
                 }
@@ -1542,9 +1718,9 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _solver_profile_roles(task: AdmittedTask) -> dict[str, TaskSolverRole]:
+    def _solver_profile_roles(task: AdmittedTask | AdmittedBlueprint) -> dict[str, TaskSolverRole]:
         roles: dict[str, TaskSolverRole] = {}
-        for action in task.task.actions:
+        for action in _program_units(task):
             for motion in action.motion_list:
                 profile = getattr(motion, "solver_profile", None)
                 if profile is None:
@@ -1558,12 +1734,12 @@ class MissionPlugin:
         return dict(sorted(roles.items()))
 
     @staticmethod
-    def _task_attachment_aliases(task: AdmittedTask) -> tuple[str, ...]:
+    def _task_attachment_aliases(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
         return tuple(
             sorted(
                 {
                     motion.object
-                    for action in task.task.actions
+                    for action in _program_units(task)
                     for motion in action.motion_list
                     if isinstance(
                         motion,
@@ -1574,9 +1750,9 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _task_pose_aliases(task: AdmittedTask) -> tuple[str, ...]:
+    def _task_pose_aliases(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
         aliases: set[str] = set()
-        for action in task.task.actions:
+        for action in _program_units(task):
             for motion in action.motion_list:
                 if not isinstance(motion, PoseMotion):
                     continue
@@ -1592,13 +1768,14 @@ class MissionPlugin:
 
     def _grasp_collision_entity_id(
         self,
-        action: ActionConfig,
+        action: ExecutionUnit,
         motion: MotionConfig,
     ) -> str | None:
         """Bind one object-framed grasp request to its frozen collision target."""
 
         if (
-            action.type not in {ActionType.ACQUIRE, ActionType.PICK}
+            not isinstance(action, ActionConfig)
+            or action.type not in {ActionType.ACQUIRE, ActionType.PICK}
             or not isinstance(motion, PoseMotion)
             or motion.name != "grasp"
         ):
@@ -1613,9 +1790,9 @@ class MissionPlugin:
         return pose_entity_id
 
     @staticmethod
-    def _task_fluid_source_aliases(task: AdmittedTask) -> tuple[str, ...]:
+    def _task_fluid_source_aliases(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
         aliases: set[str] = set()
-        for action in task.task.actions:
+        for action in _program_units(task):
             for motion in action.motion_list:
                 if not isinstance(motion, FluidMotion):
                     continue
@@ -1676,6 +1853,13 @@ class MissionPlugin:
             configured_plan = self._configured_fluid_plans.get((action_ordinal, motion_name))
             if configured_plan is None:
                 raise PluginContractError("Mission configured fluid effect lost its prepared admission")
+            if self._invocation_context.get() is not None:
+                if effect.emitter_id in self._blueprint_used_emitters:
+                    raise BlueprintExecutionError(
+                        "EFFECT_REPLAY_UNAVAILABLE",
+                        "a configured emitter is single-use within this execution; a retry cannot reset its counters",
+                    )
+                self._blueprint_used_emitters.add(effect.emitter_id)
             attachment = configured_plan.request.attachment
             source_entity_id = None if attachment is None else attachment.parent
             source_link_name = None if attachment is None else attachment.link_name
@@ -1685,6 +1869,13 @@ class MissionPlugin:
             tail = self._overlay_tail
             configured_plan = None
             overlay_admission = self._overlay_admissions.get((action_ordinal, motion_name))
+            invocation_id = self._invocation_context.get()
+            if invocation_id is not None and overlay_admission is not None:
+                overlay_admission = admit_visualization_overlay_effect(
+                    effect, action_name=action_name, action_ordinal=action_ordinal, motion_name=motion_name,
+                    operation_scope=f"{overlay_admission.plan.operation_id}:{invocation_id}",
+                    entity_aliases=self._fluid_source_entity_ids, timeout_s=self._motion_timeout_s,
+                )
             if (
                 overlay_admission is None
                 or overlay_admission.action_name != action_name
@@ -2469,7 +2660,7 @@ class MissionPlugin:
             if entry is None or entry.entity_id != command.entity_id or entry.link_id != scene_record.child_link_id:
                 raise PluginContractError("Mission attachment geometry IDs do not belong to the locked child entity")
 
-    def _prepare_solver_session(self, task: AdmittedTask) -> UniSolverSession | None:
+    def _prepare_solver_session(self, task: AdmittedTask | AdmittedBlueprint) -> UniSolverSession | None:
         profile_roles = self._solver_profile_roles(task)
         if not profile_roles:
             return None
@@ -2514,7 +2705,7 @@ class MissionPlugin:
 
     def _validate_arm_solver_targets(
         self,
-        task: AdmittedTask,
+        task: AdmittedTask | AdmittedBlueprint,
         session: UniSolverSession,
         targets: ScopedControlTargetService,
     ) -> None:
@@ -2536,12 +2727,15 @@ class MissionPlugin:
         profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         solver_by_key = {solver.key: solver for solver in self._solver_configuration.solvers}
-        for action in task.task.actions:
+        for action in _program_units(task):
             for motion in action.motion_list:
                 if isinstance(motion, CuroboAttachmentMotion):
                     solver_profile = motion.solver_profile
                     requested_group = None
-                elif isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
+                elif (
+                    isinstance(motion, (JointMotion, PoseMotion))
+                    and motion.solver_profile is not None
+                ):
                     solver_profile = motion.solver_profile
                     requested_group = motion.arm
                 else:
@@ -2670,7 +2864,7 @@ class MissionPlugin:
                     if planned_carrier:
                         planned_carrier_joints[key] = carrier_contract.joint_ids
                 validated.add(key)
-        for action in task.task.actions:
+        for action in _program_units(task):
             for motion in action.motion_list:
                 if not isinstance(motion, CuroboAttachmentMotion):
                     continue
@@ -2768,18 +2962,19 @@ class MissionPlugin:
 
     async def _run_task(
         self,
-        task: AdmittedTask,
-        control: ScopedControlService,
+        task: AdmittedTask | AdmittedBlueprint,
+        control: ScopedControlService | None,
     ) -> MissionExecutionSummary:
         try:
             self._publish(
                 "mission.started",
                 {
-                    "action_count": len(task.task.actions),
+                    "action_count": len(_program_units(task)),
                     "terminal_status": "running",
                 },
             )
             summary = await self._execute_task(task, control)
+            await self._evaluate_legacy_execution("succeeded")
             self._execution_state = MissionExecutionState.FINALIZING
             self._publish(
                 "mission.completed",
@@ -2802,6 +2997,10 @@ class MissionPlugin:
                 },
             )
         except asyncio.CancelledError as error:
+            try:
+                await self._evaluate_legacy_execution("cancelled")
+            except BaseException as evaluation_error:
+                error.add_note(f"terminal evaluation failed: {evaluation_error}")
             self._execution_state = MissionExecutionState.CANCELLED
             stop_reason = "cancelled" if self._stop_reason is None else self._stop_reason.value
             self._publish_execution_terminal(
@@ -2818,6 +3017,10 @@ class MissionPlugin:
             )
             raise
         except BaseException as error:
+            try:
+                await self._evaluate_legacy_execution("failed")
+            except BaseException as evaluation_error:
+                error.add_note(f"terminal evaluation failed: {evaluation_error}")
             self._execution_state = MissionExecutionState.FAILED
             self._publish_execution_terminal("mission.failed", "failed", error)
             self._request_completion_after_error(
@@ -2834,12 +3037,55 @@ class MissionPlugin:
         self._execution_state = MissionExecutionState.SUCCEEDED
         return summary
 
+    async def _evaluate_legacy_execution(self, execution_status: str) -> None:
+        if self._blueprint is not None or self._evaluation is None or self._legacy_evaluation_finished:
+            return
+        self._legacy_evaluation_finished = True
+        async with asyncio.timeout(self._motion_timeout_s):
+            report = await self._evaluation.report()
+        if report is None:
+            if self._blueprint_settings.require_evaluation_pass:
+                raise BlueprintExecutionError("EVALUATION_REQUIRED", "no final evaluation report was requested")
+            return
+        execution_id = uuid4().hex
+        directory = (
+            self._blueprint_settings.artifact_directory or Path(tempfile.gettempdir()) / "fastsim-mission"
+        ) / execution_id
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        destination = directory / "evaluation.json"
+        document = {
+            "schema": "mission-execution-evaluation/1", "execution_id": execution_id,
+            "run_id": self._run_id, "plan_digest": self._plan_digest, "plugin_instance": self._binding.instance,
+            "execution_status": execution_status, "evaluation": report.to_document(),
+            "evaluation_definition": self._evaluation.program.to_document(),
+        }
+        payload = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        with destination.open("xb") as stream:
+            os.chmod(destination, 0o600)
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        self._publish("mission.evaluation.report", {
+            "execution_id": execution_id, "execution_status": execution_status,
+            "score": report.score, "passed": report.passed, "validity": report.validity,
+            "path": str(destination), "byte_size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+        })
+        if self._blueprint_settings.require_evaluation_pass and report.passed is not True:
+            raise BlueprintExecutionError(
+                "EVALUATION_NOT_PASSED", "execution did not meet its required evaluation criteria"
+            )
+
     async def _execute_task(
         self,
-        task: AdmittedTask,
-        control: ScopedControlService,
+        task: AdmittedTask | AdmittedBlueprint,
+        control: ScopedControlService | None,
     ) -> MissionExecutionSummary:
+        if isinstance(task, AdmittedBlueprint):
+            return await self._execute_blueprint(control)
+        if control is None:
+            raise PluginContractError("Action execution requires an authorized control service")
         motion_count = self._resume_motion_count
+        self._motion_ordinal = motion_count
         start_action_ordinal = (
             self._resume_checkpoint_boundary[1]
             if self._resume_checkpoint_boundary is not None
@@ -2877,334 +3123,9 @@ class MissionPlugin:
                     ):
                         continue
                     await self._save_checkpoint_before_action(action, action_ordinal, boundary)
-                action_motion_count = 0
-                pose_binding_selections: dict[int, str] = {}
-                fluid_capture_group = (
-                    self._fluid_capture_group(action)
-                    if any(isinstance(motion, FluidMotion) for motion in action.motion_list)
-                    else None
-                )
-                self._publish(
-                    "mission.action.started",
-                    {
-                        "action": action.name,
-                        "robot": action.robot,
-                        "terminal_status": "running",
-                    },
-                )
-                for motion in action.motion_list:
-                    if not isinstance(
-                        motion,
-                        (
-                            FluidMotion,
-                            JointMotion,
-                            NavigationMotion,
-                            PoseMotion,
-                            PhysicalAttachmentMotion,
-                            CuroboAttachmentMotion,
-                        ),
-                    ):
-                        raise PluginContractError("admitted Mission Task contained an unsupported Motion")
-                    if isinstance(motion, FluidMotion):
-                        assert fluid_capture_group is not None
-                        group = fluid_capture_group
-                        target = self._targets.get((action.robot, group))
-                        if target is None:
-                            raise PluginContractError(
-                                f"Mission FluidMotion Action {action.name!r} lost its prepared "
-                                f"capture target {action.robot!r}/{group!r}"
-                            )
-                    elif isinstance(motion, CuroboAttachmentMotion):
-                        target = self._curobo_profile_targets[
-                            motion.solver_profile,
-                            action.robot,
-                        ]
-                    else:
-                        group = (
-                            motion.arm
-                            if isinstance(motion, (JointMotion, PoseMotion, PhysicalAttachmentMotion))
-                            else self._navigation_groups[action.robot]
-                        )
-                        target = self._targets[action.robot, group]
-                    pose_candidates: tuple[PoseEntry, ...] | None = None
-                    grasp_collision_entity_id = self._grasp_collision_entity_id(
-                        action,
-                        motion,
-                    )
-                    pose_binding_index: int | None = None
-                    if isinstance(motion, PoseMotion):
-                        admitted_candidates = task.candidates_for(action.name, motion.name)
-                        if isinstance(admitted_candidates, TaskErr):
-                            raise PluginContractError(admitted_candidates.error.message)
-                        pose_candidates = admitted_candidates.value
-                        binding = task.binding_for_motion(action.name, motion.name)
-                        if binding is not None:
-                            pose_binding_index = binding.index
-                            selected = pose_binding_selections.get(binding.index)
-                            allowed_names = (
-                                frozenset((selected,)) if selected is not None else frozenset(binding.candidate_names)
-                            )
-                            pose_candidates = tuple(
-                                candidate for candidate in pose_candidates if candidate.name in allowed_names
-                            )
-                            if not pose_candidates:
-                                qualifier = (
-                                    f"selected candidate {selected!r}"
-                                    if selected is not None
-                                    else "its admitted common candidates"
-                                )
-                                raise PluginContractError(f"Mission pose binding {binding.index} lost {qualifier}")
-                    ordinal = motion_count + 1
-                    self._publish(
-                        "mission.motion.started",
-                        {
-                            "ordinal": ordinal,
-                            "action": action.name,
-                            "motion": motion.name,
-                            "actor": target.actor,
-                            "entity_id": target.entity_id,
-                            "group": target.group,
-                        },
-                    )
-                    if isinstance(motion, FluidMotion):
-                        await self._execute_fluid_motion(
-                            action_name=action.name,
-                            action_ordinal=action_ordinal,
-                            motion_name=motion.name,
-                            motion_ordinal=ordinal,
-                            effect=motion.effect,
-                            target=target,
-                        )
-                        self._publish(
-                            "mission.motion.completed",
-                            {
-                                "ordinal": ordinal,
-                                "action": action.name,
-                                "motion": motion.name,
-                                "actor": target.actor,
-                                "entity_id": target.entity_id,
-                                "group": target.group,
-                                "terminal_status": "succeeded",
-                                "target_positions_sha256": _sha256_json(target.positions),
-                            },
-                        )
-                        motion_count += 1
-                        action_motion_count += 1
-                        self._execution_state = MissionExecutionState.RUNNING
-                        continue
-                    if isinstance(motion, PhysicalAttachmentMotion):
-                        await self._execute_physical_attachment_motion(
-                            action_name=action.name,
-                            motion=motion,
-                            target=target,
-                            ordinal=ordinal,
-                        )
-                        self._publish(
-                            "mission.motion.completed",
-                            {
-                                "ordinal": ordinal,
-                                "action": action.name,
-                                "motion": motion.name,
-                                "actor": target.actor,
-                                "entity_id": target.entity_id,
-                                "group": target.group,
-                                "terminal_status": "succeeded",
-                            },
-                        )
-                        motion_count += 1
-                        action_motion_count += 1
-                        self._execution_state = MissionExecutionState.RUNNING
-                        continue
-                    if isinstance(motion, CuroboAttachmentMotion):
-                        await self._execute_curobo_attachment_motion(
-                            action_name=action.name,
-                            motion=motion,
-                            target=target,
-                            ordinal=ordinal,
-                        )
-                        self._publish(
-                            "mission.motion.completed",
-                            {
-                                "ordinal": ordinal,
-                                "action": action.name,
-                                "motion": motion.name,
-                                "actor": target.actor,
-                                "entity_id": target.entity_id,
-                                "group": target.group,
-                                "terminal_status": "succeeded",
-                            },
-                        )
-                        motion_count += 1
-                        action_motion_count += 1
-                        self._execution_state = MissionExecutionState.RUNNING
-                        continue
-                    control_result: ChunkResult | None = None
-                    control_observation: ControlObservationRef | None = None
-                    solver_postprocess: Mapping[str, object] | None = None
-                    interval_s: float | None = None
-                    if self._client is not None:
-                        if pose_candidates is None:
-                            if grasp_collision_entity_id is None:
-                                captured_outcome = await self._submit_captured_motion(
-                                    self._client,
-                                    target=target,
-                                    motion=motion,
-                                    ordinal=ordinal,
-                                )
-                            else:
-                                captured_outcome = await self._submit_captured_motion(
-                                    self._client,
-                                    target=target,
-                                    motion=motion,
-                                    ordinal=ordinal,
-                                    grasp_collision_entity_id=(grasp_collision_entity_id),
-                                )
-                        else:
-                            if grasp_collision_entity_id is None:
-                                captured_outcome = await self._submit_captured_motion(
-                                    self._client,
-                                    target=target,
-                                    motion=motion,
-                                    ordinal=ordinal,
-                                    pose_candidates=pose_candidates,
-                                )
-                            else:
-                                captured_outcome = await self._submit_captured_motion(
-                                    self._client,
-                                    target=target,
-                                    motion=motion,
-                                    ordinal=ordinal,
-                                    pose_candidates=pose_candidates,
-                                    grasp_collision_entity_id=(grasp_collision_entity_id),
-                                )
-                        commanded_positions = captured_outcome.positions
-                        control_observation = captured_outcome.control_observation
-                        solver_postprocess = captured_outcome.postprocess_payload
-                        if isinstance(motion, PoseMotion):
-                            selected_candidate = captured_outcome.selected_pose_candidate
-                            if selected_candidate is None:
-                                raise PluginContractError(
-                                    f"Mission PoseMotion {motion.name!r} omitted its selected frozen candidate"
-                                )
-                            if pose_binding_index is not None:
-                                previous = pose_binding_selections.setdefault(
-                                    pose_binding_index,
-                                    selected_candidate,
-                                )
-                                if previous != selected_candidate:
-                                    raise PluginContractError(
-                                        f"Mission pose binding {pose_binding_index} changed candidate "
-                                        f"from {previous!r} to {selected_candidate!r}"
-                                    )
-                    else:
-                        assert session is not None
-                        if isinstance(motion, JointMotion):
-                            authored = dict(motion.joints)
-                            commanded_positions = tuple(
-                                authored.get(joint_id, current)
-                                for joint_id, current in zip(target.joint_ids, target.positions, strict=True)
-                            )
-                            path = (target.positions, commanded_positions)
-                        elif isinstance(motion, NavigationMotion):
-                            if motion.solver_profile is None:
-                                wrapped = self._navigation_joint_positions(target, motion)
-                                commanded_positions = self._continuous_navigation_joint_positions(
-                                    target.positions,
-                                    (wrapped,),
-                                )[0]
-                                path = (target.positions, commanded_positions)
-                            else:
-                                raise PluginContractError(
-                                    "profiled navigation requires a live collision-aware planning capture"
-                                )
-                        else:
-                            raise PluginContractError(
-                                "profiled PoseMotion requires a live collision-aware planning capture"
-                            )
-                        control_result = await self._submit_direct_joint_motion(
-                            session,
-                            target=target,
-                            path=path,
-                            ordinal=ordinal,
-                            motion_name=motion.name,
-                            interval_s=interval_s,
-                        )
-                    self._execution_state = MissionExecutionState.POSTPROCESSING
-                    self._publish(
-                        "mission.motion.postprocess.started",
-                        {
-                            "ordinal": ordinal,
-                            "action": action.name,
-                            "motion": motion.name,
-                            "actor": target.actor,
-                            "group": target.group,
-                        },
-                    )
-                    if self._client is None:
-                        assert control_result is not None
-                        positions, postprocess_payload = self._postprocess_direct_motion(
-                            control_result,
-                            target=target,
-                            commanded_positions=commanded_positions,
-                            motion_name=motion.name,
-                        )
-                    elif solver_postprocess is not None and control_observation is None:
-                        positions = commanded_positions
-                        postprocess_payload = dict(solver_postprocess)
-                    else:
-                        assert control_observation is not None
-                        positions, postprocess_payload = await self._postprocess_captured_motion(
-                            self._client,
-                            target=target,
-                            commanded_positions=commanded_positions,
-                            control_observation=control_observation,
-                            motion_name=motion.name,
-                        )
-                        if solver_postprocess is not None:
-                            postprocess_payload = {
-                                **solver_postprocess,
-                                **postprocess_payload,
-                            }
-                    self._publish(
-                        "mission.motion.postprocessed",
-                        {
-                            "ordinal": ordinal,
-                            "action": action.name,
-                            "motion": motion.name,
-                            "actor": target.actor,
-                            "entity_id": target.entity_id,
-                            "group": target.group,
-                            **postprocess_payload,
-                        },
-                    )
-                    self._publish(
-                        "mission.motion.completed",
-                        {
-                            "ordinal": ordinal,
-                            "action": action.name,
-                            "motion": motion.name,
-                            "actor": target.actor,
-                            "entity_id": target.entity_id,
-                            "group": target.group,
-                            "terminal_status": "succeeded",
-                            "target_positions_sha256": _sha256_json(positions),
-                        },
-                    )
-                    self._commit_target_positions(target, positions)
-                    motion_count += 1
-                    action_motion_count += 1
-                    self._execution_state = MissionExecutionState.RUNNING
-                self._publish(
-                    "mission.action.completed",
-                    {
-                        "action": action.name,
-                        "robot": action.robot,
-                        "motion_count": action_motion_count,
-                        "terminal_status": "succeeded",
-                    },
-                )
+                motion_count += await self._execute_action(task, action, action_ordinal)
             summary = MissionExecutionSummary(
-                len(task.task.actions),
+                len(_program_units(task)),
                 motion_count,
                 len(self._world_capture_evidence),
                 sum(len(item.resources) for item in self._world_capture_evidence),
@@ -3233,6 +3154,698 @@ class MissionPlugin:
                     cleanup_failure.add_note(f"additional Mission cleanup failure: {extra}")
                 raise cleanup_failure
         return summary
+
+    async def _execute_blueprint(self, control: ScopedControlService | None) -> MissionExecutionSummary:
+        runtime = self._blueprint
+        directory = self._blueprint_directory
+        if runtime is None or directory is None:
+            raise PluginContractError("Blueprint execution is missing its prepared runtime")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        primary: BaseException | None = None
+        outcome = None
+        try:
+            if isinstance(self._task, AdmittedBlueprint) and self._task.units:
+                if control is None:
+                    raise PluginContractError("physical Blueprint execution requires an authorized control service")
+                session = await control.open_session(self._motion_timeout_s)
+                self._session = session
+                self._heartbeat = asyncio.create_task(
+                    self._heartbeat_session(session), name=f"fastsim-mission:{self._binding.instance}:heartbeat"
+                )
+                context = await session.observe(self._motion_timeout_s)
+                self._blueprint_generation = context.generation
+                runtime.bind_generation(context.generation)
+            if self._blueprint_settings.control_enabled:
+                endpoint = MissionControlServer(runtime, directory / "control.sock")
+                await endpoint.start()
+                self._blueprint_control = endpoint
+                self._publish("mission.blueprint.control", {
+                    "identity": runtime.identity.to_dict(), "socket_path": str(directory / "control.sock"),
+                })
+            outcome = await runtime.run()
+        except BaseException as error:
+            primary = error
+        finally:
+            for cleanup in (
+                self._close_control_session, self._drain_retained_thread_tasks,
+                self._close_plugin_client, self._close_solver_session_async,
+            ):
+                try:
+                    await cleanup()
+                except BaseException as cleanup_error:
+                    if primary is None:
+                        primary = cleanup_error
+                    else:
+                        primary.add_note(f"additional Blueprint cleanup failure: {cleanup_error}")
+        if runtime.state in {"succeeded", "failed", "cancelled"}:
+            try:
+                self._write_blueprint_artifact(runtime, directory, finalization_error=primary)
+            except BaseException as artifact_error:
+                if primary is None:
+                    primary = artifact_error
+                else:
+                    primary.add_note(f"execution artifact persistence failed: {artifact_error}")
+        if primary is not None:
+            raise primary
+        if outcome is None:
+            raise PluginContractError("Blueprint runtime returned no outcome")
+        if outcome.status == "cancelled":
+            raise asyncio.CancelledError("Blueprint execution was cancelled")
+        if outcome.status != "succeeded":
+            raise BlueprintExecutionError(outcome.error_code, "Blueprint execution failed; see execution artifact")
+        return MissionExecutionSummary(
+            self._blueprint_actions_completed, self._blueprint_motions_completed,
+            len(self._world_capture_evidence), sum(len(item.resources) for item in self._world_capture_evidence),
+        )
+
+    def _write_blueprint_artifact(
+        self, runtime: BlueprintRuntime, directory: Path, *, finalization_error: BaseException | None = None,
+    ) -> None:
+        document = runtime.export_execution()
+        document["blueprint_definition"] = thaw_value(runtime.blueprint.document)
+        document["authored_inputs"] = thaw_value(self._blueprint_settings.inputs)
+        document["evaluation_definition"] = (
+            None if self._evaluation is None else self._evaluation.program.to_document()
+        )
+        document["mission_outcome"] = (
+            runtime.state if finalization_error is None
+            else "cancelled" if isinstance(finalization_error, asyncio.CancelledError) else "failed"
+        )
+        document["terminal_error"] = None if finalization_error is None else {
+            "type": type(finalization_error).__name__, "message": str(finalization_error)[:1024],
+        }
+        payload = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        temporary = directory / "execution.json.tmp"
+        destination = directory / "execution.json"
+        with temporary.open("xb") as stream:
+            os.chmod(temporary, 0o600)
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        self._publish("mission.blueprint.report", {
+            "identity": runtime.identity.to_dict(), "path": str(destination),
+            "sha256": hashlib.sha256(payload).hexdigest(), "byte_size": len(payload),
+            "execution_status": runtime.state,
+            "mission_outcome": document["mission_outcome"],
+            "evaluation": None if runtime.evaluation_report is None else {
+                "score": runtime.evaluation_report.score, "passed": runtime.evaluation_report.passed,
+                "validity": runtime.evaluation_report.validity,
+            },
+        })
+
+    def _publish_blueprint_event(self, event: Mapping[str, object]) -> None:
+        self._publish("mission.blueprint", event)
+
+    async def _execute_action(
+        self,
+        task: AdmittedTask | AdmittedExecutionUnit,
+        action: ExecutionUnit,
+        action_ordinal: int,
+    ) -> int:
+        """Execute one recipe in the run-owned session, with Action-local pose state."""
+
+        action_motion_count = 0
+        pose_binding_selections: dict[int, str] = {}
+        fluid_capture_group = (
+            self._fluid_capture_group(action)
+            if any(isinstance(motion, FluidMotion) for motion in action.motion_list)
+            else None
+        )
+        self._publish(
+            "mission.action.started",
+            {
+                "action": action.name,
+                "robot": action.robot,
+                "terminal_status": "running",
+            },
+        )
+        for motion in action.motion_list:
+            if self._blueprint is not None:
+                current_session = self._session
+                if current_session is None:
+                    raise BlueprintExecutionError("CONTROL_UNAVAILABLE", "physical execution has no owned session")
+                current = await current_session.observe(self._motion_timeout_s)
+                if current.generation != self._blueprint_generation:
+                    raise BlueprintExecutionError("GENERATION_CHANGED", "world generation changed during the execution")
+            if not isinstance(
+                motion,
+                (
+                    FluidMotion,
+                    JointMotion,
+                    NavigationMotion,
+                    PoseMotion,
+                    PhysicalAttachmentMotion,
+                    CuroboAttachmentMotion,
+                ),
+            ):
+                raise PluginContractError("admitted Mission Task contained an unsupported Motion")
+            if isinstance(motion, FluidMotion):
+                assert fluid_capture_group is not None
+                group = fluid_capture_group
+                target = self._targets.get((action.robot, group))
+                if target is None:
+                    raise PluginContractError(
+                        f"Mission FluidMotion Action {action.name!r} lost its prepared "
+                        f"capture target {action.robot!r}/{group!r}"
+                    )
+            elif isinstance(motion, CuroboAttachmentMotion):
+                target = self._curobo_profile_targets[
+                    motion.solver_profile,
+                    action.robot,
+                ]
+            else:
+                group = (
+                    motion.arm
+                    if isinstance(motion, (JointMotion, PoseMotion, PhysicalAttachmentMotion))
+                    else self._navigation_groups[action.robot]
+                )
+                target = self._targets[action.robot, group]
+            pose_candidates: tuple[PoseEntry, ...] | None = None
+            grasp_collision_entity_id = self._grasp_collision_entity_id(
+                action,
+                motion,
+            )
+            pose_binding_index: int | None = None
+            if isinstance(motion, PoseMotion):
+                admitted_candidates = task.candidates_for(action.name, motion.name)
+                if isinstance(admitted_candidates, TaskErr):
+                    raise PluginContractError(admitted_candidates.error.message)
+                pose_candidates = admitted_candidates.value
+                binding = task.binding_for_motion(action.name, motion.name)
+                if binding is not None:
+                    pose_binding_index = binding.index
+                    selected = pose_binding_selections.get(binding.index)
+                    allowed_names = (
+                        frozenset((selected,)) if selected is not None else frozenset(binding.candidate_names)
+                    )
+                    pose_candidates = tuple(
+                        candidate for candidate in pose_candidates if candidate.name in allowed_names
+                    )
+                    if not pose_candidates:
+                        qualifier = (
+                            f"selected candidate {selected!r}"
+                            if selected is not None
+                            else "its admitted common candidates"
+                        )
+                        raise PluginContractError(f"Mission pose binding {binding.index} lost {qualifier}")
+            self._motion_ordinal += 1
+            ordinal = self._motion_ordinal
+            self._publish(
+                "mission.motion.started",
+                {
+                    "ordinal": ordinal,
+                    "action": action.name,
+                    "motion": motion.name,
+                    "actor": target.actor,
+                    "entity_id": target.entity_id,
+                    "group": target.group,
+                },
+            )
+            if isinstance(motion, FluidMotion):
+                await self._execute_fluid_motion(
+                    action_name=action.name,
+                    action_ordinal=action_ordinal,
+                    motion_name=motion.name,
+                    motion_ordinal=ordinal,
+                    effect=motion.effect,
+                    target=target,
+                )
+                self._publish(
+                    "mission.motion.completed",
+                    {
+                        "ordinal": ordinal,
+                        "action": action.name,
+                        "motion": motion.name,
+                        "actor": target.actor,
+                        "entity_id": target.entity_id,
+                        "group": target.group,
+                        "terminal_status": "succeeded",
+                        "target_positions_sha256": _sha256_json(target.positions),
+                    },
+                )
+                action_motion_count += 1
+                self._execution_state = MissionExecutionState.RUNNING
+                continue
+            if isinstance(motion, PhysicalAttachmentMotion):
+                await self._execute_physical_attachment_motion(
+                    action_name=action.name,
+                    motion=motion,
+                    target=target,
+                    ordinal=ordinal,
+                )
+                self._publish(
+                    "mission.motion.completed",
+                    {
+                        "ordinal": ordinal,
+                        "action": action.name,
+                        "motion": motion.name,
+                        "actor": target.actor,
+                        "entity_id": target.entity_id,
+                        "group": target.group,
+                        "terminal_status": "succeeded",
+                    },
+                )
+                action_motion_count += 1
+                self._execution_state = MissionExecutionState.RUNNING
+                continue
+            if isinstance(motion, CuroboAttachmentMotion):
+                await self._execute_curobo_attachment_motion(
+                    action_name=action.name,
+                    motion=motion,
+                    target=target,
+                    ordinal=ordinal,
+                )
+                self._publish(
+                    "mission.motion.completed",
+                    {
+                        "ordinal": ordinal,
+                        "action": action.name,
+                        "motion": motion.name,
+                        "actor": target.actor,
+                        "entity_id": target.entity_id,
+                        "group": target.group,
+                        "terminal_status": "succeeded",
+                    },
+                )
+                action_motion_count += 1
+                self._execution_state = MissionExecutionState.RUNNING
+                continue
+            control_result: ChunkResult | None = None
+            control_observation: ControlObservationRef | None = None
+            solver_postprocess: Mapping[str, object] | None = None
+            interval_s: float | None = None
+            if self._client is not None:
+                if pose_candidates is None:
+                    if grasp_collision_entity_id is None:
+                        captured_outcome = await self._submit_captured_motion(
+                            self._client,
+                            target=target,
+                            motion=motion,
+                            ordinal=ordinal,
+                        )
+                    else:
+                        captured_outcome = await self._submit_captured_motion(
+                            self._client,
+                            target=target,
+                            motion=motion,
+                            ordinal=ordinal,
+                            grasp_collision_entity_id=(grasp_collision_entity_id),
+                        )
+                else:
+                    if grasp_collision_entity_id is None:
+                        captured_outcome = await self._submit_captured_motion(
+                            self._client,
+                            target=target,
+                            motion=motion,
+                            ordinal=ordinal,
+                            pose_candidates=pose_candidates,
+                        )
+                    else:
+                        captured_outcome = await self._submit_captured_motion(
+                            self._client,
+                            target=target,
+                            motion=motion,
+                            ordinal=ordinal,
+                            pose_candidates=pose_candidates,
+                            grasp_collision_entity_id=(grasp_collision_entity_id),
+                        )
+                commanded_positions = captured_outcome.positions
+                control_observation = captured_outcome.control_observation
+                solver_postprocess = captured_outcome.postprocess_payload
+                if isinstance(motion, PoseMotion):
+                    selected_candidate = captured_outcome.selected_pose_candidate
+                    if selected_candidate is None:
+                        raise PluginContractError(
+                            f"Mission PoseMotion {motion.name!r} omitted its selected frozen candidate"
+                        )
+                    if pose_binding_index is not None:
+                        previous = pose_binding_selections.setdefault(
+                            pose_binding_index,
+                            selected_candidate,
+                        )
+                        if previous != selected_candidate:
+                            raise PluginContractError(
+                                f"Mission pose binding {pose_binding_index} changed candidate "
+                                f"from {previous!r} to {selected_candidate!r}"
+                            )
+            else:
+                session = self._session
+                assert session is not None
+                if self._blueprint is not None:
+                    await self._refresh_blueprint_targets((target,))
+                if isinstance(motion, JointMotion):
+                    authored = dict(motion.joints)
+                    commanded_positions = tuple(
+                        authored.get(joint_id, current)
+                        for joint_id, current in zip(target.joint_ids, target.positions, strict=True)
+                    )
+                    path = (target.positions, commanded_positions)
+                elif isinstance(motion, NavigationMotion):
+                    if motion.solver_profile is None:
+                        wrapped = self._navigation_joint_positions(target, motion)
+                        commanded_positions = self._continuous_navigation_joint_positions(
+                            target.positions,
+                            (wrapped,),
+                        )[0]
+                        path = (target.positions, commanded_positions)
+                    else:
+                        raise PluginContractError(
+                            "profiled navigation requires a live collision-aware planning capture"
+                        )
+                else:
+                    raise PluginContractError(
+                        "profiled PoseMotion requires a live collision-aware planning capture"
+                    )
+                control_result = await self._submit_direct_joint_motion(
+                    session,
+                    target=target,
+                    path=path,
+                    ordinal=ordinal,
+                    motion_name=motion.name,
+                    interval_s=interval_s,
+                )
+            self._execution_state = MissionExecutionState.POSTPROCESSING
+            self._publish(
+                "mission.motion.postprocess.started",
+                {
+                    "ordinal": ordinal,
+                    "action": action.name,
+                    "motion": motion.name,
+                    "actor": target.actor,
+                    "group": target.group,
+                },
+            )
+            if self._client is None:
+                assert control_result is not None
+                positions, postprocess_payload = self._postprocess_direct_motion(
+                    control_result,
+                    target=target,
+                    commanded_positions=commanded_positions,
+                    motion_name=motion.name,
+                )
+            elif solver_postprocess is not None and control_observation is None:
+                positions = commanded_positions
+                postprocess_payload = dict(solver_postprocess)
+            else:
+                assert control_observation is not None
+                positions, postprocess_payload = await self._postprocess_captured_motion(
+                    self._client,
+                    target=target,
+                    commanded_positions=commanded_positions,
+                    control_observation=control_observation,
+                    motion_name=motion.name,
+                )
+                if solver_postprocess is not None:
+                    postprocess_payload = {
+                        **solver_postprocess,
+                        **postprocess_payload,
+                    }
+            self._publish(
+                "mission.motion.postprocessed",
+                {
+                    "ordinal": ordinal,
+                    "action": action.name,
+                    "motion": motion.name,
+                    "actor": target.actor,
+                    "entity_id": target.entity_id,
+                    "group": target.group,
+                    **postprocess_payload,
+                },
+            )
+            self._publish(
+                "mission.motion.completed",
+                {
+                    "ordinal": ordinal,
+                    "action": action.name,
+                    "motion": motion.name,
+                    "actor": target.actor,
+                    "entity_id": target.entity_id,
+                    "group": target.group,
+                    "terminal_status": "succeeded",
+                    "target_positions_sha256": _sha256_json(positions),
+                },
+            )
+            self._commit_target_positions(target, positions)
+            action_motion_count += 1
+            self._execution_state = MissionExecutionState.RUNNING
+        self._publish(
+            "mission.action.completed",
+            {
+                "action": action.name,
+                "robot": action.robot,
+                "motion_count": action_motion_count,
+                "terminal_status": "succeeded",
+            },
+        )
+        return action_motion_count
+
+    def _blueprint_motion_target(self, unit: ExecutionUnit, motion: MotionConfig) -> _MissionTargetState:
+        if isinstance(motion, CuroboAttachmentMotion):
+            return self._curobo_profile_targets[motion.solver_profile, unit.robot]
+        if isinstance(motion, FluidMotion):
+            group = self._fluid_capture_group(unit)
+        elif isinstance(motion, NavigationMotion):
+            group = self._navigation_groups[unit.robot]
+        else:
+            group = motion.arm
+        return self._targets[unit.robot, group]
+
+    async def _refresh_blueprint_targets(self, targets: tuple[_MissionTargetState, ...]) -> None:
+        """Read actual start joints after resource admission, including after cancellation."""
+
+        service = self._blueprint_scene_query
+        if service is None:
+            raise BlueprintExecutionError("STATE_UNAVAILABLE", "Blueprint direct controls require scene.query")
+        catalog = service.catalog()
+        state = service.state()
+        if not isinstance(state, SceneStateSnapshot) or state.run_id != self._run_id:
+            raise BlueprintExecutionError("STATE_IDENTITY_MISMATCH", "direct control start state has a different Run")
+        age_ns = time.monotonic_ns() - state.captured_monotonic_ns
+        if age_ns < 0 or age_ns > 250_000_000:
+            raise BlueprintExecutionError(
+                "STATE_STALE", "direct control start state must be current within 0.25 seconds"
+            )
+        if self._blueprint_generation is not None and self._blueprint_generation != state.generation:
+            raise BlueprintExecutionError("GENERATION_CHANGED", "a new world generation requires a new execution")
+        try:
+            validate_scene_state_against(catalog, state)
+        except (SceneQueryError, TypeError, ValueError) as error:
+            raise BlueprintExecutionError(
+                "STATE_LAYOUT_MISMATCH", "live articulation state differs from its exact scene catalog"
+            ) from error
+        self._blueprint_generation = state.generation
+        articulations = {item.entity_id: item for item in state.articulation_states}
+        descriptors = {item.entity_id: item for item in catalog.articulations}
+        projected: list[tuple[_MissionTargetState, tuple[float, ...]]] = []
+        for target in targets:
+            articulation = articulations.get(target.entity_id)
+            if articulation is None:
+                raise BlueprintExecutionError("STATE_UNAVAILABLE", f"missing live articulation {target.entity_id!r}")
+            descriptor = descriptors[target.entity_id]
+            values = dict(zip(articulation.joint_ids, articulation.positions, strict=True))
+            units = dict(zip(articulation.joint_ids, articulation.position_units, strict=True))
+            selected_positions: list[float] = []
+            # Control axes are authored joint names. Scene state uses opaque
+            # physical IDs, joined only through this entity's exact catalog.
+            for axis, unit in zip(target.joint_ids, target.position_units, strict=True):
+                matches = tuple(joint for joint in descriptor.joints if joint.authored_name == axis)
+                if len(matches) != 1 or units.get(matches[0].joint_id) != unit:
+                    raise BlueprintExecutionError(
+                        "STATE_LAYOUT_MISMATCH", "live joints do not uniquely match admitted axis names and SI units"
+                    )
+                selected_positions.append(values[matches[0].joint_id])
+            projected.append((target, tuple(selected_positions)))
+        for target, positions in projected:
+            self._commit_target_positions(target, positions)
+
+    def _blueprint_resources(self, entries: tuple[AdmittedExecutionUnit, ...]) -> tuple[str, ...]:
+        keys: set[str] = set()
+        for entry in entries:
+            for motion in entry.unit.motion_list:
+                target = self._blueprint_motion_target(entry.unit, motion)
+                keys.update(f"joint:{target.entity_id}:{axis}" for axis in target.joint_ids)
+                keys.add(f"group:{target.entity_id}:{target.group}")
+                profile = getattr(motion, "solver_profile", None)
+                if profile is not None:
+                    keys.add(f"solver:{profile}")
+                    profile_target = self._arm_profile_targets.get((profile, entry.unit.robot))
+                    if profile_target is not None:
+                        keys.update(f"joint:{profile_target.entity_id}:{axis}" for axis in profile_target.joint_ids)
+                        keys.add(f"group:{profile_target.entity_id}:{profile_target.group}")
+                    # All possible payloads are frozen by admission. A preceding
+                    # attachment node may change the current selection while
+                    # this invocation waits for its solver reservation.
+                    if self._task is not None:
+                        for candidate in _program_units(self._task):
+                            for attached in candidate.motion_list:
+                                if isinstance(attached, CuroboAttachmentMotion) and attached.solver_profile == profile:
+                                    keys.add(f"object:{self._attachment_entity_ids[attached.object]}")
+                if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
+                    keys.add(f"object:{self._attachment_entity_ids[motion.object]}")
+                if isinstance(motion, PoseMotion):
+                    aliases = {item.from_object for item in motion.target.trans if item.from_object is not None}
+                    if motion.target.pose.object is not None:
+                        aliases.add(motion.target.pose.object)
+                    keys.update(f"object:{self._pose_entity_ids[alias]}" for alias in aliases)
+                if isinstance(motion, FluidMotion):
+                    if isinstance(motion.effect, ConfiguredFluidEffect):
+                        keys.add(f"emitter:{motion.effect.emitter_id}")
+                    elif motion.effect.source.entity_alias is not None:
+                        keys.add(f"object:{self._fluid_source_entity_ids[motion.effect.source.entity_alias]}")
+        return tuple(sorted(keys))
+
+    async def _execute_blueprint_entries(
+        self, node: BlueprintNode, entries: tuple[AdmittedExecutionUnit, ...], invocation_id: str,
+    ) -> Mapping[str, object]:
+        token = self._invocation_context.set(invocation_id)
+        try:
+            if node.kind == "coordinated_motion":
+                result = await self._execute_coordinated_joint_motions(entries)
+                self._blueprint_motions_completed += len(entries)
+                return result
+            if len(entries) != 1:
+                raise BlueprintExecutionError(
+                    "INVALID_EXECUTION_UNIT", "an Action or Motion requires one admitted unit"
+                )
+            entry = entries[0]
+            count = await self._execute_action(entry, entry.unit, entry.ordinal)
+            self._blueprint_motions_completed += count
+            if isinstance(entry.unit, ActionConfig):
+                self._blueprint_actions_completed += 1
+            return {"motion_count": count}
+        except (PlanningCaptureError, SceneCommandError) as error:
+            raise BlueprintExecutionError(str(error.code), str(error)) from error
+        except ControlSessionError as error:
+            raise BlueprintExecutionError("CONTROL_SETTLEMENT_UNKNOWN", str(error)) from error
+        except ControlValidationError as error:
+            raise BlueprintExecutionError("CONTROL_REJECTED", str(error)) from error
+        except FluidEffectExecutionError as error:
+            code = (
+                "GENERATION_CHANGED" if error.code.value == "generation_changed"
+                else f"FLUID_{error.code.value.upper()}"
+            )
+            raise BlueprintExecutionError(code, str(error)) from error
+        except VisualizationOverlayExecutionError as error:
+            code = (
+                "RESOURCE_SETTLEMENT_UNKNOWN" if error.code.value == "cleanup_failure"
+                else f"OVERLAY_{error.code.value.upper()}"
+            )
+            raise BlueprintExecutionError(code, str(error)) from error
+        except _CapturedControlError as error:
+            raise BlueprintExecutionError(error.code, str(error)) from error
+        except PluginContractError as error:
+            raise BlueprintExecutionError("MOTION_EXECUTION_FAILED", str(error)) from error
+        finally:
+            self._invocation_context.reset(token)
+            if invocation_id in self._blueprint_unsettled:
+                raise BlueprintExecutionError(
+                    "RESOURCE_SETTLEMENT_UNKNOWN", "an effect did not prove settlement; stop this execution"
+                )
+
+    async def _execute_coordinated_joint_motions(
+        self, entries: tuple[AdmittedExecutionUnit, ...],
+    ) -> Mapping[str, object]:
+        session = self._session
+        if session is None or not 2 <= len(entries) <= 16:
+            raise BlueprintExecutionError(
+                "CAPABILITY_UNAVAILABLE", "coordinated control requires 2-16 prepared targets"
+            )
+        pairs: list[tuple[_MissionTargetState, JointMotion]] = []
+        claimed: set[str] = set()
+        for entry in entries:
+            motion = entry.unit.motion_list[0]
+            if not isinstance(motion, JointMotion) or motion.solver_profile is not None:
+                raise BlueprintExecutionError(
+                    "CAPABILITY_UNAVAILABLE", "coordinated control requires direct JointMotion"
+                )
+            resources = set(self._blueprint_resources((entry,)))
+            if claimed & resources:
+                raise BlueprintExecutionError("RESOURCE_CONFLICT", "coordinated members overlap physical resources")
+            claimed.update(resources)
+            pairs.append((self._blueprint_motion_target(entry.unit, motion), motion))
+        self._motion_ordinal += 1
+        ordinal = self._motion_ordinal
+        client = self._client
+        source: PluginCapture | None = None
+        targets: list[_MissionTargetState] = []
+        commanded: list[tuple[float, ...]] = []
+        tracks: list[ControlTrack] = []
+        try:
+            if client is not None:
+                source = await client.capture_many(
+                    tuple(CaptureTarget(target.actor, target.group) for target, _ in pairs),
+                    geometry=self._direct_capture_geometry, timeout=self._motion_timeout_s,
+                )
+                if (
+                    self._blueprint_generation is not None
+                    and source.view.planning.generation != self._blueprint_generation
+                ):
+                    raise BlueprintExecutionError(
+                        "GENERATION_CHANGED", "coordinated capture belongs to a new world generation"
+                    )
+            else:
+                await self._refresh_blueprint_targets(tuple(target for target, _ in pairs))
+            for index, (target, motion) in enumerate(pairs):
+                start = target.positions
+                if source is not None:
+                    live = source.view.target(target.actor, target.group)
+                    self._validate_captured_target(target, live)
+                    start = live.positions
+                authored = dict(motion.joints)
+                goal = tuple(authored.get(axis, current) for axis, current in zip(target.joint_ids, start, strict=True))
+                tracks.append(ControlTrack(
+                    track_id=f"mission-coordinated-{ordinal:08d}-{index:02d}",
+                    resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.group)),
+                    controller=ControllerId(target.controller_id),
+                    command_space=CommandSpaceId(target.command_space_id),
+                    frames=(ControlFrame(0.0, target.joint_ids, start, target.position_units),
+                            ControlFrame(self._motion_duration_s, target.joint_ids, goal, target.position_units)),
+                    interpolation=InterpolationMode.LINEAR,
+                ))
+                targets.append(target)
+                commanded.append(goal)
+            if source is not None:
+                assert client is not None
+                receipt = await client.control.physical_tracks(
+                    tuple(tracks), source=source,
+                    expected_motion_entities=tuple(sorted({t.entity_id for t in targets})),
+                    timeout=self._motion_timeout_s,
+                )
+                result = receipt.raw.terminal
+                if not receipt.ok or result is None:
+                    raise _CapturedControlError.from_result(receipt, receipt.message)
+                observation = self._require_controller_convergence(result, motion_name="coordinated_motion")
+                settled: list[tuple[float, ...]] = []
+                for target, goal in zip(targets, commanded, strict=True):
+                    positions, _ = await self._postprocess_captured_motion(
+                        client, target=target, commanded_positions=goal, control_observation=observation,
+                        motion_name="coordinated_motion",
+                    )
+                    settled.append(positions)
+            else:
+                context = await session.observe(self._motion_timeout_s)
+                if self._blueprint_generation is not None and context.generation != self._blueprint_generation:
+                    raise BlueprintExecutionError("GENERATION_CHANGED", "control authority differs from start state")
+                chunk = ControlChunk(
+                    run_id=context.run_id, chunk_id=f"mission-coordinated-chunk-{ordinal:08d}",
+                    session_id=session.session_id, generation=context.generation, dependency=context.dependency,
+                    observation=context.observation_ref, tracks=tuple(tracks),
+                    execution=ChunkExecutionPolicy(completion=CompletionPolicy.CONTROLLER_DONE),
+                    provenance=ControlProvenance(producer=PLUGIN_ID, producer_version=PLUGIN_VERSION,
+                                                 trace_id=f"mission-coordinated-{ordinal:08d}"),
+                )
+                result = await self._submit_owned_chunk(session, chunk)
+                self._require_controller_convergence(result, motion_name="coordinated_motion")
+                settled = [self._postprocess_direct_motion(
+                    result, target=target, commanded_positions=goal, motion_name="coordinated_motion",
+                )[0] for target, goal in zip(targets, commanded, strict=True)]
+            for target, positions in zip(targets, settled, strict=True):
+                self._commit_target_positions(target, positions)
+            return {"chunk_id": result.chunk_id, "started_tick": result.started_tick, "motion_count": len(entries)}
+        finally:
+            if source is not None:
+                await source.close()
 
     def _publish_execution_terminal(
         self,
@@ -3338,7 +3951,8 @@ class MissionPlugin:
                     grasp_collision_entity_id=grasp_collision_entity_id,
                 )
         except TimeoutError as error:
-            raise PluginContractError(
+            raise _CapturedControlError(
+                "CONTROL_SETTLEMENT_UNKNOWN",
                 f"Mission Motion {motion.name!r} exceeded its end-to-end motion_timeout_s={self._motion_timeout_s:g}"
             ) from error
 
@@ -3384,7 +3998,7 @@ class MissionPlugin:
             source = await client.capture(
                 target.actor,
                 target.group,
-                geometry=self._capture_geometry,
+                geometry=self._direct_capture_geometry,
                 timeout=self._motion_timeout_s,
             )
             try:
@@ -3418,22 +4032,20 @@ class MissionPlugin:
                     wait_until_settled=True,
                     timeout=self._motion_timeout_s,
                 )
-                if not result.ok and result.status is PluginControlStatus.CAPTURE_STALE:
-                    if attempt < _CAPTURE_STALE_RETRY_LIMIT:
-                        continue
-                    raise PluginContractError(
+                if not result.ok:
+                    failure = _CapturedControlError.from_result(
+                        result,
                         f"Mission Motion {motion.name!r} public capture/control failed with "
-                        f"{result.status.value}: {result.message}"
+                        f"{result.status}: {result.message}",
                     )
-                if not result.ok and not self._accepts_controller_settle_timeout(
-                    result.raw.terminal
-                ):
-                    status = (
-                        result.status.value if isinstance(result.status, PluginControlStatus) else str(result.status)
-                    )
-                    raise PluginContractError(
-                        f"Mission Motion {motion.name!r} public capture/control failed with {status}: {result.message}"
-                    )
+                    if failure.code in {"CONTROL_SETTLEMENT_UNKNOWN", "GENERATION_CHANGED"}:
+                        raise failure
+                    if result.status is PluginControlStatus.CAPTURE_STALE:
+                        if attempt < _CAPTURE_STALE_RETRY_LIMIT:
+                            continue
+                        raise failure
+                    if not self._accepts_controller_settle_timeout(result.raw.terminal):
+                        raise failure
                 control_observation = self._require_controller_convergence(
                     result.raw.terminal,
                     motion_name=motion.name,
@@ -3572,7 +4184,7 @@ class MissionPlugin:
                     self._plan_profiled_arm,
                     profile,
                     request,
-                    on_cancel=self._cancel_active_solver,
+                    on_cancel=partial(self._cancel_active_solver, profile),
                 )
                 trajectory = plan.trajectory
                 if plan.status is not PlanStatus.SUCCESS or trajectory is None:
@@ -3672,24 +4284,22 @@ class MissionPlugin:
                     wait_until_settled=True,
                     timeout=self._motion_timeout_s,
                 )
-                if not result.ok and result.status is PluginControlStatus.CAPTURE_STALE:
-                    if attempt < _CAPTURE_STALE_RETRY_LIMIT:
-                        continue
-                    raise PluginContractError(
+                if not result.ok:
+                    message = (
                         f"Mission Lula Motion {motion.name!r} capture/control remained stale: {result.message}"
+                        if result.status is PluginControlStatus.CAPTURE_STALE
+                        else f"Mission Lula Motion {motion.name!r} public control failed with "
+                        f"{result.status}: {result.message}"
                     )
-                if not result.ok and not self._accepts_controller_settle_timeout(
-                    result.raw.terminal
-                ):
-                    status = (
-                        result.status.value
-                        if isinstance(result.status, PluginControlStatus)
-                        else str(result.status)
-                    )
-                    raise PluginContractError(
-                        f"Mission Lula Motion {motion.name!r} public control failed with "
-                        f"{status}: {result.message}"
-                    )
+                    failure = _CapturedControlError.from_result(result, message)
+                    if failure.code in {"CONTROL_SETTLEMENT_UNKNOWN", "GENERATION_CHANGED"}:
+                        raise failure
+                    if result.status is PluginControlStatus.CAPTURE_STALE:
+                        if attempt < _CAPTURE_STALE_RETRY_LIMIT:
+                            continue
+                        raise failure
+                    if not self._accepts_controller_settle_timeout(result.raw.terminal):
+                        raise failure
                 control_observation = self._require_controller_convergence(
                     result.raw.terminal,
                     motion_name=motion.name,
@@ -4025,6 +4635,7 @@ class MissionPlugin:
             },
         )
 
+
     async def _submit_profiled_arm_bounded(
         self,
         *,
@@ -4205,7 +4816,7 @@ class MissionPlugin:
                     profile,
                     projection,
                     request,
-                    on_cancel=self._cancel_active_solver,
+                    on_cancel=partial(self._cancel_active_solver, profile),
                 )
                 sample = AlignmentSample(
                     f"{planning.capture_id}:{profile}:{ordinal:08d}:{attempt:04d}",
@@ -4230,7 +4841,7 @@ class MissionPlugin:
                         self._plan_profiled_arm,
                         profile,
                         request,
-                        on_cancel=self._cancel_active_solver,
+                        on_cancel=partial(self._cancel_active_solver, profile),
                     )
                 except BaseException as error:
                     try:
@@ -4367,7 +4978,9 @@ class MissionPlugin:
                     "planned_sim_tick": planning.publication.sim_tick,
                     "sim_tick": planning.publication.sim_tick,
                     "solver_profile": profile,
-                    "solver_operation": ("plan_to_pose" if isinstance(motion, PoseMotion) else "plan_to_joints"),
+                    "solver_operation": (
+                        "plan_to_pose" if isinstance(motion, PoseMotion) else "plan_to_joints"
+                    ),
                     "selected_pose_candidate": selected_pose_candidate,
                     "alignment_sample_id": sample.sample_id,
                     "alignment_disposition": report.disposition.value,
@@ -4490,10 +5103,7 @@ class MissionPlugin:
                     planning_submission=submission_handle,
                     motion_name=motion.name,
                 )
-                control_observation = self._require_controller_convergence(
-                    result,
-                    motion_name=motion.name,
-                )
+                control_observation = self._require_controller_convergence(result, motion_name=motion.name)
                 self._world_capture_evidence.append(evidence)
                 self._publish_curobo_capture_completed(
                     evidence,
@@ -7076,6 +7686,12 @@ class MissionPlugin:
                     await cancellation.async_result(self._motion_timeout_s)
             with suppress(Exception):
                 await submission.wait_result_async(self._motion_timeout_s)
+            if not submission.execution.done:
+                raise BlueprintExecutionError(
+                    "CONTROL_SETTLEMENT_UNKNOWN",
+                    f"control chunk {submission.execution.chunk_id!r} "
+                    "did not reach a terminal state after cancellation",
+                )
 
         drain_task = asyncio.create_task(drain())
         repeated_cancellation: asyncio.CancelledError | None = None
@@ -7338,7 +7954,7 @@ class MissionPlugin:
             solver_profile,
             world,
             request,
-            on_cancel=self._cancel_active_solver,
+            on_cancel=partial(self._cancel_active_solver, solver_profile),
         )
         if planning_error is not None:
             failed_path = NavigationPath(
@@ -7945,6 +8561,13 @@ class MissionPlugin:
         publisher = self._events
         if publisher is None:
             raise PluginContractError("Mission event publisher is unavailable")
+        invocation_id = self._invocation_context.get()
+        if invocation_id is not None:
+            if topic == "mission.liquid.settlement_unknown" or (
+                topic == "mission.attachment.settlement_unknown" and payload.get("status") == "not_settled"
+            ):
+                self._blueprint_unsettled.add(invocation_id)
+            payload = {**payload, "invocation_id": invocation_id}
         return publisher.publish(topic, payload)
 
     @staticmethod
@@ -7962,7 +8585,7 @@ class MissionPlugin:
         sample_geometry_resources: bool = True,
     ) -> MissionWorldCaptureEvidence:
         planning = source.view.planning
-        expected_profile = "collision-aware" if self._capture_geometry else "static"
+        expected_profile = "collision-aware" if self._direct_capture_geometry else "static"
         if planning.profile != expected_profile:
             raise PluginContractError(
                 f"public planning capture returned profile {planning.profile!r}, expected {expected_profile!r}"
@@ -7970,7 +8593,7 @@ class MissionPlugin:
         scene = planning.scene_state
         geometry = planning.geometry_transforms
         catalog = planning.geometry_catalog
-        if self._capture_geometry and (catalog is None or geometry is None):
+        if self._direct_capture_geometry and (catalog is None or geometry is None):
             raise PluginContractError("collision-aware planning capture omitted geometry catalog or transforms")
         sampled_refs = (
             self._sample_geometry_resource_refs(catalog, planning.geometry_resources)
@@ -8105,6 +8728,8 @@ class MissionPlugin:
         interval_s: float | None = None,
     ) -> ChunkResult:
         context = await session.observe(self._motion_timeout_s)
+        if self._blueprint_generation is not None and context.generation != self._blueprint_generation:
+            raise BlueprintExecutionError("GENERATION_CHANGED", "control authority differs from the live start state")
         axes = target.joint_ids
         if len(path) < 2:
             raise PluginContractError("Mission control path must contain at least two waypoints")
@@ -8137,9 +8762,7 @@ class MissionPlugin:
                 trace_id=f"mission-motion-{ordinal:08d}",
             ),
         )
-        submission = await session.submit(chunk)
-        await submission.wait_admitted_async(self._motion_timeout_s)
-        result = await submission.wait_result_async(self._motion_timeout_s)
+        result = await self._submit_owned_chunk(session, chunk)
         if (
             result.status is not ChunkStatus.SUCCEEDED
             and not self._accepts_controller_settle_timeout(result)
@@ -8150,6 +8773,48 @@ class MissionPlugin:
             )
         self._require_controller_convergence(result, motion_name=motion_name)
         return result
+
+    async def _submit_owned_chunk(
+        self,
+        session: ScopedControlSession,
+        chunk: ControlChunk,
+    ) -> ChunkResult:
+        """Retain an in-flight submit and drain only its chunk before returning."""
+
+        async def submit() -> ControlSubmission:
+            async with asyncio.timeout(self._motion_timeout_s):
+                return await session.submit(chunk)
+
+        submit_task = asyncio.create_task(submit())
+        try:
+            submission = await asyncio.shield(submit_task)
+        except asyncio.CancelledError as cancellation:
+            while not submit_task.done():
+                try:
+                    await asyncio.shield(submit_task)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            try:
+                submission = submit_task.result()
+            except BaseException as error:
+                raise BlueprintExecutionError(
+                    "CONTROL_SETTLEMENT_UNKNOWN",
+                    f"control submit did not return an ownership receipt: {error}",
+                ) from cancellation
+            await self._cancel_and_drain_submission(session, submission)
+            raise cancellation
+        except TimeoutError as error:
+            raise BlueprintExecutionError(
+                "CONTROL_SETTLEMENT_UNKNOWN", "control submit timed out without an ownership receipt"
+            ) from error
+        try:
+            await submission.wait_admitted_async(self._motion_timeout_s)
+            return await submission.wait_result_async(self._motion_timeout_s)
+        except BaseException:
+            await self._cancel_and_drain_submission(session, submission)
+            raise
 
     async def _heartbeat_session(self, session: ScopedControlSession) -> None:
         while True:
@@ -8243,11 +8908,11 @@ class MissionPlugin:
             case SolverOk():
                 pass
 
-    def _cancel_active_solver(self) -> None:
+    def _cancel_active_solver(self, profile: str | None = None) -> None:
         session = self._solver_session
         if session is None:
             return
-        match session.cancel_active():
+        match session.cancel_active(profile=profile):
             case SolverErr(error):
                 raise PluginContractError(f"failed to cancel Mission solver session: {error.message}")
             case SolverOk():
@@ -8284,6 +8949,7 @@ class MissionPlugin:
         failures: list[BaseException] = []
         for cleanup in (
             self._cancel_worker,
+            self._close_blueprint_control,
             self._close_control_session,
             self._drain_retained_thread_tasks,
             self._close_plugin_client,
@@ -8300,6 +8966,12 @@ class MissionPlugin:
                 primary.add_note(f"additional Mission cleanup failure: {extra}")
             raise primary
 
+    async def _close_blueprint_control(self) -> None:
+        endpoint = self._blueprint_control
+        if endpoint is not None:
+            await endpoint.close()
+            self._blueprint_control = None
+
     async def _release_configured_fluid_claims(self) -> None:
         keys = self._configured_fluid_claim_keys
         self._configured_fluid_claim_keys = ()
@@ -8310,10 +8982,17 @@ class MissionPlugin:
         raise PluginContractError(f"{error.code} at {error.path}: {error.message}")
 
     @staticmethod
-    def _fluid_capture_group(action: ActionConfig) -> str:
+    def _fluid_capture_group(action: ExecutionUnit) -> str:
         """Select the Action-local arm target used only to capture a fluid source."""
 
-        groups = {motion.arm for motion in action.motion_list if isinstance(motion, (JointMotion, PoseMotion))}
+        if isinstance(action, StandaloneMotionUnit):
+            if action.capture_group is None:
+                raise PluginContractError("standalone FluidMotion requires an explicit capture_group")
+            return action.capture_group
+        groups = {
+            motion.arm for motion in action.motion_list
+            if isinstance(motion, (JointMotion, PoseMotion))
+        }
         if len(groups) != 1:
             raise PluginContractError(
                 f"Mission FluidMotion Action {action.name!r} must have exactly one arm-bearing "
@@ -8323,7 +9002,7 @@ class MissionPlugin:
 
     @staticmethod
     def _preflight_targets(
-        task: AdmittedTask,
+        task: AdmittedTask | AdmittedBlueprint,
         targets: ScopedControlTargetService,
         scene: FrozenDict[str, ImmutableValue],
         *,
@@ -8333,7 +9012,7 @@ class MissionPlugin:
         scene_entities = MissionPlugin._index_scene_entities(scene)
         navigation_groups: dict[str, str] = {}
         used: dict[tuple[str, str], ControlTargetDescriptor] = {}
-        for action in task.task.actions:
+        for action in _program_units(task):
             action_joint_names: dict[tuple[str, str], frozenset[str]] = {}
             if any(isinstance(motion, FluidMotion) for motion in action.motion_list):
                 MissionPlugin._fluid_capture_group(action)
@@ -8369,6 +9048,14 @@ class MissionPlugin:
                     continue
 
                 if isinstance(motion, FluidMotion):
+                    if isinstance(action, StandaloneMotionUnit):
+                        group = MissionPlugin._fluid_capture_group(action)
+                        descriptor = available.get((action.robot, group))
+                        if descriptor is None:
+                            raise PluginContractError(
+                                f"Mission fluid capture target {action.robot!r}/{group!r} is outside the grant"
+                            )
+                        used[action.robot, group] = descriptor
                     continue
 
                 assert isinstance(motion, NavigationMotion)
@@ -8404,16 +9091,17 @@ class MissionPlugin:
                         f"Mission navigation target {action.robot!r} changed physical resource groups"
                     )
                 used[action.robot, descriptor.resource_group] = descriptor
-            try:
-                validate_action(
-                    action,
-                    path=f"$.actions.{action.name}",
-                    context=DefinitionValidationContext(action_joint_names),
-                )
-            except ConfigurationError as error:
-                raise PluginContractError(
-                    f"Mission Action {action.name!r} target capabilities failed validation: {error}"
-                ) from error
+            if isinstance(action, ActionConfig):
+                try:
+                    validate_action(
+                        action,
+                        path=f"$.actions.{action.name}",
+                        context=DefinitionValidationContext(action_joint_names),
+                    )
+                except ConfigurationError as error:
+                    raise PluginContractError(
+                        f"Mission Action {action.name!r} target capabilities failed validation: {error}"
+                    ) from error
         states = {
             key: MissionPlugin._initial_target_state(
                 scene_entities,
@@ -8674,6 +9362,23 @@ class MissionPlugin:
                 "must advertise exactly one joint.position@1 command space"
             )
         return matches[0]
+
+
+class _BlueprintDriver:
+    """Bind compiled nodes to the Mission's admitted public-service adapter."""
+
+    def __init__(self, plugin: MissionPlugin, program: AdmittedBlueprint) -> None:
+        self._plugin = plugin
+        self._program = program
+
+    def resources(self, node: BlueprintNode, config: Mapping[str, object]) -> tuple[str, ...]:
+        return self._plugin._blueprint_resources(self._program.for_node(node.scope[:1], node.id, config))
+
+    async def execute(
+        self, node: BlueprintNode, config: Mapping[str, object], invocation_id: str,
+    ) -> Mapping[str, object]:
+        entries = self._program.for_node(node.scope[:1], node.id, config)
+        return await self._plugin._execute_blueprint_entries(node, entries, invocation_id)
 
 
 __all__ = (

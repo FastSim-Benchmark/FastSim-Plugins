@@ -25,6 +25,7 @@ dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1", "types-P
 
 [project.entry-points."fastsim.plugins"]
 "fastsim.mission" = "fastsim_plugin_mission.factory:plugin_factory"
+"fastsim.mission-evaluation" = "fastsim_plugin_mission.factory:evaluation_plugin_factory"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastsim_plugin_mission"]

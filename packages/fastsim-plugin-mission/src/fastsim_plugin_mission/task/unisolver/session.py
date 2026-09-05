@@ -914,13 +914,22 @@ class UniSolverSession:
                         )
                     )
 
-    def cancel_active(self) -> Result[None, SolverSessionError]:
+    def cancel_active(self, *, profile: str | None = None) -> Result[None, SolverSessionError]:
+        """Cancel active work, optionally confined to one declared profile.
+
+        The profile selector keeps cancellation of an independently executing
+        Mission node from affecting another profile in the same session.
+        """
         with self._lock:
             if self._state is SolverSessionState.CLOSED:
                 return Ok(None)
             active_arm_keys = set(self._active_arm_plans)
+            if profile is not None:
+                active_arm_keys.intersection_update((profile,))
             self._cancelled_arm_plans.update(active_arm_keys)
             active_navigation_keys = set(self._active_navigation_plans)
+            if profile is not None:
+                active_navigation_keys.intersection_update((profile,))
             self._cancelled_navigation_plans.update(active_navigation_keys)
             first_error = (
                 _arm_cancellation_unavailable_error(active_arm_keys, operation="cancel_active")

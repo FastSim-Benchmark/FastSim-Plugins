@@ -32,7 +32,7 @@ semantics:
     scenario_inputs:
       scene: required
       behavior: required
-      evaluation: none
+      evaluation: optional
     services:
       required:
         - control
@@ -43,6 +43,8 @@ semantics:
         - service: checkpoint
           when: {path: checkpoint.enabled, equals: true}
       optional:
+        - scene.query
+        - observations
         - fluid.emitters
         - service: planning.capture
           when: {path: world_capture.enabled, equals: true}
@@ -56,6 +58,14 @@ semantics:
 config_schema:
   type: object
   properties:
+    blueprint:
+      type: object
+      properties:
+        inputs: {type: object}
+        require_evaluation_pass: {type: boolean}
+        control_enabled: {type: boolean}
+        artifact_directory: {type: string}
+      additionalProperties: false
     motion_duration_s:
       type: number
       exclusiveMinimum: 0

@@ -166,6 +166,77 @@ def _entries_digest(entries: tuple[PoseEntry, ...]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _admit_pose_motion(
+    motion: PoseMotion,
+    *,
+    action_name: str,
+    base_path: str | Path | None = None,
+    remote_loader: RemotePoseLoader | None = None,
+) -> AdmittedPoseSet:
+    """Freeze one PoseMotion independently of an Action recipe."""
+
+    if not isinstance(motion, PoseMotion):
+        raise AdmissionError("pose admission requires a PoseMotion")
+    if type(action_name) is not str or not action_name.strip():
+        raise AdmissionError("pose admission requires a non-empty execution unit name")
+    base = Path(base_path).resolve() if base_path is not None else None
+    load_remote = remote_loader or _default_remote_loader
+    pose = motion.target.pose
+    if pose.source is PoseSource.INLINE:
+        assert isinstance(pose.data, tuple)
+        entries = pose.data
+        origin = "<inline>"
+    elif pose.source is PoseSource.LOCAL:
+        assert isinstance(pose.data, str)
+        source_path = Path(pose.data).expanduser()
+        if not source_path.is_absolute():
+            if base is None:
+                raise AdmissionError(f"relative local pose path {pose.data!r} requires base_path")
+            source_path = base / source_path
+        source_path = source_path.resolve()
+        try:
+            local_payload = source_path.read_bytes()
+        except OSError as error:
+            raise AdmissionError(f"cannot read local pose source {source_path}: {error}") from error
+        origin = str(source_path)
+        entries = _parse_external_entries(local_payload, origin=origin)
+    else:
+        assert isinstance(pose.data, str)
+        origin = pose.data
+        try:
+            remote_payload = load_remote(origin)
+        except AdmissionError:
+            raise
+        except Exception as error:
+            raise AdmissionError(
+                f"cannot load remote pose source {origin}: {type(error).__name__}: {error}"
+            ) from error
+        entries = _parse_external_entries(remote_payload, origin=origin)
+    return AdmittedPoseSet(
+        action_name=action_name,
+        motion_name=motion.name,
+        source=pose.source,
+        origin=origin,
+        entries=entries,
+        sha256=_entries_digest(entries),
+    )
+
+
+def admit_pose_motion(
+    motion: PoseMotion,
+    *,
+    action_name: str,
+    base_path: str | Path | None = None,
+    remote_loader: RemotePoseLoader | None = None,
+) -> Result[AdmittedPoseSet, AdmissionError]:
+    """Freeze a standalone or recipe-owned PoseMotion through the same source boundary."""
+
+    try:
+        return Ok(_admit_pose_motion(motion, action_name=action_name, base_path=base_path, remote_loader=remote_loader))
+    except AdmissionError as error:
+        return Err(error)
+
+
 def _admit_task(
     task: TaskConfig,
     *,
@@ -175,58 +246,18 @@ def _admit_task(
     """Validate recipes and freeze every pose source without resolving frames."""
 
     validate_task(task)
-    base = Path(base_path).resolve() if base_path is not None else None
-    load_remote = remote_loader or _default_remote_loader
     pose_sets: list[AdmittedPoseSet] = []
 
     for action in task.actions:
         for motion in action.motion_list:
             if not isinstance(motion, PoseMotion):
                 continue
-            pose = motion.target.pose
-            if pose.source is PoseSource.INLINE:
-                assert isinstance(pose.data, tuple)
-                entries = pose.data
-                origin = "<inline>"
-            elif pose.source is PoseSource.LOCAL:
-                assert isinstance(pose.data, str)
-                source_path = Path(pose.data).expanduser()
-                if not source_path.is_absolute():
-                    if base is None:
-                        raise AdmissionError(
-                            f"relative local pose path {pose.data!r} requires base_path"
-                        )
-                    source_path = base / source_path
-                source_path = source_path.resolve()
-                try:
-                    local_payload = source_path.read_bytes()
-                except OSError as error:
-                    raise AdmissionError(
-                        f"cannot read local pose source {source_path}: {error}"
-                    ) from error
-                origin = str(source_path)
-                entries = _parse_external_entries(local_payload, origin=origin)
-            else:
-                assert isinstance(pose.data, str)
-                origin = pose.data
-                try:
-                    remote_payload = load_remote(origin)
-                except AdmissionError:
-                    raise
-                except Exception as error:
-                    raise AdmissionError(
-                        f"cannot load remote pose source {origin}: "
-                        f"{type(error).__name__}: {error}"
-                    ) from error
-                entries = _parse_external_entries(remote_payload, origin=origin)
             pose_sets.append(
-                AdmittedPoseSet(
+                _admit_pose_motion(
+                    motion,
                     action_name=action.name,
-                    motion_name=motion.name,
-                    source=pose.source,
-                    origin=origin,
-                    entries=entries,
-                    sha256=_entries_digest(entries),
+                    base_path=base_path,
+                    remote_loader=remote_loader,
                 )
             )
 

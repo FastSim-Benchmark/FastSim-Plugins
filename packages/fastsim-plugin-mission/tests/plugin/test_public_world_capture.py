@@ -212,6 +212,7 @@ class _ControlClient:
         return SimpleNamespace(
             ok=status is PluginControlStatus.SUCCEEDED,
             status=status,
+            chunk_id=f"control-{index}",
             message="control succeeded" if status is PluginControlStatus.SUCCEEDED else "capture reset",
             raw=SimpleNamespace(
                 terminal=SimpleNamespace(

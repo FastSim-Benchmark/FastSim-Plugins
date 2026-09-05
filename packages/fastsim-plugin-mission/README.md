@@ -2,6 +2,77 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+Mission Blueprint includes a versioned YAML compiler, structured scheduler,
+metric evaluation, a public-service execution adapter and a separately built
+[graphical editor](editor/README.md). The editor supports authoring, offline
+validation, conditional saves, debugging an existing Mission execution and local
+historical report inspection;
+it does not launch a new Run or restore a checkpoint.
+[V2 integration and native acceptance](docs/design/blueprint-v2-acceptance.md)
+records verified cases and their limits. See the [design and current schema](docs/design/blueprint.md)
+and [authoring examples](examples/blueprint/README.md).
+
+The `mission-blueprint/2` mapping at `scenario.behavior.task` gives Action,
+Motion and Evaluation independent nodes with success/failure outputs. Multiple
+edges from one output start concurrent branches. Explicit AND/OR joins combine
+branch outcomes; recovery belongs to its branch, and a losing OR branch is
+cancelled and drained before continuation. Bounded retry, loops and subgraphs
+remain available. See the [v2 execution contract](docs/design/blueprint-evaluation-control.md).
+
+`scenario.evaluation` independently declares a `mission-evaluation/2` metric
+catalog. Evaluation nodes select `check`, `await` or `maintain`; a final report
+is optional and explicitly selects its own metrics. Action/Motion execution
+success does not imply a passing assessment. A generic `ready_after` relation
+waits for monitor subscription readiness, while `stop_when` can end monitoring
+at a peer's logical completion. Exact physical completion boundaries are
+explicitly unavailable. Existing v1 graphs, v1 assessment and Action lists keep
+their previous meaning.
+
+For a graph containing only Evaluation and control flow, use
+`plugin://fastsim/mission-evaluation`. This entry shares the Mission runtime but
+has the `data_consumer` role and requires no control services, robot binding or
+control group. Its config accepts only `blueprint`; physical nodes are rejected
+before admission. The standard `plugin://fastsim/mission` entry remains the
+control producer for mixed graphs.
+
+Blueprint runtime settings live at `plugins.mission.config.blueprint`:
+
+```yaml
+blueprint:
+  inputs: {}
+  require_evaluation_pass: false
+  control_enabled: true
+```
+
+An optional `artifact_directory` selects an absolute, trusted output directory;
+otherwise Mission uses the system temporary directory. Each execution owns a
+new subdirectory, a local control socket and a final JSON report. The report event
+provides its path, digest and size. Socket requests carry the run, plugin, Plan,
+Blueprint and execution identities. Dispatch pause, stepping and cancellation
+do not rewrite the frozen YAML. Runtime data and editor layout are separate from
+the authoring document. Large values use digest-addressed references and bounded
+pages; terminal reports retain their value directory for offline inspection.
+
+Physical Blueprint nodes resolve resource conflicts using real entity/joint
+identities. Direct control reads current public scene state before each Motion,
+including after cancellation. Disjoint branches can execute concurrently;
+coordinated groups use one chunk with 2–16 direct JointMotion tracks. Planned
+coordinated groups remain unavailable. Independent planned motion retains strict
+world revalidation and may fail with stale evidence in a changing world.
+Configured particle emitters remain single-use within an execution; retry cannot
+reset emission counters. Unknown control/effect settlement ends the execution.
+Legacy `checkpoint.before_action` is rejected for a Blueprint because graph
+checkpoint restoration requires matching global physical and workflow state.
+
+Validate the authoring contract without opening a simulator:
+
+```bash
+conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/single-robot-parts.yaml --json
+```
+
+This command validates graph and metric semantics; it does not verify physical
+capabilities, assets, collision safety or the surrounding FastSim Run.
+
 FastSim Mission is an independently installable FastSim control-producer plugin.
 It discovers an immutable Scenario through FastSim's public `scenario.read`
 service, admits `scenario.behavior.task`, and submits bounded control through
@@ -78,9 +149,12 @@ After controller convergence, a second static capture verifies the final
 joints and becomes the next Motion's committed state. This opt-in setting does
 not select a solver and cannot disable the capture required by a profiled
 Motion.
+The presence of profiled navigation, cuRobo, or attachment Motions never upgrades
+an unrelated direct Motion to a collision-aware capture; only
+`world_capture.geometry` controls geometry on the direct path.
 
-For an iterative suffix workflow, Mission can persist one Runtime checkpoint at
-the idle boundary immediately before a named Action:
+For the existing Action-list entry, Mission can persist a Runtime checkpoint at
+the idle boundary immediately before a named Action to support suffix iteration:
 
 ```yaml
 plugins:
@@ -729,3 +803,16 @@ python -m build
 
 The metadata-only robot in `examples/` makes discovery and compilation
 reproducible; it is not a backend-loadable physical asset.
+
+## Blueprint editor
+
+The independent frontend in [`editor/`](editor/README.md) uses React Flow for
+the canvas, a YAML document layer for authoring edits, and the package's local
+HTTP bridge for validation, conditional saves and existing-execution debugging.
+Build it with Node/npm in `isaac6`, then serve `editor/dist` through the bridge's
+`--assets` option. The [editor guide](editor/README.md) covers workspace/run roots,
+the session URL, document/layout conflicts, public Mission control and local
+historical report files.
+
+The editor connects to an already launched Run. It does not launch a new Run,
+restore a checkpoint, or apply a changed draft to a running frozen definition.

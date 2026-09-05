@@ -1083,6 +1083,101 @@ def test_cancel_active_reaches_a_concurrent_navigation_plan() -> None:
     assert session.close() == Ok(None)
 
 
+def test_profile_cancellation_does_not_cancel_a_concurrent_navigation_sibling() -> None:
+    first, second = BlockingNavigationBackend(), BlockingNavigationBackend()
+    session = UniSolverSession(
+        (
+            SolverSpec("first", "fake_navigation", SolverRole.NAVIGATION, None),
+            SolverSpec("second", "fake_navigation", SolverRole.NAVIGATION, None),
+        ),
+        {"first": first, "second": second},
+    )
+    assert session.prepare() == Ok(None)
+    frame = FrameId("planning:test:robot:1")
+    costmap = NavigationCostmap(frame, ((0, 0), (0, 0)), 0.1, revision=4)
+    for profile in ("first", "second"):
+        assert session.apply_navigation_context(profile, NavigationPlanningContext(1, costmap)) == Ok(None)
+    request = NavigationPlanRequest(
+        start=NavigationPose2D(frame, 0.0, 0.0, 0.0),
+        goal=NavigationPose2D(frame, 1.0, 0.0, 0.0),
+        footprint=CircleFootprint(0.1), robot_revision=2, goal_revision=3,
+    )
+    outcomes: dict[str, object] = {}
+    threads = {
+        profile: Thread(target=lambda key=profile: outcomes.__setitem__(key, session.plan_navigation(key, request)),
+                        daemon=True)
+        for profile in ("first", "second")
+    }
+    for thread in threads.values():
+        thread.start()
+    try:
+        assert first.plan_started.wait(2.0)
+        assert second.plan_started.wait(2.0)
+        assert session.cancel_active(profile="first") == Ok(None)
+        threads["first"].join(2.0)
+        assert not threads["first"].is_alive()
+        assert threads["second"].is_alive()
+        assert second.cancel_calls == 0
+        assert not second.release_plan.is_set()
+        assert not first.closed and not second.closed
+        assert isinstance(outcomes["first"], Err)
+        assert outcomes["first"].error.backend_code == NavigationErrorCode.CANCELLED.value
+    finally:
+        first.release_plan.set()
+        second.release_plan.set()
+        for thread in threads.values():
+            thread.join(2.0)
+        assert session.close() == Ok(None)
+    assert isinstance(outcomes["second"], Ok)
+    assert all(not thread.is_alive() for thread in threads.values())
+
+
+def test_profile_arm_cancellation_discards_only_selected_plan_after_drain() -> None:
+    first, second = BlockingArmBackend(), BlockingArmBackend()
+    session = UniSolverSession(
+        (
+            SolverSpec("first", "fake_arm", SolverRole.ARM, None),
+            SolverSpec("second", "fake_arm", SolverRole.ARM, None),
+        ),
+        {"first": first, "second": second},
+    )
+    assert session.prepare() == Ok(None)
+    for profile in ("first", "second"):
+        assert session.apply_arm_context(profile, _arm_context()) == Ok(None)
+    state = _joint_state()
+    request = JointPlanRequest(start_state=state, goal_state=state)
+    outcomes: dict[str, object] = {}
+    threads = {
+        profile: Thread(target=lambda key=profile: outcomes.__setitem__(key, session.plan_to_joints(key, request)),
+                        daemon=True)
+        for profile in ("first", "second")
+    }
+    for thread in threads.values():
+        thread.start()
+    try:
+        assert first.plan_started.wait(2.0)
+        assert second.plan_started.wait(2.0)
+        cancellation = session.cancel_active(profile="first")
+        assert isinstance(cancellation, Err)
+        assert cancellation.error.backend_code == "arm_cancellation_unavailable"
+        assert all(thread.is_alive() for thread in threads.values())
+        second.release_plan.set()
+        threads["second"].join(2.0)
+        assert not threads["second"].is_alive()
+        assert isinstance(outcomes["second"], Ok)
+        assert outcomes["second"].value.status is PlanStatus.SUCCESS
+        assert threads["first"].is_alive()
+    finally:
+        first.release_plan.set()
+        second.release_plan.set()
+        for thread in threads.values():
+            thread.join(2.0)
+        assert session.close() == Ok(None)
+    assert isinstance(outcomes["first"], Err)
+    assert outcomes["first"].error.backend_code == "cancelled_after_drain"
+    assert all(not thread.is_alive() for thread in threads.values())
+
+
 def test_navigation_context_update_is_rejected_while_plan_is_active() -> None:
     navigation = BlockingNavigationBackend()
     session, request = _prepared_navigation_session(navigation)

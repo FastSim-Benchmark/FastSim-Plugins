@@ -14,6 +14,11 @@
 - [公共 API](interfaces/public-api.zh-CN.md)
 - [接入指南](interfaces/integration-guide.md)
 - [Mission Scenario 配置](reference/configuration.md)
+- [Blueprint 设计与当前语法](design/blueprint.zh-CN.md)
+- [Blueprint v2：独立 Evaluation 与统一执行图](design/blueprint-evaluation-control.zh-CN.md)
+- [Blueprint 图形编辑器](../editor/README.zh-CN.md)
+- [Blueprint 原生验收](design/blueprint-native-acceptance.zh-CN.md)
+- [Blueprint v2 集成与原生验收](design/blueprint-v2-acceptance.zh-CN.md)
 
 ## 目录结构
 

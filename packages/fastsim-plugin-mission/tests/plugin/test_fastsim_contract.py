@@ -482,7 +482,7 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
     assert manifest["semantics"]["plugin"]["scenario_inputs"] == {
         "scene": "required",
         "behavior": "required",
-        "evaluation": "none",
+        "evaluation": "optional",
     }
     services = manifest["semantics"]["plugin"]["services"]
     assert services["required"][:5] == [
@@ -497,6 +497,8 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "when": {"path": "checkpoint.enabled", "equals": True},
     }
     assert services["optional"] == [
+        "scene.query",
+        "observations",
         "fluid.emitters",
         {
             "service": "planning.capture",
@@ -1834,8 +1836,17 @@ class _ExecutionSubmission:
 
 
 class _BlockingExecutionSubmission(_ExecutionSubmission):
+    def __init__(self, chunk_id: str) -> None:
+        self.execution = SimpleNamespace(chunk_id=chunk_id, done=False)
+        self.cancelled = asyncio.Event()
+
     async def wait_result_async(self, _timeout=None):
-        await asyncio.Future()
+        await self.cancelled.wait()
+        return SimpleNamespace(status=ChunkStatus.CANCELLED)
+
+    def cancel(self) -> None:
+        self.execution.done = True
+        self.cancelled.set()
 
 
 class _ExecutionSession:
@@ -1889,9 +1900,23 @@ class _RemoteClosedExecutionSession(_ExecutionSession):
 
 
 class _BlockingExecutionSession(_ExecutionSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.submitted = asyncio.Event()
+        self.submissions = {}
+        self.cancelled_chunks = []
+
     async def submit(self, chunk):
         self.chunks.append(chunk)
-        return _BlockingExecutionSubmission()
+        submission = _BlockingExecutionSubmission(chunk.chunk_id)
+        self.submissions[chunk.chunk_id] = submission
+        self.submitted.set()
+        return submission
+
+    async def cancel(self, chunk_id, _timeout=None):
+        self.cancelled_chunks.append(chunk_id)
+        self.submissions[chunk_id].cancel()
+        return _ExecutionTicket()
 
 
 def test_start_executes_behavior_task_as_a_host_owned_worker() -> None:
@@ -2102,7 +2127,7 @@ def test_stop_cancels_an_inflight_motion_without_success_completion() -> None:
         plugin = plugin_factory().create(binding)
         await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
         await plugin.start()
-        await asyncio.sleep(0)
+        await asyncio.wait_for(session.submitted.wait(), timeout=1.0)
         await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
 
         topics = [topic for topic, _ in events.events]
@@ -2116,6 +2141,8 @@ def test_stop_cancels_an_inflight_motion_without_success_completion() -> None:
         assert plugin.execution_state is MissionExecutionState.CANCELLED
         assert plugin.state is MissionPluginState.STOPPED
         assert session.closed is True
+        assert session.cancelled_chunks == [session.chunks[0].chunk_id]
+        assert session.submissions[session.chunks[0].chunk_id].execution.done
         await plugin.close()
 
     asyncio.run(scenario())

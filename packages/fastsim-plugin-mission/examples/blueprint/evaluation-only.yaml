@@ -1,0 +1,54 @@
+# Existing v1 authoring fragment; no Action or Motion is dispatched.
+# Another system must move the scene. Entity IDs and targets are illustrative.
+# The current Mission plugin still requires its declared control services.
+scenario:
+  behavior:
+    task:
+      schema: mission-blueprint/1
+      name: evaluation-only
+      entry: inspect
+      limits: {timeout_s: 45, max_parallel: 2, max_activations: 10}
+      nodes:
+        inspect:
+          kind: sequence
+          children: [a, inspect_bc]
+        a:
+          kind: wait
+          metric_id: robot_at_target
+          timeout_s: 15
+        inspect_bc:
+          kind: parallel
+          branches: [b, c]
+          join: all
+        b:
+          kind: wait
+          metric_id: payload_at_target
+          timeout_s: 15
+        c:
+          kind: wait
+          metric_id: robot_slow
+          timeout_s: 15
+      outputs:
+        a_error: {from: {node: a, output: value}}
+        b_error: {from: {node: b, output: value}}
+        c_speed: {from: {node: c, output: value}}
+  evaluation:
+    schema: mission-evaluation/1
+    metrics:
+      robot_at_target:
+        kind: position_error
+        entity_id: robots.robot_a
+        target: [1.0, 0.0, 0.0]
+        tolerance: 0.02
+      payload_at_target:
+        kind: position_error
+        entity_id: objects.payload
+        target: [0.5, 0.0, 0.2]
+        tolerance: 0.02
+      robot_slow:
+        kind: linear_speed
+        entity_id: robots.robot_a
+        tolerance: 0.05
+    # v1 requires aggregate and resamples every declared metric at termination.
+    # These empty selectors request neither a final score nor an overall verdict.
+    aggregate: {weights: {}, require_pass: [], missing: error}
