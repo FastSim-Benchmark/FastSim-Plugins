@@ -9,6 +9,7 @@ are not complete FastSim Run files and have not been physically executed.
 | --- | --- |
 | `single-robot-parts.yaml` | One robot's left Action and right Motion in parallel; metric-driven branch, bounded recovery/retry, consecutive-tick wait, explicit graph outputs. |
 | `multiple-robots.yaml` | Two robots in parallel; payload position assessment, bounded corrective retry, direct joint coordinated group, attachment and joint scoring. |
+| `pose-path.yaml` | Standalone `pose_path` with three ordered world poses; a hypothetical hinge arc, requiring calibrated targets and a cuRobo profile. |
 | `evaluation-only.yaml` | Wait for A, then wait for B and C concurrently; no Action or Motion is dispatched. |
 | `evaluation-graph-v2.yaml` | Independent Evaluation nodes: await A, then B/C via two edges and an AND join; no final report. |
 | `monitored-motion-v2.yaml` | Concurrent Motion and Evaluation, explicit readiness and logical completion cutoff, AND failure branch, selected final report. |
@@ -18,10 +19,14 @@ Run the offline checks from the Mission package directory:
 ```bash
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/single-robot-parts.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/multiple-robots.yaml --json
+conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/pose-path.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-only.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-graph-v2.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/monitored-motion-v2.yaml --json
 ```
+
+The pose-path example is the Blueprint mapping itself; put it at `scenario.behavior.task`.
+See the [path contract](../../docs/reference/pose-path-motion.md) for solver and execution limits.
 
 The evaluation-only example requires another system to change the scene. A false
 predicate keeps its Wait running until fresh evidence passes or its finite timeout

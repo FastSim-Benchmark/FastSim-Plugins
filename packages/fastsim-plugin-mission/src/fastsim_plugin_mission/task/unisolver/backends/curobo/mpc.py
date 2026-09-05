@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 from fastsim_plugin_mission.task.unisolver.arm.types import (
@@ -50,12 +51,20 @@ class CuroboArmMpcSession:
         self._state_revision = request.current_state.revision
         self._seed_pending = None
         self._closed = False
+        self._v2 = bindings.scene_cls is not None
+        self._goal_buffer: Any = None
         current = backend._joint_state(
             request.current_state,
             bindings,
             realtime=True,
             expected_names=backend.plannable_joint_names,
         )
+        if self._v2:
+            if request.use_motion_gen_seed:
+                raise ValueError("cuRobo V2 MPC does not accept the V1 MotionGen seed contract")
+            solver.setup(current)
+            self._refresh_goal()
+            return
         if self._use_motion_gen_seed:
             self._seed_pending = self._motion_seed(
                 request.current_state,
@@ -72,7 +81,7 @@ class CuroboArmMpcSession:
                 goalset=False,
             ),
         )
-        self._goal_buffer: Any = solver.setup_solve_single(goal, num_seeds=1)
+        self._goal_buffer = solver.setup_solve_single(goal, num_seeds=1)
         solver.update_goal(self._goal_buffer)
 
     @property
@@ -156,6 +165,39 @@ class CuroboArmMpcSession:
                 realtime=True,
                 expected_names=self._backend.plannable_joint_names,
             )
+            if self._v2:
+                # Always solve against the supplied measured state. optimize_next_action
+                # may reuse buffered commands before consuming a changed goal/state.
+                result = self._solver.optimize_action_sequence(current)
+                feasible_value = getattr(result, "success", None)
+                if feasible_value is None:
+                    raise RuntimeError("cuRobo V2 MPC omitted its feasibility result")
+                feasible = bool(feasible_value.item())
+                self._state_revision = request.current_state.revision
+                if not feasible:
+                    return ArmMpcStepResult(feasible=False, command=None)
+                sequence = result.action_sequence
+                if sequence is None or sequence.position.ndim != 3 or sequence.position.shape[:2] != (1, 4):
+                    raise RuntimeError("cuRobo V2 MPC returned an invalid command window")
+                dt = float(result.action_dt)
+                if not math.isfinite(dt) or dt <= 0:
+                    raise RuntimeError("cuRobo V2 MPC omitted a valid command timestep")
+                commands = tuple(
+                    JointCommand(
+                        robot_id=self._robot_id, frame_id=self._frame_id, joint_names=self._joint_names,
+                        position=_action_values(
+                            sequence.position[:, index, :], sequence.joint_names, self._joint_names,
+                        ),
+                        velocity=(None if sequence.velocity is None else _action_values(
+                            sequence.velocity[:, index, :], sequence.joint_names, self._joint_names,
+                        )),
+                    )
+                    for index in range(sequence.position.shape[1])
+                )
+                return ArmMpcStepResult(
+                    feasible=True, command=commands[0], command_dt=dt, command_sequence=commands,
+                    diagnostics={"backend": "curobo_v2", "executed_prefix_commands": len(commands)},
+                )
             kwargs = {"max_attempts": self._backend.config.mpc_step_max_attempts}
             if self._seed_pending is not None:
                 kwargs["seed_traj"] = self._seed_pending
@@ -240,6 +282,14 @@ class CuroboArmMpcSession:
             )
 
     def _refresh_goal(self) -> None:
+        if self._v2:
+            goal = self._backend._goal_tool_pose(
+                (self._waypoints[self._index],), self._bindings,
+                self._robot_root, tuple(self._solver.tool_frames),
+            )
+            if not self._solver.update_goal_tool_poses(goal, run_ik=False):
+                raise RuntimeError("cuRobo V2 MPC rejected the waypoint goal")
+            return
         pose = self._backend._pose(
             (self._waypoints[self._index],),
             self._bindings,

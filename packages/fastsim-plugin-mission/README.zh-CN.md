@@ -9,6 +9,10 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 记录已验证用例及其范围。
 参见[设计与当前语法](docs/design/blueprint.zh-CN.md)和[编写示例](examples/blueprint/README.zh-CN.md)。
 
+Blueprint 独立 `PosePathMotion` 可在同一 cuRobo V2 MPC 会话内跟踪有序世界位姿。
+参见[契约与示例](docs/reference/pose-path-motion.zh-CN.md)及
+[V2 MPC 能力调研](docs/reference/curobo-v2-mpc.zh-CN.md)。
+
 `scenario.behavior.task` 中的 `mission-blueprint/2` 将 Action、Motion 和 Evaluation
 作为独立节点，统一提供成功/失败出口。同一出口连接多条边就并行启动多个分支，
 显式 AND/OR 汇合合并分支结果。恢复路径属于原分支；OR 的其余分支取消并完成收尾后

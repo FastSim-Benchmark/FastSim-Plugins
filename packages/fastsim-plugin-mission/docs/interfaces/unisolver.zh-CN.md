@@ -331,6 +331,14 @@ MPC session 保留 waypoint 序列、collision policy、已观察的 world revis
 robot-root revision 和 state revision。session 运行期间若 object 或铰接 link
 发生移动，应先更新 backend，再调用 `step`。`advance` 只切换当前 waypoint。
 
+cuRobo V2 的 `ArmMpcStepResult.command_sequence` 是不可变的四指令执行窗口，
+`command` 等于首项，`command_dt` 单位为秒。可行性不表示实测目标收敛；其他 provider
+的可选字段仍默认为空 tuple/`None`。`UniSolverSession.step_pose_path` 接收
+`PosePlanRequest` 和调用方持有的 `PosePathExecution`，沿用机械臂的所有权与取消
+检查执行一步，返回短段 `MotionPlanResult`。其 `SUCCESS` 表示短段有效；调用方必须
+检查 `execution.done` 判断路径完成，提交后反馈新的实测状态，并在成功、失败或取消时
+关闭 execution。支持范围见 [PosePathMotion 契约](../reference/pose-path-motion.zh-CN.md)。
+
 ## 8. cuRobo 机器人原点转换
 
 cuRobo 要求机器人运动链根固定在原生原点。因此 adapter 会物化 solver 特有

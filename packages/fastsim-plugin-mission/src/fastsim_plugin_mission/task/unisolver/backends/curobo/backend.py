@@ -3066,6 +3066,36 @@ class CuroboBackend:
             solver_cls = bindings.mpc_solver_cls
             if config_cls is None or solver_cls is None:
                 raise ConfigurationError("cuRobo MPC bindings are incomplete")
+            if bindings.scene_cls is not None:
+                if self.config.mpc_use_mppi or not self.config.mpc_use_lbfgs or self.config.mpc_step_max_attempts != 2:
+                    raise ConfigurationError("cuRobo V2 MPC requires L-BFGS and does not accept V1 retry overrides")
+                materialized = self._materialized_world(
+                    bindings, world, robot_root, policy, radius_filter_root=radius_filter_root,
+                )
+                config = config_cls.create(
+                    robot=_v2_robot_config(self.robot_config),
+                    scene_model=materialized.native_world,
+                    device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
+                    optimization_dt=self.config.interpolation_dt,
+                    interpolation_steps=4,
+                    self_collision_check=True,
+                    use_cuda_graph=self.config.use_cuda_graph,
+                    random_seed=self.config.seed,
+                    optimizer_collision_activation_distance=self.config.mpc_collision_activation_distance,
+                    collision_cache=_collision_cache_for(self.config.collision_cache, materialized),
+                )
+                solver = solver_cls(config)
+                try:
+                    solver.scene_collision_checker.load_collision_model(materialized.native_world)
+                    self._attest_loaded_world("mpc", bindings, solver, materialized)
+                except BaseException as failure:
+                    _release_solver_after_failure(solver, failure)
+                    raise
+                self._mpc = solver
+                self._mpc_world_key = self._world_key(
+                    world, robot_root, policy, radius_filter_root=radius_filter_root,
+                )
+                return bindings, solver
             config = config_cls.load_from_robot_config(
                 self._solver_robot_config,
                 native_world,
@@ -3128,6 +3158,8 @@ class CuroboBackend:
         if getattr(self, key_name) == key:
             return
         update = getattr(solver, "update_world", None)
+        if kind == "mpc" and bindings.scene_cls is not None:
+            update = solver.scene_collision_checker.load_collision_model
         if not callable(update):
             raise RuntimeError(f"cuRobo {kind} solver cannot update its world")
         clear = getattr(solver, "clear_world_cache", None)
@@ -3136,6 +3168,8 @@ class CuroboBackend:
         if not callable(clear):
             checker = getattr(solver, "world_coll_checker", None)
             clear = getattr(checker, "clear_cache", None)
+        if kind == "mpc" and bindings.scene_cls is not None:
+            clear = solver.scene_collision_checker.clear_cache
         if callable(clear):
             clear()
         if materialized is None:

@@ -25,6 +25,7 @@ from fastsim_plugin_mission.task.motions import (
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
+    PosePathMotion,
 )
 from fastsim_plugin_mission.task.motions.codec import decode_motion_slot, encode_motion_slot
 from fastsim_plugin_mission.task.result import Err, Ok
@@ -32,6 +33,7 @@ from fastsim_plugin_mission.task.result import Err, Ok
 from ..actions.test_definitions import VALID_ACTIONS, c, e
 from ..config.test_fill_schema import _configured_fluid_motion, _overlay_fluid_motion
 from ..motions.test_models_and_codec import complete_document
+from ..task.test_pose_path_motion import document as pose_path_document
 
 
 def _graph(node):
@@ -86,6 +88,13 @@ def _motion_cases():
         for action in complete_document()["actions"]
         for body in action["motions"].values()
     }
+    path = pose_path_document()
+    del path["name"]
+    path.update(
+        position_tolerance_m=0.007, orientation_tolerance_rad=0.06,
+        terminal_joint_velocity_tolerance=0.012, max_steps=27,
+    )
+    motions[MotionKind.POSE_PATH] = path
     motions[MotionKind.FLUID] = _configured_fluid_motion()
     cases = {kind.value: body for kind, body in motions.items()}
     cases["fluid_overlay"] = _overlay_fluid_motion()
@@ -100,6 +109,7 @@ def _motion_cases():
 MOTION_CASES = _motion_cases()
 MOTION_TYPES = {
     MotionKind.POSE: PoseMotion,
+    MotionKind.POSE_PATH: PosePathMotion,
     MotionKind.JOINTS: JointMotion,
     MotionKind.NAVIGATION: NavigationMotion,
     MotionKind.FLUID: FluidMotion,
@@ -219,6 +229,11 @@ def test_every_standalone_motion_keeps_its_dto_and_parameters(case):
     if kind is MotionKind.POSE:
         assert len(entry.pose_sets) == 1
         assert entry.pose_sets[0].entries == expected.target.pose.data
+    elif kind is MotionKind.POSE_PATH:
+        assert entry.pose_sets == ()  # Ordered waypoints are not candidate pose sets.
+        assert [waypoint.name for waypoint in expected.target.pose.data] == ["first", "second"]
+        assert expected.max_steps == 27
+        assert expected.position_tolerance_m == 0.007
     elif kind is MotionKind.FLUID:
         assert entry.unit.capture_group == "arm"
 
@@ -228,6 +243,8 @@ def test_every_motion_keeps_bad_parameter_rejections_at_the_blueprint_boundary(k
     body = deepcopy(MOTION_CASES[kind.value])
     if kind is MotionKind.POSE:
         body["target"]["trans"][0]["name"] = "wrong_to_ee"
+    elif kind is MotionKind.POSE_PATH:
+        body["max_steps"] = 0
     elif kind is MotionKind.JOINTS:
         body["joints"][next(iter(body["joints"]))] = True
     elif kind is MotionKind.NAVIGATION:
@@ -249,3 +266,9 @@ def test_every_motion_keeps_bad_parameter_rejections_at_the_blueprint_boundary(k
     assert caught.value.code == "MOTION_INVALID"
     assert caught.value.path == legacy.value.path
     assert caught.value.message == legacy.value.message
+
+
+def test_pose_path_is_standalone_and_does_not_silently_replace_an_existing_pose_recipe():
+    _original, authored = _action_case(ActionType.MOVE)
+    authored["motions"]["move"] = deepcopy(MOTION_CASES["pose_path"])
+    _assert_action_rejection(authored)

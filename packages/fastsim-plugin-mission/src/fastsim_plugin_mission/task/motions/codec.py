@@ -27,6 +27,7 @@ from fastsim_plugin_mission.task.motions.models import (
     NavigationPose,
     PhysicalAttachmentMotion,
     PoseMotion,
+    PosePathMotion,
 )
 from fastsim_plugin_mission.task.pose.codec import decode_target, encode_target
 
@@ -63,6 +64,35 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         solver_profile = as_non_empty_string(mapping["solver_profile"], child_path(path, "solver_profile"))
 
     try:
+        if motion_kind is MotionKind.POSE_PATH:
+            optional = {
+                "position_tolerance_m", "orientation_tolerance_rad",
+                "terminal_joint_velocity_tolerance", "max_steps",
+            }
+            required = {"name", "kind", "arm", "target", "solver_profile"}
+            reject_unknown_fields(mapping, required | optional, path)
+            require_fields(mapping, required, path)
+            assert solver_profile is not None
+            max_steps = mapping.get("max_steps", 1000)
+            if type(max_steps) is not int:
+                raise ConfigurationError(child_path(path, "max_steps"), "must be an integer")
+            return PosePathMotion(
+                name=name, kind=motion_kind,
+                arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
+                target=decode_target(mapping["target"], child_path(path, "target")),
+                solver_profile=solver_profile,
+                position_tolerance_m=as_finite_float(
+                    mapping.get("position_tolerance_m", 0.005), child_path(path, "position_tolerance_m"),
+                ),
+                orientation_tolerance_rad=as_finite_float(
+                    mapping.get("orientation_tolerance_rad", 0.05), child_path(path, "orientation_tolerance_rad"),
+                ),
+                terminal_joint_velocity_tolerance=as_finite_float(
+                    mapping.get("terminal_joint_velocity_tolerance", 0.01),
+                    child_path(path, "terminal_joint_velocity_tolerance"),
+                ),
+                max_steps=max_steps,
+            )
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
                 mapping,
@@ -164,13 +194,20 @@ def decode_motion_slot(name: str, value: object, path: str) -> MotionConfig:
 
 
 def encode_motion(value: MotionConfig) -> dict[str, object]:
-    if isinstance(value, PoseMotion):
+    if isinstance(value, (PoseMotion, PosePathMotion)):
         result: dict[str, object] = {
             "name": value.name,
             "kind": value.kind.value,
             "arm": value.arm,
             "target": encode_target(value.target),
         }
+        if isinstance(value, PosePathMotion):
+            result.update(
+                position_tolerance_m=value.position_tolerance_m,
+                orientation_tolerance_rad=value.orientation_tolerance_rad,
+                terminal_joint_velocity_tolerance=value.terminal_joint_velocity_tolerance,
+                max_steps=value.max_steps,
+            )
     elif isinstance(value, JointMotion):
         result = {
             "name": value.name,

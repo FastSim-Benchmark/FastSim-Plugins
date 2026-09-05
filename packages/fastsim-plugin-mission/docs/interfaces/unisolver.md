@@ -368,6 +368,17 @@ world revision, robot-root revision, and state revision. To move an object or
 articulated link while the session is active, update the backend first and
 then call `step`. `advance` changes only the active waypoint.
 
+cuRobo V2 returns `ArmMpcStepResult.command_sequence` as an immutable four-command
+execution window, with `command` equal to its first item and `command_dt` in
+seconds. Feasibility does not mean measured goal convergence. The optional fields
+retain their empty/`None` defaults for other providers. `UniSolverSession.step_pose_path`
+accepts a `PosePlanRequest` and caller-owned `PosePathExecution`, runs one step
+under the normal arm ownership/cancellation checks, and returns a short
+`MotionPlanResult`. Its `SUCCESS` status means a valid segment; the caller must
+check `execution.done` for path completion, feed fresh measured state after
+submission, and close the execution on success, failure or cancellation. See the
+[PosePathMotion contract](../reference/pose-path-motion.md) for the supported scope.
+
 ## 8. cuRobo robot-origin conversion
 
 cuRobo requires the robot kinematic root at its native origin. The adapter

@@ -12,6 +12,10 @@ it does not launch a new Run or restore a checkpoint.
 records verified cases and their limits. See the [design and current schema](docs/design/blueprint.md)
 and [authoring examples](examples/blueprint/README.md).
 
+The standalone Blueprint `PosePathMotion` follows ordered world poses in one
+cuRobo V2 MPC session. See its [contract and example](docs/reference/pose-path-motion.md)
+and the [V2 MPC capability assessment](docs/reference/curobo-v2-mpc.md).
+
 The `mission-blueprint/2` mapping at `scenario.behavior.task` gives Action,
 Motion and Evaluation independent nodes with success/failure outputs. Multiple
 edges from one output start concurrent branches. Explicit AND/OR joins combine

@@ -27,8 +27,8 @@ class CuroboConfig:
     collision_exclusion_objects: tuple[str, ...] | list[str] = ()
     world_filter_radius: float | None = 4.0
     world_filter_link: str | None = None
-    mpc_use_mppi: bool = True
-    mpc_use_lbfgs: bool = False
+    mpc_use_mppi: bool = False
+    mpc_use_lbfgs: bool = True
     mpc_collision_activation_distance: float = 0.001
     mpc_step_max_attempts: int = 2
     publish_model_descriptor: bool = False

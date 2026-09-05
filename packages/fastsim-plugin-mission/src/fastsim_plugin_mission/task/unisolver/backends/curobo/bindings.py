@@ -105,8 +105,15 @@ def load_ik_bindings() -> CuroboBindings:
 
 
 def load_mpc_bindings() -> CuroboBindings:
-    _base()
-    raise BackendNotAvailableError(
-        "cuRobo v2 MPC is not adapted by this backend; "
-        "the removed curobo.wrap MpcSolver API is not a supported fallback"
+    values = _base()
+    try:
+        from curobo.model_predictive_control import ModelPredictiveControl, ModelPredictiveControlCfg
+        from curobo.scene import Scene
+    except ImportError as exc:
+        raise BackendNotAvailableError("cuRobo v2 ModelPredictiveControl public API is unavailable") from exc
+    return CuroboBindings(
+        **values,
+        scene_cls=Scene,
+        mpc_solver_cls=ModelPredictiveControl,
+        mpc_solver_config_cls=ModelPredictiveControlCfg,
     )

@@ -358,12 +358,19 @@ def test_model_bindings_use_only_the_curobo_v2_public_api() -> None:
     ("loader", "feature"),
     (
         (load_ik_bindings, "inverse kinematics"),
-        (load_mpc_bindings, "MPC"),
     ),
 )
 def test_removed_v1_solver_apis_are_not_used_as_fallback(loader, feature: str) -> None:
     with pytest.raises(BackendNotAvailableError, match=f"v2 {feature}"):
         loader()
+
+
+def test_mpc_bindings_use_v2_public_classes():
+    bindings = load_mpc_bindings()
+    assert bindings.mpc_solver_cls.__module__ == "curobo._src.solver.solver_mpc"
+    assert bindings.mpc_solver_config_cls.__module__ == "curobo._src.solver.solver_mpc_cfg"
+    assert bindings.goal_cls is None
+    assert bindings.goal_tool_pose_cls is not None
 
 
 @pytest.mark.skipif(

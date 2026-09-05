@@ -23,6 +23,7 @@ from fastsim_plugin_mission.task.unisolver.arm import (
     MotionPlanResult,
     PosePlanRequest,
 )
+from fastsim_plugin_mission.task.unisolver.arm.pose_path import PosePathExecution
 from fastsim_plugin_mission.task.unisolver.arm.protocols import (
     ArmLockedJointStateConsumer,
 )
@@ -639,12 +640,19 @@ class UniSolverSession:
     ) -> Result[MotionPlanResult, SolverSessionError]:
         return self._plan_arm_motion(solver_key, request, operation="plan_to_joints")
 
+    def step_pose_path(
+        self, solver_key: str, request: PosePlanRequest, execution: PosePathExecution,
+    ) -> Result[MotionPlanResult, SolverSessionError]:
+        """Run one MPC solve under the same ownership and cancellation fences as planning."""
+        return self._plan_arm_motion(solver_key, request, operation="step_pose_path", path_execution=execution)
+
     def _plan_arm_motion(
         self,
         solver_key: str,
         request: PosePlanRequest | JointPlanRequest,
         *,
         operation: str,
+        path_execution: PosePathExecution | None = None,
     ) -> Result[MotionPlanResult, SolverSessionError]:
         key = str(solver_key).strip()
         with self._lock:
@@ -668,11 +676,16 @@ class UniSolverSession:
         outcome: Result[MotionPlanResult, SolverSessionError]
         try:
             try:
-                result = (
-                    backend.plan_to_pose(request)
-                    if isinstance(request, PosePlanRequest)
-                    else backend.plan_to_joints(request)
-                )
+                if path_execution is not None:
+                    if not isinstance(request, PosePlanRequest):
+                        raise TypeError("pose_path requires a pose request")
+                    result = path_execution.step(backend, request)
+                else:
+                    result = (
+                        backend.plan_to_pose(request)
+                        if isinstance(request, PosePlanRequest)
+                        else backend.plan_to_joints(request)
+                    )
             except Exception as error:
                 outcome = Err(_backend_failure(key, operation, error))
             else:

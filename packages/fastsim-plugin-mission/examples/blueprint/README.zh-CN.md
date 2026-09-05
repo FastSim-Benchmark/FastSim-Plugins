@@ -9,6 +9,7 @@
 | --- | --- |
 | `single-robot-parts.yaml` | 同一机器人左侧 Action 与右侧 Motion 并行，指标驱动分支，有界恢复与重试，连续 tick 等待，以及显式图输出。 |
 | `multiple-robots.yaml` | 两个机器人并行，物品位置评测，有界纠正重试，直接关节同步组，以及 attachment 和关节评分。 |
+| `pose-path.yaml` | 独立 `pose_path`，包含三个有序世界位姿；是假设的铰链圆弧，需要标定目标和 cuRobo profile。 |
 | `evaluation-only.yaml` | 等待 A 达标后，并行等待 B 与 C；不派发 Action 或 Motion。 |
 | `evaluation-graph-v2.yaml` | 独立 Evaluation 节点：等待 A 后通过两条边并行检测 B/C，AND 汇合；不生成最终评测报告。 |
 | `monitored-motion-v2.yaml` | Motion 与 Evaluation 并行，显式就绪与逻辑结束截止、AND 失败分支，以及指定指标的最终报告。 |
@@ -18,10 +19,14 @@
 ```bash
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/single-robot-parts.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/multiple-robots.yaml --json
+conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/pose-path.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-only.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-graph-v2.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/monitored-motion-v2.yaml --json
 ```
+
+路径示例直接提供 Blueprint mapping，应放在 `scenario.behavior.task`。
+求解器与执行限制见[路径契约](../../docs/reference/pose-path-motion.zh-CN.md)。
 
 纯评测示例需要其他系统改变场景。判据为 false 时，Wait 持续等待新事实，直到达标
 或有限期限耗尽。A 完成后才启动 B、C，此后不再持续监视 A。本例使用现有 v1 schema；

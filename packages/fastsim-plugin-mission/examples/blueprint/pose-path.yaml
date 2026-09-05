@@ -1,0 +1,34 @@
+schema: mission-blueprint/1
+name: revolute-tool-path
+entry: arc
+nodes:
+  arc:
+    kind: motion
+    robot: arm
+    motion:
+      kind: pose_path
+      arm: arm
+      solver_profile: left_curobo
+      position_tolerance_m: 0.005
+      orientation_tolerance_rad: 0.05
+      terminal_joint_velocity_tolerance: 0.01
+      max_steps: 300
+      target:
+        name: world_to_tool
+        trans: []
+        pose:
+          source: inline
+          frame: world
+          data:
+            - name: arc_000
+              position: [0.5, 0.0, 1.0]
+              quaternion: [1.0, 0.0, 0.0, 0.0]
+            - name: arc_010
+              position: [0.4924038765, 0.0868240888, 1.0]
+              quaternion: [0.9961946981, 0.0, 0.0, 0.0871557427]
+            - name: arc_020
+              position: [0.4698463104, 0.1710100717, 1.0]
+              quaternion: [0.9848077530, 0.0, 0.0, 0.1736481777]
+    on_success: done
+  done:
+    kind: success

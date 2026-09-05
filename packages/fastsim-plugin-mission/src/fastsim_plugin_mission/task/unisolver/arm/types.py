@@ -308,8 +308,22 @@ class ArmMpcStepResult:
     command: JointCommand | None
     pose_error: float | None = None
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
+    command_dt: float | None = None
+    command_sequence: tuple[JointCommand, ...] = ()
 
     def __post_init__(self) -> None:
         if self.feasible and self.command is None:
             raise ValueError("a feasible MPC step requires a command")
+        if type(self.command_sequence) is not tuple or any(
+            not isinstance(command, JointCommand) for command in self.command_sequence
+        ):
+            raise TypeError("MPC command_sequence must be an immutable tuple of JointCommand")
+        if self.command_sequence and (not self.feasible or self.command_sequence[0] != self.command):
+            raise ValueError("MPC command_sequence must start with its feasible next command")
+        if self.command_dt is not None and (
+            isinstance(self.command_dt, bool)
+            or not math.isfinite(self.command_dt)
+            or self.command_dt <= 0
+        ):
+            raise ValueError("MPC command_dt must be finite and positive")
         object.__setattr__(self, "diagnostics", MappingProxyType(dict(self.diagnostics)))
