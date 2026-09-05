@@ -508,11 +508,27 @@ class FluidTranslator:
 
 
 class RenderStateTranslator:
-    """Retain one immutable Core render-state envelope for writer-side zlib encoding."""
+    """Retain render state while sampling geometry at its independent configured rate."""
 
-    def __init__(self, geometry_service: object | None = None, geometry_query: object | None = None) -> None:
+    def __init__(
+        self,
+        geometry_service: object | None = None,
+        geometry_query: object | None = None,
+        *,
+        geometry_rate_hz: float | None = None,
+    ) -> None:
         self._geometry_service = geometry_service
         self._geometry_query = geometry_query
+        if geometry_rate_hz is not None and (
+            isinstance(geometry_rate_hz, bool)
+            or not isinstance(geometry_rate_hz, int | float)
+            or not math.isfinite(float(geometry_rate_hz))
+            or float(geometry_rate_hz) <= 0.0
+        ):
+            raise ValueError("geometry_rate_hz must be a finite positive number or None")
+        self._geometry_period_s = None if geometry_rate_hz is None else 1.0 / float(geometry_rate_hz)
+        self._geometry_generation: int | None = None
+        self._next_geometry_sim_time_s: float | None = None
 
     def __call__(self, value: object) -> PumpEmission:
         if isinstance(value, PumpEmission):
@@ -535,7 +551,7 @@ class RenderStateTranslator:
             "render-state estimated_size_bytes",
         )
         geometry_transforms = None
-        if self._geometry_service is not None:
+        if self._geometry_service is not None and self._geometry_sample_due(generation, sim_time):
             geometry_transforms = self._geometry_service.transforms(self._geometry_query)  # type: ignore[attr-defined]
             estimated += len(geometry_transforms.transforms) * 96
         capture = CaptureItem(
@@ -553,6 +569,25 @@ class RenderStateTranslator:
             },
         )
         return PumpEmission(capture, SOURCE_RENDER_STATE, source_sequence)
+
+    def _geometry_sample_due(self, generation: int, sim_time_s: float) -> bool:
+        period_s = self._geometry_period_s
+        if period_s is None:
+            return True
+        if self._geometry_generation != generation:
+            self._geometry_generation = generation
+            self._next_geometry_sim_time_s = sim_time_s + period_s
+            return True
+        next_sim_time_s = self._next_geometry_sim_time_s
+        if next_sim_time_s is None:
+            self._next_geometry_sim_time_s = sim_time_s + period_s
+            return True
+        if sim_time_s + 1e-12 >= next_sim_time_s:
+            elapsed_s = max(0.0, sim_time_s + 1e-12 - next_sim_time_s)
+            periods_elapsed = math.floor(elapsed_s / period_s) + 1
+            self._next_geometry_sim_time_s = next_sim_time_s + periods_elapsed * period_s
+            return True
+        return False
 
 
 @dataclass(frozen=True, slots=True)

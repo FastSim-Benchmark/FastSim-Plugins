@@ -128,7 +128,8 @@ plugins:
 
 Record 只通过公共 `scene.geometry@2` 读取几何。它优先录制 visual geometry；后端没有
 visual catalog 时才回退到 collision 或 planning geometry。网格资源会去重、分块并只保存
-一次，`rate_hz` 只控制动态和运动学几何的 Transform 采样。静态几何不会逐帧重复，材质不会
+一次，`rate_hz` 只控制动态和运动学几何的 Transform 采样；同时开启 `render_state` 时，
+两者的采样频率仍彼此独立。静态几何不会逐帧重复，材质不会
 写入几何资产集，流体粒子也不会进入这套几何数据。`enabled: false` 时不会读取 catalog、资源
 或查询几何 Transform。
 

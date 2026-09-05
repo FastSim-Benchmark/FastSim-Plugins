@@ -311,6 +311,9 @@ class RecordPlugin:
                         RenderStateTranslator(
                             geometry_service,
                             None if geometry_bundle is None else geometry_bundle.transform_query,
+                            geometry_rate_hz=(
+                                config.streams.geometry.rate_hz if config.streams.geometry.enabled else None
+                            ),
                         ),
                         capacity_items=critical_config.max_items,
                         max_item_bytes=None,

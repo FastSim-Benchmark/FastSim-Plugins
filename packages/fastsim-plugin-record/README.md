@@ -184,7 +184,8 @@ plugins:
 Record reads geometry only through `scene.geometry@2`. Visual geometry is preferred;
 collision or planning geometry is used only when the backend exposes no visual
 catalog. Mesh resources are deduplicated, split into bounded chunks and stored once.
-The configured rate controls only dynamic and kinematic Transform samples. Static
+The configured rate controls only dynamic and kinematic Transform samples, independently
+of the `render_state` rate when both streams are enabled. Static
 geometry is not repeated per frame, materials are excluded, and particle-fluid
 particles never enter this geometry asset set. When `enabled` remains `false`, there
 is no catalog/resource read and no geometry Transform query.

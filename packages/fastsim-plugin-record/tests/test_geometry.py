@@ -15,11 +15,16 @@ from fastsim.api.geometry import (
     GeometryPurpose,
     GeometryRepresentation,
     GeometryResourceReadResult,
+    GeometryTransform,
+    GeometryTransformSnapshot,
     InlineBox,
 )
 from fastsim.api.scene import Pose
+from fastsim.runtime import RecordedRenderStateEnvelope, RigidRenderState
 
 from fastsim_plugin_record.geometry import SCENE_GEOMETRY_INDEX_ASSET_ID, capture_geometry_assets
+from fastsim_plugin_record.model import RenderStateCapture
+from fastsim_plugin_record.pumps import RenderStateTranslator
 
 
 class _GeometryService:
@@ -171,6 +176,60 @@ class _BatchMeshGeometryService(_MeshGeometryService):
         return self.batch
 
 
+class _TransformGeometryService:
+    def __init__(self) -> None:
+        self.calls: list[object] = []
+        self.snapshot = GeometryTransformSnapshot(
+            run_id="run-1",
+            generation=1,
+            sim_tick=1,
+            sim_time_s=0.0,
+            sequence=1,
+            captured_monotonic_ns=1,
+            world_revision=1,
+            catalog_revision=1,
+            geometry_revision=1,
+            catalog_content_sha256="a" * 64,
+            transform_revision=1,
+            attachment_revision=1,
+            world_frame_id="world",
+            transforms=(
+                GeometryTransform(
+                    "geometry.box",
+                    Pose("world", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)),
+                ),
+            ),
+            attachments=(),
+        )
+
+    def transforms(self, query: object) -> GeometryTransformSnapshot:
+        self.calls.append(query)
+        return self.snapshot
+
+
+def _render_envelope(sequence: int, sim_time_s: float, *, generation: int = 1) -> RecordedRenderStateEnvelope:
+    return RecordedRenderStateEnvelope(
+        sequence=sequence,
+        record_sequence=sequence,
+        run_id="run-1",
+        generation=generation,
+        sim_tick=sequence - 1,
+        sim_time_s=sim_time_s,
+        articulations=(),
+        rigids=(
+            RigidRenderState(
+                entity_id="objects.box",
+                position_m=(0.0, 0.0, 0.0),
+                orientation_xyzw=(0.0, 0.0, 0.0, 1.0),
+                linear_velocity_m_s=(0.0, 0.0, 0.0),
+                angular_velocity_rad_s=(0.0, 0.0, 0.0),
+            ),
+        ),
+        particle_fluids=(),
+        estimated_size_bytes=1024,
+    )
+
+
 def test_geometry_capture_writes_one_index_asset_and_dynamic_transform_query() -> None:
     service = _GeometryService()
     bundle = asyncio.run(capture_geometry_assets(service))
@@ -188,6 +247,31 @@ def test_geometry_capture_writes_one_index_asset_and_dynamic_transform_query() -
         GeometryMotionClass.KINEMATIC,
     )
     assert bundle.transform_query.purposes == (GeometryPurpose.VISUAL,)
+
+
+def test_render_state_translator_respects_independent_geometry_rate_and_generation() -> None:
+    service = _TransformGeometryService()
+    query = object()
+    translator = RenderStateTranslator(service, query, geometry_rate_hz=5.0)
+
+    emissions = (
+        translator(_render_envelope(1, 0.0)),
+        translator(_render_envelope(2, 0.1)),
+        translator(_render_envelope(3, 0.2)),
+        translator(_render_envelope(4, 0.4)),
+        translator(_render_envelope(5, 0.0, generation=2)),
+    )
+
+    captures = []
+    for emission in emissions:
+        payload = emission.capture.payload
+        assert hasattr(payload, "value")
+        capture = payload.value
+        assert isinstance(capture, RenderStateCapture)
+        captures.append(capture.geometry_transforms)
+
+    assert [capture is not None for capture in captures] == [True, False, True, True, True]
+    assert service.calls == [query, query, query, query]
 
 
 def test_mesh_geometry_is_bounded_compressed_and_referenced_by_the_index() -> None:
