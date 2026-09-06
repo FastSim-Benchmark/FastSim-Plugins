@@ -6,6 +6,7 @@ import asyncio
 import math
 
 from fastsim.api import ScopedControlSession
+from fastsim.control import ControlGenerationError
 
 
 class HeartbeatSupervisor:
@@ -102,8 +103,14 @@ class HeartbeatSupervisor:
         loop = asyncio.get_running_loop()
         next_due = loop.time()
         while not self._stop.is_set():
-            ticket = await session.heartbeat(self._operation_timeout_s)
-            await ticket.async_result(self._operation_timeout_s)
+            try:
+                ticket = await session.heartbeat(self._operation_timeout_s)
+                await ticket.async_result(self._operation_timeout_s)
+            except ControlGenerationError:
+                # Runtime rejected this old-generation heartbeat; it renewed
+                # no liveness. Try a fresh one on the normal cadence, without
+                # catching up missed intervals after a slow reset barrier.
+                next_due = max(next_due, loop.time())
             next_due += self._interval_s
             await asyncio.sleep(max(0.0, next_due - loop.time()))
 

@@ -72,3 +72,18 @@ and heartbeat operations. `execution_timeout_s` exclusively bounds
 the five-second coordination default. Consumers that require a wall-clock execution
 limit must set `execution_timeout_s` explicitly. Plugin stop and kernel cleanup keep
 their independent bounded cancellation deadlines.
+
+## Heartbeats across Runtime reset
+
+A heartbeat already queued before a reset may fail with Core's public
+`ControlGenerationError`. The supervisor retains that rejection as a missed
+heartbeat (it does not renew liveness) and sends a fresh heartbeat on its normal
+cadence. It does not catch up missed intervals in a burst after a slow reset.
+Old observations, generation tokens and chunks remain invalid: observe the new
+generation and build new work before submitting it.
+
+This recovery requires both the corrected Kit supervisor and Core's typed
+Runtime-generation rejection boundary. With an older Core that wraps the
+rejection as `ControlServiceError`, the supervisor still exposes it as a fatal
+failure. Session closure/revocation, expired liveness, backend errors, timeouts
+and unexpected cancellation remain terminal; no failed chunk is retried.
