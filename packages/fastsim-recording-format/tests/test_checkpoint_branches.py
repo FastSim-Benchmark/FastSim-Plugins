@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from io import BytesIO
 
 import pytest
 
-from fastsim_recording_format import FSRReader, FSRWriter, resolve_terminal_branch
+from fastsim_recording_format import FSRBranchSegment, FSRReader, FSRTerminalBranch, FSRWriter, resolve_terminal_branch
 
 
 def _json(value: object) -> bytes:
@@ -209,3 +210,53 @@ def test_checkpoint_offsets_do_not_leak_across_reset_generations() -> None:
         (1, 1, 1), (4, 1, 2), (5, 2, 0), (6, 2, 1), (9, 2, 2), (10, 3, 0),
     ]
     assert [ref.sim_time_s for ref in records] == pytest.approx([.1, .2, 0., .1, .2, 0.])
+
+
+def test_external_restore_then_reset_preserves_the_new_generation_clock() -> None:
+    port = BytesIO()
+    writer = FSRWriter(port)
+    writer.write_manifest({"run_id": "external-reset"})
+    writer.define_schema("lifecycle", {"schema": "lifecycle"})
+    writer.define_stream("run.lifecycle", "lifecycle", required=True,
+                         media_type="application/json", payload_codec="fastsim-portable-json-v1")
+    rows = [
+        (1, 5, {"event_kind": "checkpoint_restored", "details": {
+            "checkpoint_id": "external", "checkpoint_capture_record_sequence": None, "external_root": True,
+        }}),
+        (1, 6, {"event_kind": "step"}),
+        (2, 0, {"event_kind": "after_reset"}),
+    ]
+    for sequence, (generation, tick, value) in enumerate(rows, 1):
+        writer.write_record("run.lifecycle", record_sequence=sequence, source_sequence=sequence,
+                            generation=generation, tick=tick, sim_time_s=tick / 10, payload=_json(value))
+    writer.finalize(completion={"status": "succeeded"}, last_record_sequence=3)
+    reader = FSRReader(port)
+    branch = resolve_terminal_branch(reader)
+    projected = [branch.project(ref) for ref in reader.records() if branch.contains(ref.record_sequence)]
+    assert [(ref.record_sequence, ref.generation, ref.tick) for ref in projected] == [(2, 1, 1), (3, 2, 0)]
+    assert [ref.sim_time_s for ref in projected] == pytest.approx([.1, 0.])
+
+
+@pytest.mark.parametrize("generation", [True, False, 0, -1, 1.0])
+def test_segment_generation_requires_a_positive_exact_integer(generation) -> None:
+    with pytest.raises(ValueError, match="clock_generation"):
+        FSRBranchSegment(1, 2, clock_generation=generation)
+
+
+def test_legacy_segment_construction_missing_time_and_coalescing_contract() -> None:
+    from _fixtures import read_sample
+
+    from fastsim_recording_format.branches import _append_segment
+
+    ref = replace(read_sample().records()[0], generation=2, tick=10, sim_time_s=None)
+    legacy = FSRTerminalBranch((FSRBranchSegment(1, 20, 2, .2),), 1, 0)
+    scoped = FSRTerminalBranch((FSRBranchSegment(1, 20, 2, .2, clock_generation=1),), 1, 0)
+    assert legacy.project(ref).tick == 8
+    assert scoped.project(ref).tick == 10
+    assert legacy.project(ref).sim_time_s is None and scoped.project(ref).sim_time_s is None
+    segments = _append_segment((), 1, 2, 2, .2, 1)
+    segments = _append_segment(segments, 3, 4, 2, .2, 1)
+    assert len(segments) == 1
+    segments = _append_segment(segments, 5, 6, 2, .2, 2)
+    assert len(segments) == 2
+    assert [segment.clock_generation for segment in segments] == [1, 2]

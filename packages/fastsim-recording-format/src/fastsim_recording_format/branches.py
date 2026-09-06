@@ -40,9 +40,9 @@ class FSRBranchSegment:
         if not math.isfinite(self.sim_time_offset_s):
             raise ValueError("FSR branch segment sim_time_offset_s must be finite")
         if self.clock_generation is not None and (
-            type(self.clock_generation) is not int or self.clock_generation < 0
+            type(self.clock_generation) is not int or self.clock_generation <= 0
         ):
-            raise ValueError("FSR branch segment clock_generation must be non-negative or None")
+            raise ValueError("FSR branch segment clock_generation must be positive or None")
 
     def contains(self, record_sequence: int) -> bool:
         return self.first_record_sequence <= record_sequence <= self.last_record_sequence
@@ -94,6 +94,7 @@ class FSRTerminalBranch:
 class _CheckpointNode:
     checkpoint_id: str
     capture_record_sequence: int
+    source_generation: int
     source_tick: int
     source_sim_time_s: float
     lineage: tuple[FSRBranchSegment, ...]
@@ -150,7 +151,7 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
                 active_time_offset,
                 active_clock_generation,
             )
-            node = _CheckpointNode(checkpoint_id, sequence, source_tick, source_time, lineage)
+            node = _CheckpointNode(checkpoint_id, sequence, ref.generation, source_tick, source_time, lineage)
             previous = nodes_by_id.get(checkpoint_id)
             if previous is not None and previous != node:
                 raise FSRFormatError("checkpoint_id was reused for a different lifecycle node")
@@ -190,10 +191,10 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
         closed = restored_node.lineage
         active_start = sequence + 1
         projected_tick = restored_node.source_tick - int(
-            _offset_at(restored_node.lineage, capture_sequence, generation=ref.generation, tick=True)
+            _offset_at(restored_node.lineage, capture_sequence, generation=restored_node.source_generation, tick=True)
         )
         projected_time = restored_node.source_sim_time_s - float(
-            _offset_at(restored_node.lineage, capture_sequence, generation=ref.generation, tick=False)
+            _offset_at(restored_node.lineage, capture_sequence, generation=restored_node.source_generation, tick=False)
         )
         active_tick_offset = restore_tick - projected_tick
         active_time_offset = restore_time - projected_time
