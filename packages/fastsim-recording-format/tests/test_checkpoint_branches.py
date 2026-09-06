@@ -173,3 +173,39 @@ def test_startup_external_checkpoint_keeps_the_restored_initial_commit() -> None
 
     assert [(segment.first_record_sequence, segment.last_record_sequence) for segment in branch.segments] == [(1, 3)]
     assert branch.external_root_count == 1
+
+
+def test_checkpoint_offsets_do_not_leak_across_reset_generations() -> None:
+    # Reduced from Core create -> step -> restore -> reset -> step events.
+    port = BytesIO()
+    writer = FSRWriter(port)
+    writer.write_manifest({"run_id": "reset-boundary"})
+    writer.define_schema("lifecycle", {"schema": "lifecycle"})
+    writer.define_stream("run.lifecycle", "lifecycle", required=True,
+                         media_type="application/json", payload_codec="fastsim-portable-json-v1")
+    rows = [
+        (1, 1, "checkpoint_created", {"checkpoint_id": "a", "source_tick": 1, "source_sim_time_s": .1}),
+        (1, 2, "step", {}),
+        (1, 3, "checkpoint_restored", {"checkpoint_id": "a", "checkpoint_capture_record_sequence": 1,
+                                         "external_root": False}),
+        (1, 4, "step", {}),
+        (2, 0, "after_reset", {}),
+        (2, 1, "checkpoint_created", {"checkpoint_id": "b", "source_tick": 1, "source_sim_time_s": .1}),
+        (2, 2, "step", {}),
+        (2, 3, "checkpoint_restored", {"checkpoint_id": "b", "checkpoint_capture_record_sequence": 6,
+                                         "external_root": False}),
+        (2, 4, "step", {}),
+        (3, 0, "after_reset", {}),
+    ]
+    for sequence, (generation, tick, kind, details) in enumerate(rows, 1):
+        writer.write_record("run.lifecycle", record_sequence=sequence, source_sequence=sequence,
+                            generation=generation, tick=tick, sim_time_s=tick / 10,
+                            payload=_json({"event_kind": kind, "details": details}))
+    writer.finalize(completion={"status": "succeeded"}, last_record_sequence=len(rows))
+    reader = FSRReader(port)
+    branch = resolve_terminal_branch(reader)
+    records = [branch.project(ref) for ref in reader.records() if branch.contains(ref.record_sequence)]
+    assert [(ref.record_sequence, ref.generation, ref.tick) for ref in records] == [
+        (1, 1, 1), (4, 1, 2), (5, 2, 0), (6, 2, 1), (9, 2, 2), (10, 3, 0),
+    ]
+    assert [ref.sim_time_s for ref in records] == pytest.approx([.1, .2, 0., .1, .2, 0.])

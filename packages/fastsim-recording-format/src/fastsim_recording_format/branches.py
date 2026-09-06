@@ -25,6 +25,7 @@ class FSRBranchSegment:
     last_record_sequence: int
     tick_offset: int = 0
     sim_time_offset_s: float = 0.0
+    clock_generation: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -38,6 +39,10 @@ class FSRBranchSegment:
             raise TypeError("FSR branch segment tick_offset must be an exact integer")
         if not math.isfinite(self.sim_time_offset_s):
             raise ValueError("FSR branch segment sim_time_offset_s must be finite")
+        if self.clock_generation is not None and (
+            type(self.clock_generation) is not int or self.clock_generation < 0
+        ):
+            raise ValueError("FSR branch segment clock_generation must be non-negative or None")
 
     def contains(self, record_sequence: int) -> bool:
         return self.first_record_sequence <= record_sequence <= self.last_record_sequence
@@ -64,8 +69,11 @@ class FSRTerminalBranch:
         segment = self._segment(ref.record_sequence)
         if segment is None:
             raise ValueError("record is outside the FSR terminal branch")
-        tick = ref.tick - segment.tick_offset
-        sim_time = None if ref.sim_time_s is None else ref.sim_time_s - segment.sim_time_offset_s
+        same_clock = segment.clock_generation is None or segment.clock_generation == ref.generation
+        tick = ref.tick - (segment.tick_offset if same_clock else 0)
+        sim_time = None if ref.sim_time_s is None else ref.sim_time_s - (
+            segment.sim_time_offset_s if same_clock else 0.0
+        )
         if tick < 0 or (sim_time is not None and sim_time < -1.0e-9):
             raise FSRFormatError("checkpoint branch clock projection became negative")
         return replace(
@@ -117,6 +125,7 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
     active_start = 1
     active_tick_offset = 0
     active_time_offset = 0.0
+    active_clock_generation: int | None = None
     nodes_by_sequence: dict[int, _CheckpointNode] = {}
     nodes_by_id: dict[str, _CheckpointNode] = {}
     restores = 0
@@ -139,6 +148,7 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
                 sequence,
                 active_tick_offset,
                 active_time_offset,
+                active_clock_generation,
             )
             node = _CheckpointNode(checkpoint_id, sequence, source_tick, source_time, lineage)
             previous = nodes_by_id.get(checkpoint_id)
@@ -170,6 +180,7 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
             active_start = sequence + 1
             active_tick_offset = restore_tick
             active_time_offset = restore_time
+            active_clock_generation = ref.generation
             continue
         if type(capture_sequence) is not int or capture_sequence <= 0:
             raise FSRFormatError("local checkpoint restore has no capture record sequence")
@@ -179,13 +190,14 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
         closed = restored_node.lineage
         active_start = sequence + 1
         projected_tick = restored_node.source_tick - int(
-            _offset_at(restored_node.lineage, capture_sequence, tick=True)
+            _offset_at(restored_node.lineage, capture_sequence, generation=ref.generation, tick=True)
         )
         projected_time = restored_node.source_sim_time_s - float(
-            _offset_at(restored_node.lineage, capture_sequence, tick=False)
+            _offset_at(restored_node.lineage, capture_sequence, generation=ref.generation, tick=False)
         )
         active_tick_offset = restore_tick - projected_tick
         active_time_offset = restore_time - projected_time
+        active_clock_generation = ref.generation
 
     segments = _append_segment(
         closed,
@@ -193,6 +205,7 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
         last,
         active_tick_offset,
         active_time_offset,
+        active_clock_generation,
     )
     return FSRTerminalBranch(segments, restores, external_roots)
 
@@ -203,24 +216,28 @@ def _append_segment(
     last: int,
     tick_offset: int,
     time_offset: float,
+    clock_generation: int | None = None,
 ) -> tuple[FSRBranchSegment, ...]:
     if first > last:
         return segments
-    candidate = FSRBranchSegment(first, last, tick_offset, time_offset)
+    candidate = FSRBranchSegment(first, last, tick_offset, time_offset, clock_generation)
     if segments:
         previous = segments[-1]
         if (
             previous.last_record_sequence + 1 == first
             and previous.tick_offset == tick_offset
+            and previous.clock_generation == clock_generation
             and math.isclose(previous.sim_time_offset_s, time_offset, rel_tol=0.0, abs_tol=1.0e-12)
         ):
             return (*segments[:-1], replace(previous, last_record_sequence=last))
     return (*segments, candidate)
 
 
-def _offset_at(segments: tuple[FSRBranchSegment, ...], sequence: int, *, tick: bool) -> int | float:
+def _offset_at(segments: tuple[FSRBranchSegment, ...], sequence: int, *, generation: int, tick: bool) -> int | float:
     for segment in segments:
         if segment.contains(sequence):
+            if segment.clock_generation is not None and segment.clock_generation != generation:
+                return 0
             return segment.tick_offset if tick else segment.sim_time_offset_s
     raise FSRFormatError("checkpoint capture is outside its recorded lineage")
 
