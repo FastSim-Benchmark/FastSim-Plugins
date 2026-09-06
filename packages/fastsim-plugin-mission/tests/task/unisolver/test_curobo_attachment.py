@@ -554,6 +554,37 @@ def test_fixed_attached_object_sphere_radius_uses_public_surface_fit() -> None:
     assert all(sphere.radius_m == pytest.approx(0.0005) for sphere in attestation.local_spheres)
 
 
+def test_identical_attachment_context_preserves_native_spheres_but_refreshes_readback(monkeypatch) -> None:
+    backend = CuroboBackend(CuroboConfig(robot_config=_robot_config(slots=8), device="cpu"))
+    context, _, _ = _context(1, attached=True)
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    bindings, solver = _bindings(), _Solver()
+    backend._motion = solver
+    state = JointState("robot", FrameId.world(), ("joint_a",), (0.0,))
+    native = SimpleNamespace(position=torch.zeros((1, 1)))
+    first = backend._sync_motion_attachment(bindings, solver, state, native, context.robot_root)
+    assert first is not None
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("unchanged attachment must not detach, refit or upload again")
+
+    monkeypatch.setattr(solver.attachment_manager, "detach", forbidden)
+    monkeypatch.setattr(solver.attachment_manager, "update", forbidden)
+    monkeypatch.setattr(backend, "_fit_attachment_spheres", forbidden)
+    new, _, _ = _context(2, attached=True)
+    assert backend.apply_arm_planning_context(new) == Ok(None)
+    second = backend._sync_motion_attachment(bindings, solver, state, native, new.robot_root)
+    assert second is not None and second is not first
+    assert second.attachment_revision == 2
+    assert second.world_spheres == first.world_spheres
+    # A warm hit still reads native local spheres. Corruption must not be repaired silently.
+    solver.attachment_manager.kinematics_params.link_spheres[0, 2, 0] += 1.0
+    monkeypatch.undo()
+    with pytest.raises(ConfigurationError):
+        backend._sync_motion_attachment(bindings, solver, state, native, new.robot_root)
+    backend.close()
+
+
 @pytest.mark.skipif(
     not torch.cuda.is_available()
     or not (_G2_CONFIG_ROOT / "configs/curobo/split_left.yml").is_file()

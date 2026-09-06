@@ -284,6 +284,56 @@ mandatory atomic evidence step with no configuration switch.
 
 ## Profiled cuRobo arm alignment
 
+Mission shares a bounded, in-memory cache of verified **local resource meshes**
+across cuRobo planning attempts and attachment Motions. Every capture still
+resolves a new public resource batch and verifies its open state, descriptor,
+catalog identity, digest and interpretation before looking up cached content.
+The cache is isolated by Run, Plan, generation, plugin, control session,
+authorization digest and environment; the content key includes the SHA-256,
+representation, mesh schema and axis convention. Matching references in one
+batch share a single read/decode. A warm hit skips resource-byte reads and mesh
+decoding, not permission checks. No live lease is retained in the cache.
+
+The LRU retains at most 4096 entries with a conservative 256 MiB Python-object
+accounting budget. Oversized meshes are processed without being cached. Solver
+cleanup clears retained meshes, including failure and cancellation cleanup.
+An additional per-geometry LRU with the same limits retains local shapes, OBJ
+materialization and world-space alignment meshes. Unchanged content reuses shapes;
+unchanged world poses reuse projected vertices and their content digests. Moving
+one obstacle reprojects that obstacle, not the static room. Current robot/link
+poses, attachment selection, collision filtering and revision metadata are still
+derived from each fresh capture. Externally accessible OBJ files retain streaming
+byte-digest checks: warm hits skip serialization/parsing, not file integrity.
+Both caches are cleared at solver cleanup and retain no live capture leases.
+
+The cuRobo adapter also keeps a bounded local mesh-materialization LRU (256 MiB,
+4096 entries) and one detailed input scene within a 256 MiB accounting budget.
+The last-loaded scene uses the same budget and shares objects when identical.
+Exactly identical environment content does not reload the native world merely
+because capture clocks advance. When admitted IDs, shapes and mesh identities
+stay unchanged, cuRobo v2's public `update_obstacle_pose` updates only changed
+robot-root-relative poses, preserving native mesh slots and resetting the graph
+planner's world-dependent buffer. A moved robot root may require updating all
+admitted poses, but does not require re-reading or decoding resource meshes.
+Changed topology, shapes, admission sets or unavailable pose-update capabilities
+use the existing full-sync path; a failed partial update fails closed and discards
+the solver instead of silently retrying a different update strategy.
+
+Unchanged attachment geometry and joint state retain the fitted/uploaded sphere
+set without detach/refit/re-upload. Current native local-sphere and FK readback
+still produce a fresh attestation. Numerical alignment, loaded-checker readback
+and sealed submission checks remain mandatory. Artifacts/visualization are not
+disabled or made asynchronous, and backend capture is not replaced by guessed
+deltas. The budgets above are conservative retained-object accounting, not an
+RSS limit; large geometry is processed uncached.
+
+For a planned mobile carrier, Mission checks the captured C0 joint state and
+the existing stationary-velocity threshold before binding locked joints or
+projecting collision geometry. Invalid C0 closes its capture lease and fails
+before those expensive stages. This is an early rejection, not a new settling
+wait or a relaxed threshold. Model-layout verification and the later C1/sealed
+handoff checks are unchanged.
+
 The FastSim cuRobo adapter accepts `JointMotion` and `PoseMotion` values that
 name an arm-role solver profile. The solver declaration belongs at
 `plugins.mission.config.solvers`; the Scenario Motion contains only the
@@ -326,8 +376,10 @@ Every profiled arm planning attempt starts from one coherent full-articulation
 simulator capture (`C1`). Mission consumes every axis declared by the resolved
 cuRobo model: active axes become the planner start state, while each
 non-carrier locked-joint position is bound into cuRobo's fixed transforms.
-Mission then rebuilds the native robot model and solver caches before geometry
-materialization. This is an in-memory FastSim adapter operation and requires no
+If effective locked positions changed, Mission rebuilds the native robot model
+and solver caches before geometry materialization; exactly identical effective
+positions retain that model. No tolerance is introduced to ignore real joint
+motion. This is an in-memory FastSim adapter operation and requires no
 change to third-party cuRobo. Independent simulator joints intentionally absent
 from the cuRobo model remain capture-only and are not silently promoted to
 locks. In the current G2 profiles, the eight wheel steering/rolling joints are
@@ -348,6 +400,14 @@ already-moved embedded carrier and periodic carrier lift remain unsupported by
 this production path. This Mission arm path does not call the generic
 projection/restoration periodic-lift or turn code, so its unit tests are not
 production `+/-pi` or multi-turn evidence.
+
+If a later sealed capture finds a non-carrier locked position outside the
+captured model's envelope, Mission discards the unsubmitted plan and uses its
+existing bounded stale-capture retry to bind and plan from fresh physical state.
+The fixed tolerance, carrier checks, same-time contradictions and malformed-state
+rejections remain unchanged; exhausting the retry budget fails without submitting
+the stale trajectory. Canonical collision-surface checks quantize each referenced
+vertex once per call, preserving float32 semantics, winding and existing digests.
 
 Capture does not pre-apply the configured radius. It closes the complete set of
 eligible `COLLISION` geometry exposed by FastSim's public composed-Stage

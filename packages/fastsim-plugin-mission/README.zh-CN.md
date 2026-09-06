@@ -231,6 +231,42 @@ fresh `C1`/`C2` handoff window；写图仍是无配置开关的强制、原子�
 
 ## 带 profile 的 cuRobo 手臂对齐
 
+Mission 在 cuRobo 规划尝试与 attachment Motion 之间共享有界的、已验证的**局部资源网格**
+内存缓存。每次 capture 仍通过公共接口取得新的资源 batch，并在查询缓存前核验 batch
+开放状态、descriptor、catalog 身份、内容摘要与解释方式。缓存按 Run、Plan、generation、
+plugin、control session、authorization digest 和 environment 隔离；内容 key 包含 SHA-256、
+representation、mesh schema 与轴约定。同一 batch 中匹配的资源引用只读取/解码一次。
+热命中跳过资源字节读取与 mesh 解码，不跳过权限检查，也不在缓存中保留活租约。
+
+LRU 最多保留 4096 项，Python 对象采用保守的 256 MiB 计费预算。超过预算的单个网格仍正常
+处理，但不驻留缓存。solver 清理时释放缓存网格，包括失败和取消后的清理。
+
+另一个相同预算与项数上限的逐 geometry LRU 保留局部形状、OBJ 物化结果和世界坐标 alignment
+网格。内容不变则复用形状；世界位姿不变则复用投影顶点与内容摘要。一个障碍物移动时只重算
+该障碍物，不重算静态房间。机器人/link 位姿、attachment 选择、碰撞过滤和 revision 元数据
+仍来自每次新 capture。外部可访问的 OBJ 文件仍做流式字节摘要核验：热命中省略序列化和解析，
+不省略文件完整性检查。两个缓存均在 solver 清理时释放，不保留活 capture 租约。
+
+cuRobo adapter 还保留局部 mesh 物化 LRU（256 MiB、4096 项），以及计费不超过 256 MiB 的
+一份详细输入场景。最近一次加载场景也受相同预算限制，内容相同时共享对象而不复制。
+环境内容完全相同时，不因捕获时钟推进重新装载 native world。当准入 ID、
+形状与 mesh 身份不变时，通过 cuRobo V2 公开的 `update_obstacle_pose` 只更新变化的
+robot-root-relative 位姿，保留 native mesh slots，并清理 graph planner 的世界相关搜索缓冲。
+机器人 root 移动可能要求更新所有已准入障碍的相对位姿，但不要求重新读取、解码资源网格。
+topology、形状、准入集合改变或没有 pose-update 能力时沿用完整同步路径；局部更新失败则
+拒绝并丢弃 solver，不静默切换同步策略重试。
+
+attachment 几何和关节状态不变时，保留已拟合、上传的球集合，不重复 detach、拟合、上传；
+仍读取当前 native 局部球和 FK，生成新鲜 attestation。数值 alignment、loaded-checker
+readback 与 sealed submission 检查继续保留。没有关闭 artifact/visualization 或将其后台化，
+也不会用猜测 delta 替代后端 capture。上述预算是保守的驻留对象计费，不是 RSS 上限；过大的
+几何仍正常处理，但不缓存。
+
+对于参与规划的移动底盘，Mission 在绑定 locked joints 和投影碰撞几何前，先检查捕获的 C0
+关节状态及既有静止速度门限。C0 不合格时关闭捕获租约，在进入这些昂贵步骤之前失败。这是
+提前拒绝，不是新增稳定等待，也没有放宽门限；模型关节布局校验及后续 C1/sealed handoff
+检查保持不变。
+
 FastSim cuRobo adapter 接纳指定 arm-role solver profile 的 `JointMotion` 与
 `PoseMotion`。solver 声明位于 `plugins.mission.config.solvers`；Scenario Motion 只包含
 用于选择声明的 `solver_profile` key。每个 `PoseMotion` 都只有一个 `target`：一个具名
@@ -262,7 +298,8 @@ configured root 可达、非 fixed、无 mimic 的独立关节时才能加入。
 每次带 profile 的手臂规划尝试都始于同一次包含完整 articulation 状态的 coherent
 simulator capture（`C1`）。Mission 会消费 resolved cuRobo model 声明的每根 axis：active
 axis 构成 planner start state；每个非 carrier locked joint 的位置绑定为 cuRobo fixed
-transform，随后在 materialize geometry 前重建原生 robot model 与 solver cache。这是
+transform；有效 locked positions 改变时，才在 materialize geometry 前重建原生 robot model
+与 solver cache。有效值完全相同时复用模型，不新增容差来忽略真实关节运动。这是
 FastSim adapter 的内存内操作，不需要修改第三方 cuRobo。simulator 中刻意未纳入 cuRobo
 model 的独立关节只保留在 capture 中，不会被静默提升为 lock。当前 G2 profile 的八个车轮
 转向/滚动关节属于这类 model-excluded axis；轮子由固定在 `mobile_base_link` 上的四个碰撞
@@ -277,6 +314,12 @@ joint velocity 必须有限，但只作为诊断，因为 PhysX/TGS 可能为位
 production 路径仍不支持已经移动的 embedded carrier 或 periodic carrier lift。该 Mission
 手臂路径不会调用通用 projection/restoration 的 periodic lift 或 turn 代码，因此其单测
 不能作为 production `+/-pi` 或多圈能力证据。
+
+如果后续 sealed capture 中的非 carrier locked position 超出已绑定模型的包络，Mission
+会丢弃尚未下发的规划，通过已有的有界 stale-capture 重试重新采集物理状态、绑定并规划。
+固定容差、carrier 检查、同一时刻矛盾和非法状态拒绝保持不变；重试耗尽时失败，不下发
+过期轨迹。规范碰撞表面校验在每次调用内只量化一次被引用的顶点，保留 float32 语义、
+winding 和原有摘要。
 
 capture 不会预先应用配置半径。它在 collision filter 与运动 robot/payload exclusion
 之后，闭合 FastSim 公开 composed-Stage collision capture 暴露的完整合格

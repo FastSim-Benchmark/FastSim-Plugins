@@ -621,7 +621,7 @@ def test_real_g2_each_runtime_locked_joint_rebuilds_matching_collision_spheres(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="cuRobo v2 requires CUDA")
-def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> None:
+def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
     robot_config = _franka_config()
     backend = CuroboBackend(
         CuroboConfig(
@@ -735,13 +735,33 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry() -> Non
         assert first_facts.obstacle_meshes[0].mesh_sha256 != (resized_facts.obstacle_meshes[0].mesh_sha256)
         assert resized_solver.scene_collision_checker.get_obstacle_names() == ["mutable/geometry"]
 
+        pose_updates = []
+        checker = resized_solver.scene_collision_checker
+        update_pose = checker.update_obstacle_pose
+        mesh_ids = checker.data.meshes.mesh_ids.clone()
+
+        def pose_only(name, pose, *, env_idx):
+            pose_updates.append(name)
+            return update_pose(name, pose, env_idx=env_idx)
+
+        def forbidden_reload(*_args, **_kwargs):
+            raise AssertionError("pose-only update must not clear or reload the real native mesh")
+
+        monkeypatch.setattr(checker, "update_obstacle_pose", pose_only)
+        monkeypatch.setattr(resized_solver, "update_world", forbidden_reload)
+        monkeypatch.setattr(resized_solver, "clear_scene_cache", forbidden_reload)
         moved_context = context(3, 0.2, 2.2)
         assert backend.apply_arm_planning_context(moved_context).value is None
-        backend.capture_alignment_facts(
+        moved_simulation = simulation(moved_context, 0.2, 2.2)
+        moved_facts = backend.capture_alignment_facts(
             FkRequest(state, robot_root=moved_context.robot_root),
-            simulation(moved_context, 0.2, 2.2),
+            moved_simulation,
         )
         assert backend._motion is resized_solver
+        assert pose_updates == ["mutable/geometry"]
+        assert torch.equal(checker.data.meshes.mesh_ids, mesh_ids)
+        report = evaluate_alignment(AlignmentBatch((AlignmentSample("pose-only", moved_simulation, moved_facts),)))
+        assert report.disposition is AlignmentDisposition.ACCEPT, report.issues
     finally:
         backend.close()
 
@@ -1067,6 +1087,22 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
     assert facts.excluded_obstacle_ids == ("far-geometry",)
     assert {item.link_id for item in facts.collision_spheres} == {item.link_id for item in source.sphere_templates}
 
+    # A healthy cached input must never hide a changed live checker pose.
+    loaded = backend._motion_pose_materialization[1].geometries[0]
+    checker = backend._motion.scene_collision_checker
+    bindings = backend._motion_bindings
+    for offset in (0.01, 0.0):
+        position = loaded.robot_root_from_geometry.position
+        checker.update_obstacle_pose("near-geometry", bindings.pose_cls(
+            position=torch.tensor((position[0] + offset, *position[1:]), device="cuda", dtype=torch.float32),
+            quaternion=torch.tensor(loaded.robot_root_from_geometry.quaternion, device="cuda", dtype=torch.float32),
+        ))
+        if offset:
+            with pytest.raises(ConfigurationError, match="pose differs"):
+                backend.capture_alignment_facts(moved_request, simulation)
+        else:
+            backend.capture_alignment_facts(moved_request, simulation)
+
     original_materialize = CuroboWorldMaterializer.materialize_with_facts
 
     def _tampered_materialize(self, *args, **kwargs):
@@ -1094,5 +1130,7 @@ def test_real_v2_robot_config_fk_and_collision_spheres_follow_robot_root(
         "materialize_with_facts",
         _tampered_materialize,
     )
+    # Inject a newly built bad input, rather than bypassing the healthy cached input.
+    backend._materialization_cache = None
     with pytest.raises(ConfigurationError, match="pose differs"):
         backend.capture_alignment_facts(moved_request, simulation)

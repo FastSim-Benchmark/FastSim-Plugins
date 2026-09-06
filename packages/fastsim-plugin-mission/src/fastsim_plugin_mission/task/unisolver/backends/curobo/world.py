@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import math
 import struct
+from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,6 +21,24 @@ from fastsim_plugin_mission.task.unisolver.core.models import Pose, RobotRootSta
 
 Vector3 = tuple[float, float, float]
 Triangle = tuple[int, int, int]
+
+
+def _mesh_file_identity(path: str | Path) -> tuple[int | bytes, ...] | None:
+    """Verify retained path inputs without parsing or serializing their meshes.
+
+    Timestamps alone can miss same-size rewrites on coarse-resolution filesystems.
+    Keep the streaming byte digest even on a warm hit; the cache skips expensive
+    geometry work, not detection of changed externally accessible files.
+    """
+
+    try:
+        value = Path(path).stat()
+        with Path(path).open("rb") as stream:
+            digest = file_digest(stream, "sha256").digest()
+    except FileNotFoundError:
+        return None
+    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns, digest)
+
 
 _NATIVE_ROOT_FLOOR_CUTOFF_M = 0.15
 # Quaternion normalization and support projection can accumulate a few dozen
@@ -105,22 +125,6 @@ def _is_content_addressed_obj(shape: TriangleMesh) -> bool:
     return len(source_digest) == 64 and all(
         character in "0123456789abcdef" for character in source_digest
     )
-
-
-def _mesh_for_floor_filter(
-    shape: TriangleMesh,
-) -> tuple[tuple[Vector3, ...], tuple[Triangle, ...], str] | None:
-    """Load only attested OBJ vertices used to prove a mesh is below the floor."""
-
-    if not _is_content_addressed_obj(shape):
-        return None
-    try:
-        return _triangle_mesh(shape)
-    except UnsupportedCapabilityError:
-        # An unreadable mesh cannot be proven absent.  Preserve it in the
-        # native scene unless its authored conservative sphere proves the same
-        # result below.
-        return None
 
 
 def _conservative_highest_z(
@@ -586,6 +590,34 @@ class CuroboWorldMaterializer:
 
     def __init__(self, world_config_cls: Any) -> None:
         self._world_config_cls = world_config_cls
+        self._mesh_cache: OrderedDict[tuple[object, ...], tuple[
+            tuple[tuple[Vector3, ...], tuple[Triangle, ...], str], str, int,
+        ]] = OrderedDict()
+        self._mesh_cache_bytes = 0
+
+    def _local_mesh(self, shape: Cuboid | Sphere | Cylinder | Capsule | TriangleMesh) -> tuple[
+        tuple[tuple[Vector3, ...], tuple[Triangle, ...], str], str, int,
+    ]:
+        key = (shape, _mesh_file_identity(shape.file_path) if isinstance(shape, TriangleMesh) else None)
+        cached = self._mesh_cache.get(key)
+        if cached is not None:
+            self._mesh_cache.move_to_end(key)
+            return cached
+        mesh = _materialized_mesh(shape)
+        signature = (
+            _triangle_mesh_native_signature(shape) if isinstance(shape, TriangleMesh)
+            else _native_mesh_signature(mesh[2], mesh[0], mesh[1])
+        )
+        size = 1024 + 256 * (len(mesh[0]) + len(mesh[1]))
+        value = (mesh, signature, size)
+        budget = 256 * 1024 * 1024
+        if size <= budget:
+            while self._mesh_cache and (len(self._mesh_cache) >= 4096 or self._mesh_cache_bytes + size > budget):
+                _, removed = self._mesh_cache.popitem(last=False)
+                self._mesh_cache_bytes -= removed[2]
+            self._mesh_cache[key] = value
+            self._mesh_cache_bytes += size
+        return value
 
     def materialize(
         self,
@@ -743,11 +775,12 @@ class CuroboWorldMaterializer:
             shape = collision.geometry
             if not _inside_filter(radius_filter_pose, shape, filter_radius):
                 continue
-            materialized_mesh = (
-                _mesh_for_floor_filter(shape)
-                if isinstance(shape, TriangleMesh)
-                else None
-            )
+            cached_mesh = None
+            if isinstance(shape, TriangleMesh) and _is_content_addressed_obj(shape):
+                # Preserve the existing conservative floor-filter policy.
+                with suppress(UnsupportedCapabilityError):
+                    cached_mesh = self._local_mesh(shape)
+            materialized_mesh = None if cached_mesh is None else cached_mesh[0]
             highest_z = _conservative_highest_z(
                 floor_filter_pose,
                 shape,
@@ -771,7 +804,8 @@ class CuroboWorldMaterializer:
                 # while loading, so submit the deterministic triangle surface
                 # that is also used for alignment evidence.
                 kind = "mesh"
-                materialized_mesh = _materialized_mesh(shape)
+                cached_mesh = self._local_mesh(shape)
+                materialized_mesh = cached_mesh[0]
                 vertices, triangles, _ = materialized_mesh
                 spec.update(
                     vertices=[list(vertex) for vertex in vertices],
@@ -795,14 +829,10 @@ class CuroboWorldMaterializer:
                 if isinstance(shape, TriangleMesh):
                     native_signature = _triangle_mesh_native_signature(shape)
                 else:
-                    if materialized_mesh is None:
-                        materialized_mesh = _materialized_mesh(shape)
-                    vertices, triangles, source_sha256 = materialized_mesh
-                    native_signature = _native_mesh_signature(
-                        source_sha256,
-                        vertices,
-                        triangles,
-                    )
+                    if cached_mesh is None:
+                        cached_mesh = self._local_mesh(shape)
+                        materialized_mesh = cached_mesh[0]
+                    native_signature = cached_mesh[1]
                 native_mesh_signatures.append(
                     (
                         collision.collision_id,
@@ -811,7 +841,7 @@ class CuroboWorldMaterializer:
                 )
             if include_geometry_facts:
                 if materialized_mesh is None:
-                    materialized_mesh = _materialized_mesh(shape)
+                    materialized_mesh = self._local_mesh(shape)[0]
                 admitted.append(
                     CuroboMaterializedGeometry(
                         collision.collision_id,

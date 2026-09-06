@@ -248,6 +248,8 @@ from .task.unisolver.backends.curobo.capture import (
     CuroboCaptureProjection,
     DirectoryMeshArtifactStore,
     RobotAlignmentSource,
+    _GeometryProjectionCache,
+    _ResourceMeshCache,
     capture_curobo_projection,
     solver_joint_state_sha256,
 )
@@ -571,6 +573,10 @@ class _PlannedCarrierStationaryEvidence:
 
 class _NavigationSamePlanRetry(RuntimeError):
     """Officially unexecuted strict handoff became stale before admission."""
+
+
+class _LockedJointPositionChanged(PluginContractError):
+    """A non-carrier physical position no longer matches its captured model."""
 
 
 @dataclass(slots=True)
@@ -1139,6 +1145,8 @@ class MissionPlugin:
         self._entity_scales = NavigationEntityScales({})
         self._curobo_mesh_root: Path | None = None
         self._curobo_mesh_store: DirectoryMeshArtifactStore | None = None
+        self._curobo_resource_mesh_cache = _ResourceMeshCache()
+        self._curobo_projection_cache = _GeometryProjectionCache()
         self._curobo_artifact_root: Path | None = None
         self._curobo_alignment_alarms: dict[str, AlignmentAlarm] = {}
         self._curobo_alignment_hook: Callable[
@@ -2354,6 +2362,8 @@ class MissionPlugin:
                 alignment_source=source,
                 mesh_store=mesh_store,
                 attachment_selections=(() if next_selection is None else (next_selection,)),
+                resource_cache=self._curobo_resource_mesh_cache,
+                projection_cache=self._curobo_projection_cache,
                 world_filter_link=curobo_config.world_filter_link,
                 timeout=self._motion_timeout_s,
             )
@@ -4676,6 +4686,7 @@ class MissionPlugin:
                 control_session=control_session,
                 target=target,
                 solver_profile=profile,
+                planned_carrier_joint_ids=planned_carrier_joint_ids,
             )
             revalidation: PlanningRevalidationLease | None = None
             revalidation_heartbeat: asyncio.Task[None] | None = None
@@ -4701,6 +4712,8 @@ class MissionPlugin:
                     robot_entity_id=target.entity_id,
                     alignment_source=source,
                     mesh_store=mesh_store,
+                    resource_cache=self._curobo_resource_mesh_cache,
+                    projection_cache=self._curobo_projection_cache,
                     attachment_selections=(
                         ()
                         if profile not in self._curobo_attachment_selections
@@ -5023,11 +5036,18 @@ class MissionPlugin:
                     control_session=control_session,
                     target=target,
                 )
-                validated_locked_evidence = self._captured_locked_joint_evidence(
-                    validated,
-                    target,
-                    profile,
-                )
+                try:
+                    validated_locked_evidence = self._captured_locked_joint_evidence(
+                        validated,
+                        target,
+                        profile,
+                    )
+                except _LockedJointPositionChanged as error:
+                    if validated.observation_ref.sim_time_s <= planning.observation_ref.sim_time_s:
+                        raise
+                    # No control has been submitted. Rebuild from fresh physical
+                    # evidence through the existing bounded stale-capture loop.
+                    raise PlanningCaptureError("CAPTURE_STALE", str(error)) from error
                 locked_handoff_evidence = self._locked_joint_handoff_evidence(
                     planning,
                     validated,
@@ -5263,6 +5283,7 @@ class MissionPlugin:
         control_session: ScopedControlSession,
         target: _MissionTargetState,
         solver_profile: str,
+        planned_carrier_joint_ids: tuple[str, ...] = (),
     ) -> tuple[
         PlanningGeometryBatchCaptureLease,
         asyncio.Task[None],
@@ -5288,6 +5309,16 @@ class MissionPlugin:
                 raise PluginContractError("profiled arm planning requires public batch geometry capture")
             batch_lease: PlanningGeometryBatchCaptureLease = lease
             planning = batch_lease.view
+            if planned_carrier_joint_ids:
+                transforms = planning.geometry_transforms
+                if transforms is None:
+                    raise PluginContractError("profiled arm capture omitted collision geometry transforms")
+                captured_start = self._captured_joint_state(
+                    planning, target, target.joint_ids, FrameId(transforms.world_frame_id),
+                )
+                self._planned_carrier_stationary_evidence(
+                    captured_start, target, planned_carrier_joint_ids, phase="C0",
+                )
             locked_evidence = await self._run_retained_thread(
                 f"curobo-bind-locked-state:{planning.capture_id}",
                 self._captured_locked_joint_evidence,
@@ -5443,6 +5474,8 @@ class MissionPlugin:
                     f"velocity_abs_delta={velocity_abs_delta!r} {unit}/s, "
                     f"velocity_abs_tolerance={velocity_abs_tolerance!r} {unit}/s"
                 )
+                if not carrier_joint and not position_closed:
+                    raise _LockedJointPositionChanged(message)
                 raise PluginContractError(message)
             if not carrier_joint and not velocity_closed:
                 non_carrier_velocity_outliers.append(joint_id)
@@ -5822,6 +5855,17 @@ class MissionPlugin:
         source: RobotAlignmentSource,
         projection: CuroboCaptureProjection,
     ) -> JointState:
+        return MissionPlugin._captured_joint_state(
+            planning, target, source.joint_ids, projection.robot_root.frame_id,
+        )
+
+    @staticmethod
+    def _captured_joint_state(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        joint_ids: tuple[str, ...],
+        frame_id: FrameId,
+    ) -> JointState:
         if target.descriptor not in planning.targets:
             raise PluginContractError("public planning capture target catalog differs from Mission preflight")
         articulations = tuple(
@@ -5831,22 +5875,27 @@ class MissionPlugin:
         if len(articulations) != 1 or len(states) != 1:
             raise PluginContractError("public planning capture omitted an exact arm articulation")
         joint_by_name = {joint.authored_name: joint for joint in articulations[0].joints}
-        if len(joint_by_name) != len(articulations[0].joints) or not set(source.joint_ids) <= set(joint_by_name):
+        if len(joint_by_name) != len(articulations[0].joints) or not set(joint_ids) <= set(joint_by_name):
             raise PluginContractError("public planning capture arm joint names are ambiguous or incomplete")
         state = states[0]
+        if not (
+            len(state.joint_ids) == len(state.positions) == len(state.velocities)
+            == len(state.position_units) == len(set(state.joint_ids))
+        ):
+            raise PluginContractError("public planning capture arm joint state is ambiguous or incomplete")
         positions = dict(zip(state.joint_ids, state.positions, strict=True))
         velocities = dict(zip(state.joint_ids, state.velocities, strict=True))
         units = dict(zip(state.joint_ids, state.position_units, strict=True))
-        canonical_ids = tuple(joint_by_name[name].joint_id for name in source.joint_ids)
+        canonical_ids = tuple(joint_by_name[name].joint_id for name in joint_ids)
         if not set(canonical_ids) <= set(positions):
             raise PluginContractError("public planning capture arm state does not close the solver joint layout")
         captured_units = tuple(units[joint_id] for joint_id in canonical_ids)
-        if source.joint_ids != target.joint_ids or captured_units != target.position_units:
+        if joint_ids != target.joint_ids or captured_units != target.position_units:
             raise PluginContractError("public planning capture arm axes or units differ from Mission preflight")
         return JointState(
             robot_id=target.entity_id,
-            frame_id=projection.robot_root.frame_id,
-            joint_names=source.joint_ids,
+            frame_id=frame_id,
+            joint_names=joint_ids,
             position=tuple(positions[joint_id] for joint_id in canonical_ids),
             velocity=tuple(velocities[joint_id] for joint_id in canonical_ids),
             revision=planning.scene_state.sequence,
@@ -8908,6 +8957,8 @@ class MissionPlugin:
             raise primary
 
     def _close_solver_session(self) -> None:
+        self._curobo_projection_cache.clear()
+        self._curobo_resource_mesh_cache.clear()
         session = self._solver_session
         self._solver_session = None
         if session is None:

@@ -14,9 +14,11 @@ import math
 import os
 import struct
 import tempfile
+from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import RLock
 from typing import Protocol, TypeVar, cast, runtime_checkable
 
 from fastsim_plugin_mission._thread_runner import run_one_shot_thread
@@ -65,6 +67,9 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     WorldPose,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
+    _mesh_file_identity,
+)
+from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
     _primitive_mesh as _materialized_primitive_mesh,
 )
 from fastsim_plugin_mission.task.unisolver.core.attachments import (
@@ -95,6 +100,8 @@ _BlockingResultT = TypeVar("_BlockingResultT")
 _MAX_GEOMETRIES = 100_000
 _MAX_VERTICES = 250_000
 _MAX_TRIANGLES = 500_000
+_RESOURCE_MESH_CACHE_BYTES = 256 * 1024 * 1024
+_RESOURCE_MESH_CACHE_ENTRIES = 4096
 
 
 class CuroboCaptureError(ValueError):
@@ -364,6 +371,173 @@ class _EffectiveEntry:
 class _Mesh:
     vertices: tuple[Vector3, ...]
     triangles: tuple[Triangle, ...]
+
+
+_Shapes = tuple[tuple[str, Cuboid | Sphere | Cylinder | Capsule | TriangleMesh, Transform], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _GeometryProjectionEntry:
+    entry: GeometryCatalogEntry
+    scale: Vector3
+    resource: _Mesh | None
+    store: MeshArtifactStore
+    shapes: _Shapes
+    local_mesh: _Mesh
+    mesh_digest: str
+    file_identity: tuple[int | bytes, ...] | None
+    world_pose: FastSimPose | None = None
+    projections: tuple[WorldMeshProjection, ...] = ()
+
+
+class _GeometryProjectionCache:
+    """Bounded derived geometry, keyed by fresh content and exact world pose.
+
+    This cache holds no capture, authority lease, robot state or loaded-checker
+    attestation. Resource descriptors must already have passed admission.
+    """
+
+    def __init__(
+        self, *, max_bytes: int = _RESOURCE_MESH_CACHE_BYTES, max_entries: int = _RESOURCE_MESH_CACHE_ENTRIES,
+    ) -> None:
+        if type(max_bytes) is not int or max_bytes <= 0 or type(max_entries) is not int or max_entries <= 0:
+            raise ValueError("projection cache limits must be positive exact integers")
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._entries: OrderedDict[tuple[object, ...], tuple[_GeometryProjectionEntry, int]] = OrderedDict()
+        self._retained_bytes = 0
+        self._lock = RLock()
+
+    def get(
+        self, key: tuple[object, ...], item: _EffectiveEntry, resource: _Mesh | None, store: MeshArtifactStore,
+    ) -> _GeometryProjectionEntry | None:
+        with self._lock:
+            found = self._entries.get(key)
+            if found is None:
+                return None
+            value = found[0]
+            if value.entry != item.entry or value.scale != item.scale_xyz or value.resource is not resource:
+                return None
+            if value.store is not store:
+                return None
+            for _, shape, _ in value.shapes:
+                if isinstance(shape, TriangleMesh) and (
+                    value.file_identity is None or _mesh_file_identity(shape.file_path) != value.file_identity
+                ):
+                    return None
+            self._entries.move_to_end(key)
+            return value
+
+    def put(self, key: tuple[object, ...], value: _GeometryProjectionEntry) -> None:
+        meshes = (value.local_mesh,) if value.resource is None else (value.local_mesh, value.resource)
+        # Deliberately overcount shared tuples, so retained derived geometry is bounded.
+        size = 2048 + 256 * (
+            sum(len(mesh.vertices) + len(mesh.triangles) for mesh in meshes)
+            + sum(len(mesh.vertices_world_m) + len(mesh.triangles) for mesh in value.projections)
+        )
+        with self._lock:
+            previous = self._entries.pop(key, None)
+            if previous is not None:
+                self._retained_bytes -= previous[1]
+            if size > self._max_bytes:
+                return
+            while self._entries and (
+                len(self._entries) >= self._max_entries or self._retained_bytes + size > self._max_bytes
+            ):
+                _, (_, removed) = self._entries.popitem(last=False)
+                self._retained_bytes -= removed
+            self._entries[key] = (value, size)
+            self._retained_bytes += size
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._retained_bytes = 0
+
+
+def _capture_cache_scope(planning: PlanningCaptureView) -> tuple[str, str, int, str, str, str, int]:
+    return (
+        planning.run_id, planning.plan_digest, planning.generation, planning.plugin_instance_id,
+        planning.session_id, planning.authorization_digest, planning.publication.environment_index,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ResourceMeshKey:
+    scope: tuple[str, str, int, str, str, str, int]
+    sha256: str
+    representation: GeometryRepresentation
+    schema: MeshResourceSchema
+    axis_convention: GeometryAxisConvention
+
+
+class _ResourceMeshCache:
+    """Mission-owned LRU of verified immutable local meshes, never live leases.
+
+    Admission must validate a newly resolved descriptor before each lookup.
+    A conservative 256 bytes per vertex/triangle accounts for Python tuple and
+    scalar storage, not just the much smaller packed resource payload.
+    """
+
+    def __init__(
+        self, *, max_bytes: int = _RESOURCE_MESH_CACHE_BYTES, max_entries: int = _RESOURCE_MESH_CACHE_ENTRIES,
+    ) -> None:
+        if type(max_bytes) is not int or max_bytes <= 0 or type(max_entries) is not int or max_entries <= 0:
+            raise ValueError("mesh cache limits must be positive exact integers")
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._entries: OrderedDict[_ResourceMeshKey, tuple[_Mesh, int]] = OrderedDict()
+        self._retained_bytes = 0
+        self._hits = 0
+        self._misses = 0
+        self._lock = RLock()
+
+    def get(self, key: _ResourceMeshKey) -> _Mesh | None:
+        with self._lock:
+            value = self._entries.get(key)
+            if value is None:
+                self._misses += 1
+                return None
+            self._entries.move_to_end(key)
+            self._hits += 1
+            return value[0]
+
+    def put(self, key: _ResourceMeshKey, mesh: _Mesh) -> None:
+        size = 1024 + 256 * (len(mesh.vertices) + len(mesh.triangles))
+        with self._lock:
+            if size > self._max_bytes:
+                return
+            previous = self._entries.pop(key, None)
+            if previous is not None:
+                self._retained_bytes -= previous[1]
+            while self._entries and (
+                len(self._entries) >= self._max_entries or self._retained_bytes + size > self._max_bytes
+            ):
+                _, (_, removed_bytes) = self._entries.popitem(last=False)
+                self._retained_bytes -= removed_bytes
+            self._entries[key] = (mesh, size)
+            self._retained_bytes += size
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._retained_bytes = 0
+
+    @property
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self._hits, "misses": self._misses,
+                "entries": len(self._entries), "retained_bytes": self._retained_bytes,
+            }
+
+
+def _resource_mesh_key(planning: PlanningCaptureView, descriptor: GeometryResourceLeaseDescriptor) -> _ResourceMeshKey:
+    assert type(descriptor.schema) is MeshResourceSchema
+    return _ResourceMeshKey(
+        _capture_cache_scope(planning),
+        descriptor.sha256, descriptor.representation, descriptor.schema, descriptor.axis_convention,
+    )
 
 
 def _fail(message: str) -> CuroboCaptureError:
@@ -697,20 +871,45 @@ def _read_and_decode_resource_meshes(
     total: int,
     descriptors: tuple[GeometryResourceLeaseDescriptor, ...],
     requests: tuple[tuple[_EffectiveEntry, PlanningGeometryResourceRef], ...],
+    cache: _ResourceMeshCache | None = None,
+    cache_keys: tuple[_ResourceMeshKey, ...] = (),
 ) -> dict[str, _Mesh]:
-    results = batch.read_many(reads, max_total_bytes=total)
+    values: dict[int, _Mesh] = {}
+    source_indices: list[int] = []
+    representatives: dict[_ResourceMeshKey | int, int] = {}
+    missing: list[int] = []
+    for index in range(len(requests)):
+        key = index if cache is None else cache_keys[index]
+        source = representatives.setdefault(key, index)
+        source_indices.append(source)
+        if source != index:
+            continue
+        cached = None if cache is None else cache.get(cache_keys[index])
+        if cached is None:
+            missing.append(index)
+        else:
+            values[index] = cached
+    if not missing:
+        return {item.entry.geometry_id: values[source_indices[index]] for index, (item, _) in enumerate(requests)}
+    missing_reads = tuple(reads[index] for index in missing)
+    results = batch.read_many(missing_reads, max_total_bytes=total)
     if (
         type(results) is not tuple
-        or len(results) != len(requests)
+        or len(results) != len(missing)
         or any(type(result) is not GeometryResourceReadResult for result in results)
     ):
         raise _fail("resolved resource read results differ from the request")
-    decoded: dict[str, _Mesh] = {}
-    for index, (result, descriptor, (item, _)) in enumerate(zip(results, descriptors, requests, strict=True)):
+    for result, index in zip(results, missing, strict=True):
+        descriptor = descriptors[index]
+        item, _ = requests[index]
         if result.request != reads[index] or hashlib.sha256(result.data).hexdigest() != item.entry.sha256:
             raise _fail(f"resource bytes for {item.entry.geometry_id!r} failed verification")
-        decoded[item.entry.geometry_id] = _decode_mesh(result.data, descriptor)
-    return decoded
+        values[index] = _decode_mesh(result.data, descriptor)
+    # Publish only after every missing payload in this batch passed verification.
+    if cache is not None:
+        for index in missing:
+            cache.put(cache_keys[index], values[index])
+    return {item.entry.geometry_id: values[source_indices[index]] for index, (item, _) in enumerate(requests)}
 
 
 def _close_resource_batch(batch: ResolvedGeometryResourceBatch) -> None:
@@ -724,6 +923,7 @@ async def _resource_meshes(
     resolver: GeometryBatchResolver,
     entries: tuple[_EffectiveEntry, ...],
     timeout: float | None,
+    cache: _ResourceMeshCache | None = None,
 ) -> dict[str, _Mesh]:
     resources = tuple(item for item in entries if item.entry.sha256 is not None)
     if not resources:
@@ -756,6 +956,8 @@ async def _resource_meshes(
     batch: ResolvedGeometryResourceBatch | None = None
     try:
         batch = await resolver.resolve_many(tuple(ref for _, ref in requests), timeout=timeout)
+        if batch.closed is not False:
+            raise _fail("resolved resource batch is not open")
         descriptors = batch.descriptors
         if type(descriptors) is not tuple or len(descriptors) != len(requests):
             raise _fail("resolved resource batch differs from the requested refs")
@@ -798,6 +1000,8 @@ async def _resource_meshes(
             total,
             descriptors,
             tuple(requests),
+            cache,
+            () if cache is None else tuple(_resource_mesh_key(planning, descriptor) for descriptor in descriptors),
         )
     except CuroboCaptureError:
         raise
@@ -892,6 +1096,38 @@ def _entry_shapes_and_mesh(
     )
 
 
+def _project_geometry(
+    item: _EffectiveEntry,
+    resource_meshes: dict[str, _Mesh],
+    mesh_store: MeshArtifactStore,
+    is_obstacle: bool,
+    cache: _GeometryProjectionCache | None,
+    scope: tuple[object, ...],
+) -> _GeometryProjectionEntry:
+    key = (*scope, item.entry.geometry_id)
+    resource = resource_meshes.get(item.entry.geometry_id)
+    value = None if cache is None else cache.get(key, item, resource, mesh_store)
+    if value is None:
+        shapes, local_mesh, digest = _entry_shapes_and_mesh(item, resource_meshes, mesh_store)
+        file_identity = next(
+            (_mesh_file_identity(shape.file_path) for _, shape, _ in shapes if isinstance(shape, TriangleMesh)), None,
+        )
+        value = _GeometryProjectionEntry(
+            item.entry, item.scale_xyz, resource, mesh_store, shapes, local_mesh, digest, file_identity,
+        )
+    if is_obstacle and value.world_pose != item.world_pose:
+        projections = []
+        for collision_id, shape, geometry_from_shape in value.shapes:
+            mesh = value.local_mesh if isinstance(shape, TriangleMesh) else _primitive_mesh(shape)
+            digest = value.mesh_digest if isinstance(shape, TriangleMesh) else _mesh_digest(mesh)
+            world_mesh = _transform_mesh(mesh, _core_transform(item.world_pose).compose(geometry_from_shape))
+            projections.append(WorldMeshProjection(collision_id, digest, world_mesh.vertices, world_mesh.triangles))
+        value = replace(value, world_pose=item.world_pose, projections=tuple(projections))
+    if cache is not None:
+        cache.put(key, value)
+    return value
+
+
 def solver_joint_state_sha256(
     robot_id: str,
     joint_ids: tuple[str, ...],
@@ -977,6 +1213,7 @@ def _assemble_projection(
     root_world_pose: FastSimPose,
     joint_state_digest: str,
     world_filter_link: str | None,
+    projection_cache: _GeometryProjectionCache | None = None,
 ) -> CuroboCaptureProjection:
     transforms = planning.geometry_transforms
     assert transforms is not None
@@ -1023,6 +1260,7 @@ def _assemble_projection(
     objects: list[CollisionObject] = []
     projections: list[WorldMeshProjection] = []
     evidence: list[CapturedGeometryEvidence] = []
+    cache_scope = () if projection_cache is None else _capture_cache_scope(planning)
     for entity_id in sorted(by_entity):
         entity_state = entity_states.get(entity_id)
         if entity_state is None:
@@ -1036,31 +1274,17 @@ def _assemble_projection(
             link_world = object_world if link_id.endswith("::base") else _core_transform(link_states[link_id].pose)
             collisions: list[CollisionElement] = []
             for item in sorted(link_entries[link_id], key=lambda value: value.entry.geometry_id):
-                shapes, local_mesh, mesh_digest = _entry_shapes_and_mesh(item, resource_meshes, mesh_store)
+                geometry = _project_geometry(
+                    item, resource_meshes, mesh_store, item.entry.geometry_id in obstacle_geometry_ids,
+                    projection_cache, cache_scope,
+                )
                 link_from_geometry = link_world.inverse().compose(_core_transform(item.world_pose))
-                for collision_id, shape, geometry_from_shape in shapes:
+                for collision_id, shape, geometry_from_shape in geometry.shapes:
                     collisions.append(
                         CollisionElement(collision_id, shape, link_from_geometry.compose(geometry_from_shape))
                     )
-                    if item.entry.geometry_id in obstacle_geometry_ids:
-                        if isinstance(shape, TriangleMesh):
-                            shape_mesh = local_mesh
-                            shape_digest = mesh_digest
-                        else:
-                            shape_mesh = _primitive_mesh(shape)
-                            shape_digest = _mesh_digest(shape_mesh)
-                        world_mesh = _transform_mesh(
-                            shape_mesh,
-                            _core_transform(item.world_pose).compose(geometry_from_shape),
-                        )
-                        projections.append(
-                            WorldMeshProjection(
-                                collision_id,
-                                shape_digest,
-                                world_mesh.vertices,
-                                world_mesh.triangles,
-                            )
-                        )
+                if item.entry.geometry_id in obstacle_geometry_ids:
+                    projections.extend(geometry.projections)
                 evidence.append(
                     CapturedGeometryEvidence(
                         item.entry.geometry_id,
@@ -1185,6 +1409,8 @@ async def capture_curobo_projection(
     attachment_selections: tuple[CuroboAttachmentSelection, ...] | None = None,
     world_filter_link: str | None = None,
     timeout: float | None = None,
+    resource_cache: _ResourceMeshCache | None = None,
+    projection_cache: _GeometryProjectionCache | None = None,
 ) -> CuroboCaptureProjection:
     """Convert one coherent capture without applying CuRobo's radius filter."""
 
@@ -1292,7 +1518,7 @@ async def capture_curobo_projection(
         robot_entity_id,
         alignment_source.joint_ids,
     )
-    resource_meshes = await _resource_meshes(planning, resolver, world_entries, timeout)
+    resource_meshes = await _resource_meshes(planning, resolver, world_entries, timeout, resource_cache)
     return await _run_blocking(
         "projection-assembly",
         _assemble_projection,
@@ -1309,6 +1535,7 @@ async def capture_curobo_projection(
         root_world_pose,
         joint_state_digest,
         world_filter_link,
+        projection_cache,
     )
 
 

@@ -857,6 +857,90 @@ async def _configured_plugin(
     return plugin, target, lease, service, solver
 
 
+@pytest.mark.parametrize("velocity", [-0.0011, 0.0011])
+def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(monkeypatch, tmp_path, velocity):
+    async def scenario():
+        plugin, target, lease, service, solver = await _configured_plugin(
+            monkeypatch, tmp_path, carrier_velocities=(0.0, velocity, 0.0),
+        )
+        carrier = ("base_x", "base_y", "base_yaw")
+        target = replace(target, joint_ids=(*carrier, *target.joint_ids),
+                         position_units=("m", "m", "rad", *target.position_units),
+                         positions=(0.0, 0.0, 0.0, *target.positions))
+        plugin._planned_carrier_joints = {("left_curobo", target.actor, target.group): carrier}
+        lease.view.geometry_transforms.world_frame_id = "frame.world"
+
+        async def forbidden_projection(*_args, **_kwargs):
+            raise AssertionError("known-invalid C0 must not materialize the collision world")
+
+        monkeypatch.setattr(mission_module, "capture_curobo_projection", forbidden_projection)
+        motion = JointMotion("moving-base", MotionKind.JOINTS, "arm", {"joint1": 0.6},
+                             solver_profile="left_curobo")
+        with pytest.raises(mission_module.PluginContractError, match="C0 capture requires a stationary base"):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+        assert len(service.calls) == 1
+        assert solver.calls == solver.lock_updates == []
+        assert plugin._session.submissions == []
+        assert plugin._retained_thread_tasks == set()
+        assert lease.closed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("velocity", [-0.001, 0.0, 0.001])
+def test_c0_precheck_preserves_inclusive_threshold_and_canonical_joint_mapping(monkeypatch, tmp_path, velocity):
+    async def scenario():
+        plugin, target, lease, service, solver = await _configured_plugin(
+            monkeypatch, tmp_path, carrier_velocities=(0.0, velocity, 0.0),
+        )
+        carrier = ("base_x", "base_y", "base_yaw")
+        target = replace(target, joint_ids=(*carrier, *target.joint_ids),
+                         position_units=("m", "m", "rad", *target.position_units),
+                         positions=(0.0, 0.0, 0.0, *target.positions))
+        lease.view.geometry_transforms.world_frame_id = "frame.world"
+        acquired, heartbeat, planning, _ = await plugin._capture_profiled_arm_source(
+            planning_service=service, control_session=plugin._session, target=target,
+            solver_profile="left_curobo", planned_carrier_joint_ids=carrier,
+        )
+        try:
+            assert acquired is lease and planning is lease.view
+            assert solver.calls == ["apply_locked_joint_positions"]
+        finally:
+            await plugin._close_planning_lease(heartbeat, acquired)
+        assert lease.closed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("corruption", ["units", "duplicate", "missing", "nonfinite"])
+def test_c0_precheck_rejects_invalid_captured_axes_before_model_binding(monkeypatch, tmp_path, corruption):
+    async def scenario():
+        plugin, target, lease, service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        carrier = ("base_x", "base_y", "base_yaw")
+        target = replace(target, joint_ids=(*carrier, *target.joint_ids),
+                         position_units=("m", "m", "rad", *target.position_units),
+                         positions=(0.0, 0.0, 0.0, *target.positions))
+        lease.view.geometry_transforms.world_frame_id = "frame.world"
+        state = lease.view.scene_state.articulation_states[0]
+        if corruption == "units":
+            state.position_units = ("rad", *state.position_units[1:])
+        elif corruption == "duplicate":
+            state.joint_ids = (state.joint_ids[1], *state.joint_ids[1:])
+        elif corruption == "missing":
+            state.velocities = state.velocities[:-1]
+        else:
+            state.velocities = (float("nan"), *state.velocities[1:])
+        with pytest.raises((mission_module.PluginContractError, ValueError)):
+            await plugin._capture_profiled_arm_source(
+                planning_service=service, control_session=plugin._session, target=target,
+                solver_profile="left_curobo", planned_carrier_joint_ids=carrier,
+            )
+        assert solver.calls == solver.lock_updates == []
+        assert lease.closed
+
+    asyncio.run(scenario())
+
+
 def test_profiled_pre_grasp_keeps_empty_request_collision_policy(
     monkeypatch,
     tmp_path,
@@ -2637,6 +2721,49 @@ def test_profiled_arm_moving_trajectory_rejects_projected_locked_position_escape
         assert solver.lock_updates == [(("gripper_leader", -0.7),)]
         assert lease.revalidation.closed is True
         assert lease.closed is True
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_profiled_arm_replans_changed_locked_position_before_submission(monkeypatch, tmp_path, settles):
+    async def scenario():
+        plugin, target, lease, service, solver = await _configured_plugin(
+            monkeypatch, tmp_path, locked_joints={"gripper_leader": -0.7},
+        )
+        monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 1)
+        validated = lease.revalidation.validated_at
+        validated.scene_state = copy.deepcopy(validated.scene_state)
+        articulation = validated.scene_state.articulation_states[0]
+        positions = list(articulation.positions)
+        positions[articulation.joint_ids.index("canonical.gripper_leader")] = -0.699
+        articulation.positions = tuple(positions)
+        original_capture = service.capture
+
+        async def capture(**kwargs):
+            if service.calls and settles:
+                assert lease.closed and lease.revalidation.closed
+                assert plugin._session.submissions == []
+                lease.view.scene_state = validated.scene_state
+            return await original_capture(**kwargs)
+
+        async def projection(*args, **kwargs):
+            return _projection(solver.source)
+
+        monkeypatch.setattr(service, "capture", capture)
+        monkeypatch.setattr(mission_module, "capture_curobo_projection", projection)
+        motion = JointMotion("settling-lock", MotionKind.JOINTS, "arm", {"joint1": 0.6},
+                             solver_profile="left_curobo")
+        if settles:
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+            assert len(plugin._session.submissions) == 1
+            assert solver.lock_updates[-1] == (("gripper_leader", -0.699),)
+        else:
+            with pytest.raises(mission_module.PluginContractError, match="CAPTURE_STALE"):
+                await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+            assert plugin._session.submissions == []
+        assert len(service.calls) == 2
+        assert lease.closed and lease.revalidation.closed
 
     asyncio.run(scenario())
 

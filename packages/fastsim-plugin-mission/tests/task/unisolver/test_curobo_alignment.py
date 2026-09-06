@@ -189,6 +189,17 @@ def test_canonical_surface_digest_ignores_process_merge_and_raw_topology() -> No
     assert source == "90c2d59eae4077f9439385aee223f8a12093527c1c35e530c88e3b5e12d8df73"
 
 
+def test_canonical_surface_bounds_apply_to_referenced_vertices_only() -> None:
+    vertices = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0e100, 0.0, 0.0))
+    assert canonical_triangle_surface_sha256(vertices, ((0, 1, 2),) * 20) == (
+        "90c2d59eae4077f9439385aee223f8a12093527c1c35e530c88e3b5e12d8df73"
+    )
+    with pytest.raises(ValueError, match="canonical surface bounds"):
+        canonical_triangle_surface_sha256(vertices, ((0, 1, 3),))
+    with pytest.raises(ValueError, match="no canonical collision surface"):
+        canonical_triangle_surface_sha256(vertices, ((0, 0, 1),))
+
+
 def test_oriented_surface_keeps_winding_and_matches_one_micrometre_welds() -> None:
     vertices = (
         (0.0, 0.0, 0.0),

@@ -76,6 +76,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.robot_config import (
 from fastsim_plugin_mission.task.unisolver.backends.curobo.world import (
     CuroboWorldMaterialization,
     CuroboWorldMaterializer,
+    _mesh_file_identity,
 )
 from fastsim_plugin_mission.task.unisolver.core.attachments import (
     ArmContextError,
@@ -1131,6 +1132,11 @@ class CuroboBackend:
         self._robot_root: RobotRootState | None = None
         self._arm_planning_context: ArmPlanningContext | None = None
         self._active_mpc_session: Any | None = None
+        self._materialization_cache: tuple[
+            tuple[Any, ...], CuroboBindings, bool, CuroboWorldMaterialization,
+        ] | None = None
+        self._world_materializer: tuple[CuroboBindings, CuroboWorldMaterializer] | None = None
+        self._motion_pose_materialization: tuple[int, CuroboWorldMaterialization] | None = None
         self._lock = RLock()
 
     @property
@@ -1272,6 +1278,9 @@ class CuroboBackend:
 
     def close(self) -> None:
         with self._lock:
+            self._materialization_cache = None
+            self._world_materializer = None
+            self._motion_pose_materialization = None
             if self._active_mpc_session is not None:
                 self._active_mpc_session.close()
             for solver in (self._mpc, self._motion, self._ik):
@@ -1437,6 +1446,12 @@ class CuroboBackend:
             )
             if root_error is not None:
                 return Err(root_error)
+            current_fit = self._attached_sphere_fit
+            retain_attachment = (
+                current_context is not None and current_fit is not None
+                and current_context.attachments.attachments == attachments
+                and current_fit.geometry_sha256 == attached_geometry_sha256
+            )
             if self._motion_attachment_state_may_be_active():
                 if self._motion is None:
                     return Err(
@@ -1445,15 +1460,16 @@ class CuroboBackend:
                             "cuRobo attachment state exists without a live motion solver",
                         )
                     )
-                try:
-                    self._detach_motion_attachment(self._motion)
-                except Exception as error:
-                    return Err(
-                        ArmContextError(
-                            ArmContextErrorCode.ATTACHMENT_GEOMETRY_INVALID,
-                            f"cuRobo attached_object detach/readback failed: {type(error).__name__}: {error}",
+                if not retain_attachment:
+                    try:
+                        self._detach_motion_attachment(self._motion)
+                    except Exception as error:
+                        return Err(
+                            ArmContextError(
+                                ArmContextErrorCode.ATTACHMENT_GEOMETRY_INVALID,
+                                f"cuRobo attached_object detach/readback failed: {type(error).__name__}: {error}",
+                            )
                         )
-                    )
             self._source_world = candidate_world
             self._robot_root = context.robot_root
             self._arm_planning_context = context
@@ -1479,8 +1495,10 @@ class CuroboBackend:
             if next_fit_key != current_fit_key:
                 self._attached_sphere_fit = None
             self._attached_sphere_attestation = None
-            self._motion_attachment_key = None
-            self._invalidate_world_keys()
+            if not retain_attachment:
+                self._motion_attachment_key = None
+            # Native environment identity depends on content, not capture clocks.
+            # Keep loaded keys: changed poses/shapes/filters still miss _world_key.
             return Ok(None)
 
     def update_collision_world(
@@ -1650,11 +1668,25 @@ class CuroboBackend:
         floor_filter_root = self._floor_filter_root(world, robot_root)
         if radius_filter_root is None:
             radius_filter_root = robot_root
+        moving = self._moving_object_ids(world, robot_root)
+        objects = () if world is None else tuple(item for item in world.objects if item.object_id not in moving)
+        content = tuple(
+            (item.object_id, item.pose, tuple(
+                (link.link_id, link.object_from_link, link.collisions) for link in item.links
+            ))
+            for item in objects
+        )
+        mesh_paths = {
+            collision.geometry.file_path
+            for item in objects for link in item.links for collision in link.collisions
+            if isinstance(collision.geometry, TriangleMesh)
+        }
         return (
-            world,
+            None if world is None else world.frame_id,
+            content,
+            tuple((path, _mesh_file_identity(path)) for path in sorted(mesh_paths)),
             robot_root.robot_id,
             robot_root.frame_id.value,
-            robot_root.revision,
             robot_root.pose.position,
             robot_root.pose.quaternion,
             self.config.world_filter_link,
@@ -1664,11 +1696,10 @@ class CuroboBackend:
             radius_filter_root.pose.quaternion,
             floor_filter_root.robot_id,
             floor_filter_root.frame_id.value,
-            floor_filter_root.revision,
             floor_filter_root.pose.position,
             floor_filter_root.pose.quaternion,
             tuple(sorted(policy.disabled_collision_ids)),
-            tuple(sorted(self._moving_object_ids(world, robot_root))),
+            tuple(sorted(moving)),
         )
 
     def _floor_filter_root(
@@ -1712,16 +1743,26 @@ class CuroboBackend:
         radius_filter_root: RobotRootState | None = None,
         include_geometry_facts: bool = False,
     ) -> CuroboWorldMaterialization:
+        key = self._world_key(world, robot_root, policy, radius_filter_root=radius_filter_root)
+        cached = self._materialization_cache
+        if cached is not None and cached[0] == key and cached[1] is bindings and (
+            cached[2] or not include_geometry_facts
+        ):
+            return cached[3]
         world_config_factory = bindings.world_config_cls
         if bindings.scene_cls is not None:
             world_config_factory = _SceneConfigFactory(bindings.scene_cls)
         if world_config_factory is None:
             raise ConfigurationError("cuRobo bindings do not expose a scene API")
-        materializer = CuroboWorldMaterializer(world_config_factory)
+        current_materializer = self._world_materializer
+        if current_materializer is None or current_materializer[0] is not bindings:
+            current_materializer = (bindings, CuroboWorldMaterializer(world_config_factory))
+            self._world_materializer = current_materializer
+        materializer = current_materializer[1]
         materialize = (
             materializer.materialize_with_facts if include_geometry_facts else materializer.materialize_snapshot
         )
-        return materialize(
+        result = materialize(
             world,
             robot_root,
             policy,
@@ -1730,6 +1771,15 @@ class CuroboBackend:
             filter_radius=self.config.world_filter_radius,
             moving_object_ids=self._moving_object_ids(world, robot_root),
         )
+        # One bounded detailed input context, never loaded-checker readback or FK evidence.
+        retained_size = 2048 * len(result.geometries) + 512 * sum(
+            len(item.vertices_geometry_m) + len(item.triangles) for item in result.geometries
+        )
+        self._materialization_cache = (
+            (key, bindings, include_geometry_facts, result)
+            if include_geometry_facts and retained_size <= 256 * 1024 * 1024 else None
+        )
+        return result
 
     @staticmethod
     def _attachment_values(
@@ -2300,17 +2350,21 @@ class CuroboBackend:
                 configured_capacity,
             )
             self._attached_sphere_fit = fit
-        sphere_tensor = bindings.torch.as_tensor(
-            fit.spheres_link,
-            device=self.config.device,
-            dtype=bindings.torch.float32,
+        attachment_key = (
+            id(solver), fit.geometry_sha256, fit.sphere_set_sha256, task_state.joint_names, task_state.position,
         )
-        manager.update(
-            sphere_tensor,
-            native_state,
-            link_name=_ATTACHED_SPHERE_LINK,
-            world_objects_pose_offset=None,
-        )
+        if self._motion_attachment_key != attachment_key:
+            sphere_tensor = bindings.torch.as_tensor(
+                fit.spheres_link,
+                device=self.config.device,
+                dtype=bindings.torch.float32,
+            )
+            manager.update(
+                sphere_tensor,
+                native_state,
+                link_name=_ATTACHED_SPHERE_LINK,
+                world_objects_pose_offset=None,
+            )
         local_values = self._verify_attachment_link_state(
             manager.kinematics_params,
             fit,
@@ -2439,13 +2493,7 @@ class CuroboBackend:
             max_uncovered_gap_m=fit.max_uncovered_gap_m,
             volume_ratio=fit.volume_ratio,
         )
-        self._motion_attachment_key = (
-            id(solver),
-            fit.geometry_sha256,
-            fit.sphere_set_sha256,
-            task_state.joint_names,
-            task_state.position,
-        )
+        self._motion_attachment_key = attachment_key
         self._attached_sphere_attestation = attestation
         return attestation
 
@@ -2915,6 +2963,7 @@ class CuroboBackend:
                     policy,
                     radius_filter_root=radius_filter_root,
                 )
+                self._remember_motion_materialization(solver, materialized)
                 return bindings, solver
             tensor_args = self._tensor_args(bindings)
             config_cls = bindings.motion_gen_config_cls
@@ -2955,6 +3004,7 @@ class CuroboBackend:
                 policy,
                 radius_filter_root=radius_filter_root,
             )
+            self._remember_motion_materialization(solver, materialized)
         else:
             try:
                 self._sync_world(
@@ -3157,6 +3207,15 @@ class CuroboBackend:
         )
         if getattr(self, key_name) == key:
             return
+        if materialized is None:
+            materialized = self._materialized_world(
+                bindings, world, robot_root, policy, radius_filter_root=radius_filter_root,
+            )
+        if kind == "motion" and self._update_motion_poses(bindings, solver, materialized, key):
+            self._attest_loaded_world(kind, bindings, solver, materialized)
+            setattr(self, key_name, key)
+            self._remember_motion_materialization(solver, materialized)
+            return
         update = getattr(solver, "update_world", None)
         if kind == "mpc" and bindings.scene_cls is not None:
             update = solver.scene_collision_checker.load_collision_model
@@ -3172,17 +3231,75 @@ class CuroboBackend:
             clear = solver.scene_collision_checker.clear_cache
         if callable(clear):
             clear()
-        if materialized is None:
-            materialized = self._materialized_world(
-                bindings,
-                world,
-                robot_root,
-                policy,
-                radius_filter_root=radius_filter_root,
-            )
         update(materialized.native_world)
         self._attest_loaded_world(kind, bindings, solver, materialized)
         setattr(self, key_name, key)
+        if kind == "motion":
+            self._remember_motion_materialization(solver, materialized)
+
+    def _remember_motion_materialization(self, solver: Any, materialized: CuroboWorldMaterialization) -> None:
+        size = 2048 * len(materialized.geometries) + 512 * sum(
+            len(item.vertices_geometry_m) + len(item.triangles) for item in materialized.geometries
+        )
+        self._motion_pose_materialization = (
+            (id(solver), materialized)
+            if materialized.geometries and size <= 256 * 1024 * 1024 else None
+        )
+
+    def _update_motion_poses(
+        self, bindings: CuroboBindings, solver: Any, materialized: CuroboWorldMaterialization, key: tuple[Any, ...],
+    ) -> bool:
+        """Use cuRobo v2's public pose update only for an unchanged loaded shape set.
+
+        No error fallback: partial native updates poison the solver through the
+        caller's existing failure cleanup. Mission still reads loaded alignment
+        facts before planning and preserves its authority handoff checks.
+        """
+
+        previous = self._motion_pose_materialization
+        loaded_key = self._motion_world_key
+        checker = getattr(solver, "scene_collision_checker", None)
+        update_pose = getattr(checker, "update_obstacle_pose", None)
+        if (
+            bindings.scene_cls is None or not callable(update_pose)
+            or previous is None or previous[0] != id(solver) or loaded_key is None
+            or len(loaded_key) != len(key)
+            or loaded_key[2] != key[2]  # Verified external mesh-file identities.
+        ):
+            return False
+        old = previous[1]
+        if (
+            old.obstacle_ids != materialized.obstacle_ids
+            or old.native_mesh_signatures != materialized.native_mesh_signatures
+        ):
+            return False
+        before = {item.collision_id: item for item in old.geometries}
+        after = {item.collision_id: item for item in materialized.geometries}
+        if set(before) != set(old.obstacle_ids) or set(after) != set(before):
+            return False
+        if any(before[name].geometry != after[name].geometry for name in before):
+            return False
+        graph = getattr(solver, "graph_planner", None)
+        reset_graph = getattr(graph, "reset_buffer", None)
+        if graph is not None and not callable(reset_graph):
+            return False
+        changed = tuple(name for name in before if (
+            before[name].robot_root_from_geometry != after[name].robot_root_from_geometry
+        ))
+        for name in changed:
+            pose = after[name].robot_root_from_geometry
+            native = bindings.pose_cls(
+                position=bindings.torch.as_tensor(
+                    pose.position, device=self.config.device, dtype=bindings.torch.float32,
+                ),
+                quaternion=bindings.torch.as_tensor(
+                    pose.quaternion, device=self.config.device, dtype=bindings.torch.float32,
+                ),
+            )
+            update_pose(name, native, env_idx=0)
+        if changed and callable(reset_graph):
+            reset_graph()
+        return True
 
     def _joint_state(
         self,

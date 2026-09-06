@@ -422,10 +422,16 @@ def _canonical_triangle_surface(
     triangles: tuple[Triangle, ...],
 ) -> tuple[QuantizedTriangle, ...]:
     surface: set[QuantizedTriangle] = set()
+    # Shared vertices have identical float32/quantization semantics in every face.
+    # Populate lazily so unreferenced vertices retain their existing semantics.
+    quantized: dict[int, QuantizedPoint] = {}
     for triangle in triangles:
+        for index in triangle:
+            if index not in quantized:
+                quantized[index] = _quantized_surface_point(vertices[index])
         points = cast(
             QuantizedTriangle,
-            tuple(_quantized_surface_point(vertices[index]) for index in triangle),
+            tuple(quantized[index] for index in triangle),
         )
         first, second, third = points
         edge_a = tuple(second[index] - first[index] for index in range(3))
