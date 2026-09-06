@@ -30,7 +30,7 @@ plugins:
 
 新增 `plugins.mission.config.blueprint.start_paused`，严格布尔类型，默认 `false`。
 当它为 `true` 而 `control_enabled` 为 `false` 时，接纳阶段明确拒绝。
-已有配置保持原来的自动执行行为，不改变 `mission-blueprint/1` 定义。
+已有配置保持原来的自动执行行为，不改变 `mission-blueprint/3` 定义。
 
 启用时，在发布控制事件之前，通过已有 `pause_dispatch` 命令关闭派发 gate，然后
 进入既有 runtime。浏览器连接后可以查看首个 ready invocation、设置断点、单步或

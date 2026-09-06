@@ -11,19 +11,24 @@ let bridge: ChildProcess;
 let directory: string;
 let origin: string;
 let token: string;
-const definition = `# inspector draft acceptance
-schema: mission-blueprint/1
+const definition = `schema: mission-blueprint/3
 name: inspector-drafts
 entry: main
-nodes:
-  main: {kind: sequence, children: [work, call]}
-  work: {kind: success}
-  call: {kind: subgraph, graph: helper}
+main:
+  kind: sequence
+  children:
+  - work
+  - call
+work:
+  kind: success
+call:
+  kind: subgraph
+  graph: helper
 subgraphs:
   helper:
     entry: work
-    nodes:
-      work: {kind: success}
+    work:
+      kind: success
 `;
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
@@ -107,8 +112,8 @@ test('node YAML drafts survive node and scope switches and prevent saving or val
   await page.getByRole('button', { name: '保存 YAML', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('YAML 已保存');
   const stored = parse(await readFile(join(directory, 'workspace', 'retained.yaml'), 'utf8'));
-  expect(stored.nodes.work.title).toBe('保留的参数');
-  expect(stored.nodes.main.title).toBe('另一个节点的标题');
+  expect(stored.work.title).toBe('保留的参数');
+  expect(stored.main.title).toBe('另一个节点的标题');
 });
 
 test('canonical node changes and invalid parameters preserve drafts and require an explicit resolution', async ({ page }) => {
@@ -118,7 +123,7 @@ test('canonical node changes and invalid parameters preserve drafts and require 
   await page.getByLabel('节点 YAML', { exact: true }).fill(draft);
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
   const source = await page.getByLabel('完整 YAML', { exact: true }).inputValue();
-  await page.getByLabel('完整 YAML', { exact: true }).fill(source.replace('work: {kind: success}', 'work: {kind: success, title: 文档已修改}'));
+  await page.getByLabel('完整 YAML', { exact: true }).fill(source.replace('work:\n  kind: success', 'work:\n  kind: success\n  title: 文档已修改'));
   await expect(page.getByLabel('节点 YAML', { exact: true })).toHaveValue(draft);
   await expect(page.getByRole('button', { name: '应用节点参数', exact: true })).toBeDisabled();
   await expect(page.locator('.inspector')).toContainText('当前输入已保留');
@@ -158,7 +163,7 @@ test('pending-only edits guard leaving and opening a document, including source 
   await expect(page.getByLabel('节点 YAML', { exact: true })).toHaveValue(draft);
   await page.getByLabel('工作区相对路径', { exact: true }).fill('replacement.yaml');
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  await page.getByLabel('完整 YAML', { exact: true }).fill('schema: mission-blueprint/1\nname: removed\nentry: done\nnodes: {done: {kind: success}}\n');
+  await page.getByLabel('完整 YAML', { exact: true }).fill('schema: mission-blueprint/3\nname: removed\nentry: done\ndone: {kind: success}\n');
   await expect(page.getByLabel('保留的未应用节点参数 root/work', { exact: true })).toHaveValue(draft);
   await page.getByRole('button', { name: '保存 YAML', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('未应用的节点参数');

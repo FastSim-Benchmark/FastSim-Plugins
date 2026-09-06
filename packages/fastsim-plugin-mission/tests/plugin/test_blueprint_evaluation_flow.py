@@ -111,7 +111,7 @@ def _evaluation():
 
 def _flow(*, max_attempts=2, stale_retry=False):
     document = _document({
-        "entry": {
+        "node_entry": {
             "kind": "retry", "body": "attempt", "recover": "recover", "max_attempts": max_attempts,
             "retry_on": ["TARGET_NOT_REACHED", "GENERATION_CHANGED", *(["EVIDENCE_STALE"] if stale_retry else [])],
         },

@@ -3,14 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.cli import validate_file
 
 from .test_cli import write
 
 
-@pytest.mark.parametrize("name", ["evaluation-graph-v2", "monitored-motion-v2"])
-def test_v2_authoring_examples_compile_with_independent_metric_catalog(name):
+@pytest.mark.parametrize("name", ["evaluation-flow", "monitored-motion"])
+def test_authoring_examples_compile_with_independent_metric_catalog(name):
     path = Path(__file__).resolve().parents[2] / "examples/blueprint" / f"{name}.yaml"
     result = validate_file(path)
     assert result["valid"] is True, result["diagnostics"]
@@ -26,10 +27,12 @@ def test_invalid_schema_has_structured_diagnostic(tmp_path, schema):
 
 
 def test_v2_standalone_entry_and_external_metric_catalog(tmp_path):
-    graph = {
-        "schema": "mission-blueprint/2", "name": "check", "entry": "check",
-        "nodes": {"check": {"kind": "evaluation", "metric_id": "placed", "mode": "check"}}, "edges": [],
-    }
+    graph = task_graph(
+        name="check",
+        entry="check",
+        nodes={"check": {"kind": "evaluation", "metric_id": "placed", "mode": "check"}},
+        edges=[],
+    )
     evaluation = {"schema": "mission-evaluation/2", "metrics": {"placed": {
         "kind": "position_error", "entity_id": "cup", "target": [0, 0, 0], "tolerance": 0.1,
     }}}

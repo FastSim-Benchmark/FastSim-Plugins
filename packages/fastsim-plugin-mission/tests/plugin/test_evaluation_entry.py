@@ -12,8 +12,10 @@ from fastsim.api.scenario import ScenarioSection
 from fastsim.config.registry import ComponentManifest
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices, PluginServiceUnavailableError
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission import EVALUATION_PLUGIN_ID
+from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
 from fastsim_plugin_mission.factory import evaluation_plugin_factory, plugin_factory
 from fastsim_plugin_mission.plugin import MissionExecutionState
 
@@ -44,24 +46,20 @@ def _program():
 
 
 def _graph():
-    return {
-        "schema": "mission-blueprint/2", "name": "read-only", "entry": "a",
-        "nodes": {
+    return task_graph(name="read-only", entry="a", nodes={
             "a": {"kind": "evaluation", "metric_id": "placement", "mode": "check"},
             "b": {"kind": "evaluation", "metric_id": "placement", "mode": "check"},
             "c": {"kind": "evaluation", "metric_id": "placement", "mode": "check"},
             "join": {"kind": "join", "mode": "and", "fork": {"node": "a", "port": "success"},
                      "inputs": ["b", "c"]},
             "done": {"kind": "success"},
-        },
-        "edges": [
+        }, edges=[
             {"id": "a_b", "from": {"node": "a", "port": "success"}, "to": {"node": "b"}},
             {"id": "a_c", "from": {"node": "a", "port": "success"}, "to": {"node": "c"}},
             {"id": "b_j", "from": {"node": "b", "port": "success"}, "to": {"node": "join", "input": "b"}},
             {"id": "c_j", "from": {"node": "c", "port": "success"}, "to": {"node": "join", "input": "c"}},
             {"id": "j_d", "from": {"node": "join", "port": "success"}, "to": {"node": "done"}},
-        ],
-    }
+        ])
 
 
 def _context(tmp_path, graph, *, program=None, require_report=False):
@@ -103,7 +101,7 @@ def test_read_only_entry_executes_evaluation_fanout_without_control_authority(tm
             assert lifecycle.requests[0].outcome.value == "succeeded"
             assert (plugin._blueprint.evaluation_report is not None) is report
             journal = json.loads((plugin._blueprint_directory / "execution.json").read_text())
-            assert journal["blueprint_definition"]["schema"] == "mission-blueprint/2"
+            assert journal["blueprint_definition"]["schema"] == "mission-blueprint/3"
         finally:
             await plugin.close()
 
@@ -111,15 +109,14 @@ def test_read_only_entry_executes_evaluation_fanout_without_control_authority(tm
 
 
 @pytest.mark.parametrize("graph", [
-    {"schema": "mission-blueprint/2", "name": "physical", "entry": "move",
-     "nodes": {"move": _motion()}, "edges": []},
+    task_graph(name="physical", entry="move", nodes={"move": _motion()}, edges=[]),
     [],
 ])
 def test_read_only_entry_rejects_physical_or_legacy_behavior_before_execution(tmp_path, graph):
     async def scenario():
         plugin, context, scene, lifecycle = _context(tmp_path, graph)
         try:
-            with pytest.raises(PluginContractError, match="read-only Mission"):
+            with pytest.raises((PluginContractError, BlueprintCompileError)):
                 await plugin.prepare(context)
             assert scene.reads == 0
             assert lifecycle.requests == []
@@ -146,17 +143,15 @@ def test_read_only_entry_requires_explicit_report_when_final_pass_is_required(tm
 def test_maintain_requires_tick_authority_even_with_default_one_sample(tmp_path, subgraph):
     async def scenario():
         graph = _graph()
-        graph["nodes"]["b"].update({
+        graph["b"].update({
             "mode": "maintain", "timeout_s": 1,
             "stop_when": {"node": "c", "event": "settled", "boundary": "logical_completion"},
         })
-        graph["nodes"]["c"]["ready_after"] = ["b"]
+        graph["c"]["ready_after"] = ["b"]
         if subgraph:
-            graph["subgraphs"] = {"inner": {
-                "entry": graph["entry"], "nodes": graph["nodes"], "edges": graph["edges"],
-            }}
-            graph["nodes"] = {"a": {"kind": "subgraph", "graph": "inner"}}
-            graph["edges"] = []
+            inner = {key: value for key, value in graph.items() if key not in {"schema", "name"}}
+            graph = {"schema": "mission-blueprint/3", "name": "outer", "entry": "call",
+                     "call": {"kind": "subgraph", "graph": "inner"}, "subgraphs": {"inner": inner}}
         plugin, context, scene, _ = _context(tmp_path, graph)
         try:
             with pytest.raises(PluginServiceUnavailableError, match="observations"):

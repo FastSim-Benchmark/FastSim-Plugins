@@ -35,7 +35,7 @@ plugins:
 
 Add `plugins.mission.config.blueprint.start_paused` as a strict boolean defaulting
 to `false`. Admission rejects `true` when `control_enabled` is `false`. Existing
-configurations continue starting automatically; `mission-blueprint/1` is unchanged.
+configurations continue starting automatically; `mission-blueprint/3` is unchanged.
 
 When enabled, close the dispatch gate through the existing `pause_dispatch`
 command before publishing the control event, then enter the existing runtime.

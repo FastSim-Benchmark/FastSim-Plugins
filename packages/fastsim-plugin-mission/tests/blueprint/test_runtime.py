@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.control import (
@@ -59,7 +60,9 @@ class Evaluator:
             raise result
         return result
 
-    async def next_evidence(self, after, timeout_s):
+    async def next_evidence(self, after, timeout_s, *, on_ready=None):
+        if on_ready is not None:
+            on_ready()
         self.next_calls.append(after.sim_tick)
         if self.next_error is not None:
             raise self.next_error
@@ -105,10 +108,10 @@ class Driver:
         return result
 
 
-def runtime(nodes, *, driver=None, entry="entry", evaluation=None, event_queue=None, runtime_options=None, **fields):
-    blueprint = compile_blueprint(
-        {"schema": "mission-blueprint/1", "name": "runtime", "entry": entry, "nodes": nodes, **fields}
-    )
+def runtime(
+    nodes, *, driver=None, entry="node_entry", evaluation=None, event_queue=None, runtime_options=None, **fields
+):
+    blueprint = compile_blueprint(task_graph(name="runtime", entry=entry, nodes=nodes, **fields))
     identity = ControlIdentity("run-1", "mission", "a" * 64, blueprint.digest, "execution-1")
     return BlueprintRuntime(
         blueprint,
@@ -144,7 +147,7 @@ def test_sequence_branch_action_motion_and_output_scope() -> None:
         }
         run = runtime(
             {
-                "entry": {"kind": "sequence", "children": ["read", "choose", "move"], "on_success": "finish"},
+                "node_entry": {"kind": "sequence", "children": ["read", "choose", "move"], "on_success": "finish"},
                 "read": {"kind": "evaluate", "metric_id": "distance"},
                 "choose": {"kind": "branch", "condition": source("read"), "if_true": "action", "if_false": "fail"},
                 "action": {"kind": "action", "action": action},
@@ -175,7 +178,7 @@ def test_branch_executes_only_selected_path(condition) -> None:
         driver = Driver()
         run = runtime(
             {
-                "entry": {"kind": "branch", "condition": condition, "if_true": "yes", "if_false": "no"},
+                "node_entry": {"kind": "branch", "condition": condition, "if_true": "yes", "if_false": "no"},
                 "yes": motion(),
                 "no": motion(),
             },
@@ -194,7 +197,7 @@ def test_parallel_join_policies(join, expected) -> None:
     async def scenario() -> None:
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["fail", "ok"], "join": join},
+                "node_entry": {"kind": "parallel", "branches": ["fail", "ok"], "join": join},
                 "fail": {"kind": "fail", "code": "FAILED"},
                 "ok": {"kind": "success"},
             }
@@ -208,7 +211,7 @@ def test_parallel_all_merges_observation_outputs_to_successor() -> None:
     async def scenario() -> None:
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["read", "ok"], "join": "all", "on_success": "check"},
+                "node_entry": {"kind": "parallel", "branches": ["read", "ok"], "join": "all", "on_success": "check"},
                 "read": {"kind": "evaluate", "metric_id": "distance"},
                 "ok": {"kind": "success"},
                 "check": {"kind": "branch", "condition": source("read"), "if_true": "done", "if_false": "bad"},
@@ -228,7 +231,7 @@ def test_overlapping_waiters_do_not_consume_independent_execution_slots() -> Non
         events = asyncio.Queue()
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["group", "independent"], "join": "all"},
+                "node_entry": {"kind": "parallel", "branches": ["group", "independent"], "join": "all"},
                 "group": {"kind": "parallel", "branches": ["first", "overlap"], "join": "all"},
                 "first": motion(),
                 "overlap": motion(),
@@ -255,7 +258,7 @@ def test_cancel_one_parallel_scope_leaves_sibling_running() -> None:
         events = asyncio.Queue()
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["first", "second"], "join": "all_settled"},
+                "node_entry": {"kind": "parallel", "branches": ["first", "second"], "join": "all_settled"},
                 "first": motion(),
                 "second": motion(arm="right"),
             },
@@ -277,18 +280,18 @@ def test_cancel_one_parallel_scope_leaves_sibling_running() -> None:
 
 def test_repeated_root_cancellation_drains_physical_cleanup_before_settling() -> None:
     async def scenario() -> None:
-        driver = Driver(blocked=("entry",), cleanup_blocked=("entry",))
-        run = runtime({"entry": motion()}, driver=driver)
+        driver = Driver(blocked=("node_entry",), cleanup_blocked=("node_entry",))
+        run = runtime({"node_entry": motion()}, driver=driver)
         task = asyncio.create_task(run.run())
-        assert await asyncio.wait_for(driver.started.get(), 1) == "entry"
+        assert await asyncio.wait_for(driver.started.get(), 1) == "node_entry"
         await command(run, "cancel_scope", command_id="first")
-        assert await asyncio.wait_for(driver.cancelled.get(), 1) == "entry"
+        assert await asyncio.wait_for(driver.cancelled.get(), 1) == "node_entry"
         await command(run, "cancel_scope", command_id="second")
         assert not task.done()
         assert driver.cleaned == []
-        driver.cleanup["entry"].set()
+        driver.cleanup["node_entry"].set()
         assert (await asyncio.wait_for(task, 1)).status == "cancelled"
-        assert driver.cleaned == ["entry"]
+        assert driver.cleaned == ["node_entry"]
         assert run.snapshot()["resources"]["value"] == {"held": {}, "waiting": []}
 
     asyncio.run(scenario())
@@ -299,7 +302,7 @@ def test_any_success_waits_for_cancelled_loser_cleanup() -> None:
         driver = Driver(blocked=("winner", "loser"), cleanup_blocked=("loser",))
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["winner", "loser"], "join": "any_success"},
+                "node_entry": {"kind": "parallel", "branches": ["winner", "loser"], "join": "any_success"},
                 "winner": motion(),
                 "loser": motion(arm="right"),
             },
@@ -323,7 +326,7 @@ def test_retry_recaptures_each_attempt_and_passes_failure_to_recovery() -> None:
         evaluator = Evaluator([metric(1), metric(2)])
         run = runtime(
             {
-                "entry": {
+                "node_entry": {
                     "kind": "retry",
                     "body": "attempt",
                     "recover": "recover",
@@ -363,7 +366,7 @@ def test_retry_only_retries_declared_errors_within_total_attempt_budget(failure,
         driver = Driver(results={"work": BlueprintExecutionError(failure, "failed")})
         run = runtime(
             {
-                "entry": {"kind": "retry", "body": "work", "max_attempts": 3, "retry_on": ["RETRYABLE"]},
+                "node_entry": {"kind": "retry", "body": "work", "max_attempts": 3, "retry_on": ["RETRYABLE"]},
                 "work": motion(),
             },
             driver=driver,
@@ -388,7 +391,7 @@ def test_unknown_control_settlement_and_adapter_bugs_are_unretryable_execution_f
         driver = Driver(results={"work": failure})
         run = runtime(
             {
-                "entry": {
+                "node_entry": {
                     "kind": "retry",
                     "body": "work",
                     "max_attempts": 3,
@@ -422,7 +425,7 @@ def test_loop_foreach_subgraph_and_literal_values_preserve_data_semantics() -> N
         evaluator = Evaluator([metric(1, True), metric(2, False)])
         run = runtime(
             {
-                "entry": {"kind": "sequence", "children": ["loop", "each", "call"]},
+                "node_entry": {"kind": "sequence", "children": ["loop", "each", "call"]},
                 "loop": {
                     "kind": "loop",
                     "body": "read",
@@ -474,7 +477,7 @@ def test_dynamic_foreach_item_budget_and_type(items, code) -> None:
     async def scenario() -> None:
         run = runtime(
             {
-                "entry": {
+                "node_entry": {
                     "kind": "foreach",
                     "body": "work",
                     "items": {"input": "items"},
@@ -499,7 +502,10 @@ def test_before_loop_zero_iterations_and_budget(condition, expected) -> None:
     async def scenario() -> None:
         driver = Driver()
         run = runtime(
-            {"entry": {"kind": "loop", "body": "work", "condition": condition, "max_iterations": 2}, "work": motion()},
+            {
+                "node_entry": {"kind": "loop", "body": "work", "condition": condition, "max_iterations": 2},
+                "work": motion(),
+            },
             driver=driver,
         )
         outcome = await run.run()
@@ -515,7 +521,7 @@ def test_wait_requires_consecutive_ticks_and_propagates_read_errors() -> None:
     async def scenario() -> None:
         evaluator = Evaluator([metric(1), metric(4), metric(5)])
         run = runtime(
-            {"entry": {"kind": "wait", "metric_id": "distance", "stable_ticks": 2, "timeout_s": 1}},
+            {"node_entry": {"kind": "wait", "metric_id": "distance", "stable_ticks": 2, "timeout_s": 1}},
             evaluation=evaluator,
         )
         assert (await run.run()).status == "succeeded"
@@ -525,7 +531,7 @@ def test_wait_requires_consecutive_ticks_and_propagates_read_errors() -> None:
             [metric(1, False)],
             next_error=EvaluationReadError(EvaluationError("EVIDENCE_STREAM_GAP", "lost publication")),
         )
-        run = runtime({"entry": {"kind": "wait", "metric_id": "distance", "timeout_s": 1}}, evaluation=failing)
+        run = runtime({"node_entry": {"kind": "wait", "metric_id": "distance", "timeout_s": 1}}, evaluation=failing)
         assert (await run.run()).error_code == "EVIDENCE_STREAM_GAP"
 
     asyncio.run(scenario())
@@ -541,7 +547,7 @@ def test_wait_requires_consecutive_ticks_and_propagates_read_errors() -> None:
 def test_wait_rejects_duplicate_ticks_and_invalid_samples(results, code) -> None:
     async def scenario() -> None:
         run = runtime(
-            {"entry": {"kind": "wait", "metric_id": "distance", "stable_ticks": 2, "timeout_s": 1}},
+            {"node_entry": {"kind": "wait", "metric_id": "distance", "stable_ticks": 2, "timeout_s": 1}},
             evaluation=Evaluator(results),
         )
         assert (await run.run()).error_code == code
@@ -554,7 +560,7 @@ def test_coordinated_motion_is_one_driver_submission() -> None:
         driver = Driver()
         run = runtime(
             {
-                "entry": {
+                "node_entry": {
                     "kind": "coordinated_motion",
                     "timeout_s": 1,
                     "motions": [
@@ -577,7 +583,11 @@ def test_pause_breakpoint_single_step_and_resume() -> None:
         driver = Driver()
         events = asyncio.Queue()
         run = runtime(
-            {"entry": {"kind": "sequence", "children": ["first", "second"]}, "first": motion(), "second": motion()},
+            {
+                "node_entry": {"kind": "sequence", "children": ["first", "second"]},
+                "first": motion(),
+                "second": motion(),
+            },
             driver=driver,
             event_queue=events,
         )
@@ -603,7 +613,7 @@ def test_pause_breakpoint_single_step_and_resume() -> None:
 
 def test_journal_pagination_idempotency_and_budgets() -> None:
     async def scenario() -> None:
-        run = runtime({"entry": {"kind": "success"}}, runtime_options={"event_capacity": 3, "command_capacity": 2})
+        run = runtime({"node_entry": {"kind": "success"}}, runtime_options={"event_capacity": 3, "command_capacity": 2})
         accepted = await command(run, "pause_dispatch", command_id="pause")
         assert await run.command("pause", 0, "pause_dispatch", {}) == accepted
         with pytest.raises(MissionControlError) as conflict:
@@ -630,15 +640,15 @@ def test_journal_pagination_idempotency_and_budgets() -> None:
 @pytest.mark.parametrize("node_timeout,mission_timeout,code", [(0.02, 1, "NODE_TIMEOUT"), (1, 0.02, "MISSION_TIMEOUT")])
 def test_time_budgets_cancel_and_drain(node_timeout, mission_timeout, code) -> None:
     async def scenario() -> None:
-        driver = Driver(blocked=("entry",))
+        driver = Driver(blocked=("node_entry",))
         run = runtime(
-            {"entry": motion(timeout_s=min(node_timeout, mission_timeout))},
+            {"node_entry": motion(timeout_s=min(node_timeout, mission_timeout))},
             driver=driver,
             limits={"timeout_s": mission_timeout},
         )
         outcome = await asyncio.wait_for(run.run(), 1)
         assert outcome.error_code == code
-        assert driver.cleaned == ["entry"]
+        assert driver.cleaned == ["node_entry"]
 
     asyncio.run(scenario())
 
@@ -646,13 +656,17 @@ def test_time_budgets_cancel_and_drain(node_timeout, mission_timeout, code) -> N
 def test_activation_budget_and_invalid_output_produce_terminal_failures() -> None:
     async def scenario() -> None:
         run = runtime(
-            {"entry": {"kind": "sequence", "children": ["first", "second"]}, "first": motion(), "second": motion()},
+            {
+                "node_entry": {"kind": "sequence", "children": ["first", "second"]},
+                "first": motion(),
+                "second": motion(),
+            },
             limits={"max_activations": 2},
         )
         assert (await run.run()).error_code == "ACTIVATION_BUDGET"
         assert run.state == "failed"
-        driver = Driver(results={"entry": {"invalid": float("nan")}})
-        run = runtime({"entry": motion()}, driver=driver)
+        driver = Driver(results={"node_entry": {"invalid": float("nan")}})
+        run = runtime({"node_entry": motion()}, driver=driver)
         assert (await run.run()).error_code == "OUTPUT_INVALID"
         assert run.snapshot()["nodes"][0]["state"] == "failed"
 
@@ -662,8 +676,8 @@ def test_activation_budget_and_invalid_output_produce_terminal_failures() -> Non
 def test_large_values_are_fully_recoverable_from_bounded_pages() -> None:
     async def scenario() -> None:
         large = "机器人" * 12_000
-        driver = Driver(results={"entry": {"text": large}})
-        run = runtime({"entry": motion()}, driver=driver)
+        driver = Driver(results={"node_entry": {"text": large}})
+        run = runtime({"node_entry": motion()}, driver=driver)
         outcome = await run.run()
         assert outcome.status == "succeeded"
         snapshot = run.snapshot()
@@ -691,13 +705,13 @@ def test_final_evaluation_requirement_is_separate_from_execution_result() -> Non
     async def scenario() -> None:
         report = EvaluationReport((metric(passed=False),), 0, False, metric().evidence, "valid")
         run = runtime(
-            {"entry": {"kind": "success"}},
+            {"node_entry": {"kind": "success"}},
             evaluation=Evaluator(report=report),
             runtime_options={"require_evaluation_pass": True},
         )
         assert (await run.run()).error_code == "EVALUATION_FAILED"
         assert run.evaluation_report is report
-        run = runtime({"entry": {"kind": "success"}}, runtime_options={"require_evaluation_pass": True})
+        run = runtime({"node_entry": {"kind": "success"}}, runtime_options={"require_evaluation_pass": True})
         assert (await run.run()).error_code == "EVALUATION_REQUIRED"
 
     asyncio.run(scenario())
@@ -707,8 +721,8 @@ def test_execution_export_contains_full_values_after_terminal_drain() -> None:
     async def scenario() -> None:
         large = "机器人" * 1000
         run = runtime(
-            {"entry": motion()},
-            driver=Driver(results={"entry": {"text": large}}),
+            {"node_entry": motion()},
+            driver=Driver(results={"node_entry": {"text": large}}),
             runtime_options={"event_capacity": 2},
         )
         with pytest.raises(MissionControlError) as unsettled:
@@ -731,7 +745,7 @@ def test_execution_export_contains_full_values_after_terminal_drain() -> None:
 def test_complete_runtime_values_are_readable_through_real_ipc(tmp_path) -> None:
     async def scenario() -> None:
         expected = "机器人" * 5000
-        run = runtime({"entry": motion()}, driver=Driver(results={"entry": {"text": expected}}))
+        run = runtime({"node_entry": motion()}, driver=Driver(results={"node_entry": {"text": expected}}))
         assert (await run.run()).status == "succeeded"
         path = tmp_path / "control" / "mission.sock"
         server = MissionControlServer(run, path)
@@ -772,7 +786,7 @@ def test_complete_runtime_values_are_readable_through_real_ipc(tmp_path) -> None
 def test_cancel_before_start_is_terminal_and_does_not_dispatch() -> None:
     async def scenario() -> None:
         driver = Driver()
-        run = runtime({"entry": motion()}, driver=driver)
+        run = runtime({"node_entry": motion()}, driver=driver)
         await command(run, "cancel_scope")
         assert run.export_execution()["state"] == "cancelled"
         assert (await run.run()).status == "cancelled"
@@ -789,7 +803,7 @@ def test_repeated_targeted_cancellation_preserves_cleanup_and_sibling() -> None:
         driver = Driver(blocked=("first", "second"), cleanup_blocked=("first",))
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["first", "second"], "join": "all_settled"},
+                "node_entry": {"kind": "parallel", "branches": ["first", "second"], "join": "all_settled"},
                 "first": motion(),
                 "second": motion(arm="right"),
             },
@@ -816,7 +830,7 @@ def test_repeated_targeted_cancellation_preserves_cleanup_and_sibling() -> None:
 @pytest.mark.parametrize("invalid", [None, {1: "numeric key"}, {"item": object()}])
 def test_physical_result_contract_failures_are_terminal(invalid) -> None:
     async def scenario() -> None:
-        run = runtime({"entry": motion()}, driver=Driver(results={"entry": invalid}))
+        run = runtime({"node_entry": motion()}, driver=Driver(results={"node_entry": invalid}))
         assert (await run.run()).error_code == "OUTPUT_INVALID"
         assert run.snapshot()["nodes"][0]["state"] == "failed"
 
@@ -825,11 +839,11 @@ def test_physical_result_contract_failures_are_terminal(invalid) -> None:
 
 def test_public_outcomes_do_not_allow_mutating_runtime_authority() -> None:
     async def scenario() -> None:
-        run = runtime({"entry": motion()})
+        run = runtime({"node_entry": motion()})
         outcome = await run.run()
         with pytest.raises(TypeError):
             outcome.outputs["result"]["completed"] = "modified"
-        assert run.snapshot()["result"]["value"]["result"]["completed"] == "entry"
+        assert run.snapshot()["result"]["value"]["result"]["completed"] == "node_entry"
 
     asyncio.run(scenario())
 
@@ -840,7 +854,7 @@ def test_generation_fence_rejects_metrics_and_reports_without_retry(kind) -> Non
         changed = replace(metric(), evidence=replace(metric().evidence, generation=2))
         if kind == "report":
             report = EvaluationReport((changed,), 1, True, changed.evidence, "valid")
-            run = runtime({"entry": {"kind": "success"}}, evaluation=Evaluator(report=report))
+            run = runtime({"node_entry": {"kind": "success"}}, evaluation=Evaluator(report=report))
         else:
             evaluator = Evaluator(
                 [EvaluationReadError(EvaluationError("GENERATION_CHANGED", "world changed"))]
@@ -849,7 +863,12 @@ def test_generation_fence_rejects_metrics_and_reports_without_retry(kind) -> Non
             )
             run = runtime(
                 {
-                    "entry": {"kind": "retry", "body": "read", "max_attempts": 3, "retry_on": ["GENERATION_CHANGED"]},
+                    "node_entry": {
+                        "kind": "retry",
+                        "body": "read",
+                        "max_attempts": 3,
+                        "retry_on": ["GENERATION_CHANGED"],
+                    },
                     "read": {"kind": "wait" if kind == "wait" else "evaluate", "metric_id": "distance", "timeout_s": 1},
                 },
                 evaluation=evaluator,
@@ -872,7 +891,7 @@ def test_snapshot_and_events_paginate_by_byte_and_structure_budgets_over_real_ip
     async def scenario() -> None:
         run = runtime(
             {
-                "entry": {
+                "node_entry": {
                     "kind": "foreach",
                     "items": list(range(120)),
                     "item_type": "integer",
@@ -923,14 +942,14 @@ def test_query_values_do_not_consume_execution_output_budget_and_expire_explicit
         monkeypatch.setattr(runtime_module, "_QUERY_VALUE_BYTES", 64)
         run = runtime(
             {
-                "entry": {"kind": "sequence", "children": ["first", "second"]},
+                "node_entry": {"kind": "sequence", "children": ["first", "second"]},
                 "first": motion(),
                 "second": motion(),
             }
         )
         snapshots = []
         retained_before_query = run._output_bytes
-        for index, nodes in enumerate((["entry"], ["first"], ["second"], ["entry", "first", "second"])):
+        for index, nodes in enumerate((["node_entry"], ["first"], ["second"], ["node_entry", "first", "second"])):
             await command(run, "set_breakpoints", {"nodes": nodes}, f"breakpoints-{index}")
             snapshots.append(run.snapshot())
         assert run._output_bytes == retained_before_query
@@ -946,7 +965,7 @@ def test_query_values_do_not_consume_execution_output_budget_and_expire_explicit
 
 @pytest.mark.parametrize("generation", [0, -1, True, 1.0])
 def test_generation_binding_rejects_invalid_public_generation(generation) -> None:
-    run = runtime({"entry": {"kind": "success"}})
+    run = runtime({"node_entry": {"kind": "success"}})
     with pytest.raises(BlueprintExecutionError) as invalid:
         run.bind_generation(generation)
     assert invalid.value.code == "INVALID_GENERATION"
@@ -956,7 +975,7 @@ def test_activation_budget_is_execution_fatal_inside_all_settled() -> None:
     async def scenario() -> None:
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["first", "second"], "join": "all_settled"},
+                "node_entry": {"kind": "parallel", "branches": ["first", "second"], "join": "all_settled"},
                 "first": motion(),
                 "second": motion(arm="right"),
             },
@@ -978,7 +997,7 @@ def test_unknown_settlement_stops_overlapping_dispatch_and_drains_independent_wo
         )
         run = runtime(
             {
-                "entry": {"kind": "parallel", "branches": ["group", "independent"], "join": "all_settled"},
+                "node_entry": {"kind": "parallel", "branches": ["group", "independent"], "join": "all_settled"},
                 "group": {"kind": "parallel", "branches": ["first", "overlap"], "join": "all_settled"},
                 "first": motion(),
                 "overlap": motion(),
@@ -1006,7 +1025,7 @@ def test_execution_records_admitted_inputs_and_materialized_arguments_with_conte
         supplied = {"angles": [0.2, 0.4, 0.2]}
         run = runtime(
             {
-                "entry": {
+                "node_entry": {
                     "kind": "foreach",
                     "body": "work",
                     "items": {"input": "angles"},
@@ -1046,7 +1065,7 @@ def test_execution_records_admitted_inputs_and_materialized_arguments_with_conte
 def test_subgraph_records_bound_inputs_independently_from_parent_inputs() -> None:
     async def scenario() -> None:
         run = runtime(
-            {"entry": {"kind": "subgraph", "graph": "move", "inputs": {"target": {"input": "angle"}}}},
+            {"node_entry": {"kind": "subgraph", "graph": "move", "inputs": {"target": {"input": "angle"}}}},
             inputs={"angle": {"type": "number", "default": 0.3}},
             subgraphs={
                 "move": {
@@ -1076,7 +1095,7 @@ def test_materialized_argument_budget_rejects_before_physical_dispatch(monkeypat
 
         monkeypatch.setattr(runtime_module, "_VALUE_BYTES", 64)
         driver = Driver()
-        run = runtime({"entry": motion()}, driver=driver)
+        run = runtime({"node_entry": motion()}, driver=driver)
         assert (await run.run()).error_code == "OUTPUT_BUDGET"
         assert driver.calls == []
         assert run.snapshot()["nodes"][0]["state"] == "failed"

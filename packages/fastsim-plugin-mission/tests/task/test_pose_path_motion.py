@@ -1,7 +1,9 @@
+
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions import PosePathMotion, decode_motion, encode_motion
@@ -35,12 +37,10 @@ def test_blueprint_admits_a_standalone_path_without_expanding_waypoints():
 
     motion = document()
     del motion["name"]
-    graph = compile_blueprint({
-        "schema": "mission-blueprint/1", "name": "path", "entry": "arc", "nodes": {
+    graph = compile_blueprint(task_graph(name="path", entry="arc", nodes={
             "arc": {"kind": "motion", "robot": "robot", "motion": motion, "on_success": "done"},
             "done": {"kind": "success"},
-        },
-    })
+        }))
     admitted = admit_blueprint(graph)
     assert len(admitted.units) == 1
     unit = admitted.units[0]

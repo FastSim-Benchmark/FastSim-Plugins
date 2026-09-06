@@ -1,4 +1,4 @@
-"""Compile a real public Run with the shipped read-only Mission manifest."""
+"""Compile real public Runs with the shipped Mission manifests."""
 
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ from .test_evaluation_entry import _graph, _program
 from .test_fastsim_contract import ROOT
 
 
-def _project(tmp_path: Path, *, access=None):
+def _project(tmp_path: Path, *, access=None, manifest_name="mission-evaluation.yaml", config=None, task=None):
     catalog = tmp_path / "catalog"
     catalog.mkdir()
-    source = ROOT / "src/fastsim_plugin_mission/catalog/mission-evaluation.yaml"
+    source = ROOT / "src/fastsim_plugin_mission/catalog" / manifest_name
     manifest_bytes = source.read_bytes()
-    (catalog / "mission-evaluation.yaml").write_bytes(manifest_bytes)
+    (catalog / manifest_name).write_bytes(manifest_bytes)
     manifest = yaml.safe_load(manifest_bytes)
     # A complete tiny USD asset keeps the fixture independent of installed scene
     # libraries, credentials and robot models. Compilation needs no simulator.
@@ -35,13 +35,21 @@ def _project(tmp_path: Path, *, access=None):
             "uri": "cup.usda", "format": "usd", "role": "simulation", "sha256": hashlib.sha256(cube).hexdigest(),
         }}}},
     })
+    robot_path = write_config_file(catalog / "arm.yaml", {
+        "schema": "fastsim-component/1", "id": "robot://test/mission-arm", "version": "1.0.0",
+        "kind": "robot", "semantics": {"joints": ["joint1"], "groups": {"arm": ["joint1"]}},
+        "variants": {"*": {}},
+    })
     write_config_file(catalog / "index.yaml", {
         "schema": "fastsim-registry-index/1", "components": {
-            EVALUATION_PLUGIN_ID: {"stable": manifest["version"], "releases": {manifest["version"]: {
-                "manifest": "mission-evaluation.yaml", "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            manifest["id"]: {"stable": manifest["version"], "releases": {manifest["version"]: {
+                "manifest": manifest_name, "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             }}},
             "object://test/mission-cup": {"stable": "1.0.0", "releases": {"1.0.0": {
                 "manifest": "cup.yaml", "sha256": hashlib.sha256(object_path.read_bytes()).hexdigest(),
+            }}},
+            "robot://test/mission-arm": {"stable": "1.0.0", "releases": {"1.0.0": {
+                "manifest": "arm.yaml", "sha256": hashlib.sha256(robot_path.read_bytes()).hexdigest(),
             }}},
         },
     })
@@ -53,17 +61,20 @@ def _project(tmp_path: Path, *, access=None):
     })
     program = _program()
     program["metrics"]["placement"]["entity_id"] = "objects.cup"
-    plugin = {"use": EVALUATION_PLUGIN_ID, "config": {"blueprint": {"control_enabled": False}}}
+    plugin = {"use": manifest["id"], "config": {"blueprint": {"control_enabled": False}}
+              if config is None else config}
     if access is not None:
         plugin["access"] = access
     document = {
         "schema": "fastsim/2", "name": "readonly-manifest-admission", "backend": "isaaclab",
         "scenario": {
             "scene": {"objects": {"cup": {"use": "object://test/mission-cup"}}},
-            "behavior": {"task": _graph()}, "evaluation": program,
+            "behavior": {"task": _graph() if task is None else task}, "evaluation": program,
         },
         "plugins": {"mission": plugin},
     }
+    if manifest["semantics"]["plugin"]["role"] == "control_producer":
+        document["scenario"]["scene"]["robots"] = {"arm": {"use": "robot://test/mission-arm"}}
     path = write_config_file(tmp_path / "run.yaml", document)
     return path, manifest
 
@@ -119,3 +130,37 @@ def test_read_only_manifest_rejects_authoring_that_requests_control_services(tmp
     assert [(item.code, item.path) for item in caught.value.diagnostics] == [
         ("PLUGIN_ACCESS_EXCEEDS_AVAILABLE_UNIVERSE", "plugins.mission.access.services"),
     ]
+
+
+@pytest.mark.parametrize("config", [{}, {"checkpoint": {}}, {"checkpoint": {"enabled": False}}])
+@pytest.mark.parametrize("entry", ["blueprint", "actions"])
+def test_mission_checkpoint_defaults_to_disabled_in_public_compilation(tmp_path, config, entry):
+    task = None if entry == "blueprint" else [{
+        "name": "place", "type": "grasp", "robot": "arm", "motions": {
+            "move": {"kind": "joints", "arm": "arm", "joints": {"joint1": 0.0}},
+        },
+    }]
+    path, _ = _project(tmp_path, manifest_name="mission.yaml", config=config, task=task)
+    compiled = load_project(path).compiler().compile_file(path)
+    plugin = thaw(compiled.execution_plan.plugins)["mission"]
+    assert plugin["config"]["checkpoint"] == {"enabled": False}
+    assert "checkpoint" not in plugin["access"]["services"]
+    assert "checkpoint" not in plugin["requirements"]["services"]
+
+
+def test_mission_explicit_checkpoint_retains_required_service(tmp_path):
+    config = {"checkpoint": {"enabled": True, "before_node": "place", "path": "before-place.fsc"}}
+    path, _ = _project(tmp_path, manifest_name="mission.yaml", config=config)
+    compiled = load_project(path).compiler().compile_file(path)
+    plugin = thaw(compiled.execution_plan.plugins)["mission"]
+    assert plugin["config"]["checkpoint"] == config["checkpoint"]
+    assert "checkpoint" in plugin["access"]["services"]
+    assert "checkpoint" in plugin["requirements"]["services"]
+
+
+@pytest.mark.parametrize("enabled", [None, "false", 0])
+def test_mission_checkpoint_default_does_not_mask_invalid_explicit_value(tmp_path, enabled):
+    path, _ = _project(tmp_path, manifest_name="mission.yaml", config={"checkpoint": {"enabled": enabled}})
+    with pytest.raises(ConfigCompileError) as caught:
+        load_project(path).compiler().compile_file(path)
+    assert any("checkpoint.enabled" in item.path for item in caught.value.diagnostics)

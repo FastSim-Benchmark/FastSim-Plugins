@@ -39,6 +39,7 @@ include = [
   "/src",
   "/tests",
   "/test_support",
+  "/tools",
   "/docs",
   "/examples",
 ]

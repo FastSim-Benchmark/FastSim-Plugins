@@ -4,6 +4,7 @@ import json
 from dataclasses import FrozenInstanceError
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.admission import StandaloneMotionUnit, admit_blueprint
 from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
@@ -12,8 +13,8 @@ from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.result import Ok
 
 
-def blueprint(nodes, *, entry="entry", **fields):
-    return {"schema": "mission-blueprint/1", "name": "admission", "entry": entry, "nodes": nodes, **fields}
+def blueprint(nodes, *, entry="node_entry", **fields):
+    return task_graph(name="admission", entry=entry, nodes=nodes, **fields)
 
 
 def pose_motion(*, source="inline", data=None):
@@ -49,7 +50,7 @@ def action():
 def test_action_and_standalone_motion_keep_distinct_models_and_stable_inventory():
     document = blueprint(
         {
-            "entry": {"kind": "parallel", "join": "all", "branches": ["first", "second", "direct"]},
+            "node_entry": {"kind": "parallel", "join": "all", "branches": ["first", "second", "direct"]},
             "first": action(),
             "second": action(),
             "direct": {"kind": "motion", "robot": "robot", "motion": joint_motion()},
@@ -76,15 +77,21 @@ def test_standalone_pose_freezes_local_source_before_runtime_and_never_reopens_i
     path = tmp_path / "candidates.json"
     path.write_text(json.dumps(pose_motion()["target"]["pose"]["data"]), encoding="utf-8")
     document = blueprint(
-        {"entry": {"kind": "motion", "robot": "robot", "motion": pose_motion(source="local", data="candidates.json")}}
+        {
+            "node_entry": {
+                "kind": "motion",
+                "robot": "robot",
+                "motion": pose_motion(source="local", data="candidates.json"),
+            }
+        }
     )
     admitted = admit_blueprint(compile_blueprint(document), base_path=tmp_path)
     path.unlink()
-    entry = admitted.for_node((), "entry")[0]
-    candidates = admitted.candidates_for(entry.unit.name, "entry")
+    entry = admitted.for_node((), "node_entry")[0]
+    candidates = admitted.candidates_for(entry.unit.name, "node_entry")
     assert isinstance(candidates, Ok)
     assert candidates.value[0].name == "goal"
-    rematerialized = admitted.for_node((), "entry", thaw_value(admitted.blueprint.nodes["entry"].config))[0]
+    rematerialized = admitted.for_node((), "node_entry", thaw_value(admitted.blueprint.nodes["node_entry"].config))[0]
     assert rematerialized.pose_sets == entry.pose_sets
 
 
@@ -98,7 +105,7 @@ def test_actions_and_standalone_pose_share_remote_source_freezing():
     motion = pose_motion(source="remote", data="https://poses.test/one")
     document = blueprint(
         {
-            "entry": {"kind": "sequence", "children": ["action", "standalone"]},
+            "node_entry": {"kind": "sequence", "children": ["action", "standalone"]},
             "action": {
                 "kind": "action",
                 "action": {"name": "move", "type": "move", "robot": "robot", "motions": {"move": motion}},
@@ -125,10 +132,10 @@ def test_dynamic_inline_coordinates_are_redecoded_and_keep_frozen_candidate_iden
     }
     compiled = compile_blueprint(blueprint({"entry": node}, inputs={"x": {"type": "number"}}))
     admitted = admit_blueprint(compiled)
-    config = thaw_value(compiled.nodes["entry"].config)
+    config = thaw_value(compiled.nodes["node_entry"].config)
     config["motion"]["target"]["pose"]["data"][0]["position"][0] = 2.0
-    dynamic = admitted.for_node((), "entry", config)[0]
-    candidates = dynamic.candidates_for(dynamic.unit.name, "entry")
+    dynamic = admitted.for_node((), "node_entry", config)[0]
+    candidates = dynamic.candidates_for(dynamic.unit.name, "node_entry")
     assert isinstance(candidates, Ok)
     assert candidates.value[0].position[0] == 2.0
     assert admitted.entries[0].pose_sets[0].entries[0].position[0] == 0.1
@@ -138,9 +145,11 @@ def test_dynamic_inline_coordinates_are_redecoded_and_keep_frozen_candidate_iden
 
 @pytest.mark.parametrize("mutation", ["robot", "arm", "joint_key", "unbound_value"])
 def test_unannounced_runtime_changes_are_rejected(mutation):
-    compiled = compile_blueprint(blueprint({"entry": {"kind": "motion", "robot": "robot", "motion": joint_motion()}}))
+    compiled = compile_blueprint(
+        blueprint({"node_entry": {"kind": "motion", "robot": "robot", "motion": joint_motion()}})
+    )
     admitted = admit_blueprint(compiled)
-    config = thaw_value(compiled.nodes["entry"].config)
+    config = thaw_value(compiled.nodes["node_entry"].config)
     if mutation == "robot":
         config["robot"] = "another"
     elif mutation == "arm":
@@ -150,7 +159,7 @@ def test_unannounced_runtime_changes_are_rejected(mutation):
     else:
         config["motion"]["joints"]["j1"] = 0.5
     with pytest.raises(BlueprintCompileError) as captured:
-        admitted.for_node((), "entry", config)
+        admitted.for_node((), "node_entry", config)
     assert captured.value.code == "BINDING_AUTHORITY_CHANGE"
 
 
@@ -177,17 +186,17 @@ def test_bad_bound_joint_target_is_rejected_by_existing_motion_codec():
     }
     compiled = compile_blueprint(blueprint({"entry": node}, inputs={"target": {"type": "number"}}))
     admitted = admit_blueprint(compiled)
-    config = thaw_value(compiled.nodes["entry"].config)
+    config = thaw_value(compiled.nodes["node_entry"].config)
     config["motion"]["joints"]["j1"] = float("nan")
     with pytest.raises(BlueprintCompileError) as captured:
-        admitted.for_node((), "entry", config)
+        admitted.for_node((), "node_entry", config)
     assert captured.value.code == "EXECUTION_UNIT_ADMISSION_FAILED"
 
 
 def test_coordinated_members_are_standalone_units_with_distinct_static_keys():
     document = blueprint(
         {
-            "entry": {
+            "node_entry": {
                 "kind": "coordinated_motion",
                 "timeout_s": 5,
                 "motions": [
@@ -198,7 +207,7 @@ def test_coordinated_members_are_standalone_units_with_distinct_static_keys():
         }
     )
     admitted = admit_blueprint(compile_blueprint(document))
-    entries = admitted.for_node((), "entry")
+    entries = admitted.for_node((), "node_entry")
     assert [entry.member_id for entry in entries] == ["first", "second"]
     assert all(isinstance(entry.unit, StandaloneMotionUnit) for entry in entries)
     assert len({entry.unit.name for entry in entries}) == 2
@@ -206,7 +215,7 @@ def test_coordinated_members_are_standalone_units_with_distinct_static_keys():
 
 def test_subgraph_execution_uses_definition_identity_not_call_stack():
     document = blueprint(
-        {"entry": {"kind": "subgraph", "graph": "prepare"}},
+        {"node_entry": {"kind": "subgraph", "graph": "prepare"}},
         subgraphs={
             "prepare": {
                 "entry": "inside",
@@ -241,6 +250,6 @@ def test_standalone_fluid_requires_explicit_capture_group():
 
 
 def test_no_physical_leaves_need_no_synthetic_task_or_control_unit():
-    admitted = admit_blueprint(compile_blueprint(blueprint({"entry": {"kind": "success"}})))
+    admitted = admit_blueprint(compile_blueprint(blueprint({"node_entry": {"kind": "success"}})))
     assert admitted.units == ()
     assert admitted.entries == ()

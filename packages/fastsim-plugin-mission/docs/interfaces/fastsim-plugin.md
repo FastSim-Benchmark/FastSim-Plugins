@@ -51,17 +51,24 @@ The only accepted `behavior` value is:
 ```yaml
 behavior:
   task:
-    - name: action_name
-      type: grasp
-      robot: binding_role
-      motions:
-        close:
-          kind: joints
-          arm: resource_group
-          joints: {joint1: 0.0}
+    schema: mission-blueprint/3
+    name: mission
+    entry: action_name
+    action_name:
+      kind: action
+      action:
+        name: action_name
+        type: grasp
+        robot: binding_role
+        motions:
+          close:
+            kind: joints
+            arm: resource_group
+            joints:
+              joint1: 0.0
 ```
 
-`task` is a non-empty Action list. There is no `actions` property at this
+`task` is a flat `mission-blueprint/3` graph. There is no `actions` property at this
 FastSim boundary. The adapter assigns the local plugin instance as the internal
 execution name and supplies fixed safe policy defaults; user-authored legacy
 Task envelope fields are not accepted.

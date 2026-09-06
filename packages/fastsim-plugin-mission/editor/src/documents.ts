@@ -53,51 +53,33 @@ export function parseLayout(text: string): Layout {
 
 export const EMPTY_LAYOUT: Layout = { schema: 'mission-blueprint-layout/1', graphs: {} };
 
-export const INITIAL_DOCUMENT = `# Mission 蓝图 · 连线与 YAML 使用同一份定义
-schema: mission-blueprint/1
+export const INITIAL_DOCUMENT = `# Mission 蓝图 · 统一执行图 · 具名出口并行分发
+schema: mission-blueprint/3
 name: my-mission
-entry: main
-nodes:
-  main:
-    kind: sequence
-    title: Mission 入口
-    children: [parallel_work, finish]
-  parallel_work:
-    kind: parallel
-    title: 并行执行
-    branches: [left_work, right_work]
-    join: all
-  left_work:
-    kind: success
-    title: 左侧分支（待配置）
-  right_work:
-    kind: success
-    title: 右侧分支（待配置）
-  finish:
-    kind: success
-    title: 完成
-`;
-
-/** A separate explicit starting point; opening v1 never migrates its semantics. */
-export const INITIAL_DOCUMENT_V2 = `# Mission 统一执行图 · 同一出口多条线即并行
-schema: mission-blueprint/2
-name: my-unified-mission
 entry: start
-limits: {timeout_s: 30, max_activations: 100}
-nodes:
-  start: {kind: success, title: 入口}
-  left: {kind: success, title: 左分支（待配置）}
-  right: {kind: success, title: 右分支（待配置）}
-  join:
-    kind: join
-    mode: and
-    fork: {node: start, port: success}
-    inputs: [left, right]
-  done: {kind: success, title: 完成}
-edges:
-  - {id: start_left, from: {node: start, port: success}, to: {node: left}}
-  - {id: start_right, from: {node: start, port: success}, to: {node: right}}
-  - {id: left_join, from: {node: left, port: success}, to: {node: join, input: left}}
-  - {id: right_join, from: {node: right, port: success}, to: {node: join, input: right}}
-  - {id: join_done, from: {node: join, port: success}, to: {node: done}}
+start:
+  kind: success
+  title: 入口
+  next:
+    success: [left, right]
+left:
+  kind: success
+  title: 左侧分支
+  next:
+    success: [{node: join, input: left}]
+right:
+  kind: success
+  title: 右侧分支
+  next:
+    success: [{node: join, input: right}]
+join:
+  kind: join
+  mode: and
+  fork: {node: start, port: success}
+  inputs: [left, right]
+  next:
+    success: [done]
+done:
+  kind: success
+  title: 完成
 `;

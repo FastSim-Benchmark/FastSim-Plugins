@@ -20,7 +20,7 @@ from fastsim_plugin_mission.blueprint.resources import ResourceReservations, Res
 from fastsim_plugin_mission.evaluation.models import EvaluationReadError, EvaluationReport, EvidenceStamp, MetricResult
 
 if TYPE_CHECKING:
-    from fastsim_plugin_mission.blueprint.runtime_v2 import FlowDomain
+    from fastsim_plugin_mission.blueprint.graph_runtime import FlowDomain
 
 _PAGE_BYTES = 65_536
 _PAGE_NODES = 6_000
@@ -37,6 +37,7 @@ _FATAL_ERRORS = frozenset(
         "DEPTH_BUDGET",
         "OUTPUT_BUDGET",
         "OUTPUT_INVALID",
+        "ADAPTER_ERROR",
     }
 )
 
@@ -80,6 +81,7 @@ class EvaluationPort(Protocol):
 class NodeOutcome:
     status: str
     outputs: Mapping[str, object]
+    ports: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.status not in {"succeeded", "failed", "cancelled"}:
@@ -133,14 +135,22 @@ def _matches(value: object, kind: str) -> bool:
     )
 
 
-def _outcome(status: str, result: object = None, *, code: str = "", message: str = "") -> NodeOutcome:
+def _outcome(
+    status: str, result: object = None, *, code: str = "", message: str = "", notes: tuple[str, ...] = ()
+) -> NodeOutcome:
     return NodeOutcome(
         status,
         {
             "status": status,
-            "error": {"code": code, "message": message} if code else {},
+            "error": {"code": code, "message": message, **({"notes": notes} if notes else {})} if code else {},
             "result": {} if result is None else result,
         },
+    )
+
+
+def _failed(error: BlueprintExecutionError) -> NodeOutcome:
+    return _outcome(
+        "failed", code=error.code, message=error.message, notes=tuple(getattr(error, "__notes__", ()))
     )
 
 
@@ -209,6 +219,7 @@ class BlueprintRuntime:
         self._inputs = self._admit_inputs(blueprint, dict(inputs or {}))
         self._on_event = on_event
         self._state = "ready"
+        self._entry = blueprint.entry
         self._revision = 0
         self._events: deque[dict[str, object]] = deque(maxlen=event_capacity)
         self._records: dict[str, dict[str, object]] = {}
@@ -658,6 +669,14 @@ class BlueprintRuntime:
             result[name] = thaw_value(value)
         return result
 
+    def resume_before_node(self, node_id: str) -> None:
+        """Resume only after the host has verified a matching physical checkpoint."""
+        order = self.blueprint.linear_action_nodes()
+        if self._state != "ready" or order is None or node_id not in order:
+            raise BlueprintExecutionError("CHECKPOINT_GRAPH_INVALID", "resume requires a ready stateless serial graph")
+        self._entry = node_id
+        self._emit("execution.resumed", before_node=node_id, skipped_nodes=list(order[:order.index(node_id)]))
+
     async def run(self) -> NodeOutcome:
         if self._root_task is None and self._state == "cancelled" and self._root_result is not None:
             self._root_task = cast(asyncio.Task[object], asyncio.current_task())
@@ -672,7 +691,7 @@ class BlueprintRuntime:
         try:
             self._emit("execution.started", state=self._state)
             async with asyncio.timeout_at(self._deadline):
-                outcome = await self._flow(self.blueprint, self.blueprint.entry, context, None, 0)
+                outcome = await self._flow(self.blueprint, self._entry, context, None, 0)
                 if outcome.status == "succeeded" and self.blueprint.outputs:
                     exported = {name: _resolve(value, context) for name, value in self.blueprint.outputs.items()}
                     outcome = NodeOutcome("succeeded", {**outcome.outputs, **exported})
@@ -716,7 +735,7 @@ class BlueprintRuntime:
                 "cancelled", code="CANCELLED", message="Mission was cancelled after draining child operations"
             )
         except BlueprintExecutionError as error:
-            outcome = _outcome("failed", code=error.code, message=error.message)
+            outcome = _failed(error)
         except EvaluationReadError as error:
             outcome = _outcome("failed", code=error.error.code, message=error.error.message)
         except Exception as error:
@@ -729,11 +748,11 @@ class BlueprintRuntime:
             except Exception as error:
                 outcome = _outcome("failed", code="CLEANUP_FAILED", message=f"cleanup raised {type(error).__name__}")
         if self._fatal_error is not None:
-            outcome = _outcome("failed", code=self._fatal_error.code, message=self._fatal_error.message)
+            outcome = _failed(self._fatal_error)
         try:
             self._result_ref = self._store_value("execution/result", outcome.outputs, maximum=_TOTAL_VALUE_BYTES)
         except BlueprintExecutionError as error:
-            outcome = _outcome("failed", code=error.code, message=error.message)
+            outcome = _failed(error)
             self._result_ref = {"representation": "inline", "value": outcome.outputs}
         self._root_result = outcome
         self._state = outcome.status
@@ -743,20 +762,9 @@ class BlueprintRuntime:
     async def _flow(
         self, graph: CompiledBlueprint, entry: str, context: _Context, parent: str | None, depth: int
     ) -> NodeOutcome:
-        if graph.schema == "mission-blueprint/2":
-            from fastsim_plugin_mission.blueprint.runtime_v2 import GraphExecution
+        from fastsim_plugin_mission.blueprint.graph_runtime import GraphExecution
 
-            return await GraphExecution(self, graph, parent, depth).run(entry, context)
-        current: str | None = entry
-        outcome = _outcome("succeeded")
-        while current is not None:
-            node = graph.nodes[current]
-            outcome = await self._invoke(graph, node, context, parent, depth)
-            context.outputs[node.id] = outcome.outputs
-            successor = "on_success" if outcome.status == "succeeded" else "on_failure"
-            selected = node.config.get(successor) if outcome.status != "cancelled" else None
-            current = None if selected is None else str(selected)
-        return outcome
+        return await GraphExecution(self, graph, parent, depth).run(entry, context)
 
     async def _invoke(
         self, graph: CompiledBlueprint, node: BlueprintNode, context: _Context, parent: str | None, depth: int
@@ -796,7 +804,7 @@ class BlueprintRuntime:
             parent_task = asyncio.current_task()
             if parent_task is not None and parent_task.cancelling():
                 await self._drain_tasks((task,), cancel=True)
-                if graph.schema == "mission-blueprint/2" and not task.cancelled():
+                if not task.cancelled():
                     settled = task.result()
                     if settled.status == "failed":
                         error = _mapping(settled.outputs["error"], "settlement error")
@@ -827,18 +835,16 @@ class BlueprintRuntime:
         deadline = min(self._deadline, asyncio.get_running_loop().time() + timeout_s)
         try:
             async with asyncio.timeout_at(deadline):
-                if graph.schema == "mission-blueprint/2":
-                    from fastsim_plugin_mission.blueprint.runtime_v2 import execute_with_lifecycle
+                from fastsim_plugin_mission.blueprint.graph_runtime import execute_with_lifecycle
 
-                    outcome = await execute_with_lifecycle(self, graph, node, context, record, depth, deadline)
-                else:
-                    outcome = await self._dispatch_node(graph, node, context, record, depth, deadline)
+                outcome = await execute_with_lifecycle(self, graph, node, context, record, depth, deadline)
         except TimeoutError:
-            outcome = _outcome("failed", code="NODE_TIMEOUT", message=f"node {node.id!r} exceeded its budget")
+            outcome = _outcome("failed", code="MISSION_TIMEOUT" if deadline == self._deadline else "NODE_TIMEOUT",
+                               message=f"node {node.id!r} exceeded its budget")
         except BlueprintExecutionError as error:
             if error.code in _FATAL_ERRORS:
                 self._mark_fatal(error)
-            outcome = _outcome("failed", code=error.code, message=error.message)
+            outcome = _failed(error)
         except EvaluationReadError as error:
             if error.error.code in _FATAL_ERRORS:
                 self._mark_fatal(BlueprintExecutionError(error.error.code, error.error.message))
@@ -857,12 +863,12 @@ class BlueprintRuntime:
                 f"node/{invocation}/outputs",
                 outcome.outputs,
                 maximum=_VALUE_BYTES
-                if node.kind in {"action", "motion", "coordinated_motion", "evaluate", "wait", "evaluation"}
+                if node.kind in {"action", "motion", "coordinated_motion", "evaluation"}
                 else _TOTAL_VALUE_BYTES,
             )
         except BlueprintExecutionError as error:
             self._mark_fatal(error)
-            outcome = _outcome("failed", code=error.code, message=error.message)
+            outcome = _failed(error)
             output_ref = {"representation": "inline", "value": outcome.outputs}
         self._transition(record, outcome.status, outputs=output_ref, finished_monotonic_s=time.monotonic())
         if context.domain is not None:
@@ -875,7 +881,7 @@ class BlueprintRuntime:
     ) -> NodeOutcome:
         invocation = str(record["invocation_id"])
         await self._permission(record, consume=False)
-        if node.kind in {"action", "motion", "coordinated_motion", "evaluate", "wait", "evaluation"}:
+        if node.kind in {"action", "motion", "coordinated_motion", "evaluation"}:
             config = self._materialize(node, context)
             arguments = self._store_value("arguments", config, maximum=_VALUE_BYTES)
             record["arguments"] = arguments
@@ -890,26 +896,26 @@ class BlueprintRuntime:
                     invocation, resources, on_wait=lambda wait: self._resource_wait(record, wait)
                 ),
                 nullcontext()
-                if graph.schema == "mission-blueprint/2" and node.kind in {"evaluate", "wait", "evaluation"}
+                if node.kind in {"evaluation"}
                 else self._parallel,
             ):
                 resource_ref = self._store_value(f"node/{invocation}/resources", resources)
                 self._transition(record, "ready", resources=resource_ref)
                 await self._permission(record, consume=True)
                 if context.domain is not None:
-                    from fastsim_plugin_mission.blueprint.runtime_v2 import ensure_dispatchable
+                    from fastsim_plugin_mission.blueprint.graph_runtime import ensure_dispatchable
 
                     ensure_dispatchable(node, context.domain)
                 self._active_leaves += 1
                 self._transition(record, "running")
                 try:
                     if node.kind == "evaluation":
-                        from fastsim_plugin_mission.blueprint.runtime_v2 import evaluate_node
+                        from fastsim_plugin_mission.blueprint.graph_runtime import evaluate_node
 
                         outcome = await evaluate_node(self, node, config, context, invocation, deadline)
                     else:
                         outcome = await self._leaf(
-                            node, config, invocation, deadline, evaluation_pool=graph.schema == "mission-blueprint/2"
+                            node, config, invocation, deadline, evaluation_pool=True
                         )
                 finally:
                     self._active_leaves -= 1
@@ -919,20 +925,20 @@ class BlueprintRuntime:
         else:
             await self._permission(record, consume=True)
             if context.domain is not None:
-                from fastsim_plugin_mission.blueprint.runtime_v2 import ensure_dispatchable
+                from fastsim_plugin_mission.blueprint.graph_runtime import ensure_dispatchable
 
                 ensure_dispatchable(node, context.domain)
             self._transition(record, "running")
             outcome = await self._container(graph, node, context, invocation, depth + 1)
         return outcome
 
-    def _mark_fatal(self, error: BlueprintExecutionError) -> None:
+    def _mark_fatal(self, error: BlueprintExecutionError, *, cancel_root: bool = True) -> None:
         if self._fatal_error is None:
             self._fatal_error = error
             self._paused = True
             self._state = "cancelling"
-            if self._root_task is not None:
-                self._root_task.cancel()
+        if cancel_root and self._root_task is not None:
+            self._root_task.cancel()
 
     def _resource_wait(self, record: dict[str, object], wait: ResourceWait) -> None:
         invocation = str(record["invocation_id"])
@@ -978,62 +984,53 @@ class BlueprintRuntime:
                 self._portable_bytes(physical_result)
             except BlueprintExecutionError as error:
                 if error.code in _FATAL_ERRORS:
-                    self._mark_fatal(error)
+                    self._mark_fatal(error, cancel_root=False)
                 raise
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 failure = BlueprintExecutionError("ADAPTER_ERROR", f"physical adapter raised {type(error).__name__}")
-                self._mark_fatal(failure)
+                self._mark_fatal(failure, cancel_root=False)
                 raise failure from error
             return _outcome("succeeded", thaw_value(physical_result))
         if self.evaluation is None:
             raise BlueprintExecutionError("EVALUATION_UNAVAILABLE", "metric node requires the Mission evaluator")
         metric_id = str(config["metric_id"])
-        stable_required = int(cast(int, config.get("stable_ticks", 1)))
-        stable = 0
-        previous: EvidenceStamp | None = None
-        while True:
-            async with self._evaluation_parallel if evaluation_pool else nullcontext():
-                result = await self.evaluation.evaluate(metric_id)
-            if result.validity != "valid":
-                evaluation_error = result.error
-                raise BlueprintExecutionError(
-                    "EVALUATION_UNAVAILABLE" if evaluation_error is None else evaluation_error.code,
-                    "metric has no valid evidence" if evaluation_error is None else evaluation_error.message,
-                )
-            if result.evidence is None or result.evidence.run_id != self.identity.run_id:
-                raise BlueprintExecutionError("EVIDENCE_IDENTITY", "metric evidence belongs to a different Mission")
-            self._check_generation(result.evidence.generation)
-            if node.kind == "evaluate":
-                document = result.to_document()
-                return NodeOutcome("succeeded", {**document, "status": "succeeded", "error": {}, "result": document})
-            if result.evidence is None or result.passed is None:
-                raise BlueprintExecutionError(
-                    "PREDICATE_UNAVAILABLE", "wait metric requires evidence and an explicit pass criterion"
-                )
-            evidence = result.evidence
-            if previous is not None and (
-                evidence.run_id != previous.run_id
-                or evidence.generation != previous.generation
-                or evidence.sim_tick <= previous.sim_tick
-                or evidence.sequence <= previous.sequence
-            ):
-                raise BlueprintExecutionError(
-                    "WAIT_EVIDENCE_INVALID", "wait requires newer evidence from the same execution generation"
-                )
-            consecutive = previous is None or evidence.sim_tick == previous.sim_tick + 1
-            stable = (stable + 1 if consecutive else 1) if result.passed else 0
-            if stable >= stable_required:
-                document = result.to_document()
-                return NodeOutcome("succeeded", {**document, "status": "succeeded", "error": {}, "result": document})
-            previous = evidence
-            await self.evaluation.next_evidence(evidence, max(0.0, deadline - asyncio.get_running_loop().time()))
+        async with self._evaluation_parallel:
+            result = await self.evaluation.evaluate(metric_id)
+        if result.validity != "valid":
+            metric_error = result.error
+            raise BlueprintExecutionError(
+                "EVALUATION_UNAVAILABLE" if metric_error is None else metric_error.code,
+                "metric has no valid evidence" if metric_error is None else metric_error.message,
+            )
+        if result.evidence is None or result.evidence.run_id != self.identity.run_id:
+            raise BlueprintExecutionError("EVIDENCE_IDENTITY", "metric evidence belongs to a different Mission")
+        self._check_generation(result.evidence.generation)
+        document = result.to_document()
+        return NodeOutcome("succeeded", {**document, "status": "succeeded", "error": {}, "result": document})
 
     async def _container(
         self, graph: CompiledBlueprint, node: BlueprintNode, context: _Context, parent: str, depth: int
     ) -> NodeOutcome:
         config = node.config
+        if node.kind == "switch":
+            selected_ports: list[str] = []
+            for raw_case in _sequence(config["cases"], "switch cases"):
+                case = _mapping(raw_case, "switch case")
+                port = str(case["port"])
+                matched = _resolve(case["when"], context)
+                if type(matched) is not bool:
+                    raise BlueprintExecutionError("CONDITION_TYPE", "switch cases require boolean conditions")
+                if matched:
+                    selected_ports.append(port)
+                    if config["match"] == "first":
+                        break
+            if not selected_ports:
+                selected_ports.append(str(config["default"]))
+            self._emit("switch.selected", invocation_id=parent, ports=selected_ports)
+            outcome = _outcome("succeeded", {"selected_ports": selected_ports})
+            return NodeOutcome(outcome.status, outcome.outputs, tuple(selected_ports))
         if node.kind == "join":
             if context.join_result is None:
                 raise BlueprintExecutionError("JOIN_SCOPE", "join requires results from its owned fork")
@@ -1053,19 +1050,6 @@ class BlueprintRuntime:
                     return outcome
             context.outputs.update(local.outputs)
             return _outcome("succeeded", {"children": results})
-        if node.kind == "branch":
-            condition = _resolve(config["condition"], context)
-            if type(condition) is not bool:
-                raise BlueprintExecutionError("CONDITION_TYPE", "branch requires an explicit boolean result")
-            selected = str(config["if_true" if condition else "if_false"])
-            self._emit("branch.selected", invocation_id=parent, condition=condition, selected=selected)
-            outcome = await self._flow(graph, selected, local, parent, depth)
-            context.outputs.update(local.outputs)
-            return outcome
-        if node.kind == "parallel":
-            outcome = await self._parallel_children(graph, node, local, parent, depth)
-            context.outputs.update(local.outputs)
-            return outcome
         if node.kind == "retry":
             attempts = int(cast(int, config["max_attempts"]))
             retry_on = frozenset(str(code) for code in _sequence(config["retry_on"], "retry_on"))
@@ -1131,65 +1115,6 @@ class BlueprintRuntime:
             outputs = {name: _resolve(value, child_context) for name, value in child.outputs.items()}
             return NodeOutcome("succeeded", {"status": "succeeded", "error": {}, "result": outputs, **outputs})
         raise BlueprintExecutionError("NODE_UNSUPPORTED", f"node kind {node.kind!r} has no runtime implementation")
-
-    async def _parallel_children(
-        self, graph: CompiledBlueprint, node: BlueprintNode, context: _Context, parent: str, depth: int
-    ) -> NodeOutcome:
-        branches = tuple(str(child) for child in _sequence(node.config["branches"], "branches"))
-        branch_contexts = [context.fork() for _ in branches]
-
-        async def branch_flow(index: int, child: str) -> NodeOutcome:
-            try:
-                return await self._flow(graph, child, branch_contexts[index], parent, depth)
-            except BlueprintExecutionError as error:
-                if error.code in _FATAL_ERRORS:
-                    self._mark_fatal(error)
-                return _outcome("failed", code=error.code, message=error.message)
-
-        tasks = [asyncio.create_task(branch_flow(index, child)) for index, child in enumerate(branches)]
-        results: dict[int, NodeOutcome] = {}
-        pending = set(tasks)
-        join = str(node.config["join"])
-        chosen: NodeOutcome | None = None
-        try:
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for task in sorted(done, key=tasks.index):
-                    index = tasks.index(task)
-                    result = task.result()
-                    results[index] = result
-                    if join == "all" and result.status != "succeeded" and chosen is None:
-                        chosen = result
-                    if join == "any_success" and result.status == "succeeded" and chosen is None:
-                        chosen = result
-                if chosen is not None:
-                    await self._drain_tasks(tuple(pending), cancel=True)
-                    pending.clear()
-        finally:
-            await self._drain_tasks(tuple(tasks), cancel=True)
-        for index, task in enumerate(tasks):
-            if index in results:
-                continue
-            results[index] = (
-                _outcome("cancelled", code="CANCELLED", message="parallel scope settled")
-                if task.cancelled()
-                else task.result()
-            )
-        summary = {branches[index]: result.outputs for index, result in sorted(results.items())}
-        if join in {"all", "all_settled"}:
-            for branch_context in branch_contexts:
-                context.outputs.update(branch_context.outputs)
-        elif chosen is not None and chosen.status == "succeeded":
-            winner = next(index for index, result in results.items() if result is chosen)
-            context.outputs.update(branch_contexts[winner].outputs)
-        if join == "all_settled":
-            return _outcome("succeeded", {"branches": summary})
-        if chosen is not None:
-            return NodeOutcome(chosen.status, {**chosen.outputs, "result": {"branches": summary}})
-        failed = next((result for _, result in sorted(results.items()) if result.status != "succeeded"), None)
-        if failed is not None:
-            return NodeOutcome(failed.status, {**failed.outputs, "result": {"branches": summary}})
-        return _outcome("succeeded", {"branches": summary})
 
     @staticmethod
     async def _drain_tasks(tasks: tuple[asyncio.Task[NodeOutcome], ...], *, cancel: bool) -> None:

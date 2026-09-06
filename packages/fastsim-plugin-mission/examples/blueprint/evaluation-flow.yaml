@@ -1,0 +1,69 @@
+scenario:
+  behavior:
+    task:
+      schema: mission-blueprint/3
+      name: evaluation-graph
+      entry: a
+      limits:
+        timeout_s: 45
+        max_parallel: 2
+        max_activations: 20
+      a:
+        kind: evaluation
+        metric_id: robot_at_target
+        mode: await
+        timeout_s: 15
+        next:
+          success:
+          - b
+          - c
+      b:
+        kind: evaluation
+        metric_id: payload_at_target
+        mode: await
+        timeout_s: 15
+        next:
+          success:
+          - node: complete
+            input: payload
+      c:
+        kind: evaluation
+        metric_id: robot_slow
+        mode: await
+        timeout_s: 15
+        next:
+          success:
+          - node: complete
+            input: speed
+      complete:
+        kind: join
+        mode: and
+        fork:
+          node: a
+          port: success
+        inputs:
+        - payload
+        - speed
+  evaluation:
+    schema: mission-evaluation/2
+    metrics:
+      robot_at_target:
+        kind: position_error
+        entity_id: robots.robot_a
+        target:
+        - 1.0
+        - 0.0
+        - 0.0
+        tolerance: 0.02
+      payload_at_target:
+        kind: position_error
+        entity_id: objects.payload
+        target:
+        - 0.5
+        - 0.0
+        - 0.2
+        tolerance: 0.02
+      robot_slow:
+        kind: linear_speed
+        entity_id: robots.robot_a
+        tolerance: 0.05

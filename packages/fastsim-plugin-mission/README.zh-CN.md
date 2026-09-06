@@ -13,17 +13,16 @@ Blueprint 独立 `PosePathMotion` 可在同一 cuRobo V2 MPC 会话内跟踪有�
 参见[契约与示例](docs/reference/pose-path-motion.zh-CN.md)及
 [V2 MPC 能力调研](docs/reference/curobo-v2-mpc.zh-CN.md)。
 
-`scenario.behavior.task` 中的 `mission-blueprint/2` 将 Action、Motion 和 Evaluation
-作为独立节点，统一提供成功/失败出口。同一出口连接多条边就并行启动多个分支，
-显式 AND/OR 汇合合并分支结果。恢复路径属于原分支；OR 的其余分支取消并完成收尾后
-才继续后继。有界重试、循环和子图继续可用。详见
-[v2 执行契约](docs/design/blueprint-evaluation-control.zh-CN.md)。
+`scenario.behavior.task` 只接受 `mission-blueprint/3`。节点直接放在 `task` 下，
+各节点用 `next: {出口: [目标, ...]}` 声明后继，没有 `nodes` 层或 `edges` 表。
+同一出口的全部目标同时分发。`switch` 用有序条件选择第一个或全部命中出口，
+出口名称可自定义；AND/OR 汇合合并分支结果，重试、循环和子图由逻辑节点负责。
+详见[配置契约](docs/design/blueprint.zh-CN.md)。
 
-`scenario.evaluation` 独立声明 `mission-evaluation/2` 指标目录。Evaluation 节点选择
-`check`、`await` 或 `maintain`；最终报告可省略，启用时显式选择参与指标。
-Action/Motion 执行成功不代表评测达标。通用 `ready_after` 关系等待监测订阅真正就绪，
-`stop_when` 可在同级节点逻辑完成时终止监测；严格物理完成边界明确不支持。
-原有 v1 图、v1 评测和 Action 列表保留原义。
+`scenario.evaluation` 独立声明指标目录。Evaluation 支持 `measure`、`check`、
+`await`、`maintain`，最终报告可选。Action 完成不代表评测通过。
+`ready_after` 等待订阅就绪，`stop_when` 对应同级节点逻辑完成，严格物理 tick 边界
+仍不支持。原 Action 列表和 Blueprint 1/2 在入口拒绝；评测目录的版本独立管理。
 
 只包含 Evaluation 与控制流的图使用 `plugin://fastsim/mission-evaluation`。
 该入口复用 Mission 运行时，角色为 `data_consumer`，不要求控制服务、机器人绑定或
@@ -50,8 +49,8 @@ blueprint:
 同步组通过一个 chunk 提交 2–16 个直接 JointMotion 轨道，带规划器的同步组尚不可用。
 独立规划运动保留严格世界重校验，动态世界中的证据可能失效而导致失败。
 配置式粒子发射器在一次执行内仍只能使用一次，Retry 不会重置发射计数。
-控制或效果无法证明已经结束时，整个执行终止。蓝图拒绝旧的
-`checkpoint.before_action`，因为图的恢复需要匹配的全局物理状态与流程状态。
+控制或效果无法证明已经结束时，整个执行终止。`checkpoint.before_node` 只支持
+编译器证明为单条固定 Action 路径的图；一般图恢复仍需要额外的流程状态。
 
 不启动仿真器即可验证编写契约：
 
@@ -96,14 +95,23 @@ Motion 通过 key 选择该声明；目标是 captured world frame 下的绝对�
 scenario:
   behavior:
     task:
-      - name: navigate
-        type: navigate
-        robot: mobile_robot
-        motions:
-          navigate:
-            kind: navigation
-            solver_profile: navigation
-            pose: {x: 4.85, y: 2.30, yaw: 0.0}
+      schema: mission-blueprint/3
+      name: mission
+      entry: navigate
+      navigate:
+        kind: action
+        action:
+          name: navigate
+          type: navigate
+          robot: mobile_robot
+          motions:
+            navigate:
+              kind: navigation
+              solver_profile: navigation
+              pose:
+                x: 4.85
+                y: 2.3
+                yaw: 0.0
 ```
 
 不存在导航 world 配置块。Mission 通过固定运行时策略从 captured world 派生机器人
@@ -132,8 +140,9 @@ reset 或 world change 会 fail closed，不会提交旧命令。控制器收敛
 升级成 collision-aware capture；direct 路径是否捕获 geometry 只由
 `world_capture.geometry` 控制。
 
-对于原有 Action 列表入口，Mission 可以在指定 Action 之前的空闲控制边界持久化一个
-Runtime checkpoint，以支持后缀迭代：
+Checkpoint 默认关闭，省略配置等价于 `{enabled: false}`，不要求检查点服务。
+启用后，`before_node` 选择固定 Action 串行 success 路径中的节点边界。
+并行、条件和依赖动态数据的图明确拒绝恢复。配置迁移后需要重建 Plan 和物理检查点。
 
 ```yaml
 plugins:
@@ -142,10 +151,10 @@ plugins:
     config:
       checkpoint:
         enabled: true
-        before_action: place-object
+        before_node: place-object
         path: /trusted/run-artifacts/before-place.fsc
         additional:
-          - before_action: detach-object
+          - before_node: detach-object
             path: /trusted/run-artifacts/before-detach.fsc
 ```
 
@@ -370,23 +379,29 @@ carrier 均 fail closed。当前 production 路径也拒绝未经认证的 yaw b
 
 ## 唯一 Scenario 结构
 
-`task` 本身就是有序 Action 列表。`behavior` 内不再出现 `schema`、`actions`、
-外部 Task 文档或任何兼容别名。
+`behavior` 只包含 `task`，其值是平铺的 `mission-blueprint/3` 图。
+原 Action 配方和参数放在 `kind: action` 节点的 `action` 字段中。
 
 ```yaml
 scenario:
   behavior:
     task:
-      - name: close
-        type: grasp
-        robot: arm
-        motions:
-          close:
-            kind: joints
-            arm: arm
-            joints:
-              joint1: 0.0
-              joint2: 0.0
+      schema: mission-blueprint/3
+      name: mission
+      entry: close
+      close:
+        kind: action
+        action:
+          name: close
+          type: grasp
+          robot: arm
+          motions:
+            close:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.0
+                joint2: 0.0
 ```
 
 FastSim 要求 `behavior` 是 mapping，并把它锁进 ExecutionPlan。Mission 会拒绝
@@ -399,25 +414,37 @@ FastSim 要求 `behavior` 是 mapping，并把它锁进 ExecutionPlan。Mission 
 scenario:
   behavior:
     task:
-      - name: physically-attach-dish
-        type: physical_attachment
-        robot: g2
-        motions:
-          change:
-            kind: physical_attachment
-            arm: left_gripper
-            operation: attach
-            object: dish
-            link: ee
-      - name: add-dish-to-curobo
-        type: curobo_attachment
-        robot: g2
-        motions:
-          change:
-            kind: curobo_attachment
-            solver_profile: left_curobo
-            operation: attach
-            object: dish
+      schema: mission-blueprint/3
+      name: mission
+      entry: physically-attach-dish
+      physically-attach-dish:
+        kind: action
+        action:
+          name: physically-attach-dish
+          type: physical_attachment
+          robot: g2
+          motions:
+            change:
+              kind: physical_attachment
+              arm: left_gripper
+              operation: attach
+              object: dish
+              link: ee
+        next:
+          success:
+          - add-dish-to-curobo
+      add-dish-to-curobo:
+        kind: action
+        action:
+          name: add-dish-to-curobo
+          type: curobo_attachment
+          robot: g2
+          motions:
+            change:
+              kind: curobo_attachment
+              solver_profile: left_curobo
+              operation: attach
+              object: dish
 ```
 
 object 名称只能通过锁定的 Scenario alias map 解析。物理 `link` 同时支持声明过的语义
@@ -475,40 +502,59 @@ scenario:
         use: fluid://water
         emitters:
           fill_cup:
-            bind: {entity: faucet}
-            position_m: [0.0, 0.0, 0.8]
-            direction: [0.0, 0.0, -1.0]
+            bind:
+              entity: faucet
+            position_m:
+            - 0.0
+            - 0.0
+            - 0.8
+            direction:
+            - 0.0
+            - 0.0
+            - -1.0
             flow:
               rate_ml_s: 40.0
               speed_m_s: 0.35
               spread_radius_m: 0.006
               spray_half_angle_deg: 6.0
-            limit: {volume_ml: 24.0}
-            trigger: {mode: manual}
+            limit:
+              volume_ml: 24.0
+            trigger:
+              mode: manual
             enabled: false
             seed: 23
   behavior:
     task:
-      - name: fill-cup
-        type: fill
-        robot: mobile_manipulator
-        motions:
-          pre_fill: null
-          fill:
-            kind: pose
-            arm: left_curobo
-            solver_profile: left_curobo
-            target:
-              name: world_to_ee
-              pose: {source: inline, frame: world, data: [...]}
-              trans: []
-          dispense:
-            kind: fluid
-            verification: visual_only
-            renderer: particle_emitter
-            fluid: water
-            emitter: fill_cup
-          retreat: null
+      schema: mission-blueprint/3
+      name: mission
+      entry: fill-cup
+      fill-cup:
+        kind: action
+        action:
+          name: fill-cup
+          type: fill
+          robot: mobile_manipulator
+          motions:
+            pre_fill: null
+            fill:
+              kind: pose
+              arm: left_curobo
+              solver_profile: left_curobo
+              target:
+                name: world_to_ee
+                pose:
+                  source: inline
+                  frame: world
+                  data:
+                  - '...'
+                trans: []
+            dispense:
+              kind: fluid
+              verification: visual_only
+              renderer: particle_emitter
+              fluid: water
+              emitter: fill_cup
+            retreat: null
 ```
 
 FluidMotion 的 effect 字段与 `kind` 同级，不存在 `effect` 包装层，也不再接受

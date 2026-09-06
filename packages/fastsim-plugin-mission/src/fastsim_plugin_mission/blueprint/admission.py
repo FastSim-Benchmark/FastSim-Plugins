@@ -134,7 +134,7 @@ def _check_bound_config(node: BlueprintNode, config: Mapping[str, object]) -> No
     changes = _changes(node.config, config)
     if not changes <= allowed:
         changed = sorted(changes - allowed, key=str)[0]
-        path = "$.nodes." + node.id + "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in changed)
+        path = "$." + node.id + "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in changed)
         raise BlueprintCompileError(
             "BINDING_AUTHORITY_CHANGE",
             path,
@@ -144,7 +144,7 @@ def _check_bound_config(node: BlueprintNode, config: Mapping[str, object]) -> No
 
 def _rebind(entry: AdmittedExecutionUnit, node: BlueprintNode, config: Mapping[str, object]) -> AdmittedExecutionUnit:
     _check_bound_config(node, config)
-    path = f"$.nodes.{node.id}"
+    path = f"$.{node.id}"
     if node.kind == "action":
         unit: ExecutionUnit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action")
     elif node.kind == "motion":
@@ -202,14 +202,14 @@ class AdmittedBlueprint:
         graph = _graph(self.blueprint, graph_path)
         node = graph.nodes.get(node_id)
         if node is None:
-            raise BlueprintCompileError("NODE_NOT_FOUND", "$.nodes", f"node {node_id!r} does not exist")
+            raise BlueprintCompileError("NODE_NOT_FOUND", "$", f"node {node_id!r} does not exist")
         canonical_path = graph_path or ("root",)
         entries = tuple(
             entry for entry in self.entries if entry.graph_path == canonical_path and entry.node_id == node_id
         )
         if not entries:
             raise BlueprintCompileError(
-                "EXECUTION_UNIT_NOT_FOUND", f"$.nodes.{node_id}", "node has no admitted physical execution unit"
+                "EXECUTION_UNIT_NOT_FOUND", f"$.{node_id}", "node has no admitted physical execution unit"
             )
         return entries if config is None else tuple(_rebind(entry, node, config) for entry in entries)
 
@@ -217,7 +217,7 @@ class AdmittedBlueprint:
         for entry in self.entries:
             if entry.unit.name == name:
                 return entry
-        raise BlueprintCompileError("EXECUTION_UNIT_NOT_FOUND", "$.nodes", f"execution unit {name!r} was not admitted")
+        raise BlueprintCompileError("EXECUTION_UNIT_NOT_FOUND", "$", f"execution unit {name!r} was not admitted")
 
     def candidates_for(self, action_name: str, motion_name: str) -> Result[tuple[PoseEntry, ...], AdmissionError]:
         for entry in self.entries:
@@ -243,11 +243,15 @@ def admit_blueprint(
     if not isinstance(blueprint, CompiledBlueprint):
         raise TypeError("Blueprint admission requires a CompiledBlueprint")
     entries: list[AdmittedExecutionUnit] = []
-    for ordinal, leaf in enumerate(blueprint.leaves, start=1):
+    linear = blueprint.linear_action_nodes()
+    leaves = blueprint.leaves if linear is None else tuple(
+        next(leaf for leaf in blueprint.leaves if leaf.node_id == node_id) for node_id in linear
+    )
+    for ordinal, leaf in enumerate(leaves, start=1):
         graph = _graph(blueprint, leaf.graph_path)
         node = graph.nodes[leaf.node_id]
         name = _unit_name(leaf.graph_path, leaf.node_id, leaf.member_id)
-        path = f"$.nodes.{leaf.node_id}"
+        path = f"$.{leaf.node_id}"
         pose_sets: tuple[AdmittedPoseSet, ...] = ()
         pose_bindings: tuple[AdmittedPoseBinding, ...] = ()
         if leaf.action is not None:

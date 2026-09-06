@@ -3,13 +3,12 @@ import test from 'node:test';
 import { addSubgraph, parseBlueprint, parseNodeAttributes, removeSubgraph } from '../src/model/blueprint.ts';
 
 const source = `# author header
-schema: mission-blueprint/1
+schema: mission-blueprint/3
 name: subgraph-authoring
 entry: done # main entry
-nodes:
-  done: {kind: success} # keep main
+done: {kind: success} # keep main
 `;
-const empty = { entry: 'done', nodes: { done: { kind: 'success' } } };
+const empty = { entry: 'done',  done: { kind: 'success' }  };
 
 function document(text: string) { return parseNodeAttributes(text); }
 function definition(text: string, id: string) {
@@ -49,8 +48,7 @@ test('adds to existing definitions and preserves CRLF, other comments and all ou
   # existing helper annotation
   first:
     entry: done
-    nodes:
-      done: {kind: success} # existing definition
+    done: {kind: success} # existing definition
 # document tail
 `).replace(/\n/g, '\r\n');
   const prefix = 'plugins:\r\n  mission: {config: {blueprint: {control_enabled: false}}}\r\nscenario:\r\n  scene: {entities: []} # scene annotation\r\n  behavior:\r\n    task:\r\n';
@@ -74,7 +72,7 @@ test('flow documents, JSON, empty mappings and trailing commas support local add
   for (const input of [
     JSON.stringify(document(source)),
     source + 'subgraphs: {}\n',
-    source + 'subgraphs: {first: {entry: done, nodes: {done: {kind: success}}}, # keep flow comment\n}\n',
+    source + 'subgraphs: {first: {entry: done, done: {kind: success}}, # keep flow comment\n}\n',
   ]) {
     const edited = addSubgraph(input, 'added');
     assert.deepEqual(definition(edited, 'added'), empty);
@@ -116,27 +114,26 @@ test('allows 128 definitions and refuses the 129th without changing source', () 
 test('removes an unreferenced definition while preserving other definitions and comments', () => {
   const input = source + `subgraphs:
   # first annotation
-  first: {entry: done, nodes: {done: {kind: success}}} # untouched first
+  first: {entry: done, done: {kind: success}} # untouched first
   remove_me:
     entry: done
-    nodes:
-      done: {kind: success}
+    done: {kind: success}
   # last annotation
-  last: {entry: done, nodes: {done: {kind: success}}} # untouched last
+  last: {entry: done, done: {kind: success}} # untouched last
 # outside tail
 `;
   const edited = removeSubgraph(input, 'remove_me');
   assert.deepEqual(document(edited).nodes, document(input).nodes);
   assert.deepEqual(document(edited).subgraphs, { first: empty, last: empty });
-  assert.ok(edited.includes('first: {entry: done, nodes: {done: {kind: success}}} # untouched first'));
-  assert.ok(edited.includes('# last annotation\n  last: {entry: done, nodes: {done: {kind: success}}} # untouched last'));
+  assert.ok(edited.includes('first: {entry: done, done: {kind: success}} # untouched first'));
+  assert.ok(edited.includes('# last annotation\n  last: {entry: done, done: {kind: success}} # untouched last'));
   assert.ok(edited.endsWith('# outside tail\n'));
 });
 
 test('deletes the last block or flow definition into an explicit empty mapping', () => {
   for (const input of [
-    source + 'subgraphs:\n  only:\n    entry: done\n    nodes:\n      done: {kind: success}\n',
-    source + 'subgraphs: {only: {entry: done, nodes: {done: {kind: success}}}, # tail comment\n}\n',
+    source + 'subgraphs:\n  only:\n    entry: done\n    done: {kind: success}\n',
+    source + 'subgraphs: {only: {entry: done, done: {kind: success}}, # tail comment\n}\n',
   ]) {
     const edited = removeSubgraph(input, 'only');
     assert.deepEqual(document(edited).subgraphs, {});
@@ -147,20 +144,20 @@ test('deletes the last block or flow definition into an explicit empty mapping',
 
 test('all static calls in the main graph, other subgraphs or the same definition prevent deletion', () => {
   const base = document(addSubgraph(source, 'target'));
-  const mainCall = { ...base, nodes: { done: { kind: 'success' }, disconnected: { kind: 'subgraph', graph: 'target' } } };
-  const otherCall = { ...base, subgraphs: { target: empty, caller: { entry: 'call', nodes: { call: { kind: 'subgraph', graph: 'target' } } } } };
-  const selfCall = { ...base, subgraphs: { target: { entry: 'call', nodes: { call: { kind: 'subgraph', graph: 'target' } } } } };
+  const mainCall = { ...base,  done: { kind: 'success' }, disconnected: { kind: 'subgraph', graph: 'target' }  };
+  const otherCall = { ...base, subgraphs: { target: empty, caller: { entry: 'call',  call: { kind: 'subgraph', graph: 'target' }  } } };
+  const selfCall = { ...base, subgraphs: { target: { entry: 'call',  call: { kind: 'subgraph', graph: 'target' }  } } };
   for (const value of [mainCall, otherCall, selfCall]) {
     assert.throws(() => removeSubgraph(JSON.stringify(value), 'target'), /SUBGRAPH_REFERENCED/);
   }
-  const rootCall = { ...document(addSubgraph(source, 'root')), nodes: { done: { kind: 'subgraph', graph: 'root' } } };
+  const rootCall = { ...document(addSubgraph(source, 'root')),  done: { kind: 'subgraph', graph: 'root' }  };
   assert.throws(() => removeSubgraph(JSON.stringify(rootCall), 'subgraph:root'), /SUBGRAPH_REFERENCED/);
 });
 
 test('ordinary nested data that resembles a call does not prevent deletion', () => {
   const input = JSON.stringify({ ...document(addSubgraph(source, 'target')),
     inputs: { settings: { type: 'object', default: { kind: 'subgraph', graph: 'target' } } },
-    nodes: { done: { kind: 'success', arbitrary: { literal: { kind: 'subgraph', graph: 'target' } } } },
+     done: { kind: 'success', arbitrary: { literal: { kind: 'subgraph', graph: 'target' } } } ,
   });
   const edited = removeSubgraph(input, 'target');
   assert.deepEqual(document(edited).subgraphs, {});
@@ -178,8 +175,8 @@ test('missing definitions and malformed documents fail explicitly', () => {
 
 test('adding definitions preserves EOF block scalar values without adding a newline', () => {
   for (const input of [
-    'schema: mission-blueprint/1\nname: eof\nentry: done\nnodes:\n  done:\n    kind: fail\n    code: STOP\n    message: |+\n      last line',
-    source + 'subgraphs:\n  existing:\n    entry: done\n    nodes:\n      done:\n        kind: fail\n        code: STOP\n        message: |+\n          last line',
+    'schema: mission-blueprint/3\nname: eof\nentry: done\ndone:\n  kind: fail\n  code: STOP\n  message: |+\n    last line',
+    source + 'subgraphs:\n  existing:\n    entry: done\n    done:\n      kind: fail\n      code: STOP\n      message: |+\n        last line',
   ]) {
     const edited = addSubgraph(input, 'added');
     assert.equal(edited.endsWith('\n'), false);

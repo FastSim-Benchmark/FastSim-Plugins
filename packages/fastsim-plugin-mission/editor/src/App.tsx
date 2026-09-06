@@ -1,3 +1,4 @@
+import { controlPorts } from './model/blueprint';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, Node, NodeChange, NodeProps } from '@xyflow/react';
@@ -9,13 +10,12 @@ import { EvaluationEditor } from './EvaluationEditor';
 import { RuntimePanel } from './runtime/RuntimePanel';
 import { ReportPanel } from './runtime/ReportPanel';
 import type { RuntimeSnapshot } from './runtime/types';
-import { BridgeError, EMPTY_LAYOUT, INITIAL_DOCUMENT, INITIAL_DOCUMENT_V2, parseLayout, readDocument, saveDocument, validateDocument } from './documents';
+import { BridgeError, EMPTY_LAYOUT, INITIAL_DOCUMENT, parseLayout, readDocument, saveDocument, validateDocument } from './documents';
 import type { Layout, SavedDocument, Validation } from './documents';
 
 const KIND_INFO: Record<string, { label: string; symbol: string; category: string; description: string }> = {
+  switch: { label: '多路条件', symbol: '◇', category: 'control', description: '按条件选择一个或多个具名出口' },
   sequence: { label: '顺序', symbol: '≡', category: 'control', description: '按列表顺序执行子节点' },
-  parallel: { label: '并行', symbol: '⑂', category: 'control', description: '分支并发，按 join 规则汇合' },
-  branch: { label: '条件分支', symbol: '◇', category: 'control', description: '根据布尔值或指标结果选择分支' },
   retry: { label: '重试', symbol: '↻', category: 'control', description: '限定错误码、次数和恢复节点' },
   loop: { label: '循环', symbol: '⟳', category: 'control', description: '有界条件循环' },
   foreach: { label: '遍历', symbol: '⋯', category: 'control', description: '逐项执行子节点' },
@@ -25,27 +25,24 @@ const KIND_INFO: Record<string, { label: string; symbol: string; category: strin
   coordinated_motion: { label: '同步 Motion', symbol: '⇉', category: 'motion', description: '同批提交多个 directJoint Motion' },
   join: { label: 'AND / OR 汇合', symbol: '⋈', category: 'control', description: '按本次分叉的分支槽汇合，取消并排空后只放行一次' },
   evaluation: { label: 'Evaluation', symbol: '◎', category: 'evaluation', description: '独立检测：单次判断、等待达标或持续监视' },
-  evaluate: { label: '评测', symbol: '◎', category: 'evaluation', description: '读取 evaluator 指标、误差或分数' },
-  wait: { label: '等待指标', symbol: '◷', category: 'evaluation', description: '等待指标达标并满足稳定 tick 数' },
   success: { label: '成功', symbol: '✓', category: 'terminal', description: '当前作用域成功结束' },
   fail: { label: '失败', symbol: '×', category: 'failure', description: '返回明确错误码' },
 };
 
-function slots(kind: string, schema?: string) {
-  const own: Record<string, string[]> = { sequence: ['children'], parallel: ['branches'], branch: ['if_true', 'if_false'], retry: ['body', 'recover'], loop: ['body'], foreach: ['body'] };
-  if (schema === 'mission-blueprint/2') return [...(own[kind] ?? []), 'success', 'failure'];
-  return kind === 'success' || kind === 'fail' ? [] : [...(own[kind] ?? []), 'on_success', 'on_failure'];
+function slots(kind: string, _schema?: string) {
+  const own: Record<string, string[]> = { sequence: ['children'], retry: ['body', 'recover'], loop: ['body'], foreach: ['body'] };
+  return [...(own[kind] ?? []), 'success', 'failure'];
 }
 
 type CanvasData = Record<string, unknown> & { node: NodeView; schema?: string; entry: boolean; runtimeState?: string; live?: boolean };
 function MissionNode({ data, selected }: NodeProps<Node<CanvasData>>) {
   const info = KIND_INFO[data.node.kind] ?? { label: data.node.kind, symbol: '?', category: 'control' };
   return <div className={`mission-node ${info.category} ${selected ? 'selected' : ''}`}>
-    {data.schema === 'mission-blueprint/2' && data.node.kind === 'join' ? <div className="node-inputs">{(Array.isArray(data.node.data.inputs) ? data.node.data.inputs as string[] : []).map(input => <div className="node-input" key={input}><Handle type="target" id={input} position={Position.Left} aria-label={`${data.node.id} 输入 ${input}`} /><span>{input}</span></div>)}</div> : <Handle type="target" position={Position.Left} aria-label={`${data.node.id} 输入`} />}
+    {data.schema === 'mission-blueprint/3' && data.node.kind === 'join' ? <div className="node-inputs">{(Array.isArray(data.node.data.inputs) ? data.node.data.inputs as string[] : []).map(input => <div className="node-input" key={input}><Handle type="target" id={input} position={Position.Left} aria-label={`${data.node.id} 输入 ${input}`} /><span>{input}</span></div>)}</div> : <Handle type="target" position={Position.Left} aria-label={`${data.node.id} 输入`} />}
     <div className="node-caption"><span className="node-symbol">{info.symbol}</span><span>{data.node.kind === 'join' ? `${String(data.node.data.mode ?? 'and').toUpperCase()} 汇合` : info.label}</span>{data.entry && <span className="entry-tag">入口</span>}</div>
     <strong>{data.node.title || data.node.id}</strong><code>{data.node.id}</code>{data.node.kind === 'evaluation' && <span className="node-mode">{String(data.node.data.mode)} · {String(data.node.data.metric_id)}</span>}
     {data.runtimeState && <span className={`node-runtime ${data.live ? '' : 'stale'}`} data-state={data.runtimeState}>{({ ready: '就绪', running: '执行中', succeeded: '成功', failed: '失败', cancelled: '已取消', waiting_resources: '等待资源' } as Record<string, string>)[data.runtimeState] ?? data.runtimeState}</span>}
-    <div className="node-ports">{slots(data.node.kind, data.schema).map(slot => <div className="node-port" key={slot}><span>{slot}</span><Handle type="source" id={slot} position={Position.Right} aria-label={`${data.node.id} ${slot}`} /></div>)}</div>
+    <div className="node-ports">{[...slots(data.node.kind, data.schema).filter(slot => !['success', 'failure'].includes(slot)), ...controlPorts(data.node)].map(slot => <div className="node-port" key={slot}><span>{slot}</span><Handle type="source" id={slot} position={Position.Right} aria-label={`${data.node.id} ${slot}`} /></div>)}</div>
   </div>;
 }
 const nodeTypes = { mission: MissionNode };
@@ -109,7 +106,7 @@ function Canvas({ graph, layout, selected, select, change, move, notice, runtime
   const connect = (connection: Connection) => {
     if (connection.source && connection.target && connection.sourceHandle) change(text => connectNodes(text, graph.id, connection.source!, connection.target!, connection.sourceHandle!, connection.targetHandle || undefined));
   };
-  if (graph.schema === 'mission-blueprint/2') for (const node of graph.nodes) {
+  if (graph.schema === 'mission-blueprint/3') for (const node of graph.nodes) {
     const stop = node.data.stop_when as { node?: string } | undefined;
     const ready = Array.isArray(node.data.ready_after) ? node.data.ready_after as string[] : [];
     const relations = [...ready.map(source => ({ source, label: 'ready_after' })), ...(stop?.node ? [{ source: stop.node, label: 'stop_when · settled' }] : [])];
@@ -141,7 +138,7 @@ function Inspector({ node, graph, graphs, change, notice, hidden = false, drafts
     catch (error) { return { text: '', error: String(error) }; }
   }, [node]);
   const pendingList = <PendingNodeDrafts drafts={drafts} focus={focusDraft} discard={discardDraft} />;
-  if (!node || !graph) return <aside className="inspector" hidden={hidden}><div className="section-heading">节点属性</div>{pendingList}<div className="empty-selection"><span>◇</span><h3>选择一个节点</h3><p>编辑参数、设置入口，或从端口拖出连线。</p><p>{graph?.schema === 'mission-blueprint/2' ? '同一成功或失败出口多条线即并行；通过 AND / OR 汇合。' : '连线标签中的序号决定顺序节点的执行顺序。'}</p></div></aside>;
+  if (!node || !graph) return <aside className="inspector" hidden={hidden}><div className="section-heading">节点属性</div>{pendingList}<div className="empty-selection"><span>◇</span><h3>选择一个节点</h3><p>编辑参数、设置入口，或从端口拖出连线。</p><p>{graph?.schema === 'mission-blueprint/3' ? '同一具名出口的多个目标会并行分发；通过 AND / OR 汇合。' : '连线标签中的序号决定顺序节点的执行顺序。'}</p></div></aside>;
   const key = draftKey(graph.id, node.id);
   const draft = drafts.get(key);
   const fields = draft?.text ?? nodeFields.text;
@@ -156,7 +153,7 @@ function Inspector({ node, graph, graphs, change, notice, hidden = false, drafts
     else { data.stable_ticks ??= 1; if (mode === 'await' && !data.stop_when) data.timeout_s ??= 5; }
     return change(text => updateNode(text, graph.id, node.id, data));
   };
-  const memberSlot = node.kind === 'sequence' ? 'children' : node.kind === 'parallel' ? 'branches' : null;
+  const memberSlot = node.kind === 'sequence' ? 'children' : null;
   const members = memberSlot && Array.isArray(node.data[memberSlot]) ? node.data[memberSlot] as string[] : [];
   const reorder = (index: number, delta: number) => {
     const next = [...members];
@@ -177,9 +174,9 @@ function Inspector({ node, graph, graphs, change, notice, hidden = false, drafts
       {draft && <p className="hint">有尚未应用的节点参数。快捷属性暂不可修改，请先应用或明确放弃输入。</p>}
       <fieldset disabled={Boolean(draft)} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <label>显示名称<input aria-label="节点显示名称" value={node.title || ''} onChange={event => change(text => updateNode(text, graph.id, node.id, { ...node.data, title: event.target.value }))} /></label>
-      {graph.schema === 'mission-blueprint/2' && node.kind === 'join' && <JoinFields key={`join:${graph.id}:${node.id}`} graph={graph} node={node} field={field} change={change} />}
-      {node.kind === 'evaluation' && <label>检测模式<select aria-label="检测模式" value={String(node.data.mode ?? 'check')} onChange={event => evaluationMode(event.target.value)}><option value="check">check · 单次判断</option><option value="await">await · 等待达标</option><option value="maintain">maintain · 持续监视</option></select></label>}
-      {node.kind === 'parallel' && <label>汇合规则<select aria-label="汇合规则" value={String(node.data.join ?? 'all')} onChange={event => field('join', event.target.value)}><option value="all">all · 所有分支成功</option><option value="all_settled">all_settled · 所有分支收尾</option><option value="any_success">any_success · 任一分支成功</option></select></label>}
+      {graph.schema === 'mission-blueprint/3' && node.kind === 'join' && <JoinFields key={`join:${graph.id}:${node.id}`} graph={graph} node={node} field={field} change={change} />}
+      {node.kind === 'switch' && <label>条件匹配<select aria-label="条件匹配" value={String(node.data.match)} onChange={event => field('match', event.target.value)}><option value="first">按顺序选择首个匹配</option><option value="all">分发所有匹配出口</option></select></label>}
+      {node.kind === 'evaluation' && <label>检测模式<select aria-label="检测模式" value={String(node.data.mode ?? 'check')} onChange={event => evaluationMode(event.target.value)}><option value="measure">measure · 读取测量</option><option value="check">check · 单次判断</option><option value="await">await · 等待达标</option><option value="maintain">maintain · 持续监视</option></select></label>}
       {memberSlot && <div className="member-list" aria-label="容器成员顺序"><p>{memberSlot === 'children' ? '执行顺序' : '分支顺序（并发执行）'}</p>{members.map((member, index) => <div key={`${index}:${member}`}><code>{index + 1}. {member}</code><button aria-label={`上移 ${member}`} disabled={index === 0} onClick={() => reorder(index, -1)}>↑</button><button aria-label={`下移 ${member}`} disabled={index === members.length - 1} onClick={() => reorder(index, 1)}>↓</button></div>)}</div>}
       {node.kind === 'subgraph' && <label>调用子图<select aria-label="调用子图" value={String(node.data.graph ?? '')} onChange={event => field('graph', event.target.value)}>{!graphs.some(item => item.id !== 'root' && item.name === node.data.graph) && <option value={String(node.data.graph ?? '')}>未定义：{String(node.data.graph ?? '')}</option>}{graphs.filter(item => item.id !== 'root').map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>}
       {node.kind === 'loop' && <label>条件检查时机<select aria-label="循环检查时机" value={String(node.data.check ?? 'before')} onChange={event => field('check', event.target.value)}><option value="before">执行前检查</option><option value="after">执行后检查</option></select></label>}
@@ -187,7 +184,7 @@ function Inspector({ node, graph, graphs, change, notice, hidden = false, drafts
       {numberFields.map(key => <label key={key}>{key}<input type="number" step={key === 'timeout_s' ? 'any' : 1} min={key === 'timeout_s' ? '0.001' : 1} aria-label={`参数 ${key}`} value={String(node.data[key])} onChange={event => { if (event.target.value !== '' && Number.isFinite(event.target.valueAsNumber)) field(key, event.target.valueAsNumber); }} /></label>)}
       {typeof node.data.condition === 'boolean' && <label>条件（常量）<select aria-label="条件常量" value={String(node.data.condition)} onChange={event => field('condition', event.target.value === 'true')}><option value="true">true</option><option value="false">false</option></select></label>}
       <div className="inline-actions"><button onClick={() => change(text => setEntry(text, graph.id, node.id))} disabled={graph.entry === node.id}>{graph.entry === node.id ? '当前入口' : '设为入口'}</button><button className="danger subtle" onClick={() => change(text => removeNode(text, graph.id, node.id))}>删除节点</button></div>
-      {graph.schema === 'mission-blueprint/2' && <><UnifiedConnections key={`edges:${graph.id}:${node.id}`} graph={graph} node={node} change={change} /><LifecycleFields graph={graph} node={node} update={data => change(text => updateNode(text, graph.id, node.id, data))} /></>}
+      {graph.schema === 'mission-blueprint/3' && <><UnifiedConnections key={`edges:${graph.id}:${node.id}`} graph={graph} node={node} change={change} /><LifecycleFields graph={graph} node={node} update={data => change(text => updateNode(text, graph.id, node.id, data))} /></>}
       </fieldset>
       <label>节点 YAML<textarea className="code-input properties-code" spellCheck={false} aria-label="节点 YAML" value={fields} onChange={event => editDraft(graph.id, node.id, nodeFields.text, event.target.value)} /></label>
       {fieldsError && <p className="error-text" role="alert">{fieldsError}；可在完整 YAML 中修复此节点。</p>}
@@ -369,11 +366,11 @@ export function App() {
   };
   const move = (next: Record<string, { x: number; y: number }>) => { if (graph) setLayout(current => ({ ...current, graphs: { ...current.graphs, [graph.id]: { positions: next } } })); };
   const newV2 = () => {
-    if ((text !== INITIAL_DOCUMENT || nodeDirty || evaluationDirty) && !window.confirm('新建 v2 蓝图会替换当前文档草稿；完整文档可撤销恢复。尚未应用的节点和评测输入请先应用或放弃。')) return;
+    if ((text !== INITIAL_DOCUMENT || nodeDirty || evaluationDirty) && !window.confirm('新建蓝图会替换当前文档草稿；完整文档可撤销恢复。尚未应用的节点和评测输入请先应用或放弃。')) return;
     if (nodeDirty || evaluationDirty) { setMessage('请先应用或放弃未应用的节点与评测参数，再新建蓝图'); return; }
-    commit(INITIAL_DOCUMENT_V2); setScope('root'); setSelected(null); setTab('canvas'); setMessage('已新建统一执行图 v2 草稿；保存到新路径可保留原文件');
+    commit(INITIAL_DOCUMENT); setScope('root'); setSelected(null); setTab('canvas'); setMessage('已新建蓝图 草稿；保存到新路径可保留原文件');
   };
-  const paletteKinds = Object.entries(KIND_INFO).filter(([kind]) => graph?.schema === 'mission-blueprint/2' || !['join', 'evaluation'].includes(kind));
+  const paletteKinds = Object.entries(KIND_INFO).filter(([kind]) => graph?.schema === 'mission-blueprint/3' || !['join', 'evaluation'].includes(kind));
   const status = currentValidation ? currentValidation.valid ? '校验通过' : '校验未通过' : '待校验';
 
   if (!token) return <div className="login"><div className="brand-icon">M</div><h1>Mission 蓝图编辑器</h1><p>请使用本地桥接服务输出的完整地址打开，或输入该服务的访问 token。</p><form onSubmit={event => { event.preventDefault(); sessionStorage.setItem('mission.editor.token', tokenDraft); setToken(tokenDraft); }}><input type="password" aria-label="访问 token" value={tokenDraft} onChange={event => setTokenDraft(event.target.value)} autoComplete="off" required /><button className="primary" type="submit">连接本地服务</button></form></div>;
@@ -383,7 +380,7 @@ export function App() {
     <div className="filebar"><span className="file-icon">YAML</span><input aria-label="工作区相对路径" value={path} onChange={event => setPath(event.target.value)} disabled={busy} /><button onClick={open} disabled={busy}>打开</button><span className="file-state">{activePath === path ? '已打开文件' : '新建 / 另存路径'}{dirty ? ' · 有未保存修改' : ''}{nodeDirty ? ` · ${nodeDrafts.size} 个节点参数未应用` : ''}{layoutDirty ? ' · 布局未保存' : ''}</span><span className={`validation-pill ${currentValidation?.valid ? 'valid' : ''}`}>{status}</span></div>
     <main className="workspace" inert={busy}><aside className="palette" inert={tab === 'report'}><div className="section-heading">节点库 <span>{paletteKinds.length}</span></div><input className="palette-search" aria-label="搜索节点" placeholder="搜索节点…" value={search} onChange={event => setSearch(event.target.value)} />
       {(['control', 'motion', 'evaluation', 'terminal'] as const).map(category => <section key={category}><h3>{{ control: '控制流', motion: '执行', evaluation: '评测', terminal: '结束' }[category]}</h3>{paletteKinds.filter(([kind, info]) => (info.category === category || category === 'terminal' && info.category === 'failure') && `${kind} ${info.label}`.toLowerCase().includes(search.toLowerCase())).map(([kind, info]) => <button className={`palette-item ${info.category}`} key={kind} onClick={() => add(kind)} disabled={busy} title={info.description}><span>{info.symbol}</span><div>{info.label}<small>{kind}</small></div><b>+</b></button>)}</section>)}
-      <button onClick={newV2} disabled={busy}>新建 v2 蓝图</button><p className="palette-note">从节点端口拖动以连接。<br />布局独立保存，不改变执行定义。</p></aside>
+      <button onClick={newV2} disabled={busy}>新建蓝图</button><p className="palette-note">从节点端口拖动以连接。<br />布局独立保存，不改变执行定义。</p></aside>
       <section className="center-pane"><nav className="canvas-tabs"><div inert={tab === 'report'}>{parsed.graphs.map(item => <button key={item.id} className={graph?.id === item.id ? 'selected' : ''} onClick={() => { setScope(item.id); setSelected(null); }}>{item.id === 'root' ? '主蓝图' : item.name}</button>)}<button onClick={() => { setNewGraphName(''); setGraphError(''); }} disabled={!graph}>＋ 子图</button></div><div className="view-switch"><button className={tab === 'canvas' ? 'selected' : ''} onClick={() => setTab('canvas')}>画布</button><button className={tab === 'yaml' ? 'selected' : ''} onClick={() => setTab('yaml')}>YAML</button><button className={tab === 'evaluation' ? 'selected' : ''} onClick={() => setTab('evaluation')}>评测配置</button><button className={tab === 'report' ? 'selected' : ''} onClick={() => setTab('report')}>历史报告</button></div></nav>
         <div className="editor-area">{tab === 'canvas' ? graph ? <><div className="canvas-info"><span>{graph.nodes.length} 节点</span><span>{graph.edges.length} 连线</span>{Object.keys(runtimeStates).length > 0 && <span>{observation.connected ? "运行状态" : "最后快照"} · v{observation.snapshot?.revision}</span>}<button onClick={() => move(positions(graph))} disabled={busy}>整理布局</button>{graph.id !== 'root' && <button className="danger" onClick={deleteGraph}>删除子图</button>}</div><ReactFlowProvider key={`${activePath}:${graph.id}`}><Canvas graph={graph} layout={layout} selected={activeSelection} select={id => { setScope(graph.id); setSelected(id); }} change={change} move={move} notice={setMessage} runtimeStates={runtimeStates} live={observation.connected} /></ReactFlowProvider></> : <div className="canvas-empty"><h2>YAML 需要修复</h2><p>{parsed.error}</p><button onClick={() => setTab('yaml')}>编辑 YAML</button></div> : tab === 'yaml' ? <div className="source-pane"><div className="source-caption">完整文件 · 注释与外层配置保留{parsed.error && <span className="error-text">{parsed.error}</span>}</div><textarea aria-label="完整 YAML" className="code-input source-code" spellCheck={false} value={text} onChange={event => commit(event.target.value)} disabled={busy} /></div> : null}<div hidden={tab !== 'evaluation'}><EvaluationEditor key={documentEpoch} text={text} commit={commit} notice={setMessage} onDirty={setEvaluationDirty} /></div><div className="report-view" hidden={tab !== 'report'}><ReportPanel /></div></div>
         {tab !== 'report' && currentValidation && !currentValidation.valid && <div className="diagnostics" role="alert">{currentValidation.diagnostics.map((diagnostic, index) => <button key={index} onClick={() => { const match = diagnostic.path.match(/\.nodes\.([^.[\]]+)/); if (match) { const targetGraph = parsed.graphs.find(item => diagnostic.path.includes(`.subgraphs.${item.name}.`) || item.id === 'root' && !diagnostic.path.includes('.subgraphs.')); if (targetGraph) setScope(targetGraph.id); setSelected(match[1]); setTab('canvas'); } else setTab('yaml'); }}><strong>{diagnostic.code}</strong><code>{diagnostic.path}</code><span>{diagnostic.message}</span></button>)}</div>}

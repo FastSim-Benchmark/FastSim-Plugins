@@ -12,14 +12,18 @@ from fastsim.control import ChunkStatus, ControlObservationRef
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
 from fastsim.plugins.easy import PluginControlStatus
+from fastsim_plugin_mission_test_support.graphs import serial_task
+from fastsim_plugin_mission_test_support.scene import JointScene
 
 import fastsim_plugin_mission.plugin as mission_module
+from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
 from fastsim_plugin_mission.factory import plugin_factory
 from tests.plugin.test_fastsim_contract import (
     _action,
     _binding,
     _Control,
     _Events,
+    _ExecutionSession,
     _Lifecycle,
     _Scenario,
     _Targets,
@@ -428,9 +432,9 @@ def _services(
     del run_id, plan_digest
     return PluginServices(
         {
-            "scenario.read": scenario,
+            "scene.query": JointScene(_Targets().descriptors), "scenario.read": scenario,
             "control.targets": _Targets(),
-            "control": _Control(),
+            "control": _Control(_ExecutionSession()),
             "event.publish": _Events() if events is None else events,
             "run.lifecycle": _Lifecycle() if lifecycle is None else lifecycle,
         }
@@ -453,7 +457,7 @@ def test_world_capture_uses_live_joint_state_and_skips_direct_control_session(mo
         action = _action()
         action["motions"]["close"]["joints"] = {"joint1": 0.2}
         locked._values[next(section for section in locked._values if section.value == "behavior")] = freeze(
-            {"task": [action]}
+            {"task": serial_task([action])}
         )
         capture = _Capture(_planning("capture-live", (0.8, 0.9), geometry=False), (0.8, 0.9))
         client = _Client([capture])
@@ -479,7 +483,7 @@ def test_world_capture_uses_live_joint_state_and_skips_direct_control_session(mo
         assert plugin.world_capture_evidence[0].live_joint_positions == (0.8, 0.9)
         assert plugin.summary is not None
         assert plugin.summary.world_capture_count == 1
-        assert [topic for topic, _ in events.events] == [
+        assert [topic for topic, _ in events.events if not topic.startswith("mission.blueprint")] == [
             "mission.started",
             "mission.action.started",
             "mission.motion.started",
@@ -490,9 +494,20 @@ def test_world_capture_uses_live_joint_state_and_skips_direct_control_session(mo
             "mission.action.completed",
             "mission.completed",
         ]
-        assert events.events[3][1]["capture_id"] == "capture-live"
-        assert events.events[5][1]["verification_mode"] == "captured_state"
-        assert events.events[6][1]["terminal_status"] == "succeeded"
+        assert (
+            next(payload for topic, payload in events.events if topic == "mission.capture.completed")["capture_id"]
+            == "capture-live"
+        )
+        assert (
+            next(payload for topic, payload in events.events if topic == "mission.motion.postprocessed")[
+                "verification_mode"
+            ]
+            == "captured_state"
+        )
+        assert (
+            next(payload for topic, payload in events.events if topic == "mission.motion.completed")["terminal_status"]
+            == "succeeded"
+        )
         await plugin.close()
 
     asyncio.run(scenario())
@@ -525,7 +540,7 @@ def test_postprocess_capture_rejects_a_target_outside_position_tolerance(monkeyp
         )
         await plugin.start()
         assert plugin._worker is not None
-        with pytest.raises(PluginContractError, match="exceeds tolerance"):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match="exceeds tolerance"):
             await asyncio.wait_for(plugin._worker, timeout=1.0)
 
         topics = [topic for topic, _ in events.events]
@@ -537,7 +552,7 @@ def test_postprocess_capture_rejects_a_target_outside_position_tolerance(monkeyp
         assert len(lifecycle.requests) == 1
         completion = lifecycle.requests[0]
         assert (completion.outcome.value, completion.reason_code) == ("failed", "MISSION_FAILED")
-        assert completion.summary["error_type"] == "PluginContractError"
+        assert completion.summary["error_type"] == "BlueprintExecutionError"
         assert plugin.execution_state is mission_module.MissionExecutionState.FAILED
         await plugin.close()
 
@@ -584,7 +599,7 @@ def test_capture_stale_once_recaptures_without_duplicate_evidence_or_events(monk
         assert second.closed is True
         assert [item.capture_id for item in plugin.world_capture_evidence] == ["capture-fresh"]
         assert plugin.summary is not None and plugin.summary.world_capture_count == 1
-        assert [topic for topic, _ in events.events] == [
+        assert [topic for topic, _ in events.events if not topic.startswith("mission.blueprint")] == [
             "mission.started",
             "mission.action.started",
             "mission.motion.started",
@@ -595,7 +610,10 @@ def test_capture_stale_once_recaptures_without_duplicate_evidence_or_events(monk
             "mission.action.completed",
             "mission.completed",
         ]
-        assert events.events[3][1]["capture_id"] == "capture-fresh"
+        assert (
+            next(payload for topic, payload in events.events if topic == "mission.capture.completed")["capture_id"]
+            == "capture-fresh"
+        )
         await plugin.close()
 
     asyncio.run(scenario())
@@ -698,7 +716,7 @@ def test_capture_stale_retry_exhaustion_fails_without_capture_evidence_or_event(
         )
         await plugin.start()
         assert plugin._worker is not None
-        with pytest.raises(PluginContractError, match="CAPTURE_STALE"):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match="CAPTURE_STALE"):
             await asyncio.wait_for(plugin._worker, timeout=1.0)
 
         assert len(client.capture_arguments) == attempt_count
@@ -706,7 +724,7 @@ def test_capture_stale_retry_exhaustion_fails_without_capture_evidence_or_event(
         assert all(capture.closed for capture in captures)
         assert plugin.world_capture_evidence == ()
         assert plugin.summary is None
-        assert [topic for topic, _ in events.events] == [
+        assert [topic for topic, _ in events.events if not topic.startswith("mission.blueprint")] == [
             "mission.started",
             "mission.action.started",
             "mission.motion.started",
@@ -745,7 +763,7 @@ def test_non_stale_control_errors_are_not_retried(monkeypatch, status) -> None:
         )
         await plugin.start()
         assert plugin._worker is not None
-        with pytest.raises(PluginContractError, match=str(status)):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match=str(status)):
             await asyncio.wait_for(plugin._worker, timeout=1.0)
 
         assert len(client.capture_arguments) == 1
@@ -762,7 +780,7 @@ def test_world_capture_requires_the_public_planning_service() -> None:
         plan_digest = "a" * 64
         binding = _binding(config=_config(geometry=False))
         plugin = plugin_factory().create(binding)
-        with pytest.raises(PluginContractError, match=r"public planning\.capture"):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match=r"public planning\.capture"):
             await plugin.prepare(
                 PluginRuntimeContext(
                     run_id,
@@ -881,7 +899,7 @@ def test_geometry_resource_evidence_fails_closed_on_invalid_current_lease(
         )
         plugin = plugin_factory().create(_binding(config=_config(geometry=True)))
 
-        with pytest.raises(PluginContractError, match=message):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match=message):
             await plugin._resolve_geometry_resource(capture, ref)
 
         assert capture.resolve_calls == [ref.geometry_id]
@@ -952,7 +970,7 @@ def test_world_capture_observes_moving_articulation_and_waits_for_each_terminal(
         action_2["name"] = "second"
         action_2["motions"]["close"]["joints"] = {"joint2": 0.7}
         locked._values[next(section for section in locked._values if section.value == "behavior")] = freeze(
-            {"task": [action_1, action_2]}
+            {"task": serial_task([action_1, action_2])}
         )
         plugin = plugin_factory().create(binding)
         await _run(
@@ -1073,7 +1091,7 @@ def test_reset_during_revalidation_fails_closed_and_a_new_run_recaptures(monkeyp
         )
         await stale_plugin.start()
         assert stale_plugin._worker is not None
-        with pytest.raises(PluginContractError, match="RESET_DURING_PLAN"):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match="RESET_DURING_PLAN"):
             await asyncio.wait_for(stale_plugin._worker, timeout=1.0)
         assert len(stale_client.paths) == 1
         assert stale_plugin.summary is None
@@ -1097,7 +1115,7 @@ def test_reset_during_revalidation_fails_closed_and_a_new_run_recaptures(monkeyp
 
 
 def test_geometry_capture_cannot_be_enabled_without_world_capture() -> None:
-    with pytest.raises(PluginContractError, match=r"requires world_capture\.enabled"):
+    with pytest.raises((PluginContractError, BlueprintExecutionError), match=r"requires world_capture\.enabled"):
         plugin_factory().create(
             _binding(
                 config={

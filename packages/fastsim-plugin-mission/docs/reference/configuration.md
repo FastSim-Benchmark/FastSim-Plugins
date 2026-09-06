@@ -6,14 +6,22 @@ The FastSim authoring boundary has exactly one Task field:
 scenario:
   behavior:
     task:
-      - name: close
-        type: grasp
-        robot: arm
-        motions:
-          close:
-            kind: joints
-            arm: arm
-            joints: {joint1: 0.0, joint2: 0.0}
+      schema: mission-blueprint/3
+      name: mission
+      entry: close
+      close:
+        kind: action
+        action:
+          name: close
+          type: grasp
+          robot: arm
+          motions:
+            close:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.0
+                joint2: 0.0
 ```
 
 `behavior` must be a mapping containing only `task`; `task` must be a non-empty
@@ -269,14 +277,23 @@ The Motion selects this declaration by its key:
 scenario:
   behavior:
     task:
-      - name: navigate
-        type: navigate
-        robot: mobile_robot
-        motions:
-          navigate:
-            kind: navigation
-            solver_profile: navigation
-            pose: {x: 4.85, y: 2.30, yaw: 0.0}
+      schema: mission-blueprint/3
+      name: mission
+      entry: navigate
+      navigate:
+        kind: action
+        action:
+          name: navigate
+          type: navigate
+          robot: mobile_robot
+          motions:
+            navigate:
+              kind: navigation
+              solver_profile: navigation
+              pose:
+                x: 4.85
+                y: 2.3
+                yaw: 0.0
 ```
 
 The declaration path is exactly `plugins.mission.config.solvers`. A Scenario
@@ -306,21 +323,26 @@ plugins:
             world_filter_link: mobile_base_link
             attached_object_sphere_budget: 16
             publish_model_descriptor: true
-
 scenario:
   behavior:
     task:
-      - name: verify-left-curobo-alignment
-        type: move_to_joint_state
-        robot: g2
-        motions:
-          move:
-            kind: joints
-            arm: left_curobo
-            solver_profile: left_curobo
-            joints:
-              idx21_arm_l_joint1: 1.531141
-              idx31_gripper_l_inner_joint1: -0.7
+      schema: mission-blueprint/3
+      name: mission
+      entry: verify-left-curobo-alignment
+      verify-left-curobo-alignment:
+        kind: action
+        action:
+          name: verify-left-curobo-alignment
+          type: move_to_joint_state
+          robot: g2
+          motions:
+            move:
+              kind: joints
+              arm: left_curobo
+              solver_profile: left_curobo
+              joints:
+                idx21_arm_l_joint1: 1.531141
+                idx31_gripper_l_inner_joint1: -0.7
 ```
 
 A profiled pose reference uses the same solver declaration:
@@ -329,25 +351,38 @@ A profiled pose reference uses the same solver declaration:
 scenario:
   behavior:
     task:
-      - name: approach-dish
-        type: move_to_pose
-        robot: g2
-        motions:
-          approach:
-            kind: pose
-            arm: left_curobo
-            solver_profile: left_curobo
-            target:
-              name: world_to_ee
-              pose:
-                source: inline
-                frame: object
-                object: dish
-                data:
+      schema: mission-blueprint/3
+      name: mission
+      entry: approach-dish
+      approach-dish:
+        kind: action
+        action:
+          name: approach-dish
+          type: move_to_pose
+          robot: g2
+          motions:
+            approach:
+              kind: pose
+              arm: left_curobo
+              solver_profile: left_curobo
+              target:
+                name: world_to_ee
+                pose:
+                  source: inline
+                  frame: object
+                  object: dish
+                  data:
                   - name: grasp
-                    position: [0.0, 0.0, 0.08]
-                    quaternion: [1.0, 0.0, 0.0, 0.0]
-              trans: []
+                    position:
+                    - 0.0
+                    - 0.0
+                    - 0.08
+                    quaternion:
+                    - 1.0
+                    - 0.0
+                    - 0.0
+                    - 0.0
+                trans: []
 ```
 
 Pose quaternions are WXYZ. `world`, `robot`, `object`, `object_link`, and `ee`

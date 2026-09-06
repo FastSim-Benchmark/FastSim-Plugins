@@ -40,8 +40,11 @@ from fastsim.runtime import (
     ObservationSnapshot,
     WorldStateSnapshot,
 )
+from fastsim_plugin_mission_test_support.graphs import serial_task
+from fastsim_plugin_mission_test_support.scene import JointScene
 
 import fastsim_plugin_mission.plugin as mission_module
+from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
 from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.navigation_world import (
@@ -125,7 +128,7 @@ class _NavigationScenario(_Scenario):
         )
         self._values[ScenarioSection.BEHAVIOR] = freeze(
             {
-                "task": [
+                "task": serial_task([
                     _navigation_action(
                         "navigate",
                         x=0.8,
@@ -133,7 +136,7 @@ class _NavigationScenario(_Scenario):
                         yaw=0.0,
                         solver_profile=solver_profile,
                     )
-                ]
+                ])
             }
         )
 
@@ -161,7 +164,7 @@ def _services(
 ) -> PluginServices:
     control = _Control()
     services: dict[str, object] = {
-        "scenario.read": scenario,
+        "scene.query": JointScene(_NavigationTargets().descriptors), "scenario.read": scenario,
         "control.targets": _NavigationTargets(),
         "control": control,
         "event.publish": events,
@@ -636,6 +639,7 @@ class _PublicControlSession:
 
     def __init__(self, owner: _NavigationClient) -> None:
         self._owner = owner
+        self._initial_reads = 0
 
     async def submit(self, chunk, *, planning_submission=None):
         assert planning_submission is not None
@@ -648,6 +652,9 @@ class _PublicControlSession:
         return SimpleNamespace(async_result=lambda _timeout=None: _async_value(None))
 
     async def observe(self, timeout=None):
+        if self._initial_reads < 2 or self._owner.terminal_context is None:
+            self._initial_reads += 1
+            return _control_context(1, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
         self._owner.observe_calls += 1
         context = self._owner.terminal_context
         if isinstance(context, BaseException):
@@ -993,7 +1000,7 @@ def test_profiled_navigation_rejects_nonuniform_locked_entity_scale_before_runti
         plugin = plugin_factory().create(binding)
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"invalid locked Scene navigation scale facts: .*requires a uniform entity root scale",
         ):
             await plugin.prepare(
@@ -1250,7 +1257,7 @@ def test_profile_presence_does_not_upgrade_direct_world_capture_geometry(
         locked = _NavigationScenario()
         locked._values[ScenarioSection.BEHAVIOR] = freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "settle-base",
                         "type": "move_to_joint_state",
@@ -1270,7 +1277,7 @@ def test_profile_presence_does_not_upgrade_direct_world_capture_geometry(
                         yaw=0.0,
                         solver_profile="navigation",
                     ),
-                ]
+                ])
             }
         )
         config = _config()
@@ -1432,7 +1439,7 @@ def test_navigation_control_failure_publishes_observed_base_error_without_maskin
         await plugin.start()
         assert plugin._worker is not None
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"control finished with failed \(control\.controller_settle_timeout\)",
         ) as raised:
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -1523,7 +1530,7 @@ def test_navigation_control_failure_marks_observation_unavailable_without_maskin
         await plugin.start()
         assert plugin._worker is not None
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"control finished with failed \(control\.controller_settle_timeout\)",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2233,7 +2240,7 @@ def test_strict_handoff_stale_exhaustion_is_fail_closed(
         assert plugin._worker is not None
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match="remained stale during strict handoff after 0 same-plan retries",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2292,7 +2299,7 @@ def test_navigation_world_failure_is_fail_closed(monkeypatch: pytest.MonkeyPatch
         assert plugin._worker is not None
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"world build failed \(unsupported_geometry\).*geometry\.ceiling",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2363,7 +2370,7 @@ def test_navigation_handoff_rejects_generation_reset_and_closes_c0_c1_c2(
         assert plugin._worker is not None
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"focused revalidation was rejected \(generation_mismatch\)",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2445,7 +2452,7 @@ def test_navigation_path_validator_failure_is_rejected_and_closes_c0_c1_c2(
         assert plugin._worker is not None
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"focused revalidation was rejected \(path_validation_failed\)",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2510,7 +2517,7 @@ def test_profiled_navigation_enforces_one_end_to_end_motion_deadline(
         assert plugin._worker is not None
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"exceeded its end-to-end motion_timeout_s=0\.1",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2601,7 +2608,7 @@ def test_navigation_handoff_timeout_closes_planning_and_submission_captures(
         assert plugin._worker is not None
 
         with pytest.raises(
-            PluginContractError,
+            (PluginContractError, BlueprintExecutionError),
             match=r"exceeded its end-to-end motion_timeout_s=0\.5",
         ):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
@@ -2974,7 +2981,7 @@ def test_navigation_solver_failure_is_fail_closed(
         await plugin.start()
         assert plugin._worker is not None
 
-        with pytest.raises(PluginContractError, match=message):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match=message):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
 
         assert len(builder.calls) == 1
@@ -3038,7 +3045,7 @@ def test_navigation_solver_path_endpoints_are_fail_closed(
         await plugin.start()
         assert plugin._worker is not None
 
-        with pytest.raises(PluginContractError, match=message):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match=message):
             await asyncio.wait_for(plugin._worker, timeout=2.0)
 
         assert client.paths == []
@@ -3144,5 +3151,5 @@ def test_navigation_timeline_checks_timeout_after_quantization_and_rejects_inval
     ):
         plugin._planned_navigation_timeline(path, max_command_rate_hz=60.0)
 
-    with pytest.raises(PluginContractError, match="invalid control cadence"):
+    with pytest.raises((PluginContractError, BlueprintExecutionError), match="invalid control cadence"):
         plugin._planned_navigation_timeline(path, max_command_rate_hz=float("nan"))

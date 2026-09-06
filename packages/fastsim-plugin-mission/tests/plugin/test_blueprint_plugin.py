@@ -11,23 +11,14 @@ from fastsim.api.checkpoint import CHECKPOINT_SERVICE_ID
 from fastsim.api.scenario import ScenarioSection
 from fastsim.api.scene import (
     SCENE_QUERY_SERVICE_ID,
-    ArticulationDescriptor,
-    ArticulationState,
-    EntityDescriptor,
-    EntityState,
-    JointDescriptor,
-    LinkDescriptor,
-    LinkState,
-    Pose,
-    SceneCatalogSnapshot,
-    SceneStateSnapshot,
-    Twist,
 )
 from fastsim.api.services import ControlAxisDescriptor
 from fastsim.control import ChunkStatus, CompletionPolicy, ControlSessionError
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices, PluginServiceUnavailableError
 from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
+from fastsim_plugin_mission_test_support.graphs import task_graph
+from fastsim_plugin_mission_test_support.scene import JointScene as _JointScene
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.blueprint.admission import AdmittedBlueprint, StandaloneMotionUnit
@@ -58,8 +49,8 @@ from .test_fluid_tail import _configured_effect, _configured_fluids
 from .test_public_world_capture import _Capture, _planning
 
 
-def _document(nodes, *, entry="entry"):
-    return {"schema": "mission-blueprint/1", "name": "plugin-contract", "entry": entry, "nodes": nodes}
+def _document(nodes, *, entry="node_entry"):
+    return task_graph(name="plugin-contract", entry=entry, nodes=nodes)
 
 
 def _motion(role="arm", group="arm", *, value=0.0, joint="joint1"):
@@ -131,7 +122,7 @@ def test_public_captured_failure_reaches_blueprint_retry_with_its_exact_code(
 ):
     async def scenario():
         document = _document({
-            "entry": {"kind": "retry", "body": "move", "recover": "recover", "max_attempts": 2,
+            "node_entry": {"kind": "retry", "body": "move", "recover": "recover", "max_attempts": 2,
                       "retry_on": [retry_on]},
             "move": _motion(value=0.2), "recover": {"kind": "success"},
         })
@@ -174,7 +165,7 @@ def test_unsettled_or_reset_public_control_is_fatal_even_when_retry_lists_its_co
 ):
     async def scenario():
         document = _document({
-            "entry": {"kind": "retry", "body": "move", "recover": "recover", "max_attempts": 2,
+            "node_entry": {"kind": "retry", "body": "move", "recover": "recover", "max_attempts": 2,
                       "retry_on": [status.value, expected_code]},
             "move": _motion(), "recover": {"kind": "success"},
         })
@@ -230,7 +221,7 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
             return SolverOk(None)
 
     async def scenario():
-        harness = _context(_document({"entry": _motion()}), tmp_path)
+        harness = _context(_document({"node_entry": _motion()}), tmp_path)
         await harness.plugin.prepare(harness.context)
         solver = Solver()
         harness.plugin._solver_session = solver
@@ -325,75 +316,6 @@ class _OwnedSession(_ExecutionSession):
         self.close_calls += 1
         await super().close(timeout)
 
-
-class _JointScene:
-    service_id = SCENE_QUERY_SERVICE_ID
-
-    def __init__(self, descriptors):
-        layouts = {}
-        for target in descriptors:
-            axes = layouts.setdefault(target.entity_id, {})
-            axes.update(dict.fromkeys((axis.name for axis in target.command_spaces[0].axes), 0.4))
-        entities, links, articulations, states = [], [], [], []
-        pose, twist = Pose("world", (0, 0, 0), (0, 0, 0, 1)), Twist("world", (0, 0, 0), (0, 0, 0))
-        for entity_id, joints in layouts.items():
-            root_id, root_frame = f"{entity_id}.root", f"{entity_id}.root_frame"
-            entity_links = [LinkDescriptor(root_id, entity_id, "root", root_frame)]
-            joint_descriptors = []
-            for axis in joints:
-                child_id, child_frame = f"{entity_id}.{axis}.child", f"{entity_id}.{axis}.frame"
-                entity_links.append(LinkDescriptor(child_id, entity_id, axis, child_frame, root_id))
-                joint_descriptors.append(
-                    JointDescriptor(axis, axis, root_id, child_id, "revolute", root_frame, (0, 0, 1), "rad", -3, 3)
-                )
-            entities.append(EntityDescriptor(
-                entity_id, entity_id, "robot", True, "robot://test/arm", "1.0.0",
-                link_ids=tuple(sorted(item.link_id for item in entity_links)),
-                frame_ids=tuple(sorted(item.frame_id for item in entity_links)),
-            ))
-            links.extend(entity_links)
-            articulations.append(ArticulationDescriptor(entity_id, tuple(joint_descriptors)))
-            states.append(ArticulationState(
-                entity_id, tuple(joints), tuple(joints.values()), (0.0,) * len(joints),
-                ("rad",) * len(joints), ("rad/s",) * len(joints),
-            ))
-        links.sort(key=lambda item: item.link_id)
-        self.static = SceneCatalogSnapshot(
-            "run-mission", "a" * 64, 1, 1, "b" * 64, tuple(entities), tuple(links), tuple(articulations),
-        )
-        self.dynamic = SceneStateSnapshot(
-            "run-mission", 1, 1, 0.01, 1, time.monotonic_ns(), 1, 1, "b" * 64, 1,
-            tuple(EntityState(entity.entity_id, pose, twist) for entity in entities),
-            tuple(LinkState(link.link_id, pose, twist) for link in links), tuple(states), (),
-        )
-        self.reads = 0
-        self.operations = []
-
-    def catalog(self, query=None):
-        assert query is None
-        return self.static
-
-    def state(self, query=None):
-        assert query is None
-        self.operations.append("scene.state")
-        self.reads += 1
-        return self.dynamic
-
-    def set_positions(self, entity_id, positions):
-        states = tuple(
-            replace(state, positions=tuple(positions.get(axis, old) for axis, old in zip(
-                state.joint_ids, state.positions, strict=True
-            ))) if state.entity_id == entity_id else state
-            for state in self.dynamic.articulation_states
-        )
-        self.dynamic = replace(
-            self.dynamic, articulation_states=states, sim_tick=self.dynamic.sim_tick + 1,
-            sequence=self.dynamic.sequence + 1, sim_time_s=self.dynamic.sim_time_s + 0.01,
-            captured_monotonic_ns=time.monotonic_ns(),
-        )
-
-    def subscribe(self, query=None, capacity=16):
-        raise AssertionError("direct control only reads committed full snapshots")
 
 
 def _context(
@@ -490,7 +412,7 @@ def test_prepare_and_execute_standalone_motion_without_an_action_recipe(tmp_path
 @pytest.mark.parametrize("ambiguous_name", [False, True])
 def test_direct_start_joins_control_axis_names_to_scoped_scene_joint_ids(tmp_path, ambiguous_name):
     async def scenario():
-        harness = _context(_document({"entry": _motion(value=0.3)}), tmp_path)
+        harness = _context(_document({"node_entry": _motion(value=0.3)}), tmp_path)
         descriptor = harness.scene.static.articulations[0]
         joints = tuple(
             replace(joint, joint_id=f"{descriptor.entity_id}/joint/{joint.authored_name}")
@@ -528,7 +450,7 @@ def test_direct_start_joins_control_axis_names_to_scoped_scene_joint_ids(tmp_pat
 def test_prepare_validates_target_union_even_for_an_unselected_branch(tmp_path):
     async def scenario():
         document = _document({
-            "entry": {"kind": "branch", "condition": True, "if_true": "first", "if_false": "missing"},
+            "node_entry": {"kind": "branch", "condition": True, "if_true": "first", "if_false": "missing"},
             "first": _motion(), "missing": _motion("other", joint="right_joint"),
         })
         harness = _context(document, tmp_path, include_second=False)
@@ -545,7 +467,7 @@ def test_parallel_action_and_motion_share_one_session_and_unique_ordinals(tmp_pa
     async def scenario():
         second_role, second_group = ("other", "arm") if mode == "robots" else ("arm", "right")
         document = _document({
-            "entry": {"kind": "parallel", "join": "all", "branches": ["recipe", "motion"]},
+            "node_entry": {"kind": "parallel", "join": "all", "branches": ["recipe", "motion"]},
             "recipe": _action(), "motion": _motion(second_role, second_group, joint="right_joint"),
         })
         harness = _context(document, tmp_path, mode=mode, session=_OwnedSession(blocked=True))
@@ -572,7 +494,7 @@ def test_parallel_action_and_motion_share_one_session_and_unique_ordinals(tmp_pa
 def test_scope_cancellation_drains_its_chunk_before_releasing_resource_without_closing_sibling(tmp_path):
     async def scenario():
         document = _document({
-            "entry": {"kind": "parallel", "join": "all_settled", "branches": ["first", "sibling", "queued"]},
+            "node_entry": {"kind": "parallel", "join": "all_settled", "branches": ["first", "sibling", "queued"]},
             "first": _motion(value=0.1), "sibling": _motion("other", joint="right_joint"),
             "queued": _motion(value=0.2),
         })
@@ -618,7 +540,7 @@ def test_coordinated_direct_motions_submit_one_chunk_with_two_synchronous_tracks
     async def scenario():
         role, group = ("other", "arm") if mode == "robots" else ("arm", "right")
         first, second = _motion(value=0.1), _motion(role, group, value=0.2, joint="right_joint")
-        document = _document({"entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
+        document = _document({"node_entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
             {"id": "first", "robot": first["robot"], "motion": first["motion"]},
             {"id": "second", "robot": second["robot"], "motion": second["motion"]},
         ]}})
@@ -642,7 +564,7 @@ def test_coordinated_direct_motions_submit_one_chunk_with_two_synchronous_tracks
 
 def test_success_only_blueprint_executes_without_physical_targets(tmp_path):
     async def scenario():
-        harness = _context(_document({"entry": {"kind": "success"}}), tmp_path)
+        harness = _context(_document({"node_entry": {"kind": "success"}}), tmp_path)
         harness.context.services.require("control.targets").descriptors = ()
         await harness.plugin.prepare(harness.context)
         assert harness.plugin._task.units == ()
@@ -661,7 +583,7 @@ def test_success_only_blueprint_executes_without_physical_targets(tmp_path):
 def test_coordinated_cancellation_drains_the_entire_multi_track_chunk(tmp_path):
     async def scenario():
         first, second = _motion(), _motion("other", joint="right_joint")
-        document = _document({"entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
+        document = _document({"node_entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
             {"id": "first", "robot": first["robot"], "motion": first["motion"]},
             {"id": "second", "robot": second["robot"], "motion": second["motion"]},
         ]}})
@@ -718,7 +640,7 @@ def test_evaluate_only_blueprint_reads_metric_and_completes_without_physical_tar
             "aggregate": {"weights": {"placement": 1}, "require_pass": ["placement"], "missing": "error"},
         }
         harness = _context(
-            _document({"entry": {"kind": "evaluate", "metric_id": "placement"}}), tmp_path,
+            _document({"node_entry": {"kind": "evaluate", "metric_id": "placement"}}), tmp_path,
             evaluation=evaluation, extra_services={"scene.query": scene},
         )
         harness.context.services.require("control.targets").descriptors = ()
@@ -749,10 +671,17 @@ def test_prepare_requires_tick_grant_only_for_called_wait_subgraphs(
             "entry": {"kind": "success"} if called_graph is None else {"kind": "subgraph", "graph": called_graph},
         })
         document["subgraphs"] = {
-            "wrapper": {"entry": "call", "nodes": {"call": {"kind": "subgraph", "graph": "waiting"}}},
-            "waiting": {"entry": "wait", "nodes": {"wait": {
-                "kind": "wait", "metric_id": "joint", "timeout_s": 1, "stable_ticks": stable_ticks,
-            }}},
+            "wrapper": {"entry": "call", "call": {"kind": "subgraph", "graph": "waiting"}},
+            "waiting": {
+                "entry": "wait",
+                "wait": {
+                    "kind": "evaluation",
+                    "mode": "await",
+                    "metric_id": "joint",
+                    "timeout_s": 1,
+                    "stable_ticks": stable_ticks,
+                },
+            },
         }
         evaluation = {
             "schema": "mission-evaluation/1",
@@ -779,21 +708,21 @@ def test_prepare_requires_tick_grant_only_for_called_wait_subgraphs(
     asyncio.run(scenario())
 
 
-def test_blueprint_rejects_legacy_before_action_checkpoint_before_opening_session(tmp_path):
+def test_blueprint_rejects_legacy_before_node_checkpoint_before_opening_session(tmp_path):
     async def scenario():
         def unused(*args, **kwargs):
             raise AssertionError("checkpoint admission must reject before a checkpoint is touched")
 
         checkpoint = SimpleNamespace(service_id=CHECKPOINT_SERVICE_ID, create=unused, save=unused, load=unused)
         harness = _context(
-            _document({"entry": _action()}), tmp_path,
+            _document({"node_entry": _action()}), tmp_path,
             config_changes={"checkpoint": {
-                "enabled": True, "before_action": "recipe", "path": str(tmp_path / "legacy.fsc"),
+                "enabled": True, "before_node": "recipe", "path": str(tmp_path / "legacy.fsc"),
             }},
             extra_services={"checkpoint": checkpoint},
         )
         harness.lifecycle.subscribe = unused
-        with pytest.raises(PluginContractError, match="legacy before_action checkpoints cannot restore a Blueprint"):
+        with pytest.raises(PluginContractError, match=r"before_node .* must identify exactly one"):
             await harness.plugin.prepare(harness.context)
         assert harness.control.opens == 0
         assert not harness.session.chunks
@@ -804,7 +733,7 @@ def test_blueprint_rejects_legacy_before_action_checkpoint_before_opening_sessio
 def test_resource_claims_overlap_for_alias_groups_of_the_same_physical_joints(tmp_path):
     async def scenario():
         document = _document({
-            "entry": {"kind": "parallel", "join": "all", "branches": ["first", "alias"]},
+            "node_entry": {"kind": "parallel", "join": "all", "branches": ["first", "alias"]},
             "first": _motion(), "alias": _motion(group="right"),
         })
         harness = _context(document, tmp_path, mode="groups", alias_axes=True)
@@ -829,7 +758,7 @@ def test_resource_claims_overlap_for_alias_groups_of_the_same_physical_joints(tm
 ])
 def test_live_start_state_failure_rejects_before_submitting_any_control(tmp_path, mutation, expected):
     async def scenario():
-        harness = _context(_document({"entry": _motion()}), tmp_path)
+        harness = _context(_document({"node_entry": _motion()}), tmp_path)
         state = harness.scene.dynamic
         if mutation == "missing_axis":
             first = replace(
@@ -874,7 +803,7 @@ def test_first_evaluation_after_physical_generation_change_is_fatal_without_vali
             "aggregate": {"weights": {"joint": 1}, "require_pass": ["joint"], "missing": "error"},
         }
         document = _document({
-            "entry": {"kind": "sequence", "children": ["physical", "metric"]},
+            "node_entry": {"kind": "sequence", "children": ["physical", "metric"]},
             "physical": _motion(value=0.4),
             "metric": {"kind": "evaluate", "metric_id": "joint", "on_failure": "recover"},
             "recover": {"kind": "success"},
@@ -917,7 +846,7 @@ def test_unsettled_effect_invocation_is_fatal_and_cannot_retry_or_recover(
 ):
     async def scenario():
         document = _document({
-            "entry": {
+            "node_entry": {
                 "kind": "retry", "body": "effect", "recover": "recover", "max_attempts": 2,
                 "retry_on": ["RESOURCE_SETTLEMENT_UNKNOWN"],
             },
@@ -960,7 +889,7 @@ def test_settled_attachment_with_unknown_post_capture_preserves_cancellation_wit
     tmp_path, monkeypatch, status,
 ):
     async def scenario():
-        harness = _context(_document({"entry": _motion()}), tmp_path)
+        harness = _context(_document({"node_entry": _motion()}), tmp_path)
         await harness.plugin.prepare(harness.context)
 
         async def cancelled_after_settlement(task, action, ordinal):

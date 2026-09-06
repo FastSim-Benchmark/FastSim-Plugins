@@ -1,5 +1,8 @@
 # Blueprint v2 集成验收
 
+> 本文保留 Blueprint /2 的历史验收结果。当前配置与运行时仅支持
+> [Blueprint /3](blueprint.zh-CN.md)，本文不能作为迁移后版本的验收依据。
+
 [English](blueprint-v2-acceptance.md) | [简体中文](blueprint-v2-acceptance.zh-CN.md)
 
 2026-09-05，统一执行图通过编译器、运行时、插件、编辑器及三组原生 Isaac Lab

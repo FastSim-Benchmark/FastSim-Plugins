@@ -7,20 +7,19 @@ import {
 } from '../src/model/blueprint.ts';
 
 const source = `# document header
-schema: mission-blueprint/1
+schema: mission-blueprint/3
 name: example
 entry: first # entry comment
-nodes:
-  # first comment
-  first:
-    kind: sequence
-    children: [measure, finish] # ordering
-  # metric comment
-  measure:
-    kind: evaluate
-    metric_id: accuracy
-  # terminal comment
-  finish: {kind: success} # terminal stays
+# first comment
+first:
+  kind: sequence
+  children: [measure, finish] # ordering
+# metric comment
+measure:
+  kind: evaluation
+  metric_id: accuracy
+# terminal comment
+finish: {kind: success} # terminal stays
 # trailing document comment
 `;
 
@@ -42,45 +41,44 @@ test('reads the actual example and derives control edges from authoritative fiel
   const example = readFileSync(new URL('../../examples/blueprint/single-robot-parts.yaml', import.meta.url), 'utf8');
   const actual = graph(example);
   assert.equal(actual.name, 'single-robot-independent-parts');
-  assert.equal(actual.nodes.length, 17);
+  assert.equal(actual.nodes.length, 18);
   assert.deepEqual(actual.edges.filter(edge => edge.source === 'prepare').map(edge => [edge.slot, edge.target]), [
-    ['branches', 'left_action'], ['branches', 'right_motion'],
+    ['success', 'left_action'], ['success', 'right_motion'],
   ]);
   assert.equal(actual.edges.some(edge => edge.source === 'measure'), false);
 });
 
 test('node replacement preserves every other node, outer text, and comments byte for byte', () => {
-  const prefix = source.slice(0, source.indexOf('    kind: evaluate'));
-  const suffix = source.slice(source.indexOf('  # terminal comment'));
-  const edited = updateNode(source, 'root', 'measure', { kind: 'evaluate', metric_id: 'distance', title: 'Distance' });
+  const prefix = source.slice(0, source.indexOf('  kind: evaluation'));
+  const suffix = source.slice(source.indexOf('# terminal comment'));
+  const edited = updateNode(source, 'root', 'measure', { kind: 'evaluation', metric_id: 'distance', title: 'Distance' });
   assert.ok(edited.startsWith(prefix));
   assert.ok(edited.endsWith(suffix));
-  assert.deepEqual(node(edited, 'measure').data, { kind: 'evaluate', metric_id: 'distance', title: 'Distance' });
+  assert.deepEqual(node(edited, 'measure').data, { kind: 'evaluation', metric_id: 'distance', title: 'Distance' });
 });
 
 test('preserves CRLF when replacing block nodes and adding new nodes', () => {
   const crlf = source.replace(/\n/g, '\r\n');
-  const replaced = updateNode(crlf, 'root', 'measure', { kind: 'evaluate', metric_id: 'distance' });
+  const replaced = updateNode(crlf, 'root', 'measure', { kind: 'evaluation', metric_id: 'distance' });
   const edited = addNode(replaced, 'root', '_new', 'success');
   assert.equal(/(^|[^\r])\n/.test(edited), false);
-  assert.ok(edited.includes('  # terminal comment\r\n'));
+  assert.ok(edited.includes('# terminal comment\r\n'));
   assert.equal(node(edited, '_new').kind, 'success');
 });
 
 test('title changes preserve comments and formatting inside unchanged nested node attributes', () => {
-  const text = `schema: mission-blueprint/1\r
+  const text = `schema: mission-blueprint/3\r
 name: annotated\r
 entry: move\r
-nodes:\r
-  move: # node annotation\r
-    kind: motion # kind annotation\r
-    title: 'Old title' # title annotation\r
-    robot: robot\r
-    # recipe annotation\r
-    motion:\r
-      kind: joints\r
-      arm: arm\r
-      joints: {joint1: 0.25} # calibrated target\r
+move: # node annotation\r
+  kind: motion # kind annotation\r
+  title: 'Old title' # title annotation\r
+  robot: robot\r
+  # recipe annotation\r
+  motion:\r
+    kind: joints\r
+    arm: arm\r
+    joints: {joint1: 0.25} # calibrated target\r
 `;
   const data = { ...node(text, 'move').data, title: 'New title' };
   const edited = updateNode(text, 'root', 'move', data);
@@ -99,20 +97,21 @@ test('edits a nested Run while keeping plugin config and scene text untouched', 
 test('supports a Scenario fragment and scoped subgraph edits including a subgraph named root', () => {
   const text = `behavior:
   task:
-    schema: mission-blueprint/1
+    schema: mission-blueprint/3
     name: scoped
     entry: first
-    nodes:
-      first: {kind: subgraph, graph: root}
+    first:
+      kind: subgraph
+      graph: root
     subgraphs:
       root:
         entry: first
-        nodes:
-          first: {kind: success}
+        first:
+          kind: success
       helper:
         entry: first
-        nodes:
-          first: {kind: success}
+        first:
+          kind: success
 `;
   const edited = updateNode(text, 'subgraph:root', 'first', { kind: 'fail', code: 'INNER' });
   assert.equal(node(edited, 'first').kind, 'subgraph');
@@ -132,11 +131,11 @@ test('reports malformed YAML, duplicate keys, nonstring keys and nonfinite value
 
 test('rejects plain number spellings whose Python and YAML 1.2 interpretations differ', () => {
   for (const value of ['010', '0o10', '1e3', '1.0e3', '1_000', '12:30', '0b10', '0x10', '9007199254740993']) {
-    assert.match(parseBlueprint(source + `number: ${value}\n`).error!, /YAML_NUMBER_/);
-    assert.equal(parseBlueprint(source + `number: "${value}"\n`).error, undefined);
+    assert.match(parseBlueprint(source.replace('metric_id: accuracy', `metric_id: accuracy\n  number: ${value}`)).error!, /YAML_NUMBER_/);
+    assert.equal(parseBlueprint(source.replace('metric_id: accuracy', `metric_id: accuracy\n  number: "${value}"`)).error, undefined);
   }
   for (const value of ['10', '-10', '1.0e+3', '0.00001']) {
-    assert.equal(parseBlueprint(source + `number: ${value}\n`).error, undefined);
+    assert.equal(parseBlueprint(source.replace('metric_id: accuracy', `metric_id: accuracy\n  number: ${value}`)).error, undefined);
   }
 });
 
@@ -171,7 +170,7 @@ test('node YAML cannot normalize spellings rejected by the full document', () =>
   for (const value of ['010', '0o10', '1e3', '1.0e3', '1_000', '12:30', '0b10', '0x10', '9007199254740993']) {
     const attributes = `kind: loop\nbody: finish\ncondition: false\nmax_iterations: ${value}\n`;
     assert.throws(() => parseNodeAttributes(attributes), /YAML_NUMBER_/);
-    assert.match(parseBlueprint(source + `number: ${value}\n`).error!, /YAML_NUMBER_/);
+    assert.match(parseBlueprint(source.replace('metric_id: accuracy', `metric_id: accuracy\n  number: ${value}`)).error!, /YAML_NUMBER_/);
   }
 });
 
@@ -216,17 +215,17 @@ bindings:
 });
 
 test('changed block properties quote numeric-looking strings and normalize exponent numbers', () => {
-  const text = `schema: mission-blueprint/1
+  const text = `schema: mission-blueprint/3
 name: numeric
 entry: move
-nodes:
-  move:
-    kind: motion
-    robot: robot
-    motion:
-      kind: joints
-      arm: arm
-      joints: {joint1: 0}
+move:
+  kind: motion
+  robot: robot
+  motion:
+    kind: joints
+    arm: arm
+    joints:
+      joint1: 0
 `;
   const edited = updateNode(text, 'root', 'move', {
     ...node(text, 'move').data,
@@ -242,7 +241,7 @@ test('does not confuse runtime plugin settings with a Blueprint authoring docume
 });
 
 test('templates cover every compiler node kind and return independent values', () => {
-  for (const kind of ['sequence', 'branch', 'parallel', 'retry', 'loop', 'foreach', 'subgraph', 'evaluate', 'wait', 'action', 'motion', 'coordinated_motion', 'success', 'fail']) {
+  for (const kind of ['sequence', 'switch', 'join', 'retry', 'loop', 'foreach', 'subgraph', 'evaluation', 'action', 'motion', 'coordinated_motion', 'success', 'fail']) {
     assert.equal(getNodeTemplate(kind).kind, kind);
   }
   const template = getNodeTemplate('sequence');
@@ -255,11 +254,11 @@ test('templates cover every compiler node kind and return independent values', (
 test('new node identifiers match the compiler and duplicates are rejected', () => {
   assert.equal(node(addNode(source, 'root', '_new-node', 'success'), '_new-node').kind, 'success');
   for (const id of ['first', 'bad.name', '1bad', 'bad: id']) assert.throws(() => addNode(source, 'root', id, 'success'));
-  assert.throws(() => updateNode(source, 'root', 'measure', { kind: 'evaluate', metric_id: undefined }), /VALUE_INVALID/);
+  assert.throws(() => updateNode(source, 'root', 'measure', { kind: 'evaluation', metric_id: undefined }), /VALUE_INVALID/);
 });
 
 test('flow mappings and JSON documents support local add, edit and removal', () => {
-  let text = '{"schema":"mission-blueprint/1","name":"flow","entry":"first","nodes":{"first":{"kind":"sequence","children":["second"]},"second":{"kind":"success"}}}';
+  let text = '{"schema":"mission-blueprint/3","name":"flow","entry":"first","first":{"kind":"sequence","children":["second"]},"second":{"kind":"success"}}';
   text = addNode(text, 'root', 'third', 'success');
   text = updateNode(text, 'root', 'second', { kind: 'fail', code: 'SECOND' });
   text = removeNode(text, 'root', 'second');
@@ -276,9 +275,9 @@ test('complete property replacement can remove multiple adjacent fields in a flo
 });
 
 test('adds the first node to an empty flow nodes mapping', () => {
-  const text = 'schema: mission-blueprint/1\nname: empty\nentry: first\nnodes: {} # empty\n';
+  const text = 'schema: mission-blueprint/3\nname: empty\nentry: first\n# empty\n';
   const edited = addNode(text, 'root', 'first', 'success');
-  assert.ok(edited.endsWith(' # empty\n'));
+  assert.ok(edited.includes('# empty\n'));
   assert.equal(node(edited, 'first').kind, 'success');
 });
 
@@ -297,8 +296,8 @@ test('connects list ports without introducing a second edges mapping', () => {
 
 test('connects each real scalar and parallel port and retains required empty draft ports', () => {
   for (const [kind, slot] of [
-    ['branch', 'if_true'], ['branch', 'if_false'], ['retry', 'body'], ['retry', 'recover'],
-    ['loop', 'body'], ['foreach', 'body'], ['motion', 'on_success'], ['motion', 'on_failure'], ['parallel', 'branches'],
+    ['switch', 'ready'], ['switch', 'otherwise'], ['retry', 'body'], ['retry', 'recover'],
+    ['loop', 'body'], ['foreach', 'body'], ['motion', 'success'], ['motion', 'failure'],
   ]) {
     let text = updateNode(source, 'root', 'first', getNodeTemplate(kind!));
     text = connectNodes(text, 'root', 'first', 'finish', slot!);
@@ -312,20 +311,20 @@ test('connects each real scalar and parallel port and retains required empty dra
 
 test('rejects invalid ports, self cycles, longer cycles and multiple control owners', () => {
   assert.throws(() => connectNodes(source, 'root', 'measure', 'finish', 'children'), /EDGE_SLOT_INVALID/);
-  assert.throws(() => connectNodes(source, 'root', 'finish', 'measure', 'on_success'), /EDGE_SLOT_INVALID/);
-  assert.throws(() => connectNodes(source, 'root', 'measure', 'finish', 'on_success'), /NODE_MULTIPLE_OWNERS/);
+  assert.throws(() => connectNodes(source, 'root', 'finish', 'measure', 'failure'), /EDGE_SLOT_INVALID/);
+  assert.throws(() => connectNodes(source, 'root', 'measure', 'finish', 'success'), /NODE_MULTIPLE_OWNERS/);
   assert.throws(() => connectNodes(source, 'root', 'first', 'first', 'children'), /CONTROL_CYCLE/);
-  assert.throws(() => connectNodes(source, 'root', 'measure', 'first', 'on_success'), /CONTROL_CYCLE/);
+  assert.throws(() => connectNodes(source, 'root', 'measure', 'first', 'success'), /CONTROL_CYCLE/);
 });
 
 test('deletes safe list and optional continuation references while preserving other comments', () => {
-  let text = source.replace('metric_id: accuracy', 'metric_id: accuracy\n    on_success: extra # optional');
+  let text = source.replace('metric_id: accuracy', 'metric_id: accuracy\n  next: {success: [extra]} # optional');
   text = addNode(text, 'root', 'extra', 'success');
   text = removeNode(text, 'root', 'extra');
-  assert.equal(node(text, 'measure').data.on_success, undefined);
+  assert.deepEqual(node(text, 'measure').data.next, {});
   text = removeNode(text, 'root', 'measure');
   assert.deepEqual(node(text, 'first').data.children, ['finish']);
-  assert.ok(text.includes('  # terminal comment\n  finish: {kind: success} # terminal stays\n'));
+  assert.ok(text.includes('# terminal comment\nfinish: {kind: success} # terminal stays\n'));
 });
 
 test('refuses deletion of graph entry or required single-target control links', () => {
@@ -335,7 +334,7 @@ test('refuses deletion of graph entry or required single-target control links', 
 });
 
 test('refuses deletion while node attributes or graph outputs consume its data', () => {
-  const withNodeRef = updateNode(source, 'root', 'finish', { kind: 'branch', condition: { from: { node: 'measure', output: 'passed' } }, if_true: '', if_false: '' });
+  const withNodeRef = updateNode(source, 'root', 'finish', { kind: 'switch', match: 'first', cases: [{port: 'matched', when: {from: {node: 'measure', output: 'passed'}}}], default: 'otherwise' });
   assert.throws(() => removeNode(withNodeRef, 'root', 'measure'), /DATA_REFERENCE_EXISTS/);
   const withOutput = source + 'outputs:\n  accuracy: {from: {node: measure, output: value}}\n';
   assert.throws(() => removeNode(withOutput, 'root', 'measure'), /DATA_REFERENCE_EXISTS/);
@@ -347,13 +346,12 @@ test('literal objects and another subgraph with the same node ID are not cross-s
 subgraphs:
   helper:
     entry: measure
-    nodes:
-      measure: {kind: evaluate, metric_id: accuracy}
+    measure: {kind: evaluation, metric_id: accuracy}
     outputs:
       sample: {from: {node: measure, output: value}}
 `;
   const edited = removeNode(text, 'root', 'measure');
-  assert.equal(node(edited, 'measure', 'helper').kind, 'evaluate');
+  assert.equal(node(edited, 'measure', 'helper').kind, 'evaluation');
 });
 
 test('changes entry locally and refuses selecting an owned node', () => {

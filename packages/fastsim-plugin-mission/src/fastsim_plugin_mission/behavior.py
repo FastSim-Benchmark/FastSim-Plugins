@@ -6,17 +6,7 @@ from dataclasses import dataclass
 
 from fastsim.plan import FrozenDict, thaw
 
-from .task.config.admission import AdmittedTask, admit_task
-from .task.config.codec import task_from_dict
-from .task.motions import (
-    CuroboAttachmentMotion,
-    FluidMotion,
-    JointMotion,
-    MotionConfig,
-    NavigationMotion,
-    PhysicalAttachmentMotion,
-    PoseMotion,
-)
+from .blueprint.admission import AdmittedBlueprint
 from .task.result import Err, Ok, Result
 
 
@@ -31,34 +21,11 @@ def _error(code: str, path: str, message: str) -> Err[MissionBehaviorError]:
     return Err(MissionBehaviorError(code, path, message))
 
 
-def _unsupported_motion(motion: MotionConfig, path: str) -> MissionBehaviorError | None:
-    if isinstance(
-        motion,
-        (FluidMotion, PhysicalAttachmentMotion, CuroboAttachmentMotion),
-    ):
-        return None
-    if isinstance(motion, PoseMotion):
-        if getattr(motion, "solver_profile", None) is not None:
-            return None
-        return MissionBehaviorError(
-            "MOTION_ADAPTER_UNAVAILABLE",
-            path,
-            "direct PoseMotion has no public FastSim end-effector control adapter; select an arm solver_profile",
-        )
-    if not isinstance(motion, (JointMotion, NavigationMotion)):
-        return MissionBehaviorError(
-            "MOTION_ADAPTER_UNAVAILABLE",
-            path,
-            "the current public FastSim Mission adapter supports direct joint and navigation Motions only",
-        )
-    return None
-
-
 def admit_behavior_task(
     behavior: object,
     *,
     task_name: str,
-) -> Result[AdmittedTask, MissionBehaviorError]:
+) -> Result[AdmittedBlueprint, MissionBehaviorError]:
     """Decode the one canonical behavior shape without compatibility aliases."""
 
     if type(behavior) is not FrozenDict:
@@ -72,53 +39,14 @@ def admit_behavior_task(
     document = thaw(behavior)
     if type(document) is not dict:
         return _error("BEHAVIOR_INVALID", "scenario.behavior", "could not be detached")
-    actions = document.get("task")
-    if type(actions) is not list or not actions:
-        return _error(
-            "TASK_INVALID",
-            "scenario.behavior.task",
-            "must be a non-empty Action list",
-        )
-    decoded = task_from_dict(
-        {
-            "format_version": 1,
-            "name": task_name,
-            "actions": actions,
-            "policy": {
-                "retry": {"max_attempts": 1},
-                "snapshot": {"enabled": False},
-            },
-        }
-    )
-    match decoded:
-        case Err(configuration_error):
-            legacy_path = configuration_error.path or "$.actions"
-            suffix = legacy_path.removeprefix("$.actions")
-            return _error(
-                "TASK_INVALID",
-                f"scenario.behavior.task{suffix}",
-                configuration_error.message,
-            )
-        case Ok(task):
-            pass
-    indexed_motions = tuple(
-        (
-            motion,
-            f"scenario.behavior.task.{action_index}.motions.{motion.name}",
-        )
-        for action_index, action in enumerate(task.actions)
-        for motion in action.motion_list
-    )
-    for motion, path in indexed_motions:
-        unsupported = _unsupported_motion(motion, path)
-        if unsupported is not None:
-            return Err(unsupported)
-    admitted = admit_task(task)
-    match admitted:
-        case Err(admission_error):
-            return _error("TASK_ADMISSION_FAILED", "scenario.behavior.task", str(admission_error))
-        case Ok(value):
-            return Ok(value)
+    from .blueprint.admission import admit_blueprint
+    from .blueprint.compiler import compile_blueprint
+    from .blueprint.model import BlueprintCompileError
+
+    try:
+        return Ok(admit_blueprint(compile_blueprint(document.get("task"))))
+    except BlueprintCompileError as error:
+        return _error(error.code, "scenario.behavior.task" + error.path.removeprefix("$"), error.message)
 
 
 __all__ = ("MissionBehaviorError", "admit_behavior_task")

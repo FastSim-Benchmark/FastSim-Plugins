@@ -32,16 +32,12 @@ async def main() -> None:
     workspace.mkdir()
     runs.mkdir()
     graph = compile_blueprint(
-        {
-            "schema": "mission-blueprint/1",
-            "name": "browser-dispatch",
-            "entry": "main",
-            "nodes": {
-                "main": {"kind": "sequence", "children": ["first", "last"]},
-                "first": {"kind": "success"},
-                "last": {"kind": "success"},
-            },
-        }
+        {'schema': 'mission-blueprint/3',
+ 'name': 'browser-dispatch',
+ 'entry': 'main',
+ 'main': {'kind': 'sequence', 'children': ['first', 'last']},
+ 'first': {'kind': 'success'},
+ 'last': {'kind': 'success'}}
     )
     identity = ControlIdentity("browser-run", "mission", "a" * 64, graph.digest, "browser-execution")
     runtime = BlueprintRuntime(graph, NoLeaves(), identity)

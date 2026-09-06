@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from types import MappingProxyType
 from typing import cast
 
@@ -26,7 +23,7 @@ from fastsim_plugin_mission.task.motions.codec import decode_motion_slot
 from fastsim_plugin_mission.task.motions.models import FluidMotion, JointMotion, MotionConfig
 from fastsim_plugin_mission.task.result import Err
 
-SCHEMA = "mission-blueprint/1"
+SCHEMA = "mission-blueprint/3"
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}\Z")
 _ERROR = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
 _TYPES = frozenset({"boolean", "integer", "number", "string", "object", "array", "null"})
@@ -39,14 +36,11 @@ _DEFAULT_LIMITS: dict[str, object] = {
 }
 _FIELDS = {
     "sequence": {"children"},
-    "branch": {"condition", "if_true", "if_false"},
-    "parallel": {"branches", "join"},
     "retry": {"body", "recover", "max_attempts", "retry_on"},
     "loop": {"body", "condition", "max_iterations", "check"},
     "foreach": {"body", "items", "max_items", "item_type"},
     "subgraph": {"graph", "inputs"},
-    "evaluate": {"metric_id"},
-    "wait": {"metric_id", "stable_ticks"},
+    "evaluation": {"metric_id"},
     "action": {"action", "bindings"},
     "motion": {"robot", "motion", "bindings", "capture_group"},
     "coordinated_motion": {"motions"},
@@ -55,14 +49,11 @@ _FIELDS = {
 }
 _REQUIRED = {
     "sequence": {"children"},
-    "branch": {"condition", "if_true", "if_false"},
-    "parallel": {"branches", "join"},
     "retry": {"body", "max_attempts", "retry_on"},
     "loop": {"body", "condition", "max_iterations"},
     "foreach": {"body", "items", "max_items"},
     "subgraph": {"graph"},
-    "evaluate": {"metric_id"},
-    "wait": {"metric_id", "timeout_s"},
+    "evaluation": {"metric_id"},
     "action": {"action"},
     "motion": {"robot", "motion"},
     "coordinated_motion": {"motions", "timeout_s"},
@@ -253,56 +244,8 @@ class _GraphCompiler:
             result[key] = cast(Mapping[str, object], freeze_value(spec))
         return result
 
-    def compile(self) -> CompiledBlueprint:
-        raw_nodes = _mapping(self.document["nodes"], f"{self.path}.nodes")
-        if not raw_nodes or len(raw_nodes) > 1024:
-            raise _error("NODE_BUDGET_EXCEEDED", f"{self.path}.nodes", "a graph needs 1 to 1024 nodes")
-        for node_id, raw in raw_nodes.items():
-            _identifier(node_id, f"{self.path}.nodes.{node_id}")
-            self.nodes[node_id] = self._node(node_id, raw)
-        entry = _identifier(self.document["entry"], f"{self.path}.entry")
-        self._scope(entry, self.graph_path, ())
-        unreachable = sorted(set(self.nodes) - set(self.scopes))
-        if unreachable:
-            raise _error("NODE_UNREACHABLE", self._path(unreachable[0]), "node is not reachable from the graph entry")
-        self.nodes = {key: replace(node, scope=self.scopes[key]) for key, node in self.nodes.items()}
-        succeeded, _ = self._flow(entry, frozenset(), {})
-        output_bindings = _mapping(self.document.get("outputs", {}), f"{self.path}.outputs")
-        output_types: dict[str, str] = {}
-        for key, binding in output_bindings.items():
-            _identifier(key, f"{self.path}.outputs.{key}")
-            if key in _RESERVED_OUTPUT_NAMES:
-                raise _error(
-                    "OUTPUT_NAME_RESERVED", f"{self.path}.outputs.{key}",
-                    "graph exports cannot replace an execution status, error, or result port",
-                )
-            output_types[key] = self._binding_type(binding, f"{self.path}.outputs.{key}", succeeded or frozenset(), {})
-        self.document["inputs"] = thaw_value(self.inputs)
-        self.document["nodes"] = {key: thaw_value(node.config) for key, node in self.nodes.items()}
-        self.document["outputs"] = output_bindings
-        canonical = cast(Mapping[str, object], freeze_value(self.document))
-        digest = hashlib.sha256(
-            json.dumps(
-                thaw_value(canonical), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-            ).encode("utf-8")
-        ).hexdigest()
-        return CompiledBlueprint(
-            schema=SCHEMA,
-            name=cast(str, self.document.get("name", self.graph_path[-1])),
-            entry=entry,
-            nodes=MappingProxyType(self.nodes),
-            inputs=MappingProxyType(self.inputs),
-            subgraphs=self.subgraphs,
-            limits=MappingProxyType(self.limits),
-            digest=digest,
-            document=canonical,
-            leaves=tuple(self.leaves),
-            outputs=cast(Mapping[str, object], freeze_value(output_bindings)),
-            output_types=MappingProxyType(output_types),
-        )
-
     def _path(self, node_id: str) -> str:
-        return f"{self.path}.nodes.{node_id}"
+        return f"{self.path}.{node_id}"
 
     def _node(self, node_id: str, raw: object) -> BlueprintNode:
         path = self._path(node_id)
@@ -312,7 +255,7 @@ class _GraphCompiler:
             raise _error("NODE_KIND_INVALID", f"{path}.kind", "unknown Blueprint node kind")
         _fields(
             config,
-            _FIELDS[kind] | {"kind", "title", "on_success", "on_failure", "timeout_s"},
+            _FIELDS[kind] | {"kind", "title", "timeout_s"},
             _REQUIRED[kind] | {"kind"},
             path,
         )
@@ -322,22 +265,16 @@ class _GraphCompiler:
             config["timeout_s"] = _seconds(
                 config["timeout_s"], f"{path}.timeout_s", float(cast(float, self.limits["timeout_s"]))
             )
-        if kind in {"success", "fail"} and set(config) & {"on_success", "on_failure"}:
-            raise _error("TERMINAL_CONTINUATION", path, "terminal nodes cannot have continuation links")
-        for field in ("on_success", "on_failure", "body", "recover", "if_true", "if_false"):
+        for field in ("body", "recover"):
             if field in config:
                 _identifier(config[field], f"{path}.{field}")
-        if kind in {"sequence", "parallel"}:
-            field = "children" if kind == "sequence" else "branches"
+        if kind == "sequence":
+            field = "children"
             values = _sequence(config[field], f"{path}.{field}")
             targets = [_identifier(value, f"{path}.{field}[{index}]") for index, value in enumerate(values)]
             if len(set(targets)) != len(targets):
                 raise _error("NODE_REFERENCE_DUPLICATE", f"{path}.{field}", "container children must be distinct")
-            if kind == "parallel" and len(targets) > cast(int, self.limits["max_parallel"]):
-                raise _error("PARALLEL_BUDGET_EXCEEDED", path, "parallel branches exceed the configured limit")
             config[field] = targets
-        if kind == "parallel" and config["join"] not in ("all", "all_settled", "any_success"):
-            raise _error("JOIN_INVALID", f"{path}.join", "expected all, all_settled, or any_success")
         if kind == "retry":
             _integer(config["max_attempts"], f"{path}.max_attempts", 100)
             codes = _sequence(config["retry_on"], f"{path}.retry_on")
@@ -354,9 +291,6 @@ class _GraphCompiler:
             _integer(config["max_items"], f"{path}.max_items", 10_000)
             config.setdefault("item_type", "object")
             _type(config["item_type"], f"{path}.item_type")
-        if kind == "wait":
-            config.setdefault("stable_ticks", 1)
-            _integer(config["stable_ticks"], f"{path}.stable_ticks", 100_000)
         if kind == "fail":
             code = config["code"]
             if type(code) is not str or _ERROR.fullmatch(code) is None:
@@ -421,7 +355,7 @@ class _GraphCompiler:
                 self.leaves.append(
                     ExecutableLeaf(node_id, self.graph_path, kind, robot, motion=decoded, member_id=member_id)
                 )
-        elif kind in {"evaluate", "wait"}:
+        elif kind == "evaluation":
             metric_id = _identifier(config["metric_id"], f"{path}.metric_id")
             descriptor = None if self.metrics is None else self.metrics.get(metric_id)
             if self.metrics is not None and descriptor is None:
@@ -437,8 +371,6 @@ class _GraphCompiler:
                 outputs["score"] = "number"
             if descriptor.get("has_pass", False):
                 outputs["passed"] = "boolean"
-            if kind == "wait" and "passed" not in outputs:
-                raise _error("METRIC_PASS_REQUIRED", f"{path}.metric_id", "wait requires a metric pass criterion")
         elif kind == "subgraph":
             graph_id = _identifier(config["graph"], f"{path}.graph")
             if graph_id not in self.subgraphs:
@@ -457,34 +389,12 @@ class _GraphCompiler:
 
     def _children(self, node: BlueprintNode) -> tuple[tuple[str, str], ...]:
         config = node.config
-        if node.kind in {"sequence", "parallel"}:
-            field = "children" if node.kind == "sequence" else "branches"
+        if node.kind == "sequence":
+            field = "children"
             return tuple(
                 (str(index), str(value)) for index, value in enumerate(cast(tuple[object, ...], config[field]))
             )
-        if node.kind == "branch":
-            return (("true", str(config["if_true"])), ("false", str(config["if_false"])))
         return tuple((field, str(config[field])) for field in ("body", "recover") if field in config)
-
-    def _scope(self, node_id: str, scope: tuple[str, ...], stack: tuple[str, ...]) -> None:
-        if node_id not in self.nodes:
-            raise _error("NODE_NOT_FOUND", self.path, f"node reference {node_id!r} does not exist")
-        if node_id in stack:
-            raise _error("CONTROL_CYCLE", self._path(node_id), "back edges require a bounded Loop or Retry container")
-        if len(scope) > cast(int, self.limits["max_depth"]) or len(stack) > 256:
-            raise _error("DEPTH_EXCEEDED", self._path(node_id), "control nesting exceeds the configured budget")
-        previous = self.scopes.get(node_id)
-        if previous is not None:
-            if previous != scope:
-                raise _error("SCOPE_CROSSING", self._path(node_id), "node belongs to more than one container scope")
-            return
-        self.scopes[node_id] = scope
-        node = self.nodes[node_id]
-        for label, child in self._children(node):
-            self._scope(child, (*scope, node_id, label), (*stack, node_id))
-        for field in ("on_success", "on_failure"):
-            if field in node.config:
-                self._scope(str(node.config[field]), scope, (*stack, node_id))
 
     def _binding_type(self, value: object, path: str, available: Available, local: Mapping[str, str]) -> str:
         if isinstance(value, Mapping) and set(value) == {"literal"}:
@@ -590,24 +500,6 @@ class _GraphCompiler:
                 failures.append(child_failure)
                 success = child_success if success is not None else None
             failure = _merge(failures)
-        elif node.kind == "branch":
-            self._expect(config["condition"], "boolean", f"{path}.condition", available, local)
-            flows = [self._flow(str(config[field]), available, local) for field in ("if_true", "if_false")]
-            success, failure = _merge([flow[0] for flow in flows]), _merge([flow[1] for flow in flows])
-        elif node.kind == "parallel":
-            flows = [self._flow(child, available, local) for child in cast(tuple[str, ...], config["branches"])]
-            join = config["join"]
-            if join == "all":
-                success = (
-                    None
-                    if any(flow[0] is None for flow in flows)
-                    else frozenset().union(*(cast(Available, flow[0]) for flow in flows))
-                )
-            elif join == "all_settled":
-                success = frozenset().union(*(cast(Available, _merge(flow)) for flow in flows))
-                failure = None
-            else:
-                success = _merge([flow[0] for flow in flows])
         elif node.kind == "retry":
             body_success, body_failure = self._flow(str(config["body"]), available, local)
             if "recover" in config:
@@ -656,20 +548,7 @@ class _GraphCompiler:
             success = success | frozenset((node_id, key) for key in node.outputs if key != "error")
         if failure is not None:
             failure = failure | {(node_id, "status"), (node_id, "error")}
-        outcomes: list[Flow] = []
-        if "on_success" in config:
-            next_flow = self._flow(str(config["on_success"]), success or available, local)
-            if success is not None:
-                outcomes.append(next_flow)
-        elif success is not None:
-            outcomes.append((success, None))
-        if "on_failure" in config:
-            next_flow = self._flow(str(config["on_failure"]), failure or available, local)
-            if failure is not None:
-                outcomes.append(next_flow)
-        elif failure is not None:
-            outcomes.append((None, failure))
-        return _merge([flow[0] for flow in outcomes]), _merge([flow[1] for flow in outcomes])
+        return success, failure
 
 
 def compile_blueprint(
@@ -680,81 +559,11 @@ def compile_blueprint(
     """Compile without simulator access, I/O, solver execution, or runtime graph flattening."""
 
     root = _mapping(_portable(document, "$"), "$")
-    if root.get("schema") == "mission-blueprint/2":
-        from fastsim_plugin_mission.blueprint.compiler_v2 import compile_v2
+    if root.get("schema") != SCHEMA:
+        raise _error("SCHEMA_UNSUPPORTED", "$.schema", "task must use mission-blueprint/3")
+    from fastsim_plugin_mission.blueprint.graph_compiler import compile_graph
 
-        return compile_v2(root, metric_descriptors=metric_descriptors)
-    _fields(
-        root,
-        {"schema", "name", "entry", "nodes", "inputs", "subgraphs", "limits", "outputs"},
-        {"schema", "name", "entry", "nodes"},
-        "$",
-    )
-    if root["schema"] != SCHEMA:
-        raise _error("SCHEMA_UNSUPPORTED", "$.schema", f"expected {SCHEMA}")
-    if type(root["name"]) is not str or not root["name"]:
-        raise _error("NAME_INVALID", "$.name", "name must be non-empty text")
-    supplied_limits = _mapping(root.get("limits", {}), "$.limits")
-    _fields(supplied_limits, set(_DEFAULT_LIMITS), set(), "$.limits")
-    limits = {**_DEFAULT_LIMITS, **supplied_limits}
-    for key in ("max_activations", "max_depth", "max_parallel"):
-        _integer(limits[key], f"$.limits.{key}", cast(int, _DEFAULT_LIMITS[key]))
-    limits["timeout_s"] = _seconds(limits["timeout_s"], "$.limits.timeout_s")
-    root["limits"] = limits
-    definitions = _mapping(root.get("subgraphs", {}), "$.subgraphs")
-    if len(definitions) > 128:
-        raise _error("SUBGRAPH_BUDGET_EXCEEDED", "$.subgraphs", "at most 128 subgraphs are allowed")
-    compiled: dict[str, CompiledBlueprint] = {}
-
-    def build(name: str, stack: tuple[str, ...]) -> None:
-        _identifier(name, f"$.subgraphs.{name}")
-        if name in stack:
-            raise _error("SUBGRAPH_RECURSION", f"$.subgraphs.{name}", "recursive subgraphs are not supported")
-        if len(stack) >= cast(int, limits["max_depth"]):
-            raise _error("DEPTH_EXCEEDED", f"$.subgraphs.{name}", "subgraph calls exceed max_depth")
-        if name in compiled:
-            return
-        if name not in definitions:
-            raise _error("SUBGRAPH_NOT_FOUND", "$.subgraphs", f"subgraph {name!r} does not exist")
-        definition = _mapping(definitions[name], f"$.subgraphs.{name}")
-        _fields(definition, {"entry", "nodes", "inputs", "outputs"}, {"entry", "nodes"}, f"$.subgraphs.{name}")
-        for raw in _mapping(definition["nodes"], f"$.subgraphs.{name}.nodes").values():
-            node = _mapping(raw, f"$.subgraphs.{name}.nodes")
-            if node.get("kind") == "subgraph":
-                build(_identifier(node.get("graph"), f"$.subgraphs.{name}.nodes.graph"), (*stack, name))
-        compiled[name] = _GraphCompiler(
-            definition,
-            path=f"$.subgraphs.{name}",
-            graph_path=(name,),
-            limits=limits,
-            subgraphs=MappingProxyType(dict(compiled)),
-            metrics=metric_descriptors,
-        ).compile()
-
-    for name in definitions:
-        build(name, ())
-    root["subgraphs"] = {name: thaw_value(graph.document) for name, graph in compiled.items()}
-    result = _GraphCompiler(
-        root,
-        path="$",
-        graph_path=("root",),
-        limits=limits,
-        subgraphs=MappingProxyType(compiled),
-        metrics=metric_descriptors,
-    ).compile()
-    referenced: set[str] = set()
-
-    def collect(graph: CompiledBlueprint) -> None:
-        for node in graph.nodes.values():
-            if node.kind == "subgraph":
-                name = str(node.config["graph"])
-                if name not in referenced:
-                    referenced.add(name)
-                    collect(compiled[name])
-
-    collect(result)
-    leaves = (*result.leaves, *(leaf for name in sorted(referenced) for leaf in compiled[name].leaves))
-    return replace(result, leaves=leaves)
+    return compile_graph(root, metric_descriptors=metric_descriptors)
 
 
 def blueprint_to_dict(blueprint: CompiledBlueprint) -> dict[str, object]:

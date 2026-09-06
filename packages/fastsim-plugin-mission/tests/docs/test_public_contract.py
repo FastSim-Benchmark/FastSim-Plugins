@@ -12,7 +12,7 @@ from fastsim_plugin_mission.task.result import Ok
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_documented_behavior_is_the_canonical_task_list() -> None:
+def test_documented_behavior_is_the_canonical_flat_graph() -> None:
     guide = (PROJECT_ROOT / "docs/interfaces/integration-guide.md").read_text(encoding="utf-8")
     match = re.search(
         r"<!-- contract-example:behavior:start -->\s*```yaml\n(.*?)\n```\s*"

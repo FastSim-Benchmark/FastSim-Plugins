@@ -20,7 +20,7 @@ export interface EdgeView {
 }
 
 export interface GraphView {
-  schema?: 'mission-blueprint/1' | 'mission-blueprint/2';
+  schema?: 'mission-blueprint/3';
   id: string;
   name: string;
   entry: string;
@@ -28,10 +28,11 @@ export interface GraphView {
   edges: EdgeView[];
 }
 
-const listSlots = ['children', 'branches'] as const;
-const singleSlots = ['body', 'recover', 'if_true', 'if_false', 'on_success', 'on_failure'] as const;
-const schemas = new Set(['mission-blueprint/1', 'mission-blueprint/2']);
-const optionalSlots = new Set(['recover', 'on_success', 'on_failure']);
+const listSlots = ['children'] as const;
+const singleSlots = ['body', 'recover'] as const;
+const schemas = new Set(['mission-blueprint/3']);
+const optionalSlots = new Set(['recover']);
+const graphFields = new Set(['schema', 'name', 'entry', 'inputs', 'subgraphs', 'limits', 'outputs']);
 const identifier = /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/;
 
 type MapNode = YAMLMap<unknown, unknown>;
@@ -135,7 +136,7 @@ function context(text: string): Context {
     root = mapping(field(behavior, 'task'), 'scenario.behavior.task');
   }
   if (!schemas.has(textValue(field(root, 'schema'), 'schema'))) {
-    fail('SCHEMA_UNSUPPORTED', 'expected mission-blueprint/1 or mission-blueprint/2');
+    fail('SCHEMA_UNSUPPORTED', 'expected mission-blueprint/3');
   }
   const graphs = new Map<string, MapNode>([['root', root]]);
   if (root.has('subgraphs')) {
@@ -148,7 +149,7 @@ function context(text: string): Context {
   }
   for (const [id, graph] of graphs) {
     textValue(field(graph, 'entry'), `${id}.entry`);
-    mapping(field(graph, 'nodes'), `${id}.nodes`);
+    if (graph.has('nodes') || graph.has('edges')) fail('REMOVED_FIELD', 'declare nodes directly and connections in next');
   }
   return { text, root, scenario, graphs, newline: text.includes('\r\n') ? '\r\n' : '\n' };
 }
@@ -222,7 +223,7 @@ export function addSubgraph(text: string, id: string): string {
   const definitions = ctx.root.has('subgraphs') ? mapping(field(ctx.root, 'subgraphs'), 'subgraphs') : null;
   if (definitions?.has(id)) fail('SUBGRAPH_ID_DUPLICATE', `subgraph ${id} already exists`);
   if (definitions && definitions.items.length >= 128) fail('SUBGRAPH_BUDGET_EXCEEDED', 'at most 128 subgraphs are allowed');
-  const definition = { entry: 'done', nodes: { done: { kind: 'success' } }, ...(isV2(ctx) ? { edges: [] } : {}) };
+  const definition = { entry: 'done', done: { kind: 'success' } };
   return apply(ctx, [definitions
     ? prependMappingField(ctx, definitions, id, definition)
     : prependMappingField(ctx, ctx.root, 'subgraphs', { [id]: definition })]);
@@ -237,7 +238,7 @@ export function removeSubgraph(text: string, id: string): string {
   const definitions = ctx.root.has('subgraphs') ? mapping(field(ctx.root, 'subgraphs'), 'subgraphs') : null;
   if (!definitions?.has(name)) fail('SUBGRAPH_NOT_FOUND', `subgraph ${name} does not exist`);
   for (const [scope, graph] of ctx.graphs) {
-    for (const pair of nodesAt(graph).items) {
+    for (const pair of nodePairs(graph)) {
       const nodeId = textValue(pair.key, 'node ID');
       const attributes = dataOf(mapping(pair.value, `node ${nodeId}`));
       if (attributes.kind === 'subgraph' && attributes.graph === name) {
@@ -255,10 +256,15 @@ function graphAt(ctx: Context, id: string): MapNode {
 }
 
 function nodesAt(graph: MapNode): MapNode {
-  return mapping(field(graph, 'nodes'), 'nodes');
+  return graph;
+}
+
+function nodePairs(graph: MapNode) {
+  return graph.items.filter(pair => !graphFields.has(textValue(pair.key, 'field')));
 }
 
 function nodeAt(graph: MapNode, id: string): MapNode {
+  if (graphFields.has(id)) fail('NODE_ID_RESERVED', `${id} is task metadata`);
   const nodes = nodesAt(graph);
   if (!nodes.has(id)) fail('NODE_NOT_FOUND', `node ${id} does not exist`);
   return mapping(field(nodes, id), `node ${id}`);
@@ -291,43 +297,58 @@ function edgesOf(nodes: NodeView[]): EdgeView[] {
   return edges;
 }
 
-function isV2(ctx: Context): boolean {
-  return textValue(field(ctx.root, 'schema'), 'schema') === 'mission-blueprint/2';
+export function controlPorts(node: NodeView): string[] {
+  if (node.kind === 'switch') {
+    const cases = Array.isArray(node.data.cases) ? node.data.cases as { port?: string }[] : [];
+    return [...cases.flatMap(item => typeof item.port === 'string' ? [item.port] : []),
+      ...(typeof node.data.default === 'string' ? [node.data.default] : []), 'failure'];
+  }
+  return node.kind === 'success' ? ['success'] : node.kind === 'fail' ? ['failure'] : ['success', 'failure'];
 }
 
 function explicitEdges(graph: MapNode): EdgeView[] {
-  const value = field(graph, 'edges');
-  if (value === undefined) return [];
-  if (!isSeq(value)) fail('EDGE_VALUE_INVALID', 'edges must be a list');
-  const ids = new Set<string>();
-  return value.items.map((item, index) => {
-    const edge = mapping(item, `edges[${index}]`);
-    const id = textValue(field(edge, 'id'), `edges[${index}].id`);
-    if (!identifier.test(id) || ids.has(id)) fail('EDGE_ID_INVALID', `edge ID ${id} must be unique and stable`);
-    ids.add(id);
-    const from = mapping(field(edge, 'from'), `edges[${index}].from`);
-    const to = mapping(field(edge, 'to'), `edges[${index}].to`);
-    const slot = textValue(field(from, 'port'), `edges[${index}].from.port`);
-    if (!['success', 'failure'].includes(slot)) fail('EDGE_SLOT_INVALID', 'v2 control ports are success and failure');
-    return { id, explicit: true, source: textValue(field(from, 'node'), 'edge source'), target: textValue(field(to, 'node'), 'edge target'),
-      slot, ...(to.has('input') ? { input: textValue(field(to, 'input'), 'join input') } : {}) };
-  });
+  const edges: EdgeView[] = [];
+  for (const pair of nodePairs(graph)) {
+    const source = textValue(pair.key, 'node ID');
+    const node = mapping(pair.value, source);
+    if (!node.has('next')) continue;
+    const next = mapping(field(node, 'next'), `${source}.next`);
+    for (const outlet of next.items) {
+      const slot = textValue(outlet.key, 'outlet');
+      if (!controlPorts({id: source, kind: String(dataOf(node).kind), title: source, data: dataOf(node)}).includes(slot)) fail('CONTROL_PORT_INVALID', 'outlet is not declared by its node');
+      if (!isSeq(outlet.value) || !outlet.value.items.length) fail('EDGE_VALUE_INVALID', `${source}.next.${slot} must be a nonempty target list`);
+      for (const raw of outlet.value.items) {
+        const target = isScalar(raw) ? textValue(raw, 'target') : textValue(field(mapping(raw, 'target'), 'node'), 'target.node');
+        const input = isMap(raw) ? textValue(field(raw, 'input'), 'target.input') : undefined;
+        const id = JSON.stringify([source, slot, target, input ?? null]);
+        if (edges.some(edge => edge.id === id)) fail('EDGE_DUPLICATE', 'duplicate target');
+        const targetNode = nodeAt(graph, target);
+        if (String(dataOf(targetNode).kind) === 'join') {
+          if (!input || !Array.isArray(dataOf(targetNode).inputs) || !(dataOf(targetNode).inputs as unknown[]).includes(input)) fail('JOIN_INPUT_REQUIRED', 'target must select a declared join input');
+        } else if (input) fail('JOIN_INPUT_INVALID', 'only join nodes have input slots');
+        edges.push({ id, explicit: true, source, target, slot, ...(input ? { input } : {}) });
+      }
+    }
+  }
+  return edges;
 }
 
 function graphView(ctx: Context, id: string, graph: MapNode): GraphView {
-  const nodes = nodesAt(graph).items.map(pair => {
+  const nodes = nodePairs(graph).map(pair => {
     const nodeId = textValue(pair.key, 'node ID');
     const data = dataOf(mapping(pair.value, `node ${nodeId}`));
     if (typeof data.kind !== 'string') fail('NODE_KIND_INVALID', `${nodeId}.kind must be text`);
+    getNodeTemplate(data.kind);
+    if ('on_success' in data || 'on_failure' in data) fail('REMOVED_FIELD', 'use named outlets in next');
     return { id: nodeId, kind: data.kind, title: typeof data.title === 'string' ? data.title : nodeId, data };
   });
   return {
     id,
-    schema: isV2(ctx) ? 'mission-blueprint/2' : 'mission-blueprint/1',
+    schema: 'mission-blueprint/3',
     name: id === 'root' ? textValue(field(ctx.root, 'name'), 'name') : id === 'subgraph:root' ? 'root' : id,
     entry: textValue(field(graph, 'entry'), 'entry'),
     nodes,
-    edges: isV2(ctx) ? [...edgesOf(nodes), ...explicitEdges(graph)] : edgesOf(nodes),
+    edges: [...edgesOf(nodes), ...explicitEdges(graph)],
   };
 }
 
@@ -562,16 +583,13 @@ export function getNodeTemplate(kind: string): Record<string, unknown> {
   const joint = (arm: string) => ({ kind: 'joints', arm, joints: { joint1: 0 } });
   const templates: Record<string, Record<string, unknown>> = {
     sequence: { kind, children: [] },
-    branch: { kind, condition: true, if_true: '', if_false: '' },
-    parallel: { kind, branches: [], join: 'all' },
+    switch: { kind, match: 'first', cases: [{ port: 'ready', when: true }], default: 'otherwise' },
     retry: { kind, body: '', max_attempts: 3, retry_on: ['TARGET_NOT_REACHED'], timeout_s: 30 },
     loop: { kind, body: '', condition: false, max_iterations: 10, check: 'before' },
     foreach: { kind, body: '', items: [], max_items: 10, item_type: 'object' },
     subgraph: { kind, graph: 'subgraph', inputs: {} },
-    evaluate: { kind, metric_id: 'metric' },
     evaluation: { kind, metric_id: 'metric', mode: 'check' },
     join: { kind, mode: 'and', fork: { node: '', port: 'success' }, inputs: [] },
-    wait: { kind, metric_id: 'metric', stable_ticks: 1, timeout_s: 5 },
     action: { kind, action: { name: 'action', type: 'move_to_joint_state', robot: 'robot', motions: { move: joint('arm') } } },
     motion: { kind, robot: 'robot', motion: joint('arm') },
     coordinated_motion: {
@@ -606,7 +624,7 @@ function canonical(value: unknown): string {
 }
 
 export function addNode(text: string, graphId: string, nodeId: string, kind: string): string {
-  if (!identifier.test(nodeId)) fail('NODE_ID_INVALID', 'node ID must be a stable ASCII identifier');
+  if (!identifier.test(nodeId) || graphFields.has(nodeId)) fail('NODE_ID_INVALID', 'node ID must be non-reserved and stable');
   const ctx = context(text);
   const nodes = nodesAt(graphAt(ctx, graphId));
   if (nodes.has(nodeId)) fail('NODE_ID_DUPLICATE', `${nodeId} already exists`);
@@ -630,14 +648,14 @@ export function removeNode(text: string, graphId: string, nodeId: string): strin
   const view = graphView(ctx, graphId, graph);
   const graphData = dataOf(graph);
   for (const [key, value] of Object.entries(graphData)) {
-    if (key !== 'nodes' && key !== 'subgraphs' && key !== 'edges' && references(value, nodeId)) {
+    if (graphFields.has(key) && key !== 'subgraphs' && references(value, nodeId)) {
       fail('DATA_REFERENCE_EXISTS', `${key} still consumes an output of ${nodeId}`);
     }
   }
   for (const node of view.nodes) {
     if (node.id !== nodeId && references(node.data, nodeId)) fail('DATA_REFERENCE_EXISTS', `${node.id} still consumes an output of ${nodeId}`);
   }
-  if (isV2(ctx)) {
+  {
     for (const node of view.nodes) {
       if (node.id === nodeId) continue;
       const fork = node.data.fork as Record<string, unknown> | undefined;
@@ -654,27 +672,11 @@ export function removeNode(text: string, graphId: string, nodeId: string): strin
     const current = context(next);
     return apply(current, [deleteField(current, nodesAt(graphAt(current, graphId)), nodeId)]);
   }
-  const patches: Patch[] = [];
-  const handled = new Set<string>();
-  for (const edge of view.edges.filter(item => item.target === nodeId && item.source !== nodeId)) {
-    const key = JSON.stringify([edge.source, edge.slot]);
-    if (handled.has(key)) continue;
-    handled.add(key);
-    const source = nodeAt(graph, edge.source);
-    if (edge.index !== undefined) {
-      const values = dataOf(source)[edge.slot] as string[];
-      patches.push(setField(ctx, source, edge.slot, values.filter(value => value !== nodeId)));
-    } else if (optionalSlots.has(edge.slot)) patches.push(deleteField(ctx, source, edge.slot));
-    else fail('CONTROL_REFERENCE_EXISTS', `${edge.source}.${edge.slot} requires a replacement target`);
-  }
-  patches.push(deleteField(ctx, nodesAt(graph), nodeId));
-  return apply(ctx, patches);
 }
 
 function checkSlot(kind: string, slot: string): void {
-  if (['on_success', 'on_failure'].includes(slot) && !['success', 'fail'].includes(kind)) return;
   const allowed: Record<string, string[]> = {
-    sequence: ['children'], parallel: ['branches'], branch: ['if_true', 'if_false'],
+    sequence: ['children'],
     retry: ['body', 'recover'], loop: ['body'], foreach: ['body'],
   };
   if (!allowed[kind]?.includes(slot)) fail('EDGE_SLOT_INVALID', `${kind} does not support ${slot}`);
@@ -685,7 +687,8 @@ export function connectNodes(text: string, graphId: string, source: string, targ
   const graph = graphAt(ctx, graphId);
   const node = nodeAt(graph, source);
   nodeAt(graph, target);
-  if (isV2(ctx) && ['success', 'failure'].includes(slot)) return connectExplicit(ctx, graphId, source, target, slot, input);
+  const sourceData = dataOf(node);
+  if (controlPorts({ id: source, title: source, kind: String(sourceData.kind), data: sourceData }).includes(slot)) return connectExplicit(ctx, graphId, source, target, slot, input);
   checkSlot(textValue(field(node, 'kind'), 'kind'), slot);
   const edges = graphView(ctx, graphId, graph).edges;
   if (edges.some(edge => edge.source === source && edge.target === target && edge.slot === slot)) return text;
@@ -715,11 +718,16 @@ export function removeEdge(text: string, graphId: string, edge: EdgeView): strin
   if (!actual || actual.source !== edge.source || actual.target !== edge.target || actual.slot !== edge.slot || actual.index !== edge.index || actual.input !== edge.input) {
     fail('EDGE_STALE', 'the edge changed since it was selected');
   }
-  if (isV2(ctx) && actual.explicit) {
-    const sequence = field(graph, 'edges');
-    if (!isSeq(sequence)) fail('EDGE_VALUE_INVALID', 'edges must be a list');
-    const index = sequence.items.findIndex(item => isMap(item) && textValue(field(item, 'id'), 'edge ID') === edge.id);
-    return apply(ctx, [deleteSequenceItem(ctx, sequence, index)]);
+  if (actual.explicit) {
+    const next = mapping(field(node, 'next'), 'next');
+    const sequence = field(next, edge.slot);
+    if (!isSeq(sequence)) fail('EDGE_STALE', 'outlet no longer exists');
+    const index = sequence.items.findIndex(raw => {
+      const target = isScalar(raw) ? textValue(raw, 'target') : textValue(field(mapping(raw, 'target'), 'node'), 'node');
+      const input = isMap(raw) ? textValue(field(raw, 'input'), 'input') : undefined;
+      return target === edge.target && input === edge.input;
+    });
+    return apply(ctx, [sequence.items.length === 1 ? deleteField(ctx, next, edge.slot) : deleteSequenceItem(ctx, sequence, index)]);
   }
   if (edge.index !== undefined) {
     const values = dataOf(node)[edge.slot] as string[];
@@ -739,9 +747,9 @@ export function setEntry(text: string, graphId: string, nodeId: string): string 
   return apply(ctx, [setField(ctx, graph, 'entry', nodeId)]);
 }
 
-function appendSequenceItem(ctx: Context, graph: MapNode, data: Record<string, unknown>): Patch {
-  const sequence = field(graph, 'edges');
-  if (sequence === undefined) return setField(ctx, graph, 'edges', [data]);
+function appendSequenceItem(ctx: Context, graph: MapNode, slot: string, data: unknown): Patch {
+  const sequence = field(graph, slot);
+  if (sequence === undefined) return setField(ctx, graph, slot, [data]);
   if (!isSeq(sequence)) fail('EDGE_VALUE_INVALID', 'edges must be a list');
   const [start, end] = bounds(sequence);
   if (sequence.flow) {
@@ -789,13 +797,16 @@ function deleteSequenceItem(ctx: Context, sequence: ReturnType<typeof parseDocum
 
 function connectExplicit(ctx: Context, graphId: string, source: string, target: string, slot: string, input?: string): string {
   const graph = graphAt(ctx, graphId);
-  if (!['success', 'failure'].includes(slot)) fail('EDGE_SLOT_INVALID', 'v2 control ports are success and failure');
+  const sourceNode = nodeAt(graph, source);
+  const sourceData = dataOf(sourceNode);
+  if (!controlPorts({ id: source, title: source, kind: String(sourceData.kind), data: sourceData }).includes(slot)) fail('EDGE_SLOT_INVALID', 'outlet is not declared by this node');
   const targetData = dataOf(nodeAt(graph, target));
   if (targetData.kind === 'join') {
     if (!input || !Array.isArray(targetData.inputs) || !targetData.inputs.includes(input)) fail('JOIN_INPUT_REQUIRED', 'select a declared join input slot');
   } else if (input !== undefined) fail('JOIN_INPUT_INVALID', 'only joins accept named input slots');
   const edges = graphView(ctx, graphId, graph).edges;
   if (edges.some(edge => edge.source === source && edge.target === target && edge.slot === slot && edge.input === input)) return ctx.text;
+  if (edges.some(edge => !edge.explicit && edge.target === target)) fail('NODE_MULTIPLE_OWNERS', 'target is already owned by a container');
   const pending = [target], seen = new Set<string>();
   while (pending.length) {
     const current = pending.pop()!;
@@ -804,10 +815,9 @@ function connectExplicit(ctx: Context, graphId: string, source: string, target: 
     seen.add(current);
     pending.push(...edges.filter(edge => edge.source === current).map(edge => edge.target));
   }
-  let id = 'edge', suffix = 1;
-  const existing = new Set(edges.map(edge => edge.id));
-  while (existing.has(id)) id = `edge_${suffix++}`;
-  return apply(ctx, [appendSequenceItem(ctx, graph, { id, from: { node: source, port: slot }, to: { node: target, ...(input ? { input } : {}) } })]);
+  const destination = input ? { node: target, input } : target;
+  if (!sourceNode.has('next')) return apply(ctx, [setField(ctx, sourceNode, 'next', { [slot]: [destination] })]);
+  return apply(ctx, [appendSequenceItem(ctx, mapping(field(sourceNode, 'next'), 'next'), slot, destination)]);
 }
 
 /** Create an ordinary fork/join region without assigning two parallel arrivals
@@ -815,7 +825,6 @@ function connectExplicit(ctx: Context, graphId: string, source: string, target: 
  */
 export function addJoinForFork(text: string, graphId: string, source: string, port: string, mode: 'and' | 'or'): string {
   const ctx = context(text);
-  if (!isV2(ctx)) fail('SCHEMA_UNSUPPORTED', 'automatic edge joins require mission-blueprint/2');
   const graph = graphAt(ctx, graphId), view = graphView(ctx, graphId, graph);
   const branches = view.edges.filter(edge => edge.source === source && edge.slot === port && edge.explicit).map(edge => edge.target);
   if (branches.length < 2 || new Set(branches).size !== branches.length) fail('FORK_REQUIRED', 'choose an outlet with at least two distinct branches');

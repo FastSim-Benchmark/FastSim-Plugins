@@ -15,7 +15,7 @@ This is the only documentation tree for FastSim Mission.
 - [Integration guide](interfaces/integration-guide.md)
 - [Mission Scenario configuration](reference/configuration.md)
 - [Blueprint design and current schema](design/blueprint.md)
-- [Blueprint v2: independent Evaluation and uniform execution graph](design/blueprint-evaluation-control.md)
+- [Blueprint: independent Evaluation and named outlets](design/blueprint-evaluation-control.md)
 - [Blueprint editor](../editor/README.md)
 - [Native Blueprint acceptance](design/blueprint-native-acceptance.md)
 - [Blueprint v2 integration and native acceptance](design/blueprint-v2-acceptance.md)

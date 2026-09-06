@@ -1,9 +1,4 @@
-"""Version-2 edge graphs with proven fork ownership and definite data flow.
-
-Leaf codecs and bounded-container contracts are shared with version 1. Control
-edges are compiled directly; this module never lowers concurrent edges to a
-sequence or interprets ordinary completion edges as lifecycle constraints.
-"""
+"""Compile flat nodes and named multi-target outlets into proven control regions."""
 
 from __future__ import annotations
 
@@ -39,16 +34,22 @@ from fastsim_plugin_mission.blueprint.model import (
     thaw_value,
 )
 
-SCHEMA_V2 = "mission-blueprint/2"
+SCHEMA_V3 = "mission-blueprint/3"
+_GRAPH_FIELDS = frozenset({"schema", "name", "entry", "inputs", "subgraphs", "limits", "outputs"})
 Fork = tuple[str, str]
 # Each frame identifies the creating node, chosen port, and concrete outgoing edge.
 Ownership = tuple[tuple[str, str, str], ...]
 
 
 def _port(value: object, path: str) -> str:
-    if value not in ("success", "failure"):
-        raise _error("CONTROL_PORT_INVALID", path, "expected success or failure")
-    return str(value)
+    return _identifier(value, path)
+
+
+def _nodes(document: Mapping[str, object], path: str) -> dict[str, object]:
+    for field in ("nodes", "edges"):
+        if field in document:
+            raise _error("REMOVED_FIELD", f"{path}.{field}", "declare nodes directly and connections in next")
+    return {key: value for key, value in document.items() if key not in _GRAPH_FIELDS}
 
 
 class _EdgeGraphCompiler(_GraphCompiler):
@@ -78,20 +79,46 @@ class _EdgeGraphCompiler(_GraphCompiler):
     def _node(self, node_id: str, raw: object) -> BlueprintNode:
         path = self._path(node_id)
         config = _mapping(raw, path)
-        for field in ("on_success", "on_failure"):
-            if field in config:
-                raise _error("V2_EDGE_REQUIRED", f"{path}.{field}", "version 2 uses the edges collection")
+        connections = config.pop("next", {})
         lifecycle: dict[str, object] = {key: config.pop(key) for key in ("stop_when", "ready_after") if key in config}
         kind = config.get("kind")
-        if kind == "join":
+        if kind in {"parallel", "branch", "evaluate", "wait"}:
+            raise _error("NODE_KIND_REMOVED", f"{path}.kind", "use next fan-out, switch, join, or evaluation")
+        if kind == "switch":
+            _fields(config, {"kind", "title", "cases", "match", "default", "timeout_s"},
+                    {"kind", "cases", "match", "default"}, path)
+            if config["match"] not in ("first", "all"):
+                raise _error("SWITCH_MATCH_INVALID", f"{path}.match", "expected first or all")
+            cases = _sequence(config["cases"], f"{path}.cases")
+            if not cases or len(cases) > 128:
+                raise _error("SWITCH_CASES_INVALID", f"{path}.cases", "expected 1 to 128 named conditions")
+            names = []
+            for index, raw_case in enumerate(cases):
+                case_path = f"{path}.cases[{index}]"
+                case = _mapping(raw_case, case_path)
+                _fields(case, {"port", "when"}, {"port", "when"}, case_path)
+                names.append(_identifier(case["port"], f"{case_path}.port"))
+            if len(set(names)) != len(names):
+                raise _error("CONTROL_PORT_DUPLICATE", f"{path}.cases", "case result names must be unique")
+            for port in (*names, config["default"]):
+                _identifier(port, f"{path}.cases")
+                if port in {"success", "failure"}:
+                    raise _error("CONTROL_PORT_RESERVED", path, "switch result names must not be success or failure")
+            if config["default"] in names:
+                raise _error("CONTROL_PORT_DUPLICATE", f"{path}.default", "default must be a distinct result")
+            node = super()._node(node_id, {"kind": "success", **{
+                key: value for key, value in config.items() if key in {"title", "timeout_s"}
+            }})
+            node = replace(node, control_ports=(*names, str(config["default"]), "failure"))
+        elif kind == "join":
             _fields(
                 config,
                 {"kind", "title", "mode", "fork", "inputs", "timeout_s"},
                 {"kind", "mode", "fork", "inputs"},
                 path,
             )
-            if config["mode"] not in ("and", "or"):
-                raise _error("JOIN_INVALID", f"{path}.mode", "expected and or or")
+            if config["mode"] not in ("and", "or", "all_settled"):
+                raise _error("JOIN_INVALID", f"{path}.mode", "expected and, or, or all_settled")
             fork = _mapping(config["fork"], f"{path}.fork")
             _fields(fork, {"node", "port"}, {"node", "port"}, f"{path}.fork")
             _identifier(fork["node"], f"{path}.fork.node")
@@ -115,20 +142,20 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 path,
             )
             mode = config["mode"]
-            if mode not in ("check", "await", "maintain"):
-                raise _error("EVALUATION_MODE_INVALID", f"{path}.mode", "expected check, await, or maintain")
-            if mode == "check" and "stable_ticks" in config:
+            if mode not in ("check", "measure", "await", "maintain"):
+                raise _error("EVALUATION_MODE_INVALID", f"{path}.mode", "expected measure, check, await, or maintain")
+            if mode in {"check", "measure"} and "stable_ticks" in config:
                 raise _error("UNKNOWN_FIELD", f"{path}.stable_ticks", "a single check has no stability window")
             if mode == "await" and not ("timeout_s" in config or "stop_when" in lifecycle):
                 raise _error("FIELD_REQUIRED", f"{path}.timeout_s", "await requires a timeout or stop_when boundary")
             if mode == "maintain" and "stop_when" not in lifecycle:
                 raise _error("FIELD_REQUIRED", f"{path}.stop_when", "maintain requires an explicit completion boundary")
             proxy = {key: value for key, value in config.items() if key not in {"mode", "stable_ticks"}}
-            proxy["kind"] = "evaluate"
+            proxy["kind"] = "evaluation"
             node = super()._node(node_id, proxy)
-            if "passed" not in node.outputs:
+            if mode != "measure" and "passed" not in node.outputs:
                 raise _error("METRIC_PASS_REQUIRED", f"{path}.metric_id", "evaluation requires a pass criterion")
-            if mode != "check":
+            if mode not in {"check", "measure"}:
                 config.setdefault("stable_ticks", 1)
                 _integer(config["stable_ticks"], f"{path}.stable_ticks", 100_000)
         else:
@@ -158,50 +185,47 @@ class _EdgeGraphCompiler(_GraphCompiler):
         # All kinds share timeout/title checks through the leaf decoder above.
         if "timeout_s" in node.config:
             config["timeout_s"] = node.config["timeout_s"]
+        if kind == "success":
+            node = replace(node, control_ports=("success",))
+        elif kind == "fail":
+            node = replace(node, control_ports=("failure",))
+        config["next"] = _mapping(connections, f"{path}.next")
         return replace(node, kind=str(kind), config=cast(Mapping[str, object], freeze_value(config)))
 
     def _parse_edges(self) -> None:
-        raw_edges = _sequence(self.document.get("edges", []), f"{self.path}.edges", nonempty=False)
-        if len(raw_edges) > 8192:
-            raise _error("EDGE_BUDGET_EXCEEDED", f"{self.path}.edges", "at most 8192 control edges are supported")
         edges: list[BlueprintEdge] = []
-        identities: set[str] = set()
-        routes: set[tuple[str, str, str, str | None]] = set()
-        for index, raw in enumerate(raw_edges):
-            path = f"{self.path}.edges[{index}]"
-            config = _mapping(raw, path)
-            _fields(config, {"id", "from", "to"}, {"id", "from", "to"}, path)
-            edge_id = _identifier(config["id"], f"{path}.id")
-            if edge_id in identities:
-                raise _error("EDGE_ID_DUPLICATE", f"{path}.id", "edge IDs must be unique")
-            identities.add(edge_id)
-            source, target = _mapping(config["from"], f"{path}.from"), _mapping(config["to"], f"{path}.to")
-            _fields(source, {"node", "port"}, {"node", "port"}, f"{path}.from")
-            _fields(target, {"node", "input"}, {"node"}, f"{path}.to")
-            start = _identifier(source["node"], f"{path}.from.node")
-            end = _identifier(target["node"], f"{path}.to.node")
-            port = _port(source["port"], f"{path}.from.port")
-            for field, node_id in (("from", start), ("to", end)):
-                if node_id not in self.nodes:
-                    raise _error("NODE_NOT_FOUND", f"{path}.{field}.node", f"node {node_id!r} does not exist")
-            slot = _identifier(target["input"], f"{path}.to.input") if "input" in target else None
-            if self.nodes[end].kind == "join":
-                if slot not in cast(tuple[str, ...], self.nodes[end].config["inputs"]):
-                    raise _error("JOIN_INPUT_INVALID", f"{path}.to.input", "edge must name a declared join input")
-            elif slot is not None:
-                raise _error("JOIN_INPUT_INVALID", f"{path}.to.input", "only join nodes have named control inputs")
-            if self.nodes[start].kind == "success" and port == "failure":
-                raise _error("CONTROL_PORT_INACTIVE", f"{path}.from.port", "success cannot activate failure")
-            if self.nodes[start].kind == "fail" and port == "success":
-                raise _error("CONTROL_PORT_INACTIVE", f"{path}.from.port", "fail cannot activate success")
-            route = (start, port, end, slot)
-            if route in routes:
-                raise _error("EDGE_DUPLICATE", path, "duplicate control edges would duplicate an activation")
-            routes.add(route)
-            edge = BlueprintEdge(edge_id, start, port, end, slot)
-            edges.append(edge)
-            self.outgoing[(start, port)].append(edge)
-            self.incoming[end].append(edge)
+        for start, node in self.nodes.items():
+            for port, targets in cast(Mapping[str, object], node.config["next"]).items():
+                path = f"{self._path(start)}.next.{port}"
+                if port not in node.control_ports:
+                    raise _error("CONTROL_PORT_INVALID", path, "outlet is not declared by this node")
+                seen: set[tuple[str, str | None]] = set()
+                for index, raw in enumerate(_sequence(targets, path)):
+                    target_path = f"{path}[{index}]"
+                    if isinstance(raw, str):
+                        end, slot = _identifier(raw, target_path), None
+                    else:
+                        target = _mapping(raw, target_path)
+                        _fields(target, {"node", "input"}, {"node", "input"}, target_path)
+                        end = _identifier(target["node"], f"{target_path}.node")
+                        slot = _identifier(target["input"], f"{target_path}.input")
+                    if end not in self.nodes:
+                        raise _error("NODE_NOT_FOUND", target_path, f"node {end!r} does not exist")
+                    if self.nodes[end].kind == "join":
+                        if slot not in cast(tuple[str, ...], self.nodes[end].config["inputs"]):
+                            raise _error("JOIN_INPUT_INVALID", target_path, "target must name a declared join input")
+                    elif slot is not None:
+                        raise _error("JOIN_INPUT_INVALID", target_path, "only join nodes have named inputs")
+                    if (end, slot) in seen:
+                        raise _error("EDGE_DUPLICATE", target_path, "duplicate targets would repeat activation")
+                    seen.add((end, slot))
+                    edge_id = json.dumps([start, port, end, slot], separators=(",", ":"))
+                    edge = BlueprintEdge(edge_id, start, port, end, slot)
+                    edges.append(edge)
+                    self.outgoing[(start, port)].append(edge)
+                    self.incoming[end].append(edge)
+        if len(edges) > 8192:
+            raise _error("EDGE_BUDGET_EXCEEDED", self.path, "at most 8192 connections are supported")
         for (node_id, _), outgoing in self.outgoing.items():
             if len(outgoing) > 1024:
                 raise _error("EDGE_BUDGET_EXCEEDED", self._path(node_id), "a fork supports at most 1024 branches")
@@ -221,7 +245,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
         self.scopes[node_id] = scope
         for label, child in self._children(self.nodes[node_id]):
             self._scope(child, (*scope, node_id, label), (*stack, node_id))
-        for port in ("success", "failure"):
+        for port in self.nodes[node_id].control_ports:
             for edge in self.outgoing[(node_id, port)]:
                 self._scope(edge.to_node, scope, (*stack, node_id))
         self.order.append(node_id)
@@ -268,7 +292,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
                     "PARALLEL_MERGE_REQUIRED", self._path(node_id), "parallel branches must merge at their join"
                 )
             self.owners[node_id] = owners[0] if owners else ()
-            for port in ("success", "failure"):
+            for port in self.nodes[node_id].control_ports:
                 outgoing = self.outgoing[(node_id, port)]
                 for edge in outgoing:
                     self.edge_owners[edge.id] = (
@@ -304,6 +328,27 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 MappingProxyType(owned),
             )
         self._lifecycle()
+        # Multiple selected outlets are concurrent regions, never an implicit merge.
+        for source, node in self.nodes.items():
+            if node.kind != "switch" or node.config["match"] != "all":
+                continue
+            claimed: set[str] = set()
+            for port in node.control_ports:
+                if port == "failure":
+                    continue
+                pending = [edge.to_node for edge in self.outgoing[(source, port)]]
+                reached: set[str] = set()
+                while pending:
+                    target = pending.pop()
+                    if target in reached:
+                        continue
+                    reached.add(target)
+                    pending.extend(edge.to_node for output in self.nodes[target].control_ports
+                                   for edge in self.outgoing[(target, output)])
+                if claimed & reached:
+                    raise _error("PARALLEL_MERGE_REQUIRED", self._path(source),
+                                 "concurrent switch outlets must own disjoint continuations")
+                claimed.update(reached)
 
     def _lifecycle(self) -> None:
         for node_id, node in self.nodes.items():
@@ -356,6 +401,10 @@ class _EdgeGraphCompiler(_GraphCompiler):
         key = (node_id, available, tuple(sorted(local.items())), stop)
         if key in self.flow_cache:
             return self.flow_cache[key]
+        node = self.nodes[node_id]
+        if node.kind == "switch":
+            for index, case in enumerate(cast(tuple[Mapping[str, object], ...], node.config["cases"])):
+                self._expect(case["when"], "boolean", f"{self._path(node_id)}.cases[{index}].when", available, local)
         intrinsic = super()._flow(node_id, available, local)
         result = self._continue(node_id, intrinsic, available, local, stop)
         self.flow_cache[key] = result
@@ -365,20 +414,20 @@ class _EdgeGraphCompiler(_GraphCompiler):
         self, node_id: str, intrinsic: Flow, available: Available, local: Mapping[str, str], stop: str | None
     ) -> Flow:
         outcomes: list[Flow] = []
-        for index, port in enumerate(("success", "failure")):
-            ports = intrinsic[index]
+        for port in self.nodes[node_id].control_ports:
+            ports = intrinsic[1 if port == "failure" else 0]
             outgoing = self.outgoing[(node_id, port)]
             # Validate impossible exits too, without adding their results to availability.
             current = ports if ports is not None else available
             if not outgoing:
-                flow: Flow = (current, None) if port == "success" else (None, current)
+                flow: Flow = (current, None) if port != "failure" else (None, current)
                 if stop is not None:
                     # A path closed before its declared join cannot satisfy a join input.
                     flow = (None, current)
             elif len(outgoing) == 1:
                 edge = outgoing[0]
                 if edge.to_node == stop:
-                    flow = (current, None) if port == "success" else (None, current)
+                    flow = (current, None) if port != "failure" else (None, current)
                 else:
                     flow = self._walk(edge.to_node, current, local, stop)
             else:
@@ -386,7 +435,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 flows: list[Flow] = []
                 for edge in outgoing:
                     if edge.to_node == join_id:
-                        flows.append((current, None) if port == "success" else (None, current))
+                        flows.append((current, None) if port != "failure" else (None, current))
                     else:
                         flows.append(self._walk(edge.to_node, current, local, join_id))
                 mode = self.joins[join_id].mode if join_id is not None else "and"
@@ -398,6 +447,9 @@ class _EdgeGraphCompiler(_GraphCompiler):
                     else frozenset().union(*(cast(Available, branch[0]) for branch in flows))
                 )
                 failure = current if any(branch[1] is not None for branch in flows) else None
+                if mode == "all_settled":
+                    success = frozenset().union(*(cast(Available, _merge(flow)) for flow in flows))
+                    failure = None
                 if mode == "or" and any(branch[1] is None for branch in flows):
                     failure = None
                 if join_id is not None:
@@ -417,7 +469,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
         return _merge([flow[0] for flow in outcomes]), _merge([flow[1] for flow in outcomes])
 
     def compile(self) -> CompiledBlueprint:
-        raw_nodes = _mapping(self.document["nodes"], f"{self.path}.nodes")
+        raw_nodes = _nodes(self.document, self.path)
         if not raw_nodes or len(raw_nodes) > 1024:
             raise _error("NODE_BUDGET_EXCEEDED", f"{self.path}.nodes", "a graph needs 1 to 1024 nodes")
         for node_id, raw in raw_nodes.items():
@@ -442,15 +494,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 )
             types[key] = self._binding_type(binding, f"{self.path}.outputs.{key}", succeeded or frozenset(), {})
         self.document["inputs"] = thaw_value(self.inputs)
-        self.document["nodes"] = {key: thaw_value(node.config) for key, node in self.nodes.items()}
-        self.document["edges"] = [
-            {
-                "id": edge.id,
-                "from": {"node": edge.from_node, "port": edge.from_port},
-                "to": {"node": edge.to_node, **({"input": edge.to_input} if edge.to_input is not None else {})},
-            }
-            for edge in self.edges
-        ]
+        self.document.update({key: thaw_value(node.config) for key, node in self.nodes.items()})
         self.document["outputs"] = outputs
         canonical = cast(Mapping[str, object], freeze_value(self.document))
         digest = hashlib.sha256(
@@ -459,7 +503,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
             ).encode("utf-8")
         ).hexdigest()
         return CompiledBlueprint(
-            SCHEMA_V2,
+            SCHEMA_V3,
             cast(str, self.document.get("name", self.graph_path[-1])),
             entry,
             MappingProxyType(self.nodes),
@@ -476,17 +520,15 @@ class _EdgeGraphCompiler(_GraphCompiler):
         )
 
 
-def compile_v2(
+def compile_graph(
     root: dict[str, object], *, metric_descriptors: Mapping[str, Mapping[str, object]] | None
 ) -> CompiledBlueprint:
     """Compile a detached portable root prepared by the public version dispatcher."""
 
-    _fields(
-        root,
-        {"schema", "name", "entry", "nodes", "edges", "inputs", "subgraphs", "limits", "outputs"},
-        {"schema", "name", "entry", "nodes", "edges"},
-        "$",
-    )
+    _nodes(root, "$")
+    for field in ("schema", "name", "entry"):
+        if field not in root:
+            raise _error("FIELD_REQUIRED", f"$.{field}", "required task metadata is missing")
     if type(root["name"]) is not str or not root["name"]:
         raise _error("NAME_INVALID", "$.name", "name must be non-empty text")
     supplied = _mapping(root.get("limits", {}), "$.limits")
@@ -513,8 +555,9 @@ def compile_v2(
         if name not in definitions:
             raise _error("SUBGRAPH_NOT_FOUND", path, "subgraph definition does not exist")
         definition = _mapping(definitions[name], path)
-        _fields(definition, {"entry", "nodes", "edges", "inputs", "outputs"}, {"entry", "nodes", "edges"}, path)
-        for raw in _mapping(definition["nodes"], f"{path}.nodes").values():
+        if "entry" not in definition:
+            raise _error("FIELD_REQUIRED", f"{path}.entry", "subgraph requires an entry")
+        for raw in _nodes(definition, path).values():
             node = _mapping(raw, f"{path}.nodes")
             if node.get("kind") == "subgraph":
                 build(_identifier(node.get("graph"), f"{path}.nodes.graph"), (*stack, name))

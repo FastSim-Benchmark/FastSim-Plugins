@@ -143,7 +143,7 @@ from ._fluid_overlay import (
 )
 from ._fluid_tail import MissionFluidAuthorization, MissionFluidTail, capture_fluid_source_evidence
 from ._thread_runner import run_one_shot_thread
-from .behavior import MissionBehaviorError, admit_behavior_task
+from .behavior import MissionBehaviorError
 from .blueprint.admission import (
     AdmittedBlueprint,
     AdmittedExecutionUnit,
@@ -203,7 +203,6 @@ from .task.motions import (
 )
 from .task.pose import PoseEntry, PoseFrame, PoseTrans, evaluate_target_chain
 from .task.result import Err as TaskErr
-from .task.result import Ok as TaskOk
 from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
 from .task.unisolver import (
     ArmPlanningContext,
@@ -367,19 +366,19 @@ class _WorldCaptureConfig:
 
 @dataclass(frozen=True, slots=True)
 class _CheckpointBoundary:
-    before_action: str
+    before_node: str
     path: Path
 
 
 @dataclass(frozen=True, slots=True)
 class _CheckpointConfig:
-    before_action: str
+    before_node: str
     path: Path
     additional: tuple[_CheckpointBoundary, ...] = ()
 
     @property
     def boundaries(self) -> tuple[_CheckpointBoundary, ...]:
-        return (_CheckpointBoundary(self.before_action, self.path), *self.additional)
+        return (_CheckpointBoundary(self.before_node, self.path), *self.additional)
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,7 +625,7 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
         return None
     if not isinstance(value, Mapping):
         raise PluginContractError("checkpoint must be a mapping")
-    unknown = sorted(set(value) - {"enabled", "before_action", "path", "additional"})
+    unknown = sorted(set(value) - {"enabled", "before_node", "path", "additional"})
     if unknown:
         raise PluginContractError(f"checkpoint contains unknown field {unknown[0]!r}")
     enabled = value.get("enabled", False)
@@ -637,23 +636,23 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
             raise PluginContractError("disabled checkpoint config may contain only enabled: false")
         return None
     def boundary(document: Mapping[str, object], prefix: str) -> _CheckpointBoundary:
-        unknown_boundary = sorted(set(document) - {"before_action", "path"})
+        unknown_boundary = sorted(set(document) - {"before_node", "path"})
         if unknown_boundary:
             raise PluginContractError(f"{prefix} contains unknown field {unknown_boundary[0]!r}")
-        before_action = document.get("before_action")
+        before_node = document.get("before_node")
         path_value = document.get("path")
-        if type(before_action) is not str or not before_action.strip() or before_action != before_action.strip():
-            raise PluginContractError(f"{prefix}.before_action must be non-empty trimmed text")
+        if type(before_node) is not str or not before_node.strip() or before_node != before_node.strip():
+            raise PluginContractError(f"{prefix}.before_node must be non-empty trimmed text")
         if type(path_value) is not str or not path_value.strip() or path_value != path_value.strip():
             raise PluginContractError(f"{prefix}.path must be non-empty trimmed text")
         path = Path(path_value).expanduser().resolve()
         if path.suffix.casefold() != ".fsc":
             raise PluginContractError(f"{prefix}.path must end in .fsc")
-        return _CheckpointBoundary(before_action=before_action, path=path)
+        return _CheckpointBoundary(before_node=before_node, path=path)
 
     primary = boundary(
         {
-            "before_action": value.get("before_action"),
+            "before_node": value.get("before_node"),
             "path": value.get("path"),
         },
         "checkpoint",
@@ -667,12 +666,12 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
             raise PluginContractError(f"checkpoint.additional[{index}] must be a mapping")
         additional.append(boundary(item, f"checkpoint.additional[{index}]"))
     boundaries = (primary, *additional)
-    if len({item.before_action for item in boundaries}) != len(boundaries):
-        raise PluginContractError("checkpoint boundaries require unique before_action values")
+    if len({item.before_node for item in boundaries}) != len(boundaries):
+        raise PluginContractError("checkpoint boundaries require unique before_node values")
     if len({item.path for item in boundaries}) != len(boundaries):
         raise PluginContractError("checkpoint boundaries require unique paths")
     return _CheckpointConfig(
-        before_action=primary.before_action,
+        before_node=primary.before_node,
         path=primary.path,
         additional=tuple(additional),
     )
@@ -1020,10 +1019,10 @@ def _release_configured_fluid_emitters(owner: object, keys: Iterable[tuple[str, 
                 del _CONFIGURED_FLUID_CLAIMS[key]
 
 
-def _program_units(task: AdmittedTask | AdmittedBlueprint) -> tuple[ExecutionUnit, ...]:
+def _program_units(task: AdmittedBlueprint) -> tuple[ExecutionUnit, ...]:
     """Static capability inventory; Blueprint control flow remains in its runtime."""
 
-    return task.units if isinstance(task, AdmittedBlueprint) else task.task.actions
+    return task.units
 
 
 def _blueprint_requires_tick_notifications(blueprint: CompiledBlueprint) -> bool:
@@ -1047,7 +1046,7 @@ def _blueprint_requires_tick_notifications(blueprint: CompiledBlueprint) -> bool
 
 
 class MissionPlugin:
-    """Execute an admitted Action list or structured Blueprint through public services."""
+    """Execute an admitted Mission Blueprint through public services."""
 
     def __init__(self, binding: PluginBinding) -> None:
         if not isinstance(binding, PluginBinding):
@@ -1090,7 +1089,7 @@ class MissionPlugin:
         self._navigation_debug_root: Path | None = None
         self._state = MissionPluginState.CREATED
         self._execution_state = MissionExecutionState.IDLE
-        self._task: AdmittedTask | AdmittedBlueprint | None = None
+        self._task: AdmittedBlueprint | None = None
         self._blueprint: BlueprintRuntime | None = None
         self._evaluation: SceneQueryEvaluationPort | None = None
         self._blueprint_scene_query: SceneQueryService | None = None
@@ -1196,31 +1195,20 @@ class MissionPlugin:
         evaluation_program = (
             None if evaluation_document is None else EvaluationProgram.from_document(thaw_value(evaluation_document))
         )
-        task: AdmittedTask | AdmittedBlueprint
-        if isinstance(behavior.get("task"), Mapping):
-            if set(behavior) != {"task"}:
-                raise PluginContractError("Blueprint behavior must contain exactly the task field")
-            descriptors = {} if evaluation_program is None else {
-                key: {
-                    "value_type": "boolean" if spec.kind == "attachment" else "number",
-                    "has_score": spec.score is not None,
-                    "has_pass": spec.kind == "attachment" or spec.tolerance is not None,
-                }
-                for key, spec in evaluation_program.metrics.items()
+        if set(behavior) != {"task"}:
+            raise PluginContractError("Blueprint behavior must contain exactly the task field")
+        descriptors = {} if evaluation_program is None else {
+            key: {
+                "value_type": "boolean" if spec.kind == "attachment" else "number",
+                "has_score": spec.score is not None,
+                "has_pass": spec.kind == "attachment" or spec.tolerance is not None,
             }
-            compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
-            if self._evaluation_only and compiled.leaves:
-                raise PluginContractError("read-only Mission cannot admit Action or Motion execution")
-            task = admit_blueprint(compiled)
-        else:
-            if self._evaluation_only:
-                raise PluginContractError("read-only Mission requires a Blueprint graph")
-            admitted = admit_behavior_task(behavior, task_name=self._binding.instance)
-            match admitted:
-                case TaskErr(error):
-                    self._raise_behavior_error(error)
-                case TaskOk(legacy_task):
-                    task = legacy_task
+            for key, spec in evaluation_program.metrics.items()
+        }
+        compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
+        if self._evaluation_only and compiled.leaves:
+            raise PluginContractError("read-only Mission cannot admit Action or Motion execution")
+        task = admit_blueprint(compiled)
         if evaluation_program is not None:
             scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
             if not isinstance(scene_query, SceneQueryService) or scene_query.service_id != SCENE_QUERY_SERVICE_ID:
@@ -1573,6 +1561,12 @@ class MissionPlugin:
                 require_evaluation_pass=self._blueprint_settings.require_evaluation_pass,
                 on_event=self._publish_blueprint_event,
             )
+        if self._resume_checkpoint_boundary is not None:
+            assert self._blueprint is not None
+            self._blueprint.resume_before_node(self._resume_checkpoint_boundary[0].before_node)
+            self._motion_ordinal = self._resume_motion_count
+            self._blueprint_motions_completed = self._resume_motion_count
+            self._blueprint_actions_completed = self._resume_checkpoint_boundary[1] - 1
         self._state = MissionPluginState.PREPARED
         self._execution_state = MissionExecutionState.READY
 
@@ -1590,26 +1584,27 @@ class MissionPlugin:
         )
 
     def _checkpoint_actions(
-        self, task: AdmittedTask | AdmittedBlueprint,
+        self, task: AdmittedBlueprint,
     ) -> tuple[tuple[_CheckpointBoundary, int], ...]:
         config = self._checkpoint_config
         if config is None:
             return ()
-        if isinstance(task, AdmittedBlueprint):
+        order = task.blueprint.linear_action_nodes()
+        if order is None:
             raise PluginContractError(
-                "Blueprint checkpoints require a global quiescent boundary with matching graph state; "
-                "legacy before_action checkpoints cannot restore a Blueprint execution"
+                "checkpoints require a stateless serial Action graph; concurrent or data-dependent graphs "
+                "need matching global workflow state"
             )
         resolved: list[tuple[_CheckpointBoundary, int]] = []
         for boundary in config.boundaries:
             matches = tuple(
                 ordinal
-                for ordinal, action in enumerate(_program_units(task), start=1)
-                if action.name == boundary.before_action
+                for ordinal, node_id in enumerate(order, start=1)
+                if node_id == boundary.before_node
             )
             if len(matches) != 1:
                 raise PluginContractError(
-                    f"checkpoint before_action {boundary.before_action!r} must identify exactly one Mission Action"
+                    f"checkpoint before_node {boundary.before_node!r} must identify exactly one Mission Action"
                 )
             resolved.append((boundary, matches[0]))
         ordinals = tuple(ordinal for _, ordinal in resolved)
@@ -1648,7 +1643,7 @@ class MissionPlugin:
 
     @staticmethod
     def _resume_prefix_state(
-        task: AdmittedTask | AdmittedBlueprint,
+        task: AdmittedBlueprint,
         checkpoint_action_ordinal: int,
         attachment_entity_ids: Mapping[str, str],
     ) -> tuple[int, dict[str, CuroboAttachmentSelection]]:
@@ -1681,7 +1676,7 @@ class MissionPlugin:
                     selections.pop(motion.solver_profile)
         return motion_count, selections
 
-    async def _save_checkpoint_before_action(
+    async def _save_checkpoint_before_node(
         self,
         action: ActionConfig,
         action_ordinal: int,
@@ -1698,7 +1693,7 @@ class MissionPlugin:
             "mission.checkpoint.created",
             {
                 "checkpoint_id": handle.checkpoint_id,
-                "before_action": action.name,
+                "before_node": boundary.before_node,
                 "action_ordinal": action_ordinal,
                 "source_generation": handle.source_generation,
                 "source_tick": handle.source_tick,
@@ -1708,7 +1703,7 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _navigation_solver_profiles(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
+    def _navigation_solver_profiles(task: AdmittedBlueprint) -> tuple[str, ...]:
         return tuple(
             sorted(
                 {
@@ -1721,7 +1716,7 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _solver_profile_roles(task: AdmittedTask | AdmittedBlueprint) -> dict[str, TaskSolverRole]:
+    def _solver_profile_roles(task: AdmittedBlueprint) -> dict[str, TaskSolverRole]:
         roles: dict[str, TaskSolverRole] = {}
         for action in _program_units(task):
             for motion in action.motion_list:
@@ -1737,7 +1732,7 @@ class MissionPlugin:
         return dict(sorted(roles.items()))
 
     @staticmethod
-    def _task_attachment_aliases(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
+    def _task_attachment_aliases(task: AdmittedBlueprint) -> tuple[str, ...]:
         return tuple(
             sorted(
                 {
@@ -1753,7 +1748,7 @@ class MissionPlugin:
         )
 
     @staticmethod
-    def _task_pose_aliases(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
+    def _task_pose_aliases(task: AdmittedBlueprint) -> tuple[str, ...]:
         aliases: set[str] = set()
         for action in _program_units(task):
             for motion in action.motion_list:
@@ -1793,7 +1788,7 @@ class MissionPlugin:
         return pose_entity_id
 
     @staticmethod
-    def _task_fluid_source_aliases(task: AdmittedTask | AdmittedBlueprint) -> tuple[str, ...]:
+    def _task_fluid_source_aliases(task: AdmittedBlueprint) -> tuple[str, ...]:
         aliases: set[str] = set()
         for action in _program_units(task):
             for motion in action.motion_list:
@@ -2663,7 +2658,7 @@ class MissionPlugin:
             if entry is None or entry.entity_id != command.entity_id or entry.link_id != scene_record.child_link_id:
                 raise PluginContractError("Mission attachment geometry IDs do not belong to the locked child entity")
 
-    def _prepare_solver_session(self, task: AdmittedTask | AdmittedBlueprint) -> UniSolverSession | None:
+    def _prepare_solver_session(self, task: AdmittedBlueprint) -> UniSolverSession | None:
         profile_roles = self._solver_profile_roles(task)
         if not profile_roles:
             return None
@@ -2708,7 +2703,7 @@ class MissionPlugin:
 
     def _validate_arm_solver_targets(
         self,
-        task: AdmittedTask | AdmittedBlueprint,
+        task: AdmittedBlueprint,
         session: UniSolverSession,
         targets: ScopedControlTargetService,
     ) -> None:
@@ -2969,7 +2964,7 @@ class MissionPlugin:
 
     async def _run_task(
         self,
-        task: AdmittedTask | AdmittedBlueprint,
+        task: AdmittedBlueprint,
         control: ScopedControlService | None,
     ) -> MissionExecutionSummary:
         try:
@@ -3084,83 +3079,10 @@ class MissionPlugin:
 
     async def _execute_task(
         self,
-        task: AdmittedTask | AdmittedBlueprint,
+        task: AdmittedBlueprint,
         control: ScopedControlService | None,
     ) -> MissionExecutionSummary:
-        if isinstance(task, AdmittedBlueprint):
-            return await self._execute_blueprint(control)
-        if control is None:
-            raise PluginContractError("Action execution requires an authorized control service")
-        motion_count = self._resume_motion_count
-        self._motion_ordinal = motion_count
-        start_action_ordinal = (
-            self._resume_checkpoint_boundary[1]
-            if self._resume_checkpoint_boundary is not None
-            else 1
-        )
-        session: ScopedControlSession | None = None
-        if self._client is None or self._solver_session is not None:
-            session = await control.open_session(self._motion_timeout_s)
-            self._session = session
-            self._heartbeat = asyncio.create_task(
-                self._heartbeat_session(session),
-                name=f"fastsim-mission:{self._binding.instance}:heartbeat",
-            )
-        primary: BaseException | None = None
-        try:
-            if self._resume_checkpoint_id is not None:
-                assert self._resume_checkpoint_boundary is not None
-                resume_boundary, resume_ordinal = self._resume_checkpoint_boundary
-                self._publish(
-                    "mission.checkpoint.resumed",
-                    {
-                        "checkpoint_id": self._resume_checkpoint_id,
-                        "before_action": resume_boundary.before_action,
-                        "action_ordinal": resume_ordinal,
-                        "skipped_motion_count": self._resume_motion_count,
-                    },
-                )
-            for action_ordinal, action in enumerate(task.task.actions, start=1):
-                if action_ordinal < start_action_ordinal:
-                    continue
-                for boundary, boundary_ordinal in self._checkpoint_boundaries:
-                    if action_ordinal != boundary_ordinal or (
-                        self._resume_checkpoint_boundary is not None
-                        and (boundary, boundary_ordinal) == self._resume_checkpoint_boundary
-                    ):
-                        continue
-                    await self._save_checkpoint_before_action(action, action_ordinal, boundary)
-                motion_count += await self._execute_action(task, action, action_ordinal)
-            summary = MissionExecutionSummary(
-                len(_program_units(task)),
-                motion_count,
-                len(self._world_capture_evidence),
-                sum(len(item.resources) for item in self._world_capture_evidence),
-            )
-        except BaseException as error:
-            primary = error
-            raise
-        finally:
-            cleanup_failures: list[BaseException] = []
-            for cleanup in (
-                self._close_control_session,
-                self._drain_retained_thread_tasks,
-                self._close_plugin_client,
-                self._close_solver_session_async,
-            ):
-                try:
-                    await cleanup()
-                except BaseException as caught_cleanup_error:
-                    cleanup_failures.append(caught_cleanup_error)
-            if primary is not None:
-                for cleanup_failure_note in cleanup_failures:
-                    primary.add_note(f"additional Mission cleanup failure: {cleanup_failure_note}")
-            elif cleanup_failures:
-                cleanup_failure = cleanup_failures[0]
-                for extra in cleanup_failures[1:]:
-                    cleanup_failure.add_note(f"additional Mission cleanup failure: {extra}")
-                raise cleanup_failure
-        return summary
+        return await self._execute_blueprint(control)
 
     async def _execute_blueprint(self, control: ScopedControlService | None) -> MissionExecutionSummary:
         runtime = self._blueprint
@@ -3219,7 +3141,11 @@ class MissionPlugin:
         if outcome.status == "cancelled":
             raise asyncio.CancelledError("Blueprint execution was cancelled")
         if outcome.status != "succeeded":
-            raise BlueprintExecutionError(outcome.error_code, "Blueprint execution failed; see execution artifact")
+            detail = cast(Mapping[str, object], outcome.outputs["error"])
+            failure = BlueprintExecutionError(outcome.error_code, str(detail["message"]))
+            for note in cast(tuple[str, ...], detail.get("notes", ())):
+                failure.add_note(note)
+            raise failure
         return MissionExecutionSummary(
             self._blueprint_actions_completed, self._blueprint_motions_completed,
             len(self._world_capture_evidence), sum(len(item.resources) for item in self._world_capture_evidence),
@@ -3717,6 +3643,13 @@ class MissionPlugin:
                     "INVALID_EXECUTION_UNIT", "an Action or Motion requires one admitted unit"
                 )
             entry = entries[0]
+            for boundary, ordinal in self._checkpoint_boundaries:
+                if boundary.before_node == node.id and (
+                    self._resume_checkpoint_boundary is None or (boundary, ordinal) != self._resume_checkpoint_boundary
+                ):
+                    if not isinstance(entry.unit, ActionConfig):
+                        raise PluginContractError("checkpoint boundary requires an Action")
+                    await self._save_checkpoint_before_node(entry.unit, ordinal, boundary)
             count = await self._execute_action(entry, entry.unit, entry.ordinal)
             self._blueprint_motions_completed += count
             if isinstance(entry.unit, ActionConfig):
@@ -3741,9 +3674,15 @@ class MissionPlugin:
             )
             raise BlueprintExecutionError(code, str(error)) from error
         except _CapturedControlError as error:
-            raise BlueprintExecutionError(error.code, str(error)) from error
+            failure = BlueprintExecutionError(error.code, str(error))
+            for note in getattr(error, "__notes__", ()):
+                failure.add_note(note)
+            raise failure from error
         except PluginContractError as error:
-            raise BlueprintExecutionError("MOTION_EXECUTION_FAILED", str(error)) from error
+            failure = BlueprintExecutionError("MOTION_EXECUTION_FAILED", str(error))
+            for note in getattr(error, "__notes__", ()):
+                failure.add_note(note)
+            raise failure from error
         finally:
             self._invocation_context.reset(token)
             if invocation_id in self._blueprint_unsettled:
@@ -9073,7 +9012,7 @@ class MissionPlugin:
 
     @staticmethod
     def _preflight_targets(
-        task: AdmittedTask | AdmittedBlueprint,
+        task: AdmittedBlueprint,
         targets: ScopedControlTargetService,
         scene: FrozenDict[str, ImmutableValue],
         *,

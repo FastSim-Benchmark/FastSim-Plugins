@@ -13,14 +13,22 @@ the factory only when the Run selects `plugin://fastsim/mission`.
 scenario:
   behavior:
     task:
-      - name: close
-        type: grasp
-        robot: arm
-        motions:
-          close:
-            kind: joints
-            arm: arm
-            joints: {joint1: 0.0, joint2: 0.0}
+      schema: mission-blueprint/3
+      name: mission
+      entry: close
+      close:
+        kind: action
+        action:
+          name: close
+          type: grasp
+          robot: arm
+          motions:
+            close:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.0
+                joint2: 0.0
 ```
 <!-- contract-example:behavior:end -->
 

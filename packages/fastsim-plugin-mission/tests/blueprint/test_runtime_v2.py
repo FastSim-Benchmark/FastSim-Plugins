@@ -6,6 +6,7 @@ import asyncio
 import json
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.control import ControlIdentity
@@ -33,15 +34,12 @@ def evaluation(mode="check", metric_id="distance", **extra):
     return {"kind": "evaluation", "metric_id": metric_id, "mode": mode, **extra}
 
 
-def join(mode="and", fork="entry", slots=("left", "right")):
+def join(mode="and", fork="node_entry", slots=("left", "right")):
     return {"kind": "join", "mode": mode, "fork": {"node": fork, "port": "success"}, "inputs": list(slots)}
 
 
 def runtime(nodes, edges, *, driver=None, evaluator=None, events=None, runtime_options=None, **fields):
-    blueprint = compile_blueprint({
-        "schema": "mission-blueprint/2", "name": "edges", "entry": "entry", "nodes": nodes, "edges": edges,
-        **fields,
-    })
+    blueprint = compile_blueprint(task_graph(name="edges", entry="node_entry", nodes=nodes, edges=edges, **fields))
     return BlueprintRuntime(
         blueprint, driver or Driver(), ControlIdentity("run-1", "mission", "a" * 64, blueprint.digest, "execution-1"),
         evaluation=evaluator, on_event=None if events is None else events.put_nowait, **(runtime_options or {}),
@@ -49,8 +47,8 @@ def runtime(nodes, edges, *, driver=None, evaluator=None, events=None, runtime_o
 
 
 def diamond(left, right, mode="and", *, recovery=None, **options):
-    nodes = {"entry": {"kind": "success"}, "left": left, "right": right, "join": join(mode), "after": motion()}
-    edges = [edge("entry", "left"), edge("entry", "right"), edge("left", "join", slot="left"),
+    nodes = {"node_entry": {"kind": "success"}, "left": left, "right": right, "join": join(mode), "after": motion()}
+    edges = [edge("node_entry", "left"), edge("node_entry", "right"), edge("left", "join", slot="left"),
              edge("right", "join", slot="right"), edge("join", "after")]
     if recovery is not None:
         nodes["recovery"] = recovery
@@ -93,15 +91,15 @@ def test_action_execution_success_then_evaluation_failure_uses_its_own_edge():
         driver = Driver()
         evaluator = Evaluator({"distance": [metric(passed=False)]})
         run = runtime(
-            {"entry": motion(), "check": evaluation(), "recovery": motion(arm="right"),
+            {"node_entry": motion(), "check": evaluation(), "recovery": motion(arm="right"),
              "wrong": {"kind": "fail", "code": "WRONG"}},
-            [edge("entry", "check"), edge("check", "recovery", "failure"), edge("check", "wrong")],
+            [edge("node_entry", "check"), edge("check", "recovery", "failure"), edge("check", "wrong")],
             driver=driver, evaluator=evaluator,
         )
         assert (await run.run()).status == "succeeded"
-        assert [item[0] for item in driver.calls] == ["entry", "recovery"]
+        assert [item[0] for item in driver.calls] == ["node_entry", "recovery"]
         states = {item["node_id"]: item["state"] for item in run.snapshot()["nodes"]}
-        assert states == {"entry": "succeeded", "check": "failed", "recovery": "succeeded"}
+        assert states == {"node_entry": "succeeded", "check": "failed", "recovery": "succeeded"}
         assert run.evaluation_report is None
         assert evaluator.reports == 1
     _run(scenario())
@@ -150,9 +148,9 @@ def test_recovery_is_an_alternative_completion_of_one_slot():
 def test_failure_edge_into_join_preserves_failed_result():
     async def scenario():
         run = runtime(
-            {"entry": {"kind": "success"}, "left": {"kind": "fail", "code": "FAILED"},
+            {"node_entry": {"kind": "success"}, "left": {"kind": "fail", "code": "FAILED"},
              "right": {"kind": "success"}, "join": join(), "recover": motion()},
-            [edge("entry", "left"), edge("entry", "right"), edge("left", "join", "failure", "left"),
+            [edge("node_entry", "left"), edge("node_entry", "right"), edge("left", "join", "failure", "left"),
              edge("right", "join", slot="right"), edge("join", "recover", "failure")],
         )
         assert (await run.run()).status == "succeeded"
@@ -163,15 +161,23 @@ def test_failure_edge_into_join_preserves_failed_result():
 def test_or_cancels_and_drains_only_its_domain_without_running_failure_recovery():
     async def scenario():
         driver = Driver(blocked=("winner", "loser", "unrelated"), cleanup_blocked=("loser",))
-        nodes = {"entry": {"kind": "success"}, "fork": {"kind": "success"}, "winner": motion(),
+        nodes = {"node_entry": {"kind": "success"}, "fork": {"kind": "success"}, "winner": motion(),
                  "loser": motion(arm="right"), "unrelated": motion(robot="other"),
                  "inner": join("or", "fork", ("winner", "loser")), "after": motion(),
                  "recovery": motion(), "outer": join("and", slots=("fork", "unrelated"))}
-        edges = [edge("entry", "fork"), edge("entry", "unrelated"), edge("fork", "winner"), edge("fork", "loser"),
-                 edge("winner", "inner", slot="winner"), edge("loser", "inner", slot="loser"),
-                 edge("loser", "recovery", "failure"), edge("recovery", "inner", slot="loser"),
-                 edge("inner", "after"), edge("after", "outer", slot="fork"),
-                 edge("unrelated", "outer", slot="unrelated")]
+        edges = [
+            edge("node_entry", "fork"),
+            edge("node_entry", "unrelated"),
+            edge("fork", "winner"),
+            edge("fork", "loser"),
+            edge("winner", "inner", slot="winner"),
+            edge("loser", "inner", slot="loser"),
+            edge("loser", "recovery", "failure"),
+            edge("recovery", "inner", slot="loser"),
+            edge("inner", "after"),
+            edge("after", "outer", slot="fork"),
+            edge("unrelated", "outer", slot="unrelated"),
+        ]
         run = runtime(nodes, edges, driver=driver)
         task = asyncio.create_task(run.run())
         assert {await driver.started.get() for _ in range(3)} == {"winner", "loser", "unrelated"}
@@ -300,9 +306,9 @@ def test_pure_evaluation_await_then_parallel_checks():
         evaluator = Evaluator({"distance": [metric(passed=False), metric(tick=2)],
                                "b": [metric()], "c": [metric()]})
         run = runtime(
-            {"entry": evaluation("await", timeout_s=2), "left": evaluation(metric_id="b"),
+            {"node_entry": evaluation("await", timeout_s=2), "left": evaluation(metric_id="b"),
              "right": evaluation(metric_id="c"), "join": join()},
-            [edge("entry", "left"), edge("entry", "right"), edge("left", "join", slot="left"),
+            [edge("node_entry", "left"), edge("node_entry", "right"), edge("left", "join", slot="left"),
              edge("right", "join", slot="right")], evaluator=evaluator,
         )
         task = asyncio.create_task(run.run())
@@ -332,7 +338,7 @@ def test_maintain_rejects_duplicate_or_missing_ticks(ticks, expected):
 def test_retry_runs_fresh_fork_instances_and_never_reuses_prior_results():
     async def scenario():
         driver = Driver(results={"left": [BlueprintExecutionError("TRANSIENT", "again"), {}]})
-        nodes = {"entry": {"kind": "retry", "body": "fork", "max_attempts": 2, "retry_on": ["TRANSIENT"]},
+        nodes = {"node_entry": {"kind": "retry", "body": "fork", "max_attempts": 2, "retry_on": ["TRANSIENT"]},
                  "fork": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
                  "join": join(fork="fork")}
         run = runtime(nodes, [edge("fork", "left"), edge("fork", "right"), edge("left", "join", slot="left"),
@@ -350,12 +356,12 @@ def test_multiple_monitors_release_evaluation_budget_while_waiting():
         evaluator = Evaluator({"b": [metric()], "c": [metric()]})
         driver = Driver(blocked=("move",))
         stop = {"node": "move", "event": "settled", "boundary": "logical_completion"}
-        nodes = {"entry": {"kind": "success"}, "move": motion(ready_after=["b", "c"]),
+        nodes = {"node_entry": {"kind": "success"}, "move": motion(ready_after=["b", "c"]),
                  "b": evaluation("maintain", metric_id="b", stop_when=stop),
                  "c": evaluation("maintain", metric_id="c", stop_when=stop),
                  "join": join(slots=("move", "b", "c"))}
         edges = [item for name in ("move", "b", "c")
-                 for item in (edge("entry", name), edge(name, "join", slot=name))]
+                 for item in (edge("node_entry", name), edge(name, "join", slot=name))]
         run = runtime(nodes, edges, driver=driver, evaluator=evaluator, limits={"max_parallel": 1})
         task = asyncio.create_task(run.run())
         assert [await evaluator.subscribed.get(), await evaluator.subscribed.get()] == [1, 1]
@@ -397,7 +403,7 @@ def test_maintain_requires_its_requested_stability_window_at_boundary():
 def test_await_stability_restarts_after_a_skipped_tick():
     async def scenario():
         evaluator = Evaluator({"distance": [metric(), metric(tick=3), metric(tick=4)]})
-        run = runtime({"entry": evaluation("await", timeout_s=2, stable_ticks=2)}, [], evaluator=evaluator)
+        run = runtime({"node_entry": evaluation("await", timeout_s=2, stable_ticks=2)}, [], evaluator=evaluator)
         task = asyncio.create_task(run.run())
         assert await evaluator.subscribed.get() == 1
         evaluator.release.put_nowait(None)
@@ -447,9 +453,9 @@ def test_metric_read_completed_after_logical_boundary_cannot_change_decision(mod
 def test_successful_dead_end_before_join_is_closed_failure():
     async def scenario():
         run = runtime(
-            {"entry": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
+            {"node_entry": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
              "dead": {"kind": "success"}, "recover": motion(), "join": join()},
-            [edge("entry", "left"), edge("entry", "right"), edge("left", "dead"),
+            [edge("node_entry", "left"), edge("node_entry", "right"), edge("left", "dead"),
              edge("left", "recover", "failure"), edge("recover", "join", slot="left"),
              edge("right", "join", slot="right")],
         )
@@ -462,8 +468,8 @@ def test_fanout_without_explicit_join_is_drained_at_flow_end():
     async def scenario():
         driver = Driver(blocked=("left", "right"))
         run = runtime(
-            {"entry": {"kind": "success"}, "left": motion(), "right": motion(arm="right")},
-            [edge("entry", "left"), edge("entry", "right")], driver=driver,
+            {"node_entry": {"kind": "success"}, "left": motion(), "right": motion(arm="right")},
+            [edge("node_entry", "left"), edge("node_entry", "right")], driver=driver,
         )
         task = asyncio.create_task(run.run())
         assert {await driver.started.get(), await driver.started.get()} == {"left", "right"}
@@ -475,9 +481,13 @@ def test_fanout_without_explicit_join_is_drained_at_flow_end():
 
 def test_foreach_creates_distinct_fork_and_node_instances():
     async def scenario():
-        nodes = {"entry": {"kind": "foreach", "items": [1, 2], "item_type": "integer", "max_items": 2, "body": "fork"},
-                 "fork": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
-                 "join": join(fork="fork")}
+        nodes = {
+            "node_entry": {"kind": "foreach", "items": [1, 2], "item_type": "integer", "max_items": 2, "body": "fork"},
+            "fork": {"kind": "success"},
+            "left": motion(),
+            "right": motion(arm="right"),
+            "join": join(fork="fork"),
+        }
         run = runtime(nodes, [edge("fork", "left"), edge("fork", "right"), edge("left", "join", slot="left"),
                               edge("right", "join", slot="right")])
         assert (await run.run()).status == "succeeded"
@@ -491,15 +501,15 @@ def test_foreach_creates_distinct_fork_and_node_instances():
 @pytest.mark.parametrize("both_direct", [False, True])
 def test_fork_can_arrive_directly_at_join_slots(mode, both_direct):
     async def scenario():
-        nodes = {"entry": {"kind": "success"}, "join": join(mode), "after": motion()}
-        edges = [edge("entry", "join", slot="left"), edge("join", "after")]
+        nodes = {"node_entry": {"kind": "success"}, "join": join(mode), "after": motion()}
+        edges = [edge("node_entry", "join", slot="left"), edge("join", "after")]
         if both_direct:
-            other = edge("entry", "join", slot="right")
+            other = edge("node_entry", "join", slot="right")
             other["id"] += "_right"
             edges.append(other)
         else:
             nodes["right"] = motion(arm="right")
-            edges += [edge("entry", "right"), edge("right", "join", slot="right")]
+            edges += [edge("node_entry", "right"), edge("right", "join", slot="right")]
         run = runtime(nodes, edges)
         assert (await run.run()).status == "succeeded"
         assert [item[0] for item in run.driver.calls].count("after") == 1
@@ -509,13 +519,13 @@ def test_fork_can_arrive_directly_at_join_slots(mode, both_direct):
 
 def test_failure_port_can_fan_out_into_independent_recoveries():
     async def scenario():
-        driver = Driver(results={"entry": BlueprintExecutionError("FAILED", "retry elsewhere")})
+        driver = Driver(results={"node_entry": BlueprintExecutionError("FAILED", "retry elsewhere")})
         run = runtime(
-            {"entry": motion(), "left": motion(), "right": motion(arm="right")},
-            [edge("entry", "left", "failure"), edge("entry", "right", "failure")], driver=driver,
+            {"node_entry": motion(), "left": motion(), "right": motion(arm="right")},
+            [edge("node_entry", "left", "failure"), edge("node_entry", "right", "failure")], driver=driver,
         )
         assert (await run.run()).status == "succeeded"
-        assert [item[0] for item in driver.calls] == ["entry", "left", "right"]
+        assert [item[0] for item in driver.calls] == ["node_entry", "left", "right"]
     _run(scenario())
 
 
@@ -527,8 +537,8 @@ def test_subgraph_calls_create_independent_domains_and_preserve_node_keys():
                  "edges": [edge("fork", "left"), edge("fork", "right"), edge("left", "join", slot="left"),
                            edge("right", "join", slot="right")]}
         run = runtime(
-            {"entry": {"kind": "subgraph", "graph": "child"}, "again": {"kind": "subgraph", "graph": "child"}},
-            [edge("entry", "again")], subgraphs={"child": child},
+            {"node_entry": {"kind": "subgraph", "graph": "child"}, "again": {"kind": "subgraph", "graph": "child"}},
+            [edge("node_entry", "again")], subgraphs={"child": child},
         )
         assert (await run.run()).status == "succeeded"
         calls = [item for item in run.snapshot()["nodes"] if item["node_id"] == "left"]
@@ -542,7 +552,7 @@ def test_subgraph_calls_create_independent_domains_and_preserve_node_keys():
 def test_loop_iterations_keep_fork_results_separate():
     async def scenario():
         evaluator = Evaluator({"distance": [metric(), metric(tick=2, passed=False)]})
-        nodes = {"entry": {"kind": "loop", "body": "fork", "max_iterations": 2, "check": "after",
+        nodes = {"node_entry": {"kind": "loop", "body": "fork", "max_iterations": 2, "check": "after",
                            "condition": {"from": {"node": "read", "output": "passed"}}},
                  "fork": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
                  "join": join(fork="fork"), "read": {"kind": "evaluate", "metric_id": "distance"}}
@@ -559,7 +569,7 @@ def test_retry_recreates_readiness_and_deadline_instances():
         evaluator = Evaluator({"distance": [metric(passed=False), metric(tick=2)]})
         driver = Driver(results={"left": [BlueprintExecutionError("TRANSIENT", "retry"), {}]})
         stop = {"node": "left", "event": "settled", "boundary": "logical_completion"}
-        nodes = {"entry": {"kind": "retry", "body": "fork", "max_attempts": 2,
+        nodes = {"node_entry": {"kind": "retry", "body": "fork", "max_attempts": 2,
                            "retry_on": ["TRANSIENT", "NODE_DEADLINE"]},
                  "fork": {"kind": "success"}, "left": motion(ready_after=["right"]),
                  "right": evaluation("await", stop_when=stop), "join": join(fork="fork")}
@@ -615,25 +625,25 @@ def test_selected_node_cancellation_is_not_success_when_driver_finishes_during_c
             except asyncio.CancelledError:
                 return {"settled": True}
     async def scenario():
-        driver = SettledDriver(blocked=("entry",))
-        run = runtime({"entry": motion(), "after": motion(), "recovery": motion()},
-                      [edge("entry", "after"), edge("entry", "recovery", "failure")], driver=driver)
+        driver = SettledDriver(blocked=("node_entry",))
+        run = runtime({"node_entry": motion(), "after": motion(), "recovery": motion()},
+                      [edge("node_entry", "after"), edge("node_entry", "recovery", "failure")], driver=driver)
         task = asyncio.create_task(run.run())
-        assert await driver.started.get() == "entry"
+        assert await driver.started.get() == "node_entry"
         record = run.snapshot()["nodes"][0]
         await run.command("cancel", run.revision, "cancel_scope", {"invocation_id": record["invocation_id"]})
         result = await task
         assert result.status == "cancelled"
-        assert [item[0] for item in driver.calls] == ["entry"]
+        assert [item[0] for item in driver.calls] == ["node_entry"]
     _run(scenario())
 
 
 def test_large_fanout_metadata_stays_within_event_pages_and_values_are_retained():
     async def scenario():
         names = [f"n{index:04d}_" + "x" * 110 for index in range(600)]
-        nodes = {"entry": {"kind": "success"}, **{name: {"kind": "success"} for name in names}}
+        nodes = {"node_entry": {"kind": "success"}, **{name: {"kind": "success"} for name in names}}
         edges = [{"id": f"e{index:04d}_" + "y" * 120,
-                  "from": {"node": "entry", "port": "success"}, "to": {"node": name}}
+                  "from": {"node": "node_entry", "port": "success"}, "to": {"node": name}}
                  for index, name in enumerate(names)]
         run = runtime(nodes, edges, runtime_options={"event_capacity": 20_000})
         assert (await run.run()).status == "succeeded"
@@ -647,7 +657,7 @@ def test_large_fanout_metadata_stays_within_event_pages_and_values_are_retained(
             for item in page["events"]:
                 if item["kind"] == "fork.created":
                     found["input_slots"] = item["input_slots"]
-                if item["kind"] == "edges.selected" and item["node_id"] == "entry":
+                if item["kind"] == "edges.selected" and item["node_id"] == "node_entry":
                     found["edges"] = item["edges"]
             after = page["events"][-1]["sequence"]
         assert set(found) == {"input_slots", "edges"}

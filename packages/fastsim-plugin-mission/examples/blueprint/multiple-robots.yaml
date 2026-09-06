@@ -1,115 +1,218 @@
-# Authoring fragment: the scene supplies two robots and a payload.
-# These joint values demonstrate flow syntax, not an admitted payload-transfer plan.
 scenario:
   behavior:
     task:
-      schema: mission-blueprint/1
+      schema: mission-blueprint/3
       name: two-robot-handoff-assessment
       entry: mission
-      limits: {timeout_s: 90, max_parallel: 2, max_activations: 100}
-      nodes:
-        mission:
-          kind: sequence
-          children: [prepare, measure_payload, route, receiver_stable, final_measure]
-        prepare:
-          kind: parallel
-          branches: [prepare_sender, prepare_receiver]
-          join: all
-        prepare_sender:
-          kind: action
-          action:
-            name: sender-ready
-            type: move_to_joint_state
-            robot: robot_a
-            motions:
-              move: {kind: joints, arm: arm, joints: {joint1: 0.25}}
-        prepare_receiver:
-          kind: motion
-          robot: robot_b
-          motion: {kind: joints, arm: arm, joints: {joint1: 0.40}}
-        measure_payload:
-          kind: evaluate
-          metric_id: payload_position
-        route:
-          kind: branch
-          condition: {from: {node: measure_payload, output: passed}}
-          if_true: payload_ready
-          if_false: retry_alignment
-        payload_ready:
-          kind: success
-        retry_alignment:
-          kind: retry
-          body: alignment_attempt
-          recover: recover_sender
-          max_attempts: 2
-          retry_on: [PAYLOAD_MISPLACED]
-          timeout_s: 30
-        alignment_attempt:
-          kind: sequence
-          children: [synchronized_adjustment, check_adjustment, classify_adjustment]
-        synchronized_adjustment:
-          kind: coordinated_motion
-          timeout_s: 5
-          motions:
-            - id: sender_arm
-              robot: robot_a
-              motion: {kind: joints, arm: arm, joints: {joint1: 0.30}}
-            - id: receiver_arm
-              robot: robot_b
-              motion: {kind: joints, arm: arm, joints: {joint1: 0.40}}
-        check_adjustment:
-          kind: evaluate
-          metric_id: payload_position
-        classify_adjustment:
-          kind: branch
-          condition: {from: {node: check_adjustment, output: passed}}
-          if_true: adjustment_ok
-          if_false: misplaced
-        adjustment_ok:
-          kind: success
-        misplaced:
-          kind: fail
-          code: PAYLOAD_MISPLACED
-          message: Payload is outside the handoff position tolerance.
-        recover_sender:
-          kind: motion
-          robot: robot_a
-          motion: {kind: joints, arm: arm, joints: {joint1: 0.0}}
-        receiver_stable:
-          kind: wait
-          metric_id: receiver_joint
-          stable_ticks: 2
-          timeout_s: 5
-        final_measure:
-          kind: evaluate
-          metric_id: payload_position
+      limits:
+        timeout_s: 90
+        max_parallel: 2
+        max_activations: 100
       outputs:
-        payload_error_m: {from: {node: final_measure, output: value}}
-        payload_score: {from: {node: final_measure, output: score}}
+        payload_error_m:
+          from:
+            node: final_measure
+            output: value
+        payload_score:
+          from:
+            node: final_measure
+            output: score
+      mission:
+        kind: sequence
+        children:
+        - prepare
+        - measure_payload
+        - route
+        - receiver_stable
+        - final_measure
+      prepare:
+        kind: success
+        next:
+          success:
+          - prepare_sender
+          - prepare_receiver
+      prepare_sender:
+        kind: action
+        action:
+          name: sender-ready
+          type: move_to_joint_state
+          robot: robot_a
+          motions:
+            move:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.25
+        next:
+          success:
+          - node: prepare_join
+            input: branch_0
+          failure:
+          - node: prepare_join
+            input: branch_0
+      prepare_receiver:
+        kind: motion
+        robot: robot_b
+        motion:
+          kind: joints
+          arm: arm
+          joints:
+            joint1: 0.4
+        next:
+          success:
+          - node: prepare_join
+            input: branch_1
+          failure:
+          - node: prepare_join
+            input: branch_1
+      measure_payload:
+        kind: evaluation
+        metric_id: payload_position
+        mode: measure
+      route:
+        kind: switch
+        match: first
+        cases:
+        - port: matched
+          when:
+            from:
+              node: measure_payload
+              output: passed
+        default: unmatched
+        next:
+          matched:
+          - payload_ready
+          unmatched:
+          - retry_alignment
+      payload_ready:
+        kind: success
+      retry_alignment:
+        kind: retry
+        body: alignment_attempt
+        recover: recover_sender
+        max_attempts: 2
+        retry_on:
+        - PAYLOAD_MISPLACED
+        timeout_s: 30
+      alignment_attempt:
+        kind: sequence
+        children:
+        - synchronized_adjustment
+        - check_adjustment
+        - classify_adjustment
+      synchronized_adjustment:
+        kind: coordinated_motion
+        timeout_s: 5
+        motions:
+        - id: sender_arm
+          robot: robot_a
+          motion:
+            kind: joints
+            arm: arm
+            joints:
+              joint1: 0.3
+        - id: receiver_arm
+          robot: robot_b
+          motion:
+            kind: joints
+            arm: arm
+            joints:
+              joint1: 0.4
+      check_adjustment:
+        kind: evaluation
+        metric_id: payload_position
+        mode: measure
+      classify_adjustment:
+        kind: switch
+        match: first
+        cases:
+        - port: matched
+          when:
+            from:
+              node: check_adjustment
+              output: passed
+        default: unmatched
+        next:
+          matched:
+          - adjustment_ok
+          unmatched:
+          - misplaced
+      adjustment_ok:
+        kind: success
+      misplaced:
+        kind: fail
+        code: PAYLOAD_MISPLACED
+        message: Payload is outside the handoff position tolerance.
+      recover_sender:
+        kind: motion
+        robot: robot_a
+        motion:
+          kind: joints
+          arm: arm
+          joints:
+            joint1: 0.0
+      receiver_stable:
+        kind: evaluation
+        metric_id: receiver_joint
+        stable_ticks: 2
+        timeout_s: 5
+        mode: await
+      final_measure:
+        kind: evaluation
+        metric_id: payload_position
+        mode: measure
+      prepare_join:
+        kind: join
+        mode: and
+        fork:
+          node: prepare
+          port: success
+        inputs:
+        - branch_0
+        - branch_1
+        next: {}
   evaluation:
     schema: mission-evaluation/1
     metrics:
       payload_position:
         kind: position_error
         entity_id: objects.payload
-        target: [0.50, 0.0, 0.20]
+        target:
+        - 0.5
+        - 0.0
+        - 0.2
         tolerance: 0.02
-        score: {kind: linear, full_at: 0.0, zero_at: 0.10}
+        score:
+          kind: linear
+          full_at: 0.0
+          zero_at: 0.1
       receiver_joint:
         kind: joint_error
         entity_id: robots.robot_b
         joint_id: joint1
-        target: 0.40
+        target: 0.4
         unit: rad
         tolerance: 0.02
-        score: {kind: linear, full_at: 0.0, zero_at: 0.10}
+        score:
+          kind: linear
+          full_at: 0.0
+          zero_at: 0.1
       payload_attached:
         kind: attachment
         entity_id: objects.payload
         parent_entity_id: robots.robot_a
         target: true
-        score: {kind: pass_fail, pass_score: 1.0, fail_score: 0.0}
+        score:
+          kind: pass_fail
+          pass_score: 1.0
+          fail_score: 0.0
     aggregate:
-      weights: {payload_position: 2.0, receiver_joint: 1.0, payload_attached: 1.0}
-      require_pass: [payload_position, receiver_joint, payload_attached]
+      weights:
+        payload_position: 2.0
+        receiver_joint: 1.0
+        payload_attached: 1.0
+      require_pass:
+      - payload_position
+      - receiver_joint
+      - payload_attached
       missing: error

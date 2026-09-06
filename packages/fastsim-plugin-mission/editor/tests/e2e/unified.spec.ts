@@ -38,8 +38,8 @@ test.beforeEach(async ({ page }) => {
 
 const node = (page: import('@playwright/test').Page, id: string) => page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: new RegExp(`^${id}$`) }) });
 
-test('v2 multi-edge editing creates parallel branches and named join slots through the real compiler', async ({ page }) => {
-  await page.getByRole('button', { name: '新建 v2 蓝图', exact: true }).click();
+test('flat graph multi-edge editing creates parallel branches and named join slots through the real compiler', async ({ page }) => {
+  await page.getByRole('button', { name: '新建蓝图', exact: true }).click();
   await page.getByLabel('工作区相对路径').fill('unified.yaml');
   await expect(page.locator('.mission-node')).toHaveCount(5);
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
@@ -62,11 +62,11 @@ test('v2 multi-edge editing creates parallel branches and named join slots throu
   await expect(page.getByRole('status')).toContainText('离线校验通过');
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
   const source = await page.getByLabel('完整 YAML').inputValue(), authored = parse(source);
-  expect(authored.schema).toBe('mission-blueprint/2');
-  expect(authored.edges.filter((edge: any) => edge.from.node === 'start' && edge.from.port === 'success')).toHaveLength(3);
-  expect(authored.nodes.join.inputs).toEqual(['left', 'right', 'success']);
-  expect(authored.nodes.join.mode).toBe('or');
-  expect(source).toContain('# Mission 统一执行图');
+  expect(authored.schema).toBe('mission-blueprint/3');
+  expect(authored.start.next.success).toHaveLength(3);
+  expect(authored.join.inputs).toEqual(['left', 'right', 'success']);
+  expect(authored.join.mode).toBe('or');
+  expect(source).toContain('统一执行图');
   await page.getByRole('button', { name: '画布', exact: true }).click();
   await page.getByRole('button', { name: '整理布局', exact: true }).click();
   await page.getByRole('button', { name: '保存 YAML', exact: true }).click();
@@ -80,25 +80,42 @@ test('v2 multi-edge editing creates parallel branches and named join slots throu
   await page.screenshot({ path: 'test-results/unified-canvas.png', fullPage: true });
 });
 
-const pure = `# evaluation is independent from execution
-scenario:
+const pure = `scenario:
   evaluation:
     schema: mission-evaluation/2
     metrics:
-      position: {kind: joint_error, entity_id: robots.arm, joint_id: joint.0, target: 0.1, unit: rad, tolerance: 0.02}
-      speed: {kind: linear_speed, entity_id: robots.arm, tolerance: 0.05}
+      position:
+        kind: joint_error
+        entity_id: robots.arm
+        joint_id: joint.0
+        target: 0.1
+        unit: rad
+        tolerance: 0.02
+      speed:
+        kind: linear_speed
+        entity_id: robots.arm
+        tolerance: 0.05
   behavior:
     task:
-      schema: mission-blueprint/2
+      schema: mission-blueprint/3
       name: pure-evaluation
       entry: a
-      nodes:
-        a: {kind: evaluation, metric_id: position, mode: check}
-        b: {kind: evaluation, metric_id: position, mode: check}
-        c: {kind: evaluation, metric_id: speed, mode: check}
-      edges:
-        - {id: ab, from: {node: a, port: success}, to: {node: b}} # keep branch B
-        - {id: ac, from: {node: a, port: success}, to: {node: c}} # keep branch C
+      a:
+        kind: evaluation
+        metric_id: position
+        mode: check
+        next:
+          success:
+          - b
+          - c
+      b: # keep branch B
+        kind: evaluation
+        metric_id: position
+        mode: check
+      c: # keep branch C
+        kind: evaluation
+        metric_id: speed
+        mode: check
 `;
 
 test('independent Evaluation/2 catalog, check/await modes, automatic join and lifecycle edits persist together', async ({ page }) => {
@@ -123,18 +140,18 @@ test('independent Evaluation/2 catalog, check/await modes, automatic join and li
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
   const source = await page.getByLabel('完整 YAML').inputValue();
   const authored = parse(source).scenario;
-  expect(authored.behavior.task.nodes.b).toMatchObject({ kind: 'evaluation', mode: 'await', timeout_s: 5, stop_when: { node: 'c', event: 'settled', boundary: 'logical_completion' } });
-  expect(authored.behavior.task.nodes.c.ready_after).toEqual(['b']);
-  expect(authored.behavior.task.nodes.join.fork).toEqual({ node: 'a', port: 'success' });
+  expect(authored.behavior.task.b).toMatchObject({ kind: 'evaluation', mode: 'await', timeout_s: 5, stop_when: { node: 'c', event: 'settled', boundary: 'logical_completion' } });
+  expect(authored.behavior.task.c.ready_after).toEqual(['b']);
+  expect(authored.behavior.task.join.fork).toEqual({ node: 'a', port: 'success' });
   expect(source).toContain('# keep branch B');
   expect(source).toContain('# keep branch C');
   await page.getByRole('button', { name: '保存 YAML', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('YAML 已保存');
 });
 
-test('v2 rejected ownership and physical cutoff remain editable drafts with diagnostics', async ({ page }) => {
+test('flat graph rejected ownership and physical cutoff remain editable drafts with diagnostics', async ({ page }) => {
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  await page.getByLabel('完整 YAML').fill(pure.replace('mode: check}', 'mode: maintain, stop_when: {node: c, event: settled, boundary: physical_tick}}'));
+  await page.getByLabel('完整 YAML').fill(pure.replace('mode: check', 'mode: maintain\n        stop_when: {node: c, event: settled, boundary: physical_tick}'));
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.locator('.diagnostics')).toContainText('physical');
   expect(await page.getByLabel('完整 YAML').inputValue()).toContain('physical_tick');

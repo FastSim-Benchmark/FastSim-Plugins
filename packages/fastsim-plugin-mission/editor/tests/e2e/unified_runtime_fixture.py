@@ -66,38 +66,26 @@ async def main() -> None:
             },
         }
     )
-    definition = {
-        "schema": "mission-blueprint/2",
-        "name": "unified-runtime",
-        "entry": "start",
-        "nodes": {
-            "start": {"kind": "success"},
-            "pending": {"kind": "evaluation", "metric_id": "near", "mode": "await", "timeout_s": 20},
-            "winner": {"kind": "evaluation", "metric_id": "acceptable", "mode": "check", "ready_after": ["pending"]},
-            "join": {
-                "kind": "join",
-                "mode": "or",
-                "fork": {"node": "start", "port": "success"},
-                "inputs": ["pending", "winner"],
-            },
-            "done": {"kind": "success"},
-        },
-        "edges": [
-            {"id": "start_pending", "from": {"node": "start", "port": "success"}, "to": {"node": "pending"}},
-            {"id": "start_winner", "from": {"node": "start", "port": "success"}, "to": {"node": "winner"}},
-            {
-                "id": "pending_join",
-                "from": {"node": "pending", "port": "success"},
-                "to": {"node": "join", "input": "pending"},
-            },
-            {
-                "id": "winner_join",
-                "from": {"node": "winner", "port": "success"},
-                "to": {"node": "join", "input": "winner"},
-            },
-            {"id": "join_done", "from": {"node": "join", "port": "success"}, "to": {"node": "done"}},
-        ],
-    }
+    definition = {'schema': 'mission-blueprint/3',
+ 'name': 'unified-runtime',
+ 'entry': 'start',
+ 'start': {'kind': 'success', 'next': {'success': ['pending', 'winner']}},
+ 'pending': {'kind': 'evaluation',
+             'metric_id': 'near',
+             'mode': 'await',
+             'timeout_s': 20,
+             'next': {'success': [{'node': 'join', 'input': 'pending'}]}},
+ 'winner': {'kind': 'evaluation',
+            'metric_id': 'acceptable',
+            'mode': 'check',
+            'ready_after': ['pending'],
+            'next': {'success': [{'node': 'join', 'input': 'winner'}]}},
+ 'join': {'kind': 'join',
+          'mode': 'or',
+          'fork': {'node': 'start', 'port': 'success'},
+          'inputs': ['pending', 'winner'],
+          'next': {'success': ['done']}},
+ 'done': {'kind': 'success'}}
     graph = compile_blueprint(
         definition,
         metric_descriptors={

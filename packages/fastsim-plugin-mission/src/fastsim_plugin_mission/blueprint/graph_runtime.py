@@ -1,4 +1,4 @@
-"""Owned multi-edge scheduling and evaluation lifecycles for Blueprint version two."""
+"""Scheduling derived routes, owned forks, and evaluation lifecycles."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ class GraphExecution:
         self.parent = parent
         self.depth = depth
         indexed: dict[tuple[str, str], list[BlueprintEdge]] = {
-            (node.id, port): [] for node in graph.nodes.values() for port in ("success", "failure")
+            (node.id, port): [] for node in graph.nodes.values() for port in node.control_ports
         }
         for edge in graph.edges:
             indexed[(edge.from_node, edge.from_port)].append(edge)
@@ -92,6 +92,7 @@ class GraphExecution:
     async def _walk(
         self, entry: str, context: _Context, domain: FlowDomain,
         stop_join: str | None = None, input_slot: str | None = None, depth: int | None = None,
+        initial_outcome: NodeOutcome | None = None, initial_port: str | None = None,
     ) -> _BranchResult:
         depth = self.depth if depth is None else depth
         current = entry
@@ -102,14 +103,23 @@ class GraphExecution:
             node = self.graph.nodes[current]
             if node.kind == "join":
                 raise BlueprintExecutionError("JOIN_SCOPE", "join cannot execute without its fork's branch results")
-            outcome = await self.runtime._invoke(self.graph, node, context, self.parent, depth)
+            if initial_outcome is None:
+                outcome = await self.runtime._invoke(self.graph, node, context, self.parent, depth)
+            else:
+                outcome, initial_outcome = initial_outcome, None
             context.outputs[current] = outcome.outputs
             if self.runtime._fatal_error is not None:
                 raise self.runtime._fatal_error
             if outcome.status == "cancelled":
                 return _BranchResult(outcome)
             while True:
-                port = "success" if outcome.status == "succeeded" else "failure"
+                ports = (initial_port,) if initial_port is not None else outcome.ports
+                initial_port = None
+                if len(ports) > 1:
+                    return await self._dispatch_ports(current, ports, outcome, context, domain, depth)
+                port = ports[0] if ports else "success" if outcome.status == "succeeded" else "failure"
+                if port not in self.graph.nodes[current].control_ports:
+                    raise BlueprintExecutionError("CONTROL_PORT_INVALID", "node activated an undeclared outlet")
                 edges = self.edges[(current, port)]
                 self.runtime._emit(
                     "edges.selected", domain_id=domain.id, node_id=current, port=port,
@@ -145,6 +155,31 @@ class GraphExecution:
                     raise self.runtime._fatal_error
                 if outcome.status == "cancelled":
                     return _BranchResult(outcome)
+
+    async def _dispatch_ports(
+        self, node_id: str, ports: tuple[str, ...], outcome: NodeOutcome,
+        context: _Context, domain: FlowDomain, depth: int,
+    ) -> _BranchResult:
+        contexts = [context.fork() for _ in ports]
+        tasks = tuple(asyncio.create_task(self._walk(
+            node_id, child, domain, depth=depth + 1, initial_outcome=outcome, initial_port=port,
+        )) for port, child in zip(ports, contexts, strict=True))
+        pending = set(tasks)
+        failed: _BranchResult | None = None
+        try:
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    result = task.result()
+                    if result.outcome.status != "succeeded":
+                        failed = result
+                if failed is not None:
+                    break
+        finally:
+            await _drain(tasks, cancel=True)
+        for child in contexts:
+            context.outputs.update(child.outputs)
+        return failed or _BranchResult(_outcome("succeeded"))
 
     async def _fork(
         self, entries: tuple[str, ...], context: _Context, join: BlueprintJoin | None, depth: int,
@@ -217,7 +252,7 @@ class GraphExecution:
             results[slot] = result
         if self.runtime._fatal_error is not None:
             raise self.runtime._fatal_error
-        if mode == "and":
+        if mode in {"and", "all_settled"}:
             for branch_context in branch_contexts.values():
                 context.outputs.update(branch_context.outputs)
         elif winner is not None:
@@ -228,6 +263,8 @@ class GraphExecution:
             "winner": winner,
             "branches": {slot: results[slot].outputs for slot in slots},
         }
+        if mode == "all_settled":
+            chosen = _outcome("succeeded")
         if chosen is None:
             chosen = next(
                 (results[slot] for slot in slots if results[slot].status != "succeeded"), _outcome("succeeded")
@@ -370,6 +407,8 @@ async def evaluate_node(
         raise BlueprintExecutionError("LIFECYCLE_SCOPE", "evaluation requires its activation domain")
     domain = context.domain
     mode = str(config["mode"])
+    if mode == "measure":
+        return await runtime._leaf(node, config, invocation, deadline, evaluation_pool=True)
     stable_required = int(cast(int, config.get("stable_ticks", 1)))
     stable = 0
     previous: EvidenceStamp | None = None

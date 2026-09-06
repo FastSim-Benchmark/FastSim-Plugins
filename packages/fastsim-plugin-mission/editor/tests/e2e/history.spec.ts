@@ -42,11 +42,11 @@ async def main():
             "tolerance": 0.5, "score": {"kind": "linear", "full_at": 0.0, "zero_at": 2.0}}},
         "aggregate": {"weights": {"distance": 1.0}, "require_pass": ["distance"], "missing": "error"}})
     children = [f"work_{index}" for index in range(129)] + ["measure"]
-    definition = {"schema": "mission-blueprint/1", "name": "history-acceptance", "entry": "main",
+    definition = {"schema": "mission-blueprint/3", "name": "history-acceptance", "entry": "main",
         "inputs": {"note": {"type": "string", "default": "机器人调试" * 600},
                    "numeric": {"type": "number", "default": -0.0}},
-        "nodes": {"main": {"kind": "sequence", "children": children},
-            **{node: {"kind": "success"} for node in children[:-1]}, "measure": {"kind": "evaluate", "metric_id": "distance"}}}
+        "main": {"kind": "sequence", "children": children},
+            **{node: {"kind": "success"} for node in children[:-1]}, "measure": {"kind": "evaluation", "mode": "measure", "metric_id": "distance"}}
     graph = compile_blueprint(definition, metric_descriptors={"distance": {
         "value_type": "number", "has_score": True, "has_pass": True}})
     identity = ControlIdentity("history-run", "mission", "a" * 64, graph.digest, "history-execution")

@@ -5,17 +5,17 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.cli import main, validate_file
 
 
 def graph(*, metric: bool = False) -> dict[str, object]:
-    return {
-        "schema": "mission-blueprint/1",
-        "name": "inspection",
-        "entry": "start",
-        "nodes": {"start": {"kind": "evaluate", "metric_id": "placement"} if metric else {"kind": "success"}},
-    }
+    return task_graph(
+        name="inspection",
+        entry="start",
+        nodes={"start": {"kind": "evaluate", "metric_id": "placement"} if metric else {"kind": "success"}},
+    )
 
 
 def evaluation() -> dict[str, object]:
@@ -108,7 +108,7 @@ def test_invalid_embedded_metric_reports_original_scenario_location(tmp_path: Pa
 
 def test_invalid_graph_reports_original_scenario_location(tmp_path: Path) -> None:
     task = graph()
-    task["nodes"]["start"] = {"kind": "sequence", "children": ["missing"]}  # type: ignore[index]
+    task["start"] = {"kind": "sequence", "children": ["missing"]}  # type: ignore[index]
     result = validate_file(write(tmp_path / "scenario.yaml", {"scenario": {"behavior": {"task": task}}}))
     diagnostic = result["diagnostics"][0]  # type: ignore[index]
     assert diagnostic["code"] == "NODE_NOT_FOUND"
@@ -189,7 +189,7 @@ def test_cli_reports_missing_non_utf8_and_oversized_inputs(tmp_path: Path) -> No
 
 def test_offline_validation_does_not_resolve_external_pose_files(tmp_path: Path) -> None:
     task = graph()
-    task["nodes"]["start"] = {  # type: ignore[index]
+    task["start"] = {  # type: ignore[index]
         "kind": "motion",
         "robot": "robot",
         "motion": {

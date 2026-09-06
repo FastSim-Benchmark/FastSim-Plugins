@@ -1,88 +1,166 @@
-# Authoring fragment: supply a Run scene whose actor, group and joint IDs match.
-# Offline compilation does not verify this illustrative robot or its motion safety.
 scenario:
   behavior:
     task:
-      schema: mission-blueprint/1
+      schema: mission-blueprint/3
       name: single-robot-independent-parts
       entry: mission
-      limits: {timeout_s: 60, max_parallel: 2, max_activations: 100}
-      nodes:
-        mission:
-          kind: sequence
-          children: [prepare, measure, choose, stable, final_measure]
-        prepare:
-          kind: parallel
-          branches: [left_action, right_motion]
-          join: all
-        left_action:
-          kind: action
-          action:
-            name: prepare-left
-            type: move_to_joint_state
-            robot: robot_a
-            motions:
-              move:
-                kind: joints
-                arm: left
-                joints: {left_joint: 0.25}
-        right_motion:
-          kind: motion
-          robot: robot_a
-          motion: {kind: joints, arm: right, joints: {right_joint: -0.25}}
-        measure:
-          kind: evaluate
-          metric_id: right_position
-        choose:
-          kind: branch
-          condition: {from: {node: measure, output: passed}}
-          if_true: already_ready
-          if_false: retry_right
-        already_ready:
-          kind: success
-        retry_right:
-          kind: retry
-          body: retry_body
-          recover: return_right
-          max_attempts: 3
-          retry_on: [TARGET_NOT_REACHED]
-          timeout_s: 20
-        retry_body:
-          kind: sequence
-          children: [move_right, retry_measure, retry_choice]
-        move_right:
-          kind: motion
-          robot: robot_a
-          motion: {kind: joints, arm: right, joints: {right_joint: -0.25}}
-        retry_measure:
-          kind: evaluate
-          metric_id: right_position
-        retry_choice:
-          kind: branch
-          condition: {from: {node: retry_measure, output: passed}}
-          if_true: repaired
-          if_false: target_not_reached
-        repaired:
-          kind: success
-        target_not_reached:
-          kind: fail
-          code: TARGET_NOT_REACHED
-          message: Right joint is outside the required tolerance.
-        return_right:
-          kind: motion
-          robot: robot_a
-          motion: {kind: joints, arm: right, joints: {right_joint: 0.0}}
-        stable:
-          kind: wait
-          metric_id: right_position
-          stable_ticks: 3
-          timeout_s: 5
-        final_measure:
-          kind: evaluate
-          metric_id: right_position
+      limits:
+        timeout_s: 60
+        max_parallel: 2
+        max_activations: 100
       outputs:
-        right_error_rad: {from: {node: final_measure, output: value}}
-        right_score: {from: {node: final_measure, output: score}}
+        right_error_rad:
+          from:
+            node: final_measure
+            output: value
+        right_score:
+          from:
+            node: final_measure
+            output: score
+      mission:
+        kind: sequence
+        children:
+        - prepare
+        - measure
+        - choose
+        - stable
+        - final_measure
+      prepare:
+        kind: success
+        next:
+          success:
+          - left_action
+          - right_motion
+      left_action:
+        kind: action
+        action:
+          name: prepare-left
+          type: move_to_joint_state
+          robot: robot_a
+          motions:
+            move:
+              kind: joints
+              arm: left
+              joints:
+                left_joint: 0.25
+        next:
+          success:
+          - node: prepare_join
+            input: branch_0
+          failure:
+          - node: prepare_join
+            input: branch_0
+      right_motion:
+        kind: motion
+        robot: robot_a
+        motion:
+          kind: joints
+          arm: right
+          joints:
+            right_joint: -0.25
+        next:
+          success:
+          - node: prepare_join
+            input: branch_1
+          failure:
+          - node: prepare_join
+            input: branch_1
+      measure:
+        kind: evaluation
+        metric_id: right_position
+        mode: measure
+      choose:
+        kind: switch
+        match: first
+        cases:
+        - port: matched
+          when:
+            from:
+              node: measure
+              output: passed
+        default: unmatched
+        next:
+          matched:
+          - already_ready
+          unmatched:
+          - retry_right
+      already_ready:
+        kind: success
+      retry_right:
+        kind: retry
+        body: retry_body
+        recover: return_right
+        max_attempts: 3
+        retry_on:
+        - TARGET_NOT_REACHED
+        timeout_s: 20
+      retry_body:
+        kind: sequence
+        children:
+        - move_right
+        - retry_measure
+        - retry_choice
+      move_right:
+        kind: motion
+        robot: robot_a
+        motion:
+          kind: joints
+          arm: right
+          joints:
+            right_joint: -0.25
+      retry_measure:
+        kind: evaluation
+        metric_id: right_position
+        mode: measure
+      retry_choice:
+        kind: switch
+        match: first
+        cases:
+        - port: matched
+          when:
+            from:
+              node: retry_measure
+              output: passed
+        default: unmatched
+        next:
+          matched:
+          - repaired
+          unmatched:
+          - target_not_reached
+      repaired:
+        kind: success
+      target_not_reached:
+        kind: fail
+        code: TARGET_NOT_REACHED
+        message: Right joint is outside the required tolerance.
+      return_right:
+        kind: motion
+        robot: robot_a
+        motion:
+          kind: joints
+          arm: right
+          joints:
+            right_joint: 0.0
+      stable:
+        kind: evaluation
+        metric_id: right_position
+        stable_ticks: 3
+        timeout_s: 5
+        mode: await
+      final_measure:
+        kind: evaluation
+        metric_id: right_position
+        mode: measure
+      prepare_join:
+        kind: join
+        mode: and
+        fork:
+          node: prepare
+          port: success
+        inputs:
+        - branch_0
+        - branch_1
+        next: {}
   evaluation:
     schema: mission-evaluation/1
     metrics:
@@ -93,7 +171,10 @@ scenario:
         target: 0.25
         unit: rad
         tolerance: 0.02
-        score: {kind: linear, full_at: 0.0, zero_at: 0.10}
+        score:
+          kind: linear
+          full_at: 0.0
+          zero_at: 0.1
       right_position:
         kind: joint_error
         entity_id: robots.robot_a
@@ -101,8 +182,15 @@ scenario:
         target: -0.25
         unit: rad
         tolerance: 0.02
-        score: {kind: linear, full_at: 0.0, zero_at: 0.10}
+        score:
+          kind: linear
+          full_at: 0.0
+          zero_at: 0.1
     aggregate:
-      weights: {left_position: 1.0, right_position: 1.0}
-      require_pass: [left_position, right_position]
+      weights:
+        left_position: 1.0
+        right_position: 1.0
+      require_pass:
+      - left_position
+      - right_position
       missing: error

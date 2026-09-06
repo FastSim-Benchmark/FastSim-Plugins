@@ -108,15 +108,18 @@ function canvasState(page: Page, nodeId: string): Locator {
 test('real paused dispatch can refresh, step ready nodes, query receipts and cancel the run', async ({ page }) => {
   await openEditor(page);
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  await page.getByLabel('完整 YAML').fill(`schema: mission-blueprint/1
+  await page.getByLabel('完整 YAML').fill(`schema: mission-blueprint/3
 name: browser-dispatch
 entry: main
-nodes:
-  main:
-    kind: sequence
-    children: [first, last]
-  first: {kind: success}
-  last: {kind: success}
+main:
+  kind: sequence
+  children:
+  - first
+  - last
+first:
+  kind: success
+last:
+  kind: success
 `);
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('离线校验通过');
@@ -174,11 +177,11 @@ nodes:
 
 test('resume completes the real graph, mismatched draft breakpoints stay disabled, and disconnect retains facts', async ({ page }) => {
   await openEditor(page);
-  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^main$/ }) }).click();
+  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^start$/ }) }).click();
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('离线校验通过');
   const panel = await connect(page);
-  await expect(panel.locator('.runtime-breakpoints')).toContainText('画布所选节点：main');
+  await expect(panel.locator('.runtime-breakpoints')).toContainText('画布所选节点：start');
   await expect(panel.locator('.runtime-identity')).toContainText('草稿与冻结 Blueprint 摘要不同');
   await expect(panel.getByRole('button', { name: '添加所选节点断点', exact: true })).toBeDisabled();
   await expect(panel.getByRole('button', { name: '移除所选节点断点', exact: true })).toBeDisabled();

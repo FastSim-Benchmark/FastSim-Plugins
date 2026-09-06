@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.admission import StandaloneMotionUnit, admit_blueprint
 from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
@@ -37,10 +38,7 @@ from ..task.test_pose_path_motion import document as pose_path_document
 
 
 def _graph(node):
-    return {
-        "schema": "mission-blueprint/1", "name": "recipe_compatibility", "entry": "entry",
-        "nodes": {"entry": node},
-    }
+    return task_graph(name="recipe_compatibility", entry="node_entry", nodes={"entry": node})
 
 
 def _offline_only(_url):
@@ -79,7 +77,7 @@ def _assert_action_rejection(authored):
         admit_blueprint(compile_blueprint(_graph({"kind": "action", "action": authored})))
     assert caught.value.code == "ACTION_INVALID"
     assert caught.value.message == legacy.error.message
-    assert caught.value.path == "$.nodes.entry.action" + legacy.error.path.removeprefix("$.actions[0]")
+    assert caught.value.path == "$.node_entry.action" + legacy.error.path.removeprefix("$.actions[0]")
 
 
 def _motion_cases():
@@ -145,7 +143,7 @@ def test_every_action_preserves_recipe_order_parameters_and_pose_admission(actio
     assert compiled.leaves[0].action == original
     admitted = admit_blueprint(compiled, remote_loader=_offline_only)
     assert len(admitted.entries) == len(admitted.units) == 1
-    entry = admitted.for_node((), "entry")[0]
+    entry = admitted.for_node((), "node_entry")[0]
     assert entry.ordinal == 1
     assert entry.unit == replace(original, name=entry.unit.name)
     assert [motion.name for motion in entry.unit.motion_list] == [motion.name for motion in original.motion_list]
@@ -213,7 +211,7 @@ def test_blueprint_preserves_remaining_recipe_authoring_rejections(mutation):
 def test_every_standalone_motion_keeps_its_dto_and_parameters(case):
     body = deepcopy(MOTION_CASES[case])
     kind = MotionKind(body["kind"])
-    expected = decode_motion_slot("entry", body, "$.nodes.entry.motion")
+    expected = decode_motion_slot("node_entry", body, "$.node_entry.motion")
     node = {"kind": "motion", "robot": "robot", "motion": body}
     if kind is MotionKind.FLUID:
         node["capture_group"] = "arm"
@@ -257,7 +255,7 @@ def test_every_motion_keeps_bad_parameter_rejections_at_the_blueprint_boundary(k
         body["solver_profile"] = ""
 
     with pytest.raises(ConfigurationError) as legacy:
-        decode_motion_slot("entry", body, "$.nodes.entry.motion")
+        decode_motion_slot("node_entry", body, "$.node_entry.motion")
     node = {"kind": "motion", "robot": "robot", "motion": body}
     if kind is MotionKind.FLUID:
         node["capture_group"] = "arm"

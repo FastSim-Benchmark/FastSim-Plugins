@@ -74,7 +74,7 @@ def _mapping(value: object, path: str) -> Mapping[str, object]:
 
 def _parts(document: object) -> tuple[object, object | None, str, str]:
     root = _mapping(document, "$")
-    if root.get("schema") in ("mission-blueprint/1", "mission-blueprint/2"):
+    if root.get("schema") in ("mission-blueprint/3",):
         return root, None, "$", "$"
     prefix = "$.scenario" if "scenario" in root else "$"
     scenario = _mapping(root.get("scenario", root), prefix)
@@ -87,8 +87,8 @@ def _parts(document: object) -> tuple[object, object | None, str, str]:
         raise BlueprintCompileError("BEHAVIOR_FIELDS_INVALID", f"{prefix}.behavior", "must contain exactly task")
     task_path = f"{prefix}.behavior.task"
     task = _mapping(behavior["task"], task_path)
-    if task.get("schema") not in ("mission-blueprint/1", "mission-blueprint/2"):
-        raise BlueprintCompileError("BLUEPRINT_REQUIRED", task_path, "task must use mission-blueprint/1 or /2")
+    if task.get("schema") not in ("mission-blueprint/3",):
+        raise BlueprintCompileError("BLUEPRINT_REQUIRED", task_path, "task must use mission-blueprint/3")
     evaluation_prefix = f"{prefix}.evaluation"
     evaluation = _mapping(scenario["evaluation"], evaluation_prefix) if "evaluation" in scenario else None
     return task, evaluation, task_path, evaluation_prefix

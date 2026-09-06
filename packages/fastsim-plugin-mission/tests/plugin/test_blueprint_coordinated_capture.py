@@ -107,7 +107,7 @@ class _CapturedGroups:
 def _retry_graph(retry_on):
     first, second = _motion(value=0.1), _motion("other", value=0.2, joint="right_joint")
     return _document({
-        "entry": {"kind": "retry", "body": "together", "recover": "recover", "max_attempts": 2,
+        "node_entry": {"kind": "retry", "body": "together", "recover": "recover", "max_attempts": 2,
                   "retry_on": retry_on},
         "together": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
             {"id": "first", "robot": first["robot"], "motion": first["motion"]},

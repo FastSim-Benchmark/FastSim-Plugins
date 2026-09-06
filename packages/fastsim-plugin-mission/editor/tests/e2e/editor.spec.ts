@@ -42,15 +42,15 @@ test('canvas edits preserve comments, validate, save and survive reload', async 
   await expect(page).not.toHaveURL(/token=/);
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('离线校验通过');
-  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^main$/ }) }).click();
+  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^start$/ }) }).click();
   await page.getByLabel('节点显示名称').fill('装配任务');
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  expect(parse(await page.getByLabel('完整 YAML').inputValue()).nodes.main.title).toBe('装配任务');
+  expect(parse(await page.getByLabel('完整 YAML').inputValue()).start.title).toBe('装配任务');
   await expect(page.getByLabel('完整 YAML')).toContainText('# Mission 蓝图');
   await page.getByRole('button', { name: '保存 YAML', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('YAML 已保存');
   const saved = await readFile(join(root, 'workspace', 'mission.yaml'), 'utf8');
-  expect(parse(saved).nodes.main.title).toBe('装配任务');
+  expect(parse(saved).start.title).toBe('装配任务');
   await page.reload();
   await page.getByRole('button', { name: '打开', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('已打开 mission.yaml');
@@ -62,7 +62,7 @@ test('canvas edits preserve comments, validate, save and survive reload', async 
 });
 
 test('external save conflicts retain local draft and require explicit merge', async ({ page }) => {
-  const original = '# keep this comment\nschema: mission-blueprint/1\nname: conflict\nentry: done\nnodes:\n  done: {kind: success}\n';
+  const original = '# keep this comment\nschema: mission-blueprint/3\nname: conflict\nentry: done\ndone: {kind: success}\n';
   await writeFile(join(root, 'workspace', 'conflict.yaml'), original);
   await page.goto(bootstrap.url);
   await page.getByLabel('工作区相对路径').fill('conflict.yaml');
@@ -91,15 +91,15 @@ test('node insertion, real control-flow wiring, layout and invalid draft diagnos
   await page.getByRole('button', { name: /成功.*success/ }).click();
   await expect(page.locator('.mission-node')).toHaveCount(6);
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  expect(parse(await page.getByLabel('完整 YAML').inputValue()).nodes.success.kind).toBe('success');
+  expect(parse(await page.getByLabel('完整 YAML').inputValue()).success.kind).toBe('success');
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.locator('.diagnostics')).toContainText('UNREACHABLE');
   await page.getByRole('button', { name: '画布', exact: true }).click();
-  const source = page.getByLabel('main children', { exact: true });
+  const source = page.getByLabel('done success', { exact: true });
   const target = page.getByLabel('success 输入', { exact: true });
   await source.dragTo(target);
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  expect(parse(await page.getByLabel('完整 YAML').inputValue()).nodes.main.children).toEqual(['parallel_work', 'finish', 'success']);
+  expect(parse(await page.getByLabel('完整 YAML').inputValue()).done.next.success).toEqual(['success']);
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('离线校验通过');
   await page.getByRole('button', { name: '画布', exact: true }).click();
@@ -142,7 +142,7 @@ test('evaluation edits wrap a standalone blueprint, validate and persist in the 
   await page.addInitScript(token => sessionStorage.setItem('mission.editor.token', token), new URLSearchParams(url.hash.slice(1)).get('token')!);
   await page.goto(url.origin);
   await page.getByLabel('工作区相对路径').fill('evaluated.yaml');
-  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^main$/ }) }).click();
+  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^start$/ }) }).click();
   const pendingNode = (await page.getByLabel('节点 YAML').inputValue()) + '\n# pending node input\n';
   await page.getByLabel('节点 YAML').fill(pendingNode);
   await page.getByRole('button', { name: '评测配置', exact: true }).click();
@@ -162,7 +162,7 @@ test('evaluation edits wrap a standalone blueprint, validate and persist in the 
   await expect(page.getByRole('status')).toContainText('YAML 已保存');
   const saved = await readFile(join(root, 'workspace', 'evaluated.yaml'), 'utf8');
   expect(saved).toContain('# Mission 蓝图');
-  expect(parse(saved).behavior.task.schema).toBe('mission-blueprint/1');
+  expect(parse(saved).behavior.task.schema).toBe('mission-blueprint/3');
   expect(parse(saved).evaluation).toEqual(parse(evaluationDocument));
   await page.reload();
   await page.getByLabel('工作区相对路径').fill('evaluated.yaml');
@@ -186,7 +186,7 @@ test('evaluation rejects ambiguous scalar input and opening another file clears 
   await expect(page.getByRole('status')).toContainText('010');
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
   expect(parse(await page.getByLabel('完整 YAML').inputValue()).evaluation).toBeUndefined();
-  const clean = 'schema: mission-blueprint/1\nname: clean\nentry: done\nnodes:\n  done: {kind: success}\n';
+  const clean = 'schema: mission-blueprint/3\nname: clean\nentry: done\ndone: {kind: success}\n';
   await writeFile(join(root, 'workspace', 'without-evaluation.yaml'), clean);
   await page.getByLabel('工作区相对路径').fill('without-evaluation.yaml');
   page.once('dialog', dialog => dialog.accept());
@@ -204,7 +204,7 @@ test('graphical subgraph creation, calls, member ordering and guarded deletion u
   await page.goto(url.origin);
   await page.getByLabel('工作区相对路径').fill('subgraphs.yaml');
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  await page.getByLabel('完整 YAML').fill('# preserved workflow\nschema: mission-blueprint/1\nname: scopes\nentry: main\nnodes:\n  main: {kind: sequence, children: [done]}\n  done: {kind: success}\n');
+  await page.getByLabel('完整 YAML').fill('# preserved workflow\nschema: mission-blueprint/3\nname: scopes\nentry: main\nmain: {kind: sequence, children: [done]}\ndone: {kind: success}\n');
   await page.getByRole('button', { name: '＋ 子图', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '新建子图', exact: true });
   await dialog.getByLabel('子图名称').fill('root');
@@ -218,7 +218,7 @@ test('graphical subgraph creation, calls, member ordering and guarded deletion u
   await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^main$/ }) }).click();
   await page.getByLabel('上移 subgraph', { exact: true }).click();
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  expect(parse(await page.getByLabel('完整 YAML').inputValue()).nodes.main.children).toEqual(['subgraph', 'done']);
+  expect(parse(await page.getByLabel('完整 YAML').inputValue()).main.children).toEqual(['subgraph', 'done']);
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('离线校验通过');
   await page.getByRole('button', { name: '画布', exact: true }).click();
@@ -239,5 +239,5 @@ test('graphical subgraph creation, calls, member ordering and guarded deletion u
   const saved = await readFile(join(root, 'workspace', 'subgraphs.yaml'), 'utf8');
   expect(saved).toContain('# preserved workflow');
   expect(parse(saved).subgraphs.root.entry).toBe('done');
-  expect(parse(saved).nodes.main.children).toEqual(['done']);
+  expect(parse(saved).main.children).toEqual(['done']);
 });

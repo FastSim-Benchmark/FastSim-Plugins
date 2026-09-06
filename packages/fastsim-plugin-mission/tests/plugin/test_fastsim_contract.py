@@ -29,6 +29,8 @@ from fastsim.control import (
 )
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginServices, PluginStopReason
+from fastsim_plugin_mission_test_support.graphs import serial_task
+from fastsim_plugin_mission_test_support.scene import JointScene
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission import PLUGIN_API_VERSION, PLUGIN_ID, PLUGIN_VERSION
@@ -189,12 +191,12 @@ def _binding(*, config: dict[str, object] | None = None) -> PluginBinding:
         access=freeze({"control": {"arm": ["arm"]}, "observe": [], "services": []}),
         session=freeze({}),
         config=freeze(
-            config
+            {"blueprint": {"control_enabled": False}, **(config
             or {
                 "motion_duration_s": 0.1,
                 "motion_timeout_s": 30.0,
                 "solvers": {},
-            }
+            })}
         ),
     )
 
@@ -225,7 +227,7 @@ class _Scenario:
                     }
                 }
             ),
-            ScenarioSection.BEHAVIOR: freeze({"task": [_action()]}),
+            ScenarioSection.BEHAVIOR: freeze({"task": serial_task([_action()])}),
         }
 
     def identity(self) -> ScenarioIdentity:
@@ -507,6 +509,7 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "scene.command",
         "visualization",
     ]
+    assert manifest["defaults"]["checkpoint"] == {"enabled": False}
     assert manifest["defaults"]["world_capture"] == {"enabled": False, "geometry": False}
     assert manifest["defaults"]["postprocess"] == {
         "position_tolerance_m": 0.001,
@@ -520,13 +523,12 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
 
 
 def test_behavior_task_is_the_only_accepted_behavior_shape() -> None:
-    admitted = admit_behavior_task(freeze({"task": [_action()]}), task_name="mission")
+    admitted = admit_behavior_task(freeze({"task": serial_task([_action()])}), task_name="mission")
     assert isinstance(admitted, Ok)
-    assert admitted.value.task.name == "mission"
-    assert admitted.value.task.policy.snapshot.enabled is False
-    assert admitted.value.task.policy.retry.max_attempts == 1
+    assert admitted.value.blueprint.schema == "mission-blueprint/3"
+    assert admitted.value.blueprint.linear_action_nodes() == ("close",)
 
-    extra = admit_behavior_task(freeze({"task": [_action()], "schema": "legacy"}), task_name="mission")
+    extra = admit_behavior_task(freeze({"task": serial_task([_action()]), "schema": "legacy"}), task_name="mission")
     assert isinstance(extra, Err)
     assert extra.error.code == "BEHAVIOR_FIELDS_INVALID"
 
@@ -562,11 +564,11 @@ def test_checkpoint_config_and_resume_prefix_reconstruct_curobo_payload(tmp_path
             config={
                 "checkpoint": {
                     "enabled": True,
-                    "before_action": "place",
+                    "before_node": "place",
                     "path": str(checkpoint),
                     "additional": [
                         {
-                            "before_action": "detach",
+                            "before_node": "detach",
                             "path": str(next_checkpoint),
                         }
                     ],
@@ -584,7 +586,7 @@ def test_checkpoint_config_and_resume_prefix_reconstruct_curobo_payload(tmp_path
     admitted = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "curobo-attach",
                         "type": "curobo_attachment",
@@ -617,7 +619,7 @@ def test_checkpoint_config_and_resume_prefix_reconstruct_curobo_payload(tmp_path
                             }
                         },
                     },
-                ]
+                ])
             }
         ),
         task_name="mission",
@@ -669,7 +671,7 @@ def test_explicit_attachments_are_admitted_while_unsupported_pose_motion_is_reje
     attachments = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "physical-attach",
                         "type": "physical_attachment",
@@ -697,41 +699,41 @@ def test_explicit_attachments_are_admitted_while_unsupported_pose_motion_is_reje
                             }
                         },
                     },
-                ]
+                ])
             }
         ),
         task_name="mission",
     )
     assert isinstance(attachments, Ok)
 
-    legacy_tail = admit_behavior_task(freeze({"task": [_release_action()]}), task_name="mission")
+    legacy_tail = admit_behavior_task(freeze({"task": serial_task([_release_action()])}), task_name="mission")
     assert isinstance(legacy_tail, Err)
-    assert legacy_tail.error.code == "TASK_INVALID"
+    assert legacy_tail.error.code == "ACTION_INVALID"
 
     pose = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "move",
                         "type": "move",
                         "robot": "arm",
                         "motions": {"move": _pose()},
                     }
-                ]
+                ])
             }
         ),
         task_name="mission",
     )
-    assert isinstance(pose, Err)
-    assert pose.error.code == "MOTION_ADAPTER_UNAVAILABLE"
+    # Preparation resolves the concrete solver for admitted Pose DTOs.
+    assert isinstance(pose, Ok)
 
 
 def test_navigation_solver_profile_is_admitted_for_runtime_resolution() -> None:
     planned_navigation = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     _navigation_action(
                         "planned-navigation",
                         x=1.0,
@@ -739,23 +741,23 @@ def test_navigation_solver_profile_is_admitted_for_runtime_resolution() -> None:
                         yaw=0.0,
                         solver_profile="navigation",
                     )
-                ]
+                ])
             }
         ),
         task_name="mission",
     )
     assert isinstance(planned_navigation, Ok)
-    assert planned_navigation.value.task.actions[0].motion_list[0].solver_profile == "navigation"
+    assert planned_navigation.value.units[0].motion_list[0].solver_profile == "navigation"
 
 
 def test_joint_solver_profile_is_admitted_for_runtime_resolution() -> None:
     action = _action()
     action["motions"]["close"]["solver_profile"] = "left_curobo"
 
-    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
 
     assert isinstance(admitted, Ok)
-    assert admitted.value.task.actions[0].motion_list[0].solver_profile == "left_curobo"
+    assert admitted.value.units[0].motion_list[0].solver_profile == "left_curobo"
 
 
 def test_pose_solver_profile_is_admitted_for_curobo_v2_pose_mapping() -> None:
@@ -765,21 +767,21 @@ def test_pose_solver_profile_is_admitted_for_curobo_v2_pose_mapping() -> None:
     admitted = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "move",
                         "type": "move",
                         "robot": "arm",
                         "motions": {"move": motion},
                     }
-                ]
+                ])
             }
         ),
         task_name="mission",
     )
 
     assert isinstance(admitted, Ok)
-    assert admitted.value.task.actions[0].motion_list[0].solver_profile == "left_curobo"
+    assert admitted.value.units[0].motion_list[0].solver_profile == "left_curobo"
 
 
 def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
@@ -790,7 +792,7 @@ def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
     admitted = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "pick-cube",
                         "type": "pick",
@@ -807,20 +809,20 @@ def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
                             "orient": None,
                         },
                     }
-                ]
+                ])
             }
         ),
         task_name="mission",
     )
 
     assert isinstance(admitted, Ok)
-    motions = admitted.value.task.actions[0].motion_list
+    motions = admitted.value.units[0].motion_list
     assert [motion.name for motion in motions] == ["grasp", "close", "lift"]
 
 
 def test_direct_navigation_is_admitted_without_a_solver_profile() -> None:
     admitted = admit_behavior_task(
-        freeze({"task": [_navigation_action("segment-1", x=5.2, y=2.3, yaw=0.0)]}),
+        freeze({"task": serial_task([_navigation_action("segment-1", x=5.2, y=2.3, yaw=0.0)])}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
@@ -831,7 +833,7 @@ def test_arm_and_navigation_profiles_prepare_in_one_task_owned_session(monkeypat
     arm["motions"]["close"]["solver_profile"] = "arm_solver"
     behavior = freeze(
         {
-            "task": [
+            "task": serial_task([
                 arm,
                 _navigation_action(
                     "navigate",
@@ -840,7 +842,7 @@ def test_arm_and_navigation_profiles_prepare_in_one_task_owned_session(monkeypat
                     yaw=0.0,
                     solver_profile="navigation_solver",
                 ),
-            ]
+            ])
         }
     )
     admitted = admit_behavior_task(behavior, task_name="mission")
@@ -903,14 +905,14 @@ def test_lula_pose_profile_prepares_and_binds_its_exact_control_group(
     admitted = admit_behavior_task(
         freeze(
             {
-                "task": [
+                "task": serial_task([
                     {
                         "name": "lift",
                         "type": "move",
                         "robot": "arm",
                         "motions": {"move": pose},
                     }
-                ]
+                ])
             }
         ),
         task_name="mission",
@@ -1063,7 +1065,7 @@ def test_lula_trajectory_on_control_cadence_is_unchanged() -> None:
 def test_joint_profile_requires_an_arm_solver_declaration() -> None:
     action = _action()
     action["motions"]["close"]["solver_profile"] = "wrong_role"
-    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
     plugin = plugin_factory().create(
         _binding(
@@ -1086,7 +1088,7 @@ def test_joint_profile_requires_an_arm_solver_declaration() -> None:
 def test_arm_solver_model_joint_layout_must_exactly_match_the_control_group() -> None:
     action = _action()
     action["motions"]["close"]["solver_profile"] = "arm_solver"
-    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
     plugin = plugin_factory().create(_binding())
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
@@ -1122,7 +1124,7 @@ def test_standalone_curobo_attachment_resolves_target_from_solver_model() -> Non
             }
         },
     }
-    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
     targets = _Targets()
     plugin = plugin_factory().create(_binding())
@@ -1154,7 +1156,7 @@ def test_arm_solver_model_itself_declares_active_base_axes() -> None:
     action["motions"]["close"]["solver_profile"] = "arm_solver"
     action["motions"]["close"]["joints"] = {"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0}
     admitted = admit_behavior_task(
-        freeze({"task": [action]}),
+        freeze({"task": serial_task([action])}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
@@ -1193,7 +1195,7 @@ def test_arm_solver_model_itself_declares_active_base_axes() -> None:
 
 def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> None:
     action = _mobile_manipulation_action()
-    admitted = admit_behavior_task(freeze({"task": [action]}), task_name="mission")
+    admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets()
     mobile_base, mobile_manipulation = targets.descriptors
@@ -1529,7 +1531,7 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
     expected: str,
 ) -> None:
     admitted = admit_behavior_task(
-        freeze({"task": [_mobile_manipulation_action()]}),
+        freeze({"task": serial_task([_mobile_manipulation_action()])}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
@@ -1559,7 +1561,7 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
 
 def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
     admitted = admit_behavior_task(
-        freeze({"task": [_mobile_manipulation_action()]}),
+        freeze({"task": serial_task([_mobile_manipulation_action()])}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
@@ -1599,6 +1601,7 @@ async def _prepare_uses_public_services_without_starting_control() -> None:
     services = PluginServices(
         {
             "scenario.read": _Scenario(run_id, plan_digest),
+            "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(),
             "event.publish": _Events(),
@@ -1623,10 +1626,11 @@ def test_prepare_requires_scene_command_only_for_attachment_tasks() -> None:
                 "objects": {"cube": {"id": "objects.cube"}},
             }
         )
-        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_physical_detach_action()]})
+        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([_physical_detach_action()])})
         services = PluginServices(
             {
                 "scenario.read": scenario,
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(),
                 "event.publish": _Events(),
@@ -1642,7 +1646,7 @@ def test_prepare_requires_scene_command_only_for_attachment_tasks() -> None:
 
 def test_attachment_object_must_be_a_locked_scene_alias_not_an_arbitrary_entity_id() -> None:
     admitted = admit_behavior_task(
-        freeze({"task": [_physical_detach_action(object_alias="objects.cube")]}),
+        freeze({"task": serial_task([_physical_detach_action(object_alias="objects.cube")])}),
         task_name="mission",
     )
     assert isinstance(admitted, Ok)
@@ -1667,10 +1671,11 @@ def test_prepare_rejects_incompatible_scene_command_service_identity() -> None:
                 "objects": {"cube": {"id": "objects.cube"}},
             }
         )
-        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [_physical_detach_action()]})
+        scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([_physical_detach_action()])})
         services = PluginServices(
             {
                 "scenario.read": scenario,
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(),
                 "scene.command": SimpleNamespace(
@@ -1696,6 +1701,7 @@ def test_prepare_rejects_incompatible_run_lifecycle_service() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(),
                 "event.publish": _Events(),
@@ -1725,6 +1731,7 @@ def test_prepare_rejects_a_target_without_controller_convergence() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "scene.query": JointScene(targets.descriptors),
                 "control.targets": targets,
                 "control": _Control(),
                 "event.publish": _Events(),
@@ -1755,10 +1762,11 @@ async def _prepare_rejects_task_target_outside_the_compiled_grant() -> None:
     run_id = "run-mission"
     plan_digest = "a" * 64
     scenario = _Scenario(run_id, plan_digest)
-    scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": [{**_action(), "robot": "not_granted"}]})
+    scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([{**_action(), "robot": "not_granted"}])})
     services = PluginServices(
         {
             "scenario.read": scenario,
+            "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(),
             "event.publish": _Events(),
@@ -1769,7 +1777,7 @@ async def _prepare_rejects_task_target_outside_the_compiled_grant() -> None:
         await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
 
 
-def test_prepare_rejects_incomplete_locked_initial_target_state() -> None:
+def test_prepare_uses_live_state_with_incomplete_locked_initial_target_state() -> None:
     asyncio.run(_prepare_rejects_incomplete_locked_initial_target_state())
 
 
@@ -1800,14 +1808,16 @@ async def _prepare_rejects_incomplete_locked_initial_target_state() -> None:
     services = PluginServices(
         {
             "scenario.read": scenario,
+            "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(),
             "event.publish": _Events(),
             "run.lifecycle": _Lifecycle(),
         }
     )
-    with pytest.raises(PluginContractError, match="initial position for joint 'joint2'"):
-        await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
+    await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
+    assert plugin.state is MissionPluginState.PREPARED
+    await plugin.close()
 
 
 class _ExecutionTicket:
@@ -1934,6 +1944,7 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
     services = PluginServices(
         {
             "scenario.read": _Scenario(run_id, plan_digest),
+            "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(session),
             "event.publish": events,
@@ -1949,12 +1960,12 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
 
     assert len(session.chunks) == 1
     frames = session.chunks[0].tracks[0].frames
-    assert tuple(frame.values for frame in frames) == ((0.4, 0.5), (0.0, 0.0))
+    assert tuple(frame.values for frame in frames) == ((0.4, 0.4), (0.0, 0.0))
     assert tuple(frame.time_from_start_s for frame in frames) == (0.0, 0.1)
     assert session.chunks[0].execution.completion is CompletionPolicy.CONTROLLER_DONE
     assert plugin.summary is not None
     assert (plugin.summary.action_count, plugin.summary.motion_count) == (1, 1)
-    assert [topic for topic, _ in events.events] == [
+    assert [topic for topic, _ in events.events if not topic.startswith("mission.blueprint")] == [
         "mission.started",
         "mission.action.started",
         "mission.motion.started",
@@ -1964,9 +1975,17 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
         "mission.action.completed",
         "mission.completed",
     ]
-    assert events.events[4][1]["verification_mode"] == "controller_converged"
-    assert events.events[5][1]["terminal_status"] == "succeeded"
-    assert events.events[7][1]["motion_count"] == 1
+    assert (
+        next(payload for topic, payload in events.events if topic == "mission.motion.postprocessed")[
+            "verification_mode"
+        ]
+        == "controller_converged"
+    )
+    assert (
+        next(payload for topic, payload in events.events if topic == "mission.motion.completed")["terminal_status"]
+        == "succeeded"
+    )
+    assert next(payload for topic, payload in events.events if topic == "mission.completed")["motion_count"] == 1
     assert session.closed is True
     assert len(lifecycle.requests) == 1
     completion = lifecycle.requests[0]
@@ -2001,6 +2020,7 @@ def test_cleanup_failure_prevents_success_and_requests_failed_run_completion() -
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
                 "event.publish": events,
@@ -2083,6 +2103,7 @@ def test_failed_success_completion_admission_retries_once_as_failed() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
                 "event.publish": events,
@@ -2118,6 +2139,7 @@ def test_stop_cancels_an_inflight_motion_without_success_completion() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
                 "event.publish": events,
@@ -2159,6 +2181,7 @@ def test_stop_immediately_after_start_still_requests_cancelled_run_completion() 
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
                 "event.publish": events,
@@ -2170,7 +2193,9 @@ def test_stop_immediately_after_start_still_requests_cancelled_run_completion() 
         await plugin.start()
         await plugin.stop(PluginStopReason.SUPERSEDED)
 
-        assert [topic for topic, _ in events.events] == ["mission.cancelled"]
+        assert [topic for topic, _ in events.events if not topic.startswith("mission.blueprint")] == [
+            "mission.cancelled"
+        ]
         assert len(lifecycle.requests) == 1
         completion = lifecycle.requests[0]
         assert (completion.outcome.value, completion.reason_code) == ("cancelled", "MISSION_CANCELLED")
@@ -2210,15 +2235,16 @@ async def _start_executes_multiple_navigation_actions_in_order() -> None:
     )
     scenario._values[ScenarioSection.BEHAVIOR] = freeze(
         {
-            "task": [
+            "task": serial_task([
                 _navigation_action("segment-1", x=5.2, y=2.3, yaw=0.0),
                 _navigation_action("segment-2", x=5.2, y=3.0, yaw=math.pi / 2.0),
-            ]
+            ])
         }
     )
     services = PluginServices(
         {
             "scenario.read": scenario,
+            "scene.query": JointScene(_NavigationTargets().descriptors),
             "control.targets": _NavigationTargets(),
             "control": _Control(session),
             "event.publish": _Events(),

@@ -1,21 +1,22 @@
 import { useState } from 'react';
-import { addJoinForFork, connectNodes, removeEdge } from './model/blueprint';
+import { addJoinForFork, connectNodes, controlPorts, removeEdge } from './model/blueprint';
 import type { GraphView, NodeView } from './model/blueprint';
 
 type Change = (fn: (text: string) => string) => boolean;
 
 export function UnifiedConnections({ graph, node, change }: { graph: GraphView; node: NodeView; change: Change }) {
-  const [port, setPort] = useState('success');
+  const ports = controlPorts(node);
+  const [port, setPort] = useState(ports[0] ?? 'failure');
   const [target, setTarget] = useState('');
   const [input, setInput] = useState('');
   const targetNode = graph.nodes.find(item => item.id === target);
   const inputs = targetNode?.kind === 'join' && Array.isArray(targetNode.data.inputs) ? targetNode.data.inputs as string[] : [];
   const outgoing = graph.edges.filter(edge => edge.source === node.id && edge.explicit);
-  return <section className="unified-fields" aria-label="成功失败连线">
-    <h3>成功 / 失败连线</h3>
+  return <section className="unified-fields" aria-label="具名出口连线">
+    <h3>具名出口连线</h3>
     <p className="hint">同一出口连接多条线会并行激活；失败出口只在此节点失败时触发。</p>
     {outgoing.map(edge => <div className="inline-actions" key={edge.id}><code>{edge.slot} → {edge.target}{edge.input ? ` [${edge.input}]` : ''}</code><button aria-label={`删除连线 ${edge.id}`} onClick={() => change(text => removeEdge(text, graph.id, edge))}>移除</button></div>)}
-    <label>出口<select aria-label="连接出口" value={port} onChange={event => setPort(event.target.value)}><option value="success">success · 成功</option><option value="failure">failure · 失败</option></select></label>
+    <label>出口<select aria-label="连接出口" value={port} onChange={event => setPort(event.target.value)}>{ports.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
     <label>后继节点<select aria-label="连接目标" value={target} onChange={event => { setTarget(event.target.value); setInput(''); }}><option value="">选择节点</option>{graph.nodes.filter(item => item.id !== node.id).map(item => <option key={item.id} value={item.id}>{item.id} · {item.kind}</option>)}</select></label>
     {targetNode?.kind === 'join' && <label>分支完成槽<select aria-label="连接输入槽" value={input} onChange={event => setInput(event.target.value)}><option value="">选择输入槽</option>{inputs.map(id => <option key={id} value={id}>{id}</option>)}</select></label>}
     <button disabled={!target || targetNode?.kind === 'join' && !input} onClick={() => change(text => connectNodes(text, graph.id, node.id, target, port, input || undefined))}>添加连线</button>
@@ -27,11 +28,11 @@ export function JoinFields({ graph, node, field, change }: { graph: GraphView; n
   const [slot, setSlot] = useState('');
   const fork = node.data.fork as { node?: string; port?: string } | undefined;
   const inputs = Array.isArray(node.data.inputs) ? node.data.inputs as string[] : [];
-  const forks = graph.nodes.flatMap(candidate => ['success', 'failure'].filter(port => graph.edges.filter(edge => edge.explicit && edge.source === candidate.id && edge.slot === port).length >= 2).map(port => ({ node: candidate.id, port })));
+  const forks = graph.nodes.flatMap(candidate => controlPorts(candidate).filter(port => graph.edges.filter(edge => edge.explicit && edge.source === candidate.id && edge.slot === port).length >= 2).map(port => ({ node: candidate.id, port })));
   const selected = JSON.stringify(fork ?? { node: '', port: 'success' });
   const incoming = graph.edges.filter(edge => edge.explicit && edge.target === node.id);
   return <section className="unified-fields" aria-label="汇合归属">
-    <label>汇合规则<select aria-label="汇合规则" value={String(node.data.mode ?? 'and')} onChange={event => field('mode', event.target.value)}><option value="and">AND · 所有分支成功</option><option value="or">OR · 任一分支成功</option></select></label>
+    <label>汇合规则<select aria-label="汇合规则" value={String(node.data.mode ?? 'and')} onChange={event => field('mode', event.target.value)}><option value="and">AND · 所有分支成功</option><option value="or">OR · 任一分支成功</option><option value="all_settled">等待所有分支结束</option></select></label>
     <label>分叉来源<select aria-label="汇合分叉来源" value={selected} onChange={event => field('fork', JSON.parse(event.target.value))}>{!forks.some(item => JSON.stringify(item) === selected) && <option value={selected}>{fork?.node || '未选择'} · {fork?.port ?? 'success'}</option>}{forks.map(item => <option key={JSON.stringify(item)} value={JSON.stringify(item)}>{item.node} · {item.port}</option>)}</select></label>
     <p className="hint">每个输入槽对应一路分支。直接成功和互斥恢复路径可以进入同一槽。</p>
     {inputs.map(id => <div className="inline-actions" key={id}><code>{id}</code><button disabled={incoming.some(edge => edge.input === id)} onClick={() => field('inputs', inputs.filter(item => item !== id))} aria-label={`删除输入槽 ${id}`}>移除槽</button></div>)}

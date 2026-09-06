@@ -82,13 +82,13 @@ discarded explicitly. Confirmed replacement drafts are cleared only after a new
 file opens successfully. All retained node drafts and comparison baselines share
 an 8 MiB budget; exceeding it rejects new input while retaining previous content.
 
-An authoring document may contain a standalone `mission-blueprint/1` or `mission-blueprint/2`, a Scenario,
+An authoring document may contain a standalone `mission-blueprint/3`, a Scenario,
 or a full Run whose Blueprint is at `scenario.behavior.task`. Its optional metric
 definitions belong at `scenario.evaluation`. An individual Action keeps its
 existing `name/type/robot/motions` configuration inside an Action node.
 
-Graph changes edit the YAML document itself. In v1, container membership and named
-continuations determine control edges; v2 also stores explicit outcome edges. In both versions, layout is never an execution definition.
+Graph edits change node-local `next` routes and logic-node membership directly.
+There is no authored node wrapper or edge table. Layout is never an execution definition.
 The frontend document layer must preserve unrelated comments and text during
 local edits. Source text, the current draft, saved text and the connected
 execution's frozen digest are distinct states.
@@ -250,17 +250,18 @@ generate files through actual Runtime export and EvaluationService computation.
 These tests check authoring, report reading and interface behavior; they do not
 launch a physical simulator or validate real robot motion.
 
-## Unified graphs (v2)
+## Named outlets and joins
 
-Open a `mission-blueprint/2` file or choose **New v2 Blueprint** in the palette.
-This creates a separate starting draft with undo support; v1 files are never
-silently migrated. Both versions can be embedded in Scenario/Run documents and
-use the same separate layout and file-conflict protections.
+Open a `mission-blueprint/3` file or choose **New Blueprint** in the palette.
+New drafts support undo. Old formats are rejected; convert them offline before
+opening. Standalone graphs and embedded Scenario/Run graphs share layout and
+file-conflict protections.
 
-Each v2 node exposes `success` and `failure` controls. Dragging another line from
-an outlet appends another authored `edges` entry: the selected outlet activates
+Actions and evaluations expose `success` and `failure`; Switch nodes expose
+their named conditions, default and failure outlets. Dragging a line appends a
+target in the source node’s `next` list: the selected outlet activates
 all of its outgoing branches concurrently. The inspector's connection controls
-perform the same operation and can remove individual stable edge IDs. Legacy
+perform the same operation and can remove individual stable edge IDs. Logic-node
 container body/member controls remain available, separately from outcome edges.
 The Python compiler validates reachable outcomes, ownership and bounded flow.
 
@@ -274,7 +275,7 @@ The canvas displays the selected join mode. OR cancellation and settlement are
 runtime behavior, not canvas-only styling; cancelled instances remain visible.
 
 Evaluation nodes are peers of Action and Motion. Their mode controls select
-`check`, `await`, or `maintain`, and their metric ID references the independent
+`measure`, `check`, `await`, or `maintain`, and their metric ID references the independent
 `scenario.evaluation` catalog. Selecting `await` supplies editable initial
 `stable_ticks: 1` and `timeout_s: 5` when no boundary is present. `maintain` needs
 an explicitly chosen completion boundary. The lifecycle inspector writes
@@ -288,12 +289,12 @@ Use `mission-evaluation/2` for a metric catalog without mandatory final scoring.
 Omitting `report` produces no final score; an explicit report has
 `boundary: execution_end`, a nonempty `metrics` selection, and `aggregate` rules.
 The complete configuration editor preserves both versions and unchanged comments.
-The v1 `evaluate` and `wait` nodes retain their original behavior; changing a
-version or replacing `evaluate` with `evaluation: check` requires an intentional
-semantic decision by the author.
+Evaluation mode `measure` preserves read-only measurement semantics even when
+the pass predicate is false. Select `check` when that predicate should control
+execution success. Old node kinds are rejected.
 
-Live and historical views read actual v2 node instances, evaluation output,
+Live and historical views read actual node instances, evaluation output,
 join winner and cancelled branches through the existing control/artifact
 contracts. A supplied `domain_id` is shown in instance details, distinguishing
-fork/attempt activations. Frozen v2 definitions and edges load from the original
+fork/attempt activations. Frozen definitions and edges load from the original
 artifact. No report is inferred from a catalog-only execution.

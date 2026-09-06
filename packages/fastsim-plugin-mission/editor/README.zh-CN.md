@@ -62,7 +62,7 @@ conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.editor_server --w
 才清空已确认替换的草稿。全部节点草稿及其比较基线合计限 8 MiB，超限拒绝新输入，
 保留先前内容。
 
-作者文件可以是独立的 `mission-blueprint/1` 或 `mission-blueprint/2`、Scenario，或在
+作者文件可以是独立的 `mission-blueprint/3`、Scenario，或在
 `scenario.behavior.task` 中含 Blueprint 的完整 Run。可选指标定义放在
 `scenario.evaluation`。Action 节点内部保持既有的 `name/type/robot/motions`
 配置契约。
@@ -190,13 +190,13 @@ conda run -n isaac6 env PLAYWRIGHT_CHANNEL=chrome npm run test:e2e
 计算生成文件。这些测试验证作者编辑、报告读取与接口行为，不启动物理仿真器，也
 不验收真实机器人运动。
 
-## 统一执行图（v2）
+## 具名出口与汇合
 
-打开 `mission-blueprint/2` 文件，或在节点库选择 **新建 v2 蓝图**。新草稿支持撤销；
-v1 文件不会被静默迁移。两种版本均支持嵌入 Scenario/Run，并沿用独立布局和文件冲突保护。
+打开 `mission-blueprint/3` 文件，或在节点库选择 **新建蓝图**。新草稿支持撤销；
+旧格式明确拒绝，请先离线转换。平铺图支持独立文件和嵌入 Scenario/Run，并沿用独立布局和文件冲突保护。
 
-v2 节点提供 `success` 和 `failure` 控制出口。从同一出口再拖一条线会追加一条真正的
-`edges` 定义，触发该出口时，其所有后继分支并发激活。属性面板的连接控件执行相同操作，
+Action、Evaluation 提供成功和失败出口，Switch 提供具名条件、默认和失败出口。
+拖线会在源节点 `next` 的出口列表中追加目标，触发出口时所有目标并发激活。属性面板的连接控件执行相同操作，
 并支持按稳定 ID 删除单条边。原有容器的成员、body 等结构连线仍可单独编辑；结果出口
 与这些结构关系分开。Python 编译器检查出口是否可达、归属是否合法和控制流是否有界。
 
@@ -206,7 +206,7 @@ Join 为每个分支完成槽显示独立输入手柄。在属性中设置 AND �
 创建 Join、推导 fork/inputs 并写入汇合连线。已有恢复链时需明确连接各路的完成节点。
 画布直接显示当前汇合模式。OR 取消与收尾由实际运行时负责；已取消实例也保留显示。
 
-Evaluation 与 Action、Motion 平级。模式控件可选 `check`、`await`、`maintain`，
+Evaluation 与 Action、Motion 平级。模式控件可选 `measure`、`check`、`await`、`maintain`，
 指标 ID 引用独立的 `scenario.evaluation` 目录。切换为 `await` 时，若未声明截止关系，
 会提供可编辑的初始 `stable_ticks: 1`、`timeout_s: 5`。`maintain` 必须明确选择完成边界。
 生命周期属性编辑 `stop_when: {node, event: settled, boundary: logical_completion}`
@@ -216,9 +216,9 @@ Evaluation 与 Action、Motion 平级。模式控件可选 `check`、`await`、`
 
 `mission-evaluation/2` 可只定义指标目录，不强制最终评分。省略 `report` 时不生成最终
 分数；显式报告配置包含 `boundary: execution_end`、非空 `metrics` 选择和 `aggregate`
-规则。完整评测编辑器保留两种格式及未改变的注释。v1 `evaluate`、`wait` 保持原行为，
-修改版本或用 `evaluation: check` 替换 `evaluate` 需要作者明确判断语义变化。
+规则。评测编辑器保留两种指标目录格式及未改变的注释。`measure` 读取测量值，
+即使未达标也返回测量成功；需要用通过条件决定执行成败时选 `check`。旧节点类型拒绝。
 
-实时面板与历史报告通过已有控制与文件契约读取 v2 的实际节点实例、评测输出、汇合
+实时面板与历史报告通过已有控制与文件契约读取 的实际节点实例、评测输出、汇合
 赢家及已取消分支。实例详情显示返回的 `domain_id`，用于区分 fork/attempt 激活。
-冻结 v2 定义与连线从原始 artifact 读取。只有指标目录的执行不会被自动解释为已有评分。
+冻结 定义与连线从原始 artifact 读取。只有指标目录的执行不会被自动解释为已有评分。

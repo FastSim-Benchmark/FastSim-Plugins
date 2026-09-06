@@ -1,5 +1,8 @@
 # Blueprint v2 integration acceptance
 
+> Historical acceptance of Blueprint /2. Current authoring and runtime use only
+> [Blueprint /3](blueprint.md); this record does not certify the migrated version.
+
 [English](blueprint-v2-acceptance.md) | [简体中文](blueprint-v2-acceptance.zh-CN.md)
 
 On 2026-09-05, the unified execution graph passed compiler, runtime, plugin,

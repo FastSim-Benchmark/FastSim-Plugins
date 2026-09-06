@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { formatAttributes, parseBlueprint, parseNodeAttributes, readEvaluation, updateEvaluation } from '../src/model/blueprint.ts';
 
 const blueprint = [
-  'schema: mission-blueprint/1', 'name: evaluation-example', 'entry: done',
-  'nodes:', '  done: {kind: success} # node comment', '',
+  'schema: mission-blueprint/3', 'name: evaluation-example', 'entry: done',
+  'done: {kind: success} # node comment', '',
 ].join('\n');
 const metricText = [
   'schema: mission-evaluation/1', 'metrics:', '  placement:', '    kind: position_error',
@@ -93,7 +93,7 @@ test('standalone wrapping preserves Blueprint source and document boundary annot
 });
 
 test('wrapping handles inline markers, indented roots, BOM and multiline flow maps', () => {
-  const flow = '{schema: mission-blueprint/1, name: flow,\nentry: done, nodes: {done: {kind: success}}}';
+  const flow = '{schema: mission-blueprint/3, name: flow,\nentry: done, done: {kind: success}}';
   for (const original of ['--- ' + flow + ' # root comment\n...\n', indent(blueprint, 2), '\uFEFF' + blueprint, taskFlow]) {
     const changed = updateEvaluation(original, attributes());
     assert.deepEqual(embeddedBlueprint(changed), parseNodeAttributes(original));
@@ -104,8 +104,8 @@ test('wrapping handles inline markers, indented roots, BOM and multiline flow ma
 test('wrapping retains CRLF and exact EOF block-scalar values for every chomping mode', () => {
   for (const mode of ['|', '|-', '|+', '>', '>-', '>+']) {
     for (const ending of ['', '\n', '\n\n']) {
-      const original = ('%YAML 1.2\n---\nschema: mission-blueprint/1\nname: scalar\nentry: done\nnodes:\n'
-        + '  done:\n    kind: fail\n    code: STOP\n    message: ' + mode + '\n      first line\n\n      final line' + ending)
+      const original = ('%YAML 1.2\n---\nschema: mission-blueprint/3\nname: scalar\nentry: done\n'
+        + 'done:\n  kind: fail\n  code: STOP\n  message: ' + mode + '\n    first line\n\n    final line' + ending)
         .replace(/\n/g, '\r\n');
       const changed = updateEvaluation(original, attributes());
       assert.equal(/(^|[^\r])\n/.test(changed), false);
@@ -176,7 +176,7 @@ test('editing applies strict source policy and rejects malformed or nonfinite at
 });
 
 test('adding evaluation to an existing Scenario preserves a final unterminated Blueprint block scalar', () => {
-  const task = 'schema: mission-blueprint/1\nname: end\nentry: done\nnodes:\n  done:\n    kind: fail\n    code: END\n    message: |\n      exact EOF';
+  const task = 'schema: mission-blueprint/3\nname: end\nentry: done\ndone:\n  kind: fail\n  code: END\n  message: |\n    exact EOF';
   for (const original of ['behavior:\n  task:\n' + indent(task, 4), 'scenario:\n  behavior:\n    task:\n' + indent(task, 6)]) {
     const changed = updateEvaluation(original, attributes());
     assert.deepEqual(embeddedBlueprint(changed), embeddedBlueprint(original));

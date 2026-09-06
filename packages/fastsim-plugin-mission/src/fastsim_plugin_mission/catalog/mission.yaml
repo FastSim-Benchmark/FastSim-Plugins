@@ -7,6 +7,8 @@ defaults:
   motion_duration_s: 0.1
   motion_timeout_s: 30.0
   solvers: {}
+  checkpoint:
+    enabled: false
   world_capture:
     enabled: false
     geometry: false
@@ -180,16 +182,16 @@ config_schema:
       type: object
       properties:
         enabled: {type: boolean}
-        before_action: {type: string}
+        before_node: {type: string}
         path: {type: string}
         additional:
           type: array
           items:
             type: object
             properties:
-              before_action: {type: string}
+              before_node: {type: string}
               path: {type: string}
-            required: [before_action, path]
+            required: [before_node, path]
             additionalProperties: false
       required: [enabled]
       additionalProperties: false

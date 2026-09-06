@@ -11,8 +11,8 @@ are not complete FastSim Run files and have not been physically executed.
 | `multiple-robots.yaml` | Two robots in parallel; payload position assessment, bounded corrective retry, direct joint coordinated group, attachment and joint scoring. |
 | `pose-path.yaml` | Standalone `pose_path` with three ordered world poses; a hypothetical hinge arc, requiring calibrated targets and a cuRobo profile. |
 | `evaluation-only.yaml` | Wait for A, then wait for B and C concurrently; no Action or Motion is dispatched. |
-| `evaluation-graph-v2.yaml` | Independent Evaluation nodes: await A, then B/C via two edges and an AND join; no final report. |
-| `monitored-motion-v2.yaml` | Concurrent Motion and Evaluation, explicit readiness and logical completion cutoff, AND failure branch, selected final report. |
+| `evaluation-flow.yaml` | Independent Evaluation nodes: await A, then B/C via two edges and an AND join; no final report. |
+| `monitored-motion.yaml` | Concurrent Motion and Evaluation, explicit readiness and logical completion cutoff, AND failure branch, selected final report. |
 
 Run the offline checks from the Mission package directory:
 
@@ -21,8 +21,8 @@ conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate exam
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/multiple-robots.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/pose-path.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-only.yaml --json
-conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-graph-v2.yaml --json
-conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/monitored-motion-v2.yaml --json
+conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-flow.yaml --json
+conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/monitored-motion.yaml --json
 ```
 
 The pose-path example is the Blueprint mapping itself; put it at `scenario.behavior.task`.
@@ -31,13 +31,12 @@ See the [path contract](../../docs/reference/pose-path-motion.md) for solver and
 The evaluation-only example requires another system to change the scene. A false
 predicate keeps its Wait running until fresh evidence passes or its finite timeout
 expires. A is complete before B and C start; A is not continuously monitored after
-that point. This uses the existing v1 schema. The standard Mission component still requires
+that point. The Blueprint uses schema 3 and the metric catalog uses schema 1. The standard Mission component still requires
 its declared control services even though this graph opens no control session.
 The required v1 aggregate resamples every declared metric at termination; empty
 selectors request no overall score or verdict.
 
-The v2 evaluation example expresses the same graph using independent nodes and
-explicit edges. Select `plugin://fastsim/mission-evaluation` for a read-only Run:
+The evaluation graph uses independent nodes with node-local `next` routes. Select `plugin://fastsim/mission-evaluation` for a read-only Run:
 
 ```yaml
 plugins:
@@ -56,14 +55,14 @@ Its dynamic binding declaration permits scene aliases without requiring one.
 The scene still supplies the metric entities. Omitting v2 `report` prevents a
 final assessment read; graph metric results remain in the execution journal.
 
-In `monitored-motion-v2.yaml`, the monitor acknowledges a live subscription before
+In `monitored-motion.yaml`, the monitor acknowledges a live subscription before
 Motion dispatch. Its `await` succeeds once the target has been observed passing;
 if still pending at Motion's logical settlement, it fails. This does not assert
 that the target remains satisfied at the exact final physical tick. The optional
 final report makes a separate read at execution end. An AND failure cancels and
 drains remaining branches before taking its failure edge. Change a join to `or`
 to accept the first successful branch; it cancels remaining branches, and fails
-only once all branches have failed. See the [v2 contract](../../docs/design/blueprint-evaluation-control.md)
+only once all branches have failed. See the [execution contract](../../docs/design/blueprint-evaluation-control.md)
 for recovery, fatal errors and lifecycle limits.
 
 To author a physical experiment, merge the `scenario.behavior` and
@@ -85,7 +84,7 @@ measured runtime; keep the heartbeat deadline active. The native Blueprint
 acceptance used 30-second leases and a two-second heartbeat deadline without
 changing its metric tolerances.
 
-`stable_ticks` greater than one, and every v2 `maintain` node, require Mission's
+`stable_ticks` greater than one, and every `maintain` node, require Mission's
 public `observations` grant.
 The Run must expose at least one discoverable, authorized observation channel;
 listing `observations` as an optional service alone does not create this grant.

@@ -37,7 +37,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(url.origin);
 });
 
-test('v2 real runtime OR cancels its pending evaluator and maps settled results to the matching canvas', async ({ page }) => {
+test('flat graph real runtime OR cancels its pending evaluator and maps settled results to the matching canvas', async ({ page }) => {
   await page.getByLabel('工作区相对路径').fill('v2.yaml');
   await page.getByRole('button', { name: '打开', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('已打开 v2.yaml');
@@ -65,7 +65,7 @@ test('v2 real runtime OR cancels its pending evaluator and maps settled results 
   await panel.getByRole('button', { name: '断开连接', exact: true }).click();
 });
 
-test('v2 exported pure-evaluation OR history retains frozen edges, winner and cancelled branch with no implicit score', async ({ page }) => {
+test('flat graph exported pure-evaluation OR history retains frozen routes, winner and cancelled branch with no implicit score', async ({ page }) => {
   const requests: string[] = [];
   page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) requests.push(request.url()); });
   await page.getByRole('button', { name: '历史报告', exact: true }).click();
@@ -78,8 +78,10 @@ test('v2 exported pure-evaluation OR history retains frozen edges, winner and ca
   const definition = panel.locator('.runtime-value').filter({ has: page.getByRole('heading', { name: '冻结 Blueprint 定义', exact: true }) });
   await definition.getByRole('button', { name: '读取完整值', exact: true }).click();
   await definition.getByText('查看完整 JSON', { exact: true }).click();
-  await expect(definition.locator('pre')).toContainText('mission-blueprint/2');
-  await expect(definition.locator('pre')).toContainText('"edges"');
+  await expect(definition.locator('pre')).toContainText('mission-blueprint/3');
+  await expect(definition.locator('pre')).toContainText('"next"');
+  await expect(definition.locator('pre')).not.toContainText('"edges"');
+  await expect(definition.locator('pre')).not.toContainText('"nodes"');
   const evaluation = panel.locator('.runtime-value').filter({ has: page.getByRole('heading', { name: '最终评测', exact: true }) });
   await expect(evaluation).toContainText('未生成最终评测');
   await expect(evaluation.locator('.runtime-assessment')).toHaveCount(0);

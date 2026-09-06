@@ -51,6 +51,7 @@ class BlueprintNode:
     outputs: Mapping[str, str]
     action: ActionConfig | None = None
     motion: MotionConfig | None = None
+    control_ports: tuple[str, ...] = ("success", "failure")
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +69,7 @@ class ExecutableLeaf:
 
 @dataclass(frozen=True, slots=True)
 class BlueprintEdge:
-    """One version-2 control edge; parameter bindings remain separate."""
+    """One derived control connection; authoring lives only in node.next."""
 
     id: str
     from_node: str
@@ -106,6 +107,25 @@ class CompiledBlueprint:
     output_types: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     edges: tuple[BlueprintEdge, ...] = ()
     joins: Mapping[str, BlueprintJoin] = field(default_factory=lambda: MappingProxyType({}))
+
+    def linear_action_nodes(self) -> tuple[str, ...] | None:
+        """Prove the stateless serial boundary needed for physical checkpoints."""
+        if self.inputs or self.outputs or self.subgraphs:
+            return None
+        order: list[str] = []
+        current = self.entry
+        while current not in order:
+            node = self.nodes[current]
+            if node.kind != "action" or any(key in node.config for key in ("bindings", "ready_after", "stop_when")):
+                return None
+            order.append(current)
+            outgoing = tuple(edge for edge in self.edges if edge.from_node == current)
+            if not outgoing:
+                return tuple(order) if len(order) == len(self.nodes) else None
+            if len(outgoing) != 1 or outgoing[0].from_port != "success" or outgoing[0].to_input is not None:
+                return None
+            current = outgoing[0].to_node
+        return None
 
 
 __all__ = (

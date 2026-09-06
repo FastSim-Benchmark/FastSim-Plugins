@@ -16,21 +16,21 @@ The standalone Blueprint `PosePathMotion` follows ordered world poses in one
 cuRobo V2 MPC session. See its [contract and example](docs/reference/pose-path-motion.md)
 and the [V2 MPC capability assessment](docs/reference/curobo-v2-mpc.md).
 
-The `mission-blueprint/2` mapping at `scenario.behavior.task` gives Action,
-Motion and Evaluation independent nodes with success/failure outputs. Multiple
-edges from one output start concurrent branches. Explicit AND/OR joins combine
-branch outcomes; recovery belongs to its branch, and a losing OR branch is
-cancelled and drained before continuation. Bounded retry, loops and subgraphs
-remain available. See the [v2 execution contract](docs/design/blueprint-evaluation-control.md).
+`scenario.behavior.task` accepts only `mission-blueprint/3`. Nodes live directly
+under `task`; each node declares `next: {outlet: [target, ...]}`. There is no
+`nodes` wrapper or authored `edges` table. An activated outlet dispatches all its
+targets concurrently. Logic nodes select named outlets, combine branch outcomes,
+or bound retries and loops. `switch` supports ordered first-match or all-match
+conditions, with any declared outlet names. Explicit AND/OR joins own the
+branches they combine. See the [authoring contract](docs/design/blueprint.md).
 
-`scenario.evaluation` independently declares a `mission-evaluation/2` metric
-catalog. Evaluation nodes select `check`, `await` or `maintain`; a final report
-is optional and explicitly selects its own metrics. Action/Motion execution
-success does not imply a passing assessment. A generic `ready_after` relation
-waits for monitor subscription readiness, while `stop_when` can end monitoring
-at a peer's logical completion. Exact physical completion boundaries are
-explicitly unavailable. Existing v1 graphs, v1 assessment and Action lists keep
-their previous meaning.
+`scenario.evaluation` independently declares the metric catalog. Evaluation
+nodes select `measure`, `check`, `await` or `maintain`; a final report is optional.
+Action completion does not imply a passing assessment. `ready_after` waits for
+monitor subscription readiness; `stop_when` ends monitoring at a peer's logical
+completion. Exact physical completion boundaries remain unavailable.
+Old Action lists and Blueprint versions 1/2 are rejected. Existing metric
+catalog schemas are independent of the Blueprint schema.
 
 For a graph containing only Evaluation and control flow, use
 `plugin://fastsim/mission-evaluation`. This entry shares the Mission runtime but
@@ -65,8 +65,9 @@ coordinated groups remain unavailable. Independent planned motion retains strict
 world revalidation and may fail with stale evidence in a changing world.
 Configured particle emitters remain single-use within an execution; retry cannot
 reset emission counters. Unknown control/effect settlement ends the execution.
-Legacy `checkpoint.before_action` is rejected for a Blueprint because graph
-checkpoint restoration requires matching global physical and workflow state.
+`checkpoint.before_node` accepts a node ID only when the compiler proves one
+sequential path of fixed Action nodes. General graph checkpoint restoration
+requires additional workflow state and remains unavailable.
 
 Validate the authoring contract without opening a simulator:
 
@@ -116,14 +117,23 @@ captured world frame:
 scenario:
   behavior:
     task:
-      - name: navigate
-        type: navigate
-        robot: mobile_robot
-        motions:
-          navigate:
-            kind: navigation
-            solver_profile: navigation
-            pose: {x: 4.85, y: 2.30, yaw: 0.0}
+      schema: mission-blueprint/3
+      name: mission
+      entry: navigate
+      navigate:
+        kind: action
+        action:
+          name: navigate
+          type: navigate
+          robot: mobile_robot
+          motions:
+            navigate:
+              kind: navigation
+              solver_profile: navigation
+              pose:
+                x: 4.85
+                y: 2.3
+                yaw: 0.0
 ```
 
 There is no navigation-world authoring block. Mission derives the robot's
@@ -157,8 +167,11 @@ The presence of profiled navigation, cuRobo, or attachment Motions never upgrade
 an unrelated direct Motion to a collision-aware capture; only
 `world_capture.geometry` controls geometry on the direct path.
 
-For the existing Action-list entry, Mission can persist a Runtime checkpoint at
-the idle boundary immediately before a named Action to support suffix iteration:
+Checkpointing is opt-in: omitted config defaults to `{enabled: false}`.
+Explicit `enabled: true` requires the public checkpoint service. `before_node`
+selects the idle boundary before an Action node on a compiler-proven serial
+success path. Parallel, conditional and data-dependent graphs are rejected for
+checkpoint resume. Rebuild Plans and checkpoints after migrating configuration.
 
 ```yaml
 plugins:
@@ -167,10 +180,10 @@ plugins:
     config:
       checkpoint:
         enabled: true
-        before_action: place-object
+        before_node: place-object
         path: /trusted/run-artifacts/before-place.fsc
         additional:
-          - before_action: detach-object
+          - before_node: detach-object
             path: /trusted/run-artifacts/before-detach.fsc
 ```
 
@@ -475,23 +488,29 @@ alignment contract.
 
 ## Canonical Scenario shape
 
-`task` is the ordered Action list. There is no `schema`, `actions`, external
-Task document, or compatibility alias inside `behavior`.
+`behavior` contains exactly `task`, a flat `mission-blueprint/3` graph.
+The original Action payload remains inside each `kind: action` node.
 
 ```yaml
 scenario:
   behavior:
     task:
-      - name: close
-        type: grasp
-        robot: arm
-        motions:
-          close:
-            kind: joints
-            arm: arm
-            joints:
-              joint1: 0.0
-              joint2: 0.0
+      schema: mission-blueprint/3
+      name: mission
+      entry: close
+      close:
+        kind: action
+        action:
+          name: close
+          type: grasp
+          robot: arm
+          motions:
+            close:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.0
+                joint2: 0.0
 ```
 
 FastSim keeps `behavior` as a mapping and locks it into the ExecutionPlan. The
@@ -505,25 +524,37 @@ stay synchronized:
 scenario:
   behavior:
     task:
-      - name: physically-attach-dish
-        type: physical_attachment
-        robot: g2
-        motions:
-          change:
-            kind: physical_attachment
-            arm: left_gripper
-            operation: attach
-            object: dish
-            link: ee
-      - name: add-dish-to-curobo
-        type: curobo_attachment
-        robot: g2
-        motions:
-          change:
-            kind: curobo_attachment
-            solver_profile: left_curobo
-            operation: attach
-            object: dish
+      schema: mission-blueprint/3
+      name: mission
+      entry: physically-attach-dish
+      physically-attach-dish:
+        kind: action
+        action:
+          name: physically-attach-dish
+          type: physical_attachment
+          robot: g2
+          motions:
+            change:
+              kind: physical_attachment
+              arm: left_gripper
+              operation: attach
+              object: dish
+              link: ee
+        next:
+          success:
+          - add-dish-to-curobo
+      add-dish-to-curobo:
+        kind: action
+        action:
+          name: add-dish-to-curobo
+          type: curobo_attachment
+          robot: g2
+          motions:
+            change:
+              kind: curobo_attachment
+              solver_profile: left_curobo
+              operation: attach
+              object: dish
 ```
 
 The object name is resolved only through the locked Scenario alias map. A
@@ -583,40 +614,59 @@ scenario:
         use: fluid://water
         emitters:
           fill_cup:
-            bind: {entity: faucet}
-            position_m: [0.0, 0.0, 0.8]
-            direction: [0.0, 0.0, -1.0]
+            bind:
+              entity: faucet
+            position_m:
+            - 0.0
+            - 0.0
+            - 0.8
+            direction:
+            - 0.0
+            - 0.0
+            - -1.0
             flow:
               rate_ml_s: 40.0
               speed_m_s: 0.35
               spread_radius_m: 0.006
               spray_half_angle_deg: 6.0
-            limit: {volume_ml: 24.0}
-            trigger: {mode: manual}
+            limit:
+              volume_ml: 24.0
+            trigger:
+              mode: manual
             enabled: false
             seed: 23
   behavior:
     task:
-      - name: fill-cup
-        type: fill
-        robot: mobile_manipulator
-        motions:
-          pre_fill: null
-          fill:
-            kind: pose
-            arm: left_curobo
-            solver_profile: left_curobo
-            target:
-              name: world_to_ee
-              pose: {source: inline, frame: world, data: [...]}
-              trans: []
-          dispense:
-            kind: fluid
-            verification: visual_only
-            renderer: particle_emitter
-            fluid: water
-            emitter: fill_cup
-          retreat: null
+      schema: mission-blueprint/3
+      name: mission
+      entry: fill-cup
+      fill-cup:
+        kind: action
+        action:
+          name: fill-cup
+          type: fill
+          robot: mobile_manipulator
+          motions:
+            pre_fill: null
+            fill:
+              kind: pose
+              arm: left_curobo
+              solver_profile: left_curobo
+              target:
+                name: world_to_ee
+                pose:
+                  source: inline
+                  frame: world
+                  data:
+                  - '...'
+                trans: []
+            dispense:
+              kind: fluid
+              verification: visual_only
+              renderer: particle_emitter
+              fluid: water
+              emitter: fill_cup
+            retreat: null
 ```
 
 The FluidMotion effect fields are flat siblings of `kind`; there is no `effect`

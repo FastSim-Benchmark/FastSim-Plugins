@@ -1,0 +1,83 @@
+scenario:
+  behavior:
+    task:
+      schema: mission-blueprint/3
+      name: monitored-motion
+      entry: begin
+      limits:
+        timeout_s: 30
+        max_parallel: 2
+        max_activations: 20
+      begin:
+        kind: success
+        next:
+          success:
+          - move
+          - target
+      move:
+        kind: motion
+        robot: robot_a
+        motion:
+          kind: joints
+          arm: arm
+          joints:
+            joint1: 0.2
+        ready_after:
+        - target
+        next:
+          success:
+          - node: complete
+            input: execution
+      target:
+        kind: evaluation
+        metric_id: joint_at_target
+        mode: await
+        timeout_s: 20
+        stop_when:
+          node: move
+          event: settled
+          boundary: logical_completion
+        next:
+          success:
+          - node: complete
+            input: assessment
+      complete:
+        kind: join
+        mode: and
+        fork:
+          node: begin
+          port: success
+        inputs:
+        - execution
+        - assessment
+        next:
+          failure:
+          - failed
+      failed:
+        kind: fail
+        code: STAGE_FAILED
+        message: Execution or assessment failed
+  evaluation:
+    schema: mission-evaluation/2
+    metrics:
+      joint_at_target:
+        kind: joint_error
+        entity_id: robots.robot_a
+        joint_id: joint1
+        target: 0.2
+        unit: rad
+        tolerance: 0.01
+        score:
+          kind: linear
+          full_at: 0
+          zero_at: 0.1
+    report:
+      boundary: execution_end
+      metrics:
+      - joint_at_target
+      aggregate:
+        weights:
+          joint_at_target: 1
+        require_pass:
+        - joint_at_target
+        missing: error

@@ -27,9 +27,9 @@ async def main():
     workspace.mkdir()
     runs.mkdir()
     children = [f"work_{index}" for index in range(130)]
-    definition = {"schema": "mission-blueprint/1", "name": "paging-acceptance", "entry": "main",
-        "nodes": {"main": {"kind": "sequence", "children": children},
-            **{node: {"kind": "success"} for node in children}}}
+    definition = {"schema": "mission-blueprint/3", "name": "paging-acceptance", "entry": "main",
+        "main": {"kind": "sequence", "children": children},
+            **{node: {"kind": "success"} for node in children}}
     graph = compile_blueprint(definition)
     identity = ControlIdentity("paging-run", "mission", "a" * 64, graph.digest, "paging-execution")
     ready = asyncio.Event()

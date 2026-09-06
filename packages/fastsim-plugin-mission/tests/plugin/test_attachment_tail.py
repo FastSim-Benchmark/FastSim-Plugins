@@ -21,6 +21,7 @@ from fastsim.api.scene_command import (
 )
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginContractError
+from fastsim_plugin_mission_test_support.graphs import execute_action_recipes, serial_task
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission import PLUGIN_ID, PLUGIN_VERSION
@@ -724,7 +725,7 @@ def test_attachment_settled_event_precedes_standalone_motion_completion() -> Non
         admitted = admit_behavior_task(
             freeze(
                 {
-                    "task": [
+                    "task": serial_task([
                         {
                             "name": "physical-detach",
                             "type": "physical_attachment",
@@ -738,14 +739,14 @@ def test_attachment_settled_event_precedes_standalone_motion_completion() -> Non
                                 }
                             },
                         }
-                    ]
+                    ])
                 }
             ),
             task_name="mission",
         )
         assert isinstance(admitted, Ok)
 
-        summary = await plugin._execute_task(admitted.value, SimpleNamespace())
+        summary = await execute_action_recipes(plugin, admitted.value)
 
         assert summary.motion_count == 1
         topics = [topic for topic, _payload in events.events]
@@ -789,7 +790,7 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
         admitted = admit_behavior_task(
             freeze(
                 {
-                    "task": [
+                    "task": serial_task([
                         {
                             "name": "acquire",
                             "type": "acquire",
@@ -824,7 +825,7 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
                             "robot": "arm",
                             "motions": {"move": pose_motion()},
                         },
-                    ]
+                    ])
                 }
             ),
             task_name="mission",
@@ -857,7 +858,7 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
             )
 
         plugin._submit_captured_motion = submit
-        summary = await plugin._execute_task(admitted.value, SimpleNamespace())
+        summary = await execute_action_recipes(plugin, admitted.value)
 
         assert summary.motion_count == 4
         assert submitted == ["grasp", "close", "move"]

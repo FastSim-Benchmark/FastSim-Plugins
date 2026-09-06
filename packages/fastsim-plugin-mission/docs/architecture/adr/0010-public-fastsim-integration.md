@@ -1,6 +1,7 @@
 # ADR 0010: public FastSim integration
 
 - Status: Accepted
+- Task syntax superseded by [Mission Blueprint /3](../../design/blueprint.md).
 - Date: 2026-08-24
 - Supersedes the public interface and naming decisions in ADRs 0003, 0004,
   0006, 0007, and 0009 where they conflict with this decision.

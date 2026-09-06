@@ -1,40 +1,55 @@
 schema: fastsim/2
 name: mission-minimal-pybullet
 backend: pybullet
-
 runtime:
   physics_hz: 240
   control_hz: 240
   seed: 17
-
 scenario:
   scene:
     robots:
       arm:
         use: robot://fastsim/minimal-arm
         pose:
-          xyz_m: [0.0, 0.0, 0.0]
-          quat_xyzw: [0.0, 0.0, 0.0, 1.0]
-        scale: [1.0, 1.0, 1.0]
+          xyz_m:
+          - 0.0
+          - 0.0
+          - 0.0
+          quat_xyzw:
+          - 0.0
+          - 0.0
+          - 0.0
+          - 1.0
+        scale:
+        - 1.0
+        - 1.0
+        - 1.0
         initial_state:
           joints:
-            joint1: {position: 0.0, velocity: 0.0}
+            joint1:
+              position: 0.0
+              velocity: 0.0
   behavior:
     task:
-      - name: rotate-arm
-        type: move_to_joint_state
-        robot: arm
-        motions:
-          move:
-            kind: joints
-            arm: arm
-            joints:
-              joint1: 0.75
-
+      schema: mission-blueprint/3
+      name: mission-minimal-pybullet
+      entry: rotate-arm
+      rotate-arm:
+        kind: action
+        action:
+          name: rotate-arm
+          type: move_to_joint_state
+          robot: arm
+          motions:
+            move:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.75
 control:
   default_robot: arm
-  precedence: [mission]
-
+  precedence:
+  - mission
 plugins:
   mission:
     use: plugin://fastsim/mission
