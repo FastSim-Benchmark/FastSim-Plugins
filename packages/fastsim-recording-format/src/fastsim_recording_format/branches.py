@@ -256,9 +256,15 @@ def _nonnegative_int(value: Any, label: str) -> int:
 
 
 def _nonnegative_float(value: Any, label: str) -> float:
-    if type(value) not in {int, float} or not math.isfinite(float(value)) or float(value) < 0.0:
+    if type(value) not in {int, float}:
         raise FSRFormatError(f"{label} is invalid")
-    return float(value)
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise FSRFormatError(f"{label} is invalid") from exc
+    if not math.isfinite(result) or result < 0.0:
+        raise FSRFormatError(f"{label} is invalid")
+    return result
 
 
 __all__ = ("FSRBranchSegment", "FSRTerminalBranch", "resolve_terminal_branch")

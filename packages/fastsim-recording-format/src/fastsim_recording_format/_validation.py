@@ -36,7 +36,10 @@ def require_int(value: object, *, field: str, minimum: int = 0, maximum: int = (
 def require_float(value: object, *, field: str, minimum: float = 0.0) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise FSRFormatError(f"{field} must be a finite number")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise FSRFormatError(f"{field} must be a finite number") from exc
     if not math.isfinite(result) or result < minimum:
         raise FSRFormatError(f"{field} must be finite and >= {minimum}")
     return result
