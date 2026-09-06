@@ -590,7 +590,10 @@ def _float_tuple(value: object, width: int, label: str, *, list_ok: bool = False
         raise FSRCodecError(f"render-state {label} must be an exact sequence")
     if len(value) != width:
         raise FSRCodecError(f"render-state {label} has the wrong width")
-    result = tuple(float(item) for item in value if type(item) in {int, float})
+    try:
+        result = tuple(float(item) for item in value if type(item) in {int, float})
+    except OverflowError as error:
+        raise FSRCodecError(f"render-state {label} must contain finite exact numbers") from error
     if len(result) != width or any(not math.isfinite(item) for item in result):
         raise FSRCodecError(f"render-state {label} must contain finite exact numbers")
     return result
@@ -621,7 +624,10 @@ def _nonnegative_int(value: object, label: str) -> int:
 def _nonnegative_float(value: object, label: str) -> float:
     if type(value) not in {int, float}:
         raise FSRCodecError(f"render-state {label} must be a finite non-negative number")
-    result = float(cast(int | float, value))
+    try:
+        result = float(cast(int | float, value))
+    except OverflowError as error:
+        raise FSRCodecError(f"render-state {label} must be a finite non-negative number") from error
     if not math.isfinite(result) or result < 0.0:
         raise FSRCodecError(f"render-state {label} must be a finite non-negative number")
     return result
