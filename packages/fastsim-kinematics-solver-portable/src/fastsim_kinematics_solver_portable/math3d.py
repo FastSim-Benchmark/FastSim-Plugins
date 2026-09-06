@@ -113,9 +113,12 @@ def orientation_residual_xyzw(
     quaternion /= np.linalg.norm(quaternion)
     if quaternion[3] < 0.0:
         quaternion = -quaternion
-    vector_norm = float(np.linalg.norm(quaternion[:3]))
+    vector_norm = math.hypot(*quaternion[:3])
     if vector_norm < 1e-14:
-        return np.zeros(3, dtype=np.float64)
+        # atan2(|v|, w) / |v| tends to 1 for a unit quaternion near
+        # identity. Preserve nonzero rotations, including subnormal vectors;
+        # replacing them with zero can falsely satisfy a tighter IK tolerance.
+        return quaternion[:3] * 2.0
     angle = 2.0 * math.atan2(vector_norm, float(quaternion[3]))
     return quaternion[:3] * (angle / vector_norm)
 

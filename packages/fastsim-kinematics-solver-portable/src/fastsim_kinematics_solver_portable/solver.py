@@ -241,8 +241,8 @@ class PortableKinematicsSolver:
                 achieved_pose = _pose_from_transform(request.base_frame_id, evaluation.transform)
                 position_error = target_position - evaluation.transform[:3, 3]
                 orientation_error = orientation_residual_xyzw(request.target.quat_xyzw, achieved_pose.quat_xyzw)
-                last_position_residual = float(np.linalg.norm(position_error))
-                last_orientation_residual = float(np.linalg.norm(orientation_error))
+                last_position_residual = math.hypot(*position_error)
+                last_orientation_residual = math.hypot(*orientation_error)
                 if (
                     last_position_residual <= request.position_tolerance_m
                     and last_orientation_residual <= request.orientation_tolerance_rad
@@ -426,7 +426,9 @@ class PortableKinematicsSolver:
                 orientation_residual_xyzw(target_quaternion, current_pose.quat_xyzw),
             )
         )
-        current_cost = float(np.linalg.norm(weights * current_error))
+        # Squaring a representable tiny residual can underflow to zero and
+        # make every improving line-search candidate appear equally good.
+        current_cost = math.hypot(*(weights * current_error))
         best = positions.copy()
         best_cost = current_cost
         for scale in (1.0, 0.5, 0.25, 0.125):
@@ -439,7 +441,7 @@ class PortableKinematicsSolver:
                     orientation_residual_xyzw(target_quaternion, pose.quat_xyzw),
                 )
             )
-            cost = float(np.linalg.norm(weights * error))
+            cost = math.hypot(*(weights * error))
             if cost < best_cost:
                 best = candidate
                 best_cost = cost
