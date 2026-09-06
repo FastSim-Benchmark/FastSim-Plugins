@@ -191,7 +191,9 @@ scale 事实仍作为 admission 一致性检查；无需新增导航 scale 或 b
 修改 FastSim、UniRoboSim、solver 或 YAML 契约。
 
 Mission 把这些不可变值推入选中的 `fastsim_navigation` session，并调用 Hybrid A*
-规划器。返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
+规划器。cells、frame、分辨率和原点完全相同时复用已有 native 地图与 planner，但请求使用
+新捕获的 map revision；内容或坐标定义改变时才重建 native 地图。
+返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
 压缩成一个 base-joint target。Mission 固定的参考轨迹平移上限 `5.0 m/s`、偏航角速度
 上限 `3.0 rad/s` 与 `motion_duration_s` 共同确定最小间隔；Mission 从公共 target
 descriptor 读取 `max_command_rate_hz`，并在内部把间隔向上取整为 cadence 的整数倍，
@@ -228,6 +230,16 @@ revision。黑色表示 lethal obstacle occupancy；青色轮廓是沿路径抽�
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
 （常见 Linux 环境中 `<tempdir>` 为 `/tmp`）。debug 在 `C1` capture 之前完成，不占用
 fresh `C1`/`C2` handoff window；写图仍是无配置开关的强制、原子证据步骤。
+
+导航尝试在成功与失败路径都分别报告 `world_build_ms`、`solver_plan_ms` 和
+`debug_write_ms`。`solver_plan_ms` 测量 retained solver job 的墙钟时间（包含 costmap
+应用、planner 调用及线程交接），在 debug 序列化前停止计时，并非纯 CPU/GPU 计算时间。
+导航适配层在 `NavigationPath.diagnostics` 或 `NavigationError.diagnostics` 中保留原生
+`PlannerDiagnostics`：`total_time_ms`、`search_time_ms`、`obstacle_heuristic_time_ms`、
+`kinematic_heuristic_time_ms`、`collision_check_time_ms`、`analytic_expansion_time_ms`、
+`smoothing_time_ms`，以及缓存命中状态、节点/碰撞/路径计数。原生分项保留毫秒单位，且可能
+互相包含，不应与 Mission 墙钟总耗时相加。原生字段缺失时不输出该字段，不伪造零值。
+这些原生字段属于 solver 返回值的 diagnostics，不是新增的 Mission 事件字段。
 
 ## 带 profile 的 cuRobo 手臂对齐
 

@@ -232,7 +232,10 @@ admission consistency check; no navigation scale or bounds field is added.
 These policies do not change the FastSim, UniRoboSim, solver, or YAML contracts.
 
 Mission pushes those immutable values into the selected `fastsim_navigation`
-session and calls its Hybrid A* planner. The returned `NavigationPath` becomes a
+session and calls its Hybrid A* planner. Identical cells, frame, resolution and
+origin reuse the existing native map and planner; a new capture revision still
+becomes the request's current map revision. Any content or coordinate change
+rebuilds the native map. The returned `NavigationPath` becomes a
 time-parameterized, multi-frame `ControlTrack`; it is not collapsed into one
 base-joint target. The fixed Mission reference-track limits of `5.0 m/s`
 translation and `3.0 rad/s` yaw, together with `motion_duration_s`, establish a
@@ -281,6 +284,19 @@ the costmap origin, resolution, width, and height. The path is
 (`/tmp/fastsim-navigation-debug/...` on a typical Linux host). Debug completes
 before the `C1` capture, outside the fresh `C1`/`C2` handoff window, and remains a
 mandatory atomic evidence step with no configuration switch.
+
+Navigation attempt timings separate `world_build_ms`, `solver_plan_ms`, and
+`debug_write_ms` on both success and failure. `solver_plan_ms` measures wall time
+around the retained solver job (including costmap application, planner invocation,
+and thread handoff), stopping before debug serialization; it is not pure CPU/GPU
+compute time. The navigation adapter preserves native `PlannerDiagnostics` in
+`NavigationPath.diagnostics` or `NavigationError.diagnostics`: `total_time_ms`,
+`search_time_ms`, `obstacle_heuristic_time_ms`, `kinematic_heuristic_time_ms`,
+`collision_check_time_ms`, `analytic_expansion_time_ms`, `smoothing_time_ms`,
+cache-hit status, and node/collision/path counters. Native phase timings retain
+their millisecond units and may overlap; do not add them to Mission wall-time
+totals. Missing native fields are omitted, not reported as zero. These native
+fields are solver-result diagnostics, not additional Mission event fields.
 
 ## Profiled cuRobo arm alignment
 

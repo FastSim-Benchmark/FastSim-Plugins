@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import ClassVar
+
+import pytest
 
 from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation import (
     FastSimNavigationBackend,
@@ -75,7 +78,7 @@ class FakePlanner:
         directions=(),
         diagnostics=SimpleNamespace(
             expanded_nodes=8,
-            planning_time_seconds=0.01,
+            total_time_ms=10.0,
         ),
     )
 
@@ -264,6 +267,89 @@ def test_plan_path_success_returns_public_values() -> None:
             assert path.diagnostics["expanded_nodes"] == 8
         case Err(error):
             raise AssertionError(error)
+
+
+@pytest.mark.parametrize("status", ["SUCCESS", "NO_PATH", "TIMEOUT"])
+def test_native_diagnostics_preserve_phase_units_counts_and_cache_hits(monkeypatch, status) -> None:
+    diagnostics = {
+        "obstacle_heuristic_cache_hit": True,
+        "total_time_ms": 10.0,
+        "search_time_ms": 7.0,
+        "obstacle_heuristic_time_ms": 1.0,
+        "kinematic_heuristic_time_ms": 0.5,
+        "collision_check_time_ms": 2.0,
+        "analytic_expansion_time_ms": 0.25,
+        "smoothing_time_ms": 0.75,
+        "expanded_nodes": 8,
+        "generated_nodes": 20,
+        "collision_checks": 30,
+        "path_length": 1.5,
+        "reverse_count": 0,
+        "direction_switch_count": 1,
+        "in_place_rotation_count": 2,
+    }
+    monkeypatch.setattr(FakePlanner, "result", SimpleNamespace(**{
+        **vars(FakePlanner.result),
+        "status": SimpleNamespace(name=status),
+        "diagnostics": SimpleNamespace(**diagnostics, unrelated_internal_field="not exported"),
+    }))
+    backend = make_backend()
+    frame = FrameId.world()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    result = backend.plan_path(make_request(frame))
+    if status == "SUCCESS":
+        assert isinstance(result, Ok)
+        actual = result.value.diagnostics
+    else:
+        assert isinstance(result, Err)
+        assert result.error.backend_status == status
+        actual = result.error.diagnostics
+    assert actual == diagnostics
+    assert type(actual["obstacle_heuristic_cache_hit"]) is bool
+    assert type(actual["collision_checks"]) is int
+
+
+@pytest.mark.parametrize("result", [SimpleNamespace(), SimpleNamespace(diagnostics=None)])
+def test_absent_native_diagnostics_do_not_fabricate_zero_timings(result) -> None:
+    assert FastSimNavigationBackend._diagnostics(result) == {}
+
+
+def test_identical_costmap_reuses_planner_and_cells_but_advances_request_revision():
+    backend = make_backend()
+    assert backend.build() == Ok(None)
+    frame = FrameId.world()
+    costmap = make_costmap(frame)
+    assert backend.update_costmap(costmap) == Ok(None)
+    planner = backend._planner
+
+    def forbidden_cells(_cells):
+        raise AssertionError("unchanged map must not be converted again")
+
+    backend._cells_factory = forbidden_cells
+    updated = replace(costmap, revision=8)
+    assert backend.update_costmap(updated) == Ok(None)
+    assert backend._planner is planner and backend._costmap is updated
+    assert backend._native_request(make_request(frame)).map_revision == 8
+    backend.close()
+
+
+@pytest.mark.parametrize("change", ["cell", "resolution", "origin_x", "origin_y", "frame"])
+def test_changed_costmap_rebuilds_planner(change):
+    backend = make_backend()
+    assert backend.build() == Ok(None)
+    costmap = make_costmap(FrameId.world())
+    assert backend.update_costmap(costmap) == Ok(None)
+    planner = backend._planner
+    if change == "cell":
+        updated = replace(costmap, cells=((255, *costmap.cells[0][1:]), *costmap.cells[1:]))
+    elif change == "frame":
+        updated = replace(costmap, frame_id=FrameId("map.other"))
+    else:
+        updated = replace(costmap, **{change: 0.2})
+    assert backend.update_costmap(updated) == Ok(None)
+    assert backend._planner is not planner
+    backend.close()
 
 
 def test_invalid_costmap_is_an_err() -> None:

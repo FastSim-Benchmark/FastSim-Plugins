@@ -2954,6 +2954,7 @@ def test_navigation_debug_cancellation_drains_thread_before_solver_close(
 )
 def test_navigation_solver_failure_is_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     failure: str,
     message: str,
 ) -> None:
@@ -2970,6 +2971,28 @@ def test_navigation_solver_failure_is_fail_closed(
         lifecycle = _Lifecycle()
         binding = _binding(config=_config())
         plugin = plugin_factory().create(binding)
+        # Advance only the Mission-local clock at phase boundaries, without
+        # changing asyncio's real clock or relying on slow I/O or sleeps.
+        clock_ns = 0
+        monkeypatch.setattr(mission_module, "time", SimpleNamespace(monotonic_ns=lambda: clock_ns))
+        monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
+        plan_outcome = plugin._plan_navigation_outcome
+        write_debug = plugin._write_navigation_debug
+
+        def timed_plan(*args):
+            nonlocal clock_ns
+            result = plan_outcome(*args)
+            clock_ns += 5_000_000
+            return result
+
+        def timed_debug(*args):
+            nonlocal clock_ns
+            result = write_debug(*args)
+            clock_ns += 40_000_000
+            return result
+
+        monkeypatch.setattr(plugin, "_plan_navigation_outcome", timed_plan)
+        monkeypatch.setattr(plugin, "_write_navigation_debug", timed_debug)
         await plugin.prepare(
             PluginRuntimeContext(
                 _RUN_ID,
@@ -3000,6 +3023,8 @@ def test_navigation_solver_failure_is_fail_closed(
         assert len(failed_debug) == 1
         assert failed_debug[0]["stage"] == "planning_failed"
         assert failed_debug[0]["final"] is False
+        assert failed_debug[0]["solver_plan_ms"] == 5.0
+        assert failed_debug[0]["debug_write_ms"] == 40.0
         assert Path(failed_debug[0]["output_path"]).is_file()
         assert live.closed is True
         assert solver.closed is True

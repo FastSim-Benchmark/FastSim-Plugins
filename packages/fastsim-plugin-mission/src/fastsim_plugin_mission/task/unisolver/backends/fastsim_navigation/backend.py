@@ -292,6 +292,16 @@ class FastSimNavigationBackend:
                     NavigationErrorCode.BACKEND_FAILURE,
                     "native bindings were lost after build",
                 )
+            current = self._costmap
+            if current is not None and self._planner is not None and (
+                current.frame_id == costmap.frame_id
+                and current.resolution == costmap.resolution
+                and current.origin_x == costmap.origin_x and current.origin_y == costmap.origin_y
+                and current.cells == costmap.cells
+            ):
+                # Advance request evidence without reallocating an identical map/planner.
+                self._costmap = costmap
+                return Ok(None)
             try:
                 cells = self._cells_factory(costmap.cells)
                 native_costmap = bindings.Costmap(
@@ -733,12 +743,21 @@ class FastSimNavigationBackend:
     def _diagnostics(result: Any) -> dict[str, Any]:
         native = getattr(result, "diagnostics", None)
         names = (
+            "obstacle_heuristic_cache_hit",
+            "total_time_ms",
+            "search_time_ms",
+            "obstacle_heuristic_time_ms",
+            "kinematic_heuristic_time_ms",
+            "collision_check_time_ms",
+            "analytic_expansion_time_ms",
+            "smoothing_time_ms",
             "expanded_nodes",
             "generated_nodes",
-            "planning_time_seconds",
+            "collision_checks",
             "path_length",
             "reverse_count",
             "direction_switch_count",
+            "in_place_rotation_count",
         )
         return {
             name: getattr(native, name)

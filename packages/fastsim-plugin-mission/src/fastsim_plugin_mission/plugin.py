@@ -8015,6 +8015,7 @@ class MissionPlugin:
             request,
             on_cancel=partial(self._cancel_active_solver, solver_profile),
         )
+        solver_plan_ms = (time.monotonic_ns() - solver_started_ns) / 1_000_000.0
         if planning_error is not None:
             failed_path = NavigationPath(
                 poses=(),
@@ -8052,7 +8053,7 @@ class MissionPlugin:
                     ordinal=ordinal,
                     attempt=attempt,
                     world_build_ms=world_build_ms,
-                    solver_plan_ms=(time.monotonic_ns() - solver_started_ns) / 1_000_000.0,
+                    solver_plan_ms=solver_plan_ms,
                     debug_write_ms=(time.monotonic_ns() - debug_started_ns) / 1_000_000.0,
                 )
                 self._publish_navigation_debug(
@@ -8068,7 +8069,6 @@ class MissionPlugin:
             raise planning_error
         if path is None:
             raise AssertionError("successful Mission navigation planning outcome omitted its path")
-        solver_plan_ms = (time.monotonic_ns() - solver_started_ns) / 1_000_000.0
         if any(
             pose.frame_id != world.costmap.frame_id
             or not all(math.isfinite(value) for value in (pose.x, pose.y, pose.yaw))
