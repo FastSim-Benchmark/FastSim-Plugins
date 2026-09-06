@@ -45,6 +45,14 @@ completion. Files created before terminal cuts were recorded retain the previous
 behavior. The catalog keeps all manifests through `0.2.14` for existing locks, while
 new compilation selects `0.2.17`; all three supported binary minors remain under FSR v1.
 
+Render replay accepts independently sampled Record render/geometry trajectories.
+It validates geometry-only `render.state` records but skips them when building the
+executable render schedule; `render.state.cadence` accounting is not a render frame.
+Selected frames retain their original global record sequence and simulation clock,
+with contiguous executable schedule positions. Geometry-only recordings report that
+no executable render frames are available. Geometry records still count toward the
+loader's validation limits.
+
 ## Installation
 
 Python 3.11 and 3.12 are supported.

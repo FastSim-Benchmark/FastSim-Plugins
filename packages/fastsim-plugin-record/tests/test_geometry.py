@@ -252,7 +252,10 @@ def test_geometry_capture_writes_one_index_asset_and_dynamic_transform_query() -
 def test_render_state_translator_respects_independent_geometry_rate_and_generation() -> None:
     service = _TransformGeometryService()
     query = object()
-    translator = RenderStateTranslator(service, query, geometry_rate_hz=5.0)
+    translator = RenderStateTranslator(
+        service, query, render_state_enabled=True, render_state_rate_hz=30.0,
+        geometry_enabled=True, geometry_rate_hz=5.0,
+    )
 
     emissions = (
         translator(_render_envelope(1, 0.0)),

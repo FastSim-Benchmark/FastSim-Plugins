@@ -79,22 +79,34 @@ def load_render_state_schedule(
             ):
                 raise ReplayInputError("render.state tick and simulation time must increase within a generation")
         attributes = record.metadata.get("attributes")
-        if not isinstance(attributes, Mapping) or frozenset(attributes) != {
-            "audit_schema_version",
-            "estimated_size_bytes",
-        }:
+        required_attributes = {"audit_schema_version", "estimated_size_bytes"}
+        if not isinstance(attributes, Mapping) or not (
+            required_attributes <= attributes.keys() <= required_attributes | {"capture_sequence"}
+        ):
             raise ReplayInputError("render.state record has no exact audit attributes")
         if attributes.get("audit_schema_version") != RENDER_STATE_AUDIT_SCHEMA_ID:
             raise ReplayInputError("render.state record has an incompatible audit schema")
         estimated_size_bytes = attributes.get("estimated_size_bytes")
         if type(estimated_size_bytes) is not int or estimated_size_bytes < 1:
             raise ReplayInputError("render.state record has an invalid estimated_size_bytes")
+        capture_sequence = attributes.get("capture_sequence", ref.source_sequence)
+        if type(capture_sequence) is not int or capture_sequence < 1:
+            raise ReplayInputError("render.state record has an invalid capture_sequence")
         total_bytes += estimated_size_bytes
         if total_bytes > limits.max_bytes:
             raise ReplayInputError(f"render.state exceeds configured render.max_bytes={limits.max_bytes}")
+        previous_generation = ref.generation
+        previous_tick = ref.tick
+        previous_sim_time_s = ref.sim_time_s
+        # The existing FSR codec also carries geometry-only snapshots for Viewer.
+        # They consume source sequence and validation budget, but cannot be applied
+        # as an empty Core render frame. Original global provenance stays on each
+        # selected frame while executable schedule positions remain contiguous.
+        if not (state.articulations or state.rigids or state.particle_fluids):
+            continue
         frames.append(
             RecordedRenderStateFrame(
-                sequence=ref.source_sequence,
+                sequence=len(frames) + 1,
                 record_sequence=ref.record_sequence,
                 run_id=run_id,
                 generation=ref.generation,
@@ -105,11 +117,8 @@ def load_render_state_schedule(
                 schema_version=RENDER_STATE_AUDIT_SCHEMA_ID,
             )
         )
-        previous_generation = ref.generation
-        previous_tick = ref.tick
-        previous_sim_time_s = ref.sim_time_s
     if not frames:
-        raise ReplayInputError("render.state stream is present but contains no frames")
+        raise ReplayInputError("render.state stream is present but contains no executable render frames")
     return tuple(frames)
 
 

@@ -33,6 +33,11 @@ Record 0.3 的 RGB、内参、世界系平移、世界系四元数和共享标�
 Manifest 供既有 Lock 使用；目录还保留 `0.2.15`，新编译默认选择 `0.2.17`，三种
 binary minor 都属于 FSR v1。
 
+render 回放支持 Record 的 render/geometry 独立采样。构建可执行时间表时会验证并跳过
+只有 geometry 的 `render.state` 记录；`render.state.cadence` 仅作调度记账，不是 render
+帧。选中帧保留原始全局 record sequence 和仿真时钟，可执行时间表序号保持连续。只有
+geometry 的录制会明确报告没有可执行 render 帧；geometry 记录仍计入加载器的校验限额。
+
 ## 安装
 
 支持 Python 3.11 和 3.12。

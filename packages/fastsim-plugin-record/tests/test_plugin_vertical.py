@@ -186,6 +186,9 @@ def runtime_config(
     cameras: dict[str, object] | None = None,
     integrity: str = "structural",
     render_state: bool = False,
+    render_state_rate_hz: float = 30.0,
+    geometry: bool = False,
+    geometry_rate_hz: float = 30.0,
 ) -> dict[str, object]:
     return {
         "integrity": integrity,
@@ -196,7 +199,8 @@ def runtime_config(
             "control": True,
             "observations": {"mode": observation_mode, "include": {}},
             "cameras": {} if cameras is None else cameras,
-            "render_state": {"enabled": render_state, "rate_hz": 30.0},
+            "render_state": {"enabled": render_state, "rate_hz": render_state_rate_hz},
+            "geometry": {"enabled": geometry, "rate_hz": geometry_rate_hz},
         },
         "queues": {
             "critical": {"max_items": 64, "max_bytes": 8_388_608, "overload": "fail_run"},
@@ -214,6 +218,9 @@ def binding(
     cameras: dict[str, object] | None = None,
     integrity: str = "structural",
     render_state: bool = False,
+    render_state_rate_hz: float = 30.0,
+    geometry: bool = False,
+    geometry_rate_hz: float = 30.0,
 ) -> PluginBinding:
     return PluginBinding(
         instance="record",
@@ -236,6 +243,9 @@ def binding(
                 cameras=cameras,
                 integrity=integrity,
                 render_state=render_state,
+                render_state_rate_hz=render_state_rate_hz,
+                geometry=geometry,
+                geometry_rate_hz=geometry_rate_hz,
             )
         ),
     )
@@ -707,6 +717,10 @@ def harness(
     output_integrity: str = "structural",
     with_fluid: bool = False,
     with_render_state: bool = False,
+    render_state_rate_hz: float = 30.0,
+    with_geometry: bool = False,
+    geometry_rate_hz: float = 30.0,
+    geometry_service: object | None = None,
 ) -> Harness:
     lifecycle = FakeLifecycleService(
         (capture(LIFECYCLE_STREAM_ID, 1, 1, SOURCE_LIFECYCLE),),
@@ -732,13 +746,16 @@ def harness(
     )
     fluid = FakeSourceService("fastsim.fluid.audit@1") if with_fluid else None
     render_state = (
-        FakeSourceService("fastsim.render-state.capture@1") if with_render_state else None
+        FakeSourceService("fastsim.render-state.capture@1") if with_render_state or with_geometry else None
     )
     plugin_binding = binding(
         observation_mode=observation_mode,
         cameras=cameras,
         integrity=config_integrity,
         render_state=with_render_state,
+        render_state_rate_hz=render_state_rate_hz,
+        geometry=with_geometry,
+        geometry_rate_hz=geometry_rate_hz,
     )
     service_values: dict[str, object] = {
         "control.audit": control,
@@ -753,6 +770,8 @@ def harness(
         service_values["fluid.audit"] = fluid
     if render_state is not None:
         service_values["render.state.capture"] = render_state
+    if geometry_service is not None:
+        service_values["scene.geometry"] = geometry_service
     services = PluginServices(service_values)  # type: ignore[arg-type]
     context = PluginRuntimeContext("run-1", "b" * 64, plugin_binding, services)
     return Harness(

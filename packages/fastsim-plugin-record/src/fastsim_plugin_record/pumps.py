@@ -33,6 +33,8 @@ from .streams import (
     LIFECYCLE_STREAM_ID,
     OBSERVATION_NUMERIC_STREAM_ID,
     PLUGIN_EVENT_STREAM_ID,
+    RENDER_STATE_CADENCE_SCHEMA_ID,
+    RENDER_STATE_CADENCE_STREAM_ID,
     RENDER_STATE_STREAM_ID,
 )
 
@@ -507,28 +509,77 @@ class FluidTranslator:
         return PumpEmission(capture, SOURCE_FLUID, audit_sequence)
 
 
+class _SimulationTimeSchedule:
+    """Select the first callback on each deadline, without accumulating lateness."""
+
+    def __init__(self, *, enabled: bool, rate_hz: float) -> None:
+        if not math.isfinite(rate_hz) or rate_hz <= 0.0:
+            raise ValueError("capture rate_hz must be finite and positive")
+        self._enabled = enabled
+        self._period = 1.0 / rate_hz
+        self._generation: int | None = None
+        self._previous_time = 0.0
+        self._next_index = 1
+
+    def due(self, generation: int, sim_time: float) -> bool:
+        if not self._enabled:
+            return False
+        tolerance = max(1e-12, self._period * 1e-9, 4.0 * math.ulp(sim_time))
+        next_index = math.floor((sim_time + tolerance) / self._period) + 1
+        if generation != self._generation or sim_time < self._previous_time:
+            self._generation = generation
+            self._previous_time = sim_time
+            self._next_index = next_index
+            return True
+        if sim_time == self._previous_time:
+            return False
+        self._previous_time = sim_time
+        if sim_time + tolerance < self._next_index * self._period:
+            return False
+        # A forward jump yields one current sample. Missed history is unavailable;
+        # the next deadline stays on the original grid instead of drifting.
+        self._next_index = max(self._next_index + 1, next_index)
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class _EmptyRenderStateFrame:
+    articulations: tuple[object, ...] = ()
+    rigids: tuple[object, ...] = ()
+    particle_fluids: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _RenderStateCadence:
+    run_id: str
+    generation: int
+    sim_tick: int
+    sim_time_s: float
+    capture_sequence: int
+    reason: str = "not_due"
+    schema: str = RENDER_STATE_CADENCE_SCHEMA_ID
+
+
 class RenderStateTranslator:
-    """Retain render state while sampling geometry at its independent configured rate."""
+    """Select independently due payload portions from the shared Core capture source."""
 
     def __init__(
         self,
         geometry_service: object | None = None,
         geometry_query: object | None = None,
         *,
-        geometry_rate_hz: float | None = None,
+        render_state_enabled: bool,
+        render_state_rate_hz: float,
+        geometry_enabled: bool,
+        geometry_rate_hz: float,
     ) -> None:
+        if geometry_enabled and geometry_service is None:
+            raise ValueError("enabled geometry capture requires scene.geometry")
         self._geometry_service = geometry_service
         self._geometry_query = geometry_query
-        if geometry_rate_hz is not None and (
-            isinstance(geometry_rate_hz, bool)
-            or not isinstance(geometry_rate_hz, int | float)
-            or not math.isfinite(float(geometry_rate_hz))
-            or float(geometry_rate_hz) <= 0.0
-        ):
-            raise ValueError("geometry_rate_hz must be a finite positive number or None")
-        self._geometry_period_s = None if geometry_rate_hz is None else 1.0 / float(geometry_rate_hz)
-        self._geometry_generation: int | None = None
-        self._next_geometry_sim_time_s: float | None = None
+        self._render_schedule = _SimulationTimeSchedule(enabled=render_state_enabled, rate_hz=render_state_rate_hz)
+        self._geometry_schedule = _SimulationTimeSchedule(enabled=geometry_enabled, rate_hz=geometry_rate_hz)
+        self._stream_sequences: dict[str, int] = {}
 
     def __call__(self, value: object) -> PumpEmission:
         if isinstance(value, PumpEmission):
@@ -546,49 +597,51 @@ class RenderStateTranslator:
         schema_version = getattr(value, "schema_version", None)
         if schema_version != "fastsim-recorded-render-state/1":
             raise RuntimeError("render-state envelope has an incompatible schema_version")
-        estimated = _positive(
+        render_estimated = _positive(
             getattr(value, "estimated_size_bytes", None),
             "render-state estimated_size_bytes",
         )
+        render_due = self._render_schedule.due(generation, sim_time)
+        geometry_due = self._geometry_schedule.due(generation, sim_time)
+        estimated = render_estimated if render_due else 256
         geometry_transforms = None
-        if self._geometry_service is not None and self._geometry_sample_due(generation, sim_time):
+        if geometry_due:
+            assert self._geometry_service is not None
             geometry_transforms = self._geometry_service.transforms(self._geometry_query)  # type: ignore[attr-defined]
             estimated += len(geometry_transforms.transforms) * 96
+        stream_id = RENDER_STATE_STREAM_ID
+        if render_due or geometry_due:
+            payload = ImmutableEnvelope(
+                RenderStateCapture(value if render_due else _EmptyRenderStateFrame(), geometry_transforms)
+            )
+        else:
+            # Core has already assigned a global record sequence. Preserve it as
+            # accounting, without a duplicate sample, a required-stream gap, or a
+            # hole that would prevent terminal finalization.
+            stream_id = RENDER_STATE_CADENCE_STREAM_ID
+            payload = ImmutableEnvelope(
+                _RenderStateCadence(str(getattr(value, "run_id", "")), generation, tick, sim_time, source_sequence)
+            )
+        stream_sequence = self._stream_sequences.get(stream_id, 0) + 1
+        self._stream_sequences[stream_id] = stream_sequence
+        attributes = {
+            "audit_schema_version": schema_version,
+            "estimated_size_bytes": estimated,
+        }
+        if stream_sequence != source_sequence:
+            attributes["capture_sequence"] = source_sequence
         capture = CaptureItem(
-            stream_id=RENDER_STATE_STREAM_ID,
+            stream_id=stream_id,
             record_sequence=record_sequence,
-            source_sequence=source_sequence,
+            source_sequence=stream_sequence,
             generation=generation,
             tick=tick,
             sim_time_s=sim_time,
-            payload=ImmutableEnvelope(RenderStateCapture(value, geometry_transforms)),
+            payload=payload,
             estimated_size_bytes=estimated,
-            attributes={
-                "audit_schema_version": schema_version,
-                "estimated_size_bytes": estimated,
-            },
+            attributes=attributes,
         )
         return PumpEmission(capture, SOURCE_RENDER_STATE, source_sequence)
-
-    def _geometry_sample_due(self, generation: int, sim_time_s: float) -> bool:
-        period_s = self._geometry_period_s
-        if period_s is None:
-            return True
-        if self._geometry_generation != generation:
-            self._geometry_generation = generation
-            self._next_geometry_sim_time_s = sim_time_s + period_s
-            return True
-        next_sim_time_s = self._next_geometry_sim_time_s
-        if next_sim_time_s is None:
-            self._next_geometry_sim_time_s = sim_time_s + period_s
-            return True
-        if sim_time_s + 1e-12 >= next_sim_time_s:
-            elapsed_s = max(0.0, sim_time_s + 1e-12 - next_sim_time_s)
-            periods_elapsed = math.floor(elapsed_s / period_s) + 1
-            self._next_geometry_sim_time_s = next_sim_time_s + periods_elapsed * period_s
-            return True
-        return False
-
 
 @dataclass(frozen=True, slots=True)
 class SelectedObservationEnvelope:

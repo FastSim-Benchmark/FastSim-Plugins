@@ -38,6 +38,8 @@ RENDER_STATE_SCHEMA_ID = "fastsim-render-state-frame/1"
 RENDER_STATE_MEDIA_TYPE = "application/vnd.fastsim.render-state"
 RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v1"
 RENDER_STATE_KIND = "render.state"
+RENDER_STATE_CADENCE_STREAM_ID = "render.state.cadence"
+RENDER_STATE_CADENCE_SCHEMA_ID = "fastsim-render-state-cadence/1"
 
 CAMERA_RGB_SCHEMA_ID = "sensor.camera.rgb/1"
 CAMERA_INTRINSICS_SCHEMA_ID = "sensor.camera.intrinsics/1"
@@ -133,6 +135,16 @@ def render_state_stream() -> StreamSpec:
 
 def _render_state_payload(value: object) -> bytes:
     return encode_render_state_payload(value)
+
+
+def render_state_cadence_stream() -> StreamSpec:
+    """Account for Core callbacks where neither payload channel is due."""
+
+    return _critical_json_stream(
+        RENDER_STATE_CADENCE_STREAM_ID,
+        RENDER_STATE_CADENCE_SCHEMA_ID,
+        "application/vnd.fastsim.render-state-cadence+json",
+    )
 
 
 def numeric_observation_stream(*, required: bool) -> StreamSpec:
@@ -393,6 +405,8 @@ __all__ = (
     "OBSERVATION_NUMERIC_STREAM_ID",
     "PLUGIN_EVENT_STREAM_ID",
     "PNG_RGB_PAYLOAD_CODEC",
+    "RENDER_STATE_CADENCE_SCHEMA_ID",
+    "RENDER_STATE_CADENCE_STREAM_ID",
     "RENDER_STATE_KIND",
     "RENDER_STATE_MEDIA_TYPE",
     "RENDER_STATE_PAYLOAD_CODEC",
@@ -410,5 +424,6 @@ __all__ = (
     "numeric_observation_stream",
     "other_control_streams",
     "plugin_event_stream",
+    "render_state_cadence_stream",
     "render_state_stream",
 )

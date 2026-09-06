@@ -54,7 +54,7 @@ class EmbeddedAsset:
 
 @dataclass(frozen=True, slots=True)
 class RenderStateCapture:
-    """A render-state frame paired with an optional scene-geometry transform snapshot."""
+    """Fresh render entities and/or geometry; geometry-only frames have no entities."""
 
     frame: object
     geometry_transforms: object | None

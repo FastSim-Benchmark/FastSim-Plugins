@@ -133,6 +133,23 @@ visual catalog 时才回退到 collision 或 planning geometry。网格资源会
 写入几何资产集，流体粒子也不会进入这套几何数据。`enabled: false` 时不会读取 catalog、资源
 或查询几何 Transform。
 
+render-state 与 geometry 按各自的仿真时间频率独立采样。例如 render 30 Hz、geometry
+5 Hz 时，render 按 30 Hz 输出，geometry 每 0.2 秒查询一次；交换两个频率同样有效。
+共享 Core 订阅使用已启用通道的最高频率，各通道选择到期后的首个回调，处理浮点边界且
+不累积调度漂移。每个 generation 的首个回调会采集所有已启用通道；暂停不重复采样，向前
+跳时只采当前状态，向后跳时重新跟踪采样时限，并保留真实 generation 和时间戳。写入的
+reset 仍须符合现有 FSR generation/时钟约束。
+
+现有 `render.state` payload 只携带本次到期的部分：只有 geometry 时 render 实体列表为空，
+只有 render 时不附带 geometry；geometry 保留查询结果自身的时间戳和 generation。
+两路均未到期时，required 流 `render.state.cadence` 使用现有 portable JSON codec，记录
+`fastsim-render-state-cadence/1`、`reason: not_due` 和原始回调身份/时间，以保持全局序号
+及 terminal cut 完整。这是调度记账，不表示新样本或数据丢失。两个输出流各有连续的流内
+序号，与 Core 序号不同时才增加 `capture_sequence` 属性；普通 render-only 采样保留原有
+审计属性。FSR 容器和 render payload codec 无需修改。混合或 geometry-only 文件需要配套
+更新的 Replay/Viewer：Replay 忽略 cadence 记账，只应用包含 render 实体的记录；Viewer
+在两次实际 geometry 更新之间显示最近一次有效快照。
+
 下面是一份当前可执行的完整配置。它录制一个必需的关节通道，并让所有 lane 保持无损：
 
 ```yaml

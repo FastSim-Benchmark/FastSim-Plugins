@@ -54,6 +54,7 @@ from .streams import (
     fluid_emission_stream,
     lifecycle_stream,
     plugin_event_stream,
+    render_state_cadence_stream,
     render_state_stream,
 )
 from .worker import RecordWorker, WriterSummary
@@ -311,9 +312,10 @@ class RecordPlugin:
                         RenderStateTranslator(
                             geometry_service,
                             None if geometry_bundle is None else geometry_bundle.transform_query,
-                            geometry_rate_hz=(
-                                config.streams.geometry.rate_hz if config.streams.geometry.enabled else None
-                            ),
+                            render_state_enabled=config.streams.render_state.enabled,
+                            render_state_rate_hz=config.streams.render_state.rate_hz,
+                            geometry_enabled=config.streams.geometry.enabled,
+                            geometry_rate_hz=config.streams.geometry.rate_hz,
                         ),
                         capacity_items=critical_config.max_items,
                         max_item_bytes=None,
@@ -613,7 +615,7 @@ class RecordPlugin:
         if fluid_enabled:
             streams.append(fluid_emission_stream())
         if render_state_enabled:
-            streams.append(render_state_stream())
+            streams.extend((render_state_stream(), render_state_cadence_stream()))
         streams.extend(capture_plan.streams)
         return tuple(streams)
 

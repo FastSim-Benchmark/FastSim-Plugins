@@ -54,7 +54,8 @@ Record produces only the primary FSR artifact; derived video, evaluation, and up
 workers consume the committed artifact outside simulation and Record threads.
 
 Record can also capture an optional `render.state` trajectory at a bounded configured
-rate. Disabled runs pay no render-state participant or per-tick capture cost. Enabled
+rate. Runs with both render-state and geometry disabled pay no render-state participant
+or per-tick capture cost. Enabled
 runs retain poses and velocities plus packed float32 particle positions for later
 camera-only Replay, and the writer compresses that state with zlib level 1.
 
@@ -140,8 +141,8 @@ plugins:
 
 Enable the optional `render.state` trajectory when the recording will later be used
 for camera-only rendering. The capture rate is selected before Core reads backend
-state or allocates a global record sequence. Disabled runs therefore create no
-render-state subscription or per-tick capture work.
+state or allocates a global record sequence. Runs with both render-state and geometry
+disabled create no render-state subscription or per-tick capture work.
 
 ```yaml
 plugins:
@@ -189,6 +190,32 @@ of the `render_state` rate when both streams are enabled. Static
 geometry is not repeated per frame, materials are excluded, and particle-fluid
 particles never enter this geometry asset set. When `enabled` remains `false`, there
 is no catalog/resource read and no geometry Transform query.
+
+Render-state and geometry use independent simulation-time schedules. For example,
+`render_state: {enabled: true, rate_hz: 30}` with
+`geometry: {enabled: true, rate_hz: 5}` records render entities at 30 Hz and queries
+geometry at 5 Hz; reversing the rates also works. The shared Core subscription runs
+at the highest enabled rate. Each channel selects the first callback on or after its
+own clock deadline, with floating-point tolerance and no accumulated deadline drift.
+The first callback of a generation samples every enabled channel. Paused time does
+not duplicate samples; forward jumps capture only current state, and backward time
+restarts deadline tracking while preserving the source generation and timestamps.
+Valid recorded resets must still satisfy the existing FSR generation/clock contract.
+
+The existing `render.state` payload carries only freshly selected portions:
+geometry-only records have empty render entity lists, and render-only records omit
+geometry transforms. Geometry retains the snapshot service's own timestamp and
+generation. If neither channel is due, the required `render.state.cadence` stream
+records a small `fastsim-render-state-cadence/1` portable JSON item with
+`reason: not_due` and the original callback identity/time. This preserves global
+sequence and terminal-cut accounting without claiming a new sample or data loss.
+The two output streams have separate contiguous source sequences; record attribute
+`capture_sequence` retains the original Core sequence when it differs from the stream
+sequence. Ordinary render-only sampling keeps its existing audit attributes. No FSR
+container or render payload codec change is required. Mixed or geometry-only files
+require readers with the corresponding Replay/Viewer support: Replay ignores cadence
+accounting and applies only records containing render entities; Viewer retains the
+latest actual geometry snapshot between updates.
 
 The following is a currently executable configuration. It records one required joint
 channel and keeps all lanes lossless:

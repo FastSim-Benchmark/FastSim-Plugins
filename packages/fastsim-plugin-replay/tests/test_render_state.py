@@ -185,6 +185,53 @@ def test_core_projection_retains_pose_twist_and_particle_f32(tmp_path: Path) -> 
     assert fluid.positions_f32le == struct.pack("<3f", 0.1, 0.2, 0.3)
 
 
+def _geometry_frame(index: int) -> object:
+    return SimpleNamespace(
+        frame=SimpleNamespace(articulations=(), rigids=(), particle_fluids=()),
+        geometry_transforms=SimpleNamespace(
+            run_id="source-run",
+            generation=1,
+            sim_tick=index,
+            sim_time_s=index / 30.0,
+            sequence=index,
+            world_frame_id="world",
+            transform_revision=1,
+            transforms=(),
+        ),
+    )
+
+
+def test_loader_skips_geometry_only_frames_and_keeps_original_record_provenance(tmp_path: Path) -> None:
+    path = write_recording(
+        tmp_path / "mixed-cadence.fsr",
+        render_state_frames=(_frame(1), _geometry_frame(2), _frame(3), _geometry_frame(4)),
+    )
+    with ReplayReader.open(path) as reader:
+        source_records = tuple(reader.iter_records("render.state"))
+        schedule = load_render_state_schedule(reader, _limits())
+
+    assert [frame.sequence for frame in schedule] == [1, 2]
+    assert [frame.record_sequence for frame in schedule] == [source_records[i].ref.record_sequence for i in (0, 2)]
+    assert [frame.sim_tick for frame in schedule] == [1, 3]
+    assert [frame.sim_time_s for frame in schedule] == pytest.approx([1 / 30, 3 / 30])
+    assert all(to_core_render_state_envelope(frame).articulations for frame in schedule)
+
+
+def test_geometry_only_recording_reports_no_executable_render_frames(tmp_path: Path) -> None:
+    path = write_recording(tmp_path / "geometry.fsr", render_state_frames=(_geometry_frame(1),))
+    with ReplayReader.open(path) as reader, pytest.raises(ReplayInputError, match="no executable render frames"):
+        load_render_state_schedule(reader, _limits())
+
+
+def test_geometry_only_frames_still_consume_loader_validation_budget(tmp_path: Path) -> None:
+    path = write_recording(
+        tmp_path / "bounded-mixed.fsr",
+        render_state_frames=(_frame(1), _geometry_frame(2)),
+    )
+    with ReplayReader.open(path) as reader, pytest.raises(ReplayInputError, match="render.max_frames=1"):
+        load_render_state_schedule(reader, _limits(max_frames=1))
+
+
 @pytest.mark.asyncio
 async def test_render_plugin_applies_states_as_fast_without_control(tmp_path: Path) -> None:
     path = write_recording(
