@@ -46,8 +46,8 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     WorldCollisionSphere,
     WorldMeshProjection,
     WorldPose,
+    _OrientedSurfaceCache,
     collision_sphere_set_sha256,
-    oriented_triangle_surfaces_within_tolerance,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import (
     CuroboBindings,
@@ -121,6 +121,7 @@ from fastsim_plugin_mission.task.unisolver.core.geometry import (
     Sphere,
     TriangleMesh,
 )
+from fastsim_plugin_mission.task.unisolver.core.math import rotate_vector
 from fastsim_plugin_mission.task.unisolver.core.models import (
     JointState,
     Pose,
@@ -310,6 +311,19 @@ def _loaded_faces(value: object, vertex_count: int, label: str) -> tuple[tuple[i
             raise ConfigurationError(f"cuRobo loaded {label} faces contain invalid vertex indices")
         faces.append(triangle)
     return tuple(faces)
+
+
+def _loaded_world_vertices(
+    vertices: tuple[tuple[float, float, float], ...], transform: Transform,
+) -> tuple[tuple[float, float, float], ...]:
+    """Project validated readback points without composing unused orientations."""
+
+    origin = transform.position
+    return tuple(
+        (origin[0] + rotated[0], origin[1] + rotated[1], origin[2] + rotated[2])
+        for vertex in vertices
+        for rotated in (rotate_vector(transform.quaternion, vertex),)
+    )
 
 
 def _loaded_cuboid_mesh(
@@ -1137,6 +1151,7 @@ class CuroboBackend:
         ] | None = None
         self._world_materializer: tuple[CuroboBindings, CuroboWorldMaterializer] | None = None
         self._motion_pose_materialization: tuple[int, CuroboWorldMaterialization] | None = None
+        self._loaded_surface_cache = _OrientedSurfaceCache()
         self._lock = RLock()
 
     @property
@@ -1278,6 +1293,7 @@ class CuroboBackend:
 
     def close(self) -> None:
         with self._lock:
+            self._loaded_surface_cache.clear()
             self._materialization_cache = None
             self._world_materializer = None
             self._motion_pose_materialization = None
@@ -2539,8 +2555,8 @@ class CuroboBackend:
                 f"cuRobo {kind} world attestation failed: missing={missing!r}, unexpected={unexpected!r}"
             )
 
-    @staticmethod
     def _loaded_alignment_obstacles(
+        self,
         bindings: CuroboBindings,
         solver: Any,
         materialized: CuroboWorldMaterialization,
@@ -2661,7 +2677,8 @@ class CuroboBackend:
                 mesh_sha256 = expected.mesh_sha256
             expected_vertices = tuple((vertex[0], vertex[1], vertex[2]) for vertex in expected.vertices_geometry_m)
             try:
-                surface_matches = oriented_triangle_surfaces_within_tolerance(
+                surface_matches = self._loaded_surface_cache.matches(
+                    geometry_id,
                     expected_vertices,
                     expected.triangles,
                     vertices,
@@ -2714,7 +2731,10 @@ class CuroboBackend:
             if axis_error > position_limit or angle_error > _LOADED_POSE_ANGLE_TOLERANCE_RAD:
                 pose_violations.append(pose_diagnostic)
             world_from_geometry = root_world.compose(scene_from_geometry)
-            vertices_world = tuple(world_from_geometry.compose(Transform(vertex)).position for vertex in vertices)
+            # The frozen readback already validated every coordinate. Transform
+            # positions directly; per-vertex Transform objects would also
+            # validate and compose an identity quaternion that is never used.
+            vertices_world = _loaded_world_vertices(vertices, world_from_geometry)
             try:
                 projections.append(
                     WorldMeshProjection(

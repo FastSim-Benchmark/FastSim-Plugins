@@ -156,6 +156,22 @@ def test_projection_cache_eviction_and_clear_preserve_results(tmp_path, budget, 
     assert project() == cold
 
 
+def test_a_scene_larger_than_the_cache_reuses_every_retained_entry_before_eviction(tmp_path, monkeypatch):
+    _, _, _, cache, project = _projector(tmp_path, entries=2)
+    cold = project()
+    retained_ids = {key[-1] for key in cache._entries}
+    assert len(retained_ids) == 2
+    calls = _count_work(monkeypatch)
+
+    warm = project()
+
+    assert warm == cold
+    assert retained_ids.isdisjoint(calls["shapes"])
+    assert retained_ids.isdisjoint(calls["world_mesh"])
+    assert len(cache._entries) <= 2
+    assert cache._retained_bytes <= cache._max_bytes
+
+
 def test_mesh_file_stamp_tracks_replacement_and_missing_files(tmp_path):
     path: Path = tmp_path / "mesh.obj"
     assert module._mesh_file_identity(path) is None

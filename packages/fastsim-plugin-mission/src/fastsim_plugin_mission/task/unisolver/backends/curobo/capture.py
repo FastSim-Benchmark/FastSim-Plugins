@@ -101,6 +101,7 @@ _MAX_GEOMETRIES = 100_000
 _MAX_VERTICES = 250_000
 _MAX_TRIANGLES = 500_000
 _RESOURCE_MESH_CACHE_BYTES = 256 * 1024 * 1024
+_GEOMETRY_PROJECTION_CACHE_BYTES = 1024 * 1024 * 1024
 _RESOURCE_MESH_CACHE_ENTRIES = 4096
 
 
@@ -398,7 +399,7 @@ class _GeometryProjectionCache:
     """
 
     def __init__(
-        self, *, max_bytes: int = _RESOURCE_MESH_CACHE_BYTES, max_entries: int = _RESOURCE_MESH_CACHE_ENTRIES,
+        self, *, max_bytes: int = _GEOMETRY_PROJECTION_CACHE_BYTES, max_entries: int = _RESOURCE_MESH_CACHE_ENTRIES,
     ) -> None:
         if type(max_bytes) is not int or max_bytes <= 0 or type(max_entries) is not int or max_entries <= 0:
             raise ValueError("projection cache limits must be positive exact integers")
@@ -1103,10 +1104,11 @@ def _project_geometry(
     is_obstacle: bool,
     cache: _GeometryProjectionCache | None,
     scope: tuple[object, ...],
+    cached: _GeometryProjectionEntry | None = None,
 ) -> _GeometryProjectionEntry:
     key = (*scope, item.entry.geometry_id)
     resource = resource_meshes.get(item.entry.geometry_id)
-    value = None if cache is None else cache.get(key, item, resource, mesh_store)
+    value = cached
     if value is None:
         shapes, local_mesh, digest = _entry_shapes_and_mesh(item, resource_meshes, mesh_store)
         file_identity = next(
@@ -1261,6 +1263,16 @@ def _assemble_projection(
     projections: list[WorldMeshProjection] = []
     evidence: list[CapturedGeometryEvidence] = []
     cache_scope = () if projection_cache is None else _capture_cache_scope(planning)
+    # Resolve every potential hit before inserting misses. A sequential scene
+    # scan larger than the LRU must not evict the entries it will read later.
+    # These are immutable geometry values, never leases or live capture state.
+    cached_projections = {} if projection_cache is None else {
+        item.entry.geometry_id: projection_cache.get(
+            (*cache_scope, item.entry.geometry_id), item,
+            resource_meshes.get(item.entry.geometry_id), mesh_store,
+        )
+        for item in world_entries
+    }
     for entity_id in sorted(by_entity):
         entity_state = entity_states.get(entity_id)
         if entity_state is None:
@@ -1276,7 +1288,7 @@ def _assemble_projection(
             for item in sorted(link_entries[link_id], key=lambda value: value.entry.geometry_id):
                 geometry = _project_geometry(
                     item, resource_meshes, mesh_store, item.entry.geometry_id in obstacle_geometry_ids,
-                    projection_cache, cache_scope,
+                    projection_cache, cache_scope, cached_projections.get(item.entry.geometry_id),
                 )
                 link_from_geometry = link_world.inverse().compose(_core_transform(item.world_pose))
                 for collision_id, shape, geometry_from_shape in geometry.shapes:

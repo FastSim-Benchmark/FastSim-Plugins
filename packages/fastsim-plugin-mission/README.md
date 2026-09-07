@@ -313,14 +313,27 @@ decoding, not permission checks. No live lease is retained in the cache.
 The LRU retains at most 4096 entries with a conservative 256 MiB Python-object
 accounting budget. Oversized meshes are processed without being cached. Solver
 cleanup clears retained meshes, including failure and cancellation cleanup.
-An additional per-geometry LRU with the same limits retains local shapes, OBJ
-materialization and world-space alignment meshes. Unchanged content reuses shapes;
-unchanged world poses reuse projected vertices and their content digests. Moving
+An additional per-geometry LRU (1 GiB accounting budget, 4096 entries) retains
+local shapes, OBJ materialization and world-space alignment meshes. Its larger
+budget accounts for decoded, scaled and projected copies of the same geometry.
+Each capture resolves all retained hits before admitting misses, so a scene
+larger than the cache cannot evict its own later hits during a sequential scan.
+Unchanged content reuses shapes; unchanged world poses reuse projected vertices
+and their content digests. Moving
 one obstacle reprojects that obstacle, not the static room. Current robot/link
 poses, attachment selection, collision filtering and revision metadata are still
 derived from each fresh capture. Externally accessible OBJ files retain streaming
 byte-digest checks: warm hits skip serialization/parsing, not file integrity.
 Both caches are cleared at solver cleanup and retain no live capture leases.
+
+Loaded-geometry surface comparisons have a separate 256 MiB, 4096-entry LRU.
+Every attempt still reads the current checker and validates native IDs, storage,
+dimensions and poses. Only an exact match of all freshly read vertices, triangle
+indices, expected geometry and comparison tolerance skips repeated surface
+normalization. The cache stores immutable comparison inputs, not live readback
+or alignment approval, and is cleared when the backend closes. Vertex projection
+also avoids constructing a rigid transform and an unused orientation for every
+point; it retains the same position arithmetic.
 
 The cuRobo adapter also keeps a bounded local mesh-materialization LRU (256 MiB,
 4096 entries) and one detailed input scene within a 256 MiB accounting budget.

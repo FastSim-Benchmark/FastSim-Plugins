@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import math
 import struct
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import product
@@ -554,6 +555,74 @@ def oriented_triangle_surfaces_within_tolerance(
         return True
 
     return directed(expected, observed) and directed(observed, expected)
+
+
+@dataclass(frozen=True, slots=True)
+class _SurfaceComparison:
+    expected_vertices: tuple[Vector3, ...]
+    expected_triangles: tuple[Triangle, ...]
+    observed_vertices: tuple[Vector3, ...]
+    observed_triangles: tuple[Triangle, ...]
+    tolerance_m: float
+
+
+class _OrientedSurfaceCache:
+    """Bounded memoization of pure comparisons of frozen geometry arrays.
+
+    Callers serialize access and supply validated immutable scalar tuples.
+    Each lookup compares fresh arrays, including every vertex and face, with
+    the previous inputs. This retains no checker, pose or readback attestation;
+    current native IDs, storage, dimensions and poses still need validation.
+    """
+
+    def __init__(self, *, max_bytes: int = 256 * 1024 * 1024, max_entries: int = 4096) -> None:
+        if type(max_bytes) is not int or max_bytes <= 0 or type(max_entries) is not int or max_entries <= 0:
+            raise ValueError("surface cache limits must be positive exact integers")
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._entries: OrderedDict[str, tuple[_SurfaceComparison, int]] = OrderedDict()
+        self._retained_bytes = 0
+
+    def matches(
+        self,
+        geometry_id: str,
+        expected_vertices: tuple[Vector3, ...],
+        expected_triangles: tuple[Triangle, ...],
+        observed_vertices: tuple[Vector3, ...],
+        observed_triangles: tuple[Triangle, ...],
+        *,
+        tolerance_m: float,
+    ) -> bool:
+        inputs = _SurfaceComparison(
+            expected_vertices, expected_triangles, observed_vertices, observed_triangles, tolerance_m,
+        )
+        previous = self._entries.get(geometry_id)
+        if previous is not None and previous[0] == inputs:
+            self._entries.move_to_end(geometry_id)
+            return True
+        if not oriented_triangle_surfaces_within_tolerance(
+            expected_vertices, expected_triangles, observed_vertices, observed_triangles, tolerance_m=tolerance_m,
+        ):
+            return False
+        size = 1024 + 256 * sum(len(values) for values in (
+            expected_vertices, expected_triangles, observed_vertices, observed_triangles,
+        ))
+        previous = self._entries.pop(geometry_id, None)
+        if previous is not None:
+            self._retained_bytes -= previous[1]
+        if size <= self._max_bytes:
+            while self._entries and (
+                len(self._entries) >= self._max_entries or self._retained_bytes + size > self._max_bytes
+            ):
+                _, (_, removed) = self._entries.popitem(last=False)
+                self._retained_bytes -= removed
+            self._entries[geometry_id] = (inputs, size)
+            self._retained_bytes += size
+        return True
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self._retained_bytes = 0
 
 
 @dataclass(frozen=True, slots=True)

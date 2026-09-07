@@ -35,6 +35,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import (
     RobotCollisionSphere,
+    _loaded_world_vertices,
     _urdf_fixed_root_references,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import CuroboBindings
@@ -1750,13 +1751,25 @@ def test_alignment_capture_uses_attested_private_checker_readback(
     )
     assert first_solver.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
+    with monkeypatch.context() as warm_check:
+        def unexpected_surface_comparison(*args, **kwargs):
+            pytest.fail("unchanged loaded geometry was normalized again")
+
+        warm_check.setattr(
+            "fastsim_plugin_mission.task.unisolver.backends.curobo.alignment."
+            "oriented_triangle_surfaces_within_tolerance", unexpected_surface_comparison,
+        )
+        repeated_facts = backend._capture_alignment_facts(request, simulation(), source)
+        assert repeated_facts.obstacle_meshes == first_facts.obstacle_meshes
+        assert repeated_facts.loaded_pose_attestation == first_facts.loaded_pose_attestation
+
     second_context = context(2, 0.2)
     assert backend.apply_arm_planning_context(second_context) == Ok(None)
     second_facts = backend._capture_alignment_facts(request, simulation(), source)
     second_solver = backend._motion
     assert second_solver is not first_solver
     assert first_solver.reset_called and first_solver.destroy_called
-    assert len(snapshots) == 2
+    assert len(snapshots) == 3
     assert second_solver.worlds[-1] is snapshots[-1].native_world
     assert second_facts.obstacle_meshes[0].mesh_sha256 == (snapshots[-1].geometries[0].mesh_sha256)
     assert first_facts.obstacle_meshes[0].mesh_sha256 != (second_facts.obstacle_meshes[0].mesh_sha256)
@@ -1788,3 +1801,11 @@ def test_alignment_capture_uses_attested_private_checker_readback(
     monkeypatch.setattr(FakeSceneChecker, "vertex_offset_x", 0.01)
     with pytest.raises(ConfigurationError, match="oriented surface differs"):
         backend._capture_alignment_facts(request, simulation(), source)
+
+
+@pytest.mark.parametrize("quaternion", [(1.0, 0.0, 0.0, 0.0), (1.0, 2.0, -3.0, 4.0), (0.0, 0.0, 0.0, 1.0)])
+def test_loaded_vertex_projection_preserves_exact_transform_positions(quaternion):
+    vertices = ((0.0, 0.0, 0.0), (1.0, -2.0, 3.0), (1e-12, -1e6, 1e-4))
+    transform = Transform((10.0, -4.0, 0.3), quaternion)
+    expected = tuple(transform.compose(Transform(vertex)).position for vertex in vertices)
+    assert _loaded_world_vertices(vertices, transform) == expected
