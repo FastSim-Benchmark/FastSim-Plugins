@@ -50,6 +50,7 @@ class BlueprintNode:
     outputs: Mapping[str, str]
     action: ActionConfig | None = None
     control_ports: tuple[str, ...] = ("success", "failure")
+    actor: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)

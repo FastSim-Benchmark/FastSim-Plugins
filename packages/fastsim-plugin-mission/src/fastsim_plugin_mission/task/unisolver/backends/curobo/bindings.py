@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from inspect import signature
 from typing import Any
 
 from fastsim_plugin_mission.task.unisolver.core.errors import BackendNotAvailableError
@@ -37,6 +38,7 @@ class CuroboBindings:
     mpc_solver_cls: Any | None = None
     mpc_solver_config_cls: Any | None = None
     axis_hold_cls: Any | None = None
+    boundary_collision_supported: bool = False
 
 
 def _base() -> dict[str, Any]:
@@ -92,6 +94,10 @@ def load_motion_bindings() -> CuroboBindings:
         motion_planner_cls=MotionPlanner,
         motion_planner_config_cls=MotionPlannerCfg,
         axis_hold_cls=AxisHold,
+        boundary_collision_supported=all(
+            "allow_boundary_collision" in signature(method).parameters
+            for method in (MotionPlanner.plan_pose, MotionPlanner.plan_cspace)
+        ),
         trimesh=trimesh,
         fit_spheres_to_mesh=fit_spheres_to_mesh,
         sphere_fit_type_cls=SphereFitType,

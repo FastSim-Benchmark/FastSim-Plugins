@@ -98,8 +98,11 @@ class PoseMotion:
     target: PoseTarget
     solver_profile: str | None = None
     hold_axis: AxisHold | None = None
+    grasp_object: str | None = None
+    allow_boundary_collision: str = "none"
 
     def __post_init__(self) -> None:
+        _validate_boundary_collision(self.allow_boundary_collision, self.solver_profile)
         if self.hold_axis is not None:
             if not isinstance(self.hold_axis, AxisHold):
                 raise TypeError("hold_axis must be an AxisHold")
@@ -111,6 +114,10 @@ class PoseMotion:
         _validate_name(self.arm, "PoseMotion arm")
         if not isinstance(self.target, PoseTarget):
             raise TypeError("PoseMotion target must be a PoseTarget")
+        if self.grasp_object is not None:
+            _validate_name(self.grasp_object, "PoseMotion grasp_object")
+            if self.target.pose.object != self.grasp_object:
+                raise ValueError("grasp_object must match the object-framed pose target")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "PoseMotion solver_profile")
 
@@ -123,8 +130,10 @@ class JointMotion:
     joints: Mapping[str, float]
     solver_profile: str | None = None
     hold_axis: AxisHold | None = None
+    allow_boundary_collision: str = "none"
 
     def __post_init__(self) -> None:
+        _validate_boundary_collision(self.allow_boundary_collision, self.solver_profile)
         if self.hold_axis is not None:
             if not isinstance(self.hold_axis, AxisHold):
                 raise TypeError("hold_axis must be an AxisHold")
@@ -137,6 +146,13 @@ class JointMotion:
         object.__setattr__(self, "joints", _freeze_joints(self.joints))
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "JointMotion solver_profile")
+
+
+def _validate_boundary_collision(value: str, solver_profile: str | None) -> None:
+    if type(value) is not str or value not in {"none", "start", "end", "both"}:
+        raise ValueError("allow_boundary_collision must be none, start, end, or both")
+    if value != "none" and solver_profile is None:
+        raise ValueError("allow_boundary_collision requires a curobo solver_profile")
 
 
 @dataclass(frozen=True, slots=True)

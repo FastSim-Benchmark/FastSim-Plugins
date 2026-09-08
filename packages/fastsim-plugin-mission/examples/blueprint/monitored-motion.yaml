@@ -4,6 +4,10 @@ scenario:
       schema: mission-blueprint/3
       name: monitored-motion
       entry: begin
+      actors:
+        actor_1:
+          robot: robot_a
+          arm: arm
       limits:
         timeout_s: 30
         max_parallel: 2
@@ -16,16 +20,11 @@ scenario:
           - target
       move:
         kind: action
+        actor: actor_1
         action:
-          name: move
           type: move_to_joint_state
-          robot: robot_a
-          motions:
-            move:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.2
+          joints:
+            joint1: 0.2
         ready_after:
         - target
         next:

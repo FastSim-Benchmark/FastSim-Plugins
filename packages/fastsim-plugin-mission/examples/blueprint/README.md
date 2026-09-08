@@ -1,5 +1,7 @@
 # Mission Blueprint authoring examples
 
+`minimal-actions.yaml` demonstrates a pose-only pick with reusable `actors` bindings. See [the configuration guide](../../docs/reference/actions.md).
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 These are valid Mission Blueprint and evaluation **authoring fragments**. They
@@ -7,6 +9,7 @@ are not complete FastSim Run files and have not been physically executed.
 
 | File | Control flow demonstrated |
 | --- | --- |
+| `minimal-pick-and-place.yaml` | Four Motion pick/place composition with built-in boundary contact defaults. |
 | `single-robot-parts.yaml` | One robot's left and right Actions in parallel; metric-driven branch, bounded recovery/retry, consecutive-tick wait, explicit graph outputs. |
 | `multiple-robots.yaml` | Two robots in parallel; payload position assessment, bounded corrective retry, parallel corrective Actions (separate control submissions), attachment and joint scoring. |
 | `evaluation-only.yaml` | Wait for A, then wait for B and C concurrently; no Action or Motion is dispatched. |
@@ -25,7 +28,7 @@ conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate exam
 
 `rejected/pose-path.yaml` is a negative migration example; validation fails with
 `ACTION_REQUIRED`. `revolute-door.yaml` demonstrates a post-grasp door Motion in
-a `move` Action. Omit `secondary_ee` for single-hand opening; adding it gives the
+a `custom` Action. Omit `secondary_ee` for single-hand opening; adding it gives the
 same QP a second orientation-free EE position target. Scene bindings, contact
 geometry, a whole-body grant and solver configuration must be supplied. See the
 [door contract](../../docs/reference/revolute-door-motion.md). Concurrent Actions

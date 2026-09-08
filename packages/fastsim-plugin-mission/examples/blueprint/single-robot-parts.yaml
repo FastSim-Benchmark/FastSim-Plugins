@@ -4,6 +4,13 @@ scenario:
       schema: mission-blueprint/3
       name: single-robot-independent-parts
       entry: mission
+      actors:
+        actor_1:
+          robot: robot_a
+          arm: left
+        actor_2:
+          robot: robot_a
+          arm: right
       limits:
         timeout_s: 60
         max_parallel: 2
@@ -33,16 +40,11 @@ scenario:
           - right_motion
       left_action:
         kind: action
+        actor: actor_1
         action:
-          name: prepare-left
           type: move_to_joint_state
-          robot: robot_a
-          motions:
-            move:
-              kind: joints
-              arm: left
-              joints:
-                left_joint: 0.25
+          joints:
+            left_joint: 0.25
         next:
           success:
           - node: prepare_join
@@ -52,16 +54,11 @@ scenario:
             input: branch_0
       right_motion:
         kind: action
+        actor: actor_2
         action:
-          name: right_motion
           type: move_to_joint_state
-          robot: robot_a
-          motions:
-            move:
-              kind: joints
-              arm: right
-              joints:
-                right_joint: -0.25
+          joints:
+            right_joint: -0.25
         next:
           success:
           - node: prepare_join
@@ -104,16 +101,11 @@ scenario:
           - move_right
       move_right:
         kind: action
+        actor: actor_2
         action:
-          name: move_right
           type: move_to_joint_state
-          robot: robot_a
-          motions:
-            move:
-              kind: joints
-              arm: right
-              joints:
-                right_joint: -0.25
+          joints:
+            right_joint: -0.25
         next:
           success:
           - right_measure

@@ -6,9 +6,9 @@ import asyncio
 import json
 
 import pytest
+from fastsim_plugin_mission_test_support.graphs import compile_recipe_graph as compile_blueprint
 from fastsim_plugin_mission_test_support.graphs import task_graph
 
-from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.control import ControlIdentity
 from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError, BlueprintRuntime
 

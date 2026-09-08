@@ -10,7 +10,7 @@ owned by FastSim's public scene, control, capture and checkpoint services.
 ## Flat nodes and named outlets
 
 Nodes are keyed directly under `task`. Reserved metadata keys are `schema`, `name`,
-`entry`, `inputs`, `outputs`, `limits` and `subgraphs`. Node IDs use
+`entry`, `inputs`, `outputs`, `limits`, `subgraphs` and `actors`. Node IDs use
 `[A-Za-z_][A-Za-z0-9_-]{0,127}` and cannot use metadata names. Subgraph definitions
 have the same flat structure, with `entry` and local node IDs.
 
@@ -94,15 +94,17 @@ flows. Repetition uses explicit return edges; recursive subgraphs are rejected.
 
 ## Action, Motion and Evaluation
 
-An `action` node carries the existing Action payload in `action`, preserving its
-fixed Motion recipe and parameters. Physical execution must follow
-**Mission → Action → Motion**. Only `action` nodes may request physical execution;
-Motion definitions belong in `action.motions` and must satisfy the registered
-Action recipe. Top-level `motion` and `coordinated_motion` nodes fail compilation
+The `action` field contains the standard Action's `type` and core goal. Robot and
+gripper bindings live in task-level `actors`; see [minimal Actions](../reference/actions.md).
+Physical execution follows **Mission → Action → Motion**. Only `action` nodes may
+request physical execution. Standard Actions compile into Motions; authored Motion
+lists belong in `type: custom` Actions. Top-level `motion` and `coordinated_motion` nodes fail compilation
 with `ACTION_REQUIRED`, including inside sequences, foreach bodies and subgraphs.
 The editor offers only Action nodes for physical execution. Existing documents
 using removed nodes must be rewritten explicitly; no automatic Action wrapping
-or parallel-to-synchronized conversion is performed. `revolute_door` uses the `move` recipe with a whole-body QP profile; `pose_path` is removed.
+or parallel-to-synchronized conversion is performed. `revolute` uses the existing
+`revolute_door` Motion and a whole-body QP profile. Complex settings such as a
+second-hand target belong in custom Actions. `pose_path` is removed.
 Action nodes expose `success` and `failure`. Dispatched branches still respect
 resource reservations: shared physical joints, solver profiles and effect objects
 serialize conflicting work.
@@ -154,35 +156,41 @@ save:
   operation: save
   checkpoint: before_move
   next:
-    success: [move]
+    success:
+    - move
 move:
   kind: action
   action:
-    name: move
     type: move_to_joint_state
-    robot: robot_a
-    motions:
-      move:
-        kind: joints
-        arm: arm
-        joints: {joint1: 0.25}
+    joints:
+      joint1: 0.25
   next:
-    success: [done]
-    failure: [restore]
+    success:
+    - done
+    failure:
+    - restore
+  actor: actor_1
 restore:
   kind: checkpoint
   operation: restore
   checkpoint: before_move
   max_restores: 3
   next:
-    success: [move]
-    failure: [failed]
-    exhausted: [failed]
+    success:
+    - move
+    failure:
+    - failed
+    exhausted:
+    - failed
 done:
   kind: success
 failed:
   kind: fail
   code: RECOVERY_FAILED
+actors:
+  actor_1:
+    robot: robot_a
+    arm: arm
 ```
 
 Restore rewinds physical state through FastSim's public checkpoint service and

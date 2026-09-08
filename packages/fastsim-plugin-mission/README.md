@@ -1,5 +1,7 @@
 # FastSim Mission
 
+Standard Actions accept minimal goals; custom Actions contain ordered Motion lists. Reuse robot and gripper presets in task-level `actors`. See [Action configuration](docs/reference/actions.md).
+
 `PoseMotion` and `JointMotion` support an optional [per-motion `hold_axis` parameter](docs/reference/axis-hold.md) to preserve a captured direction with free twist.
 
 [English](README.md) | [简体中文](README.zh-CN.md)
@@ -15,8 +17,8 @@ records verified cases and their limits. See the [design and current schema](doc
 and [authoring examples](examples/blueprint/README.md).
 
 Physical execution follows **Mission → Action → Motion**. Blueprint rejects direct
-`motion` and `coordinated_motion` nodes with `ACTION_REQUIRED`; define Motions
-inside an existing Action recipe. `RevoluteDoorMotion` uses the `move` slot and a
+`motion` and `coordinated_motion` nodes with `ACTION_REQUIRED`; use a standard
+Action or compose Motions inside a custom Action. `RevoluteDoorMotion` is called by `revolute` or custom Actions and a
 `wholebody_qp` solver. It preserves single-hand opening and optionally adds a
 second EE position target to the same collision-constrained QP. Completion uses
 the measured door angle. See the [door motion contract](docs/reference/revolute-door-motion.md).
@@ -130,17 +132,19 @@ scenario:
       navigate:
         kind: action
         action:
-          name: navigate
-          type: navigate
-          robot: mobile_robot
+          type: custom
           motions:
-            navigate:
-              kind: navigation
-              solver_profile: navigation
-              pose:
-                x: 4.85
-                y: 2.3
-                yaw: 0.0
+          - name: navigate
+            kind: navigation
+            solver_profile: navigation
+            pose:
+              x: 4.85
+              y: 2.3
+              yaw: 0.0
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: mobile_robot
 ```
 
 There is no navigation-world authoring block. Mission derives the robot's
@@ -598,16 +602,18 @@ scenario:
       close:
         kind: action
         action:
-          name: close
-          type: grasp
-          robot: arm
+          type: custom
           motions:
-            close:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.0
-                joint2: 0.0
+          - name: close
+            kind: joints
+            arm: arm
+            joints:
+              joint1: 0.0
+              joint2: 0.0
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: arm
 ```
 
 FastSim keeps `behavior` as a mapping and locks it into the ExecutionPlan. The
@@ -627,31 +633,32 @@ scenario:
       physically-attach-dish:
         kind: action
         action:
-          name: physically-attach-dish
-          type: physical_attachment
-          robot: g2
+          type: custom
           motions:
-            change:
-              kind: physical_attachment
-              arm: left_gripper
-              operation: attach
-              object: dish
-              link: ee
+          - name: change
+            kind: physical_attachment
+            arm: left_gripper
+            operation: attach
+            object: dish
+            link: ee
         next:
           success:
           - add-dish-to-curobo
+        actor: actor_1
       add-dish-to-curobo:
         kind: action
         action:
-          name: add-dish-to-curobo
-          type: curobo_attachment
-          robot: g2
+          type: custom
           motions:
-            change:
-              kind: curobo_attachment
-              solver_profile: left_curobo
-              operation: attach
-              object: dish
+          - name: change
+            kind: curobo_attachment
+            solver_profile: left_curobo
+            operation: attach
+            object: dish
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: g2
 ```
 
 The object name is resolved only through the locked Scenario alias map. A
@@ -740,30 +747,30 @@ scenario:
       fill-cup:
         kind: action
         action:
-          name: fill-cup
-          type: fill
-          robot: mobile_manipulator
+          type: custom
           motions:
-            pre_fill: null
-            fill:
-              kind: pose
-              arm: left_curobo
-              solver_profile: left_curobo
-              target:
-                name: world_to_ee
-                pose:
-                  source: inline
-                  frame: world
-                  data:
-                  - '...'
-                trans: []
-            dispense:
-              kind: fluid
-              verification: visual_only
-              renderer: particle_emitter
-              fluid: water
-              emitter: fill_cup
-            retreat: null
+          - name: fill
+            kind: pose
+            arm: left_curobo
+            solver_profile: left_curobo
+            target:
+              name: world_to_ee
+              pose:
+                source: inline
+                frame: world
+                data:
+                - '...'
+              trans: []
+          - name: dispense
+            kind: fluid
+            verification: visual_only
+            renderer: particle_emitter
+            fluid: water
+            emitter: fill_cup
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: mobile_manipulator
 ```
 
 The FluidMotion effect fields are flat siblings of `kind`; there is no `effect`

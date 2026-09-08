@@ -20,6 +20,23 @@ const graph = (text: string) => { const result = parseBlueprint(text); assert.eq
 const edge = (text: string, source: string, target: string) => graph(text).edges.find(item => item.source === source && item.target === target)!;
 const fork = () => connectNodes(connectNodes(base, 'root', 'a', 'b', 'success'), 'root', 'a', 'c', 'success');
 
+test('actor metadata stays outside the graph and survives editing minimal Actions', () => {
+  const source = `schema: mission-blueprint/3
+name: actors
+entry: pick
+actors:
+  left:
+    robot: robot_a
+    arm: left_arm
+pick: {kind: action, action: {type: grasp}}
+`;
+  const before = graph(source);
+  assert.deepEqual(before.nodes.map(item => item.id), ['pick']);
+  const updated = updateNode(source, 'root', 'pick', {kind: 'action', action: {type: 'release'}});
+  assert.deepEqual(parse(updated).actors, parse(source).actors);
+  assert.deepEqual(parse(updated).pick.action, {type: 'release'});
+});
+
 test('same outlet appends parallel targets with stable derived IDs', () => {
   const text = fork(), view = graph(text);
   assert.equal(view.schema, 'mission-blueprint/3');

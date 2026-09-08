@@ -19,6 +19,7 @@ from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginSer
 from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
 from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 from fastsim_plugin_mission_test_support.scene import JointScene as _JointScene
+from tools.migrate_actions import convert_actions
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.blueprint.admission import AdmittedBlueprint
@@ -348,7 +349,7 @@ def _context(
         for axis in descriptor.command_spaces[0].axes:
             robot["initial_state"]["joints"][axis.name] = {"position": 0.4, "velocity": 0.0}
     scenario._values[ScenarioSection.SCENE] = freeze({"robots": robots})
-    scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": document})
+    scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": convert_actions(document)})
     if evaluation is not None:
         scenario._values[ScenarioSection.EVALUATION] = freeze(evaluation)
     session = session or _OwnedSession()

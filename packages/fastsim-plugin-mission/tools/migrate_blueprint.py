@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-RESERVED = {"schema", "name", "entry", "inputs", "outputs", "limits", "subgraphs", "nodes", "edges"}
+RESERVED = {"schema", "name", "entry", "inputs", "outputs", "limits", "subgraphs", "nodes", "edges", "actors"}
 
 
 def convert_task(document, *, name="mission"):

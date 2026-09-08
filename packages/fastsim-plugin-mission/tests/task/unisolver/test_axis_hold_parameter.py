@@ -20,7 +20,8 @@ from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, 
 
 
 @pytest.mark.parametrize("kind", ["pose", "joints"])
-def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind):
+@pytest.mark.parametrize("boundary", ["none", "start", "end", "both"])
+def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind, boundary):
     backend = CuroboBackend.__new__(CuroboBackend)
     backend._lock = RLock()
     backend._source_world = None
@@ -51,22 +52,29 @@ def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind):
         joint_state_cls=None,
         motion_planner_cls=type(solver),
         axis_hold_cls=ToolAxisHold,
+        boundary_collision_supported=True,
     )
     backend._ensure_motion = lambda *args, **kwargs: (bindings, solver)
     hold = ToolAxisHold((0.2, 0.3, 0.4), 0.02)
     if kind == "joints":
-        request = JointPlanRequest(state, state, hold_axis=hold)
+        request = JointPlanRequest(state, state, hold_axis=hold, allow_boundary_collision=boundary)
         operation = backend.plan_to_joints
     else:
-        request = PosePlanRequest(state, (Pose(state.frame_id, (0, 0, 0), (1, 0, 0, 0)),), hold_axis=hold)
+        request = PosePlanRequest(state, (Pose(state.frame_id, (0, 0, 0), (1, 0, 0, 0)),),
+                                  hold_axis=hold, allow_boundary_collision=boundary)
         operation = backend.plan_to_pose
     assert operation(request) == "planned"
     forwarded = calls[0]["hold_axis"]
     assert tuple(forwarded) == ("ee",)
     assert forwarded["ee"].axis == pytest.approx(hold.axis)
     assert forwarded["ee"].tolerance_rad == 0.02
-    assert operation(replace(request, hold_axis=None)) == "planned"
+    assert calls[0].get("allow_boundary_collision", "none") == boundary
+    assert operation(replace(request, hold_axis=None, allow_boundary_collision="none")) == "planned"
     assert "hold_axis" not in calls[1]
+    assert "allow_boundary_collision" not in calls[1]
+    if boundary != "none":
+        with pytest.raises(ConfigurationError, match="per-motion boundary contact"):
+            backend._boundary_options(request, replace(bindings, boundary_collision_supported=False))
     with pytest.raises(ConfigurationError, match="per-motion AxisHold"):
         backend._axis_hold_options(request, replace(bindings, axis_hold_cls=None), solver)
     solver.kinematics.tool_frames = ("left", "right")
@@ -84,3 +92,12 @@ def test_lula_rejects_axis_request_before_touching_native_solver():
     )
     result = backend.plan_to_pose(request)
     assert not result.success
+
+
+def test_lula_rejects_boundary_contact_before_touching_native_solver():
+    backend = LulaBackend.__new__(LulaBackend)
+    state = JointState("robot", FrameId.world(), ("joint",), (0.0,))
+    request = PosePlanRequest(
+        state, (Pose(state.frame_id, (0, 0, 0), (1, 0, 0, 0)),), allow_boundary_collision="end",
+    )
+    assert not backend.plan_to_pose(request).success

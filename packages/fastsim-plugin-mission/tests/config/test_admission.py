@@ -279,7 +279,6 @@ def pick_and_place_task(
                 motion_list=(
                     pose_motion("grasp", grasp_pose),
                     ee("close"),
-                    pose_motion("lift", inline_pose("lift")),
                     pose_motion("place", place_pose),
                     ee("open"),
                 ),
@@ -309,7 +308,6 @@ def test_pose_binding_uses_one_candidate_name_across_motions() -> None:
     assert [(request.motion.name, request.target.name) for request in solver.ee_requests] == [
         ("grasp", "pair_a"),
         ("grasp", "pair_b"),
-        ("lift", "lift"),
         ("place", "pair_b"),
     ]
 

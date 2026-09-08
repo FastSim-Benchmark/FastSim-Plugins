@@ -33,9 +33,11 @@ from fastsim_plugin_mission.blueprint.model import (
     freeze_value,
     thaw_value,
 )
+from fastsim_plugin_mission.task.actions.authoring import validate_actor
+from fastsim_plugin_mission.task.errors import ConfigurationError
 
 SCHEMA_V3 = "mission-blueprint/3"
-_GRAPH_FIELDS = frozenset({"schema", "name", "entry", "inputs", "subgraphs", "limits", "outputs"})
+_GRAPH_FIELDS = frozenset({"schema", "name", "entry", "inputs", "subgraphs", "limits", "outputs", "actors"})
 Fork = tuple[str, str]
 # Each frame identifies the creating node, chosen port, and concrete outgoing edge.
 Ownership = tuple[tuple[str, str, str], ...]
@@ -684,6 +686,16 @@ def compile_graph(
     """Compile a detached portable root prepared by the public version dispatcher."""
 
     _nodes(root, "$")
+    def actors(document: dict[str, object], path: str) -> None:
+        declarations = _mapping(document.get("actors", {}), f"{path}.actors")
+        for name, value in declarations.items():
+            _identifier(name, f"{path}.actors")
+            try:
+                validate_actor(value, f"{path}.actors.{name}")
+            except ConfigurationError as error:
+                raise _error("ACTOR_INVALID", error.path or path, error.message) from error
+
+    actors(root, "$")
     for field in ("schema", "name", "entry"):
         if field not in root:
             raise _error("FIELD_REQUIRED", f"$.{field}", "required task metadata is missing")
@@ -713,6 +725,9 @@ def compile_graph(
         if name not in definitions:
             raise _error("SUBGRAPH_NOT_FOUND", path, "subgraph definition does not exist")
         definition = _mapping(definitions[name], path)
+        if "actors" not in definition and "actors" in root:
+            definition["actors"] = root["actors"]
+        actors(definition, path)
         if "entry" not in definition:
             raise _error("FIELD_REQUIRED", f"{path}.entry", "subgraph requires an entry")
         for raw in _nodes(definition, path).values():

@@ -1,5 +1,6 @@
 """Construct native flat task fixtures from reusable Action and node recipes."""
 
+from tools.migrate_actions import convert_actions
 from tools.migrate_blueprint import convert_task
 
 
@@ -8,7 +9,14 @@ def task_graph(nodes, *, name="fixture", entry="node_entry", **metadata):
 
 
 def serial_task(actions):
-    return convert_task(actions)
+    return convert_actions(convert_task(actions))
+
+
+def compile_recipe_graph(document, **kwargs):
+    """Migrate historical recipe fixtures explicitly before testing the current compiler."""
+    from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
+
+    return compile_blueprint(convert_actions(document), **kwargs)
 
 
 async def execute_action_recipes(plugin, admitted):

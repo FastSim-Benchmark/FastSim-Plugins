@@ -4,6 +4,13 @@ scenario:
       schema: mission-blueprint/3
       name: two-robot-handoff-assessment
       entry: mission
+      actors:
+        actor_1:
+          robot: robot_a
+          arm: arm
+        actor_2:
+          robot: robot_b
+          arm: arm
       limits:
         timeout_s: 90
         max_parallel: 2
@@ -33,16 +40,11 @@ scenario:
           - prepare_receiver
       prepare_sender:
         kind: action
+        actor: actor_1
         action:
-          name: sender-ready
           type: move_to_joint_state
-          robot: robot_a
-          motions:
-            move:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.25
+          joints:
+            joint1: 0.25
         next:
           success:
           - node: prepare_join
@@ -52,16 +54,11 @@ scenario:
             input: branch_0
       prepare_receiver:
         kind: action
+        actor: actor_2
         action:
-          name: prepare_receiver
           type: move_to_joint_state
-          robot: robot_b
-          motions:
-            move:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.4
+          joints:
+            joint1: 0.4
         next:
           success:
           - node: prepare_join
@@ -111,16 +108,11 @@ scenario:
       sender_adjustment:
         kind: action
         timeout_s: 5
+        actor: actor_1
         action:
-          name: sender_adjustment
           type: move_to_joint_state
-          robot: robot_a
-          motions:
-            move:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.3
+          joints:
+            joint1: 0.3
         next:
           success:
           - node: adjustment_join
@@ -131,16 +123,11 @@ scenario:
       receiver_adjustment:
         kind: action
         timeout_s: 5
+        actor: actor_2
         action:
-          name: receiver_adjustment
           type: move_to_joint_state
-          robot: robot_b
-          motions:
-            move:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.4
+          joints:
+            joint1: 0.4
         next:
           success:
           - node: adjustment_join

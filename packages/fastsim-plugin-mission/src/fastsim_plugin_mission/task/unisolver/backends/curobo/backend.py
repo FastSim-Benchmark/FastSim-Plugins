@@ -3924,6 +3924,14 @@ class CuroboBackend:
             axis=request.hold_axis.axis, tolerance_rad=request.hold_axis.tolerance_rad,
         )}}
 
+    @staticmethod
+    def _boundary_options(request: PosePlanRequest | JointPlanRequest, bindings: CuroboBindings) -> dict[str, str]:
+        if request.allow_boundary_collision == "none":
+            return {}
+        if bindings.motion_planner_cls is None or not bindings.boundary_collision_supported:
+            raise ConfigurationError("allow_boundary_collision requires the cuRobo per-motion boundary contact API")
+        return {"allow_boundary_collision": request.allow_boundary_collision}
+
     def plan_to_pose(self, request: PosePlanRequest) -> MotionPlanResult:
         with self._lock:
             robot_root = self._request_root(request.start_state, request.robot_root)
@@ -3945,6 +3953,7 @@ class CuroboBackend:
                 robot_root,
             )
             axis_options = self._axis_hold_options(request, bindings, solver)
+            boundary_options = self._boundary_options(request, bindings)
             options = request.options
             if bindings.motion_planner_cls is not None:
                 tool_frames = tuple(str(name) for name in solver.kinematics.tool_frames)
@@ -3961,6 +3970,7 @@ class CuroboBackend:
                     max_attempts=options.max_attempts,
                     enable_graph_attempt=options.graph_attempt,
                     **axis_options,
+                    **boundary_options,
                 )
                 elapsed = time.perf_counter() - started
                 return self._motion_result(request.start_state, result, elapsed)
@@ -4008,6 +4018,7 @@ class CuroboBackend:
             )
             goal = self._joint_state(request.goal_state, bindings, expected_names=expected)
             axis_options = self._axis_hold_options(request, bindings, solver)
+            boundary_options = self._boundary_options(request, bindings)
             options = request.options
             if bindings.motion_planner_cls is not None:
                 started = time.perf_counter()
@@ -4017,6 +4028,7 @@ class CuroboBackend:
                     max_attempts=options.max_attempts,
                     enable_graph_attempt=options.graph_attempt,
                     **axis_options,
+                    **boundary_options,
                 )
                 elapsed = time.perf_counter() - started
                 return self._motion_result(request.start_state, result, elapsed)

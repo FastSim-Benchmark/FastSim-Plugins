@@ -4,9 +4,10 @@ import copy
 
 import pytest
 from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
+from fastsim_plugin_mission_test_support.graphs import compile_recipe_graph as compile_blueprint
 
 from fastsim_plugin_mission.blueprint.codec import dumps_blueprint, loads_blueprint
-from fastsim_plugin_mission.blueprint.compiler import blueprint_to_dict, compile_blueprint
+from fastsim_plugin_mission.blueprint.compiler import blueprint_to_dict
 from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
 
 
@@ -94,7 +95,7 @@ def test_scalar_binding_uses_typed_input_and_preserves_authority():
         "type": "number", "value": {"input": "target"}}]
     result = compile_blueprint(blueprint({"entry": motion}, inputs={"target": {"type": "number", "default": 0.4}}))
     assert result.nodes["node_entry"].action.motion_list[0].joints["joint_1"] == 0.1
-    for path in (["motions", "move", "arm"], ["motions", "move", "joints"]):
+    for path in (["arm"], ["motions", "move", "joints"]):
         broken = copy.deepcopy(motion)
         broken["bindings"][0]["path"] = path
         broken["bindings"][0]["type"] = "string" if path[-1] == "arm" else "object"
@@ -381,7 +382,7 @@ def test_digest_is_mapping_order_independent_and_models_are_deeply_immutable():
     document["node_entry"]["action"]["motions"]["move"]["joints"]["joint_1"] = 99
     assert compiled.nodes["node_entry"].action.motion_list[0].joints["joint_1"] == 0.1
     with pytest.raises(TypeError):
-        compiled.nodes["node_entry"].config["action"]["motions"]["move"]["joints"]["joint_1"] = 99
+        compiled.nodes["node_entry"].config["action"]["joints"]["joint_1"] = 99
     normalized = blueprint_to_dict(compiled)
     reversed_document = dict(reversed(list(normalized.items())))
     assert compile_blueprint(reversed_document).digest == compiled.digest

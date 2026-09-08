@@ -5,9 +5,9 @@ from dataclasses import FrozenInstanceError, replace
 
 import pytest
 from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
+from fastsim_plugin_mission_test_support.graphs import compile_recipe_graph as compile_blueprint
 
 from fastsim_plugin_mission.blueprint.admission import admit_blueprint
-from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.model import BlueprintCompileError, thaw_value
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.result import Ok
@@ -127,7 +127,7 @@ def test_dynamic_inline_coordinates_are_redecoded_and_keep_frozen_candidate_iden
     compiled = compile_blueprint(blueprint({"entry": node}, inputs={"x": {"type": "number"}}))
     admitted = admit_blueprint(compiled)
     config = thaw_value(compiled.nodes["node_entry"].config)
-    config["action"]["motions"]["move"]["target"]["pose"]["data"][0]["position"][0] = 2.0
+    config["action"]["pose"]["pose"]["data"][0]["position"][0] = 2.0
     dynamic = admitted.for_node((), "node_entry", config)[0]
     candidates = dynamic.candidates_for(dynamic.unit.name, "move")
     assert isinstance(candidates, Ok)
@@ -147,11 +147,11 @@ def test_unannounced_runtime_changes_are_rejected(mutation):
     if mutation == "robot":
         config["action"]["robot"] = "another"
     elif mutation == "arm":
-        config["action"]["motions"]["move"]["arm"] = "another"
+        config["action"]["arm"] = "another"
     elif mutation == "joint_key":
-        config["action"]["motions"]["move"]["joints"] = {"other": 0.1}
+        config["action"]["joints"] = {"other": 0.1}
     else:
-        config["action"]["motions"]["move"]["joints"]["j1"] = 0.5
+        config["action"]["joints"]["j1"] = 0.5
     with pytest.raises(BlueprintCompileError) as captured:
         admitted.for_node((), "node_entry", config)
     assert captured.value.code == "BINDING_AUTHORITY_CHANGE"
@@ -175,7 +175,7 @@ def test_bad_bound_joint_target_is_rejected_by_existing_motion_codec():
     compiled = compile_blueprint(blueprint({"entry": node}, inputs={"target": {"type": "number"}}))
     admitted = admit_blueprint(compiled)
     config = thaw_value(compiled.nodes["node_entry"].config)
-    config["action"]["motions"]["move"]["joints"]["j1"] = float("nan")
+    config["action"]["joints"]["j1"] = float("nan")
     with pytest.raises(BlueprintCompileError) as captured:
         admitted.for_node((), "node_entry", config)
     assert captured.value.code == "EXECUTION_UNIT_ADMISSION_FAILED"

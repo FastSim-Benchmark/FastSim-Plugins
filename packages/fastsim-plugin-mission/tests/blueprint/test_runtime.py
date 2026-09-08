@@ -7,8 +7,8 @@ from dataclasses import replace
 
 import pytest
 from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
+from fastsim_plugin_mission_test_support.graphs import compile_recipe_graph as compile_blueprint
 
-from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.control import (
     ControlIdentity,
     MissionControlClient,
@@ -77,10 +77,8 @@ class Driver:
         self.cleaned = []
 
     def resources(self, node, config):
-        action = config["action"]
-        return tuple(
-            f"{action['robot']}/{motion['arm']}" for motion in action["motions"].values() if motion is not None
-        )
+        action = node.action
+        return tuple(f"{action.robot}/{motion.arm}" for motion in action.motion_list)
 
     async def execute(self, node, config, invocation_id):
         self.calls.append((node.id, config, invocation_id))
@@ -437,7 +435,7 @@ def test_loop_foreach_subgraph_and_literal_values_preserve_data_semantics() -> N
         outcome = await run.run()
         assert outcome.status == "succeeded"
         assert outcome.outputs["metadata"] == {"input": "literal", "from": "person"}
-        assert [call[1]["action"]["motions"]["move"]["joints"]["joint_1"] for call in driver.calls] == [0.2, 0.4]
+        assert [call[1]["action"]["joints"]["joint_1"] for call in driver.calls] == [0.2, 0.4]
         assert evaluator.reads == 2
 
     asyncio.run(scenario())
@@ -1020,7 +1018,7 @@ def test_execution_records_admitted_inputs_and_materialized_arguments_with_conte
         for node, call, angle in zip(work, driver.calls, [0.2, 0.4, 0.2], strict=True):
             arguments = document["values"][node["arguments"]["value_id"]]
             assert arguments == call[1]
-            assert arguments["action"]["motions"]["move"]["joints"]["joint_1"] == angle
+            assert arguments["action"]["joints"]["joint_1"] == angle
         events = [item for item in document["events"]["records"] if item["kind"] == "node.arguments"]
         assert [item["arguments"]["value_id"] for item in events] == argument_ids
 
@@ -1051,7 +1049,7 @@ def test_subgraph_records_bound_inputs_independently_from_parent_inputs() -> Non
         assert child["inputs"]["value_id"] != document["inputs"]["value_id"]
         assert document["values"][child["inputs"]["value_id"]] == {"target": 0.3}
         arguments = document["values"][child["arguments"]["value_id"]]
-        assert arguments["action"]["motions"]["move"]["joints"]["joint_1"] == 0.3
+        assert arguments["action"]["joints"]["joint_1"] == 0.3
 
     asyncio.run(scenario())
 

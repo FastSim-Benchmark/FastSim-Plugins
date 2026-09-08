@@ -199,7 +199,9 @@ def test_offline_validation_does_not_resolve_external_pose_files(tmp_path: Path)
                 "trans": [],
             },
         }, robot="robot", action_type="move")
-    result = validate_file(write(tmp_path / "task.yaml", task))
+    from tools.migrate_actions import convert_actions
+
+    result = validate_file(write(tmp_path / "task.yaml", convert_actions(task)))
     assert result["valid"] is True
     assert result["checks"]["physical_validation"] is False  # type: ignore[index]
 

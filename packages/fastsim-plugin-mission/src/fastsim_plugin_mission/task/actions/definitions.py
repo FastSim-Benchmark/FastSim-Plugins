@@ -70,8 +70,9 @@ class ActionDefinition:
                 f"{path}.type",
                 f"definition {self.type.value!r} cannot validate {action.type.value!r}",
             )
-        self._validate_recipe(action, path)
-        self._validate_arm_consistency(action, path, context)
+        if action.type is not ActionType.CUSTOM:
+            self._validate_recipe(action, path)
+            self._validate_arm_consistency(action, path, context)
         self._validate_pose_bindings(action, path)
         self._validate_joint_capability(action, path, context)
 
@@ -83,6 +84,10 @@ class ActionDefinition:
     ) -> tuple[MotionConfig, ...]:
         """Compile named authoring slots into the recipe's execution order."""
 
+        if self.type is ActionType.CUSTOM:
+            if not slots or any(motion is None for motion in slots.values()):
+                raise ConfigurationError(path, "custom Actions require non-null Motions")
+            return tuple(motion for motion in slots.values() if motion is not None)
         remaining = set(slots)
         ordered: list[MotionConfig] = []
         for step in self.recipe:
@@ -162,6 +167,8 @@ class ActionDefinition:
         """Return canonical named slots, including null optional slots."""
 
         self.validate(action, path=path)
+        if self.type is ActionType.CUSTOM:
+            return tuple((motion.name, motion) for motion in action.motion_list)
         remaining = {motion.name: motion for motion in action.motion_list}
         slots: list[tuple[str, MotionConfig | None]] = []
         for step in self.recipe:
@@ -303,6 +310,7 @@ class ActionDefinition:
             motion.arm
             for motion in arm_motions
             if motion.arm != reference_arm
+            and not (isinstance(motion, JointMotion) and motion.name in {"close", "open", "prepare", "partial_open"})
         }
         if inconsistent:
             arms = sorted({motion.arm for motion in arm_motions})
@@ -332,14 +340,6 @@ class ActionDefinition:
                             binding_path,
                             f"bound Motion {motion_name!r} must be pose",
                         )
-        if action.type is ActionType.PICK_AND_PLACE and (special is None or not any(
-            {"grasp", "place"}.issubset(binding.motions)
-            for binding in special.pose_bindings
-        )):
-            raise ConfigurationError(
-                f"{path}.special.pose_bindings",
-                "pick_and_place requires one pose binding containing 'grasp' and 'place'",
-            )
 
     def _validate_joint_capability(
         self,
@@ -444,11 +444,8 @@ _DEFINITIONS = {
     ActionType.PICK: ActionDefinition(
         ActionType.PICK,
         (
-            _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
             _step(E, "close"),
-            _step(C, "lift"),
-            _step(C, "orient", optional=True),
         ),
     ),
     ActionType.PLACE: ActionDefinition(
@@ -559,14 +556,10 @@ _DEFINITIONS = {
     ActionType.PICK_AND_PLACE: ActionDefinition(
         ActionType.PICK_AND_PLACE,
         (
-            _step(C, "pre_grasp", optional=True),
             _step(C, "grasp"),
             _step(E, "close"),
-            _step(C, "lift"),
-            _step(C, "pre_place", optional=True),
             _step(C, "place"),
             _step(E, "open"),
-            _step(C, "retreat", optional=True),
         ),
     ),
     ActionType.PHYSICAL_ATTACHMENT: ActionDefinition(
@@ -577,6 +570,8 @@ _DEFINITIONS = {
         ActionType.CUROBO_ATTACHMENT,
         (_step(CA, "change"),),
     ),
+    ActionType.REVOLUTE: ActionDefinition(ActionType.REVOLUTE, (_step(MotionKind.REVOLUTE_DOOR, "revolute"),)),
+    ActionType.CUSTOM: ActionDefinition(ActionType.CUSTOM, ()),
 }
 
 

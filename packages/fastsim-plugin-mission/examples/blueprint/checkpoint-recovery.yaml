@@ -1,6 +1,10 @@
 schema: mission-blueprint/3
 name: explicit-recovery
 entry: save
+actors:
+  actor_1:
+    robot: robot_a
+    arm: arm
 save:
   kind: checkpoint
   operation: save
@@ -9,15 +13,11 @@ save:
     success: [move]
 move:
   kind: action
+  actor: actor_1
   action:
-    name: move
     type: move_to_joint_state
-    robot: robot_a
-    motions:
-      move:
-        kind: joints
-        arm: arm
-        joints: {joint1: 0.25}
+    joints:
+      joint1: 0.25
   next:
     success: [done]
     failure: [restore]

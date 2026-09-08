@@ -2,7 +2,7 @@
 
 [English](revolute-door-motion.md) | [简体中文](revolute-door-motion.zh-CN.md)
 
-`kind: revolute_door` is a post-grasp Motion in the `move` Action's `move` slot.
+`kind: revolute_door` is a post-grasp Motion in the `custom` Action's `move` slot.
 It uses `backend: wholebody_qp`, `role: wholebody`. The standalone
 FastSim-WholeBodyQP library owns Pinocchio, Coal, Pink and OSQP; Mission owns scene
 capture, resource leases, physical bindings, control submission and cancellation.

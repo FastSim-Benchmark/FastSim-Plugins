@@ -260,6 +260,9 @@ test('templates cover every compiler node kind and return independent values', (
   const template = getNodeTemplate('sequence');
   (template.children as unknown[]).push('changed');
   assert.deepEqual(getNodeTemplate('sequence').children, []);
+  assert.deepEqual(getNodeTemplate('action'), {
+    kind: 'action', action: { type: 'move_to_joint_state', joints: { joint1: 0 } },
+  });
   for (const kind of ['motion', 'coordinated_motion']) {
     assert.throws(() => getNodeTemplate(kind), /NODE_KIND_INVALID/);
     assert.throws(() => addNode(source, 'root', 'forbidden', kind), /NODE_KIND_INVALID/);

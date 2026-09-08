@@ -1125,6 +1125,7 @@ def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_poli
         motion = _profiled_pose_motion("grasp")
         collision_motion = replace(
             motion,
+            grasp_object="mug",
             target=replace(
                 motion.target,
                 pose=replace(motion.target.pose, frame=PoseFrame.OBJECT, object="mug"),
@@ -1210,7 +1211,7 @@ def test_object_frame_grasp_target_binding_uses_pose_alias_only() -> None:
         (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         object="other",
     )
-    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose))
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose), grasp_object="other")
     close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
@@ -1338,7 +1339,7 @@ def test_grasp_target_binding_is_independent_of_attachment_aliases() -> None:
         (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         object="mug",
     )
-    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose))
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose), grasp_object="mug")
     close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
@@ -2221,9 +2222,11 @@ def test_profiled_arm_rejects_revalidated_start_drift_above_dedicated_tolerance(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("boundary", ["none", "end", "both"])
 def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candidate(
     monkeypatch,
     tmp_path,
+    boundary,
 ) -> None:
     async def scenario() -> None:
         plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
@@ -2245,6 +2248,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
                 ),
             ),
             solver_profile="left_curobo",
+            allow_boundary_collision=boundary,
         )
 
         outcome = await plugin._submit_profiled_arm_bounded(
@@ -2259,6 +2263,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
         assert outcome.postprocess_payload is not None
         assert outcome.postprocess_payload["solver_operation"] == "plan_to_pose"
         assert outcome.postprocess_payload["selected_pose_candidate"] == "lift-target"
+        assert outcome.postprocess_payload["allow_boundary_collision"] == boundary
         assert solver.calls == [
             "apply_locked_joint_positions",
             "alignment_source",
@@ -2267,6 +2272,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
             "plan_to_pose",
         ]
         request = solver.requests[0][1]
+        assert request.allow_boundary_collision == boundary
         assert request.goals == (
             Pose(
                 FrameId("frame.world"),

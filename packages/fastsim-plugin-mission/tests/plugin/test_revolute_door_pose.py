@@ -9,9 +9,9 @@ import pytest
 import yaml
 from fastsim.api.frames import FrameKind
 from fastsim.plugins import PluginContractError
+from fastsim_plugin_mission_test_support.graphs import compile_recipe_graph as compile_blueprint
 
 from fastsim_plugin_mission.blueprint.admission import admit_blueprint
-from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.model import BlueprintCompileError, thaw_value
 from fastsim_plugin_mission.plugin import MissionPlugin
 from fastsim_plugin_mission.task.motions import decode_motion
@@ -57,7 +57,7 @@ def test_secondary_pose_sources_freeze_and_survive_numeric_rebinding(tmp_path, s
     assert original.entries[0].position == (0.3, 1, 0)
     source_path.write_text("not an array")
     config = thaw_value(compiled.nodes["pull"].config)
-    config["action"]["motions"]["move"]["door"]["target_angle_rad"] = -0.3
+    config["action"]["motions"][0]["door"]["target_angle_rad"] = -0.3
     rebound = admitted.for_node((), "pull", config)[0]
     assert rebound.pose_sets[0] == original
     assert rebound.unit.motion_list[0].door.target_angle_rad == -0.3
@@ -70,7 +70,7 @@ def test_inline_secondary_coordinate_binding_reuses_pose_admission():
     compiled = compile_blueprint(graph(secondary_document(), ({"path": path, "type": "number", "value": 0.6},)))
     admitted = admit_blueprint(compiled)
     config = thaw_value(compiled.nodes["pull"].config)
-    config["action"]["motions"]["move"]["secondary_ee"]["pose"]["data"][0]["position"][0] = 0.6
+    config["action"]["motions"][0]["secondary_ee"]["pose"]["data"][0]["position"][0] = 0.6
     rebound = admitted.for_node((), "pull", config)[0]
     assert rebound.pose_sets[0].entries[0].position == (0.6, 1, 0)
     assert rebound.pose_sets[0].sha256 != admitted.entries[0].pose_sets[0].sha256

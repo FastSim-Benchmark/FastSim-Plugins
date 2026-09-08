@@ -1,0 +1,41 @@
+# Authoring fragment; supply matching robot, solver, scene, and payload bindings.
+schema: mission-blueprint/3
+name: minimal-pick-and-place
+entry: transfer_cup
+actors:
+  left:
+    robot: robot_a
+    arm: left_arm
+    solver_profile: left_curobo
+    gripper:
+      arm: left_gripper
+      open: {finger_joint: 0.04}
+      close: {finger_joint: 0.0}
+transfer_cup:
+  kind: action
+  action:
+    type: pick_and_place
+    pick_pose:
+      name: world_to_ee
+      pose:
+        source: inline
+        frame: object
+        object: cup
+        data:
+          - name: grasp
+            position: [0.0, 0.0, 0.08]
+            quaternion: [1.0, 0.0, 0.0, 0.0]
+      trans: []
+    place_pose:
+      name: world_to_cup
+      pose:
+        source: inline
+        frame: world
+        data:
+          - name: destination
+            position: [0.6, 0.2, 0.1]
+            quaternion: [1.0, 0.0, 0.0, 0.0]
+      trans:
+        - name: cup_to_ee
+          from_object: cup
+          to_link: ee

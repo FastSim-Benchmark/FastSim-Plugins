@@ -174,7 +174,6 @@ from .navigation_world import (
 )
 from .task.actions import DefinitionValidationContext, validate_action
 from .task.config.admission import AdmittedTask
-from .task.config.enums import ActionType
 from .task.config.models import ActionConfig
 from .task.effects import (
     ConfiguredFluidEffect,
@@ -1803,17 +1802,11 @@ class MissionPlugin:
     ) -> str | None:
         """Bind one object-framed grasp request to its frozen collision target."""
 
-        if (
-            not isinstance(action, ActionConfig)
-            or action.type not in {ActionType.ACQUIRE, ActionType.PICK}
-            or not isinstance(motion, PoseMotion)
-            or motion.name != "grasp"
-        ):
+        if not isinstance(motion, PoseMotion) or motion.grasp_object is None:
             return None
         if motion.target.pose.frame not in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
             return None
-        pose_alias = motion.target.pose.object
-        assert pose_alias is not None
+        pose_alias = motion.grasp_object
         pose_entity_id = self._pose_entity_ids.get(pose_alias)
         if pose_entity_id is None:
             raise PluginContractError(f"Mission grasp Action {action.name!r} lost its frozen pose entity alias")
@@ -2795,6 +2788,12 @@ class MissionPlugin:
                     and (solver is None or solver.backend != "curobo")
                 ):
                     raise PluginContractError("hold_axis requires a curobo solver profile")
+                if (
+                    isinstance(motion, (PoseMotion, JointMotion))
+                    and motion.allow_boundary_collision != "none"
+                    and (solver is None or solver.backend != "curobo")
+                ):
+                    raise PluginContractError("allow_boundary_collision requires a curobo solver profile")
                 if solver is not None and solver.backend == "lula":
                     if isinstance(motion, CuroboAttachmentMotion):
                         raise PluginContractError(
@@ -4883,6 +4882,7 @@ class MissionPlugin:
                         options=motion_plan_options,
                         robot_root=projection.robot_root,
                         hold_axis=self._captured_axis_hold(planning, projection, target, motion),
+                        allow_boundary_collision=motion.allow_boundary_collision,
                     )
                 else:
                     assert pose_candidates is not None
@@ -4901,6 +4901,7 @@ class MissionPlugin:
                         options=motion_plan_options,
                         robot_root=projection.robot_root,
                         hold_axis=self._captured_axis_hold(planning, projection, target, motion),
+                        allow_boundary_collision=motion.allow_boundary_collision,
                     )
                 curobo_facts = await self._run_retained_thread(
                     f"curobo-apply-align:{ordinal:08d}:{attempt:04d}",
@@ -5016,6 +5017,7 @@ class MissionPlugin:
                 evidence = self._capture_evidence_from_view(planning, target, physical_start.position)
                 common_postprocess = {
                     "collision_policy": self._collision_policy_evidence(request.collision_policy),
+                    "allow_boundary_collision": request.allow_boundary_collision,
                     "carrier_mode": carrier_mode,
                     "physical_base_control_submission": physical_base_control_submission,
                     "solver_joint_ids": trajectory.joint_names,
@@ -6756,6 +6758,7 @@ class MissionPlugin:
                 "sim_tick": planning.publication.sim_tick,
                 "alignment_sample_id": alignment_sample_id,
                 "collision_policy": self._collision_policy_evidence(request.collision_policy),
+                "allow_boundary_collision": request.allow_boundary_collision,
                 "start_frame_id": request.start_state.frame_id.value,
                 "start_joint_names": request.start_state.joint_names,
                 "start_positions": request.start_state.position,

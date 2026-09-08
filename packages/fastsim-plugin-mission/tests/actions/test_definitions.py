@@ -11,6 +11,7 @@ from fastsim_plugin_mission.task.actions import (
     PoseBinding,
     validate_action,
 )
+from fastsim_plugin_mission.task.actions.authoring import compile_action
 from fastsim_plugin_mission.task.config import ActionConfig, ActionType
 from fastsim_plugin_mission.task.effects import (
     ConfiguredFluidEffect,
@@ -129,6 +130,13 @@ def action(
 
 
 VALID_ACTIONS = {
+    ActionType.REVOLUTE: compile_action(
+        {"type": "revolute", "joint": "door/hinge", "angle": 0.8}, name="revolute_action",
+        actor={"robot": "robot", "revolute": {"arm": "wholebody", "solver_profile": "qp", "contacts": {
+            "door/hinge": {"geometry": "handle", "robot_frames": ["ee"]},
+        }}}, path="$",
+    ),
+    ActionType.CUSTOM: action(ActionType.CUSTOM, (j("custom_step", {"j1": 0.0}),)),
     ActionType.MOVE: action(ActionType.MOVE, (c("move"),)),
     ActionType.NAVIGATE: action(ActionType.NAVIGATE, (n("navigate"),)),
     ActionType.MOVE_TO_JOINT_STATE: action(ActionType.MOVE_TO_JOINT_STATE, (j("move", {"j1": 0.0, "j2": 1.0}),)),
@@ -138,7 +146,7 @@ VALID_ACTIONS = {
     ActionType.RELEASE: action(ActionType.RELEASE, (e("open"),)),
     ActionType.SAFE_RELEASE: action(ActionType.SAFE_RELEASE, (e("partial_open"), c("retreat"), e("open"))),
     ActionType.ACQUIRE: action(ActionType.ACQUIRE, (c("grasp"), e("close"))),
-    ActionType.PICK: action(ActionType.PICK, (c("grasp"), e("close"), c("lift"))),
+    ActionType.PICK: action(ActionType.PICK, (c("grasp"), e("close"))),
     ActionType.PLACE: action(ActionType.PLACE, (c("place"), e("open"))),
     ActionType.INSERT: action(ActionType.INSERT, (c("insert"),)),
     ActionType.PULL: action(ActionType.PULL, (c("grasp"), e("close"), c("pull"))),
@@ -180,7 +188,7 @@ VALID_ACTIONS = {
     ),
     ActionType.PICK_AND_PLACE: action(
         ActionType.PICK_AND_PLACE,
-        (c("grasp"), e("close"), c("lift"), c("place"), e("open")),
+        (c("grasp"), e("close"), c("place"), e("open")),
         special=ActionSpecial(pose_bindings=(PoseBinding(motions=("grasp", "place")),)),
     ),
     ActionType.PHYSICAL_ATTACHMENT: action(ActionType.PHYSICAL_ATTACHMENT, (pa(),)),
@@ -190,7 +198,7 @@ VALID_ACTIONS = {
 
 def test_registry_is_closed_and_covers_all_actions() -> None:
     assert set(ACTION_DEFINITIONS) == set(ActionType)
-    assert len(ACTION_DEFINITIONS) == 24
+    assert len(ACTION_DEFINITIONS) == 26
 
 
 @pytest.mark.parametrize("action_type", list(ActionType))
@@ -219,7 +227,7 @@ def test_attachment_actions_accept_only_their_independent_motion_kind() -> None:
 
 def test_optional_recipe_segments_validate_when_present() -> None:
     pick = action(
-        ActionType.PICK,
+        ActionType.CUSTOM,
         (c("pre_grasp"), c("grasp"), e("close"), c("lift"), c("orient")),
     )
     place = action(
@@ -245,15 +253,13 @@ def test_numbered_series_must_start_at_001_and_be_contiguous() -> None:
 
 
 def test_arm_consistency_remains_kinematic_only() -> None:
-    pick = action(ActionType.PICK, (c("grasp"), e("close", arm="other"), c("lift")))
-    with pytest.raises(ConfigurationError, match="must use one arm"):
-        validate_action(pick)
+    pick = action(ActionType.PICK, (c("grasp"), e("close", arm="gripper")))
+    validate_action(pick)
 
 
-def test_pick_and_place_requires_pose_candidate_binding() -> None:
+def test_pick_and_place_allows_independent_pose_candidates() -> None:
     no_binding = replace(VALID_ACTIONS[ActionType.PICK_AND_PLACE], special=None)
-    with pytest.raises(ConfigurationError, match="requires one pose binding"):
-        validate_action(no_binding)
+    validate_action(no_binding)
 
 
 def test_joint_capability_context_distinguishes_move_and_restore() -> None:

@@ -117,7 +117,8 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "target", "solver_profile", "hold_axis"},
+                {"name", "kind", "arm", "target", "solver_profile", "hold_axis", "grasp_object",
+                 "allow_boundary_collision"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "arm", "target"}, path)
@@ -127,6 +128,11 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
                 target=decode_target(mapping["target"], child_path(path, "target")),
                 solver_profile=solver_profile,
+                allow_boundary_collision=as_non_empty_string(
+                    mapping.get("allow_boundary_collision", "none"), child_path(path, "allow_boundary_collision")
+                ),
+                grasp_object=(as_non_empty_string(mapping["grasp_object"], child_path(path, "grasp_object"))
+                              if "grasp_object" in mapping else None),
                 hold_axis=(
                     decode_axis_hold(mapping["hold_axis"], child_path(path, "hold_axis"))
                     if "hold_axis" in mapping
@@ -136,7 +142,7 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         if motion_kind is MotionKind.JOINTS:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "joints", "solver_profile", "hold_axis"},
+                {"name", "kind", "arm", "joints", "solver_profile", "hold_axis", "allow_boundary_collision"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "arm", "joints"}, path)
@@ -146,6 +152,9 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
                 joints=_decode_joints(mapping["joints"], child_path(path, "joints")),
                 solver_profile=solver_profile,
+                allow_boundary_collision=as_non_empty_string(
+                    mapping.get("allow_boundary_collision", "none"), child_path(path, "allow_boundary_collision")
+                ),
                 hold_axis=(
                     decode_axis_hold(mapping["hold_axis"], child_path(path, "hold_axis"))
                     if "hold_axis" in mapping
@@ -240,6 +249,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             "arm": value.arm,
             "target": encode_target(value.target),
         }
+        if value.grasp_object is not None:
+            result["grasp_object"] = value.grasp_object
     elif isinstance(value, JointMotion):
         result = {
             "name": value.name,
@@ -278,6 +289,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")
     if isinstance(value, (PoseMotion, JointMotion)) and value.hold_axis is not None:
         result["hold_axis"] = encode_axis_hold(value.hold_axis)
+    if isinstance(value, (PoseMotion, JointMotion)) and value.allow_boundary_collision != "none":
+        result["allow_boundary_collision"] = value.allow_boundary_collision
     solver_profile = getattr(value, "solver_profile", None)
     if solver_profile is not None:
         result["solver_profile"] = solver_profile

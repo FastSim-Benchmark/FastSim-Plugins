@@ -2,7 +2,7 @@
 
 [English](revolute-door-motion.md) | [简体中文](revolute-door-motion.zh-CN.md)
 
-`kind: revolute_door` 用于 `move` Action 的 `move` 槽，在完成物理抓取后执行。
+`kind: revolute_door` 用于 `custom` Action 的 `move` 槽，在完成物理抓取后执行。
 它使用 `backend: wholebody_qp`、`role: wholebody`。独立的 FastSim-WholeBodyQP
 仓库负责 Pinocchio、Coal、Pink 和 OSQP；Mission 负责场景捕获、资源租约、物理
 绑定、控制提交和取消，不需要修改 FastSim 或 UniRoboSim 的底层实现。

@@ -1,0 +1,28 @@
+# Authoring fragment: bind these actor presets to the chosen robot and solver.
+schema: mission-blueprint/3
+name: minimal-pick
+entry: pick_cup
+actors:
+  left:
+    robot: robot_a
+    arm: left_arm
+    solver_profile: left_solver
+    gripper:
+      arm: left_gripper
+      open: {finger_joint: 0.04}
+      close: {finger_joint: 0.0}
+pick_cup:
+  kind: action
+  action:
+    type: pick
+    pose:
+      name: world_to_ee
+      pose:
+        source: inline
+        frame: object
+        object: cup
+        data:
+          - name: grasp
+            position: [0.0, 0.0, 0.08]
+            quaternion: [1.0, 0.0, 0.0, 0.0]
+      trans: []

@@ -1,5 +1,7 @@
 # Mission Blueprint 配置示例
 
+`minimal-actions.yaml` 展示只传 `pose` 的 pick，机器人与夹爪预设在 `actors` 中声明；参见[完整配置](../../docs/reference/actions.zh-CN.md)。
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 这些文件是符合 Mission 蓝图与评测 schema 的**配置片段**，不是完整 FastSim Run，
@@ -7,6 +9,7 @@
 
 | 文件 | 演示的控制流 |
 | --- | --- |
+| `minimal-pick-and-place.yaml` | 四个 Motion 的抓取放置组合，使用内置边界接触默认值。 |
 | `single-robot-parts.yaml` | 同一机器人左右两侧 Action 并行，指标驱动分支，有界恢复与重试，连续 tick 等待，以及显式图输出。 |
 | `multiple-robots.yaml` | 两个机器人并行，物品位置评测，有界纠正重试，并行纠正 Action（各自提交控制），以及 attachment 和关节评分。 |
 | `evaluation-only.yaml` | 等待 A 达标后，并行等待 B 与 C；不派发 Action 或 Motion。 |
@@ -24,7 +27,7 @@ conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate exam
 ```
 
 `rejected/pose-path.yaml` 保留旧直接 Motion 为迁移反例，校验以 `ACTION_REQUIRED` 失败。
-`revolute-door.yaml` 演示 `move` Action 中抓取完成后的门交互 Motion。省略 `secondary_ee`
+`revolute-door.yaml` 演示 `custom` Action 中抓取完成后的门交互 Motion。省略 `secondary_ee`
 即保留单手版；添加它会给同一个 QP 增加朝向自由的第二 EE 位置目标。需要提供实际场景绑定、
 把手碰撞几何、全身控制授权和求解器配置，参见[门交互契约](../../docs/reference/revolute-door-motion.zh-CN.md)。
 多机器人示例的并发 Action 不保证共用同步控制 chunk。

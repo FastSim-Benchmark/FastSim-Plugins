@@ -11,9 +11,11 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 记录已验证用例及其范围。
 参见[设计与当前语法](docs/design/blueprint.zh-CN.md)和[编写示例](examples/blueprint/README.zh-CN.md)。
 
+标准 Action 使用最简核心参数，复杂流程使用 `custom` Motion 列表；机器人与夹爪预设在任务级 `actors` 中复用。参见[Action 配置](docs/reference/actions.zh-CN.md)。
+
 物理执行遵守 **Mission → Action → Motion**。Blueprint 以 `ACTION_REQUIRED`
-拒绝直接 `motion` 和 `coordinated_motion` 节点；Motion 必须定义在现有 Action 配方内。
-`RevoluteDoorMotion` 使用 `move` 槽和独立的 `wholebody_qp` 后端，保留单手开门，
+拒绝直接 `motion` 和 `coordinated_motion` 节点；标准 Action 编译为 Motion；自定义 Motion 必须放在 custom Action 内。
+`RevoluteDoorMotion` 由 `revolute` 或 custom Action 调用，使用独立的 `wholebody_qp` 后端，保留单手开门，
 也可给同一避障 QP 增加另一只手的 EE 位置目标。完成条件是实测门角度。
 参见[门交互 Motion 契约](docs/reference/revolute-door-motion.zh-CN.md)。
 
@@ -107,17 +109,19 @@ scenario:
       navigate:
         kind: action
         action:
-          name: navigate
-          type: navigate
-          robot: mobile_robot
+          type: custom
           motions:
-            navigate:
-              kind: navigation
-              solver_profile: navigation
-              pose:
-                x: 4.85
-                y: 2.3
-                yaw: 0.0
+          - name: navigate
+            kind: navigation
+            solver_profile: navigation
+            pose:
+              x: 4.85
+              y: 2.3
+              yaw: 0.0
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: mobile_robot
 ```
 
 不存在导航 world 配置块。Mission 通过固定运行时策略从 captured world 派生机器人
@@ -461,16 +465,18 @@ scenario:
       close:
         kind: action
         action:
-          name: close
-          type: grasp
-          robot: arm
+          type: custom
           motions:
-            close:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.0
-                joint2: 0.0
+          - name: close
+            kind: joints
+            arm: arm
+            joints:
+              joint1: 0.0
+              joint2: 0.0
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: arm
 ```
 
 FastSim 要求 `behavior` 是 mapping，并把它锁进 ExecutionPlan。Mission 会拒绝
@@ -489,31 +495,32 @@ scenario:
       physically-attach-dish:
         kind: action
         action:
-          name: physically-attach-dish
-          type: physical_attachment
-          robot: g2
+          type: custom
           motions:
-            change:
-              kind: physical_attachment
-              arm: left_gripper
-              operation: attach
-              object: dish
-              link: ee
+          - name: change
+            kind: physical_attachment
+            arm: left_gripper
+            operation: attach
+            object: dish
+            link: ee
         next:
           success:
           - add-dish-to-curobo
+        actor: actor_1
       add-dish-to-curobo:
         kind: action
         action:
-          name: add-dish-to-curobo
-          type: curobo_attachment
-          robot: g2
+          type: custom
           motions:
-            change:
-              kind: curobo_attachment
-              solver_profile: left_curobo
-              operation: attach
-              object: dish
+          - name: change
+            kind: curobo_attachment
+            solver_profile: left_curobo
+            operation: attach
+            object: dish
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: g2
 ```
 
 object 名称只能通过锁定的 Scenario alias map 解析。物理 `link` 同时支持声明过的语义
@@ -600,30 +607,30 @@ scenario:
       fill-cup:
         kind: action
         action:
-          name: fill-cup
-          type: fill
-          robot: mobile_manipulator
+          type: custom
           motions:
-            pre_fill: null
-            fill:
-              kind: pose
-              arm: left_curobo
-              solver_profile: left_curobo
-              target:
-                name: world_to_ee
-                pose:
-                  source: inline
-                  frame: world
-                  data:
-                  - '...'
-                trans: []
-            dispense:
-              kind: fluid
-              verification: visual_only
-              renderer: particle_emitter
-              fluid: water
-              emitter: fill_cup
-            retreat: null
+          - name: fill
+            kind: pose
+            arm: left_curobo
+            solver_profile: left_curobo
+            target:
+              name: world_to_ee
+              pose:
+                source: inline
+                frame: world
+                data:
+                - '...'
+              trans: []
+          - name: dispense
+            kind: fluid
+            verification: visual_only
+            renderer: particle_emitter
+            fluid: water
+            emitter: fill_cup
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: mobile_manipulator
 ```
 
 FluidMotion 的 effect 字段与 `kind` 同级，不存在 `effect` 包装层，也不再接受

@@ -19,16 +19,18 @@ scenario:
       close:
         kind: action
         action:
-          name: close
-          type: grasp
-          robot: arm
+          type: custom
           motions:
-            close:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.0
-                joint2: 0.0
+          - name: close
+            kind: joints
+            arm: arm
+            joints:
+              joint1: 0.0
+              joint2: 0.0
+        actor: actor_1
+      actors:
+        actor_1:
+          robot: arm
 ```
 <!-- contract-example:behavior:end -->
 

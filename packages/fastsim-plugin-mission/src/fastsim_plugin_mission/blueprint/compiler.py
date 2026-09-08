@@ -16,9 +16,9 @@ from fastsim_plugin_mission.blueprint.model import (
     freeze_value,
     thaw_value,
 )
-from fastsim_plugin_mission.task.config.codec import task_from_dict
+from fastsim_plugin_mission.task.actions.authoring import compile_action
 from fastsim_plugin_mission.task.config.models import ActionConfig
-from fastsim_plugin_mission.task.result import Err
+from fastsim_plugin_mission.task.errors import ConfigurationError
 
 SCHEMA = "mission-blueprint/3"
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,127}\Z")
@@ -36,7 +36,7 @@ _FIELDS = {
     "foreach": {"body", "items", "max_items", "item_type"},
     "subgraph": {"graph", "inputs"},
     "evaluation": {"metric_id"},
-    "action": {"action", "bindings"},
+    "action": {"action", "bindings", "actor"},
     "success": set(),
     "fail": {"code", "message"},
 }
@@ -75,6 +75,11 @@ _RESERVED_BINDING_FIELDS = frozenset(
         "link_name",
         "from_object",
         "to_link",
+        "joint",
+        "grasp_object",
+        "allow_boundary_collision",
+        "geometry",
+        "robot_frames",
     }
 )
 Port = tuple[str, str]
@@ -175,12 +180,11 @@ def _portable(value: object, path: str, depth: int = 0, budget: list[int] | None
     raise _error("VALUE_INVALID", path, "only portable JSON values are accepted")
 
 
-def _decode_action(value: object, path: str) -> ActionConfig:
-    result = task_from_dict({"format_version": 1, "name": "blueprint", "actions": [value]})
-    if isinstance(result, Err):
-        suffix = (result.error.path or "$").removeprefix("$.actions[0]")
-        raise _error("ACTION_INVALID", path + suffix, result.error.message)
-    return result.value.actions[0]
+def _decode_action(value: object, path: str, *, name: str, actor: Mapping[str, object]) -> ActionConfig:
+    try:
+        return compile_action(value, name=name, actor=actor, path=path)
+    except ConfigurationError as error:
+        raise _error("ACTION_INVALID", error.path or path, error.message) from error
 
 
 def _merge(values: Sequence[Available | None]) -> Available | None:
@@ -274,8 +278,16 @@ class _GraphCompiler:
                 raise _error("VALUE_INVALID", f"{path}.message", "failure message must be text")
         outputs = {"status": "string", "error": "object", "result": "object"}
         action = None
+        actor = None
         if kind == "action":
-            action = _decode_action(config["action"], f"{path}.action")
+            actors = _mapping(self.document.get("actors", {}), f"{self.path}.actors")
+            selected = config.get("actor")
+            if selected is None and len(actors) == 1:
+                selected = next(iter(actors))
+            if not isinstance(selected, str) or selected not in actors:
+                raise _error("ACTOR_REQUIRED", f"{path}.actor", "select one actor declared in task.actors")
+            actor = cast(Mapping[str, object], freeze_value(actors[selected]))
+            action = _decode_action(config["action"], f"{path}.action", name=node_id, actor=actor)
             self.leaves.append(ExecutableLeaf(node_id, self.graph_path, kind, action.robot, action=action))
         elif kind == "evaluation":
             metric_id = _identifier(config["metric_id"], f"{path}.metric_id")
@@ -306,6 +318,7 @@ class _GraphCompiler:
             (),
             MappingProxyType(outputs),
             action=action,
+            actor=actor,
         )
 
     def _children(self, node: BlueprintNode) -> tuple[tuple[str, str], ...]:

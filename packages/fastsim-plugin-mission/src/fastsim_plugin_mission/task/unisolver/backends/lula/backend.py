@@ -312,6 +312,8 @@ class LulaBackend:
 
         if request.hold_axis is not None:
             return _motion_error("Lula does not support the per-motion hold_axis constraint")
+        if request.allow_boundary_collision != "none":
+            return _motion_error("Lula does not support per-motion boundary contact")
         with self._lock:
             if self._closed:
                 return _motion_error("Lula backend is closed")

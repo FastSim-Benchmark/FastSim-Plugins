@@ -152,8 +152,10 @@ class PosePlanRequest:
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
     robot_root: RobotRootState | None = None
     hold_axis: ToolAxisHold | None = None
+    allow_boundary_collision: str = "none"
 
     def __post_init__(self) -> None:
+        _validate_boundary_collision(self.allow_boundary_collision)
         if self.hold_axis is not None and not isinstance(self.hold_axis, ToolAxisHold):
             raise TypeError("hold_axis must be a ToolAxisHold")
         goals = tuple(self.goals)
@@ -169,8 +171,10 @@ class JointPlanRequest:
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
     robot_root: RobotRootState | None = None
     hold_axis: ToolAxisHold | None = None
+    allow_boundary_collision: str = "none"
 
     def __post_init__(self) -> None:
+        _validate_boundary_collision(self.allow_boundary_collision)
         if self.hold_axis is not None and not isinstance(self.hold_axis, ToolAxisHold):
             raise TypeError("hold_axis must be a ToolAxisHold")
         if self.start_state.robot_id != self.goal_state.robot_id:
@@ -180,6 +184,11 @@ class JointPlanRequest:
         if self.start_state.joint_names != self.goal_state.joint_names:
             raise ValueError("joint planning layouts must match")
         _validate_robot_root(self.start_state, self.robot_root)
+
+
+def _validate_boundary_collision(value: str) -> None:
+    if type(value) is not str or value not in {"none", "start", "end", "both"}:
+        raise ValueError("allow_boundary_collision must be none, start, end, or both")
 
 
 @dataclass(frozen=True, slots=True)

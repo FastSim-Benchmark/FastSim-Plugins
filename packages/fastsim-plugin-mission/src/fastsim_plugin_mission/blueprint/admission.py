@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TypeAlias, cast
 
 from fastsim_plugin_mission.blueprint.model import BlueprintCompileError, BlueprintNode, CompiledBlueprint
+from fastsim_plugin_mission.task.actions.authoring import compile_action
 from fastsim_plugin_mission.task.config.admission import (
     AdmittedPoseBinding,
     AdmittedPoseSet,
@@ -17,7 +18,6 @@ from fastsim_plugin_mission.task.config.admission import (
     admit_pose_motion,
     admit_task,
 )
-from fastsim_plugin_mission.task.config.codec import task_from_dict
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
 from fastsim_plugin_mission.task.motions.models import PoseMotion, RevoluteDoorMotion, motion_pose_target
@@ -75,11 +75,11 @@ def _configuration_error(error: ConfigurationError | AdmissionError, path: str) 
     return BlueprintCompileError("EXECUTION_UNIT_ADMISSION_FAILED", path, error.message)
 
 
-def _decode_action(value: object, *, name: str, path: str) -> ActionConfig:
-    result = task_from_dict({"format_version": 1, "name": name, "actions": [value]})
-    if isinstance(result, Err):
-        raise _configuration_error(result.error, path)
-    return replace(result.value.actions[0], name=name)
+def _decode_action(value: object, *, name: str, path: str, actor: Mapping[str, object]) -> ActionConfig:
+    try:
+        return compile_action(value, name=name, actor=actor, path=path)
+    except ConfigurationError as error:
+        raise _configuration_error(error, path) from error
 
 
 def _changes(original: object, actual: object, path: tuple[str | int, ...] = ()) -> set[tuple[str | int, ...]]:
@@ -119,7 +119,8 @@ def _rebind(entry: AdmittedExecutionUnit, node: BlueprintNode, config: Mapping[s
     path = f"$.{node.id}"
     if node.kind != "action":
         raise BlueprintCompileError("ACTION_REQUIRED", f"{path}.kind", "physical execution requires an Action")
-    unit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action")
+    assert node.actor is not None
+    unit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action", actor=node.actor)
     original_motions = {motion.name: motion for motion in entry.unit.motion_list}
     frozen_sets = {pose_set.motion_name: pose_set for pose_set in entry.pose_sets}
     updated: list[AdmittedPoseSet] = []

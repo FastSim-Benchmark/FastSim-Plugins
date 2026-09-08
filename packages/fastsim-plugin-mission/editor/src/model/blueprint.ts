@@ -31,7 +31,7 @@ export interface GraphView {
 const listSlots = ['children'] as const;
 const singleSlots = ['body'] as const;
 const schemas = new Set(['mission-blueprint/3']);
-const graphFields = new Set(['schema', 'name', 'entry', 'inputs', 'subgraphs', 'limits', 'outputs']);
+const graphFields = new Set(['schema', 'name', 'entry', 'inputs', 'subgraphs', 'limits', 'outputs', 'actors']);
 const identifier = /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/;
 
 type MapNode = YAMLMap<unknown, unknown>;
@@ -580,7 +580,6 @@ function mappingPatches(ctx: Context, map: MapNode, attributes: Record<string, u
 }
 
 export function getNodeTemplate(kind: string): Record<string, unknown> {
-  const joint = (arm: string) => ({ kind: 'joints', arm, joints: { joint1: 0 } });
   const templates: Record<string, Record<string, unknown>> = {
     sequence: { kind, children: [] },
     switch: { kind, match: 'first', cases: [{ port: 'ready', when: true }], default: 'otherwise' },
@@ -589,7 +588,7 @@ export function getNodeTemplate(kind: string): Record<string, unknown> {
     subgraph: { kind, graph: 'subgraph', inputs: {} },
     evaluation: { kind, metric_id: 'metric', mode: 'check' },
     join: { kind, mode: 'and', fork: { node: '', port: 'success' }, inputs: [] },
-    action: { kind, action: { name: 'action', type: 'move_to_joint_state', robot: 'robot', motions: { move: joint('arm') } } },
+    action: { kind, action: { type: 'move_to_joint_state', joints: { joint1: 0 } } },
     success: { kind },
     fail: { kind, code: 'MISSION_FAILED', message: 'Mission condition failed.' },
   };

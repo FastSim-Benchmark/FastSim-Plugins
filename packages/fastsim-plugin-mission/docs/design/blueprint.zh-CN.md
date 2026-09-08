@@ -9,7 +9,7 @@
 ## 平铺节点与具名出口
 
 节点直接以 ID 放在 `task` 下。`schema`、`name`、`entry`、`inputs`、`outputs`、
-`limits`、`subgraphs` 是保留的元数据键，不能用作节点 ID。节点 ID 遵循
+`limits`、`subgraphs`、`actors` 是保留的元数据键，不能用作节点 ID。节点 ID 遵循
 `[A-Za-z_][A-Za-z0-9_-]{0,127}`。子图同样平铺，以 `entry` 指定局部入口。
 
 每个节点通过 `next` 声明后继，出口对应非空目标列表。一个出口被激活时，所有目标
@@ -85,13 +85,13 @@ Foreach 与 Subgraph 隔离每次激活的状态；`sequence.children` 表达有
 
 ## Action、Motion 与 Evaluation
 
-`action` 节点的 `action` 字段保存原有 Action 配置，保留 Motion 配方和全部参数。
+`action` 字段只填写标准动作的 `type` 和核心目标；机器人及夹爪预设在任务级 `actors` 中声明。详见[最简 Action 配置](../reference/actions.zh-CN.md)。
 物理执行必须遵守 **Mission → Action → Motion**：只有 `action` 节点可以发起物理执行，
-Motion 只能定义在 `action.motions` 内，并满足已注册的 Action 配方。
+标准 Action 自动展开为 Motion；显式 Motion 列表只允许放在 `type: custom` 的 `action.motions` 内。
 直接 `motion` 和 `coordinated_motion` 节点在编译时以 `ACTION_REQUIRED` 拒绝，
 sequence、foreach 和子图内同样如此。编辑器的物理执行入口只提供 Action。
 已有直接 Motion 配置必须显式改写，不自动包装 Action，也不把并行执行解释为同步提交。
-`revolute_door` 使用 `move` 配方及全身 QP profile；`pose_path` 已删除。
+`revolute` 使用现有 `revolute_door` Motion 及全身 QP profile；双手辅助等复杂设置使用 custom。`pose_path` 已删除。
 Action 节点提供 `success`、`failure`。
 并行分发仍受资源锁约束，共用物理关节、求解器或效果对象的工作会串行执行。
 
@@ -133,35 +133,41 @@ save:
   operation: save
   checkpoint: before_move
   next:
-    success: [move]
+    success:
+    - move
 move:
   kind: action
   action:
-    name: move
     type: move_to_joint_state
-    robot: robot_a
-    motions:
-      move:
-        kind: joints
-        arm: arm
-        joints: {joint1: 0.25}
+    joints:
+      joint1: 0.25
   next:
-    success: [done]
-    failure: [restore]
+    success:
+    - done
+    failure:
+    - restore
+  actor: actor_1
 restore:
   kind: checkpoint
   operation: restore
   checkpoint: before_move
   max_restores: 3
   next:
-    success: [move]
-    failure: [failed]
-    exhausted: [failed]
+    success:
+    - move
+    failure:
+    - failed
+    exhausted:
+    - failed
 done:
   kind: success
 failed:
   kind: fail
   code: RECOVERY_FAILED
+actors:
+  actor_1:
+    robot: robot_a
+    arm: arm
 ```
 
 恢复通过 FastSim 公开 checkpoint 服务回退物理状态，并恢复保存时的图输出绑定、
