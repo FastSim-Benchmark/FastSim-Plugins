@@ -47,6 +47,9 @@ class FakeMotionSolver:
     def __init__(self, config: object) -> None:
         self.config = config
 
+    def warmup(self, **_kwargs: object) -> bool:
+        return True
+
 
 def _robot_config(*, metadata: str = "stable") -> dict[str, object]:
     return {
@@ -217,6 +220,7 @@ def test_descriptor_uses_native_root_layout_and_only_root_identity_reference() -
             publish_model_descriptor=True,
         ),
         model_bindings_loader=_model_bindings,
+        motion_bindings_loader=_motion_bindings,
     )
 
     assert isinstance(backend, ArmSolverModelDescriptorProvider)

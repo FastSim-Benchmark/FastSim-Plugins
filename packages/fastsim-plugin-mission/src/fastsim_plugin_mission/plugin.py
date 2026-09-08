@@ -1093,7 +1093,16 @@ class MissionPlugin:
         self._motion_timeout_s = timeout_s
         self._solver_configuration = solver_configuration
         try:
-            self._trajectory_profiles = decode_trajectory_profiles(binding.config.get("trajectory_limits"))
+            authored_limits: object = binding.config.get("trajectory_limits", {})
+            if not isinstance(authored_limits, Mapping):
+                raise TrajectoryError("INVALID_INPUT", "trajectory_limits must be an object")
+            trajectory_limits = dict(authored_limits)
+            for solver in solver_configuration.solvers:
+                if solver.trajectory_limits is not None:
+                    if solver.key in trajectory_limits:
+                        raise TrajectoryError("INVALID_INPUT", f"duplicate trajectory limits for {solver.key!r}")
+                    trajectory_limits[solver.key] = solver.trajectory_limits
+            self._trajectory_profiles = decode_trajectory_profiles(trajectory_limits)
         except TrajectoryError as error:
             raise PluginContractError(f"invalid Mission trajectory_limits: {error}") from error
         self._world_capture = world_capture
@@ -1488,7 +1497,7 @@ class MissionPlugin:
                 task, targets, scene,
                 require_locked_positions=not capture_enabled and not isinstance(task, AdmittedBlueprint),
             )
-        solver_session = self._prepare_solver_session(task)
+        solver_session = await self._prepare_solver_session_async(task) if profile_roles else None
         if solver_session is not None:
             try:
                 if targets is None:
@@ -2684,6 +2693,21 @@ class MissionPlugin:
             entry = entries.get(geometry_id)
             if entry is None or entry.entity_id != command.entity_id or entry.link_id != scene_record.child_link_id:
                 raise PluginContractError("Mission attachment geometry IDs do not belong to the locked child entity")
+
+    @staticmethod
+    def _close_cancelled_solver_preparation(session: UniSolverSession | None) -> None:
+        if session is not None:
+            result = session.close()
+            if isinstance(result, SolverErr):
+                raise PluginContractError(f"cancelled solver preparation cleanup failed: {result.error.message}")
+
+    async def _prepare_solver_session_async(self, task: AdmittedBlueprint) -> UniSolverSession | None:
+        return await self._run_retained_thread(
+            "solver-prepare",
+            self._prepare_solver_session,
+            task,
+            on_cancel_result=self._close_cancelled_solver_preparation,
+        )
 
     def _prepare_solver_session(self, task: AdmittedBlueprint) -> UniSolverSession | None:
         profile_roles = self._solver_profile_roles(task)

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
+from fastsim_plugin_mission.robot_configuration import compile_solver_assets
 from fastsim_plugin_mission.task.unisolver.arm.types import FkRequest
 from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     AlignmentBatch,
@@ -398,9 +399,19 @@ def _validate_profile(
     *,
     device: str,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
-    config_path = g2_root / f"configs/curobo/{profile}.yml"
+    compiled = compile_solver_assets({
+        "robot": str(g2_root / "configs/robot.yaml"),
+        "solver": str(g2_root / "configs/solvers/curobo.yaml"),
+        "profile": f"{g2_root / 'configs/profiles.yaml'}#{profile}",
+    })
     common = {
-        "robot_config": config_path,
+        **compiled.config,
+        "warmup": False,
+        "world_filter_link": None,
+        "joint_velocity_limits": {
+            name: limit for name, limit in compiled.config["joint_velocity_limits"].items()
+            if name not in expectation.locked_overlay
+        },
         "device": device,
         "publish_model_descriptor": True,
         "use_cuda_graph": False,

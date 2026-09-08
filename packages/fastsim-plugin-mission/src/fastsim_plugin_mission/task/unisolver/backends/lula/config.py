@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import copy
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,7 +11,7 @@ from pathlib import Path
 class LulaConfig:
     """Static robot-model and task-space trajectory inputs for Lula."""
 
-    robot_description_path: str | Path
+    robot_description_path: str | Path | None
     urdf_path: str | Path
     end_effector_frame: str
     robot_root_frame: str | None = None
@@ -22,10 +24,17 @@ class LulaConfig:
     cspace_jerk_limits: tuple[float, ...] | None = None
     min_time_span: float = 0.05
     max_trajectory_waypoints: int = 4096
+    robot_description: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.robot_description_path, (str, Path)):
+        if (self.robot_description_path is None) == (self.robot_description is None):
+            raise ValueError("provide exactly one robot_description_path or robot_description")
+        if self.robot_description_path is not None and not isinstance(self.robot_description_path, (str, Path)):
             raise TypeError("robot_description_path must be a path")
+        if self.robot_description is not None:
+            if not isinstance(self.robot_description, Mapping):
+                raise TypeError("robot_description must be a mapping")
+            object.__setattr__(self, "robot_description", copy.deepcopy(dict(self.robot_description)))
         if not isinstance(self.urdf_path, (str, Path)):
             raise TypeError("urdf_path must be a path")
         if not isinstance(self.end_effector_frame, str) or not self.end_effector_frame.strip():

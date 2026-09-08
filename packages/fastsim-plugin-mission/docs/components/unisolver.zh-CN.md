@@ -41,9 +41,13 @@ observation 与可选 native-filter-root observation 的 `ArmPlanningContext`，
 其他 backend 与通用 projection 路径可以省略它。
 
 session 生命周期为 `created -> prepared -> closed`。`create` 创建 backend 并
-校验契约；`prepare` 构建 navigation backend；`close` 按配置逆序释放全部所持有
+校验契约；`prepare` 构建 navigation backend 并预热 cuRobo motion planner；`close` 按配置逆序释放全部所持有
 backend，并且幂等。预期 backend 失败和边界异常统一转成
 `SolverSessionError`。
+
+Mission 在受管理的工作线程中创建和准备求解器，完成后才进入 prepared 状态。
+取消初始化时会等待该线程结束，并关闭其返回的 session。cuRobo 首次预热使用空世界；
+规划前仍需加载并核验真实捕获的世界。世界容量增加或 mesh 替换可能要求重建并再次预热。
 
 cuRobo 在 MotionPlanner 路径声明 `world.attachment_control`，并从精确的 Task-owned
 attachment context 接受至多一个 payload。它通过 cuRobo 公共 API 拟合并同步 payload

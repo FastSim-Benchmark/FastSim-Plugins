@@ -24,6 +24,7 @@ class CuroboConfig:
     attached_object_sphere_budget: int = 16
     attached_object_sphere_radius: float | None = None
     locked_joints: Mapping[str, float] = field(default_factory=dict)
+    joint_velocity_limits: Mapping[str, float] = field(default_factory=dict)
     collision_exclusion_objects: tuple[str, ...] | list[str] = ()
     world_filter_radius: float | None = 4.0
     world_filter_link: str | None = None
@@ -89,3 +90,8 @@ class CuroboConfig:
         object.__setattr__(self, "locked_joints", locked)
         object.__setattr__(self, "collision_exclusion_objects", exclusions)
         object.__setattr__(self, "collision_cache", cache)
+        velocities = dict(self.joint_velocity_limits)
+        if any(not isinstance(n, str) or not n or isinstance(v, bool) or not isinstance(v, (float, int))
+               or not math.isfinite(v) or v <= 0 for n, v in velocities.items()):
+            raise ValueError("joint_velocity_limits requires named finite positive bounds")
+        object.__setattr__(self, "joint_velocity_limits", velocities)

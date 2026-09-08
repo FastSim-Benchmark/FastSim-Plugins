@@ -12,6 +12,7 @@ import pytest
 import torch
 import yaml
 
+from fastsim_plugin_mission.robot_configuration import compile_solver_assets
 from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
 from fastsim_plugin_mission.task.unisolver.arm.types import (
     FkRequest,
@@ -373,8 +374,23 @@ def test_mpc_bindings_use_v2_public_classes():
     assert bindings.goal_tool_pose_cls is not None
 
 
+def _g2_configuration(profile: str, locked_joints: dict | None = None) -> dict:
+    compiled = compile_solver_assets({
+        "robot": str(_G2_ROOT / "configs/robot.yaml"),
+        "solver": str(_G2_ROOT / "configs/solvers/curobo.yaml"),
+        "profile": f"{_G2_ROOT / 'configs/profiles.yaml'}#{profile}",
+    })
+    # These native model tests have no captured scenario/filter frame. Legacy
+    # lock overlays must also remove the corresponding absolute velocity axes.
+    locks = {} if locked_joints is None else locked_joints
+    return {
+        **compiled.config, "warmup": False, "world_filter_link": None,
+        "joint_velocity_limits": {n: v for n, v in compiled.config["joint_velocity_limits"].items() if n not in locks},
+    }
+
+
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or not (_G2_ROOT / "configs/curobo").is_dir(),
+    not torch.cuda.is_available() or not (_G2_ROOT / "configs/solvers/curobo.yaml").is_file(),
     reason="real G2 cuRobo integration requires CUDA and a G2 config root",
 )
 @pytest.mark.parametrize(
@@ -389,17 +405,15 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     ee_link,
     expected_joints,
 ) -> None:
-    config_path = _G2_ROOT / f"configs/curobo/{config_name}.yml"
-    assert config_path.is_file()
     backend = CuroboBackend(
-        CuroboConfig(
-            robot_config=config_path,
-            device="cuda",
-            locked_joints=locked_joints,
-            publish_model_descriptor=True,
-            ik_num_seeds=4,
-            use_cuda_graph=False,
-        )
+        CuroboConfig(**{
+            **_g2_configuration(config_name),
+            "device": "cuda",
+            "locked_joints": locked_joints,
+            "publish_model_descriptor": True,
+            "ik_num_seeds": 4,
+            "use_cuda_graph": False,
+        })
     )
     kinematics = backend.robot_config["robot_cfg"]["kinematics"]
     cspace = kinematics["cspace"]
@@ -459,8 +473,8 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
         assert "attached_object" not in extra_sphere_slots
         assert "attached_object" not in backend.robot_config["robot_cfg"]["kinematics"]["collision_link_names"]
     else:
-        assert extra_sphere_slots["attached_object"] == 16
-        assert attachment_manager.kinematics_params.get_number_of_spheres("attached_object") == 16
+        assert extra_sphere_slots["attached_object"] == 32
+        assert attachment_manager.kinematics_params.get_number_of_spheres("attached_object") == 32
         assert torch.all(attachment_manager.kinematics_params.get_link_spheres("attached_object")[:, 3] < 0)
     assert {item.link_id for item in spheres} == {
         item.link_id for item in backend.robot_alignment_source.sphere_templates
@@ -491,7 +505,7 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or not (_G2_ROOT / "configs/curobo").is_dir(),
+    not torch.cuda.is_available() or not (_G2_ROOT / "configs/solvers/curobo.yaml").is_file(),
     reason="real G2 cuRobo integration requires CUDA and a G2 config root",
 )
 @pytest.mark.parametrize(
@@ -503,9 +517,8 @@ def test_real_g2_each_runtime_locked_joint_rebuilds_matching_collision_spheres(
 ) -> None:
     """Every non-carrier lock value must affect the loaded empty-world model."""
 
-    config_path = _G2_ROOT / f"configs/curobo/{config_name}.yml"
     config_kwargs = {
-        "robot_config": config_path,
+        **_g2_configuration(config_name, _G2_RUNTIME_LOCK_OVERLAYS[config_name]),
         "device": "cuda",
         "locked_joints": _G2_RUNTIME_LOCK_OVERLAYS[config_name],
         "publish_model_descriptor": True,
@@ -582,13 +595,7 @@ def test_real_g2_each_runtime_locked_joint_rebuilds_matching_collision_spheres(
             )
 
             reference = CuroboBackend(
-                CuroboConfig(
-                    robot_config=config_path,
-                    device="cuda",
-                    locked_joints=candidate_locks,
-                    publish_model_descriptor=True,
-                    use_cuda_graph=False,
-                )
+                CuroboConfig(**{**config_kwargs, "locked_joints": candidate_locks})
             )
             try:
                 expected = {

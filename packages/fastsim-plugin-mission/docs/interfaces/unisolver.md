@@ -562,8 +562,11 @@ machine is:
 created --prepare()--> prepared --close()--> closed
 ```
 
-`prepare()` is idempotent and builds configured navigation backends. Arm
-backends retain lazy native initialization. Planning is rejected before
+`prepare()` is idempotent, builds configured navigation backends, and invokes
+the optional arm preparation hook. cuRobo creates and warms its MotionPlanner
+there, using an empty world until a captured context is applied. Mission runs
+creation and preparation in a retained worker thread; cancellation drains the
+thread before releasing its session. Planning is rejected before
 prepare, after close, or before Task has applied a context for the selected
 solver key. `close()` visits owned backends in reverse specification order,
 attempts every cleanup, and reports the first typed cleanup failure.

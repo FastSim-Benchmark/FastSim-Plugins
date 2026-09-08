@@ -233,6 +233,8 @@ class TaskSolverBackend:
     role: TaskSolverRole
     config: object
     model: TaskSolverModelDescriptor | None = None
+    robot_key: str | None = None
+    trajectory_limits: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         key = str(self.key).strip()
@@ -250,6 +252,7 @@ class TaskSolverBackend:
             backend_id=self.backend,
             role=SolverRole(self.role.value),
             config=self.config,
+            robot_key=self.robot_key,
         )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import logging
 import math
 import struct
@@ -664,6 +665,7 @@ def _load_native_robot_model(
     robot_config: Mapping[str, object],
     bindings: CuroboBindings,
     device: str,
+    velocity_limits: Mapping[str, float] | None = None,
 ) -> tuple[object | None, object | None]:
     device_config_cls = bindings.device_config_cls
     kinematics_config_cls = bindings.kinematics_config_cls
@@ -696,7 +698,32 @@ def _load_native_robot_model(
             tool_frames=complete_tool_frames,
             device_cfg=device_config,
         )
+    if velocity_limits:
+        _set_native_velocity_limits(native_config, velocity_limits, bindings)
     return native_config, kinematics_cls(native_config)
+
+
+def _set_native_velocity_limits(config: Any, limits: Mapping[str, float], bindings: CuroboBindings) -> None:
+    """Set absolute bounds on a newly built public KinematicsCfg, before use.
+
+    Non-unit cuRobo CSpace velocity scales can be applied again during loader
+    construction and KinematicsParams.clone(). Keep scales at one and pass an
+    explicit KinematicsCfg to native factories so every clone keeps the bounds.
+    """
+    params = config.kinematics_config
+    if set(limits) != set(params.joint_names):
+        raise ConfigurationError("joint_velocity_limits must exactly match native active joint names")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0
+           for v in limits.values()):
+        raise ConfigurationError("joint_velocity_limits must be finite and positive")
+    if not bool(bindings.torch.all(params.cspace.velocity_scale == 1.0)):
+        raise ConfigurationError("absolute joint_velocity_limits require unit native velocity_scale")
+    tensor = params.joint_limits.velocity
+    values = bindings.torch.tensor([limits[n] for n in params.joint_names], device=tensor.device, dtype=tensor.dtype)
+    if bool(bindings.torch.any(values > tensor.abs().amin(dim=0))):
+        raise ConfigurationError("joint_velocity_limits cannot exceed native URDF bounds")
+    tensor[0].copy_(-values)
+    tensor[1].copy_(values)
 
 
 def _tolist(value: Any) -> Any:
@@ -1064,6 +1091,29 @@ def _release_solver_after_failure(
         failure.add_note(f"cuRobo solver cleanup also failed: {type(cleanup_error).__name__}: {cleanup_error}")
 
 
+class CuroboWorkspace:
+    """A single native allocation owner shared by a robot's solve profiles.
+
+    Profiles retain CPU descriptors and captured contexts. Switching releases
+    native state before allocating the next layout, under one shared lock.
+    """
+
+    def __init__(self) -> None:
+        self.lock = RLock()
+        self.owner: CuroboBackend | None = None
+        self.prepared = False
+
+    def activate(self, backend: CuroboBackend) -> None:
+        if self.owner is backend:
+            return
+        if self.owner is not None:
+            self.owner._suspend_native()
+            # Native optimizer callbacks can form Python cycles. Drain them
+            # before allocating the next profile; keep PyTorch's reusable cache.
+            gc.collect()
+        self.owner = backend
+
+
 class CuroboBackend:
     """Standalone cuRobo arm solver.
 
@@ -1106,6 +1156,7 @@ class CuroboBackend:
         self._model_bindings: CuroboBindings | None = None
         self._native_robot_model: object | None = None
         self._closed = False
+        self._workspace: CuroboWorkspace | None = None
         if config.publish_model_descriptor is True:
             _, native_model = self._ensure_native_model()
             model_descriptor = _native_model_descriptor(
@@ -1131,6 +1182,7 @@ class CuroboBackend:
         self._ik_bindings: CuroboBindings | None = None
         self._mpc_bindings: CuroboBindings | None = None
         self._motion: Any | None = None
+        self._prepare_requested = False
         self._ik: Any | None = None
         self._mpc: Any | None = None
         self._motion_world_key: tuple[Any, ...] | None = None
@@ -1156,6 +1208,9 @@ class CuroboBackend:
 
     @property
     def joint_names(self) -> tuple[str, ...]:
+        descriptor = getattr(self, "_arm_model_descriptor", None)
+        if descriptor is not None:
+            return tuple(descriptor.joint_names)
         try:
             names = self.robot_config["robot_cfg"]["kinematics"]["cspace"]["joint_names"]
         except (KeyError, TypeError) as exc:
@@ -1202,6 +1257,7 @@ class CuroboBackend:
                 candidate_robot_config,
                 bindings,
                 _native_device_name(self.config.device),
+                self.config.joint_velocity_limits,
             )
             if candidate_native_config is None or candidate_native_model is None:
                 raise ConfigurationError("cuRobo model bindings do not expose the v2 Kinematics API")
@@ -1291,6 +1347,74 @@ class CuroboBackend:
     def supports(self, capability: Capability) -> bool:
         return Capability(capability) in self.descriptor.capabilities
 
+    def prepare(self) -> None:
+        """Create and warm the motion planner before admitting runtime requests.
+
+        Preparation uses an empty world. The first captured planning context
+        still loads and attests the actual world before any trajectory is used.
+        Subsequent capacity-driven rebuilds must also honor this preparation.
+        """
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("cuRobo backend is closed")
+            if self._workspace is not None and self._workspace.prepared:
+                self._prepare_requested = True
+                return
+            self._assert_open()
+            if self._prepare_requested and self._motion is not None:
+                return
+            self._prepare_requested = True
+            if self._motion is None:
+                root = RobotRootState.identity("curobo-prepare", FrameId.world())
+                self._ensure_motion(None, root, CollisionPolicy())
+            elif not self.config.warmup:
+                try:
+                    self._warmup_motion(self._motion)
+                except BaseException as failure:
+                    solver = self._motion
+                    self._motion = None
+                    _release_solver_after_failure(solver, failure)
+                    raise
+            if self._workspace is not None:
+                self._workspace.prepared = True
+
+    def bind_workspace(self, workspace: CuroboWorkspace) -> None:
+        """Bind a newly created profile before session preparation or use."""
+        if self._workspace is not None or self._prepare_requested or self._motion is not None:
+            raise RuntimeError("workspace binding must precede preparation")
+        self._workspace = workspace
+        self._lock = workspace.lock
+        with self._lock:
+            workspace.activate(self)
+
+    def _suspend_native(self) -> None:
+        if self._active_mpc_session is not None:
+            raise RuntimeError("cannot switch cuRobo profiles while an MPC session is active")
+        for solver in (self._mpc, self._motion, self._ik):
+            _release_solver(solver)
+        self._mpc = self._motion = self._ik = None
+        self._native_robot_model = None
+        self._solver_robot_config = self.robot_config
+        self._motion_world_key = self._ik_world_key = self._mpc_world_key = None
+        self._motion_collision_cache = None
+        self._motion_native_mesh_signatures = None
+        self._motion_native_mesh_scene_sha256 = None
+        self._motion_attachment_key = None
+        self._attached_sphere_fit = None
+        self._attached_sphere_attestation = None
+        self._materialization_cache = None
+        self._world_materializer = None
+        self._motion_pose_materialization = None
+        self._loaded_surface_cache.clear()
+
+    def _warmup_motion(self, solver: Any) -> None:
+        bindings = self._motion_bindings
+        kwargs: dict[str, object] = {"enable_graph": self.config.warmup_graph}
+        if bindings is not None and bindings.motion_planner_cls is None:
+            kwargs["warmup_js_trajopt"] = self.config.warmup_js_trajopt
+        if solver.warmup(**kwargs) is False:
+            raise ConfigurationError("cuRobo motion planner warmup failed")
+
     def close(self) -> None:
         with self._lock:
             self._loaded_surface_cache.clear()
@@ -1310,6 +1434,10 @@ class CuroboBackend:
             self._attached_sphere_attestation = None
             self._arm_planning_context = None
             self._closed = True
+            self._native_robot_model = None
+            self._solver_robot_config = self.robot_config
+            if self._workspace is not None and self._workspace.owner is self:
+                self._workspace.owner = None
 
     def __enter__(self) -> CuroboBackend:
         self._assert_open()
@@ -1321,6 +1449,8 @@ class CuroboBackend:
     def _assert_open(self) -> None:
         if self._closed:
             raise RuntimeError("cuRobo backend is closed")
+        if self._workspace is not None:
+            self._workspace.activate(self)
 
     def _reject_attachment_outside_motion_planner(self, operation: str) -> None:
         context = self._arm_planning_context
@@ -1338,6 +1468,7 @@ class CuroboBackend:
                 self.robot_config,
                 bindings,
                 _native_device_name(self.config.device),
+                self.config.joint_velocity_limits,
             )
             if native_config is None or native_model is None:
                 raise ConfigurationError("cuRobo model bindings do not expose the v2 Kinematics API")
@@ -2877,6 +3008,19 @@ class CuroboBackend:
             )
         return context.world_filter_root
 
+    def _native_robot_input(self, bindings: CuroboBindings) -> dict[str, Any]:
+        robot = _v2_robot_config(self.robot_config)
+        if not self.config.joint_velocity_limits:
+            return robot
+        config_cls = bindings.kinematics_config_cls
+        if config_cls is None or not callable(bindings.device_config_cls):
+            raise ConfigurationError("absolute velocity limits require cuRobo v2 KinematicsCfg")
+        config = config_cls.from_robot_yaml_file(
+            robot, device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
+        )
+        _set_native_velocity_limits(config, self.config.joint_velocity_limits, bindings)
+        return {"robot_cfg": {"kinematics": config}}
+
     def _ensure_motion(
         self,
         world: CollisionWorld | None,
@@ -2948,7 +3092,7 @@ class CuroboBackend:
                 if not callable(create) or not callable(bindings.device_config_cls):
                     raise ConfigurationError("cuRobo v2 MotionPlanner bindings are incomplete")
                 planner_config = create(
-                    robot=_v2_robot_config(self.robot_config),
+                    robot=self._native_robot_input(bindings),
                     device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
                     self_collision_check=True,
                     num_ik_seeds=self.config.ik_num_seeds,
@@ -2968,8 +3112,8 @@ class CuroboBackend:
                             solver,
                             materialized,
                         )
-                    if self.config.warmup:
-                        solver.warmup(enable_graph=self.config.warmup_graph)
+                    if self.config.warmup or self._prepare_requested:
+                        self._warmup_motion(solver)
                 except BaseException as failure:
                     _release_solver_after_failure(solver, failure)
                     raise
@@ -3006,11 +3150,8 @@ class CuroboBackend:
             )
             solver = solver_cls(config)
             try:
-                if self.config.warmup:
-                    solver.warmup(
-                        warmup_js_trajopt=self.config.warmup_js_trajopt,
-                        enable_graph=self.config.warmup_graph,
-                    )
+                if self.config.warmup or self._prepare_requested:
+                    self._warmup_motion(solver)
             except BaseException as failure:
                 _release_solver_after_failure(solver, failure)
                 raise
@@ -3143,7 +3284,7 @@ class CuroboBackend:
                     bindings, world, robot_root, policy, radius_filter_root=radius_filter_root,
                 )
                 config = config_cls.create(
-                    robot=_v2_robot_config(self.robot_config),
+                    robot=self._native_robot_input(bindings),
                     scene_model=materialized.native_world,
                     device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
                     optimization_dt=self.config.interpolation_dt,

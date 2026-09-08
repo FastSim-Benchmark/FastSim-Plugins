@@ -587,7 +587,7 @@ def test_identical_attachment_context_preserves_native_spheres_but_refreshes_rea
 
 @pytest.mark.skipif(
     not torch.cuda.is_available()
-    or not (_G2_CONFIG_ROOT / "configs/curobo/split_left.yml").is_file()
+    or not (_G2_CONFIG_ROOT / "configs/solvers/curobo.yaml").is_file()
     or not all(source.is_file() for _, source, _ in _REAL_ATTACHMENT_ASSETS),
     reason="real G2 dish/fork attachment smoke requires CUDA and canonical assets",
 )
@@ -636,16 +636,17 @@ def test_real_g2_public_budget_fit_update_fk_and_detach(
         RobotRootState.identity("g2", frame, revision=1),
         RobotAttachmentState("g2", 1, (attachment,)),
     )
-    backend = CuroboBackend(
-        CuroboConfig(
-            robot_config=_G2_CONFIG_ROOT / "configs/curobo/split_left.yml",
-            device="cuda",
-            seed=0,
-            attached_object_sphere_budget=16,
-            use_cuda_graph=False,
-            ik_num_seeds=4,
-        )
-    )
+    from fastsim_plugin_mission.robot_configuration import compile_solver_assets
+
+    compiled = compile_solver_assets({
+        "robot": str(_G2_CONFIG_ROOT / "configs/robot.yaml"),
+        "solver": str(_G2_CONFIG_ROOT / "configs/solvers/curobo.yaml"),
+        "profile": f"{_G2_CONFIG_ROOT / 'configs/profiles.yaml'}#split_left",
+    })
+    backend = CuroboBackend(CuroboConfig(**{
+        **compiled.config, "device": "cuda", "seed": 0, "warmup": False, "world_filter_link": None,
+        "attached_object_sphere_budget": 16, "use_cuda_graph": False, "ik_num_seeds": 4,
+    }))
     try:
         assert backend.apply_arm_planning_context(context) == Ok(None)
         cspace = backend.robot_config["robot_cfg"]["kinematics"]["cspace"]

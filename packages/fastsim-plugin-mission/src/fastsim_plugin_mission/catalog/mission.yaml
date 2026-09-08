@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.17
+version: 0.1.18
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -22,7 +22,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.17
+      distribution_version: 0.1.18
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -101,14 +101,16 @@ config_schema:
       type: object
       additionalProperties:
         type: object
-        required: [backend, role, config]
         properties:
+          robot: {}
+          solver: {}
+          profile: {}
           backend:
             type: string
-            enum: [curobo, fastsim_navigation, lula]
+            enum: [curobo, fastsim_navigation, lula, wholebody_qp]
           role:
             type: string
-            enum: [arm, navigation]
+            enum: [arm, navigation, wholebody]
           config:
             type: object
             properties:
@@ -129,6 +131,9 @@ config_schema:
               locked_joints:
                 type: object
                 additionalProperties: {type: number}
+              joint_velocity_limits:
+                type: object
+                additionalProperties: {type: number, exclusiveMinimum: 0}
               collision_exclusion_objects:
                 type: array
                 items: {type: string}
@@ -165,6 +170,20 @@ config_schema:
                 items: {type: number, exclusiveMinimum: 0}
               min_time_span: {type: number, exclusiveMinimum: 0}
               max_trajectory_waypoints: {type: integer, minimum: 2, maximum: 4096}
+              tool_frame: {type: string}
+              reference_link: {type: string}
+              dt: {type: number, exclusiveMinimum: 0}
+              safe_distance: {type: number, exclusiveMinimum: 0}
+              activation_distance: {type: number, exclusiveMinimum: 0}
+              max_iterations: {type: integer, minimum: 1}
+              joint_motion: {type: object, additionalProperties: {type: object, additionalProperties: {type: number}}}
+              held_joints: {type: array, items: {type: string}}
+              held_joint_targets: {type: object, additionalProperties: {type: number}}
+              excluded_frame_pairs: {type: array, items: {type: array, items: {type: string}}}
+              allowed_static_contacts: {type: object, additionalProperties: {type: array, items: {type: string}}}
+              max_tracking_error_si: {type: number, exclusiveMinimum: 0}
+              alignment_tolerance_m: {type: number, exclusiveMinimum: 0}
+              alignment_tolerance_rad: {type: number, exclusiveMinimum: 0}
               minimum_turning_radius: {type: number, minimum: 0}
               allow_in_place_rotation: {type: boolean}
               allow_reverse: {type: boolean}

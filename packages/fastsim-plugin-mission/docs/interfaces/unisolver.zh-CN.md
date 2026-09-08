@@ -491,8 +491,10 @@ Task 使用不可变 `SolverSpec` 创建 session。session 状态机为：
 created --prepare()--> prepared --close()--> closed
 ```
 
-`prepare()` 幂等，并构建已配置的 navigation backend；arm backend 仍保持原生
-资源懒初始化。prepare 前、close 后，或 Task 尚未为所选 solver key 应用 context
+`prepare()` 幂等，构建已配置的 navigation backend，并调用可选的 arm 准备接口。
+cuRobo 此时创建并预热 MotionPlanner，在应用捕获 context 前使用空世界。Mission
+在受管理的工作线程中执行创建和准备；取消时先等待线程结束，再释放 session。
+prepare 前、close 后，或 Task 尚未为所选 solver key 应用 context
 时，planning 都会明确拒绝。`close()` 按 spec 逆序访问所持有 backend，尝试全部
 清理，并报告第一个类型化 cleanup failure。
 
@@ -516,7 +518,8 @@ readback/FK。多个 payload、无效 geometry、anchor mismatch 或 capacity ov
 fail closed。active attachment 下 IK 与 MPC 仍会拒绝，因为只有 MotionPlanner 持有已同步
 的 native attachment manager。
 
-cuRobo 将 CUDA/原生 solver 创建延迟到第一次对应的 IK、MotionGen 或 MPC 操作。
+直接使用未经 prepare 的 cuRobo backend 时，原生 solver 仍在第一次对应操作时创建；
+Task-owned session 的 prepare 会提前创建并预热 MotionPlanner。MPC 仍按需创建。
 `fastsim_navigation` 使用显式 `build`、`rebuild`、`update_costmap` 和 `close`。
 Lula 在 Isaac Sim 初始化完成后，于 backend 创建时加载原生机器人模型。
 

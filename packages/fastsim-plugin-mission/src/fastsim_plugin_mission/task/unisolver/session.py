@@ -71,6 +71,7 @@ class SolverSpec:
     backend_id: str
     role: SolverRole
     config: object
+    robot_key: str | None = None
 
     def __post_init__(self) -> None:
         key = str(self.key).strip()
@@ -154,6 +155,11 @@ class _ManagedNavigationSolver(NavigationPathPlanner, Protocol):
 ManagedSolver = _ManagedArmSolver | _ManagedNavigationSolver | WholeBodyBackend
 
 
+@runtime_checkable
+class _PreparableArmSolver(Protocol):
+    def prepare(self) -> None: ...
+
+
 class UniSolverSession:
     """Task-owned facade over exactly the solver backends used by one Task."""
 
@@ -198,6 +204,9 @@ class UniSolverSession:
                 )
             )
         backends: dict[str, ManagedSolver] = {}
+        from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import CuroboBackend, CuroboWorkspace
+
+        workspaces: dict[str, CuroboWorkspace] = {}
         for spec in specs:
             match backend_registry.create(spec.backend_id, spec.config):
                 case Err(registry_error):
@@ -210,6 +219,9 @@ class UniSolverSession:
                         )
                     )
                 case Ok(backend):
+                    if spec.robot_key is not None and isinstance(backend, CuroboBackend):
+                        workspace = workspaces.setdefault(spec.robot_key, CuroboWorkspace())
+                        backend.bind_workspace(workspace)
                     validated = _validate_backend(spec, backend)
             match validated:
                 case Err(validation_error):
@@ -546,6 +558,18 @@ class UniSolverSession:
                 return Ok(None)
             for spec in self.specs:
                 backend = self._backends[spec.key]
+                if spec.role is SolverRole.ARM and isinstance(backend, _PreparableArmSolver):
+                    try:
+                        backend.prepare()
+                    except Exception as prepare_exception:
+                        return Err(
+                            _backend_failure(
+                                spec.key,
+                                "prepare",
+                                prepare_exception,
+                                code=SolverSessionErrorCode.BACKEND_PREPARE_FAILED,
+                            )
+                        )
                 if spec.role is not SolverRole.NAVIGATION:
                     continue
                 if not isinstance(backend, _ManagedNavigationSolver):

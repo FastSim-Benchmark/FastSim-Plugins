@@ -1,5 +1,7 @@
 # FastSim Mission
 
+三层机器人配置与共享 cuRobo 生命周期见 [机器人配置资产](docs/reference/robot-configuration.zh-CN.md)。
+
 `PoseMotion` 与 `JointMotion` 支持可选的[每次运动 `hold_axis` 参数](docs/reference/axis-hold.zh-CN.md)，保持捕获的轴向并允许绕轴旋转。
 
 [English](README.md) | [简体中文](README.zh-CN.md)

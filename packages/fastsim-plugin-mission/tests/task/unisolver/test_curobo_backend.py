@@ -34,6 +34,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     evaluate_alignment,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import (
+    CuroboWorkspace,
     RobotCollisionSphere,
     _loaded_world_vertices,
     _urdf_fixed_root_references,
@@ -438,6 +439,49 @@ def robot_config():
             }
         }
     }
+
+
+def test_profiles_share_one_warmed_native_owner_and_release_before_switch():
+    workspace = CuroboWorkspace()
+    backends = [CuroboBackend(CuroboConfig(robot_config=robot_config()), motion_bindings_loader=v2_motion_bindings)
+                for _ in range(4)]
+    for backend in backends:
+        backend.bind_workspace(workspace)
+    for backend in backends:
+        backend.prepare()
+    assert sum(backend._motion is not None for backend in backends) == 1
+    assert backends[0]._motion.warmup_called
+    previous = backends[0]._motion
+    root = RobotRootState.identity("robot", FrameId.world())
+    for index in (1, 2, 0, 3, 1):
+        with workspace.lock:
+            _, current = backends[index]._ensure_motion(None, root, CollisionPolicy())
+        assert previous.destroy_called
+        assert current.warmup_called
+        assert sum(backend._motion is not None for backend in backends) == 1
+        previous = current
+    for backend in backends:
+        backend.close()
+    assert previous.destroy_called
+    assert workspace.owner is None
+
+
+def test_profile_switch_rejects_active_mpc_without_releasing_its_owner():
+    workspace = CuroboWorkspace()
+    first = CuroboBackend(CuroboConfig(robot_config=robot_config()), motion_bindings_loader=v2_motion_bindings)
+    second = CuroboBackend(CuroboConfig(robot_config=robot_config()), motion_bindings_loader=v2_motion_bindings)
+    first.bind_workspace(workspace)
+    second.bind_workspace(workspace)
+    first.prepare()
+    planner = first._motion
+    first._active_mpc_session = object()
+    with pytest.raises(RuntimeError, match="MPC session is active"), workspace.lock:
+        second._assert_open()
+    assert workspace.owner is first
+    assert not planner.destroy_called
+    first._active_mpc_session = None
+    first.close()
+    second.close()
 
 
 def motion_bindings():

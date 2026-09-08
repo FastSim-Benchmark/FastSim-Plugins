@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 from fastsim_plugin_mission_test_support.analytic_lula import analytic_lula_bindings
 
 from fastsim_plugin_mission.task.unisolver.arm import (
@@ -22,6 +23,46 @@ from fastsim_plugin_mission.task.unisolver.backends.lula.bindings import LulaBin
 from fastsim_plugin_mission.task.unisolver.core import Capability, FrameId, JointState, Pose, RobotRootState
 
 VIRTUAL_ASSET_ROOT = Path(__file__).parents[2] / "assets" / "lula" / "planar_2r"
+
+
+def test_generated_lula_description_exists_for_both_constructors_and_is_removed():
+    seen = []
+
+    class ReadingSolver(FakeLulaSolver):
+        def __init__(self, **kwargs):
+            path = Path(kwargs["robot_description_path"])
+            seen.append((path, yaml.safe_load(path.read_text())))
+            super().__init__(**kwargs)
+
+    class ReadingTrajectory(FakeTaskSpaceTrajectoryGenerator):
+        def __init__(self, **kwargs):
+            path = Path(kwargs["robot_description_path"])
+            seen.append((path, yaml.safe_load(path.read_text())))
+            super().__init__(**kwargs)
+
+    from dataclasses import replace
+
+    bindings = replace(fake_bindings(), kinematics_solver_cls=ReadingSolver,
+                       task_space_trajectory_generator_cls=ReadingTrajectory)
+    description = {"cspace": ["joint_a", "joint_b"], "api_version": 1.0}
+    backend = LulaBackend(LulaConfig(None, "robot.urdf", "tool", robot_description=description),
+                          bindings_loader=lambda: bindings)
+    assert [item[1] for item in seen] == [description, description]
+    assert all(not path.exists() for path, _ in seen)
+    backend.close()
+
+
+def test_generated_profile_reference_pose_is_converted_to_native_urdf_root():
+    backend = LulaBackend(
+        LulaConfig(None, "robot.urdf", "tool", robot_root_frame="base",
+                   robot_description={"cspace": ["joint_a", "joint_b"]}),
+        bindings_loader=fake_bindings,
+    )
+    # This fake reports model -> base = (2, 1, 5). The caller observes
+    # world -> base = (4, 1, 5), so the native model belongs at (2, 0, 0).
+    backend._set_robot_root(RobotRootState("robot", Pose(FrameId.world(), (4, 1, 5), (1, 0, 0, 0))))
+    assert backend._solver.base_position == pytest.approx([2, 0, 0])
+    backend.close()
 
 
 class FakeLulaSolver:

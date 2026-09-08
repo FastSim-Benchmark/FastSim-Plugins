@@ -47,10 +47,16 @@ optional native-filter-root observation before calling `plan_to_pose` or
 maximum-Z test; other backends and generic projection paths may omit it.
 
 Session lifecycle is `created -> prepared -> closed`. Backend construction and
-contract validation happen during `create`; navigation backends build during
-`prepare`; `close` releases every owned backend in reverse configuration order
+contract validation happen during `create`; navigation backends build and cuRobo
+motion planners warm up during `prepare`; `close` releases every owned backend in reverse configuration order
 and is idempotent. Expected backend failures and boundary exceptions are
 translated into `SolverSessionError`.
+
+Mission runs solver creation and preparation in a retained worker thread and
+awaits completion before declaring itself prepared. Cancellation drains that
+thread and closes any returned session. Initial cuRobo warmup uses an empty
+world; the first captured world is still loaded and attested before planning.
+World capacity or mesh replacements may require a rebuilt, warmed planner.
 
 cuRobo advertises `world.attachment_control` for its MotionPlanner path and
 accepts at most one payload from the exact Task-owned attachment context. It

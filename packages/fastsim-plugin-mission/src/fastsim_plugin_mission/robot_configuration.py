@@ -1,0 +1,486 @@
+"""Three-layer robot assets, compiled before native solver construction.
+
+The URDF owns topology and physical position/velocity bounds. Robot assets own
+named chains, defaults and costs; solver assets own native tuning/geometry;
+solve profiles own the selected coordinates, frames, locks and motion limits.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET
+
+import yaml
+
+from fastsim_plugin_mission.task.errors import ConfigurationError
+
+AssetResolver = Callable[[str, Path | None], Path]
+LAYERS = frozenset({"robot", "solver", "profile"})
+
+
+def _object(value: object, path: str, allowed: set[str] | None = None) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or any(not isinstance(k, str) or not k for k in value):
+        raise ConfigurationError(path, "expected an object with nonempty string keys")
+    result = dict(value)
+    if allowed is not None and (unknown := set(result) - allowed):
+        raise ConfigurationError(path, f"unknown fields: {sorted(unknown)}")
+    return result
+
+
+def _text(value: object, path: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ConfigurationError(path, "expected nonempty exact text")
+    return value
+
+
+def _number(value: object, path: str, *, positive: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+        raise ConfigurationError(path, "expected a finite number")
+    if positive and value <= 0:
+        raise ConfigurationError(path, "expected a positive number")
+    return float(value)
+
+
+def _local_path(value: str, directory: Path | None) -> Path:
+    if "://" in value:
+        raise ConfigurationError(value, "resolve asset URIs before loading robot configuration")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        if directory is None:
+            raise ConfigurationError(value, "top-level asset references must be absolute paths")
+        path = directory / path
+    return path.resolve()
+
+
+def load_solver_assets(
+    value: object,
+    *,
+    resolver: AssetResolver = _local_path,
+    resolve_urdf: bool = True,
+) -> dict[str, Any]:
+    """Snapshot three file references (or inline objects) without creating a solver.
+
+    ``profile.yaml#name`` selects one entry in a profile library. A solver
+    fragment selects a shallow native-config variant in that solver asset.
+    Resolvers are supplied by launchers, which own URI policy and asset fetching.
+    """
+    declaration = _object(value, "solver assets", set(LAYERS))
+    if set(declaration) != LAYERS:
+        raise ConfigurationError("solver assets", "requires exactly robot, solver and profile")
+    result: dict[str, Any] = {}
+    for layer in ("robot", "solver", "profile"):
+        source = declaration[layer]
+        directory = None
+        selector = ""
+        if isinstance(source, str):
+            reference, _, selector = source.partition("#")
+            path = resolver(reference, None)
+            directory = path.parent
+            try:
+                source = yaml.safe_load(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, yaml.YAMLError) as error:
+                raise ConfigurationError(layer, f"cannot read {path}: {error}") from error
+        document = copy.deepcopy(_object(source, layer))
+        if layer == "profile" and selector:
+            library = _object(document, layer, {"schema", "profiles"})
+            if library.get("schema") != "fastsim-solve-profiles/1":
+                raise ConfigurationError(layer, "expected fastsim-solve-profiles/1")
+            entries = _object(library.get("profiles"), "profiles")
+            if selector not in entries:
+                raise ConfigurationError(layer, f"unknown profile {selector!r}")
+            document = {"schema": "fastsim-solve-profile/1", **_object(entries[selector], selector)}
+        elif layer == "solver":
+            variants = _object(document.pop("variants", {}), "solver.variants")
+            if selector:
+                if selector not in variants:
+                    raise ConfigurationError(layer, f"unknown solver variant {selector!r}")
+                document["config"] = {
+                    **_object(document.get("config", {}), "solver.config"),
+                    **_object(variants[selector], f"solver.variants.{selector}"),
+                }
+        elif selector:
+            raise ConfigurationError(layer, "fragments are only supported for solver/profile assets")
+        if layer == "robot" and resolve_urdf:
+            document["urdf"] = str(resolver(_text(document.get("urdf"), "robot.urdf"), directory))
+        result[layer] = document
+    return result
+
+
+@dataclass(frozen=True)
+class CompiledRobotSolver:
+    backend: str
+    role: str
+    config: Mapping[str, Any]
+    robot_key: str
+    trajectory_limits: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class _Joint:
+    parent: str
+    child: str
+    unit: str
+    lower: float | None
+    upper: float | None
+    velocity: float
+
+
+def _read_urdf(
+    path: Path, expected: str,
+) -> tuple[dict[str, _Joint], dict[str, str], set[str], dict[str, tuple[str, float, float]]]:
+    try:
+        payload = path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != expected:
+            raise ConfigurationError("robot.urdf_sha256", "URDF content digest mismatch")
+        root = ET.fromstring(payload)
+    except (OSError, ET.ParseError) as error:
+        raise ConfigurationError("robot.urdf", str(error)) from error
+    if root.tag != "robot":
+        raise ConfigurationError("robot.urdf", "expected a URDF robot element")
+    links = {e.attrib["name"] for e in root.findall("link")}
+    parents: dict[str, str] = {}
+    joints = {}
+    mimics = {}
+    seen = set()
+    for element in root.findall("joint"):
+        name = _text(element.get("name"), "URDF joint name")
+        parent, child = element.find("parent"), element.find("child")
+        if parent is None or child is None:
+            raise ConfigurationError(name, "URDF joint requires parent and child")
+        p, c = parent.get("link", ""), child.get("link", "")
+        if name in seen or c in parents or p not in links or c not in links:
+            raise ConfigurationError(name, "invalid or duplicate URDF topology")
+        seen.add(name)
+        parents[c] = p
+        kind = element.get("type")
+        mimic = element.find("mimic")
+        if mimic is not None:
+            try:
+                mimics[name] = (
+                    _text(mimic.get("joint"), name),
+                    _number(float(mimic.get("multiplier", "1")), name),
+                    _number(float(mimic.get("offset", "0")), name),
+                )
+            except ValueError as error:
+                raise ConfigurationError(name, "invalid URDF mimic rule") from error
+        if kind == "fixed" or mimic is not None:
+            continue
+        if kind not in {"revolute", "continuous", "prismatic"}:
+            raise ConfigurationError(name, "only independent scalar joints are supported")
+        limit = element.find("limit")
+        if limit is None:
+            raise ConfigurationError(name, "URDF requires a velocity limit")
+        try:
+            velocity = _number(float(limit.attrib["velocity"]), name, positive=True)
+            lower = None if kind == "continuous" else _number(float(limit.attrib["lower"]), name)
+            upper = None if kind == "continuous" else _number(float(limit.attrib["upper"]), name)
+        except (KeyError, ValueError) as error:
+            raise ConfigurationError(name, "invalid URDF position/velocity limits") from error
+        if lower is not None and upper is not None and lower > upper:
+            raise ConfigurationError(name, "inverted URDF position limits")
+        joints[name] = _Joint(p, c, "m" if kind == "prismatic" else "rad", lower, upper, velocity)
+    if len(links - set(parents)) != 1:
+        raise ConfigurationError("robot.urdf", "expected one connected link tree")
+    for link in links:
+        visited = set()
+        while link in parents:
+            if link in visited:
+                raise ConfigurationError("robot.urdf", "cyclic link tree")
+            visited.add(link)
+            link = parents[link]
+    for name in mimics:
+        target = name
+        visited = set()
+        while target in mimics:
+            if target in visited:
+                raise ConfigurationError(name, "cyclic URDF mimic rules")
+            visited.add(target)
+            target = mimics[target][0]
+        if target not in joints:
+            raise ConfigurationError(name, "URDF mimic must resolve to an independent joint")
+    return joints, parents, links, mimics
+
+
+def _position(value: object, name: str, joint: _Joint) -> float:
+    number = _number(value, name)
+    if (joint.lower is not None and number < joint.lower) or (joint.upper is not None and number > joint.upper):
+        raise ConfigurationError(name, "position exceeds URDF bounds")
+    return number
+
+
+def _limits(
+    raw: object,
+    chains: Mapping[str, tuple[str, ...]],
+    active: tuple[str, ...],
+    quantity: str,
+) -> dict[str, float]:
+    result: dict[str, float] = {}
+    for selector, value in _object(raw, f"profile.limits.{quantity}").items():
+        names = chains.get(selector, (selector,))
+        if set(names) - set(active):
+            raise ConfigurationError(quantity, f"limit selector {selector!r} includes inactive/unknown joints")
+        for name in names:
+            if name in result:
+                raise ConfigurationError(quantity, f"overlapping limit selectors for {name}")
+            result[name] = _number(value, f"{quantity}.{selector}", positive=True)
+    return result
+
+
+def compile_solver_assets(value: object) -> CompiledRobotSolver:
+    """Validate and adapt a frozen three-layer declaration to one native backend."""
+    assets = load_solver_assets(value)
+    robot = _object(assets["robot"], "robot", {"schema", "id", "urdf", "urdf_sha256", "joints", "chains"})
+    solver = _object(assets["solver"], "solver", {"schema", "backend", "config", "kinematics", "attachments"})
+    profile = _object(assets["profile"], "profile", {"schema", "chain", "base_link", "ee", "lock_joints", "limits"})
+    for document, label, schema in (
+        (robot, "robot", "fastsim-robot/1"),
+        (solver, "solver", "fastsim-solver/1"),
+        (profile, "profile", "fastsim-solve-profile/1"),
+    ):
+        if document.get("schema") != schema:
+            raise ConfigurationError(label, f"expected {schema}")
+    identity = _text(robot.get("id"), "robot.id")
+    digest = _text(robot.get("urdf_sha256"), "robot.urdf_sha256")
+    urdf = Path(robot["urdf"])
+    joints, parents, links, mimics = _read_urdf(urdf, digest)
+    raw_joints = _object(robot.get("joints"), "robot.joints")
+    if set(raw_joints) != set(joints):
+        raise ConfigurationError("robot.joints", "must name every independent movable URDF joint exactly once")
+    defaults, weights = {}, {}
+    for name, raw in raw_joints.items():
+        item = _object(raw, f"robot.joints.{name}", {"default", "weight"})
+        defaults[name] = _position(item.get("default", 0.0), name, joints[name])
+        weights[name] = _number(item.get("weight", 1.0), f"{name}.weight", positive=True)
+    chains = {}
+    for name, raw in _object(robot.get("chains"), "robot.chains").items():
+        if (
+            not isinstance(raw, (list, tuple))
+            or not raw
+            or any(not isinstance(n, str) for n in raw)
+            or len(set(raw)) != len(raw)
+            or set(raw) - set(joints)
+            or name in joints
+        ):
+            raise ConfigurationError(
+                f"robot.chains.{name}", "expected unique known joints; chain names must not be joints"
+            )
+        chains[name] = tuple(raw)
+    chain = _text(profile.get("chain"), "profile.chain")
+    if chain not in chains:
+        raise ConfigurationError("profile.chain", f"unknown chain {chain!r}")
+    explicit_locks = _object(profile.get("lock_joints", {}), "profile.lock_joints")
+    if set(explicit_locks) - set(joints):
+        raise ConfigurationError("profile.lock_joints", "unknown or mimic joint")
+    locks = {n: defaults[n] for n in joints if n not in chains[chain]}
+    locks.update({n: _position(v, n, joints[n]) for n, v in explicit_locks.items()})
+    active = tuple(n for n in chains[chain] if n not in locks)
+    if not active:
+        raise ConfigurationError("profile.chain", "at least one joint must remain active")
+    base, ee = (_text(profile.get(k), f"profile.{k}") for k in ("base_link", "ee"))
+    if base not in links or ee not in links:
+        raise ConfigurationError("profile", "base_link and ee must be URDF links")
+
+    def below(link: str) -> bool:
+        while link != base and link in parents:
+            link = parents[link]
+        return link == base
+
+    if not below(ee) or any(not below(joints[n].parent) for n in active):
+        raise ConfigurationError("profile", "EE and active joints must descend from base_link")
+    raw_limits = _object(
+        profile.get("limits", {}), "profile.limits", {"velocity", "acceleration", "jerk", "stationary_tolerance"}
+    )
+    limits = {q: _limits(raw_limits.get(q, {}), chains, active, q) for q in ("velocity", "acceleration", "jerk")}
+    for name in active:
+        limits["velocity"].setdefault(name, joints[name].velocity)
+        if limits["velocity"][name] > joints[name].velocity:
+            raise ConfigurationError(f"profile.limits.velocity.{name}", "cannot exceed the URDF velocity limit")
+    backend = _text(solver.get("backend"), "solver.backend")
+    if backend not in {"curobo", "lula", "fastsim_navigation", "wholebody_qp"}:
+        raise ConfigurationError("solver.backend", f"unsupported backend {backend!r}")
+    if backend == "wholebody_qp":
+        if limits["acceleration"] or limits["jerk"]:
+            raise ConfigurationError("profile.limits", "wholebody_qp has no hard acceleration/jerk limit API")
+    else:
+        for quantity in ("acceleration", "jerk"):
+            if set(limits[quantity]) != set(active):
+                raise ConfigurationError(f"profile.limits.{quantity}", "requires every active joint")
+    config = _object(solver.get("config", {}), "solver.config")
+    reserved = {
+        "robot_config",
+        "locked_joints",
+        "robot_description_path",
+        "robot_description",
+        "urdf_path",
+        "end_effector_frame",
+        "robot_root_frame",
+        "cspace_velocity_limits",
+        "cspace_acceleration_limits",
+        "cspace_jerk_limits",
+        "tool_frame",
+        "reference_link",
+        "joint_motion",
+        "joint_velocity_limits",
+        "held_joints",
+        "held_joint_targets",
+    }
+    if set(config) & reserved:
+        raise ConfigurationError("solver.config", "robot/profile fields belong in their own layers")
+    vectors = {q: [values[n] for n in active] for q, values in limits.items() if values}
+    if backend != "curobo" and ("kinematics" in solver or "attachments" in solver):
+        raise ConfigurationError("solver", "kinematics/attachments are curobo-only fields")
+    trajectory = None
+    if backend == "curobo":
+        kinematics = _object(
+            solver.get("kinematics"),
+            "solver.kinematics",
+            {
+                "collision_link_names",
+                "collision_spheres",
+                "collision_sphere_buffer",
+                "self_collision_ignore",
+                "self_collision_buffer",
+                "mesh_link_names",
+                "load_meshes",
+                "use_global_cumul",
+            },
+        )
+        kinematics.setdefault("self_collision_buffer", {})
+        kinematics.setdefault("self_collision_ignore", {})
+        kinematics.update(
+            {
+                "format_version": 2.0,
+                "urdf_path": str(urdf),
+                "asset_root_path": str(urdf.parent),
+                "base_link": base,
+                "tool_frames": [ee],
+                "lock_joints": {n: v for n, v in locks.items() if below(joints[n].parent)},
+                "cspace": {
+                    "joint_names": list(active),
+                    "default_joint_position": [defaults[n] for n in active],
+                    "null_space_weight": [weights[n] for n in active],
+                    "cspace_distance_weight": [weights[n] for n in active],
+                    "velocity_scale": [1.0 for n in active],
+                    "max_acceleration": vectors["acceleration"],
+                    "max_jerk": vectors["jerk"],
+                },
+            }
+        )
+        # cuRobo constructs only the paths needed by tools/collision/mesh links.
+        # Locks outside that reduced tree (e.g. wheels represented by chassis
+        # spheres) have no native coordinate and must not be sent as cuRobo locks.
+        retained_links = {ee, *kinematics.get("collision_link_names", []), *kinematics.get("mesh_link_names", [])}
+        for link in tuple(retained_links):
+            if link not in links or not below(link):
+                raise ConfigurationError("solver.kinematics", "collision/mesh links must descend from base_link")
+            while link != base and link in parents:
+                link = parents[link]
+                retained_links.add(link)
+        kinematics["lock_joints"] = {
+            n: v for n, v in locks.items() if joints[n].child in retained_links and below(joints[n].parent)
+        }
+        attachments = _object(solver.get("attachments", {}), "solver.attachments")
+        if ee in attachments:
+            ignored = attachments[ee]
+            if not isinstance(ignored, list) or any(n not in links for n in ignored):
+                raise ConfigurationError("solver.attachments", "expected an EE-to-contact-link list mapping")
+            kinematics["extra_links"] = {
+                "attached_object": {
+                    "parent_link_name": ee,
+                    "link_name": "attached_object",
+                    "joint_type": "FIXED",
+                    "fixed_transform": [0, 0, 0, 1, 0, 0, 0],
+                    "joint_name": "attached_object_joint",
+                }
+            }
+            kinematics.setdefault("collision_link_names", []).append("attached_object")
+            kinematics["extra_collision_spheres"] = {
+                "attached_object": config.get("attached_object_sphere_budget", 16),
+            }
+            kinematics.setdefault("collision_spheres", {})["attached_object"] = []
+            kinematics.setdefault("self_collision_ignore", {})["attached_object"] = ignored
+        config["robot_config"] = {"robot_cfg": {"kinematics": kinematics}}
+        config["joint_velocity_limits"] = limits["velocity"]
+        role = "arm"
+    elif backend == "lula":
+        # Lula ignores URDF mimic attributes whose leader is outside c-space.
+        # Give those followers explicit fixed rules derived from the same lock.
+        lula_locks = dict(locks)
+        pending = dict(mimics)
+        while pending:
+            ready = {n: rule for n, rule in pending.items() if rule[0] in lula_locks}
+            if not ready:
+                break  # The remaining mimic leaders are active c-space coordinates.
+            for name, (leader, multiplier, offset) in ready.items():
+                lula_locks[name] = _number(lula_locks[leader] * multiplier + offset, name)
+                del pending[name]
+        config.update(
+            {
+                "robot_description_path": None,
+                "urdf_path": str(urdf),
+                "end_effector_frame": ee,
+                "robot_root_frame": base,
+                "robot_description": {
+                    "api_version": 1.0,
+                    "cspace": list(active),
+                    "default_q": [defaults[n] for n in active],
+                    "acceleration_limits": vectors["acceleration"],
+                    "jerk_limits": vectors["jerk"],
+                    "cspace_to_urdf_rules": [{"name": n, "rule": "fixed", "value": v} for n, v in lula_locks.items()],
+                    "collision_spheres": [],
+                },
+                **{f"cspace_{q}_limits": tuple(vectors[q]) for q in vectors},
+            }
+        )
+        role = "arm"
+    elif backend == "wholebody_qp":
+        config.update(
+            {
+                "urdf_path": str(urdf),
+                "tool_frame": ee,
+                "reference_link": base,
+                "joint_motion": {n: {"weight": weights[n], "speed_limit": limits["velocity"][n]} for n in active},
+                "held_joints": tuple(locks),
+                "held_joint_targets": locks,
+            }
+        )
+        role = "wholebody"
+    else:
+        if len(active) != 3 or tuple(joints[n].unit for n in active) != ("m", "m", "rad"):
+            raise ConfigurationError("profile.chain", "navigation requires ordered planar x/y/yaw coordinates")
+        if (ee != joints[active[-1]].child
+                or any(joints[second].parent != joints[first].child for first, second in pairwise(active))):
+            raise ConfigurationError("profile", "navigation EE must be the final link of the consecutive x/y/yaw chain")
+        tolerance = _number(raw_limits.get("stationary_tolerance", 0.001), "stationary_tolerance")
+        if tolerance < 0 or any(tolerance > limits["velocity"][n] for n in active):
+            raise ConfigurationError("stationary_tolerance", "must be within [0, velocity] for every joint")
+        trajectory = {
+            "joints": {
+                n: {
+                    "position_unit": joints[n].unit,
+                    "max_velocity": limits["velocity"][n],
+                    "max_acceleration": limits["acceleration"][n],
+                    "max_jerk": limits["jerk"][n],
+                    "min_position": joints[n].lower,
+                    "max_position": joints[n].upper,
+                    "stationary_velocity_tolerance": tolerance,
+                }
+                for n in active
+            }
+        }
+        role = "navigation"
+    if backend != "fastsim_navigation" and "stationary_tolerance" in raw_limits:
+        raise ConfigurationError(
+            "profile.limits", "stationary_tolerance is only used by navigation time parameterization"
+        )
+    return CompiledRobotSolver(backend, role, config, f"{identity}:{digest}", trajectory)
+
+
+__all__ = ["CompiledRobotSolver", "compile_solver_assets", "load_solver_assets"]

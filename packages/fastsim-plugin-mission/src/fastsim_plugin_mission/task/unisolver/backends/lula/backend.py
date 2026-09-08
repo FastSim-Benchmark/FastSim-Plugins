@@ -3,8 +3,13 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import RLock
 from typing import Any
+
+import yaml
 
 from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
 from fastsim_plugin_mission.task.unisolver.arm.types import (
@@ -32,7 +37,7 @@ from fastsim_plugin_mission.task.unisolver.core.attachments import (
 )
 from fastsim_plugin_mission.task.unisolver.core.capabilities import Capability, SolverDescriptor
 from fastsim_plugin_mission.task.unisolver.core.frames import FrameId
-from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, RobotRootState
+from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, RobotRootState, Transform
 from fastsim_plugin_mission.task.unisolver.core.result import Err, Ok, Result
 
 
@@ -107,18 +112,29 @@ class LulaBackend:
     ) -> None:
         self.config = config
         self._bindings = bindings_loader()
-        self._solver = self._bindings.kinematics_solver_cls(
-            robot_description_path=str(config.robot_description_path),
-            urdf_path=str(config.urdf_path),
-            meters_per_stage_unit=config.meters_per_stage_unit,
+        # Both native constructors consume the description synchronously. Keep
+        # the generated file private to construction; no persistent cache or
+        # machine-local path becomes part of the authored configuration.
+        temporary = (
+            TemporaryDirectory(prefix="mission-lula-") if config.robot_description is not None else nullcontext()
         )
-        self._trajectory_generator = (
-            self._bindings.task_space_trajectory_generator_cls(
-                robot_description_path=str(config.robot_description_path),
+        with temporary as directory:
+            description_path = config.robot_description_path
+            if directory is not None:
+                description_path = Path(directory) / "robot.yaml"
+                description_path.write_text(yaml.safe_dump(dict(config.robot_description or {})), encoding="utf-8")
+            self._solver = self._bindings.kinematics_solver_cls(
+                robot_description_path=str(description_path),
                 urdf_path=str(config.urdf_path),
                 meters_per_stage_unit=config.meters_per_stage_unit,
             )
-        )
+            self._trajectory_generator = (
+                self._bindings.task_space_trajectory_generator_cls(
+                    robot_description_path=str(description_path),
+                    urdf_path=str(config.urdf_path),
+                    meters_per_stage_unit=config.meters_per_stage_unit,
+                )
+            )
         self._joint_names = tuple(str(name) for name in self._solver.get_joint_names())
         self._frame_names = tuple(str(name) for name in self._solver.get_all_frame_names())
         trajectory_joint_names = tuple(
@@ -132,6 +148,19 @@ class LulaBackend:
             raise ValueError(
                 f"Lula end_effector_frame {config.end_effector_frame!r} is not in the loaded URDF"
             )
+        self._reference_from_model = Transform()
+        if config.robot_description is not None and config.robot_root_frame is not None:
+            if config.robot_root_frame not in self._frame_names:
+                raise ValueError("Lula robot_root_frame is absent from the URDF")
+            np = self._bindings.numpy
+            position, rotation = self._solver.compute_forward_kinematics(
+                config.robot_root_frame, np.zeros(len(self._joint_names)),
+            )
+            model_from_reference = Transform(
+                _vector3(np.asarray(position) * config.meters_per_stage_unit),
+                _vector4(self._bindings.rot_matrices_to_quats(rotation)),
+            )
+            self._reference_from_model = model_from_reference.inverse()
         self._configure_trajectory_generator()
         self._arm_planning_context: ArmPlanningContext | None = None
         self._closed = False
@@ -335,11 +364,12 @@ class LulaBackend:
                 start,
                 request.start_state,
             )
-            start_local = start_pose.relative_to(root.pose)
+            model_root = root.pose.compose(self._reference_from_model)
+            start_local = start_pose.relative_to(model_root)
             started = time.perf_counter()
             failures = 0
             for goal_index, goal in enumerate(request.goals):
-                goal_local = goal.relative_to(root.pose)
+                goal_local = goal.relative_to(model_root)
                 positions = self._bindings.numpy.asarray(
                     (start_local.position, goal_local.position),
                     dtype=self._bindings.numpy.float64,
@@ -573,9 +603,10 @@ class LulaBackend:
     def _set_robot_root(self, root: RobotRootState) -> None:
         np = self._bindings.numpy
         scale = float(self.config.meters_per_stage_unit)
+        pose = root.pose.compose(self._reference_from_model)
         self._solver.set_robot_base_pose(
-            np.asarray(root.pose.position, dtype=np.float64) / scale,
-            np.asarray(root.pose.quaternion, dtype=np.float64),
+            np.asarray(pose.position, dtype=np.float64) / scale,
+            np.asarray(pose.quaternion, dtype=np.float64),
         )
 
     def _set_retract_seed(self, retract: tuple[float, ...] | None) -> None:

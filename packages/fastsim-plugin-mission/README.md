@@ -1,5 +1,7 @@
 # FastSim Mission
 
+See [robot configuration assets](docs/reference/robot-configuration.md) for three-layer inputs and the shared cuRobo lifecycle.
+
 Standard Actions accept minimal goals; custom Actions contain ordered Motion lists. Reuse robot and gripper presets in task-level `actors`. See [Action configuration](docs/reference/actions.md).
 
 `PoseMotion` and `JointMotion` support an optional [per-motion `hold_axis` parameter](docs/reference/axis-hold.md) to preserve a captured direction with free twist.

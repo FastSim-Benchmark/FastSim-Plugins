@@ -36,10 +36,9 @@ class WholeBodyQPBackend:
         for name, value in config.held_joint_targets.items():
             joint = robot.model.joints[robot.model.getJointId(name)]
             if (
-                joint.nq != 1
-                or not robot.model.lowerPositionLimit[joint.idx_q]
-                <= value
-                <= robot.model.upperPositionLimit[joint.idx_q]
+                joint.nv != 1 or joint.nq not in (1, 2)
+                or (joint.nq == 1 and not robot.model.lowerPositionLimit[joint.idx_q]
+                    <= value <= robot.model.upperPositionLimit[joint.idx_q])
             ):
                 raise ValueError(f"held joint target exceeds a scalar URDF limit: {name}")
         self._closed = False
@@ -245,7 +244,11 @@ class _Execution:
                     self.robot.model.upperPositionLimit[joint.idx_q],
                 )
         for name, value in self.config.held_joint_targets.items():
-            next_q[self.robot.model.joints[self.robot.model.getJointId(name)].idx_q] = value
+            joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+            if joint.nq == 1:
+                next_q[joint.idx_q] = value
+            else:
+                next_q[joint.idx_q:joint.idx_q + 2] = (math.cos(value), math.sin(value))
         self.command_q = next_q
         positions = self.robot.positions(next_q)
         for name in self.robot.independent:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import fields
 
+from fastsim_plugin_mission.robot_configuration import compile_solver_assets
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.solver.models import (
     TaskSolverBackend,
@@ -87,6 +88,10 @@ def decode_solver_configuration(value: object) -> TaskSolverConfiguration:
     solvers: list[TaskSolverBackend] = []
     for key, raw_solver in mapping.items():
         path = f"solvers.{key}"
+        compiled = None
+        if isinstance(raw_solver, Mapping) and set(raw_solver) & {"robot", "solver", "profile"}:
+            compiled = compile_solver_assets(raw_solver)
+            raw_solver = {"backend": compiled.backend, "role": compiled.role, "config": compiled.config}
         solver = _closed_mapping(
             raw_solver,
             path,
@@ -117,6 +122,8 @@ def decode_solver_configuration(value: object) -> TaskSolverConfiguration:
                 backend=backend,
                 role=role,
                 config=_backend_config(backend, solver["config"], f"{path}.config"),
+                robot_key=None if compiled is None else compiled.robot_key,
+                trajectory_limits=None if compiled is None else compiled.trajectory_limits,
             )
         )
     return TaskSolverConfiguration(solvers=tuple(solvers), profiles=())
