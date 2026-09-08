@@ -27,7 +27,7 @@ and the [V2 MPC capability assessment](docs/reference/curobo-v2-mpc.md).
 under `task`; each node declares `next: {outlet: [target, ...]}`. There is no
 `nodes` wrapper or authored `edges` table. An activated outlet dispatches all its
 targets concurrently. Logic nodes select named outlets, combine branch outcomes,
-or bound retries and loops. `switch` supports ordered first-match or all-match
+or explicitly save/restore checkpoints. Repetition uses return edges. `switch` supports ordered first-match or all-match
 conditions, with any declared outlet names. Explicit AND/OR joins own the
 branches they combine. See the [authoring contract](docs/design/blueprint.md).
 
@@ -70,11 +70,13 @@ including after cancellation. Disjoint branches can execute concurrently;
 coordinated groups use one chunk with 2–16 direct JointMotion tracks. Planned
 coordinated groups remain unavailable. Independent planned motion retains strict
 world revalidation and may fail with stale evidence in a changing world.
-Configured particle emitters remain single-use within an execution; retry cannot
-reset emission counters. Unknown control/effect settlement ends the execution.
+Configured particle emitters remain single-use until an explicit checkpoint
+restore rewinds their state; a return edge alone does not reset emission counters. Unknown control/effect settlement ends the execution.
 `checkpoint.before_node` accepts a node ID only when the compiler proves one
-sequential path of fixed Action nodes. General graph checkpoint restoration
-requires additional workflow state and remains unavailable.
+sequential path of fixed Action nodes for startup resume. In-run recovery uses
+`kind: checkpoint` nodes with `operation: save/restore`; only restore nodes declare
+`max_restores` and an `exhausted` outlet. See the
+[complete example](examples/blueprint/checkpoint-recovery.yaml).
 
 Validate the authoring contract without opening a simulator:
 

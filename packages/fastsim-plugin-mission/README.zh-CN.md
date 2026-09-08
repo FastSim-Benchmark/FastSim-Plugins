@@ -22,7 +22,7 @@ Blueprint 独立 `PosePathMotion` 可在同一 cuRobo V2 MPC 会话内跟踪有�
 `scenario.behavior.task` 只接受 `mission-blueprint/3`。节点直接放在 `task` 下，
 各节点用 `next: {出口: [目标, ...]}` 声明后继，没有 `nodes` 层或 `edges` 表。
 同一出口的全部目标同时分发。`switch` 用有序条件选择第一个或全部命中出口，
-出口名称可自定义；AND/OR 汇合合并分支结果，重试、循环和子图由逻辑节点负责。
+出口名称可自定义；AND/OR 汇合合并分支结果，重复执行使用回边，恢复由显式 checkpoint 节点负责。
 详见[配置契约](docs/design/blueprint.zh-CN.md)。
 
 `scenario.evaluation` 独立声明指标目录。Evaluation 支持 `measure`、`check`、
@@ -54,9 +54,11 @@ blueprint:
 当前公开场景状态，取消后再次执行也使用实际起点。资源独立的分支可并发运行；
 同步组通过一个 chunk 提交 2–16 个直接 JointMotion 轨道，带规划器的同步组尚不可用。
 独立规划运动保留严格世界重校验，动态世界中的证据可能失效而导致失败。
-配置式粒子发射器在一次执行内仍只能使用一次，Retry 不会重置发射计数。
+配置式粒子发射器只能使用一次，直到显式 checkpoint 恢复回退其状态；普通回边不重置发射计数。
 控制或效果无法证明已经结束时，整个执行终止。`checkpoint.before_node` 只支持
-编译器证明为单条固定 Action 路径的图；一般图恢复仍需要额外的流程状态。
+编译器证明为单条固定 Action 路径的启动恢复。运行中恢复使用 `kind: checkpoint`，
+声明 `operation: save/restore`；只有恢复节点设置 `max_restores` 和 `exhausted` 出口。
+参见[完整示例](examples/blueprint/checkpoint-recovery.yaml)。
 
 不启动仿真器即可验证编写契约：
 

@@ -241,3 +241,42 @@ test('graphical subgraph creation, calls, member ordering and guarded deletion u
   expect(parse(saved).subgraphs.root.entry).toBe('done');
   expect(parse(saved).main.children).toEqual(['done']);
 });
+
+
+test('checkpoint inspector puts the budget on restore and keeps explicit return edges', async ({ page }) => {
+  await page.goto(bootstrap.url);
+  await page.getByRole('button', { name: 'YAML', exact: true }).click();
+  await page.getByLabel('完整 YAML').fill(`schema: mission-blueprint/3
+name: recovery-editor
+entry: save
+save:
+  kind: checkpoint
+  operation: save
+  checkpoint: before_action
+  next: {success: [restore]}
+restore:
+  kind: checkpoint
+  operation: restore
+  checkpoint: before_action
+  max_restores: 3
+  next: {success: [restore], exhausted: [done]}
+done: {kind: success}
+`);
+  await page.getByRole('button', { name: '画布', exact: true }).click();
+  await page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^restore$/ }) }).click();
+  await expect(page.getByLabel('检查点操作')).toHaveValue('restore');
+  await expect(page.getByLabel('参数 max_restores')).toHaveValue('3');
+  await page.getByLabel('参数 max_restores').fill('2');
+  await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('离线校验通过');
+  await page.getByRole('button', { name: 'YAML', exact: true }).click();
+  const task = parse(await page.getByLabel('完整 YAML').inputValue());
+  expect(task.restore.max_restores).toBe(2);
+  expect(task.restore.next).toEqual({success: ['restore'], exhausted: ['done']});
+  expect(task.save.max_restores).toBeUndefined();
+  await page.getByRole('button', { name: '画布', exact: true }).click();
+  await page.getByLabel('检查点操作').selectOption('save');
+  await expect(page.getByLabel('参数 max_restores')).toHaveCount(0);
+  await page.getByRole('button', { name: 'YAML', exact: true }).click();
+  expect(parse(await page.getByLabel('完整 YAML').inputValue()).restore.next.exhausted).toBeUndefined();
+});

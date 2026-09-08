@@ -79,8 +79,7 @@ nodes, rather than embedded in an Action's physical recipe.
 Multiple targets on one outlet form a fork. A `join` names that exact fork and
 its input slots. Each branch tail connects with `{node: join_id, input: slot}`.
 Recovery stays in its branch and can arrive at the same slot through an exclusive
-path. Parallel arrivals cannot reuse one slot. Unowned merges and direct control
-cycles are rejected. `match: all` outlets need disjoint downstream regions; joins
+path. Parallel arrivals cannot reuse one slot. Unowned merges are rejected. `match: all` outlets need disjoint downstream regions; joins
 are owned by individual outlets, not by an ambiguous set of condition matches.
 
 - `and`: all branches must succeed; failure cancels and drains remaining work.
@@ -89,10 +88,9 @@ are owned by individual outlets, not by an ambiguous set of condition matches.
 - `all_settled`: wait for all branches to settle, then succeed with their outcomes in the result.
 
 A fork without an explicit join owns and drains its branches with AND semantics.
-Use an explicit join to continue after the combined result. Retry, loop, foreach
-and subgraph nodes bound repeated work and isolate their activation state.
-`sequence.children` remains a logic-node operation for ordered child flows.
-There is no implicit retry, unbounded loop or recursive subgraph.
+Use an explicit join to continue after the combined result. `foreach` and subgraph
+calls isolate their activation state. `sequence.children` expresses ordered child
+flows. Repetition uses explicit return edges; recursive subgraphs are rejected.
 
 ## Action, Motion and Evaluation
 
@@ -118,7 +116,91 @@ The runtime enforces deadlines, activation/depth limits, physical resource locks
 step/pause/cancel semantics and draining. Unknown physical settlement prevents any
 further dispatch, including failure recovery.
 
-## Migration and checkpoint boundaries
+## Return edges and explicit checkpoint recovery
+
+A node may route an outlet back to itself or an earlier node. Each visit is a new
+invocation with fresh lifecycle state. `retry` and `loop` kinds are removed.
+Cycles must have a single entry that dominates their return edges, stay within
+the same container and branch, and return only after any owned forks settle.
+Return to the fork entry, never directly to its join. Lifecycle dependencies may
+not cross cycle rounds. `limits.max_activations` and `limits.timeout_s` bound the
+whole execution and are never reset by a return edge or checkpoint restore.
+
+A `checkpoint` node declares `operation: save` or `operation: restore` and a
+matching `checkpoint` name in the same graph. Save must succeed on every incoming
+path to restore. Each name has exactly one save declaration; revisiting that save
+fails with `CHECKPOINT_EXISTS` instead of overwriting the original checkpoint.
+
+Only the **restore node** declares `max_restores`, an integer from 1 to 100000.
+It counts attempted calls to restore, including failed calls, across every visit
+to that declared node in this execution. A successful restore follows its own
+`next.success`; failure follows `next.failure`. After the quota is consumed,
+`exhausted` is selected without another physical restore. An unconnected exhausted
+outlet ends in failure. `max_restores: 3` therefore allows the first Action execution
+plus up to three restored executions. Separate restore nodes own separate quotas.
+
+```yaml
+schema: mission-blueprint/3
+name: explicit-recovery
+entry: save
+save:
+  kind: checkpoint
+  operation: save
+  checkpoint: before_move
+  next:
+    success: [move]
+move:
+  kind: action
+  action:
+    name: move
+    type: move_to_joint_state
+    robot: robot_a
+    motions:
+      move:
+        kind: joints
+        arm: arm
+        joints: {joint1: 0.25}
+  next:
+    success: [done]
+    failure: [restore]
+restore:
+  kind: checkpoint
+  operation: restore
+  checkpoint: before_move
+  max_restores: 3
+  next:
+    success: [move]
+    failure: [failed]
+    exhausted: [failed]
+done:
+  kind: success
+failed:
+  kind: fail
+  code: RECOVERY_FAILED
+```
+
+Restore rewinds physical state through FastSim's public checkpoint service and
+restores the saved graph output bindings, attachment selections and emitter-use
+bookkeeping. Values produced after save are discarded; saved measurements retain
+their historical evidence stamps. The current continuation, inputs, iteration
+locals, invocation journal, restore quotas and execution deadlines do not rewind.
+Saving and restoring do not serialize or resume arbitrary running branches.
+
+Checkpoint nodes must be outside parallel branches, including branches inside
+containers/subgraph calls and concurrent `match: all` outlets. Join the work
+first. Mission closes old control/client/solver sessions, invalidates planning,
+geometry and navigation caches, reopens control and binds fresh evaluation evidence
+to the restored generation. Unknown settlement or interrupted recovery stops all
+further dispatch. External effects outside the public checkpoint contract cannot
+be rolled back by these nodes.
+
+The Mission manifest declares checkpoint as an optional public service; graphs
+that use it require a compatible service during preparation. The evaluation-only
+plugin refuses checkpoint nodes. These in-memory checkpoints last for the current
+execution and need no `plugins.mission.config.checkpoint` settings. This is distinct
+from the restricted file/startup resume described below.
+
+## Migration and startup checkpoint boundaries
 
 Old Action lists, Blueprint versions 1/2 and old continuation fields are rejected
 at every authoring entry. `tools/migrate_blueprint.py SOURCE DESTINATION` is an

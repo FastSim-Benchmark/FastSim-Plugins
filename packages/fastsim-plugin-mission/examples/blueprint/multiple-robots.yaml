@@ -51,13 +51,17 @@ scenario:
           - node: prepare_join
             input: branch_0
       prepare_receiver:
-        kind: motion
-        robot: robot_b
-        motion:
-          kind: joints
-          arm: arm
-          joints:
-            joint1: 0.4
+        kind: action
+        action:
+          name: prepare_receiver
+          type: move_to_joint_state
+          robot: robot_b
+          motions:
+            move:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.4
         next:
           success:
           - node: prepare_join
@@ -83,45 +87,86 @@ scenario:
           matched:
           - payload_ready
           unmatched:
-          - retry_alignment
+          - save_alignment
       payload_ready:
         kind: success
-      retry_alignment:
-        kind: retry
-        body: alignment_attempt
-        recover: recover_sender
-        max_attempts: 2
-        retry_on:
-        - PAYLOAD_MISPLACED
-        timeout_s: 30
+      save_alignment:
+        kind: checkpoint
+        operation: save
+        checkpoint: before_alignment
+        next:
+          success:
+          - alignment_attempt
       alignment_attempt:
-        kind: sequence
-        children:
-        - synchronized_adjustment
-        - check_adjustment
-        - classify_adjustment
-      synchronized_adjustment:
-        kind: coordinated_motion
+        kind: success
+        next:
+          success:
+          - parallel_adjustment
+      parallel_adjustment:
+        kind: success
+        next:
+          success:
+          - sender_adjustment
+          - receiver_adjustment
+      sender_adjustment:
+        kind: action
         timeout_s: 5
-        motions:
-        - id: sender_arm
+        action:
+          name: sender_adjustment
+          type: move_to_joint_state
           robot: robot_a
-          motion:
-            kind: joints
-            arm: arm
-            joints:
-              joint1: 0.3
-        - id: receiver_arm
+          motions:
+            move:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.3
+        next:
+          success:
+          - node: adjustment_join
+            input: sender_arm
+          failure:
+          - node: adjustment_join
+            input: sender_arm
+      receiver_adjustment:
+        kind: action
+        timeout_s: 5
+        action:
+          name: receiver_adjustment
+          type: move_to_joint_state
           robot: robot_b
-          motion:
-            kind: joints
-            arm: arm
-            joints:
-              joint1: 0.4
+          motions:
+            move:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.4
+        next:
+          success:
+          - node: adjustment_join
+            input: receiver_arm
+          failure:
+          - node: adjustment_join
+            input: receiver_arm
+      adjustment_join:
+        kind: join
+        mode: and
+        fork:
+          node: parallel_adjustment
+          port: success
+        inputs:
+        - sender_arm
+        - receiver_arm
+        next:
+          success:
+          - check_adjustment
       check_adjustment:
         kind: evaluation
         metric_id: payload_position
         mode: measure
+        next:
+          success:
+          - classify_adjustment
       classify_adjustment:
         kind: switch
         match: first
@@ -143,14 +188,19 @@ scenario:
         kind: fail
         code: PAYLOAD_MISPLACED
         message: Payload is outside the handoff position tolerance.
+        next:
+          failure:
+          - recover_sender
       recover_sender:
-        kind: motion
-        robot: robot_a
-        motion:
-          kind: joints
-          arm: arm
-          joints:
-            joint1: 0.0
+        kind: checkpoint
+        operation: restore
+        checkpoint: before_alignment
+        max_restores: 1
+        next:
+          success:
+          - alignment_attempt
+          exhausted:
+          - recovery_failed
       receiver_stable:
         kind: evaluation
         metric_id: receiver_joint
@@ -171,6 +221,9 @@ scenario:
         - branch_0
         - branch_1
         next: {}
+      recovery_failed:
+        kind: fail
+        code: RECOVERY_EXHAUSTED
   evaluation:
     schema: mission-evaluation/1
     metrics:

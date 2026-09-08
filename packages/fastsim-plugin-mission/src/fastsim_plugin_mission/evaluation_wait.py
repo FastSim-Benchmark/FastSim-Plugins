@@ -90,6 +90,16 @@ class SceneQueryEvaluationPort(EvaluationService):
         super().__init__(program, source)
         self._scene_query = scene_query
         self._observations = observations
+        self._max_age_s = max_age_s
+        self._expected_run_id = expected_run_id
+        self._clock_ns = clock_ns
+
+    def after_restore(self, generation: int) -> SceneQueryEvaluationPort:
+        """Create a fresh evidence source after an explicitly settled world restore."""
+        return SceneQueryEvaluationPort(
+            self.program, self._scene_query, observations=self._observations, max_age_s=self._max_age_s,
+            expected_run_id=self._expected_run_id, expected_generation=generation, clock_ns=self._clock_ns,
+        )
 
     @property
     def supports_tick_notifications(self) -> bool:

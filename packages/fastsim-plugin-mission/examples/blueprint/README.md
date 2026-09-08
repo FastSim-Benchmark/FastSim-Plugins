@@ -97,3 +97,8 @@ The CLI verifies structural control/data flow, existing Action/Motion syntax,
 and declared metric/score contracts. Its output explicitly lists the physical
 checks it did not perform. Compilation success does not imply collision safety,
 available assets, supported control, successful execution, or a passing score.
+
+Checkpoint recovery is explicit in both examples and starts after the prepare join.
+The restore nodes allow two and one restores respectively.
+[`checkpoint-recovery.yaml`](checkpoint-recovery.yaml) is a minimal standalone graph
+with `max_restores: 3` on its restore node.

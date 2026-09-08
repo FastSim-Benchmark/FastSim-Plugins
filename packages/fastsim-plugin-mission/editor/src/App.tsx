@@ -16,8 +16,7 @@ import type { Layout, SavedDocument, Validation } from './documents';
 const KIND_INFO: Record<string, { label: string; symbol: string; category: string; description: string }> = {
   switch: { label: '多路条件', symbol: '◇', category: 'control', description: '按条件选择一个或多个具名出口' },
   sequence: { label: '顺序', symbol: '≡', category: 'control', description: '按列表顺序执行子节点' },
-  retry: { label: '重试', symbol: '↻', category: 'control', description: '限定错误码、次数和恢复节点' },
-  loop: { label: '循环', symbol: '⟳', category: 'control', description: '有界条件循环' },
+  checkpoint: { label: '检查点', symbol: '↻', category: 'control', description: '显式保存或恢复场景，在恢复节点设置次数上限' },
   foreach: { label: '遍历', symbol: '⋯', category: 'control', description: '逐项执行子节点' },
   subgraph: { label: '子图调用', symbol: '▧', category: 'control', description: '调用已定义的可复用子图' },
   action: { label: 'Action', symbol: '▣', category: 'motion', description: '执行现有固定 Motion 组合' },
@@ -30,7 +29,7 @@ const KIND_INFO: Record<string, { label: string; symbol: string; category: strin
 };
 
 function slots(kind: string, _schema?: string) {
-  const own: Record<string, string[]> = { sequence: ['children'], retry: ['body', 'recover'], loop: ['body'], foreach: ['body'] };
+  const own: Record<string, string[]> = { sequence: ['children'], foreach: ['body'] };
   return [...(own[kind] ?? []), 'success', 'failure'];
 }
 
@@ -145,8 +144,8 @@ function Inspector({ node, graph, graphs, change, notice, hidden = false, drafts
   const fieldsError = nodeFields.error;
   const conflict = Boolean(draft && (draft.base !== nodeFields.text || fieldsError));
   const field = (key: string, value: unknown) => change(text => updateNode(text, graph.id, node.id, { ...node.data, [key]: value }));
-  const textFields = ['robot', 'metric_id', 'code', 'message'].filter(key => key in node.data);
-  const numberFields = ['max_attempts', 'max_iterations', 'max_items', 'stable_ticks', 'timeout_s'].filter(key => typeof node.data[key] === 'number');
+  const textFields = ['robot', 'metric_id', 'checkpoint', 'code', 'message'].filter(key => key in node.data);
+  const numberFields = ['max_restores', 'max_items', 'stable_ticks', 'timeout_s'].filter(key => typeof node.data[key] === 'number');
   const evaluationMode = (mode: string) => {
     const data: Record<string, unknown> = { ...node.data, mode };
     if (mode === 'check') delete data.stable_ticks;
@@ -179,7 +178,12 @@ function Inspector({ node, graph, graphs, change, notice, hidden = false, drafts
       {node.kind === 'evaluation' && <label>检测模式<select aria-label="检测模式" value={String(node.data.mode ?? 'check')} onChange={event => evaluationMode(event.target.value)}><option value="measure">measure · 读取测量</option><option value="check">check · 单次判断</option><option value="await">await · 等待达标</option><option value="maintain">maintain · 持续监视</option></select></label>}
       {memberSlot && <div className="member-list" aria-label="容器成员顺序"><p>{memberSlot === 'children' ? '执行顺序' : '分支顺序（并发执行）'}</p>{members.map((member, index) => <div key={`${index}:${member}`}><code>{index + 1}. {member}</code><button aria-label={`上移 ${member}`} disabled={index === 0} onClick={() => reorder(index, -1)}>↑</button><button aria-label={`下移 ${member}`} disabled={index === members.length - 1} onClick={() => reorder(index, 1)}>↓</button></div>)}</div>}
       {node.kind === 'subgraph' && <label>调用子图<select aria-label="调用子图" value={String(node.data.graph ?? '')} onChange={event => field('graph', event.target.value)}>{!graphs.some(item => item.id !== 'root' && item.name === node.data.graph) && <option value={String(node.data.graph ?? '')}>未定义：{String(node.data.graph ?? '')}</option>}{graphs.filter(item => item.id !== 'root').map(item => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>}
-      {node.kind === 'loop' && <label>条件检查时机<select aria-label="循环检查时机" value={String(node.data.check ?? 'before')} onChange={event => field('check', event.target.value)}><option value="before">执行前检查</option><option value="after">执行后检查</option></select></label>}
+      {node.kind === 'checkpoint' && <label>检查点操作<select aria-label="检查点操作" value={String(node.data.operation)} onChange={event => {
+        const data: Record<string, unknown> = { ...node.data, operation: event.target.value };
+        if (event.target.value === 'restore') data.max_restores ??= 3;
+        else { delete data.max_restores; const next = { ...(data.next as Record<string, unknown> | undefined) }; delete next.exhausted; data.next = next; }
+        change(text => updateNode(text, graph.id, node.id, data));
+      }}><option value="save">保存</option><option value="restore">恢复</option></select></label>}
       {textFields.map(key => typeof node.data[key] === 'string' && <label key={key}>{key}<input aria-label={`参数 ${key}`} value={String(node.data[key])} onChange={event => field(key, event.target.value)} /></label>)}
       {numberFields.map(key => <label key={key}>{key}<input type="number" step={key === 'timeout_s' ? 'any' : 1} min={key === 'timeout_s' ? '0.001' : 1} aria-label={`参数 ${key}`} value={String(node.data[key])} onChange={event => { if (event.target.value !== '' && Number.isFinite(event.target.valueAsNumber)) field(key, event.target.valueAsNumber); }} /></label>)}
       {typeof node.data.condition === 'boolean' && <label>条件（常量）<select aria-label="条件常量" value={String(node.data.condition)} onChange={event => field('condition', event.target.value === 'true')}><option value="true">true</option><option value="false">false</option></select></label>}

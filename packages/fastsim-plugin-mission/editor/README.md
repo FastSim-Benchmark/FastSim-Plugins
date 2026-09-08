@@ -298,3 +298,12 @@ join winner and cancelled branches through the existing control/artifact
 contracts. A supplied `domain_id` is shown in instance details, distinguishing
 fork/attempt activations. Frozen definitions and edges load from the original
 artifact. No report is inferred from a catalog-only execution.
+
+## Checkpoint authoring and return edges
+
+The palette includes `checkpoint`; select save or restore in its inspector.
+Only restore exposes `max_restores` (default 3) and the `exhausted` outlet.
+Outgoing edges may point back to the same or an earlier node. Dedicated `retry`
+and `loop` types are removed; server validation proves branch/container boundaries
+and bounded activation. These controls edit the YAML; they do not issue a live
+checkpoint restore command. See the [contract](../docs/design/blueprint.md).

@@ -123,8 +123,6 @@ def test_nested_forks_rejoin_before_outer_join():
 
 
 @pytest.mark.parametrize("kind,fields", [
-    ("retry", {"body": "body", "recover": "recover", "max_attempts": 2, "retry_on": ["EVALUATION_FAILED"]}),
-    ("loop", {"body": "body", "condition": False, "max_iterations": 3}),
     ("foreach", {"body": "body", "items": [1, 2], "item_type": "number", "max_items": 2}),
 ])
 def test_bounded_container_body_has_independent_edge_flow_and_scope(kind, fields):
@@ -213,7 +211,6 @@ def test_parallel_branch_cannot_skip_its_inner_join_or_enter_another_fork():
     (lambda doc: doc["j"].update(mode="all"), "JOIN_INVALID"),
     (lambda doc: doc["b"].update(on_success="d"), "UNKNOWN_FIELD"),
     (lambda doc: doc.update(unreachable={"kind": "success"}), "NODE_UNREACHABLE"),
-    (lambda doc: connect(doc, [edge("d", "a")]), "CONTROL_CYCLE"),
 ])
 def test_invalid_edges_and_join_ownership_are_rejected(mutation, code):
     document = fork()
@@ -321,7 +318,8 @@ def test_same_branch_cannot_claim_two_distinct_join_input_slots():
 
 
 def test_control_edges_cannot_enter_or_leave_retry_body_scope():
-    document = graph({"a": {"kind": "retry", "body": "inside", "max_attempts": 2, "retry_on": ["FAILED"]},
+    document = graph({"a": {"kind": "sequence", "children": ['inside'],
+                            "on_failure": 'a'},
                       "inside": evaluation(), "done": {"kind": "success"}},
                      [edge("a", "done"), edge("inside", "done")])
     reject(document, "SCOPE_CROSSING")

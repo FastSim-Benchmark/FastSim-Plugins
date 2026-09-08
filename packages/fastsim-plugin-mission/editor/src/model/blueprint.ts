@@ -29,9 +29,8 @@ export interface GraphView {
 }
 
 const listSlots = ['children'] as const;
-const singleSlots = ['body', 'recover'] as const;
+const singleSlots = ['body'] as const;
 const schemas = new Set(['mission-blueprint/3']);
-const optionalSlots = new Set(['recover']);
 const graphFields = new Set(['schema', 'name', 'entry', 'inputs', 'subgraphs', 'limits', 'outputs']);
 const identifier = /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/;
 
@@ -298,6 +297,7 @@ function edgesOf(nodes: NodeView[]): EdgeView[] {
 }
 
 export function controlPorts(node: NodeView): string[] {
+  if (node.kind === 'checkpoint' && node.data.operation === 'restore') return ['success', 'failure', 'exhausted'];
   if (node.kind === 'switch') {
     const cases = Array.isArray(node.data.cases) ? node.data.cases as { port?: string }[] : [];
     return [...cases.flatMap(item => typeof item.port === 'string' ? [item.port] : []),
@@ -584,8 +584,7 @@ export function getNodeTemplate(kind: string): Record<string, unknown> {
   const templates: Record<string, Record<string, unknown>> = {
     sequence: { kind, children: [] },
     switch: { kind, match: 'first', cases: [{ port: 'ready', when: true }], default: 'otherwise' },
-    retry: { kind, body: '', max_attempts: 3, retry_on: ['TARGET_NOT_REACHED'], timeout_s: 30 },
-    loop: { kind, body: '', condition: false, max_iterations: 10, check: 'before' },
+    checkpoint: { kind, operation: 'save', checkpoint: 'before_action', timeout_s: 30 },
     foreach: { kind, body: '', items: [], max_items: 10, item_type: 'object' },
     subgraph: { kind, graph: 'subgraph', inputs: {} },
     evaluation: { kind, metric_id: 'metric', mode: 'check' },
@@ -665,7 +664,7 @@ export function removeNode(text: string, graphId: string, nodeId: string): strin
       }
     }
     for (const edge of view.edges.filter(edge => edge.target === nodeId && edge.source !== nodeId && !edge.explicit)) {
-      if (edge.index === undefined && !optionalSlots.has(edge.slot)) fail('CONTROL_REFERENCE_EXISTS', `${edge.source}.${edge.slot} requires a replacement target`);
+      if (edge.index === undefined) fail('CONTROL_REFERENCE_EXISTS', `${edge.source}.${edge.slot} requires a replacement target`);
     }
     let next = text;
     for (const edge of view.edges.filter(edge => edge.source === nodeId || edge.target === nodeId)) next = removeEdge(next, graphId, edge);
@@ -677,7 +676,7 @@ export function removeNode(text: string, graphId: string, nodeId: string): strin
 function checkSlot(kind: string, slot: string): void {
   const allowed: Record<string, string[]> = {
     sequence: ['children'],
-    retry: ['body', 'recover'], loop: ['body'], foreach: ['body'],
+    foreach: ['body'],
   };
   if (!allowed[kind]?.includes(slot)) fail('EDGE_SLOT_INVALID', `${kind} does not support ${slot}`);
 }
@@ -697,7 +696,7 @@ export function connectNodes(text: string, graphId: string, source: string, targ
   const seen = new Set<string>();
   while (pending.length) {
     const current = pending.pop()!;
-    if (current === source) fail('CONTROL_CYCLE', 'use an explicit bounded loop instead of a back edge');
+    if (current === source) fail('CONTROL_CYCLE', 'container ownership cannot form a cycle');
     if (seen.has(current)) continue;
     seen.add(current);
     pending.push(...edges.filter(edge => edge.source === current).map(edge => edge.target));
@@ -734,7 +733,7 @@ export function removeEdge(text: string, graphId: string, edge: EdgeView): strin
     return apply(ctx, [setField(ctx, node, edge.slot, values.filter((_, index) => index !== edge.index))]);
   }
   // Required ports remain visible as empty draft ports until reconnected.
-  return apply(ctx, [optionalSlots.has(edge.slot) ? deleteField(ctx, node, edge.slot) : setField(ctx, node, edge.slot, '')]);
+  return apply(ctx, [setField(ctx, node, edge.slot, '')]);
 }
 
 export function setEntry(text: string, graphId: string, nodeId: string): string {
@@ -807,14 +806,6 @@ function connectExplicit(ctx: Context, graphId: string, source: string, target: 
   const edges = graphView(ctx, graphId, graph).edges;
   if (edges.some(edge => edge.source === source && edge.target === target && edge.slot === slot && edge.input === input)) return ctx.text;
   if (edges.some(edge => !edge.explicit && edge.target === target)) fail('NODE_MULTIPLE_OWNERS', 'target is already owned by a container');
-  const pending = [target], seen = new Set<string>();
-  while (pending.length) {
-    const current = pending.pop()!;
-    if (current === source) fail('CONTROL_CYCLE', 'use an explicit bounded loop instead of a back edge');
-    if (seen.has(current)) continue;
-    seen.add(current);
-    pending.push(...edges.filter(edge => edge.source === current).map(edge => edge.target));
-  }
   const destination = input ? { node: target, input } : target;
   if (!sourceNode.has('next')) return apply(ctx, [setField(ctx, sourceNode, 'next', { [slot]: [destination] })]);
   return apply(ctx, [appendSequenceItem(ctx, mapping(field(sourceNode, 'next'), 'next'), slot, destination)]);

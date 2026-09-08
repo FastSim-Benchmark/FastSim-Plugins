@@ -23,3 +23,13 @@ async def execute_action_recipes(plugin, admitted):
     from fastsim_plugin_mission.plugin import MissionExecutionSummary
 
     return MissionExecutionSummary(action_count=len(admitted.entries), motion_count=motion_count)
+
+
+def action_node(motion, *, robot="robot_a", action_type="move_to_joint_state", **fields):
+    """Author a real single-step Action for control-flow fixtures."""
+    slot = "restore" if action_type == "restore_joint_state" else "move"
+    return {
+        "kind": "action",
+        "action": {"name": "move", "type": action_type, "robot": robot, "motions": {slot: motion}},
+        **fields,
+    }

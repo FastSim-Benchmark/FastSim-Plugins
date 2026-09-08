@@ -494,11 +494,9 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "run.lifecycle",
         "scenario.read",
     ]
-    assert services["required"][5] == {
-        "service": "checkpoint",
-        "when": {"path": "checkpoint.enabled", "equals": True},
-    }
+    assert len(services["required"]) == 5
     assert services["optional"] == [
+        "checkpoint",
         "scene.query",
         "observations",
         "fluid.emitters",

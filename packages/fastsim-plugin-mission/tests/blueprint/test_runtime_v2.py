@@ -338,7 +338,8 @@ def test_maintain_rejects_duplicate_or_missing_ticks(ticks, expected):
 def test_retry_runs_fresh_fork_instances_and_never_reuses_prior_results():
     async def scenario():
         driver = Driver(results={"left": [BlueprintExecutionError("TRANSIENT", "again"), {}]})
-        nodes = {"node_entry": {"kind": "retry", "body": "fork", "max_attempts": 2, "retry_on": ["TRANSIENT"]},
+        nodes = {"node_entry": {"kind": "sequence", "children": ['fork'],
+                                "on_failure": 'node_entry'},
                  "fork": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
                  "join": join(fork="fork")}
         run = runtime(nodes, [edge("fork", "left"), edge("fork", "right"), edge("left", "join", slot="left"),
@@ -552,10 +553,21 @@ def test_subgraph_calls_create_independent_domains_and_preserve_node_keys():
 def test_loop_iterations_keep_fork_results_separate():
     async def scenario():
         evaluator = Evaluator({"distance": [metric(), metric(tick=2, passed=False)]})
-        nodes = {"node_entry": {"kind": "loop", "body": "fork", "max_iterations": 2, "check": "after",
-                           "condition": {"from": {"node": "read", "output": "passed"}}},
-                 "fork": {"kind": "success"}, "left": motion(), "right": motion(arm="right"),
-                 "join": join(fork="fork"), "read": {"kind": "evaluate", "metric_id": "distance"}}
+        nodes = {
+            "node_entry": {"kind": "sequence", "children": ["fork"], "on_success": "node_entry_condition"},
+            "fork": {"kind": "success"},
+            "left": motion(),
+            "right": motion(arm="right"),
+            "join": join(fork="fork"),
+            "read": {"kind": "evaluate", "metric_id": "distance"},
+            "node_entry_condition": {
+                "kind": "branch",
+                "condition": {"from": {"node": "read", "output": "passed"}},
+                "if_true": "node_entry",
+                "if_false": "node_entry_finished",
+            },
+            "node_entry_finished": {"kind": "success"},
+        }
         run = runtime(nodes, [edge("fork", "left"), edge("fork", "right"), edge("left", "join", slot="left"),
                               edge("right", "join", slot="right"), edge("join", "read")], evaluator=evaluator)
         assert (await run.run()).status == "succeeded"
@@ -569,8 +581,8 @@ def test_retry_recreates_readiness_and_deadline_instances():
         evaluator = Evaluator({"distance": [metric(passed=False), metric(tick=2)]})
         driver = Driver(results={"left": [BlueprintExecutionError("TRANSIENT", "retry"), {}]})
         stop = {"node": "left", "event": "settled", "boundary": "logical_completion"}
-        nodes = {"node_entry": {"kind": "retry", "body": "fork", "max_attempts": 2,
-                           "retry_on": ["TRANSIENT", "NODE_DEADLINE"]},
+        nodes = {"node_entry": {"kind": "sequence", "children": ['fork'],
+                                "on_failure": 'node_entry'},
                  "fork": {"kind": "success"}, "left": motion(ready_after=["right"]),
                  "right": evaluation("await", stop_when=stop), "join": join(fork="fork")}
         run = runtime(nodes, [edge("fork", "left"), edge("fork", "right"), edge("left", "join", slot="left"),

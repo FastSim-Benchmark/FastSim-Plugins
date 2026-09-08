@@ -108,24 +108,11 @@ class _FailedCapturedControl:
         self.closed = True
 
 
-@pytest.mark.parametrize(
-    "status,retry_on,expected_attempts",
-    [
-        (PluginControlStatus.CAPTURE_STALE, "CAPTURE_STALE", 2),
-        (PluginControlStatus.CAPTURE_STALE, "CONTROL_REJECTED", 1),
-        (PluginControlStatus.CONTROL_REJECTED, "CONTROL_REJECTED", 2),
-        (PluginControlStatus.CONTROL_REJECTED, "CAPTURE_STALE", 1),
-    ],
-)
-def test_public_captured_failure_reaches_blueprint_retry_with_its_exact_code(
-    tmp_path, status, retry_on, expected_attempts,
-):
+@pytest.mark.parametrize("status", [PluginControlStatus.CAPTURE_STALE, PluginControlStatus.CONTROL_REJECTED])
+def test_public_captured_failure_reaches_blueprint_with_its_exact_code(tmp_path, status):
     async def scenario():
-        document = _document({
-            "node_entry": {"kind": "retry", "body": "move", "recover": "recover", "max_attempts": 2,
-                      "retry_on": [retry_on]},
-            "move": _motion(value=0.2), "recover": {"kind": "success"},
-        })
+        expected_attempts = 1
+        document = _document({"node_entry": {"kind": "sequence", "children": ["move"]}, "move": _motion(value=0.2)})
         harness = _context(document, tmp_path)
         await harness.plugin.prepare(harness.context)
         client = _FailedCapturedControl(status)
@@ -160,14 +147,14 @@ def test_public_captured_failure_reaches_blueprint_retry_with_its_exact_code(
         (PluginControlStatus.CONTROL_FAILED, None, "CONTROL_SETTLEMENT_UNKNOWN", ControlSessionError("drain failed")),
     ],
 )
-def test_unsettled_or_reset_public_control_is_fatal_even_when_retry_lists_its_code(
+def test_unsettled_or_reset_public_control_is_fatal_even_with_a_failure_back_edge(
     tmp_path, status, chunk_id, expected_code, error,
 ):
     async def scenario():
         document = _document({
-            "node_entry": {"kind": "retry", "body": "move", "recover": "recover", "max_attempts": 2,
-                      "retry_on": [status.value, expected_code]},
-            "move": _motion(), "recover": {"kind": "success"},
+            "node_entry": {"kind": "sequence", "children": ['move'],
+                           "on_failure": 'recover'},
+            "move": _motion(), "recover": {"kind": "success", "on_success": 'node_entry'},
         })
         harness = _context(document, tmp_path)
         await harness.plugin.prepare(harness.context)
@@ -846,11 +833,9 @@ def test_unsettled_effect_invocation_is_fatal_and_cannot_retry_or_recover(
 ):
     async def scenario():
         document = _document({
-            "node_entry": {
-                "kind": "retry", "body": "effect", "recover": "recover", "max_attempts": 2,
-                "retry_on": ["RESOURCE_SETTLEMENT_UNKNOWN"],
-            },
-            "effect": _motion(), "recover": {"kind": "success"},
+            "node_entry": {"kind": "sequence", "children": ['effect'],
+                           "on_failure": 'recover'},
+            "effect": _motion(), "recover": {"kind": "success", "on_success": 'node_entry'},
         })
         harness = _context(document, tmp_path)
         await harness.plugin.prepare(harness.context)

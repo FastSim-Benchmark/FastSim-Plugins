@@ -75,6 +75,9 @@ class _EdgeGraphCompiler(_GraphCompiler):
         self.order: list[str] = []
         self.edge_owners: dict[str, Ownership] = {}
         self.flow_cache: dict[tuple[str, Available, tuple[tuple[str, str], ...], str | None], Flow] = {}
+        self.back_edges: dict[str, tuple[str, ...]] = {}
+        self.checkpoint_saves: dict[str, str] = {}
+        self.checkpoint_values: dict[str, Available] = {}
 
     def _node(self, node_id: str, raw: object) -> BlueprintNode:
         path = self._path(node_id)
@@ -82,8 +85,8 @@ class _EdgeGraphCompiler(_GraphCompiler):
         connections = config.pop("next", {})
         lifecycle: dict[str, object] = {key: config.pop(key) for key in ("stop_when", "ready_after") if key in config}
         kind = config.get("kind")
-        if kind in {"parallel", "branch", "evaluate", "wait"}:
-            raise _error("NODE_KIND_REMOVED", f"{path}.kind", "use next fan-out, switch, join, or evaluation")
+        if kind in {"parallel", "branch", "evaluate", "wait", "retry", "loop"}:
+            raise _error("NODE_KIND_REMOVED", f"{path}.kind", "use next connections and explicit checkpoint recovery")
         if kind == "switch":
             _fields(config, {"kind", "title", "cases", "match", "default", "timeout_s"},
                     {"kind", "cases", "match", "default"}, path)
@@ -102,7 +105,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 raise _error("CONTROL_PORT_DUPLICATE", f"{path}.cases", "case result names must be unique")
             for port in (*names, config["default"]):
                 _identifier(port, f"{path}.cases")
-                if port in {"success", "failure"}:
+                if port in {"success", "failure", "exhausted"}:
                     raise _error("CONTROL_PORT_RESERVED", path, "switch result names must not be success or failure")
             if config["default"] in names:
                 raise _error("CONTROL_PORT_DUPLICATE", f"{path}.default", "default must be a distinct result")
@@ -110,6 +113,29 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 key: value for key, value in config.items() if key in {"title", "timeout_s"}
             }})
             node = replace(node, control_ports=(*names, str(config["default"]), "failure"))
+        elif kind == "checkpoint":
+            _fields(config, {"kind", "title", "operation", "checkpoint", "timeout_s", "max_restores"},
+                    {"kind", "operation", "checkpoint"}, path)
+            if config["operation"] not in {"save", "restore"}:
+                raise _error("CHECKPOINT_OPERATION_INVALID", f"{path}.operation", "expected save or restore")
+            checkpoint = _identifier(config["checkpoint"], f"{path}.checkpoint")
+            if config["operation"] == "save":
+                if "max_restores" in config:
+                    raise _error("UNKNOWN_FIELD", f"{path}.max_restores", "only restore nodes declare a budget")
+                if checkpoint in self.checkpoint_saves:
+                    raise _error("CHECKPOINT_DUPLICATE", path, "each checkpoint has one save node")
+                self.checkpoint_saves[checkpoint] = node_id
+            else:
+                if "max_restores" not in config:
+                    raise _error("FIELD_REQUIRED", f"{path}.max_restores", "restore requires an explicit budget")
+                _integer(config["max_restores"], f"{path}.max_restores", 100_000)
+            shared = {key: value for key, value in config.items() if key in {"title", "timeout_s"}}
+            node = super()._node(node_id, {"kind": "success", **shared})
+            node = replace(node, outputs=MappingProxyType({
+                **node.outputs, "checkpoint_id": "string", "generation": "integer",
+            }))
+            if config["operation"] == "restore":
+                node = replace(node, control_ports=(*node.control_ports, "exhausted"))
         elif kind == "join":
             _fields(
                 config,
@@ -235,7 +261,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
         if node_id not in self.nodes:
             raise _error("NODE_NOT_FOUND", self.path, f"node {node_id!r} does not exist")
         if node_id in stack:
-            raise _error("CONTROL_CYCLE", self._path(node_id), "back edges require bounded Loop or Retry")
+            raise _error("CONTROL_CYCLE", self._path(node_id), "container ownership cannot form a cycle")
         if len(scope) > cast(int, self.limits["max_depth"]) or len(stack) > 256:
             raise _error("DEPTH_EXCEEDED", self._path(node_id), "control nesting exceeds the configured budget")
         if node_id in self.scopes:
@@ -247,6 +273,10 @@ class _EdgeGraphCompiler(_GraphCompiler):
             self._scope(child, (*scope, node_id, label), (*stack, node_id))
         for port in self.nodes[node_id].control_ports:
             for edge in self.outgoing[(node_id, port)]:
+                ancestors = (*stack, node_id)
+                if edge.to_node in ancestors:
+                    self.back_edges[edge.id] = ancestors[ancestors.index(edge.to_node):]
+                    continue
                 self._scope(edge.to_node, scope, (*stack, node_id))
         self.order.append(node_id)
 
@@ -271,7 +301,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
         slot_edges: dict[str, dict[str, str]] = defaultdict(dict)
         for node_id in reversed(self.order):
             node = self.nodes[node_id]
-            incoming = self.incoming[node_id]
+            incoming = [edge for edge in self.incoming[node_id] if edge.id not in self.back_edges]
             if node_id in roots and incoming:
                 raise _error("SCOPE_CROSSING", self._path(node_id), "a flow entry cannot also receive a control edge")
             owners = [self.edge_owners[edge.id] for edge in incoming]
@@ -298,6 +328,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
                     self.edge_owners[edge.id] = (
                         (*self.owners[node_id], (node_id, port, edge.id)) if len(outgoing) > 1 else self.owners[node_id]
                     )
+        self._cycles_and_checkpoints()
         for (fork_node, fork_port), node_id in self.fork_joins.items():
             node = self.nodes[node_id]
             slots = cast(tuple[str, ...], node.config["inputs"])
@@ -343,12 +374,79 @@ class _EdgeGraphCompiler(_GraphCompiler):
                     if target in reached:
                         continue
                     reached.add(target)
+                    pending.extend(child for _, child in self._children(self.nodes[target]))
                     pending.extend(edge.to_node for output in self.nodes[target].control_ports
                                    for edge in self.outgoing[(target, output)])
                 if claimed & reached:
                     raise _error("PARALLEL_MERGE_REQUIRED", self._path(source),
                                  "concurrent switch outlets must own disjoint continuations")
                 claimed.update(reached)
+                concurrent_cases = [
+                    case["port"] for case in cast(tuple[Mapping[str, object], ...], node.config["cases"])
+                    if self.outgoing[(source, str(case["port"]))]
+                ]
+                if len(concurrent_cases) > 1 and port in concurrent_cases:
+                    for target in reached:
+                        if self._has_checkpoint(self.nodes[target]):
+                            raise _error("CHECKPOINT_SCOPE_INVALID", self._path(target),
+                                         "concurrent switch outlets cannot capture or restore the world")
+
+    def _has_checkpoint(self, node: BlueprintNode) -> bool:
+        return node.kind == "checkpoint" or (
+            node.kind == "subgraph" and self.subgraphs[str(node.config["graph"])].has_checkpoints
+        )
+
+    def _cycles_and_checkpoints(self) -> None:
+        dominators: dict[str, set[str]] = {}
+        for node_id in reversed(self.order):
+            parents = [edge.from_node for edge in self.incoming[node_id] if edge.id not in self.back_edges]
+            inherited = set.intersection(*(dominators[p] for p in parents)) if parents else set()
+            dominators[node_id] = {node_id} | inherited
+        for edge in self.edges:
+            if edge.id not in self.back_edges:
+                continue
+            if self.nodes[edge.to_node].kind == "join":
+                raise _error("CYCLE_SCOPE_INVALID", self._path(edge.from_node),
+                             "a new round must enter before its fork, not at a join")
+            if (
+                self.edge_owners[edge.id] != self.owners[edge.to_node]
+                or self.scopes[edge.from_node] != self.scopes[edge.to_node]
+            ):
+                raise _error("CYCLE_SCOPE_INVALID", self._path(edge.from_node),
+                             "a back edge must remain in its branch and return after owned forks settle")
+            if edge.to_node not in dominators[edge.from_node]:
+                raise _error("CYCLE_ENTRY_INVALID", self._path(edge.to_node), "a cycle requires one dominating entry")
+            members = {edge.to_node}
+            pending = [edge.from_node]
+            while pending:
+                current = pending.pop()
+                if current in members:
+                    continue
+                members.add(current)
+                pending.extend(item.from_node for item in self.incoming[current] if item.id not in self.back_edges)
+            containers = tuple((*self.scopes[member], member) for member in members)
+            members.update(key for key, scope in self.scopes.items()
+                           if any(scope[:len(prefix)] == prefix for prefix in containers))
+            self.back_edges[edge.id] = tuple(sorted(members))
+            for member, node in self.nodes.items():
+                references = set(cast(tuple[str, ...], node.config.get("ready_after", ())))
+                if "stop_when" in node.config:
+                    references.add(str(cast(Mapping[str, object], node.config["stop_when"])["node"]))
+                if (references - members if member in members else references & members):
+                    raise _error("LIFECYCLE_CYCLE_BOUNDARY", self._path(member),
+                                 "lifecycle dependencies must belong to the same cycle round")
+        for node_id, node in self.nodes.items():
+            ancestors = self.scopes[node_id][len(self.graph_path)::2]
+            parallel = self.owners[node_id] or any(self.owners[parent] for parent in ancestors)
+            if node.kind == "checkpoint":
+                if parallel:
+                    raise _error("CHECKPOINT_SCOPE_INVALID", self._path(node_id),
+                                 "checkpoint operations require a settled world boundary after the join")
+                if node.config["checkpoint"] not in self.checkpoint_saves:
+                    raise _error("CHECKPOINT_NOT_FOUND", self._path(node_id), "restore requires a save in this graph")
+            if parallel and node.kind == "subgraph" and self.subgraphs[str(node.config["graph"])].has_checkpoints:
+                raise _error("CHECKPOINT_SCOPE_INVALID", self._path(node_id),
+                             "checkpoint subgraphs require a settled world boundary")
 
     def _lifecycle(self) -> None:
         for node_id, node in self.nodes.items():
@@ -402,10 +500,25 @@ class _EdgeGraphCompiler(_GraphCompiler):
         if key in self.flow_cache:
             return self.flow_cache[key]
         node = self.nodes[node_id]
+        restored_available = None
+        if node.kind == "checkpoint" and node.config["operation"] == "restore":
+            saved = self.checkpoint_saves[str(node.config["checkpoint"])]
+            if (saved, "checkpoint_id") not in available:
+                raise _error("CHECKPOINT_NOT_AVAILABLE", self._path(node_id),
+                             "checkpoint must be saved on every incoming path")
+            restored_available = self.checkpoint_values[saved]
         if node.kind == "switch":
             for index, case in enumerate(cast(tuple[Mapping[str, object], ...], node.config["cases"])):
                 self._expect(case["when"], "boolean", f"{self._path(node_id)}.cases[{index}].when", available, local)
         intrinsic = super()._flow(node_id, available, local)
+        if restored_available is not None:
+            intrinsic = (
+                restored_available | frozenset((node_id, output) for output in node.outputs if output != "error"),
+                intrinsic[1],
+            )
+        if node.kind == "checkpoint" and node.config["operation"] == "save":
+            assert intrinsic[0] is not None
+            self.checkpoint_values[node_id] = intrinsic[0]
         result = self._continue(node_id, intrinsic, available, local, stop)
         self.flow_cache[key] = result
         return result
@@ -415,27 +528,37 @@ class _EdgeGraphCompiler(_GraphCompiler):
     ) -> Flow:
         outcomes: list[Flow] = []
         for port in self.nodes[node_id].control_ports:
-            ports = intrinsic[1 if port == "failure" else 0]
+            failed_port = port in {"failure", "exhausted"}
+            ports = (
+                available | {(node_id, "status"), (node_id, "error")}
+                if port == "exhausted" else intrinsic[1 if port == "failure" else 0]
+            )
             outgoing = self.outgoing[(node_id, port)]
             # Validate impossible exits too, without adding their results to availability.
             current = ports if ports is not None else available
             if not outgoing:
-                flow: Flow = (current, None) if port != "failure" else (None, current)
+                flow: Flow = (None, current) if failed_port else (current, None)
                 if stop is not None:
                     # A path closed before its declared join cannot satisfy a join input.
                     flow = (None, current)
             elif len(outgoing) == 1:
                 edge = outgoing[0]
-                if edge.to_node == stop:
-                    flow = (current, None) if port != "failure" else (None, current)
+                if edge.id in self.back_edges:
+                    self._check_reentry(edge, current)
+                    flow = None, None
+                elif edge.to_node == stop:
+                    flow = (None, current) if failed_port else (current, None)
                 else:
                     flow = self._walk(edge.to_node, current, local, stop)
             else:
                 join_id = self.fork_joins.get((node_id, port))
                 flows: list[Flow] = []
                 for edge in outgoing:
-                    if edge.to_node == join_id:
-                        flows.append((current, None) if port != "failure" else (None, current))
+                    if edge.id in self.back_edges:
+                        self._check_reentry(edge, current)
+                        flows.append((None, None))
+                    elif edge.to_node == join_id:
+                        flows.append((None, current) if failed_port else (current, None))
                     else:
                         flows.append(self._walk(edge.to_node, current, local, join_id))
                 mode = self.joins[join_id].mode if join_id is not None else "and"
@@ -467,6 +590,40 @@ class _EdgeGraphCompiler(_GraphCompiler):
             if ports is not None:
                 outcomes.append(flow)
         return _merge([flow[0] for flow in outcomes]), _merge([flow[1] for flow in outcomes])
+
+    def _check_reentry(self, edge: BlueprintEdge, available: Available) -> None:
+        """A restore must not discard external bindings required by the next round."""
+        members = set(self.back_edges[edge.id])
+        pending: list[object] = []
+        for member in members:
+            node = self.nodes[member]
+            config = node.config
+            pending.extend(binding["value"] for binding in cast(tuple[Mapping[str, object], ...],
+                                                               config.get("bindings", ())))
+            if node.kind == "switch":
+                pending.extend(case["when"] for case in cast(tuple[Mapping[str, object], ...], config["cases"]))
+            elif node.kind == "subgraph":
+                pending.append(config.get("inputs", {}))
+            elif node.kind == "foreach":
+                pending.append(config["items"])
+        while pending:
+            value = pending.pop()
+            if isinstance(value, Mapping):
+                if set(value) == {"literal"}:
+                    continue
+                if set(value) == {"from"}:
+                    path = self._path(edge.from_node)
+                    source = _mapping(value["from"], path)
+                    _fields(source, {"node", "output"}, {"node", "output"}, path)
+                    source_node = _identifier(source["node"], path)
+                    source_output = _identifier(source["output"], path)
+                    if source_node not in members and (source_node, source_output) not in available:
+                        raise _error("OUTPUT_NOT_AVAILABLE", self._path(edge.from_node),
+                                     "return edge discards a binding required by the next round")
+                else:
+                    pending.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                pending.extend(value)
 
     def compile(self) -> CompiledBlueprint:
         raw_nodes = _nodes(self.document, self.path)
@@ -517,6 +674,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
             MappingProxyType(types),
             self.edges,
             MappingProxyType(self.joins),
+            MappingProxyType(self.back_edges),
         )
 
 

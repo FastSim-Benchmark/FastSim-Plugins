@@ -41,7 +41,7 @@ test('reads the actual example and derives control edges from authoritative fiel
   const example = readFileSync(new URL('../../examples/blueprint/single-robot-parts.yaml', import.meta.url), 'utf8');
   const actual = graph(example);
   assert.equal(actual.name, 'single-robot-independent-parts');
-  assert.equal(actual.nodes.length, 18);
+  assert.equal(actual.nodes.length, 19);
   assert.deepEqual(actual.edges.filter(edge => edge.source === 'prepare').map(edge => [edge.slot, edge.target]), [
     ['success', 'left_action'], ['success', 'right_motion'],
   ]);
@@ -168,7 +168,7 @@ test('rejects YAML 1.1 directives which would change the codec boolean contract'
 
 test('node YAML cannot normalize spellings rejected by the full document', () => {
   for (const value of ['010', '0o10', '1e3', '1.0e3', '1_000', '12:30', '0b10', '0x10', '9007199254740993']) {
-    const attributes = `kind: loop\nbody: finish\ncondition: false\nmax_iterations: ${value}\n`;
+    const attributes = `kind: checkpoint\noperation: restore\ncheckpoint: before_action\nmax_restores: ${value}\n`;
     assert.throws(() => parseNodeAttributes(attributes), /YAML_NUMBER_/);
     assert.match(parseBlueprint(source.replace('metric_id: accuracy', `metric_id: accuracy\n  number: ${value}`)).error!, /YAML_NUMBER_/);
   }
@@ -241,7 +241,7 @@ test('does not confuse runtime plugin settings with a Blueprint authoring docume
 });
 
 test('templates cover every compiler node kind and return independent values', () => {
-  for (const kind of ['sequence', 'switch', 'join', 'retry', 'loop', 'foreach', 'subgraph', 'evaluation', 'action', 'motion', 'coordinated_motion', 'success', 'fail']) {
+  for (const kind of ['sequence', 'switch', 'join', 'checkpoint', 'foreach', 'subgraph', 'evaluation', 'action', 'success', 'fail']) {
     assert.equal(getNodeTemplate(kind).kind, kind);
   }
   const template = getNodeTemplate('sequence');
@@ -296,8 +296,7 @@ test('connects list ports without introducing a second edges mapping', () => {
 
 test('connects each real scalar and parallel port and retains required empty draft ports', () => {
   for (const [kind, slot] of [
-    ['switch', 'ready'], ['switch', 'otherwise'], ['retry', 'body'], ['retry', 'recover'],
-    ['loop', 'body'], ['foreach', 'body'], ['motion', 'success'], ['motion', 'failure'],
+    ['switch', 'ready'], ['switch', 'otherwise'], ['checkpoint', 'success'], ['checkpoint', 'failure'], ['foreach', 'body'], ['action', 'success'], ['action', 'failure'],
   ]) {
     let text = updateNode(source, 'root', 'first', getNodeTemplate(kind!));
     text = connectNodes(text, 'root', 'first', 'finish', slot!);
@@ -309,12 +308,12 @@ test('connects each real scalar and parallel port and retains required empty dra
   }
 });
 
-test('rejects invalid ports, self cycles, longer cycles and multiple control owners', () => {
+test('rejects invalid ports and container cycles but permits explicit return edges', () => {
   assert.throws(() => connectNodes(source, 'root', 'measure', 'finish', 'children'), /EDGE_SLOT_INVALID/);
   assert.throws(() => connectNodes(source, 'root', 'finish', 'measure', 'failure'), /EDGE_SLOT_INVALID/);
   assert.throws(() => connectNodes(source, 'root', 'measure', 'finish', 'success'), /NODE_MULTIPLE_OWNERS/);
   assert.throws(() => connectNodes(source, 'root', 'first', 'first', 'children'), /CONTROL_CYCLE/);
-  assert.throws(() => connectNodes(source, 'root', 'measure', 'first', 'success'), /CONTROL_CYCLE/);
+  assert.deepEqual(node(connectNodes(source, 'root', 'measure', 'first', 'success'), 'measure').data.next, {success: ['first']});
 });
 
 test('deletes safe list and optional continuation references while preserving other comments', () => {
@@ -329,7 +328,7 @@ test('deletes safe list and optional continuation references while preserving ot
 
 test('refuses deletion of graph entry or required single-target control links', () => {
   assert.throws(() => removeNode(source, 'root', 'first'), /ENTRY_REFERENCED/);
-  const text = updateNode(source, 'root', 'first', { kind: 'retry', body: 'measure', max_attempts: 2, retry_on: ['FAILURE'] });
+  const text = updateNode(source, 'root', 'first', { kind: 'foreach', body: 'measure', items: [1], max_items: 1 });
   assert.throws(() => removeNode(text, 'root', 'measure'), /CONTROL_REFERENCE_EXISTS/);
 });
 

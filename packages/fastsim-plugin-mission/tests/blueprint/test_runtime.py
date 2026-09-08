@@ -320,23 +320,22 @@ def test_any_success_waits_for_cancelled_loser_cleanup() -> None:
     asyncio.run(scenario())
 
 
-def test_retry_recaptures_each_attempt_and_passes_failure_to_recovery() -> None:
+def test_failure_back_edge_recaptures_each_visit_and_passes_error_to_recovery() -> None:
     async def scenario() -> None:
         driver = Driver(results={"work": [BlueprintExecutionError("RETRYABLE", "retry"), {"ok": True}]})
         evaluator = Evaluator([metric(1), metric(2)])
         run = runtime(
             {
-                "node_entry": {
-                    "kind": "retry",
-                    "body": "attempt",
-                    "recover": "recover",
-                    "max_attempts": 2,
-                    "retry_on": ["RETRYABLE"],
-                },
+                "node_entry": {"kind": "sequence", "children": ["attempt"], "on_failure": "recover"},
                 "attempt": {"kind": "sequence", "children": ["read", "work"]},
                 "read": {"kind": "evaluate", "metric_id": "distance"},
                 "work": motion(),
-                "recover": {"kind": "subgraph", "graph": "recovery", "inputs": {"error": source("attempt", "error")}},
+                "recover": {
+                    "kind": "subgraph",
+                    "graph": "recovery",
+                    "inputs": {"error": source("attempt", "error")},
+                    "on_success": "node_entry",
+                },
             },
             driver=driver,
             evaluation=evaluator,
@@ -360,21 +359,6 @@ def test_retry_recaptures_each_attempt_and_passes_failure_to_recovery() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure,attempts", [("OTHER", 1), ("RETRYABLE", 3)])
-def test_retry_only_retries_declared_errors_within_total_attempt_budget(failure, attempts) -> None:
-    async def scenario() -> None:
-        driver = Driver(results={"work": BlueprintExecutionError(failure, "failed")})
-        run = runtime(
-            {
-                "node_entry": {"kind": "retry", "body": "work", "max_attempts": 3, "retry_on": ["RETRYABLE"]},
-                "work": motion(),
-            },
-            driver=driver,
-        )
-        assert (await run.run()).status == "failed"
-        assert len(driver.calls) == attempts
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(
@@ -391,17 +375,8 @@ def test_unknown_control_settlement_and_adapter_bugs_are_unretryable_execution_f
         driver = Driver(results={"work": failure})
         run = runtime(
             {
-                "node_entry": {
-                    "kind": "retry",
-                    "body": "work",
-                    "max_attempts": 3,
-                    "retry_on": [
-                        "CONTROL_SETTLEMENT_UNKNOWN",
-                        "RESOURCE_SETTLEMENT_UNKNOWN",
-                        "ADAPTER_ERROR",
-                        "GENERATION_CHANGED",
-                    ],
-                },
+                "node_entry": {"kind": "sequence", "children": ['work'],
+                               "on_failure": 'node_entry'},
                 "work": motion(),
             },
             driver=driver,
@@ -426,13 +401,7 @@ def test_loop_foreach_subgraph_and_literal_values_preserve_data_semantics() -> N
         run = runtime(
             {
                 "node_entry": {"kind": "sequence", "children": ["loop", "each", "call"]},
-                "loop": {
-                    "kind": "loop",
-                    "body": "read",
-                    "condition": source("read"),
-                    "check": "after",
-                    "max_iterations": 3,
-                },
+                "loop": {"kind": "sequence", "children": ["read"], "on_success": "loop_condition"},
                 "read": {"kind": "evaluate", "metric_id": "distance"},
                 "each": {
                     "kind": "foreach",
@@ -449,6 +418,13 @@ def test_loop_foreach_subgraph_and_literal_values_preserve_data_semantics() -> N
                     "graph": "inspect",
                     "inputs": {"metadata": {"literal": {"input": "literal", "from": "person"}}},
                 },
+                "loop_condition": {
+                    "kind": "branch",
+                    "condition": source("read"),
+                    "if_true": "loop",
+                    "if_false": "loop_finished",
+                },
+                "loop_finished": {"kind": "success"},
             },
             driver=driver,
             evaluation=evaluator,
@@ -503,16 +479,23 @@ def test_before_loop_zero_iterations_and_budget(condition, expected) -> None:
         driver = Driver()
         run = runtime(
             {
-                "node_entry": {"kind": "loop", "body": "work", "condition": condition, "max_iterations": 2},
-                "work": motion(),
+                "node_entry": {
+                    "kind": "branch",
+                    "condition": condition,
+                    "if_true": "work",
+                    "if_false": "node_entry_finished",
+                },
+                "work": {**motion(), "on_success": "node_entry"},
+                "node_entry_finished": {"kind": "success"},
             },
             driver=driver,
+            limits={"max_activations": 5},
         )
         outcome = await run.run()
         assert outcome.status == expected
         assert len(driver.calls) == (2 if condition else 0)
         if condition:
-            assert outcome.error_code == "LOOP_BUDGET"
+            assert outcome.error_code == "ACTIVATION_BUDGET"
 
     asyncio.run(scenario())
 
@@ -863,12 +846,8 @@ def test_generation_fence_rejects_metrics_and_reports_without_retry(kind) -> Non
             )
             run = runtime(
                 {
-                    "node_entry": {
-                        "kind": "retry",
-                        "body": "read",
-                        "max_attempts": 3,
-                        "retry_on": ["GENERATION_CHANGED"],
-                    },
+                    "node_entry": {"kind": "sequence", "children": ['read'],
+                                   "on_failure": 'node_entry'},
                     "read": {"kind": "wait" if kind == "wait" else "evaluate", "metric_id": "distance", "timeout_s": 1},
                 },
                 evaluation=evaluator,

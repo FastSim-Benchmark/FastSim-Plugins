@@ -2,17 +2,16 @@
 
 [English](blueprint-checkpoint.md) | [简体中文](blueprint-checkpoint.zh-CN.md)
 
-- Status: deferred to a later stage at the user's request. This phase does not
-  implement graph checkpoint save/restore; future FastSim public contract changes
-  still require explicit authorization. The capability is not implemented or certified.
-- Scope: resume the complete Blueprint graph at a globally settled leaf boundary,
-  including parallel branches, retry/recovery, loops and subgraph calls.
-- Ownership: Mission owns workflow continuations; FastSim owns the world capture
-  transaction and Core-owned effect state; each participant owns its own state.
+Explicit in-run save/restore nodes are implemented; see the
+[authoring contract](blueprint.md#return-edges-and-explicit-checkpoint-recovery).
+They restore at settled boundaries and follow the restore node's own outlets,
+with `max_restores` declared inside that node. They do not restore the scheduler
+continuation to an earlier point.
 
-This report records a bounded, read-only review of the current contracts. It does
-not establish that an arbitrary graph can already be restored. Proposed phases,
-fields and capability checks below are design requirements, not available APIs.
+The remaining sections retain a **historical, deferred proposal** for arbitrary
+workflow snapshots, including partially completed parallel/container continuations.
+Statements about contract gaps describe that earlier review, not the current
+FastSim service. This broader proposal is not implemented or certified here.
 
 ## 1. Goal and explicit exclusions
 

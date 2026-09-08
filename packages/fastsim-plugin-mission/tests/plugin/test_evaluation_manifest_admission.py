@@ -134,7 +134,7 @@ def test_read_only_manifest_rejects_authoring_that_requests_control_services(tmp
 
 @pytest.mark.parametrize("config", [{}, {"checkpoint": {}}, {"checkpoint": {"enabled": False}}])
 @pytest.mark.parametrize("entry", ["blueprint", "actions"])
-def test_mission_checkpoint_defaults_to_disabled_in_public_compilation(tmp_path, config, entry):
+def test_mission_disk_checkpoint_defaults_off_but_graph_checkpoint_service_is_available(tmp_path, config, entry):
     task = None if entry == "blueprint" else [{
         "name": "place", "type": "grasp", "robot": "arm", "motions": {
             "move": {"kind": "joints", "arm": "arm", "joints": {"joint1": 0.0}},
@@ -144,11 +144,11 @@ def test_mission_checkpoint_defaults_to_disabled_in_public_compilation(tmp_path,
     compiled = load_project(path).compiler().compile_file(path)
     plugin = thaw(compiled.execution_plan.plugins)["mission"]
     assert plugin["config"]["checkpoint"] == {"enabled": False}
-    assert "checkpoint" not in plugin["access"]["services"]
-    assert "checkpoint" not in plugin["requirements"]["services"]
+    assert "checkpoint" in plugin["access"]["services"]
+    assert "checkpoint" in plugin["requirements"]["services"]
 
 
-def test_mission_explicit_checkpoint_retains_required_service(tmp_path):
+def test_mission_explicit_disk_checkpoint_retains_service_access(tmp_path):
     config = {"checkpoint": {"enabled": True, "before_node": "place", "path": "before-place.fsc"}}
     path, _ = _project(tmp_path, manifest_name="mission.yaml", config=config)
     compiled = load_project(path).compiler().compile_file(path)

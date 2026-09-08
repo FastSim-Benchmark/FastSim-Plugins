@@ -222,3 +222,11 @@ Evaluation 与 Action、Motion 平级。模式控件可选 `measure`、`check`�
 实时面板与历史报告通过已有控制与文件契约读取 的实际节点实例、评测输出、汇合
 赢家及已取消分支。实例详情显示返回的 `domain_id`，用于区分 fork/attempt 激活。
 冻结 定义与连线从原始 artifact 读取。只有指标目录的执行不会被自动解释为已有评分。
+
+## 检查点节点与回边编辑
+
+节点面板支持 `checkpoint`，属性面板可选择保存或恢复。只有恢复操作显示
+`max_restores`（默认 3）和 `exhausted` 出口。出口可以连回自己或前面的节点；
+删除 `retry`、`loop` 类型，由服务端校验分支、容器边界和激活预算。
+这些操作编辑 YAML，不发送即时 checkpoint 恢复命令。
+参见[配置契约](../docs/design/blueprint.zh-CN.md)。

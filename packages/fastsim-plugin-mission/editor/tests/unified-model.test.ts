@@ -51,7 +51,7 @@ test('AND and OR joins retain branch ownership and explicit input references', (
     assert.equal(graph(text).edges.filter(item => item.target === 'join' && item.input === 'b').length, 2);
     assert.throws(() => connectNodes(text, 'root', 'recovery', 'join', 'success'), /JOIN_INPUT_REQUIRED/);
     assert.throws(() => connectNodes(text, 'root', 'b', 'done', 'success', 'b'), /JOIN_INPUT_INVALID/);
-    assert.throws(() => connectNodes(text, 'root', 'join', 'a', 'success'), /CONTROL_CYCLE/);
+    assert.deepEqual(parse(connectNodes(text, 'root', 'join', 'a', 'success')).join.next, {success: ['a']});
   }
 });
 
@@ -123,4 +123,17 @@ test('automatic join uses the failure marker outlet', () => {
   const source = updateNode(fork(), 'root', 'b', {kind: 'fail', code: 'NOT_READY'});
   const joined = addJoinForFork(source, 'root', 'a', 'success', 'or');
   assert.equal(edge(joined, 'b', 'join').slot, 'failure');
+});
+
+
+test('checkpoint restore owns its budget and exhausted outlet, including self edges', () => {
+  let text = addNode(base, 'root', 'restore', 'checkpoint');
+  assert.equal(parse(text).restore.operation, 'save');
+  assert.equal(parse(text).restore.max_restores, undefined);
+  text = updateNode(text, 'root', 'restore', {...parse(text).restore, operation: 'restore', max_restores: 3});
+  text = connectNodes(text, 'root', 'restore', 'recovery', 'exhausted');
+  text = connectNodes(text, 'root', 'restore', 'restore', 'failure');
+  assert.deepEqual(controlPorts(graph(text).nodes.find(item => item.id === 'restore')!), ['success', 'failure', 'exhausted']);
+  assert.equal(parse(text).restore.max_restores, 3);
+  assert.deepEqual(parse(text).restore.next, {exhausted: ['recovery'], failure: ['restore']});
 });

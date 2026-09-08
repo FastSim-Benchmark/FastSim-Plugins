@@ -107,13 +107,11 @@ class _CapturedGroups:
 def _retry_graph(retry_on):
     first, second = _motion(value=0.1), _motion("other", value=0.2, joint="right_joint")
     return _document({
-        "node_entry": {"kind": "retry", "body": "together", "recover": "recover", "max_attempts": 2,
-                  "retry_on": retry_on},
+        "node_entry": {"kind": "sequence", "children": ["together"]},
         "together": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
             {"id": "first", "robot": first["robot"], "motion": first["motion"]},
             {"id": "second", "robot": second["robot"], "motion": second["motion"]},
         ]},
-        "recover": {"kind": "success"},
     })
 
 
@@ -169,11 +167,11 @@ def test_captured_coordinated_generation_change_closes_capture_before_any_submis
 
 
 @pytest.mark.parametrize("status,retry_on,attempts", [
-    (PluginControlStatus.CAPTURE_STALE, "CAPTURE_STALE", 2),
-    (PluginControlStatus.CONTROL_REJECTED, "CONTROL_REJECTED", 2),
+    (PluginControlStatus.CAPTURE_STALE, "CAPTURE_STALE", 1),
+    (PluginControlStatus.CONTROL_REJECTED, "CONTROL_REJECTED", 1),
     (PluginControlStatus.CAPTURE_STALE, "CONTROL_REJECTED", 1),
 ])
-def test_captured_coordinated_retry_preserves_public_failure_code(tmp_path, status, retry_on, attempts):
+def test_captured_coordinated_failure_preserves_public_failure_code(tmp_path, status, retry_on, attempts):
     async def scenario():
         harness = _context(_retry_graph([retry_on]), tmp_path)
         await harness.plugin.prepare(harness.context)

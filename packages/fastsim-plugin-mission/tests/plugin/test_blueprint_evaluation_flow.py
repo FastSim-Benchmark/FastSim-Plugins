@@ -111,10 +111,8 @@ def _evaluation():
 
 def _flow(*, max_attempts=2, stale_retry=False):
     document = _document({
-        "node_entry": {
-            "kind": "retry", "body": "attempt", "recover": "recover", "max_attempts": max_attempts,
-            "retry_on": ["TARGET_NOT_REACHED", "GENERATION_CHANGED", *(["EVIDENCE_STALE"] if stale_retry else [])],
-        },
+        "node_entry": {"kind": "sequence", "children": ['attempt'],
+                       "on_failure": 'recover'},
         "attempt": {"kind": "sequence", "children": ["move", "measure", "choose"]},
         "move": _motion(value=0.2),
         "measure": {"kind": "evaluate", "metric_id": "target"},
@@ -124,7 +122,7 @@ def _flow(*, max_attempts=2, stale_retry=False):
         },
         "accepted": {"kind": "success"},
         "rejected": {"kind": "fail", "code": "TARGET_NOT_REACHED"},
-        "recover": _motion(value=0.4),
+        "recover": {**_motion(value=0.4), "on_success": 'node_entry'},
     })
     document["limits"] = {"timeout_s": 1, "max_activations": 40}
     return document
@@ -197,8 +195,7 @@ def test_motion_metric_branch_failure_recovery_and_final_score_use_fresh_public_
         assert len(_outputs(artifact, "recover")) == 1
         recovery = next(node for node in artifact["nodes"] if node["node_id"] == "recover")
         recovery_locals = _value(artifact, recovery["locals"])
-        assert recovery_locals["attempt"] == 1
-        assert recovery_locals["error"]["code"] == "TARGET_NOT_REACHED"
+        assert recovery_locals == {}
         assert len(_outputs(artifact, "rejected")) == len(_outputs(artifact, "accepted")) == 1
         assert [item[0] for item in trace] == [
             "read", "submit", "settled", "read", "read", "submit", "settled",
@@ -226,30 +223,9 @@ def test_motion_metric_branch_failure_recovery_and_final_score_use_fresh_public_
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("max_attempts", [1, 2])
-def test_failed_observations_exhaust_the_declared_attempt_budget_and_keep_a_valid_nonpassing_score(
-    tmp_path, max_attempts,
-):
-    async def scenario():
-        values = [0.1, 0.4] * (max_attempts - 1) + [0.1]
-        harness, scene, _trace = _harness(tmp_path, values, max_attempts=max_attempts)
-        artifact = await _execute(harness, tmp_path, failure="TARGET_NOT_REACHED")
-        assert artifact["state"] == artifact["mission_outcome"] == "failed"
-        assert len(harness.session.chunks) == 2 * max_attempts - 1
-        assert len(_outputs(artifact, "measure")) == max_attempts
-        assert len(_outputs(artifact, "recover")) == max_attempts - 1
-        assert len(_outputs(artifact, "rejected")) == max_attempts
-        assert _outputs(artifact, "accepted") == []
-        report = _value(artifact, artifact["evaluation"])
-        assert report["score"] == pytest.approx(0.625)
-        assert report["validity"] == "valid" and report["passed"] is False
-        assert report["evidence"]["sequence"] == scene.samples[-1].sequence
-        assert harness.lifecycle.requests[0].outcome.value == "failed"
-
-    asyncio.run(scenario())
 
 
-def test_generation_change_after_motion_is_fatal_even_when_retry_lists_its_code(tmp_path):
+def test_generation_change_after_motion_is_fatal_even_with_a_failure_back_edge(tmp_path):
     async def scenario():
         harness, scene, _trace = _harness(tmp_path, [0.1], generation=True)
         artifact = await _execute(harness, tmp_path, failure="GENERATION_CHANGED")
@@ -264,7 +240,7 @@ def test_generation_change_after_motion_is_fatal_even_when_retry_lists_its_code(
     asyncio.run(scenario())
 
 
-def test_explicit_stale_retry_samples_again_and_never_uses_the_stale_metric_value(tmp_path):
+def test_stale_failure_back_edge_samples_again_and_never_uses_the_stale_metric_value(tmp_path):
     async def scenario():
         harness, scene, _trace = _harness(tmp_path, [0.1, 0.4, 0.19], stale_retry=True)
         artifact = await _execute(harness, tmp_path)

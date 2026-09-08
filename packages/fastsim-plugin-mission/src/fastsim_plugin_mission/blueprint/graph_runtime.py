@@ -108,6 +108,8 @@ class GraphExecution:
             else:
                 outcome, initial_outcome = initial_outcome, None
             context.outputs[current] = outcome.outputs
+            if node.kind == "checkpoint" and node.config["operation"] == "restore" and outcome.status == "succeeded":
+                domain = FlowDomain(self.runtime)
             if self.runtime._fatal_error is not None:
                 raise self.runtime._fatal_error
             if outcome.status == "cancelled":
@@ -133,6 +135,14 @@ class GraphExecution:
                         if edge.to_input != input_slot:
                             raise BlueprintExecutionError("JOIN_SCOPE", "branch arrived at another input slot")
                         return _BranchResult(outcome, True)
+                    if edge.id in self.graph.back_edges:
+                        members = self.graph.back_edges[edge.id]
+                        for member in members:
+                            context.outputs.pop(member, None)
+                        previous = domain.id
+                        domain = FlowDomain(self.runtime)
+                        self.runtime._emit("cycle.reentered", from_domain_id=previous, domain_id=domain.id,
+                                           node_id=edge.to_node)
                     current = edge.to_node
                     break
                 join = self.joins.get((current, port))

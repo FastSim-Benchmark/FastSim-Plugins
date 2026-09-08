@@ -71,7 +71,7 @@ failed:
 
 同一出口的多个目标形成分叉。`join` 显式声明所属的分叉节点、出口和输入槽；各分支
 尾部通过 `{node: join_id, input: slot}` 到达汇合。恢复路径仍属于原分支，互斥路径
-可以到达同一输入槽；并行路径不能复用一个槽。拒绝没有明确归属的汇合和控制回边。
+可以到达同一输入槽；并行路径不能复用一个槽。拒绝没有明确归属的汇合。
 `match: all` 的各出口要求后继区域互不相交；汇合属于某一个出口，不属于不确定的
 多个条件命中组合。
 
@@ -80,8 +80,8 @@ failed:
 - `all_settled`：等待所有分支结束，成功返回收尾结果；各分支成败保存在结果中。
 
 未显式连接 join 的分叉按 AND 规则等待并收尾；需要在汇合后继续时使用显式 join。
-Retry、Loop、Foreach 和 Subgraph 节点限制重复执行并隔离每次激活的状态。
-`sequence.children` 仍可作为逻辑节点表达有序子流程。没有隐式重试、无限循环或递归子图。
+Foreach 与 Subgraph 隔离每次激活的状态；`sequence.children` 表达有序子流程。
+重复执行通过显式回边表示；递归子图仍拒绝。
 
 ## Action、Motion 与 Evaluation
 
@@ -100,6 +100,78 @@ Evaluation 引用独立的 `scenario.evaluation` 指标目录。`measure` 读取
 编译器检查可达性、归属、数据可用性、生命周期依赖和预算；运行时执行超时、激活与
 深度上限、资源锁、暂停/单步/取消和收尾。无法确认物理工作已结束时，禁止继续分发，
 包括失败恢复动作。
+
+## 回边与显式检查点恢复
+
+节点的出口可以指向自己或前面的节点；每次进入都会创建新调用和新的生命周期状态。
+删除 `retry`、`loop` 类型。循环必须只有一个入口，所有回边都经过该入口；回边不能
+跨容器或并行分支，必须等待所属分叉收尾后再回到分叉入口，不能直接回到 join。
+生命周期依赖不能跨轮次。`limits.max_activations` 与 `limits.timeout_s` 限制整个执行，
+回边和 checkpoint 恢复都不会重置它们。
+
+`checkpoint` 节点通过 `operation: save` 或 `operation: restore` 声明操作，使用同一图内
+匹配的 `checkpoint` 名称。通往恢复节点的所有路径都必须成功保存过该检查点。每个名称
+只允许一个保存节点；再次进入保存节点返回 `CHECKPOINT_EXISTS`，不会覆盖原检查点。
+
+只有**恢复节点**声明 `max_restores`，取值为 1 到 100000 的整数。计数属于当前执行中的
+这个节点，跨多次进入累计，失败的恢复调用也计入。恢复成功走该节点自己的 `next.success`，
+失败走 `next.failure`；额度用尽直接选择 `exhausted`，不再调用物理恢复。未连接的
+`exhausted` 出口以失败结束。因此 `max_restores: 3` 允许首次 Action 加上恢复后的
+最多 3 次执行。不同恢复节点各自拥有独立额度。
+
+```yaml
+schema: mission-blueprint/3
+name: explicit-recovery
+entry: save
+save:
+  kind: checkpoint
+  operation: save
+  checkpoint: before_move
+  next:
+    success: [move]
+move:
+  kind: action
+  action:
+    name: move
+    type: move_to_joint_state
+    robot: robot_a
+    motions:
+      move:
+        kind: joints
+        arm: arm
+        joints: {joint1: 0.25}
+  next:
+    success: [done]
+    failure: [restore]
+restore:
+  kind: checkpoint
+  operation: restore
+  checkpoint: before_move
+  max_restores: 3
+  next:
+    success: [move]
+    failure: [failed]
+    exhausted: [failed]
+done:
+  kind: success
+failed:
+  kind: fail
+  code: RECOVERY_FAILED
+```
+
+恢复通过 FastSim 公开 checkpoint 服务回退物理状态，并恢复保存时的图输出绑定、
+附着物选择和发射器使用记录。保存之后产生的输出被丢弃，保存的测量保留原有历史证据。
+当前流程位置、输入、遍历局部变量、调用日志、恢复额度和执行期限均不回滚；它不会保存或
+重建任意运行中分支的续执行位置。
+
+检查点节点必须位于并行分支外，包括并行分支内的容器、子图调用和 `match: all` 的并发
+出口；先汇合，再保存或恢复。Mission 关闭旧控制、client、solver 会话，使规划、几何、
+导航缓存失效，重新打开控制并将后续评测绑定到恢复后的 generation。收尾状态未知或
+恢复中断会停止后续派发。公开 checkpoint 契约之外的外部副作用不由这些节点回滚。
+
+Mission 清单把 checkpoint 声明为可选公开服务，使用这些节点的图在准备阶段必须获得
+兼容服务；纯评测插件拒绝这些节点。内存检查点仅在本次执行中有效，不需要配置
+`plugins.mission.config.checkpoint`，与下面受限的文件保存、启动恢复是不同功能。
 
 ## 迁移与检查点
 

@@ -124,22 +124,10 @@ def test_recovery_loop_foreach_subgraph_and_wait_have_bounded_contracts():
     document = blueprint(
         {
             "node_entry": {"kind": "sequence", "children": ["retry", "loop", "each", "call", "wait"]},
-            "retry": {
-                "kind": "retry",
-                "body": "attempt",
-                "recover": "recover",
-                "max_attempts": 3,
-                "retry_on": ["CONTACT_LOST"],
-            },
+            "retry": {"kind": "sequence", "children": ["attempt"], "on_failure": "recover"},
             "attempt": joint(),
-            "recover": joint(arm="gripper"),
-            "loop": {
-                "kind": "loop",
-                "body": "observe",
-                "condition": source("observe"),
-                "check": "after",
-                "max_iterations": 5,
-            },
+            "recover": {**joint(arm="gripper"), "on_success": "retry"},
+            "loop": {"kind": "sequence", "children": ["observe"], "on_success": "loop_condition"},
             "observe": {"kind": "evaluate", "metric_id": "distance"},
             "each": {"kind": "foreach", "body": "sample", "items": [0.1, 0.3], "max_items": 4, "item_type": "number"},
             "sample": {
@@ -148,6 +136,13 @@ def test_recovery_loop_foreach_subgraph_and_wait_have_bounded_contracts():
             },
             "call": {"kind": "subgraph", "graph": "inspect"},
             "wait": {"kind": "wait", "metric_id": "distance", "timeout_s": 4, "stable_ticks": 2},
+            "loop_condition": {
+                "kind": "branch",
+                "condition": source("observe"),
+                "if_true": "loop",
+                "if_false": "loop_finished",
+            },
+            "loop_finished": {"kind": "success"},
         },
         subgraphs={
             "inspect": {
@@ -170,13 +165,15 @@ def test_empty_foreach_and_initial_false_loop_remain_valid():
             "node_entry": {"kind": "sequence", "children": ["each", "loop"]},
             "each": {"kind": "foreach", "body": "item", "items": [], "max_items": 1},
             "item": joint(),
-            "loop": {"kind": "loop", "condition": False, "max_iterations": 1, "body": "body"},
-            "body": joint(),
+            "loop": {"kind": "branch", "condition": False, "if_true": 'body', "if_false": 'loop_finished'},
+            "body": {**joint(), "on_success": 'loop'},
+
+            'loop_finished': {"kind": "success"},
         }
     )
     result = compile_blueprint(document)
     assert result.nodes["each"].config["items"] == ()
-    assert result.nodes["loop"].config["check"] == "before"
+    assert result.nodes["loop"].kind == "switch"
 
 
 def test_coordinated_motion_rejects_a_single_member_before_runtime():
@@ -210,14 +207,14 @@ def test_coordinated_motion_accepts_only_direct_disjoint_joint_groups():
         ({"node_entry": {"kind": "success", "unrecognized": True}}, "UNKNOWN_FIELD"),
         ({"node_entry": {"kind": "sequence", "children": ["missing"]}}, "NODE_NOT_FOUND"),
         ({"node_entry": joint(), "unused": joint()}, "NODE_UNREACHABLE"),
-        ({"node_entry": {**joint(), "on_success": "node_entry"}}, "CONTROL_CYCLE"),
+
         (
             {
                 "node_entry": {"kind": "parallel", "branches": ["a", "b"], "join": "all"},
                 "a": {**joint(), "on_success": "b"},
                 "b": joint(),
             },
-            "CONTROL_CYCLE",
+            "PARALLEL_MERGE_REQUIRED",
         ),
         (
             {
@@ -229,10 +226,10 @@ def test_coordinated_motion_accepts_only_direct_disjoint_joint_groups():
         ),
         (
             {"node_entry": {"kind": "retry", "body": "a", "max_attempts": 0, "retry_on": ["FAILED"]}, "a": joint()},
-            "BUDGET_INVALID",
+            "NODE_KIND_REMOVED",
         ),
         ({"node_entry": {"kind": "wait", "metric_id": "distance"}}, "FIELD_REQUIRED"),
-        ({"node_entry": {"kind": "loop", "body": "a", "condition": True}, "a": joint()}, "FIELD_REQUIRED"),
+        ({"node_entry": {"kind": "loop", "body": "a", "condition": True}, "a": joint()}, "NODE_KIND_REMOVED"),
     ],
 )
 def test_invalid_graphs_report_editor_diagnostics(nodes, code):

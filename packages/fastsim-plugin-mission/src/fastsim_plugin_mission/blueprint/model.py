@@ -107,6 +107,23 @@ class CompiledBlueprint:
     output_types: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     edges: tuple[BlueprintEdge, ...] = ()
     joins: Mapping[str, BlueprintJoin] = field(default_factory=lambda: MappingProxyType({}))
+    back_edges: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
+
+    @property
+    def has_checkpoints(self) -> bool:
+        pending = [self]
+        visited: set[int] = set()
+        while pending:
+            graph = pending.pop()
+            if id(graph) in visited:
+                continue
+            visited.add(id(graph))
+            for node in graph.nodes.values():
+                if node.kind == "checkpoint":
+                    return True
+                if node.kind == "subgraph":
+                    pending.append(graph.subgraphs[str(node.config["graph"])])
+        return False
 
     def linear_action_nodes(self) -> tuple[str, ...] | None:
         """Prove the stateless serial boundary needed for physical checkpoints."""

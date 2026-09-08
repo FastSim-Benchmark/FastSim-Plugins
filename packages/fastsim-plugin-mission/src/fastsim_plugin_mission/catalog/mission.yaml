@@ -42,9 +42,8 @@ semantics:
         - event.publish
         - run.lifecycle
         - scenario.read
-        - service: checkpoint
-          when: {path: checkpoint.enabled, equals: true}
       optional:
+        - checkpoint
         - scene.query
         - observations
         - fluid.emitters

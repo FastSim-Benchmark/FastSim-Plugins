@@ -36,8 +36,6 @@ _DEFAULT_LIMITS: dict[str, object] = {
 }
 _FIELDS = {
     "sequence": {"children"},
-    "retry": {"body", "recover", "max_attempts", "retry_on"},
-    "loop": {"body", "condition", "max_iterations", "check"},
     "foreach": {"body", "items", "max_items", "item_type"},
     "subgraph": {"graph", "inputs"},
     "evaluation": {"metric_id"},
@@ -49,8 +47,6 @@ _FIELDS = {
 }
 _REQUIRED = {
     "sequence": {"children"},
-    "retry": {"body", "max_attempts", "retry_on"},
-    "loop": {"body", "condition", "max_iterations"},
     "foreach": {"body", "items", "max_items"},
     "subgraph": {"graph"},
     "evaluation": {"metric_id"},
@@ -265,7 +261,7 @@ class _GraphCompiler:
             config["timeout_s"] = _seconds(
                 config["timeout_s"], f"{path}.timeout_s", float(cast(float, self.limits["timeout_s"]))
             )
-        for field in ("body", "recover"):
+        for field in ("body",):
             if field in config:
                 _identifier(config[field], f"{path}.{field}")
         if kind == "sequence":
@@ -275,18 +271,6 @@ class _GraphCompiler:
             if len(set(targets)) != len(targets):
                 raise _error("NODE_REFERENCE_DUPLICATE", f"{path}.{field}", "container children must be distinct")
             config[field] = targets
-        if kind == "retry":
-            _integer(config["max_attempts"], f"{path}.max_attempts", 100)
-            codes = _sequence(config["retry_on"], f"{path}.retry_on")
-            if any(type(code) is not str or _ERROR.fullmatch(code) is None for code in codes):
-                raise _error("ERROR_CODE_INVALID", f"{path}.retry_on", "retry errors must be explicit uppercase codes")
-            if len(set(cast(list[str], codes))) != len(codes):
-                raise _error("VALUE_DUPLICATE", f"{path}.retry_on", "retry error codes must be unique")
-        if kind == "loop":
-            _integer(config["max_iterations"], f"{path}.max_iterations", 10_000)
-            config.setdefault("check", "before")
-            if config["check"] not in ("before", "after"):
-                raise _error("LOOP_CHECK_INVALID", f"{path}.check", "expected before or after")
         if kind == "foreach":
             _integer(config["max_items"], f"{path}.max_items", 10_000)
             config.setdefault("item_type", "object")
@@ -394,7 +378,7 @@ class _GraphCompiler:
             return tuple(
                 (str(index), str(value)) for index, value in enumerate(cast(tuple[object, ...], config[field]))
             )
-        return tuple((field, str(config[field])) for field in ("body", "recover") if field in config)
+        return tuple((field, str(config[field])) for field in ("body",) if field in config)
 
     def _binding_type(self, value: object, path: str, available: Available, local: Mapping[str, str]) -> str:
         if isinstance(value, Mapping) and set(value) == {"literal"}:
@@ -520,24 +504,6 @@ class _GraphCompiler:
                 failures.append(child_failure)
                 success = child_success if success is not None else None
             failure = _merge(failures)
-        elif node.kind == "retry":
-            body_success, body_failure = self._flow(str(config["body"]), available, local)
-            if "recover" in config:
-                self._flow(str(config["recover"]), body_failure or available, {**local, "error": "object"})
-            success = available if body_success is not None else None
-        elif node.kind == "loop":
-            if config["check"] == "before":
-                self._expect(config["condition"], "boolean", f"{path}.condition", available, local)
-            body_success, _ = self._flow(str(config["body"]), available, {**local, "index": "integer"})
-            if config["check"] == "after":
-                self._expect(
-                    config["condition"],
-                    "boolean",
-                    f"{path}.condition",
-                    body_success or available,
-                    {**local, "index": "integer"},
-                )
-            success = available
         elif node.kind == "foreach":
             self._expect(config["items"], "array", f"{path}.items", available, local)
             item_type = str(config["item_type"])

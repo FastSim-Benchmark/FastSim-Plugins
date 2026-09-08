@@ -28,6 +28,7 @@ from fastsim.api.checkpoint import (
     CHECKPOINT_SERVICE_ID,
     CHECKPOINT_SERVICE_KEY,
     CheckpointHandle,
+    CheckpointRestoreResult,
 )
 from fastsim.api.frames import FrameKind, TransformStamped
 from fastsim.api.geometry import (
@@ -135,6 +136,7 @@ from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_tr
 from fastsim_plugin_mission.task.unisolver.arm.pose_path import PosePathExecution
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
+from ._checkpoint_fastsim import MissionCheckpoint, execute_checkpoint
 from ._contract import EVALUATION_PLUGIN_ID, PLUGIN_ID, PLUGIN_VERSION
 from ._fluid_overlay import (
     MissionVisualizationOverlayAdmission,
@@ -425,6 +427,8 @@ class _CheckpointService(Protocol):
     def service_id(self) -> str: ...
 
     async def create(self) -> CheckpointHandle: ...
+
+    async def restore(self, handle: CheckpointHandle) -> CheckpointRestoreResult: ...
 
     async def save(self, handle: CheckpointHandle, path: str | Path) -> Path: ...
 
@@ -1127,6 +1131,8 @@ class MissionPlugin:
         self._visualization: AlignmentVisualizationSink | None = None
         self._lifecycle: _RunLifecycle | None = None
         self._checkpoint: _CheckpointService | None = None
+        self._checkpoint_context: PluginRuntimeContext | None = None
+        self._blueprint_checkpoints: dict[tuple[str, ...], MissionCheckpoint] = {}
         self._checkpoint_boundaries: tuple[tuple[_CheckpointBoundary, int], ...] = ()
         self._resume_checkpoint_id: str | None = None
         self._resume_checkpoint_boundary: tuple[_CheckpointBoundary, int] | None = None
@@ -1216,8 +1222,8 @@ class MissionPlugin:
             for key, spec in evaluation_program.metrics.items()
         }
         compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
-        if self._evaluation_only and compiled.leaves:
-            raise PluginContractError("read-only Mission cannot admit Action or Motion execution")
+        if self._evaluation_only and (compiled.leaves or compiled.has_checkpoints):
+            raise PluginContractError("read-only Mission cannot admit Action, Motion, or checkpoint execution")
         task = admit_blueprint(compiled)
         if evaluation_program is not None:
             scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
@@ -1427,7 +1433,7 @@ class MissionPlugin:
             raise PluginContractError("run.lifecycle has an incompatible public contract")
         checkpoint = (
             context.services.require(CHECKPOINT_SERVICE_KEY)
-            if self._checkpoint_config is not None
+            if self._checkpoint_config is not None or compiled.has_checkpoints
             else None
         )
         if checkpoint is not None and (
@@ -1435,9 +1441,11 @@ class MissionPlugin:
             or not callable(getattr(checkpoint, "create", None))
             or not callable(getattr(checkpoint, "save", None))
             or not callable(getattr(checkpoint, "load", None))
-            or not callable(getattr(lifecycle, "subscribe", None))
+            or (self._checkpoint_config is not None and not callable(getattr(lifecycle, "subscribe", None)))
         ):
             raise PluginContractError("checkpoint has an incompatible public contract")
+        if compiled.has_checkpoints and not callable(getattr(checkpoint, "restore", None)):
+            raise PluginContractError("checkpoint requires the public restore operation")
         checkpoint_boundaries = self._checkpoint_actions(task)
         resume_checkpoint_id = (
             None
@@ -1546,6 +1554,7 @@ class MissionPlugin:
         self._visualization = cast(AlignmentVisualizationSink | None, visualization)
         self._lifecycle = cast(_RunLifecycle, lifecycle)
         self._checkpoint = cast(_CheckpointService | None, checkpoint)
+        self._checkpoint_context = context if compiled.has_checkpoints else None
         self._checkpoint_boundaries = checkpoint_boundaries
         self._resume_checkpoint_id = resume_checkpoint_id
         self._resume_checkpoint_boundary = resume_boundary
@@ -9646,11 +9655,15 @@ class _BlueprintDriver:
         self._program = program
 
     def resources(self, node: BlueprintNode, config: Mapping[str, object]) -> tuple[str, ...]:
+        if node.kind == "checkpoint":
+            return ("checkpoint:world",)
         return self._plugin._blueprint_resources(self._program.for_node(node.scope[:1], node.id, config))
 
     async def execute(
         self, node: BlueprintNode, config: Mapping[str, object], invocation_id: str,
     ) -> Mapping[str, object]:
+        if node.kind == "checkpoint":
+            return await execute_checkpoint(self._plugin, node, config)
         entries = self._program.for_node(node.scope[:1], node.id, config)
         return await self._plugin._execute_blueprint_entries(node, entries, invocation_id)
 

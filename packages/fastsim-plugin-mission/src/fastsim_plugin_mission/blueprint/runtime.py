@@ -248,6 +248,8 @@ class BlueprintRuntime:
         self._evaluation_ref: dict[str, object] | None = None
         self._fatal_error: BlueprintExecutionError | None = None
         self._evidence_generation: int | None = None
+        self._restore_counts: dict[tuple[str, str, str], int] = {}
+        self._checkpoint_outputs: dict[tuple[str, str, str], str] = {}
         self._inputs_ref = self._store_value("inputs", self._inputs, maximum=_TOTAL_VALUE_BYTES)
 
     @property
@@ -881,14 +883,14 @@ class BlueprintRuntime:
     ) -> NodeOutcome:
         invocation = str(record["invocation_id"])
         await self._permission(record, consume=False)
-        if node.kind in {"action", "motion", "coordinated_motion", "evaluation"}:
+        if node.kind in {"action", "motion", "coordinated_motion", "evaluation", "checkpoint"}:
             config = self._materialize(node, context)
             arguments = self._store_value("arguments", config, maximum=_VALUE_BYTES)
             record["arguments"] = arguments
             self._emit("node.arguments", invocation_id=invocation, node_id=node.id, arguments=arguments)
             resources = (
                 self.driver.resources(node, config)
-                if node.kind in {"action", "motion", "coordinated_motion"}
+                if node.kind in {"action", "motion", "coordinated_motion", "checkpoint"}
                 else ()
             )
             async with (
@@ -909,7 +911,9 @@ class BlueprintRuntime:
                 self._active_leaves += 1
                 self._transition(record, "running")
                 try:
-                    if node.kind == "evaluation":
+                    if node.kind == "checkpoint":
+                        outcome = await self._checkpoint_operation(graph, node, config, context, record, deadline)
+                    elif node.kind == "evaluation":
                         from fastsim_plugin_mission.blueprint.graph_runtime import evaluate_node
 
                         outcome = await evaluate_node(self, node, config, context, invocation, deadline)
@@ -930,6 +934,64 @@ class BlueprintRuntime:
                 ensure_dispatchable(node, context.domain)
             self._transition(record, "running")
             outcome = await self._container(graph, node, context, invocation, depth + 1)
+        return outcome
+
+    async def _checkpoint_operation(
+        self, graph: CompiledBlueprint, node: BlueprintNode, config: Mapping[str, object],
+        context: _Context, record: dict[str, object], deadline: float,
+    ) -> NodeOutcome:
+        checkpoint_key = (node.scope[0], graph.digest, str(config["checkpoint"]))
+        restoring = config["operation"] == "restore"
+        if self._active_leaves != 1:
+            raise BlueprintExecutionError("CHECKPOINT_BUSY", "checkpoint requires all other work to settle")
+        if restoring:
+            count_key = (node.scope[0], graph.digest, node.id)
+            count = self._restore_counts.get(count_key, 0)
+            limit = cast(int, config["max_restores"])
+            record.update(restore_count=count, max_restores=limit)
+            if count >= limit:
+                self._emit("checkpoint.exhausted", node_id=node.id, restore_count=count, max_restores=limit)
+                exhausted = _outcome("failed", code="CHECKPOINT_RESTORE_EXHAUSTED",
+                                     message="checkpoint restore budget is exhausted")
+                return NodeOutcome(exhausted.status, exhausted.outputs, ("exhausted",))
+            if checkpoint_key not in self._checkpoint_outputs:
+                raise BlueprintExecutionError("CHECKPOINT_NOT_AVAILABLE", "checkpoint has not been saved")
+            self._restore_counts[count_key] = count + 1
+            record["restore_count"] = count + 1
+        elif checkpoint_key in self._checkpoint_outputs:
+            raise BlueprintExecutionError("CHECKPOINT_EXISTS", "save cannot overwrite an existing checkpoint")
+        outcome = await self._leaf(node, config, str(record["invocation_id"]), deadline)
+        result = _mapping(outcome.outputs["result"], "checkpoint result")
+        outcome = NodeOutcome(outcome.status, {
+            **outcome.outputs, "generation": result.get("generation"), "checkpoint_id": result.get("checkpoint_id"),
+        })
+        generation = outcome.outputs.get("generation")
+        if type(generation) is not int or generation < 1 or type(outcome.outputs.get("checkpoint_id")) is not str:
+            raise BlueprintExecutionError("OUTPUT_INVALID", "checkpoint adapter omitted its settled identity")
+        if restoring:
+            saved_outputs = cast(dict[str, Mapping[str, object]],
+                                 json.loads(self._values[self._checkpoint_outputs[checkpoint_key]]))
+            saved_node = next(
+                item for item in graph.nodes.values() if item.kind == "checkpoint"
+                and item.config["operation"] == "save" and item.config["checkpoint"] == config["checkpoint"]
+            )
+            if outcome.outputs["checkpoint_id"] != saved_outputs[saved_node.id]["checkpoint_id"]:
+                raise BlueprintExecutionError("GENERATION_CHANGED", "restore returned a different checkpoint identity")
+            if self._evidence_generation is not None and generation <= self._evidence_generation:
+                raise BlueprintExecutionError("GENERATION_CHANGED", "restore did not advance the world generation")
+            self._evidence_generation = generation
+            context.outputs.clear()
+            context.outputs.update(saved_outputs)
+            self._emit("execution.checkpoint_restored", node_id=node.id, generation=generation,
+                       restore_count=record["restore_count"])
+        else:
+            self._check_generation(generation)
+            snapshot = self._store_value(
+                f"checkpoint/{graph.digest}/{node.id}/outputs", {**context.outputs, node.id: outcome.outputs},
+                maximum=_TOTAL_VALUE_BYTES,
+            )
+            self._checkpoint_outputs[checkpoint_key] = str(snapshot["value_id"])
+            record["checkpoint_outputs"] = snapshot
         return outcome
 
     def _mark_fatal(self, error: BlueprintExecutionError, *, cancel_root: bool = True) -> None:
@@ -976,7 +1038,7 @@ class BlueprintRuntime:
         self, node: BlueprintNode, config: Mapping[str, object], invocation: str, deadline: float,
         *, evaluation_pool: bool = False,
     ) -> NodeOutcome:
-        if node.kind in {"action", "motion", "coordinated_motion"}:
+        if node.kind in {"action", "motion", "coordinated_motion", "checkpoint"}:
             try:
                 physical_result = await self.driver.execute(node, config, invocation)
                 if not isinstance(physical_result, Mapping):
@@ -1046,49 +1108,12 @@ class BlueprintRuntime:
                 outcome = await self._flow(graph, str(child), local, parent, depth)
                 results.append(outcome.outputs)
                 if outcome.status != "succeeded":
+                    context.outputs.clear()
                     context.outputs.update(local.outputs)
                     return outcome
+            context.outputs.clear()
             context.outputs.update(local.outputs)
             return _outcome("succeeded", {"children": results})
-        if node.kind == "retry":
-            attempts = int(cast(int, config["max_attempts"]))
-            retry_on = frozenset(str(code) for code in _sequence(config["retry_on"], "retry_on"))
-            for attempt in range(1, attempts + 1):
-                attempt_context = context.fork()
-                attempt_context.locals["attempt"] = attempt
-                self._emit("retry.attempt", invocation_id=parent, attempt=attempt, max_attempts=attempts)
-                outcome = await self._flow(graph, str(config["body"]), attempt_context, parent, depth)
-                if outcome.status != "failed" or outcome.error_code not in retry_on or attempt == attempts:
-                    return outcome
-                if "recover" in config:
-                    recovery_context = attempt_context.fork()
-                    recovery_context.locals.update(error=outcome.outputs["error"], attempt=attempt)
-                    recovery = await self._flow(graph, str(config["recover"]), recovery_context, parent, depth)
-                    if recovery.status != "succeeded":
-                        return recovery
-            raise AssertionError("compiler admitted an empty retry budget")
-        if node.kind == "loop":
-            check_after = config.get("check", "before") == "after"
-            iterations = int(cast(int, config["max_iterations"]))
-            for iteration in range(iterations):
-                local = context.fork()
-                local.locals["index"] = iteration
-                if not check_after:
-                    condition = _resolve(config["condition"], local)
-                    if type(condition) is not bool:
-                        raise BlueprintExecutionError("CONDITION_TYPE", "loop requires an explicit boolean condition")
-                    if not condition:
-                        return _outcome("succeeded", {"iterations": iteration})
-                outcome = await self._flow(graph, str(config["body"]), local, parent, depth)
-                if outcome.status != "succeeded":
-                    return outcome
-                if check_after:
-                    condition = _resolve(config["condition"], local)
-                    if type(condition) is not bool:
-                        raise BlueprintExecutionError("CONDITION_TYPE", "loop requires an explicit boolean condition")
-                    if not condition:
-                        return _outcome("succeeded", {"iterations": iteration + 1})
-            raise BlueprintExecutionError("LOOP_BUDGET", "loop condition did not stop within max_iterations")
         if node.kind == "foreach":
             items = _sequence(_resolve(config["items"], context), "foreach items")
             if len(items) > int(cast(int, config["max_items"])):

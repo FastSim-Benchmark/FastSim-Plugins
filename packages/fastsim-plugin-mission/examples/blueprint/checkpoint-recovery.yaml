@@ -1,0 +1,37 @@
+schema: mission-blueprint/3
+name: explicit-recovery
+entry: save
+save:
+  kind: checkpoint
+  operation: save
+  checkpoint: before_move
+  next:
+    success: [move]
+move:
+  kind: action
+  action:
+    name: move
+    type: move_to_joint_state
+    robot: robot_a
+    motions:
+      move:
+        kind: joints
+        arm: arm
+        joints: {joint1: 0.25}
+  next:
+    success: [done]
+    failure: [restore]
+restore:
+  kind: checkpoint
+  operation: restore
+  checkpoint: before_move
+  max_restores: 3
+  next:
+    success: [move]
+    failure: [failed]
+    exhausted: [failed]
+done:
+  kind: success
+failed:
+  kind: fail
+  code: RECOVERY_FAILED

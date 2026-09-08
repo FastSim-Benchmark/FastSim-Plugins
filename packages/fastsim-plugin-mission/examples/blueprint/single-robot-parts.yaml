@@ -51,13 +51,17 @@ scenario:
           - node: prepare_join
             input: branch_0
       right_motion:
-        kind: motion
-        robot: robot_a
-        motion:
-          kind: joints
-          arm: right
-          joints:
-            right_joint: -0.25
+        kind: action
+        action:
+          name: right_motion
+          type: move_to_joint_state
+          robot: robot_a
+          motions:
+            move:
+              kind: joints
+              arm: right
+              joints:
+                right_joint: -0.25
         next:
           success:
           - node: prepare_join
@@ -83,43 +87,51 @@ scenario:
           matched:
           - already_ready
           unmatched:
-          - retry_right
+          - save_right
       already_ready:
         kind: success
-      retry_right:
-        kind: retry
-        body: retry_body
-        recover: return_right
-        max_attempts: 3
-        retry_on:
-        - TARGET_NOT_REACHED
-        timeout_s: 20
-      retry_body:
-        kind: sequence
-        children:
-        - move_right
-        - retry_measure
-        - retry_choice
+      save_right:
+        kind: checkpoint
+        operation: save
+        checkpoint: before_right
+        next:
+          success:
+          - right_attempt
+      right_attempt:
+        kind: success
+        next:
+          success:
+          - move_right
       move_right:
-        kind: motion
-        robot: robot_a
-        motion:
-          kind: joints
-          arm: right
-          joints:
-            right_joint: -0.25
-      retry_measure:
+        kind: action
+        action:
+          name: move_right
+          type: move_to_joint_state
+          robot: robot_a
+          motions:
+            move:
+              kind: joints
+              arm: right
+              joints:
+                right_joint: -0.25
+        next:
+          success:
+          - right_measure
+      right_measure:
         kind: evaluation
         metric_id: right_position
         mode: measure
-      retry_choice:
+        next:
+          success:
+          - right_choice
+      right_choice:
         kind: switch
         match: first
         cases:
         - port: matched
           when:
             from:
-              node: retry_measure
+              node: right_measure
               output: passed
         default: unmatched
         next:
@@ -133,14 +145,19 @@ scenario:
         kind: fail
         code: TARGET_NOT_REACHED
         message: Right joint is outside the required tolerance.
+        next:
+          failure:
+          - return_right
       return_right:
-        kind: motion
-        robot: robot_a
-        motion:
-          kind: joints
-          arm: right
-          joints:
-            right_joint: 0.0
+        kind: checkpoint
+        operation: restore
+        checkpoint: before_right
+        max_restores: 2
+        next:
+          success:
+          - right_attempt
+          exhausted:
+          - recovery_failed
       stable:
         kind: evaluation
         metric_id: right_position
@@ -161,6 +178,9 @@ scenario:
         - branch_0
         - branch_1
         next: {}
+      recovery_failed:
+        kind: fail
+        code: RECOVERY_EXHAUSTED
   evaluation:
     schema: mission-evaluation/1
     metrics:
