@@ -24,6 +24,7 @@ from fastsim_plugin_mission.task.unisolver.navigation.types import (
     NavigationPathValidationResult,
     NavigationPlanRequest,
     NavigationPose2D,
+    NavigationSegment,
     PolygonFootprint,
 )
 
@@ -714,6 +715,15 @@ class FastSimNavigationBackend:
             directions = tuple(
                 NavigationDirection(int(value)) for value in raw_directions
             )
+            segments = tuple(
+                NavigationSegment(
+                    NavigationPose2D(costmap.frame_id, float(segment.start.x), float(segment.start.y),
+                                     float(segment.start.yaw)),
+                    float(segment.length), float(segment.curvature), float(segment.rotation),
+                    int(segment.sample_count),
+                )
+                for segment in result.segments
+            )
         except Exception as error:
             return _error(
                 NavigationErrorCode.BACKEND_FAILURE,
@@ -721,7 +731,8 @@ class FastSimNavigationBackend:
                 status=status,
                 diagnostics={**diagnostics, "exception_type": type(error).__name__},
             )
-        if not poses or len(poses) != len(directions):
+        if (not poses or len(poses) != len(directions)
+                or sum(segment.sample_count for segment in segments) != len(poses) - 1):
             return _error(
                 NavigationErrorCode.BACKEND_FAILURE,
                 "fastsim-navigation returned a missing or misaligned path",
@@ -736,6 +747,7 @@ class FastSimNavigationBackend:
                 robot_revision=revisions[1],
                 goal_revision=revisions[2],
                 diagnostics=diagnostics,
+                segments=segments,
             )
         )
 

@@ -20,6 +20,7 @@ from fastsim_plugin_mission.task.unisolver.navigation.types import (
     NavigationPlanningContext,
     NavigationPlanRequest,
     NavigationPose2D,
+    NavigationSegment,
     PolygonFootprint,
 )
 
@@ -43,5 +44,6 @@ __all__ = [
     "NavigationPlanningContext",
     "NavigationPose2D",
     "NavigationRealtimeMpc",
+    "NavigationSegment",
     "PolygonFootprint",
 ]

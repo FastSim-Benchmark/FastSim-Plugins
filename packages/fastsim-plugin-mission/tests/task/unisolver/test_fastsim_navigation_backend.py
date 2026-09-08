@@ -72,10 +72,14 @@ class FakePlanner:
         map_revision=7,
         robot_revision=11,
         goal_revision=13,
-        path_array=((0.5, 0.5, 0.0), (1.5, 1.5, 0.0)),
+        path_array=((0.5, 0.5, 0.0), (1.5, 0.5, 0.0)),
         path=(),
         directions_array=(1, 1),
         directions=(),
+        segments=(SimpleNamespace(
+            start=SimpleNamespace(x=0.5, y=0.5, yaw=0.0), length=1.0,
+            curvature=0.0, rotation=0.0, sample_count=1,
+        ),),
         diagnostics=SimpleNamespace(
             expanded_nodes=8,
             total_time_ms=10.0,
@@ -127,7 +131,7 @@ def make_costmap(frame: FrameId) -> NavigationCostmap:
 def make_request(frame: FrameId) -> NavigationPlanRequest:
     return NavigationPlanRequest(
         start=NavigationPose2D(frame, 0.5, 0.5, 0.0),
-        goal=NavigationPose2D(frame, 1.5, 1.5, 0.0),
+        goal=NavigationPose2D(frame, 1.5, 0.5, 0.0),
         footprint=CircleFootprint(0.1, revision=11),
         robot_revision=11,
         goal_revision=13,
@@ -263,7 +267,7 @@ def test_plan_path_success_returns_public_values() -> None:
         case Ok(path):
             assert path.map_revision == 7
             assert tuple(direction.value for direction in path.directions) == (1, 1)
-            assert path.poses[-1] == NavigationPose2D(frame, 1.5, 1.5, 0.0)
+            assert path.poses[-1] == NavigationPose2D(frame, 1.5, 0.5, 0.0)
             assert path.diagnostics["expanded_nodes"] == 8
         case Err(error):
             raise AssertionError(error)

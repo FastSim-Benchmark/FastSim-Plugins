@@ -244,33 +244,34 @@ origin reuse the existing native map and planner; a new capture revision still
 becomes the request's current map revision. Any content or coordinate change
 rebuilds the native map. The returned `NavigationPath` becomes a
 time-parameterized, multi-frame `ControlTrack`; it is not collapsed into one
-base-joint target. The fixed Mission reference-track limits of `5.0 m/s`
-translation and `3.0 rad/s` yaw, together with `motion_duration_s`, establish a
-minimum interval. Mission reads `max_command_rate_hz` from the public target
-descriptor and privately rounds the interval upward to an integer cadence
-multiple; no public cadence helper or new timing field is required.
+base-joint target. Authors must supply `trajectory_limits[solver_profile]` with
+per-joint velocity, acceleration, jerk, and stationary-start velocity tolerances;
+there are no default physical limits. The reusable local Ruckig parameterizer
+preserves the planner's analytic straight, circular-arc and rotation segments,
+including curvature terms in acceleration and jerk. It moves through arc samples
+without stopping, and stops at curvature changes or direction switches. Samples
+use the public target's `max_command_rate_hz`. `motion_duration_s` is a minimum duration and
+`motion_timeout_s` remains the end-to-end budget. See the
+[trajectory API and configuration](docs/interfaces/trajectory.md) for units,
+position bounds, failure semantics, and the limits of position-only playback.
 
-After planning and debug generation, Mission obtains a fresh collision-aware
-handoff capture (`C1`) and immediately invokes its public standard strict
-revalidation. Success yields the validated `C2` capture and a one-shot public
-`PlanningSubmissionHandle`. Mission re-anchors the world path to the actual
-`C2` embedded-base state and preserves the raw yaw winding. It validates the
-complete re-anchored path against the original `C0` costmap, then uses the
-immutable-payload cache and public `C2` batch lease for a focused `C0`-to-`C2`
-delta check over the actual submission path.
+Mission retains and heartbeats the original collision-aware planning lease (`C0`)
+through planning, debug generation, and control handoff. After computation it
+revalidates that same lease through the public planning authority. The authority
+confirms unchanged planning dependencies and supplies a fresh validated capture
+and one-shot `PlanningSubmissionHandle`. Mission checks the measured base position
+and wrapped heading against the solver start (1e-6 m/rad tolerance), preserves all
+solver path geometry, and only lifts yaw to the current raw joint winding.
 
-Current focused evidence lets Mission seal the exact `ControlChunk` to the `C2`
-dependency/observation and submit it directly through the public scoped control
-session with the one-shot handle. The navigation path uses no private Easy
-interface, custom revalidation callback, or borrowed validation candidate. A
-strict `CAPTURE_STALE` or freshness-only authority rejection performs a bounded
-same-plan retry with a new `C1`/`C2` pair. Only focused stale evidence rebuilds
-from a new `C0`, including the live map, footprint, Hybrid A* path, timeline,
-and debug evidence. Other resource, contract, solver, authority, validation, or
-control failures fail closed. Capture and resource leases are closed on every
-exit, and the Task-owned solver session is closed at the run terminal state. Planning,
-debug generation, bounded whole-plan retries, and controller settlement share
-one end-to-end `motion_timeout_s`.
+Mission does not re-anchor the first pose or repeat full-path collision checking,
+mesh rasterization, or focused delta-map validation after the final seal. The
+solver's collision guarantee remains tied to its unchanged planning dependencies.
+Dependency changes or start drift trigger a bounded whole-plan rebuild; only an
+officially unexecuted freshness rejection retries sealing the same plan. Other
+capture, solver, authority, or control failures fail closed. All leases close on
+success, failure, or cancellation. Planning, debug generation, retries, and
+controller settlement share one end-to-end `motion_timeout_s`. Existing timing
+events retain `focused_revalidation_ms=0` for this path.
 
 FastSim `0.1.0a20` strict revalidation compares the complete planning
 publication; `expected_motion_entities` does not scope that comparison. A world
@@ -279,7 +280,7 @@ fails closed after the bounded retries and submits no control. Selective
 geometry reads cannot replace the one-shot authority seal.
 
 Every complete planning attempt atomically writes a distinct PNG before the
-fresh `C1` request and immediately publishes `mission.navigation.debug.attempt`
+final authority seal and immediately publishes `mission.navigation.debug.attempt`
 with `final: false`, so stale or rejected attempts retain addressable evidence.
 After a successful submission, `mission.navigation.debug` publishes final
 evidence for the same file with `final: true`. Both events report the absolute
@@ -289,7 +290,7 @@ not obstacle ghosts or a motion-history trail. Embedded PNG metadata includes
 the costmap origin, resolution, width, and height. The path is
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
 (`/tmp/fastsim-navigation-debug/...` on a typical Linux host). Debug completes
-before the `C1` capture, outside the fresh `C1`/`C2` handoff window, and remains a
+before the final authority seal, outside the final submission freshness window, and remains a
 mandatory atomic evidence step with no configuration switch.
 
 Navigation attempt timings separate `world_build_ms`, `solver_plan_ms`, and
@@ -932,7 +933,7 @@ Use Python 3.11 or 3.12 with FastSim `>=0.1.0a27,<0.2` and Producer Kit
 ```bash
 python -m pip install .
 
-# Include fastsim-navigation >= 0.1.3 for native Hybrid A* planning.
+# Include fastsim-navigation and local Ruckig for profiled navigation.
 python -m pip install '.[navigation]'
 
 fastsim plugins list examples/scenario.yaml \
@@ -944,7 +945,7 @@ fastsim plugins diagnose examples/scenario.yaml \
 For source validation:
 
 ```bash
-python -m pip install -e '.[dev]'
+python -m pip install -e '.[dev,navigation]'
 python -m pytest -q
 python -m ruff check src tests
 python -m mypy --config-file pyproject.toml src/fastsim_plugin_mission

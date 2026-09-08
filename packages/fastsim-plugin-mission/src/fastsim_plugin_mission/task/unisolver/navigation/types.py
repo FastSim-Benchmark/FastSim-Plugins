@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
@@ -134,6 +135,27 @@ class NavigationPlanRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class NavigationSegment:
+    start: NavigationPose2D
+    length: float
+    curvature: float
+    rotation: float
+    sample_count: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.start, NavigationPose2D) or not all(
+            math.isfinite(value) for value in (
+                self.start.x, self.start.y, self.start.yaw, self.length, self.curvature, self.rotation,
+            )
+        ):
+            raise ValueError("navigation segment geometry must be finite")
+        if type(self.sample_count) is not int or not 1 <= self.sample_count <= 65536:
+            raise ValueError("navigation segment requires a bounded positive sample count")
+        if (self.rotation and (self.length or self.curvature)) or (not self.rotation and not self.length):
+            raise ValueError("navigation segment must translate or rotate exclusively")
+
+
+@dataclass(frozen=True, slots=True)
 class NavigationPath:
     poses: tuple[NavigationPose2D, ...]
     directions: tuple[NavigationDirection, ...]
@@ -141,6 +163,7 @@ class NavigationPath:
     robot_revision: int
     goal_revision: int
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
+    segments: tuple[NavigationSegment, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "diagnostics", MappingProxyType(dict(self.diagnostics)))

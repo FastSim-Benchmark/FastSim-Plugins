@@ -213,8 +213,6 @@ from .task.unisolver import (
     MotionPlanOptions,
     MotionPlanResult,
     NavigationPath,
-    NavigationPathValidationRequest,
-    NavigationPathValidationResult,
     NavigationPlanningContext,
     NavigationPlanRequest,
     NavigationPose2D,
@@ -261,6 +259,8 @@ from .task.unisolver.backends.curobo.visualization import (
 )
 from .task.unisolver.core.math import rotate_vector
 from .task.unisolver.wholebody import WholeBodyState
+from .trajectory import SE2Segment, SE2TrajectoryRequest, TimedTrajectory, TrajectoryError, parameterize_se2
+from .trajectory.config import decode_trajectory_profiles
 
 _CONFIGURED_FLUID_CLAIM_LOCK = threading.Lock()
 _CONFIGURED_FLUID_CLAIMS: WeakValueDictionary[tuple[str, str], object] = WeakValueDictionary()
@@ -271,8 +271,6 @@ _GEOMETRY_RESOURCE_SAMPLE_LIMIT = 8
 _CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT = 32
 _JSON_HASH_BATCH_SIZE = 1_024
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"), sort_keys=True)
-_NAVIGATION_MAX_LINEAR_SPEED_M_S = 5.0
-_NAVIGATION_MAX_ANGULAR_SPEED_RAD_S = 3.0
 _NAVIGATION_PATH_START_TOLERANCE = 1.0e-6
 _NAVIGATION_GOAL_POSITION_TOLERANCE_M = 0.025
 _NAVIGATION_GOAL_YAW_TOLERANCE_RAD = 0.05
@@ -476,6 +474,8 @@ class _PlannedNavigation:
     world_build_ms: float
     solver_plan_ms: float
     debug_write_ms: float
+    trajectory: TimedTrajectory | None = None
+    trajectory_compute_ms: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,6 +572,10 @@ class _PlannedCarrierStationaryEvidence:
     position_units: tuple[str, str, str]
     velocity_abs_tolerance_si_per_s: float
     state_sha256: str
+
+
+class _NavigationReplanRequired(RuntimeError):
+    """Planning dependencies or the physical start no longer match the solver path."""
 
 
 class _NavigationSamePlanRetry(RuntimeError):
@@ -1089,6 +1093,10 @@ class MissionPlugin:
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
         self._solver_configuration = solver_configuration
+        try:
+            self._trajectory_profiles = decode_trajectory_profiles(binding.config.get("trajectory_limits"))
+        except TrajectoryError as error:
+            raise PluginContractError(f"invalid Mission trajectory_limits: {error}") from error
         self._world_capture = world_capture
         self._checkpoint_config = checkpoint_config
         self._postprocess = postprocess
@@ -6923,6 +6931,16 @@ class MissionPlugin:
         session = self._session
         if planning_service is None or session is None:
             raise PluginContractError("profiled navigation requires Mission-owned planning and control services")
+        if motion.solver_profile is None or motion.solver_profile not in self._trajectory_profiles:
+            raise PluginContractError(
+                f"profiled navigation requires trajectory_limits for {motion.solver_profile!r}; "
+                "provide explicit per-joint velocity, acceleration, jerk, and stationary velocity tolerances"
+            )
+        trajectory_profile = self._trajectory_profiles[motion.solver_profile]
+        try:
+            trajectory_limits = trajectory_profile.ordered_limits(target.joint_ids, target.position_units)
+        except TrajectoryError as error:
+            raise PluginContractError(f"Mission navigation trajectory configuration failed: {error}") from error
         retry_count = 0
         replan_count = 0
         planning_attempt = 0
@@ -6948,6 +6966,135 @@ class MissionPlugin:
                     ordinal=ordinal,
                     attempt=planning_attempt,
                 )
+                _, joint_path = self._navigation_submission_paths(
+                    target, planned.path, planned_positions,
+                    WorldSE2(*self._world_navigation_pose(target, planned_positions)),
+                )
+                try:
+                    trajectory_request = SE2TrajectoryRequest(
+                        waypoints=joint_path,
+                        limits=trajectory_limits,
+                        sample_period_s=1.0 / target.descriptor.max_command_rate_hz,
+                        max_duration_s=self._motion_timeout_s,
+                        minimum_duration_s=self._motion_duration_s,
+                        max_samples=trajectory_profile.max_samples,
+                        segments=self._navigation_trajectory_segments(target, planned.path, planned_positions),
+                    )
+                except TrajectoryError as error:
+                    raise PluginContractError(f"Mission navigation trajectory request failed: {error}") from error
+                trajectory_started_ns = time.monotonic_ns()
+                trajectory, trajectory_error = await self._run_retained_thread(
+                    f"navigation-trajectory:{ordinal:08d}:{planning_attempt:04d}",
+                    self._parameterize_navigation_outcome, trajectory_request,
+                )
+                if trajectory_error is not None:
+                    raise PluginContractError(
+                        f"Mission navigation trajectory failed: {trajectory_error}"
+                    ) from trajectory_error
+                assert trajectory is not None
+                planned = replace(
+                    planned,
+                    trajectory=trajectory,
+                    trajectory_compute_ms=(time.monotonic_ns() - trajectory_started_ns) / 1_000_000.0,
+                )
+                goal_world = WorldSE2(motion.pose.x, motion.pose.y, motion.pose.yaw)
+                same_plan_retries = 0
+                strict_cycle_started_ns = time.monotonic_ns()
+                while True:
+                    try:
+                        attempt = await self._submit_navigation_control_attempt(
+                            planned_lease,
+                            session,
+                            planned=planned,
+                            target=target,
+                            goal_world=goal_world,
+                            handoff_attempt=same_plan_retries,
+                            strict_cycle_started_ns=strict_cycle_started_ns,
+                        )
+                    except _NavigationReplanRequired as stale:
+                        if replan_count >= _CAPTURE_STALE_RETRY_LIMIT:
+                            raise PluginContractError(
+                                f"Mission navigation {motion.name!r} dependencies remained stale "
+                                f"after {_CAPTURE_STALE_RETRY_LIMIT} replans: {stale}"
+                            ) from stale
+                        replan_count += 1
+                        planning_attempt += 1
+                        retry_count += 1
+                        break
+                    except _NavigationSamePlanRetry as stale:
+                        if same_plan_retries >= _STRICT_HANDOFF_RETRY_LIMIT:
+                            raise PluginContractError(
+                                f"Mission navigation {motion.name!r} remained stale during strict handoff "
+                                f"after {_STRICT_HANDOFF_RETRY_LIMIT} same-plan retries: {stale}"
+                            ) from stale
+                        same_plan_retries += 1
+                        retry_count += 1
+                        continue
+                    revalidation = attempt.revalidation
+                    result = attempt.result
+                    self._publish_navigation_revalidation(
+                        planned,
+                        source_capture_id=attempt.source_capture_id,
+                        validated_capture_id=attempt.validated_capture_id,
+                        revalidation_evidence_sha256=attempt.evidence.revalidation_sha256,
+                        stage="focused_revalidation",
+                        disposition=revalidation.disposition.value,
+                        code=revalidation.code.value,
+                        message=revalidation.message,
+                        retry_count=retry_count,
+                        control_status=None if result is None else result.status.value,
+                        strict_handoff_ms=attempt.strict_handoff_ms,
+                        strict_elapsed_ms=attempt.strict_elapsed_ms,
+                        focused_revalidation_ms=attempt.focused_revalidation_ms,
+                        authority_admission_ms=attempt.authority_admission_ms,
+                    )
+                    if result is None:
+                        raise AssertionError("current navigation revalidation did not submit control")
+                    control_observation = self._require_controller_convergence(result, motion_name=motion.name)
+                    evidence = self._capture_evidence_from_view(planned_view, target, planned_positions)
+                    self._world_capture_evidence.append(evidence)
+                    self._publish_planned_navigation(
+                        planned,
+                        source_capture_id=attempt.source_capture_id,
+                        validated_capture_id=attempt.validated_capture_id,
+                        evidence=attempt.evidence,
+                        stage="control_admitted",
+                        timings={
+                            "strict_handoff_ms": attempt.strict_handoff_ms,
+                            "strict_elapsed_ms": attempt.strict_elapsed_ms,
+                            "focused_revalidation_ms": attempt.focused_revalidation_ms,
+                            "authority_admission_ms": attempt.authority_admission_ms,
+                        },
+                    )
+                    self._publish(
+                        "mission.capture.completed",
+                        {
+                            "ordinal": ordinal,
+                            "capture_id": evidence.capture_id,
+                            "planned_capture_id": evidence.capture_id,
+                            "source_capture_id": attempt.source_capture_id,
+                            "validated_capture_id": attempt.validated_capture_id,
+                            "submission_capture_id": attempt.validated_capture_id,
+                            "admission_mode": "fastsim_sealed_planning_submission",
+                            "pre_submission_revalidation_sha256": attempt.evidence.revalidation_sha256,
+                            "stage": "control_admitted",
+                            "actor": evidence.actor,
+                            "group": evidence.group,
+                            "generation": evidence.generation,
+                            "sim_tick": evidence.sim_tick,
+                            "world_revision": evidence.world_revision,
+                            "catalog_revision": evidence.catalog_revision,
+                            "geometry_revision": evidence.geometry_revision,
+                            "geometry_transform_revision": evidence.geometry_transform_revision,
+                            "geometry_transform_count": evidence.geometry_transform_count,
+                            "geometry_resource_reference_count": evidence.geometry_resource_reference_count,
+                            "geometry_resource_count": len(evidence.resources),
+                            "scene_state_sha256": evidence.scene_state_sha256,
+                            "frame_transforms_sha256": evidence.frame_transforms_sha256,
+                            "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
+                        },
+                    )
+                    return attempt.final_positions, control_observation
             except BaseException as error:
                 planned_primary = error
                 raise
@@ -6959,138 +7106,20 @@ class MissionPlugin:
                         raise
                     planned_primary.add_note(f"additional C0 planning lease cleanup failure: {cleanup_error}")
 
-            goal_world = WorldSE2(motion.pose.x, motion.pose.y, motion.pose.yaw)
-            same_plan_retries = 0
-            strict_cycle_started_ns = time.monotonic_ns()
-            while True:
-                try:
-                    attempt = await self._submit_navigation_control_attempt(
-                        planning_service,
-                        session,
-                        planned=planned,
-                        planned_view=planned_view,
-                        target=target,
-                        goal_world=goal_world,
-                        handoff_attempt=same_plan_retries,
-                        strict_cycle_started_ns=strict_cycle_started_ns,
-                    )
-                except _NavigationSamePlanRetry as stale:
-                    if same_plan_retries >= _STRICT_HANDOFF_RETRY_LIMIT:
-                        raise PluginContractError(
-                            f"Mission navigation {motion.name!r} remained stale during strict handoff "
-                            f"after {_STRICT_HANDOFF_RETRY_LIMIT} same-plan retries: {stale}"
-                        ) from stale
-                    same_plan_retries += 1
-                    retry_count += 1
-                    continue
-                revalidation = attempt.revalidation
-                result = attempt.result
-                self._publish_navigation_revalidation(
-                    planned,
-                    source_capture_id=attempt.source_capture_id,
-                    validated_capture_id=attempt.validated_capture_id,
-                    revalidation_evidence_sha256=attempt.evidence.revalidation_sha256,
-                    stage="focused_revalidation",
-                    disposition=revalidation.disposition.value,
-                    code=revalidation.code.value,
-                    message=revalidation.message,
-                    retry_count=retry_count,
-                    control_status=None if result is None else result.status.value,
-                    strict_handoff_ms=attempt.strict_handoff_ms,
-                    strict_elapsed_ms=attempt.strict_elapsed_ms,
-                    focused_revalidation_ms=attempt.focused_revalidation_ms,
-                    authority_admission_ms=attempt.authority_admission_ms,
-                )
-                if revalidation.rebuild_required:
-                    if replan_count >= _CAPTURE_STALE_RETRY_LIMIT:
-                        raise PluginContractError(
-                            f"Mission navigation {motion.name!r} remained stale during focused revalidation "
-                            f"after {_CAPTURE_STALE_RETRY_LIMIT} retries: {revalidation.message}"
-                        )
-                    retry_count += 1
-                    replan_count += 1
-                    planning_attempt += 1
-                    break
-                if revalidation.rejected:
-                    raise PluginContractError(
-                        f"Mission navigation {motion.name!r} focused revalidation was rejected "
-                        f"({revalidation.code.value}): {revalidation.message}"
-                    )
-                if result is None:
-                    raise AssertionError("current navigation revalidation did not submit control")
-                control_observation = self._require_controller_convergence(result, motion_name=motion.name)
-                evidence = self._capture_evidence_from_view(planned_view, target, planned_positions)
-                self._world_capture_evidence.append(evidence)
-                self._publish_planned_navigation(
-                    planned,
-                    source_capture_id=attempt.source_capture_id,
-                    validated_capture_id=attempt.validated_capture_id,
-                    evidence=attempt.evidence,
-                    stage="control_admitted",
-                    timings={
-                        "strict_handoff_ms": attempt.strict_handoff_ms,
-                        "strict_elapsed_ms": attempt.strict_elapsed_ms,
-                        "focused_revalidation_ms": attempt.focused_revalidation_ms,
-                        "authority_admission_ms": attempt.authority_admission_ms,
-                    },
-                )
-                self._publish(
-                    "mission.capture.completed",
-                    {
-                        "ordinal": ordinal,
-                        "capture_id": evidence.capture_id,
-                        "planned_capture_id": evidence.capture_id,
-                        "source_capture_id": attempt.source_capture_id,
-                        "validated_capture_id": attempt.validated_capture_id,
-                        "submission_capture_id": attempt.validated_capture_id,
-                        "admission_mode": "fastsim_sealed_planning_submission",
-                        "pre_submission_revalidation_sha256": attempt.evidence.revalidation_sha256,
-                        "stage": "control_admitted",
-                        "actor": evidence.actor,
-                        "group": evidence.group,
-                        "generation": evidence.generation,
-                        "sim_tick": evidence.sim_tick,
-                        "world_revision": evidence.world_revision,
-                        "catalog_revision": evidence.catalog_revision,
-                        "geometry_revision": evidence.geometry_revision,
-                        "geometry_transform_revision": evidence.geometry_transform_revision,
-                        "geometry_transform_count": evidence.geometry_transform_count,
-                        "geometry_resource_reference_count": evidence.geometry_resource_reference_count,
-                        "geometry_resource_count": len(evidence.resources),
-                        "scene_state_sha256": evidence.scene_state_sha256,
-                        "frame_transforms_sha256": evidence.frame_transforms_sha256,
-                        "geometry_transforms_sha256": evidence.geometry_transforms_sha256,
-                    },
-                )
-                return attempt.final_positions, control_observation
 
     async def _submit_navigation_control_attempt(
         self,
-        planning_service: PlanningCaptureService,
+        submission_source: PlanningCaptureLease,
         session: ScopedControlSession,
         *,
         planned: _PlannedNavigation,
-        planned_view: PlanningCaptureView,
         target: _MissionTargetState,
         goal_world: WorldSE2,
         handoff_attempt: int,
         strict_cycle_started_ns: int,
     ) -> _NavigationControlAttempt:
         strict_started_ns = time.monotonic_ns()
-        try:
-            submission_source = await planning_service.capture(
-                session_id=session.session_id,
-                geometry=True,
-                timeout=self._motion_timeout_s,
-            )
-        except PlanningCaptureError as error:
-            if error.code == "CAPTURE_STALE":
-                raise _NavigationSamePlanRetry(error.message) from error
-            raise PluginContractError(
-                f"Mission navigation handoff capture failed ({error.code}): {error.message}"
-            ) from error
         validated_source: PlanningRevalidationLease | None = None
-        submission_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(submission_source))
         validated_heartbeat: asyncio.Task[None] | None = None
         primary: BaseException | None = None
         try:
@@ -7114,7 +7143,7 @@ class MissionPlugin:
                         retry_count=handoff_attempt,
                         strict_elapsed_ms=(time.monotonic_ns() - strict_cycle_started_ns) / 1_000_000.0,
                     )
-                    raise _NavigationSamePlanRetry(error.message) from error
+                    raise _NavigationReplanRequired(error.message) from error
                 raise PluginContractError(
                     f"Mission navigation strict handoff failed ({error.code}): {error.message}"
                 ) from error
@@ -7153,68 +7182,28 @@ class MissionPlugin:
                 submission_positions,
                 source_base,
             )
-            submission_timeline_s = self._planned_navigation_timeline(
-                submission_path,
-                max_command_rate_hz=target.descriptor.max_command_rate_hz,
+            trajectory = planned.trajectory
+            if trajectory is None:
+                raise PluginContractError("navigation plan omitted its constrained trajectory")
+            # Source joints may use another 2*pi winding, but geometry is unchanged.
+            yaw_offset = 2.0 * math.pi * round((submission_positions[2] - trajectory.positions[0][2]) / (2.0 * math.pi))
+            submission_path = tuple((point[0], point[1], point[2] + yaw_offset) for point in trajectory.positions)
+            limits = self._trajectory_profiles[planned.solver_profile].ordered_limits(
+                target.joint_ids, target.position_units,
             )
-            focused_started_ns = time.monotonic_ns()
-            try:
-                original_validation = await self._validate_navigation_path_bounded(
-                    planned,
-                    NavigationPathValidationRequest(
-                        costmap=planned.world.costmap,
-                        poses=submission_navigation_path.poses,
-                        footprint=planned.world.footprint,
-                    ),
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                revalidation = NavigationWorldRevalidation(
-                    NavigationWorldRevalidationDisposition.REJECTED,
-                    NavigationWorldRevalidationCode.PATH_VALIDATION_FAILED,
-                    f"submission path validation against the planned world failed: {error}",
-                )
-            else:
-                if original_validation.map_revision != planned.world.costmap.revision:
-                    revalidation = NavigationWorldRevalidation(
-                        NavigationWorldRevalidationDisposition.REJECTED,
-                        NavigationWorldRevalidationCode.PATH_VALIDATION_FAILED,
-                        "submission path validator returned stale map-revision evidence",
-                    )
-                elif original_validation.collision or original_validation.outside_map:
-                    revalidation = NavigationWorldRevalidation(
-                        NavigationWorldRevalidationDisposition.STALE,
-                        NavigationWorldRevalidationCode.OBSTACLE_GEOMETRY_CHANGED,
-                        "submission path intersects or leaves the planned navigation costmap",
-                    )
-                else:
-
-                    async def validate_path(
-                        request: NavigationPathValidationRequest,
-                    ) -> NavigationPathValidationResult:
-                        return await self._validate_navigation_path_bounded(planned, request)
-
-                    try:
-                        revalidation = await self._navigation_world_builder.revalidate(
-                            planned.world,
-                            planned_view,
-                            _PublicNavigationSource(validated_view, validated_source),
-                            base_world=source_base,
-                            goal_world=goal_world,
-                            path=submission_navigation_path,
-                            validate_path=validate_path,
-                            resource_timeout_s=self._motion_timeout_s,
-                        )
-                    except NavigationWorldError as error:
-                        revalidation = NavigationWorldRevalidation(
-                            NavigationWorldRevalidationDisposition.REJECTED,
-                            NavigationWorldRevalidationCode.PATH_VALIDATION_FAILED,
-                            f"pre-submission navigation revalidation failed ({error.code.value}): {error}",
-                            geometry_id=error.geometry_id,
-                            entity_id=error.entity_id,
-                        )
-            focused_revalidation_ms = (time.monotonic_ns() - focused_started_ns) / 1_000_000.0
+            for point in submission_path:
+                for position, limit in zip(point, limits, strict=True):
+                    if ((limit.min_position is not None and position < limit.min_position)
+                            or (limit.max_position is not None and position > limit.max_position)):
+                        raise PluginContractError("navigation raw joint winding exceeds configured position limits")
+            self._require_stationary_navigation_start(validated_view, target, planned.solver_profile)
+            submission_timeline_s = trajectory.times_s
+            revalidation = NavigationWorldRevalidation(
+                NavigationWorldRevalidationDisposition.CURRENT,
+                NavigationWorldRevalidationCode.CURRENT,
+                "planning authority confirmed unchanged dependencies; solver path and start are preserved",
+            )
+            focused_revalidation_ms = 0.0
 
             result: ChunkResult | None = None
             authority_admission_ms = 0.0
@@ -7325,13 +7314,6 @@ class MissionPlugin:
                     await self._close_planning_lease(validated_heartbeat, validated_source)
                 except BaseException as error:
                     cleanup_failure = error
-            try:
-                await self._close_planning_lease(submission_heartbeat, submission_source)
-            except BaseException as error:
-                if cleanup_failure is None:
-                    cleanup_failure = error
-                else:
-                    cleanup_failure.add_note(f"additional C1 planning lease close failure: {error}")
             if cleanup_failure is not None:
                 if primary is None:
                     raise cleanup_failure
@@ -7857,6 +7839,11 @@ class MissionPlugin:
                     (pose.frame_id.value, pose.x, pose.y, pose.yaw) for pose in submission_navigation_path.poses
                 ),
                 "directions": tuple(int(direction) for direction in submission_navigation_path.directions),
+                "segments": tuple(
+                    (segment.start.frame_id.value, segment.start.x, segment.start.y, segment.start.yaw,
+                     segment.length, segment.curvature, segment.rotation, segment.sample_count)
+                    for segment in submission_navigation_path.segments
+                ),
             }
         )
         revalidation_sha256 = _sha256_json(
@@ -8207,63 +8194,45 @@ class MissionPlugin:
         self._publish_navigation_debug(planned, final=False, stage="planned_attempt")
         return planned
 
-    def _planned_navigation_timeline(
-        self,
-        path: tuple[tuple[float, ...], ...],
-        *,
-        max_command_rate_hz: float,
-    ) -> tuple[float, ...]:
-        if len(path) < 2 or any(len(positions) != 3 for positions in path):
-            raise PluginContractError(
-                "Mission planned navigation control path must contain at least two SE(2) waypoints"
-            )
-        minimum_interval = self._motion_duration_s / (len(path) - 1)
-        interval = minimum_interval
-        for previous, current in pairwise(path):
-            linear_seconds = (
-                math.hypot(
-                    current[0] - previous[0],
-                    current[1] - previous[1],
-                )
-                / _NAVIGATION_MAX_LINEAR_SPEED_M_S
-            )
-            angular_seconds = abs(current[2] - previous[2]) / _NAVIGATION_MAX_ANGULAR_SPEED_RAD_S
-            interval = max(interval, linear_seconds, angular_seconds)
-        if (
-            type(max_command_rate_hz) not in (int, float)
-            or not math.isfinite(float(max_command_rate_hz))
-            or float(max_command_rate_hz) <= 0.0
-            or not math.isfinite(interval)
-            or interval <= 0.0
-        ):
-            raise PluginContractError(
-                "Mission navigation target has an invalid control cadence: "
-                "interval and max_command_rate_hz must be finite and positive"
-            )
-        command_rate_hz = float(max_command_rate_hz)
-        raw_ticks = interval * command_rate_hz
-        if not math.isfinite(raw_ticks):
-            raise PluginContractError(
-                "Mission navigation target has an invalid control cadence: cadence product overflowed"
-            )
-        tick_count = math.ceil(raw_ticks)
-        if tick_count <= 0:
-            raise PluginContractError(
-                "Mission navigation target has an invalid control cadence: cadence tick count is not positive"
-            )
-        interval = tick_count / command_rate_hz
-        if not math.isfinite(interval) or interval <= 0.0:
-            raise PluginContractError(
-                "Mission navigation target has an invalid control cadence: quantized interval is invalid"
-            )
-        timeline_s = tuple(index * interval for index in range(len(path)))
-        total_duration = timeline_s[-1]
-        if total_duration > self._motion_timeout_s:
-            raise PluginContractError(
-                "Mission planned navigation path requires "
-                f"{total_duration:g}s, exceeding motion_timeout_s={self._motion_timeout_s:g}"
-            )
-        return timeline_s
+    @staticmethod
+    def _parameterize_navigation_outcome(
+        request: SE2TrajectoryRequest,
+    ) -> tuple[TimedTrajectory | None, TrajectoryError | None]:
+        # Expected planning failures are values inside the supervised worker.
+        try:
+            return parameterize_se2(request), None
+        except TrajectoryError as error:
+            return None, error
+
+    def _require_stationary_navigation_start(
+        self, view: PlanningCaptureView, target: _MissionTargetState, profile: str,
+    ) -> None:
+        states = tuple(state for state in view.scene_state.articulation_states if state.entity_id == target.entity_id)
+        catalogs = tuple(item for item in view.scene_catalog.articulations if item.entity_id == target.entity_id)
+        if len(states) != 1 or len(catalogs) != 1:
+            raise PluginContractError("navigation stationary gate requires one complete articulation")
+        state = states[0]
+        indices = {joint_id: index for index, joint_id in enumerate(state.joint_ids)}
+        by_id = {joint.joint_id: joint for joint in catalogs[0].joints}
+        for axis, unit in zip(target.joint_ids, target.position_units, strict=True):
+            matches = tuple(joint for joint in catalogs[0].joints if joint.authored_name == axis)
+            joint = by_id.get(axis)
+            if joint is None and len(matches) == 1:
+                joint = matches[0]
+            if joint is None or joint.joint_id not in indices:
+                raise PluginContractError("navigation stationary gate omitted a joint")
+            index = indices[joint.joint_id]
+            if (
+                index >= len(state.velocities)
+                or index >= len(state.velocity_units)
+                or state.velocity_units[index] != f"{unit}/s"
+            ):
+                raise PluginContractError("navigation stationary gate omitted velocity or its unit")
+            velocity = state.velocities[index]
+            if not math.isfinite(velocity):
+                raise PluginContractError("navigation start velocity must be finite")
+            if abs(velocity) > self._trajectory_profiles[profile].stationary_velocity_tolerances[axis]:
+                raise _NavigationReplanRequired("robot is moving; rest-to-rest navigation requires a stationary start")
 
     def _plan_navigation(
         self,
@@ -8308,38 +8277,6 @@ class MissionPlugin:
             return self._plan_navigation(solver_profile, world, request), None
         except Exception as error:
             return None, error
-
-    async def _validate_navigation_path_bounded(
-        self,
-        planned: _PlannedNavigation,
-        request: NavigationPathValidationRequest,
-    ) -> NavigationPathValidationResult:
-        return await self._run_retained_thread(
-            f"navigation-validation:{planned.ordinal:08d}:{planned.attempt:04d}",
-            self._validate_navigation_path,
-            planned.solver_profile,
-            request,
-        )
-
-    def _validate_navigation_path(
-        self,
-        solver_profile: str,
-        request: NavigationPathValidationRequest,
-    ) -> NavigationPathValidationResult:
-        session = self._solver_session
-        if session is None:
-            raise PluginContractError("Mission navigation solver is unavailable")
-        validated = session.validate_navigation_path(solver_profile, request)
-        if isinstance(validated, SolverErr):
-            error = validated.error
-            suffix = "" if error.backend_code is None else f" ({error.backend_code})"
-            raise PluginContractError(f"Mission navigation path validation failed{suffix}: {error.message}")
-        result = validated.value
-        if not isinstance(result, NavigationPathValidationResult):
-            raise PluginContractError("Mission navigation solver returned an invalid path-validation result")
-        if result.map_revision != request.costmap.revision:
-            raise PluginContractError("Mission navigation solver returned stale path-validation evidence")
-        return result
 
     def _write_navigation_debug(
         self,
@@ -8525,6 +8462,11 @@ class MissionPlugin:
                 "submission_timed_path_sha256": evidence.timed_path_sha256,
                 "submission_navigation_path_sha256": evidence.navigation_path_sha256,
                 "submission_duration_s": evidence.duration_s,
+                "trajectory_compute_ms": planned.trajectory_compute_ms,
+                "curve_segment_count": len(planned.path.segments),
+                "trajectory_backend": None if planned.trajectory is None else planned.trajectory.backend,
+                "trajectory_sample_count": None if planned.trajectory is None else len(planned.trajectory.times_s),
+                "trajectory_stop_count": None if planned.trajectory is None else len(planned.trajectory.stop_indices),
                 "geometry_count": len(provenance.geometry_ids),
                 "attached_payload_entity_ids": provenance.attached_payload_entity_ids,
                 "world_build_ms": planned.world_build_ms,
@@ -9367,30 +9309,48 @@ class MissionPlugin:
         return tuple(continuous)
 
     @staticmethod
+    def _navigation_trajectory_segments(
+        target: _MissionTargetState, path: NavigationPath, current_positions: tuple[float, ...],
+    ) -> tuple[SE2Segment, ...]:
+        segments = []
+        previous = current_positions
+        for segment in path.segments:
+            if segment.start.frame_id != path.poses[0].frame_id:
+                raise TrajectoryError("INVALID_INPUT", "navigation segment frame differs from its path")
+            wrapped = MissionPlugin._navigation_joint_positions_for_pose(
+                target, segment.start.x, segment.start.y, segment.start.yaw,
+            )
+            start = MissionPlugin._continuous_navigation_joint_positions(previous, (wrapped,))[0]
+            curve = SE2Segment(
+                (start[0], start[1], start[2]), segment.length, segment.curvature,
+                segment.rotation, segment.sample_count,
+            )
+            segments.append(curve)
+            previous = curve.position(1.0)
+        return tuple(segments)
+
+    @staticmethod
     def _navigation_submission_paths(
         target: _MissionTargetState,
         planned_path: NavigationPath,
         source_positions: tuple[float, ...],
         source_base: WorldSE2,
     ) -> tuple[NavigationPath, tuple[tuple[float, ...], ...]]:
-        """Re-anchor and re-lift one solver path from the exact C1 raw joint branch."""
+        """Preserve solver geometry and reject a moved physical start before submission."""
 
         if not planned_path.poses or len(planned_path.poses) != len(planned_path.directions):
             raise PluginContractError("Mission navigation submission requires aligned path evidence")
-        source_pose = NavigationPose2D(
-            planned_path.poses[0].frame_id,
-            source_base.x_m,
-            source_base.y_m,
-            source_base.yaw_rad,
-        )
-        submission_navigation_path = NavigationPath(
-            poses=(source_pose, *planned_path.poses[1:]),
-            directions=planned_path.directions,
-            map_revision=planned_path.map_revision,
-            robot_revision=planned_path.robot_revision,
-            goal_revision=planned_path.goal_revision,
-            diagnostics=planned_path.diagnostics,
-        )
+        first = planned_path.poses[0]
+        if (
+            math.hypot(first.x - source_base.x_m, first.y - source_base.y_m)
+            > _NAVIGATION_PATH_START_TOLERANCE
+            or abs(math.atan2(
+                math.sin(first.yaw - source_base.yaw_rad),
+                math.cos(first.yaw - source_base.yaw_rad),
+            )) > _NAVIGATION_PATH_START_TOLERANCE
+        ):
+            raise _NavigationReplanRequired("robot position or heading moved from the planned start")
+        submission_navigation_path = planned_path
         wrapped_tail = tuple(
             MissionPlugin._navigation_joint_positions_for_pose(
                 target,
@@ -9398,15 +9358,15 @@ class MissionPlugin:
                 pose.y,
                 pose.yaw,
             )
-            for pose in submission_navigation_path.poses[1:]
+            for pose in submission_navigation_path.poses
         )
         continuous_tail = MissionPlugin._continuous_navigation_joint_positions(
             source_positions,
             wrapped_tail,
         )
-        submission_path = (source_positions, *continuous_tail)
+        submission_path = continuous_tail
         if len(submission_path) == 1:
-            submission_path = (source_positions, source_positions)
+            submission_path = (submission_path[0], submission_path[0])
         return submission_navigation_path, submission_path
 
     @staticmethod

@@ -25,9 +25,9 @@ handoff/revalidation policy.
 
 That raw public `C0` view is the sole authority used to build the navigation
 world, call Hybrid A*, time-parameterize the result, and write the attempt PNG.
-The `C0` resource lease is closed before the handoff sequence begins; the
-immutable view, derived navigation world, plan, and verified payload cache are
-the only `C0` evidence retained for revalidation.
+The `C0` resource lease stays alive through computation and handoff. Revalidation
+uses that same lease and the immutable view, derived world, plan, and verified
+payload cache.
 
 The adapter selects actual `collision` entries through their bidirectional
 collision filters. It removes the target robot and transitively
@@ -103,46 +103,36 @@ Mission pushes the context into the Task-owned `UniSolverSession`, then calls
 the selected `fastsim_navigation` Hybrid A* backend. A successful
 `NavigationPath` is converted from world poses to the manifest-declared
 embedded-base `(m, m, rad)` joints and time-parameterized as a multi-frame
-`ControlTrack`. The fixed Mission reference-track limits of `5.0 m/s`
-translation and `3.0 rad/s` yaw, together with `motion_duration_s`, establish a
-minimum per-segment interval. Mission reads the runtime-effective cadence from
-the public target descriptor's `max_command_rate_hz` and privately computes
-`ceil(minimum_interval * rate) / rate`. This small calculation is Mission
-implementation policy, not a public FastSim helper, a backend rate, or a YAML
-field. The final uniform `index * dt` timeline is checked against
-`motion_timeout_s` after quantization.
+`ControlTrack`. The [trajectory module](trajectory.md) requires explicit
+`trajectory_limits[solver_profile]` for every target axis. Native `NavigationPath.segments`
+retains the actual CUDA straight, circular-arc and rotation primitives. Local
+Ruckig scalar time laws account for geometric derivatives in reference velocity,
+acceleration and jerk. Samples inside an arc do not stop; curvature changes,
+reversals and rotation transitions have zero velocity and acceleration.
+Each segment duration is rounded upward to the public target
+cadence, and samples use `dt = 1 / max_command_rate_hz`. The full trajectory is
+computed before the final authority seal. Duration and sample budgets are
+checked without relaxing limits. The final measured joint velocities must also
+be within the configured stationary tolerances. Position-only linear control
+playback does not inherit the continuous reference's jerk guarantee.
 
-The deterministic debug PNG is completely written from the `C0` map and path
-before Mission requests a fresh collision-aware handoff capture (`C1`). Mission
-immediately calls the public standard strict
-`PlanningCaptureLease.revalidate(expected_motion_entities=...)` operation on
-`C1`. A successful call returns a `PlanningRevalidationLease`: its
-`validated_at` capture is `C2`, and its `submission` is the one-shot public
-`PlanningSubmissionHandle`. No private Easy method or borrowed internal
-candidate participates in this chain.
+Mission retains and heartbeats the original collision-aware planning lease (`C0`)
+through planning, debug generation, and control handoff. After computation it
+revalidates that same lease through the public planning authority. The authority
+confirms unchanged planning dependencies and supplies a fresh validated capture
+and one-shot `PlanningSubmissionHandle`. Mission checks the measured base position
+and wrapped heading against the solver start (1e-6 m/rad tolerance), preserves all
+solver path geometry, and only lifts yaw to the current raw joint winding.
 
-Mission re-anchors the submitted world path to the actual `C2` embedded-base
-state, uses the exact raw `C2` joints as its first sample, and continuously lifts
-subsequent yaw values from that raw branch to avoid wrap discontinuities. It
-first validates the complete re-anchored path against the original `C0`
-costmap through the native standalone validator. Its private world builder then
-uses the immutable-payload cache plus the public `C2` batch resource lease for
-a focused `C0`-to-`C2` delta check over the actual submission path, including
-moving-footprint provenance and path-relevant changed obstacles. Resource-backed
-geometry uses the same verified public reads and Mission-derived bounds.
-
-Only current focused evidence is encoded as an exact `ControlChunk`, sealed to
-the `C2` revalidation dependency and validated observation, and submitted
-directly through the public scoped control session with the one-shot planning
-submission handle. FastSim consumes that handle during authority admission;
-the same handle cannot authorize another Chunk. A strict `CAPTURE_STALE` while
-forming `C2`, or a freshness-only rejection at authority admission, performs a
-bounded same-plan handoff retry by acquiring a new `C1`/`C2` pair. It does not
-repeat Hybrid A* or rewrite the `C0` debug image. Only a focused stale result
-invalidates the planned world and makes the bounded outer loop acquire a new
-`C0`, rebuilding the costmap, footprint, Hybrid A* path, timeline, and debug
-evidence. Contract, resource, solver, non-freshness authority, validation, or
-control failures fail closed rather than being reclassified as staleness.
+Mission does not re-anchor the first pose or repeat full-path collision checking,
+mesh rasterization, or focused delta-map validation after the final seal. The
+solver's collision guarantee remains tied to its unchanged planning dependencies.
+Dependency changes or start drift trigger a bounded whole-plan rebuild; only an
+officially unexecuted freshness rejection retries sealing the same plan. Other
+capture, solver, authority, or control failures fail closed. All leases close on
+success, failure, or cancellation. Planning, debug generation, retries, and
+controller settlement share one end-to-end `motion_timeout_s`. Existing timing
+events retain `focused_revalidation_ms=0` for this path.
 
 After an authority-admitted navigation Chunk reaches a non-success terminal
 status, Mission publishes `mission.navigation.control.failed` before propagating
@@ -165,8 +155,8 @@ the original control terminal error.
 FastSim `0.1.0a20` strict revalidation is deliberately whole-publication: its
 `expected_motion_entities` argument binds authorization evidence but does not
 scope the compared scene, frame, or collision facts. A scene whose unrelated
-dynamic facts change beyond the public tolerance between every `C1` and `C2`
-therefore exhausts the bounded handoff loop and submits no control. Selective
+dynamic facts change beyond the public tolerance between every original planning capture and final seal
+therefore exhausts the bounded replanning loop and submits no control. Selective
 `scene.geometry@2` reads can reduce monitoring and mesh work, but cannot issue a
 `PlanningSubmissionHandle` or replace this authority boundary. A truly scoped
 sealed handoff requires an additive FastSim authority contract rather than a
@@ -177,8 +167,7 @@ retry. The Task-owned `UniSolverSession` closes idempotently at the run terminal
 state. The complete planning/debug, bounded whole-plan retry, and
 controller-settlement sequence shares one end-to-end `motion_timeout_s`.
 
-Each planning attempt atomically writes its deterministic PNG before the `C1`
-capture to
+Each planning attempt atomically writes its deterministic PNG before the final authority seal to
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`.
 Once the write completes, `mission.navigation.debug.attempt` publishes the
 file evidence with `final: false`; a later stale or rejected attempt is therefore
@@ -191,7 +180,7 @@ the path, not obstacle ghosts or a motion-history trail. The PNG's embedded
 `navigation_debug` metadata records the costmap origin, resolution, width, and
 height, so the raster can be compared in world coordinates. Debug generation
 remains a mandatory atomic step with no configuration switch and does not enter
-the fresh `C1`/`C2` handoff window. A Navigation Motion without
+the final submission freshness window. A Navigation Motion without
 `solver_profile` remains the separate direct embedded-base path and does not
 invoke this adapter or Hybrid A*.
 
@@ -201,8 +190,11 @@ Install the optional dependency with:
 python -m pip install -e '.[navigation]'
 ```
 
-The extra requires `fastsim-navigation>=0.1.3,<0.2`. Version 0.1.3 is the
-minimum locally verifiable release for the native Hybrid A* binding. The
+The extra requires `fastsim-navigation>=0.1.5,<0.2` and `ruckig>=0.15.3,<0.16`.
+Ruckig uses offline, local point-to-point calculation, without its cloud waypoint API.
+Navigation version 0.1.5 is required for analytic segments and the interpolation
+collision envelope. Missing segment evidence fails rather than treating arcs as
+polylines. The
 backend also exposes standalone `CollisionChecker.validate_path`; that solver
 capability is independent of FastSim's standard capture revalidation.
 

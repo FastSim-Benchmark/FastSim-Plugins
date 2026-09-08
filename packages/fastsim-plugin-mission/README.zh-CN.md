@@ -200,33 +200,33 @@ Mission 把这些不可变值推入选中的 `fastsim_navigation` session，并�
 规划器。cells、frame、分辨率和原点完全相同时复用已有 native 地图与 planner，但请求使用
 新捕获的 map revision；内容或坐标定义改变时才重建 native 地图。
 返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
-压缩成一个 base-joint target。Mission 固定的参考轨迹平移上限 `5.0 m/s`、偏航角速度
-上限 `3.0 rad/s` 与 `motion_duration_s` 共同确定最小间隔；Mission 从公共 target
-descriptor 读取 `max_command_rate_hz`，并在内部把间隔向上取整为 cadence 的整数倍，
-不依赖公共 cadence helper，也不需要新增时序配置。
+压缩成一个 base-joint target。用户必须通过 `trajectory_limits[solver_profile]` 显式提供
+每个关节的速度、加速度、加加速度上限和起点静止速度容差，不使用默认物理参数。
+可复用的本地 Ruckig 模块保留规划器的直线、圆弧和原地旋转段，将曲率项计入加速度和
+加加速度。圆弧内部不停，在曲率变化或方向切换处停稳，按公共 target 的
+`max_command_rate_hz` 采样。`motion_duration_s` 是最短执行时间，`motion_timeout_s`
+仍是端到端预算。单位、位置边界、失败语义以及仅位置回放的限制见
+[轨迹接口和配置](docs/interfaces/trajectory.zh-CN.md)。
 
-规划与 debug 生成完成后，Mission 获取 fresh collision-aware handoff capture（`C1`），
-立即调用公共标准 strict revalidation。成功后得到 validated `C2` capture 与一次性公共
-`PlanningSubmissionHandle`。Mission 把 world path 重锚到真实 `C2` embedded-base 状态并
-保留 raw yaw winding，在原 `C0` costmap 上验证完整路径，再利用 immutable-payload cache
-与公共 `C2` batch lease 针对实际 submission path 执行 focused `C0`→`C2` delta 检查。
+Mission 在规划、debug 生成和控制交接期间保留并续租原始 collision-aware 规划租约
+（`C0`）。计算结束后，通过公共规划权威接口直接复核同一租约，确认规划依赖未变，
+取得新验证的 capture 和一次性 `PlanningSubmissionHandle`。Mission 快速比较当前底盘
+位置及环绕后的朝向与算法起点（容差为 1e-6 m/rad），保留算法输出的完整路径几何，
+只将 yaw 转换到当前关节的连续角度分支。
 
-focused evidence 为 current 时，Mission 将精确 `ControlChunk` 封闭绑定到 `C2`
-dependency/observation，并携带一次性 handle 通过公共 scoped control session 直接提交。
-导航链不使用 Easy 私有接口、自定义 revalidation callback 或借用的 validation candidate。
-strict `CAPTURE_STALE` 或 authority admission 的纯 freshness 拒绝会在有界次数内重取
-`C1`/`C2` 并复用同一 plan；只有 focused stale 才从新 `C0` 重建实时地图、footprint、
-Hybrid A* 路径、timeline 与 debug 证据。其他 resource、contract、solver、authority、
-validation 或 control failure 均 fail closed。所有 capture/resource lease 会在每条退出
-路径关闭，Task 持有的 solver session 则在 run 终态关闭。规划、debug 生成、有界整轮
-重试与控制器收敛共同受一个端到端 `motion_timeout_s` 约束。
+最终封存后不再修改首点，也不重复整条路径碰撞检查、网格栅格化或 focused delta-map
+验证。算法的碰撞保证与未变的规划依赖绑定。依赖变化或起点偏移触发有界整轮重新规划；
+只有官方确认未执行的 freshness 拒绝才重试同一计划的封存。其他 capture、solver、
+authority 或 control 错误均 fail closed。成功、失败和取消时均关闭租约。规划、debug、
+重试与控制器收敛共享一个端到端 `motion_timeout_s`。保留既有计时事件，其中该流程的
+`focused_revalidation_ms=0`。
 
 FastSim `0.1.0a20` 的 strict revalidation 会比较完整 planning publication；
 `expected_motion_entities` 不会缩小该比较范围。如果无关事实在每次 handoff 都持续超出
 容差，Mission 会在有界重试后 fail closed，且不会提交控制；选择性 geometry 读取不能
 替代一次性 authority seal。
 
-每次完整规划尝试都会在请求 fresh `C1` 前原子写入独立 PNG，并立即发布
+每次完整规划尝试都会在请求最终 authority seal 前原子写入独立 PNG，并立即发布
 `mission.navigation.debug.attempt`（`final: false`），因此 stale 或被拒绝的尝试也保留
 可定位证据。提交成功后，`mission.navigation.debug` 为同一文件发布最终证据
 （`final: true`）。两个事件都报告绝对路径、SHA-256、byte size、图像尺寸及 map/path
@@ -234,8 +234,8 @@ revision。黑色表示 lethal obstacle occupancy；青色轮廓是沿路径抽�
 不是障碍物重影或运动历史轨迹。PNG 内嵌 metadata 包含 costmap origin、resolution、width
 与 height。路径为
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
-（常见 Linux 环境中 `<tempdir>` 为 `/tmp`）。debug 在 `C1` capture 之前完成，不占用
-fresh `C1`/`C2` handoff window；写图仍是无配置开关的强制、原子证据步骤。
+（常见 Linux 环境中 `<tempdir>` 为 `/tmp`）。debug 在最终 authority seal 之前完成，不占用
+最终提交的 freshness window；写图仍是无配置开关的强制、原子证据步骤。
 
 导航尝试在成功与失败路径都分别报告 `world_build_ms`、`solver_plan_ms` 和
 `debug_write_ms`。`solver_plan_ms` 测量 retained solver job 的墙钟时间（包含 costmap
@@ -763,7 +763,7 @@ Core planner grant。
 ```bash
 python -m pip install .
 
-# 一并安装 fastsim-navigation >= 0.1.3，以使用原生 Hybrid A* 规划。
+# 一并安装 fastsim-navigation 和本地 Ruckig，以使用带规划器的导航。
 python -m pip install '.[navigation]'
 
 fastsim plugins list examples/scenario.yaml \
@@ -775,7 +775,7 @@ fastsim plugins diagnose examples/scenario.yaml \
 源码验证：
 
 ```bash
-python -m pip install -e '.[dev]'
+python -m pip install -e '.[dev,navigation]'
 python -m pytest -q
 python -m ruff check src tests
 python -m mypy --config-file pyproject.toml src/fastsim_plugin_mission

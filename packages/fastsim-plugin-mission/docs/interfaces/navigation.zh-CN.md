@@ -21,9 +21,8 @@ lease。用户不提供地板高度、costmap、footprint、障碍物列表、co
 或 handoff/revalidation policy。
 
 该 raw 公共 `C0` view 是构建 navigation world、调用 Hybrid A*、时间参数化并写入本次
-attempt PNG 的唯一权威来源。handoff 开始前关闭 `C0` resource lease；随后只保留不可变
-view、派生 navigation world、plan 与已校验 payload cache，作为 focused revalidation 的
-`C0` 证据。
+attempt PNG 的唯一权威来源。计算与 handoff 期间持续保留 `C0` resource lease；复核使用
+同一租约，以及不可变 view、派生 world、plan 与已校验 payload cache。
 
 adapter 通过双向 collision filter 选择真实 `collision` entry，并从
 障碍物集合中剔除目标机器人及其传递 attached payload。Mission 对目标机器人与全部
@@ -80,35 +79,27 @@ planning 与 handoff 之间有界的 capture noise，且只属于 moving robot f
 Mission 把 context 推入 Task 持有的 `UniSolverSession`，再调用所选
 `fastsim_navigation` Hybrid A* backend。成功返回的 `NavigationPath` 会从 world pose
 转换为 Manifest 声明的 embedded-base `(m, m, rad)` joints，并进行时间参数化，形成
-多帧 `ControlTrack`。Mission 固定的参考轨迹平移上限 `5.0 m/s`、偏航角速度上限
-`3.0 rad/s` 与 `motion_duration_s` 共同确定每段最小间隔；Mission 从公共 target descriptor
-的 `max_command_rate_hz` 读取运行时有效 cadence，并在内部计算
-`ceil(minimum_interval * rate) / rate`。这个小型计算属于 Mission 实现策略，不是
-FastSim 公共 helper、backend rate 或 YAML 字段。最终统一的 `index * dt` timeline 会在
-量化后再与 `motion_timeout_s` 比较。
+多帧 `ControlTrack`。[轨迹模块](trajectory.zh-CN.md) 要求在
+`trajectory_limits[solver_profile]` 中显式提供所有目标轴的约束。本地 Ruckig 标量时间律
+根据 `NavigationPath.segments` 保留真实 CUDA 直线、圆弧和原地旋转段，将几何导数计入
+参考速度、加速度和加加速度。圆弧内部不停；曲率变化、反向和旋转切换处的速度、加速度
+均为零。每段时长向上取整到公共 target cadence，按 `dt = 1 / max_command_rate_hz`
+采样。完整轨迹在最终 authority seal 之前计算，时长或样本数超限时直接拒绝，不放宽
+约束。最终测得的关节速度还必须满足配置的静止容差。仅位置的线性控制回放不继承
+连续参考轨迹的 jerk 保证。
 
-Mission 会先基于 `C0` map 与路径完整写出确定性 debug PNG，再请求 fresh
-collision-aware handoff capture（`C1`），并立即调用公共标准 strict
-`PlanningCaptureLease.revalidate(expected_motion_entities=...)`。成功结果是
-`PlanningRevalidationLease`：其中 `validated_at` capture 是 `C2`，`submission` 是一次性
-公共 `PlanningSubmissionHandle`。该链不调用 Easy 私有方法，也不借用 Core 内部 candidate。
+Mission 在规划、debug 生成和控制交接期间保留并续租原始 collision-aware 规划租约
+（`C0`）。计算结束后，通过公共规划权威接口直接复核同一租约，确认规划依赖未变，
+取得新验证的 capture 和一次性 `PlanningSubmissionHandle`。Mission 快速比较当前底盘
+位置及环绕后的朝向与算法起点（容差为 1e-6 m/rad），保留算法输出的完整路径几何，
+只将 yaw 转换到当前关节的连续角度分支。
 
-Mission 把提交的 world path 重锚到真实 `C2` embedded-base 状态，以精确 raw `C2` joints
-作为第一个 sample，并从该 raw branch 连续 lift 后续 yaw，避免 wrap 不连续。Mission
-先通过原生独立 validator 在原 `C0` costmap 上验证完整重锚路径；其私有 world builder
-再用 immutable-payload cache 与公共 `C2` batch resource lease，针对实际 submission path
-执行 focused `C0`→`C2` delta 检查，包括 moving-footprint provenance 和路径相关变化
-obstacle。resource-backed geometry 使用同样经过校验的公共 read 与 Mission 派生 bounds。
-
-只有 focused evidence 为 current 时，Mission 才构造精确 `ControlChunk`，将其封闭绑定到
-`C2` revalidation dependency 与 validated observation，并携带一次性 submission handle
-通过公共 scoped control session 直接提交。FastSim 在 authority admission 时消费该 handle，
-它不能授权第二个 Chunk。形成 `C2` 时 strict `CAPTURE_STALE`，或 authority admission 的
-纯 freshness 拒绝，只会在有界次数内重新获取 `C1`/`C2`，复用同一 `C0` plan，不重新调用
-Hybrid A*，也不重写 `C0` debug 图。只有 focused stale 才会让有界外层循环获取新 `C0`，
-重建 costmap、footprint、Hybrid A* 路径、timeline 与 debug 证据。contract、resource、
-solver、非 freshness authority、validation 或 control failure 均 fail closed，不会被误归类
-为 stale。
+最终封存后不再修改首点，也不重复整条路径碰撞检查、网格栅格化或 focused delta-map
+验证。算法的碰撞保证与未变的规划依赖绑定。依赖变化或起点偏移触发有界整轮重新规划；
+只有官方确认未执行的 freshness 拒绝才重试同一计划的封存。其他 capture、solver、
+authority 或 control 错误均 fail closed。成功、失败和取消时均关闭租约。规划、debug、
+重试与控制器收敛共享一个端到端 `motion_timeout_s`。保留既有计时事件，其中该流程的
+`focused_revalidation_ms=0`。
 
 authority 已接纳的 navigation Chunk 进入非成功终态后，Mission 会先发布
 `mission.navigation.control.failed`，再继续传播原始 control error。该事件保留公共
@@ -125,7 +116,7 @@ observation 的 identity 和 tick。取样可能晚于精确终态 observation�
 
 FastSim `0.1.0a20` 的 strict revalidation 会比较完整 publication；
 `expected_motion_entities` 只绑定授权证据，不会缩小 scene、frame 或 collision facts 的比较
-范围。因此，如果无关动态事实在每个 `C1` 与 `C2` 之间都持续超出公共容差，有界 handoff
+范围。因此，如果无关动态事实在每次原始规划 capture 与最终封存之间都持续超出公共容差，有界重新规划
 循环会耗尽且不会提交控制。选择性 `scene.geometry@2` 读取能降低监视与 mesh 工作量，却不能
 签发 `PlanningSubmissionHandle`，也不能替代该 authority 边界。真正按相关实体封闭的 handoff
 需要 FastSim 增加 authority 契约，Mission 不能自行绕过。
@@ -134,7 +125,7 @@ FastSim `0.1.0a20` 的 strict revalidation 会比较完整 publication；
 `UniSolverSession` 在 run 终态幂等关闭。完整的 planning/debug、有界整轮重试与控制器
 收敛共用一个端到端 `motion_timeout_s`。
 
-每次规划尝试在 `C1` capture 之前把确定性 PNG 原子写入：
+每次规划尝试在最终 authority seal 之前把确定性 PNG 原子写入：
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`。
 写完后立即发布 `mission.navigation.debug.attempt`，其中 `final: false`；即使该尝试随后
 stale 或被拒绝，事件与文件也不会被下一次尝试覆盖。提交成功后，
@@ -153,8 +144,10 @@ width 与 height，可据此把 raster 与 world 坐标对齐比较。debug 生�
 python -m pip install -e '.[navigation]'
 ```
 
-该 extra 要求 `fastsim-navigation>=0.1.3,<0.2`。0.1.3 是原生 Hybrid A* binding 在本地
-可验证的最低版本。backend 还提供独立的 `CollisionChecker.validate_path`；该 solver
+该 extra 要求 `fastsim-navigation>=0.1.5,<0.2` 和 `ruckig>=0.15.3,<0.16`。
+Ruckig 仅使用离线本地点到点计算，不使用 cloud waypoint API。Navigation 0.1.5 提供
+解析曲线段与插值碰撞包络；缺少曲线证据时直接失败，不把圆弧降级成折线。
+backend 还提供独立的 `CollisionChecker.validate_path`；该 solver
 能力与 FastSim 标准 capture revalidation 相互独立。
 
 backend 生命周期是显式的。构造过程只执行轻量工作，`build()` 加载原生

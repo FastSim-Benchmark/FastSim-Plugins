@@ -75,6 +75,28 @@ config_schema:
       type: number
       exclusiveMinimum: 0
       maximum: 3600
+    trajectory_limits:
+      type: object
+      additionalProperties:
+        type: object
+        required: [joints]
+        properties:
+          max_samples: {type: integer, minimum: 2, maximum: 4096}
+          joints:
+            type: object
+            additionalProperties:
+              type: object
+              required: [position_unit, max_velocity, max_acceleration, max_jerk, stationary_velocity_tolerance]
+              properties:
+                position_unit: {type: string, enum: [m, rad]}
+                max_velocity: {type: number, exclusiveMinimum: 0}
+                max_acceleration: {type: number, exclusiveMinimum: 0}
+                max_jerk: {type: number, exclusiveMinimum: 0}
+                min_position: {type: number}
+                max_position: {type: number}
+                stationary_velocity_tolerance: {type: number, minimum: 0}
+              additionalProperties: false
+        additionalProperties: false
     solvers:
       type: object
       additionalProperties:
