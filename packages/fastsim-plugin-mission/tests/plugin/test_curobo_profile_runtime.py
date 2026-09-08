@@ -5,6 +5,7 @@ import copy
 import json
 import math
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -850,11 +851,54 @@ async def _configured_plugin(
         )
     }
     plugin._curobo_mesh_root = tmp_path / "meshes"
-    plugin._curobo_artifact_root = tmp_path / "artifacts"
     plugin._entity_scales = NavigationEntityScales({"robots.arm": 1.0})
     plugin._events = _Events()
     plugin._visualization = _Visualization()
     return plugin, target, lease, service, solver
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_profiled_alignment_observation_needs_no_filesystem_and_preserves_gate(
+    monkeypatch, tmp_path, accepted,
+):
+    async def scenario():
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        if not accepted:
+            solver.root_pose = replace(solver.root_pose, position_m=(100.0, 0.0, 0.0))
+        original_observe = plugin._observe_curobo_alignment
+        reports = []
+
+        def forbidden_filesystem(*_args, **_kwargs):
+            pytest.fail("alignment observation must not create offline collision artifacts")
+
+        async def observe(profile, sample, report, render):
+            reports.append(report)
+            with monkeypatch.context() as filesystem:
+                filesystem.setattr(Path, "mkdir", forbidden_filesystem)
+                filesystem.setattr(Path, "open", forbidden_filesystem)
+                await original_observe(profile, sample, report, render)
+
+        monkeypatch.setattr(plugin, "_observe_curobo_alignment", observe)
+        motion = JointMotion(
+            "observe-without-export", MotionKind.JOINTS, "arm",
+            dict(zip(target.joint_ids, target.positions, strict=True)),
+            solver_profile="left_curobo",
+        )
+        if accepted:
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+            assert len(solver.requests) == 1
+            assert plugin._visualization.cleared_groups
+        else:
+            with pytest.raises(mission_module.PluginContractError, match="fixed acceptance thresholds"):
+                await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+            assert not solver.requests
+            assert plugin._visualization.primitives
+        assert len(reports) == 1 and reports[0].accepted is accepted
+        assert len(plugin._visualization.metrics) == 1
+        assert lease.closed
+        assert all(topic != "mission.curobo.alignment.artifact" for topic, _ in plugin._events.events)
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("velocity", [-0.0011, 0.0011])
@@ -1396,7 +1440,6 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
         assert topics == [
             "mission.curobo.locked_state.verified",
             "mission.curobo.alignment.sample",
-            "mission.curobo.alignment.artifact",
             "mission.curobo.alignment.alarm",
             "mission.capture.completed",
             "mission.curobo.capture.completed",
@@ -1410,18 +1453,6 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
         assert sample_payload["admitted_obstacle_count"] == 0
         assert sample_payload["excluded_obstacle_count"] == 0
         assert sample_payload["obstacle_id_sample_truncated"] is False
-        artifact_payload = plugin._events.events[2][1]
-        assert artifact_payload["source"] == "curobo-loaded-collision-checker"
-        assert artifact_payload["complete"] is True
-        assert artifact_payload["object_count"] == 0
-        assert artifact_payload["vertex_count"] == 0
-        assert artifact_payload["triangle_count"] == 0
-        assert artifact_payload["curobo_obstacle_content_sha256"] == sample_payload["curobo_obstacle_content_sha256"]
-        assert artifact_payload["surface_asset"]["complete"] is True
-        assert artifact_payload["public_live_overlay"] == {
-            "role": "diagnostics_only",
-            "complete_numeric_authority": False,
-        }
         capture_payload = plugin._events.events[-1][1]
         assert capture_payload["schema_version"] == "fastsim-mission-curobo-capture/5"
         assert capture_payload["collision_policy"] == {
@@ -1800,7 +1831,6 @@ def test_profiled_arm_solver_failure_is_fail_closed_and_closes_capture(monkeypat
         assert [topic for topic, _ in plugin._events.events] == [
             "mission.curobo.locked_state.verified",
             "mission.curobo.alignment.sample",
-            "mission.curobo.alignment.artifact",
             "mission.curobo.alignment.alarm",
         ]
 
@@ -2109,7 +2139,6 @@ def test_profiled_arm_non_same_state_is_revalidated_and_submitted_with_sealed_au
         assert [topic for topic, _ in plugin._events.events] == [
             "mission.curobo.locked_state.verified",
             "mission.curobo.alignment.sample",
-            "mission.curobo.alignment.artifact",
             "mission.curobo.alignment.alarm",
             "mission.capture.completed",
             "mission.curobo.capture.completed",
@@ -2928,7 +2957,6 @@ def test_profiled_arm_rejects_solver_trajectory_with_a_base_axis(monkeypatch, tm
         assert [topic for topic, _ in plugin._events.events] == [
             "mission.curobo.locked_state.verified",
             "mission.curobo.alignment.sample",
-            "mission.curobo.alignment.artifact",
             "mission.curobo.alignment.alarm",
         ]
 

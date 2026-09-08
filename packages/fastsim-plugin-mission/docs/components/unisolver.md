@@ -221,15 +221,12 @@ are no longer drawn. Each sample is also reported in the
 `mission.curobo.alignment` metric series. The transition-only alarm rejects
 immediately and reports recovery only after three consecutive accepted samples.
 
-After the private adapter freezes loaded-checker facts into Mission-owned
-projections, Mission also writes a one-shot
-`mission.curobo.alignment.artifact`. Its atomically published directory contains
-a complete binary PLY (float64 world vertices, exact triangle indices, and a
-per-face object index), an object/range manifest, and a deterministic filled
-surface PNG. The manifest records both source-asset `mesh_sha256` and recomputed
-world-projection `content_sha256` values. The event, manifest, PLY, preview, and
-alignment report share the `curobo-loaded-collision-checker` source and the same
-aggregate obstacle-content digest.
+The private adapter freezes loaded-checker facts into Mission-owned in-memory
+projections for alignment and live visualization. Mission does not write offline
+collision PLY files, object/range manifests, or filled-surface PNG previews, and
+no longer emits `mission.curobo.alignment.artifact`. Observers use the retained
+alignment sample, content digest, metrics, alarms, and live entity overlay;
+planning no longer waits for collision artifact serialization or disk writes.
 
 FastSim's public composed-Stage collision capture and the world passed to cuRobo
 are complete indexed triangle surfaces, not line meshes. Final geometry evidence
@@ -240,8 +237,8 @@ collision spheres instance one shared unit-sphere resource at their loaded
 centres and radii. The conservative `world_filter_radius` bound retains an
 object whenever the closed filter region overlaps its bound; an object fully
 outside that bound enters neither the loaded checker, numeric surface gate, nor
-the entity overlay. Offline acceptance still validates oriented triangle-surface
-content digests over the complete PLY and uses the artifact's filled-surface PNG.
+the entity overlay. Numeric acceptance remains in memory and validates the
+loaded geometry before planning.
 
 An accepted same-state Joint/Pose Motion still calls the real cuRobo v2 planner;
 every returned waypoint must remain at the captured state. Mission then records

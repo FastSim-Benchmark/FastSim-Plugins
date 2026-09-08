@@ -158,10 +158,6 @@ from .blueprint.control import ControlIdentity, MissionControlServer
 from .blueprint.model import BlueprintNode, CompiledBlueprint, thaw_value
 from .blueprint.runtime import BlueprintExecutionError, BlueprintRuntime
 from .blueprint.settings import BlueprintSettings
-from .curobo_artifacts import (
-    CuroboCollisionArtifactEvidence,
-    write_curobo_collision_artifact,
-)
 from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
 from .evaluation import EvaluationProgram
 from .evaluation_wait import SceneQueryEvaluationPort
@@ -1154,7 +1150,6 @@ class MissionPlugin:
         self._curobo_mesh_store: DirectoryMeshArtifactStore | None = None
         self._curobo_resource_mesh_cache = _ResourceMeshCache()
         self._curobo_projection_cache = _GeometryProjectionCache()
-        self._curobo_artifact_root: Path | None = None
         self._curobo_alignment_alarms: dict[str, AlignmentAlarm] = {}
         self._curobo_alignment_hook: Callable[
             [str, AlignmentSample, AlignmentReport, AlignmentRenderData],
@@ -1510,7 +1505,6 @@ class MissionPlugin:
         if curobo_arm_profiles:
             run_token = hashlib.sha256(context.run_id.encode("utf-8")).hexdigest()[:16]
             self._curobo_mesh_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-mesh" / run_token
-            self._curobo_artifact_root = Path(tempfile.gettempdir()).resolve() / "fastsim-curobo-artifacts" / run_token
         try:
             configured_fluid_claim_keys = _claim_configured_fluid_emitters(
                 self,
@@ -6686,16 +6680,6 @@ class MissionPlugin:
         render: AlignmentRenderData,
     ) -> None:
         self._curobo_alignment_hook(solver_profile, sample, report, render)
-        artifact_root = self._curobo_artifact_root
-        if artifact_root is None:
-            raise PluginContractError("profiled cuRobo alignment artifact root is unavailable")
-        artifact = await self._run_retained_thread(
-            f"curobo-artifact:{sample.sample_id}",
-            write_curobo_collision_artifact,
-            sample,
-            artifact_root,
-        )
-        self._publish_curobo_collision_artifact(solver_profile, artifact)
         visualization = self._visualization
         if visualization is None:
             raise PluginContractError("profiled cuRobo alignment requires the public visualization service")
@@ -6822,55 +6806,6 @@ class MissionPlugin:
                     )
                     if layer is not None
                 ),
-            },
-        )
-
-    def _publish_curobo_collision_artifact(
-        self,
-        solver_profile: str,
-        artifact: CuroboCollisionArtifactEvidence,
-    ) -> None:
-        self._publish(
-            "mission.curobo.alignment.artifact",
-            {
-                "schema_version": "fastsim-mission-curobo-collision-artifact-event/1",
-                "source": artifact.source,
-                "scale_baked": True,
-                "complete": True,
-                "solver_profile": solver_profile,
-                "sample_id": artifact.sample_id,
-                "world_frame_id": artifact.world_frame_id,
-                "artifact_directory": artifact.artifact_directory,
-                "curobo_obstacle_content_sha256": artifact.obstacle_content_sha256,
-                "object_count": artifact.object_count,
-                "vertex_count": artifact.vertex_count,
-                "triangle_count": artifact.triangle_count,
-                "surface_asset": {
-                    "role": "complete_numeric_authority",
-                    "format": "binary_little_endian_ply",
-                    "path": artifact.surface_path,
-                    "sha256": artifact.surface_sha256,
-                    "byte_size": artifact.surface_byte_size,
-                    "complete": True,
-                },
-                "filled_surface_preview": {
-                    "role": "human_readable_view",
-                    "path": artifact.preview_path,
-                    "sha256": artifact.preview_sha256,
-                    "byte_size": artifact.preview_byte_size,
-                    "width_px": artifact.preview_width_px,
-                    "height_px": artifact.preview_height_px,
-                    "numeric_authority": False,
-                },
-                "manifest": {
-                    "path": artifact.manifest_path,
-                    "sha256": artifact.manifest_sha256,
-                    "byte_size": artifact.manifest_byte_size,
-                },
-                "public_live_overlay": {
-                    "role": "diagnostics_only",
-                    "complete_numeric_authority": False,
-                },
             },
         )
 

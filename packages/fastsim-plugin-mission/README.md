@@ -531,11 +531,11 @@ collision spheres. It no longer draws mesh/sphere wireframes, root frames, or
 link-error segments. The closed `world_filter_radius` region retains an object
 whenever it overlaps the object's conservative bound; objects fully outside that
 bound enter neither the loaded checker, numeric validation, nor the entity overlay.
-Mission separately atomically publishes a complete binary PLY,
-object manifest, and filled PNG from the loaded collision checker. The observer
-streams every PLY vertex and face, recomputes oriented triangle-surface object
-and aggregate content digests, and uses that filled PNG for acceptance; raw PLY
-topology remains diagnostic.
+Alignment uses the in-memory loaded-checker facts and fixed numeric gates.
+Mission retains the sample events, content digests, metrics, alarms, and live
+entity overlay. It does not export offline collision PLY files, object manifests,
+or preview PNGs, and no longer emits `mission.curobo.alignment.artifact`.
+Planning proceeds after the alignment observation without an offline export stage.
 
 An accepted same-state request still invokes the real cuRobo v2 planner;
 Mission verifies that every returned waypoint remains at the captured state and

@@ -410,10 +410,10 @@ resource-backed mesh instance 显示 admitted 碰撞体，并以共享 unit-sphe
 实例化机器人和 attached payload 的实际 collision sphere；不再绘制 mesh/球线框、
 root 坐标轴或 link-error 线段。`world_filter_radius` 的闭区间与对象保守 bound 有交集时
 保留对象；完全位于 bound 外的对象不会进入 loaded checker、数值校验或实体 overlay。
-Mission 另行从 loaded collision checker 原子发布完整 binary PLY、object manifest 和填充 PNG。
-observer 流式读取每个 PLY 顶点与面、重算 oriented triangle-surface 的
-object/集合 content digest，并以该填充 PNG 作为验收图；raw PLY topology 只用于
-diagnostics。
+alignment 使用内存中的 loaded-checker facts 和固定数值 gate。Mission 保留 sample
+事件、content digest、metric、alarm 和实时实体 overlay；不再导出离线碰撞 PLY、
+object manifest 或预览 PNG，也不再发布 `mission.curobo.alignment.artifact`。
+alignment observation 完成后即可进入规划，不再经过离线导出阶段。
 
 同状态请求通过 gate 后仍会真实调用 cuRobo v2 planner；Mission 校验返回的每个
 waypoint 都保持 captured state，并在不提交控制的情况下记录成功。对于非同状态 cspace

@@ -174,20 +174,19 @@ checker 中 admitted 的碰撞体、机器人 collision sphere 与 attached-payl
 `mission.curobo.alignment` metric series。仅在状态转换时触发的 alarm 会在首次拒绝时
 立即报告，并仅在连续三个 sample 被接纳后报告恢复。
 
-私有 adapter 将 loaded-checker fact 冻结为 Mission projection 后，Mission 还会一次性写出
-`mission.curobo.alignment.artifact`。原子发布的目录包含：完整 binary PLY（float64 world
-顶点、精确三角索引和每个面的 object index）、对象/range manifest，以及确定性的填充
-surface PNG。manifest 同时记录 source asset 的 `mesh_sha256` 与重新计算的 world
-projection `content_sha256`。event、manifest、PLY、preview 与 alignment report 均绑定
-`curobo-loaded-collision-checker` source 和同一个 obstacle-content 集合摘要。
+私有 adapter 将 loaded-checker fact 冻结为 Mission 内存中的 projection，供 alignment
+和实时可视化使用。Mission 不再写出离线碰撞 PLY、object/range manifest 或填充 surface
+PNG 预览，也不再发布 `mission.curobo.alignment.artifact`。observer 使用保留的 alignment
+sample、content digest、metric、alarm 和实时实体 overlay；规划不再等待碰撞产物的
+序列化或磁盘写入。
 
 FastSim 公开 composed-Stage collision capture 几何与送入 cuRobo 的 world 都是完整的
 索引三角 surface，不是线 mesh。最终几何证据从实际 loaded collision checker 回读，
 不是用 materializer 输入重建。公共 debug 传输使用 resource-backed mesh instances：
 碰撞体按实际 world-space triangle surface 显示，碰撞球使用共享 unit-sphere resource 加
 位置和半径实例化。`world_filter_radius` 的保守 bound 与闭区间相交即保留对象；完全位于
-bound 外的对象不进入 loaded checker、数值 surface gate 或实体 overlay。离线验收仍会对
-完整 PLY 验证 oriented triangle-surface content digest，并使用 artifact 中的填充 surface PNG。
+bound 外的对象不进入 loaded checker、数值 surface gate 或实体 overlay。数值验收仍在
+内存中完成，并在规划前核验实际加载的几何。
 
 通过 gate 的同状态 Joint/Pose Motion 仍会真实调用 cuRobo v2 planner；返回的每个
 waypoint 都必须保持 captured state。随后 Mission 在不提交 control chunk 的情况下记录
