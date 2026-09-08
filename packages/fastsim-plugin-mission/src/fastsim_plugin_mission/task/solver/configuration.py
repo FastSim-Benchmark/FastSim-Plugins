@@ -16,6 +16,7 @@ from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation.config im
     FastSimNavigationConfig,
 )
 from fastsim_plugin_mission.task.unisolver.backends.lula.config import LulaConfig
+from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
 
 def _mapping(value: object, path: str) -> dict[str, object]:
@@ -57,6 +58,7 @@ def _backend_config(backend: str, value: object, path: str) -> object:
         "curobo": CuroboConfig,
         "fastsim_navigation": FastSimNavigationConfig,
         "lula": LulaConfig,
+        "wholebody_qp": WholeBodyQPConfig,
     }
     config_type = config_types.get(backend)
     if config_type is None:
@@ -64,6 +66,7 @@ def _backend_config(backend: str, value: object, path: str) -> object:
         raise ConfigurationError(path, f"unsupported backend {backend!r}; expected one of: {supported}")
     allowed = frozenset(field.name for field in fields(config_type))
     required = {
+        "wholebody_qp": frozenset({"urdf_path", "tool_frame", "reference_link"}),
         "curobo": frozenset({"robot_config"}),
         "fastsim_navigation": frozenset(),
         "lula": frozenset(
@@ -96,7 +99,7 @@ def decode_solver_configuration(value: object) -> TaskSolverConfiguration:
             role = TaskSolverRole(role_text)
         except ValueError as error:
             raise ConfigurationError(
-                f"{path}.role", "expected 'arm' or 'navigation'"
+                f"{path}.role", "expected 'arm', 'wholebody' or 'navigation'"
             ) from error
         if backend == "fastsim_navigation" and role is not TaskSolverRole.NAVIGATION:
             raise ConfigurationError(
@@ -106,6 +109,8 @@ def decode_solver_configuration(value: object) -> TaskSolverConfiguration:
             raise ConfigurationError(
                 f"{path}.role", f"{backend} requires role 'arm'"
             )
+        if (backend == "wholebody_qp") != (role is TaskSolverRole.WHOLEBODY):
+            raise ConfigurationError(f"{path}.role", "wholebody_qp requires role 'wholebody'")
         solvers.append(
             TaskSolverBackend(
                 key=key,

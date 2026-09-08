@@ -20,6 +20,7 @@
 - [Blueprint 原生验收](design/blueprint-native-acceptance.zh-CN.md)
 - [Blueprint v2 集成与原生验收](design/blueprint-v2-acceptance.zh-CN.md)
 - [PosePathMotion](reference/pose-path-motion.zh-CN.md)
+- [RevoluteDoorMotion](reference/revolute-door-motion.zh-CN.md)
 - [cuRobo V2 MPC 调研](reference/curobo-v2-mpc.zh-CN.md)
 
 ## 目录结构

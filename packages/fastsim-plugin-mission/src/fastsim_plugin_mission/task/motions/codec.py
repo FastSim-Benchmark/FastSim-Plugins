@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, fields
+
 from fastsim_plugin_mission.task.config._validation import (
     as_enum,
     as_finite_float,
     as_mapping,
     as_non_empty_string,
+    as_sequence,
     child_path,
     reject_unknown_fields,
     require_fields,
@@ -20,6 +23,7 @@ from fastsim_plugin_mission.task.motions.axis_hold import decode_axis_hold, enco
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
+    DoorContact,
     FluidMotion,
     JointMotion,
     MotionConfig,
@@ -29,6 +33,8 @@ from fastsim_plugin_mission.task.motions.models import (
     PhysicalAttachmentMotion,
     PoseMotion,
     PosePathMotion,
+    RevoluteDoorMotion,
+    RevoluteDoorTarget,
 )
 from fastsim_plugin_mission.task.pose.codec import decode_target, encode_target
 
@@ -55,6 +61,33 @@ def _decode_navigation_pose(value: object, path: str) -> NavigationPose:
     )
 
 
+def _decode_door_target(value: object, path: str) -> RevoluteDoorTarget:
+    mapping = as_mapping(value, path)
+    reject_unknown_fields(mapping, {field.name for field in fields(RevoluteDoorTarget)}, path)
+    require_fields(mapping, {"object", "joint", "target_angle_rad"}, path)
+    return RevoluteDoorTarget(
+        object=as_non_empty_string(mapping["object"], child_path(path, "object")),
+        joint=as_non_empty_string(mapping["joint"], child_path(path, "joint")),
+        target_angle_rad=as_finite_float(mapping["target_angle_rad"], child_path(path, "target_angle_rad")),
+    )
+
+
+
+def _decode_door_contact(value: object, path: str) -> DoorContact:
+    mapping = as_mapping(value, path)
+    allowed = {field.name for field in fields(DoorContact)}
+    reject_unknown_fields(mapping, allowed, path)
+    require_fields(mapping, allowed, path)
+    return DoorContact(
+        geometry=as_non_empty_string(mapping["geometry"], child_path(path, "geometry")),
+        robot_frames=tuple(
+            as_non_empty_string(item, child_path(child_path(path, "robot_frames"), index))
+            for index, item in enumerate(as_sequence(mapping["robot_frames"], child_path(path, "robot_frames")))
+        ),
+    )
+
+
+
 def decode_motion(value: object, path: str) -> MotionConfig:
     mapping = as_mapping(value, path)
     require_fields(mapping, {"name", "kind"}, path)
@@ -65,6 +98,25 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         solver_profile = as_non_empty_string(mapping["solver_profile"], child_path(path, "solver_profile"))
 
     try:
+        if motion_kind is MotionKind.REVOLUTE_DOOR:
+            allowed = {field.name for field in fields(RevoluteDoorMotion)}
+            required = {"name", "kind", "arm", "solver_profile", "door", "contact"}
+            reject_unknown_fields(mapping, allowed, path)
+            require_fields(mapping, required, path)
+            secondary = None
+            if "secondary_ee" in mapping:
+                assist_path = child_path(path, "secondary_ee")
+                secondary = decode_target(mapping["secondary_ee"], assist_path)
+            assert solver_profile is not None
+            return RevoluteDoorMotion(
+                name=name,
+                kind=motion_kind,
+                arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
+                solver_profile=solver_profile,
+                door=_decode_door_target(mapping["door"], child_path(path, "door")),
+                contact=_decode_door_contact(mapping["contact"], child_path(path, "contact")),
+                secondary_ee=secondary,
+            )
         if motion_kind is MotionKind.POSE_PATH:
             optional = {
                 "position_tolerance_m", "orientation_tolerance_rad",
@@ -205,6 +257,14 @@ def decode_motion_slot(name: str, value: object, path: str) -> MotionConfig:
 
 
 def encode_motion(value: MotionConfig) -> dict[str, object]:
+    if isinstance(value, RevoluteDoorMotion):
+        door = asdict(value)
+        door["kind"] = value.kind.value
+        if value.secondary_ee is None:
+            del door["secondary_ee"]
+        else:
+            door["secondary_ee"] = encode_target(value.secondary_ee)
+        return door
     if isinstance(value, (PoseMotion, PosePathMotion)):
         result: dict[str, object] = {
             "name": value.name,

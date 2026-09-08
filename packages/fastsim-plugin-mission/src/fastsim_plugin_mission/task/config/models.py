@@ -41,10 +41,12 @@ class ActionConfig:
             NavigationMotion,
             PhysicalAttachmentMotion,
             PoseMotion,
+            RevoluteDoorMotion,
         )
 
         motion_types = (
             PoseMotion,
+            RevoluteDoorMotion,
             JointMotion,
             NavigationMotion,
             FluidMotion,

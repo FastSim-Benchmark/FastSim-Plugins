@@ -4,6 +4,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+`RevoluteDoorMotion` uses the `move` Action slot and a `wholebody_qp` solver.
+It captures the initial EE position, preserves hinge-relative inclination,
+and completes from the measured door angle. An optional second EE uses the
+shared PoseTarget contract. See the [door Motion reference](docs/reference/revolute-door-motion.md).
+
 Mission Blueprint includes a versioned YAML compiler, structured scheduler,
 metric evaluation, a public-service execution adapter and a separately built
 [graphical editor](editor/README.md). The editor supports authoring, offline

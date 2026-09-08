@@ -456,6 +456,26 @@ class _GraphCompiler:
                 raise _error(
                     "BINDING_AUTHORITY_CHANGE", item_path, "bindings cannot change capability or resource selectors"
                 )
+            action = cast(Mapping[str, object], node.config.get("action", {}))
+            motions = cast(Mapping[str, object], action.get("motions", {}))
+            if len(parts) >= 3 and parts[0] == "motions" and type(parts[1]) is str:
+                motion = motions.get(parts[1], {})
+                selectors = (
+                    ("door", "joint"),
+                    ("contact", "geometry"),
+                    ("contact", "robot_frames"),
+                    ("grasp", "link"),
+                )
+                if (
+                    isinstance(motion, Mapping)
+                    and motion.get("kind") == "revolute_door"
+                    and any(parts[2:4] == selector for selector in selectors)
+                ):
+                    raise _error(
+                        "BINDING_AUTHORITY_CHANGE",
+                        item_path,
+                        "door contact and joint selectors are frozen at admission",
+                    )
             if any(parts[: len(prior)] == prior or prior[: len(parts)] == parts for prior in seen):
                 raise _error("BINDING_PATH_OVERLAP", item_path, "binding paths cannot duplicate or overlap")
             seen.append(parts)

@@ -4,6 +4,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+`RevoluteDoorMotion` 在 `move` Action 槽中使用 `wholebody_qp` 求解器。
+它自动捕获初始 EE 位置、保持相对门轴的倾斜，并根据门实测角度判定完成。
+可选第二 EE 复用 PoseTarget；见[门 Motion 参考](docs/reference/revolute-door-motion.zh-CN.md)。
+
 Mission Blueprint 包含版本化 YAML 编译器、结构化调度器、指标评测、公开服务
 执行适配器，以及独立构建的[图形编辑器](editor/README.zh-CN.md)。编辑器支持
 作者编辑、离线校验、条件保存、已有 Mission 执行的调试与本地历史报告查看，不启动新 Run 或恢复

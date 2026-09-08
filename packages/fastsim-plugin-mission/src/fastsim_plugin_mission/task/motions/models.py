@@ -21,6 +21,7 @@ from fastsim_plugin_mission.task.pose.models import PoseFrame, PoseSource, PoseT
 
 class MotionKind(StrEnum):
     POSE = "pose"
+    REVOLUTE_DOOR = "revolute_door"
     POSE_PATH = "pose_path"
     JOINTS = "joints"
     NAVIGATION = "navigation"
@@ -269,7 +270,84 @@ class CuroboAttachmentMotion:
         _validate_name(self.object, "cuRobo attachment object")
 
 
+@dataclass(frozen=True, slots=True)
+class RevoluteDoorTarget:
+    """Physical door joint and its measured-angle completion target."""
+
+    object: str
+    joint: str
+    target_angle_rad: float
+
+    def __post_init__(self) -> None:
+        _validate_name(self.object, "door.object")
+        _validate_name(self.joint, "door.joint")
+        for name in ("target_angle_rad",):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"door.{name} must be finite")
+
+
+@dataclass(frozen=True, slots=True)
+class DoorContact:
+    """Exempt only these robot frames against this one collision geometry."""
+
+    geometry: str
+    robot_frames: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _validate_name(self.geometry, "contact.geometry")
+        if not isinstance(self.robot_frames, (tuple, list)):
+            raise TypeError("contact.robot_frames must be a sequence of frame names")
+        frames = tuple(self.robot_frames)
+        for frame in frames:
+            _validate_name(frame, "contact.robot_frames item")
+        if not frames or len(frames) != len(set(frames)):
+            raise ValueError("contact.robot_frames must be nonempty and unique")
+        object.__setattr__(self, "robot_frames", frames)
+
+
+@dataclass(frozen=True, slots=True)
+class RevoluteDoorMotion:
+    """Track an established door grasp with one QP and measured completion.
+
+    ``arm`` selects the whole-body control group. The initial EE position supplies
+    the door-relative reference; geometry selects only the permitted contact pairs.
+    No physical attachment or door actuator command is created.
+    """
+
+    name: str
+    kind: MotionKind
+    arm: str
+    solver_profile: str
+    door: RevoluteDoorTarget
+    contact: DoorContact
+    secondary_ee: PoseTarget | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind is not MotionKind.REVOLUTE_DOOR:
+            raise ValueError("RevoluteDoorMotion kind must be 'revolute_door'")
+        for name in ("name", "arm", "solver_profile"):
+            _validate_name(getattr(self, name), name)
+        for name, expected in (
+            ("door", RevoluteDoorTarget), ("contact", DoorContact),
+        ):
+            if not isinstance(getattr(self, name), expected):
+                raise TypeError(f"{name} must be a {expected.__name__}")
+        if self.secondary_ee is not None and not isinstance(self.secondary_ee, PoseTarget):
+            raise TypeError("secondary_ee must be a PoseTarget")
+
+
+
 MotionConfig: TypeAlias = (
-    PoseMotion | PosePathMotion | JointMotion | NavigationMotion | FluidMotion
+    PoseMotion | PosePathMotion | RevoluteDoorMotion | JointMotion | NavigationMotion | FluidMotion
     | PhysicalAttachmentMotion | CuroboAttachmentMotion
 )
+
+
+def motion_pose_target(motion: MotionConfig) -> PoseTarget | None:
+    """Return the pose source admitted and resolved for this Motion, if any."""
+    if isinstance(motion, PoseMotion):
+        return motion.target
+    if isinstance(motion, RevoluteDoorMotion):
+        return motion.secondary_ee
+    return None

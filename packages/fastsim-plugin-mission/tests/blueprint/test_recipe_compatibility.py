@@ -14,7 +14,7 @@ from fastsim_plugin_mission_test_support.graphs import task_graph
 
 from fastsim_plugin_mission.blueprint.admission import StandaloneMotionUnit, admit_blueprint
 from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
-from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
+from fastsim_plugin_mission.blueprint.model import BlueprintCompileError, thaw_value
 from fastsim_plugin_mission.task.actions import ACTION_DEFINITIONS, authored_motion_slots
 from fastsim_plugin_mission.task.config import ActionType, TaskConfig, admit_task, task_from_dict, task_to_dict
 from fastsim_plugin_mission.task.errors import ConfigurationError
@@ -27,6 +27,7 @@ from fastsim_plugin_mission.task.motions import (
     PhysicalAttachmentMotion,
     PoseMotion,
     PosePathMotion,
+    RevoluteDoorMotion,
 )
 from fastsim_plugin_mission.task.motions.codec import decode_motion_slot, encode_motion_slot
 from fastsim_plugin_mission.task.result import Err, Ok
@@ -35,6 +36,7 @@ from ..actions.test_definitions import VALID_ACTIONS, c, e
 from ..config.test_fill_schema import _configured_fluid_motion, _overlay_fluid_motion
 from ..motions.test_models_and_codec import complete_document
 from ..task.test_pose_path_motion import document as pose_path_document
+from ..task.test_revolute_door_motion import document as door_document
 
 
 def _graph(node):
@@ -93,6 +95,9 @@ def _motion_cases():
         terminal_joint_velocity_tolerance=0.012, max_steps=27,
     )
     motions[MotionKind.POSE_PATH] = path
+    door = door_document()
+    del door["name"]
+    motions[MotionKind.REVOLUTE_DOOR] = door
     motions[MotionKind.FLUID] = _configured_fluid_motion()
     cases = {kind.value: body for kind, body in motions.items()}
     cases["fluid_overlay"] = _overlay_fluid_motion()
@@ -108,6 +113,7 @@ MOTION_CASES = _motion_cases()
 MOTION_TYPES = {
     MotionKind.POSE: PoseMotion,
     MotionKind.POSE_PATH: PosePathMotion,
+    MotionKind.REVOLUTE_DOOR: RevoluteDoorMotion,
     MotionKind.JOINTS: JointMotion,
     MotionKind.NAVIGATION: NavigationMotion,
     MotionKind.FLUID: FluidMotion,
@@ -243,6 +249,8 @@ def test_every_motion_keeps_bad_parameter_rejections_at_the_blueprint_boundary(k
         body["target"]["trans"][0]["name"] = "wrong_to_ee"
     elif kind is MotionKind.POSE_PATH:
         body["max_steps"] = 0
+    elif kind is MotionKind.REVOLUTE_DOOR:
+        body["door"]["target_angle_rad"] = True
     elif kind is MotionKind.JOINTS:
         body["joints"][next(iter(body["joints"]))] = True
     elif kind is MotionKind.NAVIGATION:
@@ -270,3 +278,43 @@ def test_pose_path_is_standalone_and_does_not_silently_replace_an_existing_pose_
     _original, authored = _action_case(ActionType.MOVE)
     authored["motions"]["move"] = deepcopy(MOTION_CASES["pose_path"])
     _assert_action_rejection(authored)
+
+
+def test_move_explicitly_accepts_revolute_door():
+    _original, authored = _action_case(ActionType.MOVE)
+    authored["motions"]["move"] = deepcopy(MOTION_CASES["revolute_door"])
+    assert isinstance(_legacy_action(authored), Ok)
+    admit_blueprint(compile_blueprint(_graph({"kind": "action", "action": authored})))
+
+
+@pytest.mark.parametrize("selector", [
+    ["door", "object"], ["door", "joint"], ["contact", "geometry"],
+    ["contact", "robot_frames", 0], ["secondary_ee", "name"],
+])
+def test_grouped_door_bindings_cannot_change_resources_or_contact_permissions(selector):
+    _original, authored = _action_case(ActionType.MOVE)
+    motion = deepcopy(MOTION_CASES["revolute_door"])
+    from ..task.test_revolute_door_motion import secondary_document
+
+    motion["secondary_ee"] = secondary_document()
+    authored["motions"]["move"] = motion
+    graph = _graph({"kind": "action", "action": authored, "bindings": [
+        {"path": ["motions", "move", *selector], "type": "string", "value": "another"},
+    ]})
+    with pytest.raises(BlueprintCompileError) as caught:
+        compile_blueprint(graph)
+    assert caught.value.code == "BINDING_AUTHORITY_CHANGE"
+
+
+def test_grouped_door_numeric_goal_can_be_bound_and_revalidated():
+    _original, authored = _action_case(ActionType.MOVE)
+    authored["motions"]["move"] = deepcopy(MOTION_CASES["revolute_door"])
+    graph = _graph({"kind": "action", "action": authored, "bindings": [
+        {"path": ["motions", "move", "door", "target_angle_rad"], "type": "number", "value": -0.3},
+    ]})
+    compiled = compile_blueprint(graph)
+    admitted = admit_blueprint(compiled)
+    config = thaw_value(compiled.nodes["node_entry"].config)
+    config["action"]["motions"]["move"]["door"]["target_angle_rad"] = -0.3
+    motion = admitted.for_node((), "node_entry", config)[0].unit.motion_list[0]
+    assert isinstance(motion, RevoluteDoorMotion) and motion.door.target_angle_rad == -0.3

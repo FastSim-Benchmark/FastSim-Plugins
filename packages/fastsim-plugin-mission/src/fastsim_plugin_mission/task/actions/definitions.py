@@ -15,6 +15,7 @@ from fastsim_plugin_mission.task.motions.models import (
     MotionConfig,
     MotionKind,
     PoseMotion,
+    RevoluteDoorMotion,
 )
 
 
@@ -255,6 +256,8 @@ class ActionDefinition:
         step: RecipeStep,
         motion_path: str,
     ) -> None:
+        if isinstance(motion, RevoluteDoorMotion) and step.name == "move" and step.motion_kind is MotionKind.POSE:
+            return
         if motion.kind is not step.motion_kind:
             raise ConfigurationError(
                 f"{motion_path}.kind",
@@ -270,7 +273,7 @@ class ActionDefinition:
         arm_motions = tuple(
             motion
             for motion in action.motion_list
-            if isinstance(motion, (PoseMotion, JointMotion))
+            if isinstance(motion, (PoseMotion, RevoluteDoorMotion, JointMotion))
         )
         pose_motions = tuple(
             motion for motion in arm_motions if isinstance(motion, PoseMotion)

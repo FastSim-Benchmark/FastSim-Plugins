@@ -48,6 +48,7 @@ from fastsim_plugin_mission.task.unisolver.navigation import (
     NavigationPlanningContext,
     NavigationPlanRequest,
 )
+from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyBackend
 
 if TYPE_CHECKING:
     from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
@@ -60,6 +61,7 @@ if TYPE_CHECKING:
 
 
 class SolverRole(StrEnum):
+    WHOLEBODY = "wholebody"
     ARM = "arm"
     NAVIGATION = "navigation"
 
@@ -150,7 +152,7 @@ class _ManagedNavigationSolver(NavigationPathPlanner, Protocol):
     def close(self) -> Result[None, NavigationError]: ...
 
 
-ManagedSolver = _ManagedArmSolver | _ManagedNavigationSolver
+ManagedSolver = _ManagedArmSolver | _ManagedNavigationSolver | WholeBodyBackend
 
 
 class UniSolverSession:
@@ -526,6 +528,16 @@ class UniSolverSession:
                     )
                 )
             return Ok(facts)
+
+    def wholebody_backend(self, key: str) -> Result[WholeBodyBackend, SolverSessionError]:
+        """Return the optional velocity-QP contract, with session role validation."""
+        with self._lock:
+            result = self._prepared_backend(key, SolverRole.WHOLEBODY)
+            if isinstance(result, Err):
+                return result
+            if not isinstance(result.value, WholeBodyBackend):
+                return Err(_invalid_backend_error(self._spec_by_key[key]))
+            return Ok(result.value)
 
     def prepare(self) -> Result[None, SolverSessionError]:
         with self._lock:
@@ -1141,7 +1153,11 @@ def _validate_backend(
     spec: SolverSpec,
     backend: object,
 ) -> Result[ManagedSolver, SolverSessionError]:
-    if spec.role is SolverRole.ARM:
+    if spec.role is SolverRole.WHOLEBODY:
+        if not isinstance(backend, WholeBodyBackend):
+            return Err(_invalid_backend_error(spec))
+        capability = Capability.WHOLE_BODY_VELOCITY_QP
+    elif spec.role is SolverRole.ARM:
         if not isinstance(backend, _ManagedArmSolver):
             return Err(_invalid_backend_error(spec))
         capability = Capability.ARM_MOTION_PLANNING

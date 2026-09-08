@@ -21,7 +21,7 @@ from fastsim_plugin_mission.task.config.codec import task_from_dict
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
 from fastsim_plugin_mission.task.motions.codec import decode_motion_slot
-from fastsim_plugin_mission.task.motions.models import MotionConfig, PoseMotion
+from fastsim_plugin_mission.task.motions.models import MotionConfig, PoseMotion, RevoluteDoorMotion, motion_pose_target
 from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
@@ -162,15 +162,17 @@ def _rebind(entry: AdmittedExecutionUnit, node: BlueprintNode, config: Mapping[s
     frozen_sets = {pose_set.motion_name: pose_set for pose_set in entry.pose_sets}
     updated: list[AdmittedPoseSet] = []
     for motion in unit.motion_list:
-        if not isinstance(motion, PoseMotion):
+        if not isinstance(motion, (PoseMotion, RevoluteDoorMotion)) or motion_pose_target(motion) is None:
             continue
         original = original_motions[motion.name]
-        assert isinstance(original, PoseMotion)
-        if motion.target.pose.source is not PoseSource.INLINE:
-            if motion.target.pose != original.target.pose:
+        target = motion_pose_target(motion)
+        original_target = motion_pose_target(original)
+        assert target is not None and original_target is not None
+        if target.pose.source is not PoseSource.INLINE:
+            if target.pose != original_target.pose:
                 raise BlueprintCompileError(
                     "BINDING_AUTHORITY_CHANGE",
-                    f"{path}.motion.target",
+                    f"{path}.action.motions.{motion.name}",
                     "external pose source and target identity are frozen at admission",
                 )
             updated.append(frozen_sets[motion.name])

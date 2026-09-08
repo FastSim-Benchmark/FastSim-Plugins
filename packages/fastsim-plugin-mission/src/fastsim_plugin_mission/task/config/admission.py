@@ -17,7 +17,7 @@ from fastsim_plugin_mission.task.actions import validate_task
 from fastsim_plugin_mission.task.config.codec import load_task
 from fastsim_plugin_mission.task.config.models import TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
-from fastsim_plugin_mission.task.motions.models import PoseMotion
+from fastsim_plugin_mission.task.motions.models import PoseMotion, RevoluteDoorMotion, motion_pose_target
 from fastsim_plugin_mission.task.pose.codec import decode_pose_entry
 from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource
 from fastsim_plugin_mission.task.result import Err, Ok, Result
@@ -66,12 +66,12 @@ class AdmittedTask:
             (action.name, motion.name)
             for action in self.task.actions
             for motion in action.motion_list
-            if isinstance(motion, PoseMotion)
+            if motion_pose_target(motion) is not None
         }
         actual = {(item.action_name, item.motion_name) for item in self.pose_sets}
         if actual != expected:
             raise ValueError(
-                "AdmittedTask pose_sets must contain exactly one entry per PoseMotion"
+                "AdmittedTask pose_sets must contain exactly one entry per Motion pose target"
             )
         if len(actual) != len(self.pose_sets):
             raise ValueError("AdmittedTask pose_sets contains duplicate Motion keys")
@@ -167,21 +167,22 @@ def _entries_digest(entries: tuple[PoseEntry, ...]) -> str:
 
 
 def _admit_pose_motion(
-    motion: PoseMotion,
+    motion: PoseMotion | RevoluteDoorMotion,
     *,
     action_name: str,
     base_path: str | Path | None = None,
     remote_loader: RemotePoseLoader | None = None,
 ) -> AdmittedPoseSet:
-    """Freeze one PoseMotion independently of an Action recipe."""
+    """Freeze a Motion's shared PoseTarget independently of an Action recipe."""
 
-    if not isinstance(motion, PoseMotion):
-        raise AdmissionError("pose admission requires a PoseMotion")
+    target = motion_pose_target(motion)
+    if target is None:
+        raise AdmissionError("pose admission requires a Motion with a PoseTarget")
     if type(action_name) is not str or not action_name.strip():
         raise AdmissionError("pose admission requires a non-empty execution unit name")
     base = Path(base_path).resolve() if base_path is not None else None
     load_remote = remote_loader or _default_remote_loader
-    pose = motion.target.pose
+    pose = target.pose
     if pose.source is PoseSource.INLINE:
         assert isinstance(pose.data, tuple)
         entries = pose.data
@@ -223,7 +224,7 @@ def _admit_pose_motion(
 
 
 def admit_pose_motion(
-    motion: PoseMotion,
+    motion: PoseMotion | RevoluteDoorMotion,
     *,
     action_name: str,
     base_path: str | Path | None = None,
@@ -250,7 +251,7 @@ def _admit_task(
 
     for action in task.actions:
         for motion in action.motion_list:
-            if not isinstance(motion, PoseMotion):
+            if not isinstance(motion, (PoseMotion, RevoluteDoorMotion)) or motion_pose_target(motion) is None:
                 continue
             pose_sets.append(
                 _admit_pose_motion(

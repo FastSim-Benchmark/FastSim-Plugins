@@ -12,7 +12,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -131,7 +131,9 @@ from fastsim.runtime import (
     Freshness,
 )
 
+from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_transform
 from fastsim_plugin_mission.task.unisolver.arm.pose_path import PosePathExecution
+from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
 from ._contract import EVALUATION_PLUGIN_ID, PLUGIN_ID, PLUGIN_VERSION
 from ._fluid_overlay import (
@@ -200,8 +202,10 @@ from .task.motions import (
     PhysicalAttachmentMotion,
     PoseMotion,
     PosePathMotion,
+    RevoluteDoorMotion,
 )
-from .task.pose import PoseConfig, PoseEntry, PoseFrame, PoseTrans, evaluate_target_chain
+from .task.motions.models import motion_pose_target
+from .task.pose import PoseConfig, PoseEntry, PoseFrame, PoseTarget, PoseTrans, evaluate_target_chain
 from .task.result import Err as TaskErr
 from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
 from .task.unisolver import (
@@ -262,6 +266,7 @@ from .task.unisolver.backends.curobo.visualization import (
     publish_alignment_transition,
 )
 from .task.unisolver.core.math import rotate_vector
+from .task.unisolver.wholebody import WholeBodyState
 
 _CONFIGURED_FLUID_CLAIM_LOCK = threading.Lock()
 _CONFIGURED_FLUID_CLAIMS: WeakValueDictionary[tuple[str, str], object] = WeakValueDictionary()
@@ -1733,7 +1738,8 @@ class MissionPlugin:
                 profile = getattr(motion, "solver_profile", None)
                 if profile is None:
                     continue
-                role = TaskSolverRole.NAVIGATION if isinstance(motion, NavigationMotion) else TaskSolverRole.ARM
+                role = (TaskSolverRole.NAVIGATION if isinstance(motion, NavigationMotion)
+                        else TaskSolverRole.WHOLEBODY if isinstance(motion, RevoluteDoorMotion) else TaskSolverRole.ARM)
                 previous = roles.setdefault(profile, role)
                 if previous is not role:
                     raise PluginContractError(
@@ -1768,14 +1774,17 @@ class MissionPlugin:
                     and motion.hold_axis.object is not None
                 ):
                     aliases.add(motion.hold_axis.object)
-                if not isinstance(motion, PoseMotion):
+                if isinstance(motion, RevoluteDoorMotion):
+                    aliases.add(motion.door.object)
+                pose_target = motion_pose_target(motion)
+                if pose_target is None:
                     continue
-                pose_object = motion.target.pose.object
+                pose_object = pose_target.pose.object
                 if pose_object is not None:
                     aliases.add(pose_object)
                 aliases.update(
                     item.from_object
-                    for item in motion.target.trans
+                    for item in pose_target.trans
                     if item.from_object is not None
                 )
         return tuple(sorted(aliases))
@@ -2745,6 +2754,22 @@ class MissionPlugin:
         solver_by_key = {solver.key: solver for solver in self._solver_configuration.solvers}
         for action in _program_units(task):
             for motion in action.motion_list:
+                if isinstance(motion, RevoluteDoorMotion):
+                    wholebody = session.wholebody_backend(motion.solver_profile)
+                    if isinstance(wholebody, SolverErr):
+                        raise PluginContractError(wholebody.error.message)
+                    target = self._targets[action.robot, motion.arm]
+                    if set(wholebody.value.joint_names) != set(target.joint_ids):
+                        raise PluginContractError(
+                            "revolute_door requires one control group covering every independent QP joint"
+                        )
+                    wholebody_spec = solver_by_key[motion.solver_profile]
+                    if not isinstance(wholebody_spec.config, WholeBodyQPConfig):
+                        raise PluginContractError("revolute_door requires a wholebody_qp profile")
+                    if wholebody_spec.config.dt + 1e-12 < 1.0 / target.descriptor.max_command_rate_hz:
+                        raise PluginContractError("wholebody dt exceeds the granted target command rate")
+                    profile_targets[motion.solver_profile, action.robot] = target
+                    continue
                 if isinstance(motion, CuroboAttachmentMotion):
                     solver_profile = motion.solver_profile
                     requested_group = None
@@ -3253,6 +3278,7 @@ class MissionPlugin:
                     NavigationMotion,
                     PoseMotion,
                     PosePathMotion,
+                    RevoluteDoorMotion,
                     PhysicalAttachmentMotion,
                     CuroboAttachmentMotion,
                 ),
@@ -3275,7 +3301,9 @@ class MissionPlugin:
             else:
                 group = (
                     motion.arm
-                    if isinstance(motion, (JointMotion, PoseMotion, PosePathMotion, PhysicalAttachmentMotion))
+                    if isinstance(
+                        motion, (JointMotion, PoseMotion, PosePathMotion, RevoluteDoorMotion, PhysicalAttachmentMotion)
+                    )
                     else self._navigation_groups[action.robot]
                 )
                 target = self._targets[action.robot, group]
@@ -3285,7 +3313,7 @@ class MissionPlugin:
                 motion,
             )
             pose_binding_index: int | None = None
-            if isinstance(motion, PoseMotion):
+            if motion_pose_target(motion) is not None:
                 admitted_candidates = task.candidates_for(action.name, motion.name)
                 if isinstance(admitted_candidates, TaskErr):
                     raise PluginContractError(admitted_candidates.error.message)
@@ -3641,10 +3669,13 @@ class MissionPlugin:
                                     keys.add(f"object:{self._attachment_entity_ids[attached.object]}")
                 if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
                     keys.add(f"object:{self._attachment_entity_ids[motion.object]}")
-                if isinstance(motion, PoseMotion):
-                    aliases = {item.from_object for item in motion.target.trans if item.from_object is not None}
-                    if motion.target.pose.object is not None:
-                        aliases.add(motion.target.pose.object)
+                if isinstance(motion, RevoluteDoorMotion):
+                    keys.add(f"object:{self._pose_entity_ids[motion.door.object]}")
+                pose_target = motion_pose_target(motion)
+                if pose_target is not None:
+                    aliases = {item.from_object for item in pose_target.trans if item.from_object is not None}
+                    if pose_target.pose.object is not None:
+                        aliases.add(pose_target.pose.object)
                     keys.update(f"object:{self._pose_entity_ids[alias]}" for alias in aliases)
                 if isinstance(motion, FluidMotion):
                     if isinstance(motion.effect, ConfiguredFluidEffect):
@@ -3906,7 +3937,7 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion | PoseMotion | PosePathMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion | PosePathMotion | RevoluteDoorMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
@@ -3932,13 +3963,17 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion | PoseMotion | PosePathMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion | PosePathMotion | RevoluteDoorMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
         if isinstance(motion, PosePathMotion):
             return await self._submit_pose_path_bounded(target=target, motion=motion, ordinal=ordinal)
+        if isinstance(motion, RevoluteDoorMotion):
+            return await self._submit_revolute_door_bounded(
+                target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
+            )
         if isinstance(motion, (JointMotion, PoseMotion, PosePathMotion)) and motion.solver_profile is not None:
             if self._solver_backends.get(motion.solver_profile) == "lula":
                 return await self._submit_lula_arm_bounded(
@@ -4493,7 +4528,7 @@ class MissionPlugin:
         self,
         planning: PlanningCaptureView,
         target: _MissionTargetState,
-        motion: PoseMotion | PosePathMotion,
+        motion: PoseMotion | PosePathMotion | PoseTarget,
         roots: tuple[Transform, ...],
     ) -> tuple[Transform, ...]:
         """Evaluate the solver-independent named target transform chain."""
@@ -4547,7 +4582,8 @@ class MissionPlugin:
                 ).inverse(),
             )
 
-        return evaluate_target_chain(motion.target, roots, relations_for)
+        pose_target = motion.target if isinstance(motion, (PoseMotion, PosePathMotion)) else motion
+        return evaluate_target_chain(pose_target, roots, relations_for)
 
     @staticmethod
     def _captured_target_link_id(
@@ -4607,6 +4643,200 @@ class MissionPlugin:
                 "frame_transforms_sha256": evidence.frame_transforms_sha256,
             },
         )
+
+    def _captured_door_secondary_goals(
+        self,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        pose_target: PoseTarget,
+        candidates: tuple[PoseEntry, ...],
+        state: WholeBodyState,
+    ) -> tuple[Transform, ...]:
+        """Resolve the shared PoseTarget once, from the first revalidated capture."""
+        pose = pose_target.pose
+        base = Transform()
+        if pose.frame is PoseFrame.ROBOT:
+            base = model_transform(state.world_from_model)
+        elif pose.frame is PoseFrame.EE:
+            if state.secondary_pose is None:
+                raise PluginContractError("wholebody capture omitted the secondary EE pose")
+            base = model_transform(state.secondary_pose)
+        elif pose.frame in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
+            assert pose.object is not None
+            entity_id = self._pose_entity_ids.get(pose.object)
+            if entity_id is None:
+                raise PluginContractError(f"secondary pose object {pose.object!r} has no frozen entity identity")
+            world_frames = tuple(
+                item.frame_id for item in planning.frame_catalog.frames if item.kind is FrameKind.WORLD
+            )
+            if len(world_frames) != 1:
+                raise PluginContractError("secondary pose requires exactly one captured world frame")
+            if pose.frame is PoseFrame.OBJECT:
+                poses = tuple(item.pose for item in planning.scene_state.entity_states if item.entity_id == entity_id)
+            else:
+                links = tuple(
+                    item for item in planning.scene_catalog.links
+                    if item.entity_id == entity_id and item.authored_name == pose.link
+                )
+                if len(links) != 1:
+                    raise PluginContractError("secondary pose requires a unique captured object link")
+                poses = tuple(
+                    item.pose for item in planning.scene_state.link_states if item.link_id == links[0].link_id
+                )
+            if len(poses) != 1:
+                raise PluginContractError("secondary pose requires a unique captured object or link pose")
+            base = self._fastsim_pose_transform(poses[0], world_frames[0])
+        elif pose.frame is not PoseFrame.WORLD:
+            raise PluginContractError(f"secondary pose has unsupported frame {pose.frame.value!r}")
+        roots = tuple(base.compose(Transform(item.position, item.quaternion)) for item in candidates)
+        return self._apply_pose_target_trans(planning, target, pose_target, roots)
+
+
+    async def _submit_revolute_door_bounded(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: RevoluteDoorMotion,
+        ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None = None,
+    ) -> _CapturedMotionOutcome:
+        planning, session, solvers = self._planning, self._session, self._solver_session
+        if planning is None or session is None or solvers is None:
+            raise PluginContractError("revolute_door requires owned planning, control and wholebody services")
+        if motion.secondary_ee is not None and not pose_candidates:
+            raise PluginContractError("revolute_door secondary EE has no frozen admitted pose candidates")
+        backend = solvers.wholebody_backend(motion.solver_profile)
+        if isinstance(backend, SolverErr):
+            raise PluginContractError(backend.error.message)
+        declaration = next(item for item in self._solver_configuration.solvers if item.key == motion.solver_profile)
+        config = declaration.config
+        if not isinstance(config, WholeBodyQPConfig):
+            raise PluginContractError("revolute_door requires WholeBodyQPConfig")
+        door_entity = self._pose_entity_ids[motion.door.object]
+        capture = await self._run_retained_thread(
+            f"wholebody-capture-model:{ordinal}",
+            WholeBodyCapture,
+            config,
+            motion,
+            target.entity_id,
+            door_entity,
+        )
+        execution = await self._run_retained_thread(f"wholebody-start:{ordinal}", backend.value.start, motion)
+        step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
+        try:
+            for step in range(step_budget + 1):
+                async with AsyncExitStack() as resources:
+                    lease = await planning.capture(
+                        session_id=session.session_id, geometry=True, timeout=self._motion_timeout_s
+                    )
+                    heartbeat = asyncio.create_task(self._heartbeat_planning_lease(lease))
+                    resources.push_async_callback(self._close_planning_lease, heartbeat, lease)
+                    await capture.prepare(lease)
+                    revalidation = await lease.revalidate(
+                        expected_motion_entities=tuple(sorted({target.entity_id, door_entity}, key=str.encode)),
+                        timeout=self._motion_timeout_s,
+                    )
+                    heartbeat = asyncio.create_task(self._heartbeat_planning_lease(revalidation))
+                    resources.push_async_callback(self._close_planning_lease, heartbeat, revalidation)
+                    view = revalidation.validated_at
+                    if target.descriptor not in view.targets or revalidation.submission is None:
+                        raise PluginContractError("wholebody capture lost its exact grant or sealed submission handle")
+                    # The QP consumes the revalidated observation itself. It does
+                    # not plan from C0 and assume a passively moving door stayed still.
+                    state = await self._run_retained_thread(f"wholebody-state:{ordinal}:{step}", capture.state, view)
+                    if step == 0 and motion.secondary_ee is not None:
+                        assert pose_candidates is not None
+                        goals = await self._run_retained_thread(
+                            f"wholebody-secondary:{ordinal}", self._captured_door_secondary_goals,
+                            view, target, motion.secondary_ee, pose_candidates, state,
+                        )
+                        state = replace(state, secondary_goals=goals)
+                    command = await self._run_retained_thread(f"wholebody-step:{ordinal}:{step}", execution.step, state)
+                    self._publish(
+                        "mission.revolute_door.progress",
+                        {
+                            "ordinal": ordinal,
+                            "motion": motion.name,
+                            "control_steps": step,
+                            "measured_angle_rad": command.measured_angle,
+                            "target_angle_rad": motion.door.target_angle_rad,
+                            "angle_goal_reached": command.done,
+                            "grasp_error_m": command.grasp_error_m,
+                            "secondary_error_m": command.secondary_error_m,
+                            "secondary_goal_index": command.secondary_goal_index,
+                        },
+                    )
+                    if command.done:
+                        return _CapturedMotionOutcome(
+                            tuple(state.positions[name] for name in target.joint_ids),
+                            view.observation_ref,
+                            postprocess_payload={
+                                "verification_mode": "measured_door_joint_angle",
+                                "measured_angle_rad": command.measured_angle,
+                                "target_angle_rad": motion.door.target_angle_rad,
+                                "secondary_error_m": command.secondary_error_m,
+                                "secondary_goal_index": command.secondary_goal_index,
+                            },
+                        )
+                    if step == step_budget:
+                        raise PluginContractError("revolute_door exhausted the timeout-derived command budget")
+                    suffix = f"{ordinal:08d}-{step:08d}"
+                    chunk = ControlChunk(
+                        run_id=view.run_id,
+                        chunk_id=f"mission-wholebody-chunk-{suffix}",
+                        session_id=session.session_id,
+                        generation=view.generation,
+                        dependency=revalidation.result.dependency,
+                        observation=view.observation_ref,
+                        tracks=(
+                            ControlTrack(
+                                track_id=f"mission-wholebody-track-{suffix}",
+                                resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.group)),
+                                controller=ControllerId(target.controller_id),
+                                command_space=CommandSpaceId(target.command_space_id),
+                                frames=(
+                                    ControlFrame(
+                                        0.0,
+                                        target.joint_ids,
+                                        tuple(state.positions[name] for name in target.joint_ids),
+                                        target.position_units,
+                                    ),
+                                    ControlFrame(
+                                        config.dt,
+                                        target.joint_ids,
+                                        tuple(command.positions[name] for name in target.joint_ids),
+                                        target.position_units,
+                                    ),
+                                ),
+                                interpolation=InterpolationMode.LINEAR,
+                            ),
+                        ),
+                        execution=ChunkExecutionPolicy(completion=CompletionPolicy.ALL_FRAMES_APPLIED),
+                        provenance=ControlProvenance(
+                            producer=PLUGIN_ID,
+                            producer_version=PLUGIN_VERSION,
+                            trace_id=f"mission-wholebody-{suffix}",
+                            details={
+                                "fastsim.mission_schema": "fastsim-mission-wholebody-control/1",
+                                "fastsim.planning_dependency": revalidation.provenance_details,
+                                "solver_profile": motion.solver_profile,
+                            },
+                        ),
+                    )
+                    result = await self._submit_sealed_arm_control(
+                        session,
+                        chunk,
+                        planning_submission=revalidation.submission,
+                        motion_name=motion.name,
+                    )
+                    if result.status is not ChunkStatus.SUCCEEDED or not isinstance(
+                        result.final_observation, ControlObservationRef
+                    ):
+                        raise PluginContractError("wholebody segment did not complete with a measured observation")
+            raise PluginContractError("revolute_door exhausted its command budget before measured angle completion")
+        finally:
+            await self._run_retained_thread(f"wholebody-close:{ordinal}", execution.close)
+
 
     async def _submit_pose_path_bounded(
         self, *, target: _MissionTargetState, motion: PosePathMotion, ordinal: int,

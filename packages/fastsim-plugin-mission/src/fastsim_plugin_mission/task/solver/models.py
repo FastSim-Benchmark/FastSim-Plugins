@@ -221,6 +221,7 @@ class TaskSolverProfile:
 
 
 class TaskSolverRole(StrEnum):
+    WHOLEBODY = "wholebody"
     ARM = "arm"
     NAVIGATION = "navigation"
 
@@ -247,11 +248,7 @@ class TaskSolverBackend:
         return SolverSpec(
             key=self.key,
             backend_id=self.backend,
-            role=(
-                SolverRole.ARM
-                if self.role is TaskSolverRole.ARM
-                else SolverRole.NAVIGATION
-            ),
+            role=SolverRole(self.role.value),
             config=self.config,
         )
 

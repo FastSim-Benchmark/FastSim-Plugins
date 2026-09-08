@@ -10,6 +10,7 @@ from fastsim_plugin_mission.task.motions.codec import (
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
+    DoorContact,
     FluidMotion,
     JointMotion,
     MotionConfig,
@@ -19,12 +20,15 @@ from fastsim_plugin_mission.task.motions.models import (
     PhysicalAttachmentMotion,
     PoseMotion,
     PosePathMotion,
+    RevoluteDoorMotion,
+    RevoluteDoorTarget,
 )
 
 __all__ = [
     "AttachmentOperation",
     "AxisHold",
     "CuroboAttachmentMotion",
+    "DoorContact",
     "FluidMotion",
     "JointMotion",
     "MotionConfig",
@@ -34,6 +38,8 @@ __all__ = [
     "PhysicalAttachmentMotion",
     "PoseMotion",
     "PosePathMotion",
+    "RevoluteDoorMotion",
+    "RevoluteDoorTarget",
     "decode_motion",
     "decode_motion_slot",
     "encode_motion",

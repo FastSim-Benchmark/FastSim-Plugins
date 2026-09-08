@@ -152,7 +152,14 @@ def _create_lula(config: Any) -> Any:
     return LulaBackend(config)
 
 
+def _create_wholebody_qp(config: Any) -> Any:
+    from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.backend import WholeBodyQPBackend
+
+    return WholeBodyQPBackend(config)
+
+
 for _backend_id, _factory in (
+    ("wholebody_qp", _create_wholebody_qp),
     ("curobo", _create_curobo),
     ("fastsim_navigation", _create_fastsim_navigation),
     ("lula", _create_lula),
