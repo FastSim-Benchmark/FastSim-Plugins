@@ -36,6 +36,7 @@ class CuroboBindings:
     goal_cls: Any | None = None
     mpc_solver_cls: Any | None = None
     mpc_solver_config_cls: Any | None = None
+    axis_hold_cls: Any | None = None
 
 
 def _base() -> dict[str, Any]:
@@ -81,6 +82,7 @@ def load_motion_bindings() -> CuroboBindings:
         )
         from curobo.scene import Scene
         from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
+        from curobo.types import AxisHold
     except ImportError as exc:
         raise BackendNotAvailableError("cuRobo v2 MotionPlanner public API is unavailable") from exc
     return CuroboBindings(
@@ -89,6 +91,7 @@ def load_motion_bindings() -> CuroboBindings:
         scene_cls=Scene,
         motion_planner_cls=MotionPlanner,
         motion_planner_config_cls=MotionPlannerCfg,
+        axis_hold_cls=AxisHold,
         trimesh=trimesh,
         fit_spheres_to_mesh=fit_spheres_to_mesh,
         sphere_fit_type_cls=SphereFitType,

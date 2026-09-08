@@ -3909,6 +3909,21 @@ class CuroboBackend:
             raise ValueError(f"cuRobo FK did not return links: {missing_links}")
         return FkResult(end_effector_pose=ee, link_poses=links)
 
+    @staticmethod
+    def _axis_hold_options(
+        request: PosePlanRequest | JointPlanRequest, bindings: CuroboBindings, solver: Any,
+    ) -> dict[str, Any]:
+        if request.hold_axis is None:
+            return {}
+        if bindings.motion_planner_cls is None or bindings.axis_hold_cls is None:
+            raise ConfigurationError("hold_axis requires the cuRobo v2 per-motion AxisHold API")
+        frames = tuple(str(name) for name in solver.kinematics.tool_frames if name != _ATTACHED_SPHERE_LINK)
+        if len(frames) != 1:
+            raise ConfigurationError("Mission hold_axis requires one controlled cuRobo tool frame")
+        return {"hold_axis": {frames[0]: bindings.axis_hold_cls(
+            axis=request.hold_axis.axis, tolerance_rad=request.hold_axis.tolerance_rad,
+        )}}
+
     def plan_to_pose(self, request: PosePlanRequest) -> MotionPlanResult:
         with self._lock:
             robot_root = self._request_root(request.start_state, request.robot_root)
@@ -3929,6 +3944,7 @@ class CuroboBackend:
                 start,
                 robot_root,
             )
+            axis_options = self._axis_hold_options(request, bindings, solver)
             options = request.options
             if bindings.motion_planner_cls is not None:
                 tool_frames = tuple(str(name) for name in solver.kinematics.tool_frames)
@@ -3944,6 +3960,7 @@ class CuroboBackend:
                     current_state=start,
                     max_attempts=options.max_attempts,
                     enable_graph_attempt=options.graph_attempt,
+                    **axis_options,
                 )
                 elapsed = time.perf_counter() - started
                 return self._motion_result(request.start_state, result, elapsed)
@@ -3990,6 +4007,7 @@ class CuroboBackend:
                 robot_root,
             )
             goal = self._joint_state(request.goal_state, bindings, expected_names=expected)
+            axis_options = self._axis_hold_options(request, bindings, solver)
             options = request.options
             if bindings.motion_planner_cls is not None:
                 started = time.perf_counter()
@@ -3998,6 +4016,7 @@ class CuroboBackend:
                     current_state=start,
                     max_attempts=options.max_attempts,
                     enable_graph_attempt=options.graph_attempt,
+                    **axis_options,
                 )
                 elapsed = time.perf_counter() - started
                 return self._motion_result(request.start_state, result, elapsed)

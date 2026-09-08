@@ -16,6 +16,7 @@ from fastsim_plugin_mission.task.effects import (
     encode_visual_fill_effect,
 )
 from fastsim_plugin_mission.task.errors import ConfigurationError
+from fastsim_plugin_mission.task.motions.axis_hold import decode_axis_hold, encode_axis_hold
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
@@ -96,7 +97,7 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "target", "solver_profile"},
+                {"name", "kind", "arm", "target", "solver_profile", "hold_axis"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "arm", "target"}, path)
@@ -106,11 +107,16 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
                 target=decode_target(mapping["target"], child_path(path, "target")),
                 solver_profile=solver_profile,
+                hold_axis=(
+                    decode_axis_hold(mapping["hold_axis"], child_path(path, "hold_axis"))
+                    if "hold_axis" in mapping
+                    else None
+                ),
             )
         if motion_kind is MotionKind.JOINTS:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "joints", "solver_profile"},
+                {"name", "kind", "arm", "joints", "solver_profile", "hold_axis"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "arm", "joints"}, path)
@@ -120,6 +126,11 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
                 joints=_decode_joints(mapping["joints"], child_path(path, "joints")),
                 solver_profile=solver_profile,
+                hold_axis=(
+                    decode_axis_hold(mapping["hold_axis"], child_path(path, "hold_axis"))
+                    if "hold_axis" in mapping
+                    else None
+                ),
             )
         if motion_kind is MotionKind.FLUID:
             effect_mapping = {key: item for key, item in mapping.items() if key not in {"name", "kind"}}
@@ -244,6 +255,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             result["link"] = value.link
     else:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")
+    if isinstance(value, (PoseMotion, JointMotion)) and value.hold_axis is not None:
+        result["hold_axis"] = encode_axis_hold(value.hold_axis)
     solver_profile = getattr(value, "solver_profile", None)
     if solver_profile is not None:
         result["solver_profile"] = solver_profile

@@ -1,5 +1,7 @@
 # UniSolver
 
+Pose and joint planning requests accept [per-motion axis hold](../reference/axis-hold.md), resolved from the same capture as the motion.
+
 UniSolver is the simulator-neutral solver subsystem embedded in the Task
 product. Its built-in solver backends are cuRobo for arm solving and
 `fastsim_navigation` for SE(2) Hybrid A* global navigation. Capabilities and

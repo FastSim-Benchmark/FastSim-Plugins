@@ -1,5 +1,7 @@
 # UniSolver
 
+Pose 与 joint 规划请求支持[每次运动的轴向保持参数](../reference/axis-hold.zh-CN.md)，与运动使用同一次快照解析。
+
 UniSolver 是嵌入 Task 产品、与仿真器无关的求解器子系统。内置 backend 包括
 用于手臂求解的 cuRobo，以及用于 SE(2) Hybrid A* 全局导航的
 `fastsim_navigation`。capability 和 registry 为后续求解器保留内部扩展边界。

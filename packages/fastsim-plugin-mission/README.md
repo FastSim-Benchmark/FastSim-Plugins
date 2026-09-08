@@ -1,5 +1,7 @@
 # FastSim Mission
 
+`PoseMotion` and `JointMotion` support an optional [per-motion `hold_axis` parameter](docs/reference/axis-hold.md) to preserve a captured direction with free twist.
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 Mission Blueprint includes a versioned YAML compiler, structured scheduler,

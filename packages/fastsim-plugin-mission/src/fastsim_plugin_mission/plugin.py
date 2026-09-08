@@ -201,7 +201,7 @@ from .task.motions import (
     PoseMotion,
     PosePathMotion,
 )
-from .task.pose import PoseEntry, PoseFrame, PoseTrans, evaluate_target_chain
+from .task.pose import PoseConfig, PoseEntry, PoseFrame, PoseTrans, evaluate_target_chain
 from .task.result import Err as TaskErr
 from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
 from .task.unisolver import (
@@ -231,6 +231,7 @@ from .task.unisolver import Err as SolverErr
 from .task.unisolver import Ok as SolverOk
 from .task.unisolver import Pose as SolverPose
 from .task.unisolver.arm import FkRequest
+from .task.unisolver.arm.types import ToolAxisHold
 from .task.unisolver.backends.curobo.alignment import (
     AlignmentAlarm,
     AlignmentBatch,
@@ -260,6 +261,7 @@ from .task.unisolver.backends.curobo.visualization import (
     publish_alignment_snapshot,
     publish_alignment_transition,
 )
+from .task.unisolver.core.math import rotate_vector
 
 _CONFIGURED_FLUID_CLAIM_LOCK = threading.Lock()
 _CONFIGURED_FLUID_CLAIMS: WeakValueDictionary[tuple[str, str], object] = WeakValueDictionary()
@@ -1760,6 +1762,12 @@ class MissionPlugin:
         aliases: set[str] = set()
         for action in _program_units(task):
             for motion in action.motion_list:
+                if (
+                    isinstance(motion, (PoseMotion, JointMotion))
+                    and motion.hold_axis is not None
+                    and motion.hold_axis.object is not None
+                ):
+                    aliases.add(motion.hold_axis.object)
                 if not isinstance(motion, PoseMotion):
                     continue
                 pose_object = motion.target.pose.object
@@ -2749,6 +2757,12 @@ class MissionPlugin:
                 else:
                     continue
                 solver = solver_by_key.get(solver_profile)
+                if (
+                    isinstance(motion, (PoseMotion, JointMotion))
+                    and motion.hold_axis is not None
+                    and (solver is None or solver.backend != "curobo")
+                ):
+                    raise PluginContractError("hold_axis requires a curobo solver profile")
                 if isinstance(motion, PosePathMotion) and (solver is None or solver.backend != "curobo"):
                     raise PluginContractError("pose_path requires a cuRobo V2 MPC solver profile")
                 if solver is not None and solver.backend == "lula":
@@ -4789,6 +4803,7 @@ class MissionPlugin:
                         goal_state=goal,
                         options=motion_plan_options,
                         robot_root=projection.robot_root,
+                        hold_axis=self._captured_axis_hold(planning, projection, target, motion),
                     )
                 else:
                     assert pose_candidates is not None
@@ -4809,6 +4824,11 @@ class MissionPlugin:
                         collision_policy=collision_policy,
                         options=motion_plan_options,
                         robot_root=projection.robot_root,
+                        hold_axis=(
+                            self._captured_axis_hold(planning, projection, target, motion)
+                            if isinstance(motion, PoseMotion)
+                            else None
+                        ),
                     )
                 curobo_facts = await self._run_retained_thread(
                     f"curobo-apply-align:{ordinal:08d}:{attempt:04d}",
@@ -5960,7 +5980,19 @@ class MissionPlugin:
         motion: PoseMotion | PosePathMotion,
         candidates: tuple[PoseEntry, ...],
     ) -> tuple[SolverPose, ...]:
-        pose = motion.target.pose
+        base = self._captured_pose_frame(planning, projection, target, motion.arm, motion.target.pose)
+        goals = tuple(base.compose(Transform(candidate.position, candidate.quaternion)) for candidate in candidates)
+        goals = self._apply_pose_target_trans(planning, target, motion, goals)
+        return tuple(SolverPose(projection.robot_root.frame_id, goal.position, goal.quaternion) for goal in goals)
+
+    def _captured_pose_frame(
+        self,
+        planning: PlanningCaptureView,
+        projection: CuroboCaptureProjection,
+        target: _MissionTargetState,
+        arm: str,
+        pose: PoseConfig,
+    ) -> Transform:
         frame = pose.frame
         base = Transform()
         if frame is PoseFrame.ROBOT:
@@ -6010,10 +6042,10 @@ class MissionPlugin:
                 for item in planning.frame_catalog.frames
                 if item.owner_entity_id == target.entity_id and item.kind is FrameKind.EE
             )
-            preferred = tuple(item for item in ee_frames if item.name in {motion.arm, target.group})
+            preferred = tuple(item for item in ee_frames if item.name in {arm, target.group})
             selected = preferred if preferred else ee_frames
             if len(selected) != 1:
-                raise PluginContractError(f"public planning capture cannot select one EE frame for arm {motion.arm!r}")
+                raise PluginContractError(f"public planning capture cannot select one EE frame for arm {arm!r}")
             transforms = tuple(
                 item
                 for item in planning.frame_transforms
@@ -6022,15 +6054,31 @@ class MissionPlugin:
             )
             if len(transforms) != 1:
                 raise PluginContractError(
-                    f"public planning capture omitted the live EE transform for arm {motion.arm!r}"
+                    f"public planning capture omitted the live EE transform for arm {arm!r}"
                 )
             base = self._captured_world_transform(transforms[0].target_T_source, projection)
         elif frame is not PoseFrame.WORLD:
             raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
 
-        goals = tuple(base.compose(Transform(candidate.position, candidate.quaternion)) for candidate in candidates)
-        goals = self._apply_pose_target_trans(planning, target, motion, goals)
-        return tuple(SolverPose(projection.robot_root.frame_id, goal.position, goal.quaternion) for goal in goals)
+        return base
+
+    def _captured_axis_hold(
+        self,
+        planning: PlanningCaptureView,
+        projection: CuroboCaptureProjection,
+        target: _MissionTargetState,
+        motion: PoseMotion | JointMotion,
+    ) -> ToolAxisHold | None:
+        hold = motion.hold_axis
+        if hold is None:
+            return None
+        reference = self._captured_pose_frame(
+            planning, projection, target, motion.arm, hold.pose_reference(),
+        )
+        ee_pose = replace(hold.pose_reference(), frame=PoseFrame.EE, object=None, link=None)
+        ee = self._captured_pose_frame(planning, projection, target, motion.arm, ee_pose)
+        ee_to_reference = ee.inverse().compose(reference)
+        return ToolAxisHold(rotate_vector(ee_to_reference.quaternion, hold.axis), hold.tolerance_rad)
 
     @staticmethod
     def _captured_world_transform(

@@ -15,6 +15,7 @@ from fastsim_plugin_mission.task.effects import (
     FluidFillEffect,
     VisualFillEffect,
 )
+from fastsim_plugin_mission.task.motions.axis_hold import AxisHold
 from fastsim_plugin_mission.task.pose.models import PoseFrame, PoseSource, PoseTarget
 
 
@@ -96,8 +97,14 @@ class PoseMotion:
     arm: str
     target: PoseTarget
     solver_profile: str | None = None
+    hold_axis: AxisHold | None = None
 
     def __post_init__(self) -> None:
+        if self.hold_axis is not None:
+            if not isinstance(self.hold_axis, AxisHold):
+                raise TypeError("hold_axis must be an AxisHold")
+            if self.solver_profile is None:
+                raise ValueError("hold_axis requires a curobo solver_profile")
         _validate_name(self.name, "PoseMotion name")
         if self.kind is not MotionKind.POSE:
             raise ValueError("PoseMotion kind must be 'pose'")
@@ -163,8 +170,14 @@ class JointMotion:
     arm: str
     joints: Mapping[str, float]
     solver_profile: str | None = None
+    hold_axis: AxisHold | None = None
 
     def __post_init__(self) -> None:
+        if self.hold_axis is not None:
+            if not isinstance(self.hold_axis, AxisHold):
+                raise TypeError("hold_axis must be an AxisHold")
+            if self.solver_profile is None:
+                raise ValueError("hold_axis requires a curobo solver_profile")
         _validate_name(self.name, "JointMotion name")
         if self.kind is not MotionKind.JOINTS:
             raise ValueError("JointMotion kind must be 'joints'")

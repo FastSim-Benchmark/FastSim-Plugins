@@ -31,6 +31,7 @@ from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.config.policy import RetryPolicy, SnapshotPolicy, TaskPolicy
 from fastsim_plugin_mission.task.motions import (
     AttachmentOperation,
+    AxisHold,
     CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
@@ -170,6 +171,7 @@ __all__ = [
     "ArmPlanningContext",
     "AttachedObject",
     "AttachmentOperation",
+    "AxisHold",
     "CancellationToken",
     "Capsule",
     "CarrierMode",

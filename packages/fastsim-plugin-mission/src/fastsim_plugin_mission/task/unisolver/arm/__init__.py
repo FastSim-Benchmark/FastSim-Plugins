@@ -32,6 +32,7 @@ from fastsim_plugin_mission.task.unisolver.arm.types import (
     MotionPlanResult,
     PlanStatus,
     PosePlanRequest,
+    ToolAxisHold,
 )
 
 __all__ = [
@@ -64,4 +65,5 @@ __all__ = [
     "MotionPlanResult",
     "PlanStatus",
     "PosePlanRequest",
+    "ToolAxisHold",
 ]

@@ -128,14 +128,34 @@ class FkRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolAxisHold:
+    """A direction expressed in the controlled EE, preserved from start state."""
+
+    axis: tuple[float, float, float]
+    tolerance_rad: float = 0.01
+
+    def __post_init__(self) -> None:
+        axis = finite_tuple(self.axis, length=3, name="hold_axis.axis")
+        norm = math.hypot(*axis)
+        if norm == 0.0 or not math.isfinite(norm):
+            raise ValueError("hold_axis.axis must have finite non-zero length")
+        if isinstance(self.tolerance_rad, bool) or not 0.0 < self.tolerance_rad < math.pi:
+            raise ValueError("hold_axis.tolerance_rad must be between zero and pi")
+        object.__setattr__(self, "axis", tuple(v / norm for v in axis))
+
+
+@dataclass(frozen=True, slots=True)
 class PosePlanRequest:
     start_state: JointState
     goals: tuple[Pose, ...]
     options: MotionPlanOptions = field(default_factory=MotionPlanOptions)
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
     robot_root: RobotRootState | None = None
+    hold_axis: ToolAxisHold | None = None
 
     def __post_init__(self) -> None:
+        if self.hold_axis is not None and not isinstance(self.hold_axis, ToolAxisHold):
+            raise TypeError("hold_axis must be a ToolAxisHold")
         goals = tuple(self.goals)
         _validate_context(self.start_state, goals, self.robot_root)
         object.__setattr__(self, "goals", goals)
@@ -148,8 +168,11 @@ class JointPlanRequest:
     options: MotionPlanOptions = field(default_factory=MotionPlanOptions)
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
     robot_root: RobotRootState | None = None
+    hold_axis: ToolAxisHold | None = None
 
     def __post_init__(self) -> None:
+        if self.hold_axis is not None and not isinstance(self.hold_axis, ToolAxisHold):
+            raise TypeError("hold_axis must be a ToolAxisHold")
         if self.start_state.robot_id != self.goal_state.robot_id:
             raise ValueError("joint planning states must belong to the same robot")
         if self.start_state.frame_id != self.goal_state.frame_id:

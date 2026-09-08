@@ -11,6 +11,7 @@ from fastsim_plugin_mission.task.unisolver.arm import (
     MotionPlanResult,
     PlanStatus,
     PosePlanRequest,
+    ToolAxisHold,
 )
 from fastsim_plugin_mission.task.unisolver.core import (
     ArmContextError,
@@ -112,6 +113,7 @@ __all__ = [
     "SolverSessionState",
     "SolverSpec",
     "Sphere",
+    "ToolAxisHold",
     "Transform",
     "TriangleMesh",
     "UniSolverSession",

@@ -225,6 +225,7 @@ def _materialized_task(
                         trans=motion.target.trans,
                     ),
                     solver_profile=motion.solver_profile,
+                    hold_axis=motion.hold_axis,
                 )
             )
         actions.append(

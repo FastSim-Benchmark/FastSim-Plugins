@@ -1,5 +1,7 @@
 # FastSim Mission
 
+`PoseMotion` 与 `JointMotion` 支持可选的[每次运动 `hold_axis` 参数](docs/reference/axis-hold.zh-CN.md)，保持捕获的轴向并允许绕轴旋转。
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 Mission Blueprint 包含版本化 YAML 编译器、结构化调度器、指标评测、公开服务

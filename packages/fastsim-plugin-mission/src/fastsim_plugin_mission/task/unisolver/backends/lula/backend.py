@@ -310,6 +310,8 @@ class LulaBackend:
     def plan_to_pose(self, request: PosePlanRequest) -> MotionPlanResult:
         """Generate a smooth, time-parameterized linear task-space trajectory."""
 
+        if request.hold_axis is not None:
+            return _motion_error("Lula does not support the per-motion hold_axis constraint")
         with self._lock:
             if self._closed:
                 return _motion_error("Lula backend is closed")
