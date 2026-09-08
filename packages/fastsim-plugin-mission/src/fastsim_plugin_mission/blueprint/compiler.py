@@ -18,9 +18,6 @@ from fastsim_plugin_mission.blueprint.model import (
 )
 from fastsim_plugin_mission.task.config.codec import task_from_dict
 from fastsim_plugin_mission.task.config.models import ActionConfig
-from fastsim_plugin_mission.task.errors import ConfigurationError
-from fastsim_plugin_mission.task.motions.codec import decode_motion_slot
-from fastsim_plugin_mission.task.motions.models import FluidMotion, JointMotion, MotionConfig
 from fastsim_plugin_mission.task.result import Err
 
 SCHEMA = "mission-blueprint/3"
@@ -40,8 +37,6 @@ _FIELDS = {
     "subgraph": {"graph", "inputs"},
     "evaluation": {"metric_id"},
     "action": {"action", "bindings"},
-    "motion": {"robot", "motion", "bindings", "capture_group"},
-    "coordinated_motion": {"motions"},
     "success": set(),
     "fail": {"code", "message"},
 }
@@ -51,8 +46,6 @@ _REQUIRED = {
     "subgraph": {"graph"},
     "evaluation": {"metric_id"},
     "action": {"action"},
-    "motion": {"robot", "motion"},
-    "coordinated_motion": {"motions", "timeout_s"},
     "success": set(),
     "fail": {"code"},
 }
@@ -190,13 +183,6 @@ def _decode_action(value: object, path: str) -> ActionConfig:
     return result.value.actions[0]
 
 
-def _decode_motion(node_id: str, value: object, path: str) -> MotionConfig:
-    try:
-        return decode_motion_slot(node_id, value, path)
-    except ConfigurationError as error:
-        raise _error("MOTION_INVALID", error.path or path, error.message) from error
-
-
 def _merge(values: Sequence[Available | None]) -> Available | None:
     present = [value for value in values if value is not None]
     if not present:
@@ -247,6 +233,11 @@ class _GraphCompiler:
         path = self._path(node_id)
         config = _mapping(raw, path)
         kind = config.get("kind")
+        if kind in ("motion", "coordinated_motion"):
+            raise _error(
+                "ACTION_REQUIRED", f"{path}.kind",
+                "Mission physical execution requires an action node; define Motions in its Action recipe",
+            )
         if type(kind) is not str or kind not in _FIELDS:
             raise _error("NODE_KIND_INVALID", f"{path}.kind", "unknown Blueprint node kind")
         _fields(
@@ -283,62 +274,9 @@ class _GraphCompiler:
                 raise _error("VALUE_INVALID", f"{path}.message", "failure message must be text")
         outputs = {"status": "string", "error": "object", "result": "object"}
         action = None
-        motion = None
         if kind == "action":
             action = _decode_action(config["action"], f"{path}.action")
             self.leaves.append(ExecutableLeaf(node_id, self.graph_path, kind, action.robot, action=action))
-        elif kind == "motion":
-            robot = _identifier(config["robot"], f"{path}.robot")
-            motion = _decode_motion(node_id, config["motion"], f"{path}.motion")
-            if isinstance(motion, FluidMotion):
-                if "capture_group" not in config:
-                    raise _error(
-                        "CAPTURE_GROUP_REQUIRED",
-                        f"{path}.capture_group",
-                        "standalone FluidMotion needs an explicit source-capture control group",
-                    )
-                _identifier(config["capture_group"], f"{path}.capture_group")
-            elif "capture_group" in config:
-                raise _error(
-                    "CAPTURE_GROUP_INVALID",
-                    f"{path}.capture_group",
-                    "capture_group applies only to standalone FluidMotion",
-                )
-            self.leaves.append(ExecutableLeaf(node_id, self.graph_path, kind, robot, motion=motion))
-        elif kind == "coordinated_motion":
-            members = _sequence(config["motions"], f"{path}.motions")
-            if len(members) < 2:
-                raise _error(
-                    "COORDINATED_MEMBER_COUNT", f"{path}.motions",
-                    "coordinated execution requires at least two independent motion members",
-                )
-            if len(members) > min(16, cast(int, self.limits["max_parallel"])):
-                raise _error("PARALLEL_BUDGET_EXCEEDED", path, "coordinated targets exceed the supported limit")
-            identities: set[str] = set()
-            resources: set[tuple[str, str]] = set()
-            for index, raw_member in enumerate(members):
-                member_path = f"{path}.motions[{index}]"
-                member = _mapping(raw_member, member_path)
-                _fields(member, {"id", "robot", "motion"}, {"id", "robot", "motion"}, member_path)
-                member_id = _identifier(member["id"], f"{member_path}.id")
-                robot = _identifier(member["robot"], f"{member_path}.robot")
-                if member_id in identities:
-                    raise _error("VALUE_DUPLICATE", f"{member_path}.id", "coordinated member IDs must be unique")
-                identities.add(member_id)
-                decoded = _decode_motion(member_id, member["motion"], f"{member_path}.motion")
-                if not isinstance(decoded, JointMotion) or decoded.solver_profile is not None:
-                    raise _error(
-                        "CAPABILITY_UNAVAILABLE",
-                        member_path,
-                        "coordinated execution currently supports only direct JointMotion without a solver",
-                    )
-                resource = (robot, decoded.arm)
-                if resource in resources:
-                    raise _error("RESOURCE_CONFLICT", member_path, "coordinated members name the same control group")
-                resources.add(resource)
-                self.leaves.append(
-                    ExecutableLeaf(node_id, self.graph_path, kind, robot, motion=decoded, member_id=member_id)
-                )
         elif kind == "evaluation":
             metric_id = _identifier(config["metric_id"], f"{path}.metric_id")
             descriptor = None if self.metrics is None else self.metrics.get(metric_id)
@@ -368,7 +306,6 @@ class _GraphCompiler:
             (),
             MappingProxyType(outputs),
             action=action,
-            motion=motion,
         )
 
     def _children(self, node: BlueprintNode) -> tuple[tuple[str, str], ...]:
@@ -440,7 +377,7 @@ class _GraphCompiler:
                 raise _error(
                     "BINDING_AUTHORITY_CHANGE", item_path, "bindings cannot change capability or resource selectors"
                 )
-            action = cast(Mapping[str, object], node.config.get("action", {}))
+            action = cast(Mapping[str, object], node.config["action"])
             motions = cast(Mapping[str, object], action.get("motions", {}))
             if len(parts) >= 3 and parts[0] == "motions" and type(parts[1]) is str:
                 motion = motions.get(parts[1], {})
@@ -463,7 +400,7 @@ class _GraphCompiler:
             if any(parts[: len(prior)] == prior or prior[: len(parts)] == parts for prior in seen):
                 raise _error("BINDING_PATH_OVERLAP", item_path, "binding paths cannot duplicate or overlap")
             seen.append(parts)
-            target: object = node.config["action" if node.kind == "action" else "motion"]
+            target: object = node.config["action"]
             for part in parts:
                 if part == "data" and isinstance(target, Mapping) and target.get("source") in ("local", "remote"):
                     raise _error("BINDING_AUTHORITY_CHANGE", item_path, "external pose source identity is frozen")

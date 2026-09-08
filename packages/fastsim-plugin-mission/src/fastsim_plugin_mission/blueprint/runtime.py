@@ -865,7 +865,7 @@ class BlueprintRuntime:
                 f"node/{invocation}/outputs",
                 outcome.outputs,
                 maximum=_VALUE_BYTES
-                if node.kind in {"action", "motion", "coordinated_motion", "evaluation"}
+                if node.kind in {"action", "evaluation"}
                 else _TOTAL_VALUE_BYTES,
             )
         except BlueprintExecutionError as error:
@@ -883,14 +883,14 @@ class BlueprintRuntime:
     ) -> NodeOutcome:
         invocation = str(record["invocation_id"])
         await self._permission(record, consume=False)
-        if node.kind in {"action", "motion", "coordinated_motion", "evaluation", "checkpoint"}:
+        if node.kind in {"action", "evaluation", "checkpoint"}:
             config = self._materialize(node, context)
             arguments = self._store_value("arguments", config, maximum=_VALUE_BYTES)
             record["arguments"] = arguments
             self._emit("node.arguments", invocation_id=invocation, node_id=node.id, arguments=arguments)
             resources = (
                 self.driver.resources(node, config)
-                if node.kind in {"action", "motion", "coordinated_motion", "checkpoint"}
+                if node.kind in {"action", "checkpoint"}
                 else ()
             )
             async with (
@@ -1016,7 +1016,7 @@ class BlueprintRuntime:
             value = _resolve(spec["value"], context)
             if not _matches(value, str(spec["type"])):
                 raise BlueprintExecutionError("BINDING_TYPE", "resolved binding does not match its declared type")
-            target: object = config["action"] if node.kind == "action" else config["motion"]
+            target: object = config["action"]
             path = _sequence(spec["path"], "binding path")
             for part in path[:-1]:
                 if isinstance(target, dict):
@@ -1038,7 +1038,7 @@ class BlueprintRuntime:
         self, node: BlueprintNode, config: Mapping[str, object], invocation: str, deadline: float,
         *, evaluation_pool: bool = False,
     ) -> NodeOutcome:
-        if node.kind in {"action", "motion", "coordinated_motion", "checkpoint"}:
+        if node.kind in {"action", "checkpoint"}:
             try:
                 physical_result = await self.driver.execute(node, config, invocation)
                 if not isinstance(physical_result, Mapping):

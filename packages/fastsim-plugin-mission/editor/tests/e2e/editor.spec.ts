@@ -39,6 +39,12 @@ test('canvas edits preserve comments, validate, save and survive reload', async 
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await page.goto(bootstrap.url);
   await expect(page.locator('.mission-node')).toHaveCount(5);
+  await expect(page.locator('.palette-item small').filter({ hasText: /^action$/ })).toHaveCount(1);
+  await expect(page.locator('.palette-item small').filter({ hasText: /^(motion|coordinated_motion)$/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '定位执行节点', exact: true })).toBeDisabled();
+  const curves = await page.locator('.react-flow__edge-path').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+  expect(curves.length).toBeGreaterThan(0);
+  expect(curves.every(path => path?.includes('C'))).toBe(true);
   await expect(page).not.toHaveURL(/token=/);
   await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('离线校验通过');

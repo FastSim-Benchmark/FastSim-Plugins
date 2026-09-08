@@ -4,11 +4,6 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-`RevoluteDoorMotion` uses the `move` Action slot and a `wholebody_qp` solver.
-It captures the initial EE position, preserves hinge-relative inclination,
-and completes from the measured door angle. An optional second EE uses the
-shared PoseTarget contract. See the [door Motion reference](docs/reference/revolute-door-motion.md).
-
 Mission Blueprint includes a versioned YAML compiler, structured scheduler,
 metric evaluation, a public-service execution adapter and a separately built
 [graphical editor](editor/README.md). The editor supports authoring, offline
@@ -19,9 +14,12 @@ it does not launch a new Run or restore a checkpoint.
 records verified cases and their limits. See the [design and current schema](docs/design/blueprint.md)
 and [authoring examples](examples/blueprint/README.md).
 
-The standalone Blueprint `PosePathMotion` follows ordered world poses in one
-cuRobo V2 MPC session. See its [contract and example](docs/reference/pose-path-motion.md)
-and the [V2 MPC capability assessment](docs/reference/curobo-v2-mpc.md).
+Physical execution follows **Mission → Action → Motion**. Blueprint rejects direct
+`motion` and `coordinated_motion` nodes with `ACTION_REQUIRED`; define Motions
+inside an existing Action recipe. `RevoluteDoorMotion` uses the `move` slot and a
+`wholebody_qp` solver. It preserves single-hand opening and optionally adds a
+second EE position target to the same collision-constrained QP. Completion uses
+the measured door angle. See the [door motion contract](docs/reference/revolute-door-motion.md).
 
 `scenario.behavior.task` accepts only `mission-blueprint/3`. Nodes live directly
 under `task`; each node declares `next: {outlet: [target, ...]}`. There is no
@@ -67,8 +65,8 @@ pages; terminal reports retain their value directory for offline inspection.
 Physical Blueprint nodes resolve resource conflicts using real entity/joint
 identities. Direct control reads current public scene state before each Motion,
 including after cancellation. Disjoint branches can execute concurrently;
-coordinated groups use one chunk with 2–16 direct JointMotion tracks. Planned
-coordinated groups remain unavailable. Independent planned motion retains strict
+Each branch executes its own Action recipe; concurrent Actions do not guarantee
+a shared control chunk or synchronized start. Independent planned motion retains strict
 world revalidation and may fail with stale evidence in a changing world.
 Configured particle emitters remain single-use until an explicit checkpoint
 restore rewinds their state; a return edge alone does not reset emission counters. Unknown control/effect settlement ends the execution.

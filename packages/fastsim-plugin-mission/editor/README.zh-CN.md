@@ -206,7 +206,7 @@ Join 为每个分支完成槽显示独立输入手柄。在属性中设置 AND �
 创建 Join、推导 fork/inputs 并写入汇合连线。已有恢复链时需明确连接各路的完成节点。
 画布直接显示当前汇合模式。OR 取消与收尾由实际运行时负责；已取消实例也保留显示。
 
-Evaluation 与 Action、Motion 平级。模式控件可选 `measure`、`check`、`await`、`maintain`，
+Evaluation 与 Action 平级，Motion 只允许定义在 Action 配方内部。模式控件可选 `measure`、`check`、`await`、`maintain`，
 指标 ID 引用独立的 `scenario.evaluation` 目录。切换为 `await` 时，若未声明截止关系，
 会提供可编辑的初始 `stable_ticks: 1`、`timeout_s: 5`。`maintain` 必须明确选择完成边界。
 生命周期属性编辑 `stop_when: {node, event: settled, boundary: logical_completion}`

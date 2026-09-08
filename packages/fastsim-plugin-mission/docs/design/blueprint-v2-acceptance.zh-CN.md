@@ -1,6 +1,10 @@
 # Blueprint v2 集成验收
 
 > 本文保留 Blueprint /2 的历史验收结果。当前配置与运行时仅支持
+
+本文保留历史验收记录。其中的直接 Motion 图已不符合当前 Mission → Action → Motion
+约束，必须改为已注册的 Action 配方并重新进行物理验收；下述结果不代表迁移后的图
+已通过验收。当前契约见 [Blueprint 设计](blueprint.zh-CN.md)。
 > [Blueprint /3](blueprint.zh-CN.md)，本文不能作为迁移后版本的验收依据。
 
 [English](blueprint-v2-acceptance.md) | [简体中文](blueprint-v2-acceptance.zh-CN.md)

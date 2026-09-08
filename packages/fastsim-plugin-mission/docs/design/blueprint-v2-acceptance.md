@@ -1,6 +1,11 @@
 # Blueprint v2 integration acceptance
 
 > Historical acceptance of Blueprint /2. Current authoring and runtime use only
+
+This is a historical acceptance record. Its direct Motion graphs are no longer
+valid under the current Mission → Action → Motion contract. They must be rewritten
+using registered Action recipes and physically revalidated; the results below do
+not certify the migrated graphs. See [the current schema](blueprint.md).
 > [Blueprint /3](blueprint.md); this record does not certify the migrated version.
 
 [English](blueprint-v2-acceptance.md) | [简体中文](blueprint-v2-acceptance.zh-CN.md)

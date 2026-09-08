@@ -274,7 +274,7 @@ edges. Extended recovery graphs require explicit completion-tail connections.
 The canvas displays the selected join mode. OR cancellation and settlement are
 runtime behavior, not canvas-only styling; cancelled instances remain visible.
 
-Evaluation nodes are peers of Action and Motion. Their mode controls select
+Evaluation nodes are peers of Action. Motions belong only inside Action recipes. Their mode controls select
 `measure`, `check`, `await`, or `maintain`, and their metric ID references the independent
 `scenario.evaluation` catalog. Selecting `await` supplies editable initial
 `stable_ticks: 1` and `timeout_s: 5` when no boundary is present. `maintain` needs

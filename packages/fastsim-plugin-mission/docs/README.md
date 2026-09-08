@@ -19,7 +19,6 @@ This is the only documentation tree for FastSim Mission.
 - [Blueprint editor](../editor/README.md)
 - [Native Blueprint acceptance](design/blueprint-native-acceptance.md)
 - [Blueprint v2 integration and native acceptance](design/blueprint-v2-acceptance.md)
-- [PosePathMotion](reference/pose-path-motion.md)
 - [RevoluteDoorMotion](reference/revolute-door-motion.md)
 - [cuRobo V2 MPC assessment](reference/curobo-v2-mpc.md)
 

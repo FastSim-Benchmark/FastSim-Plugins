@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError
 
 import pytest
-from fastsim_plugin_mission_test_support.graphs import task_graph
+from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 
 from fastsim_plugin_mission.blueprint.compiler import blueprint_to_dict, compile_blueprint
 from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
@@ -38,8 +38,7 @@ def evaluation(mode="check", **fields):
 
 
 def joint(**fields):
-    return {"kind": "motion", "robot": "robot_a",
-            "motion": {"kind": "joints", "arm": "left", "joints": {"j1": 0.1}}, **fields}
+    return action_node({"kind": "joints", "arm": "left", "joints": {"j1": 0.1}}, robot="robot_a", **fields)
 
 
 def fork(mode="and"):
@@ -92,12 +91,12 @@ def test_evaluation_is_an_independent_leaf_with_no_control_admission_inventory()
 
 def test_action_and_motion_keep_existing_codec_and_success_failure_continuations():
     action = {"kind": "action", "action": {"name": "move", "type": "move_to_joint_state", "robot": "robot_a",
-              "motions": {"move": joint()["motion"]}}}
+              "motions": {"move": joint()["action"]["motions"]["move"]}}}
     result = compile_(graph({"a": action, "e": evaluation(), "r": joint(), "done": {"kind": "success"}},
                             [edge("a", "e"), edge("a", "r", "failure"), edge("r", "e"), edge("e", "done")]))
-    assert {leaf.kind for leaf in result.leaves} == {"action", "motion"}
+    assert {leaf.kind for leaf in result.leaves} == {"action"}
     assert result.nodes["a"].action.motion_list[0].joints == {"j1": 0.1}
-    assert result.nodes["r"].motion.joints == {"j1": 0.1}
+    assert result.nodes["r"].action.motion_list[0].joints == {"j1": 0.1}
 
 
 def test_recovery_alternative_shares_one_input_without_becoming_a_third_parallel_branch():
@@ -169,17 +168,17 @@ def test_recovery_path_does_not_promise_failed_measurement_output():
 
 def test_sibling_bindings_cannot_read_outputs_before_join():
     document = fork()
-    replace_node(document, 'c', joint(bindings=[{"path": ["joints", "j1"], "type": "number",
+    replace_node(document, 'c', joint(bindings=[{"path": ["motions", "move", "joints", "j1"], "type": "number",
                                               "value": {"from": {"node": "b", "output": "value"}}}]))
     reject(document, "OUTPUT_NOT_AVAILABLE")
 
 
 def test_data_after_join_can_bind_to_motion_without_changing_resource_identity():
     document = fork()
-    replace_node(document, 'd', joint(bindings=[{"path": ["joints", "j1"], "type": "number",
+    replace_node(document, 'd', joint(bindings=[{"path": ["motions", "move", "joints", "j1"], "type": "number",
                                               "value": {"from": {"node": "b", "output": "value"}}}]))
     result = compile_(document)
-    assert result.nodes["d"].motion.arm == "left"
+    assert result.nodes["d"].action.motion_list[0].arm == "left"
     document["d"]["bindings"][0]["path"] = ["arm"]
     reject(document, "BINDING_AUTHORITY_CHANGE")
 
@@ -348,6 +347,7 @@ def test_subgraph_recursion_and_unbounded_back_edges_remain_rejected():
 
 def test_v2_legacy_evaluate_still_exposes_false_as_data_instead_of_a_failure_branch():
     document = graph({"a": {"kind": "evaluate", "metric_id": "distance"}, "b": joint(bindings=[
-        {"path": ["joints", "j1"], "type": "number", "value": {"from": {"node": "a", "output": "value"}}}])},
+        {"path": ["motions", "move", "joints", "j1"],
+            "type": "number", "value": {"from": {"node": "a", "output": "value"}}}])},
         [edge("a", "b")])
     assert compile_(document).nodes["a"].config["mode"] == "measure"

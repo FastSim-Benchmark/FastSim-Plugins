@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from fastsim_plugin_mission.task.config.models import ActionConfig
-    from fastsim_plugin_mission.task.motions.models import MotionConfig
 
 
 class BlueprintCompileError(ValueError):
@@ -50,7 +49,6 @@ class BlueprintNode:
     scope: tuple[str, ...]
     outputs: Mapping[str, str]
     action: ActionConfig | None = None
-    motion: MotionConfig | None = None
     control_ports: tuple[str, ...] = ("success", "failure")
 
 
@@ -63,7 +61,6 @@ class ExecutableLeaf:
     kind: str
     robot: str
     action: ActionConfig | None = None
-    motion: MotionConfig | None = None
     member_id: str | None = None
 
 

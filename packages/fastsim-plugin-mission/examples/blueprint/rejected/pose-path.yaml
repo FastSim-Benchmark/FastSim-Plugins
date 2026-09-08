@@ -1,3 +1,4 @@
+# Rejected with ACTION_REQUIRED: pose_path has no registered Action recipe.
 schema: mission-blueprint/3
 name: revolute-tool-path
 entry: arc

@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 
 import pytest
-from fastsim_plugin_mission_test_support.graphs import task_graph
+from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 
 from fastsim_plugin_mission.blueprint.compiler import compile_blueprint
 from fastsim_plugin_mission.blueprint.control import (
@@ -26,12 +26,7 @@ from fastsim_plugin_mission.evaluation.models import (
 
 
 def motion(arm="left", robot="robot_a", **extra):
-    return {
-        "kind": "motion",
-        "robot": robot,
-        "motion": {"kind": "joints", "arm": arm, "joints": {"joint_1": 0.1}},
-        **extra,
-    }
+    return action_node({"kind": "joints", "arm": arm, "joints": {"joint_1": 0.1}}, robot=robot, **extra)
 
 
 def source(node, output="passed"):
@@ -82,11 +77,10 @@ class Driver:
         self.cleaned = []
 
     def resources(self, node, config):
-        if node.kind == "coordinated_motion":
-            return tuple(f"{member['robot']}/{member['motion']['arm']}" for member in config["motions"])
-        if node.kind == "action":
-            return (f"{config['action']['robot']}/left",)
-        return (f"{config['robot']}/{config['motion']['arm']}",)
+        action = config["action"]
+        return tuple(
+            f"{action['robot']}/{motion['arm']}" for motion in action["motions"].values() if motion is not None
+        )
 
     async def execute(self, node, config, invocation_id):
         self.calls.append((node.id, config, invocation_id))
@@ -143,7 +137,7 @@ def test_sequence_branch_action_motion_and_output_scope() -> None:
             "name": "move",
             "type": "move_to_joint_state",
             "robot": "robot_a",
-            "motions": {"move": motion()["motion"]},
+            "motions": {"move": motion()["action"]["motions"]["move"]},
         }
         run = runtime(
             {
@@ -411,7 +405,8 @@ def test_loop_foreach_subgraph_and_literal_values_preserve_data_semantics() -> N
                     "item_type": "number",
                 },
                 "work": motion(
-                    bindings=[{"path": ["joints", "joint_1"], "type": "number", "value": {"local": "item"}}]
+                    bindings=[{"path": ["motions", "move", "joints", "joint_1"],
+                        "type": "number", "value": {"local": "item"}}]
                 ),
                 "call": {
                     "kind": "subgraph",
@@ -442,7 +437,7 @@ def test_loop_foreach_subgraph_and_literal_values_preserve_data_semantics() -> N
         outcome = await run.run()
         assert outcome.status == "succeeded"
         assert outcome.outputs["metadata"] == {"input": "literal", "from": "person"}
-        assert [call[1]["motion"]["joints"]["joint_1"] for call in driver.calls] == [0.2, 0.4]
+        assert [call[1]["action"]["motions"]["move"]["joints"]["joint_1"] for call in driver.calls] == [0.2, 0.4]
         assert evaluator.reads == 2
 
     asyncio.run(scenario())
@@ -538,27 +533,17 @@ def test_wait_rejects_duplicate_ticks_and_invalid_samples(results, code) -> None
     asyncio.run(scenario())
 
 
-def test_coordinated_motion_is_one_driver_submission() -> None:
-    async def scenario() -> None:
-        driver = Driver()
-        run = runtime(
-            {
-                "node_entry": {
-                    "kind": "coordinated_motion",
-                    "timeout_s": 1,
-                    "motions": [
-                        {"id": "left", "robot": "robot_a", "motion": motion()["motion"]},
-                        {"id": "right", "robot": "robot_b", "motion": motion(arm="right")["motion"]},
-                    ],
-                }
-            },
-            driver=driver,
-        )
-        assert (await run.run()).status == "succeeded"
-        assert len(driver.calls) == 1
-        assert driver.calls[0][1]["motions"][1]["robot"] == "robot_b"
+def test_coordinated_motion_is_rejected_before_driver_submission() -> None:
+    from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
 
-    asyncio.run(scenario())
+    driver = Driver()
+    with pytest.raises(BlueprintCompileError) as captured:
+        runtime({"node_entry": {"kind": "coordinated_motion", "timeout_s": 1, "motions": [
+            {"id": "left", "robot": "robot_a", "motion": motion()["action"]["motions"]["move"]},
+            {"id": "right", "robot": "robot_b", "motion": motion(arm="right")["action"]["motions"]["move"]},
+        ]}}, driver=driver)
+    assert captured.value.code == "ACTION_REQUIRED"
+    assert driver.calls == []
 
 
 def test_pause_breakpoint_single_step_and_resume() -> None:
@@ -1012,7 +997,8 @@ def test_execution_records_admitted_inputs_and_materialized_arguments_with_conte
                     "max_items": 3,
                 },
                 "work": motion(
-                    bindings=[{"path": ["joints", "joint_1"], "type": "number", "value": {"local": "item"}}]
+                    bindings=[{"path": ["motions", "move", "joints", "joint_1"],
+                        "type": "number", "value": {"local": "item"}}]
                 ),
             },
             driver=driver,
@@ -1034,7 +1020,7 @@ def test_execution_records_admitted_inputs_and_materialized_arguments_with_conte
         for node, call, angle in zip(work, driver.calls, [0.2, 0.4, 0.2], strict=True):
             arguments = document["values"][node["arguments"]["value_id"]]
             assert arguments == call[1]
-            assert arguments["motion"]["joints"]["joint_1"] == angle
+            assert arguments["action"]["motions"]["move"]["joints"]["joint_1"] == angle
         events = [item for item in document["events"]["records"] if item["kind"] == "node.arguments"]
         assert [item["arguments"]["value_id"] for item in events] == argument_ids
 
@@ -1052,7 +1038,8 @@ def test_subgraph_records_bound_inputs_independently_from_parent_inputs() -> Non
                     "inputs": {"target": {"type": "number"}},
                     "nodes": {
                         "work": motion(
-                            bindings=[{"path": ["joints", "joint_1"], "type": "number", "value": {"input": "target"}}]
+                            bindings=[{"path": ["motions", "move", "joints", "joint_1"],
+                                "type": "number", "value": {"input": "target"}}]
                         )
                     },
                 }
@@ -1063,7 +1050,8 @@ def test_subgraph_records_bound_inputs_independently_from_parent_inputs() -> Non
         child = next(node for node in document["nodes"] if node["node_key"] == "move/work")
         assert child["inputs"]["value_id"] != document["inputs"]["value_id"]
         assert document["values"][child["inputs"]["value_id"]] == {"target": 0.3}
-        assert document["values"][child["arguments"]["value_id"]]["motion"]["joints"]["joint_1"] == 0.3
+        arguments = document["values"][child["arguments"]["value_id"]]
+        assert arguments["action"]["motions"]["move"]["joints"]["joint_1"] == 0.3
 
     asyncio.run(scenario())
 

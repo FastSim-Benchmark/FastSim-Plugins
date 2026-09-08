@@ -590,13 +590,6 @@ export function getNodeTemplate(kind: string): Record<string, unknown> {
     evaluation: { kind, metric_id: 'metric', mode: 'check' },
     join: { kind, mode: 'and', fork: { node: '', port: 'success' }, inputs: [] },
     action: { kind, action: { name: 'action', type: 'move_to_joint_state', robot: 'robot', motions: { move: joint('arm') } } },
-    motion: { kind, robot: 'robot', motion: joint('arm') },
-    coordinated_motion: {
-      kind, timeout_s: 30, motions: [
-        { id: 'left', robot: 'robot', motion: joint('left') },
-        { id: 'right', robot: 'robot', motion: joint('right') },
-      ],
-    },
     success: { kind },
     fail: { kind, code: 'MISSION_FAILED', message: 'Mission condition failed.' },
   };

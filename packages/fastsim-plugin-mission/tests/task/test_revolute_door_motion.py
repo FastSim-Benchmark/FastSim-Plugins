@@ -198,6 +198,11 @@ def test_secondary_target_rejects_scripted_wait_and_angle_gates():
             decode_motion(data, "$.motion")
 
 
+def test_removed_path_motion_is_rejected():
+    with pytest.raises(ConfigurationError):
+        decode_motion({"name": "old", "kind": "pose_path"}, "$.motion")
+
+
 def test_wholebody_solver_role_is_distinct():
     spec = {
         "qp": {

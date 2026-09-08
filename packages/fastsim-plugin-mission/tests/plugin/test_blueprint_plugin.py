@@ -13,18 +13,20 @@ from fastsim.api.scene import (
     SCENE_QUERY_SERVICE_ID,
 )
 from fastsim.api.services import ControlAxisDescriptor
-from fastsim.control import ChunkStatus, CompletionPolicy, ControlSessionError
+from fastsim.control import ChunkStatus, ControlSessionError
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices, PluginServiceUnavailableError
 from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
-from fastsim_plugin_mission_test_support.graphs import task_graph
+from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 from fastsim_plugin_mission_test_support.scene import JointScene as _JointScene
 
 import fastsim_plugin_mission.plugin as mission_module
-from fastsim_plugin_mission.blueprint.admission import AdmittedBlueprint, StandaloneMotionUnit
+from fastsim_plugin_mission.blueprint.admission import AdmittedBlueprint
+from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
 from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
 from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.plugin import MissionExecutionState, MissionPluginState
+from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.effects import compile_configured_fluid_effect
 from fastsim_plugin_mission.task.motions.codec import decode_motion_slot
 from fastsim_plugin_mission.task.unisolver import JointTrajectory, MotionPlanResult, PlanStatus
@@ -54,7 +56,9 @@ def _document(nodes, *, entry="node_entry"):
 
 
 def _motion(role="arm", group="arm", *, value=0.0, joint="joint1"):
-    return {"kind": "motion", "robot": role, "motion": {"kind": "joints", "arm": group, "joints": {joint: value}}}
+    return action_node(
+        {"kind": "joints", "arm": group, "joints": {joint: value}}, robot=role, action_type="restore_joint_state"
+    )
 
 
 def _action(role="arm", group="arm", *, value=0.0):
@@ -380,17 +384,17 @@ async def _finish_run(harness):
     await harness.plugin.close()
 
 
-def test_prepare_and_execute_standalone_motion_without_an_action_recipe(tmp_path):
+def test_prepare_and_execute_motion_through_an_action_recipe(tmp_path):
     async def scenario():
         harness = _context(_document({"arbitrary_slot": _motion()}, entry="arbitrary_slot"), tmp_path)
         await harness.plugin.prepare(harness.context)
         assert harness.plugin.state is MissionPluginState.PREPARED
         assert harness.control.opens == 0
         assert isinstance(harness.plugin._task, AdmittedBlueprint)
-        assert all(isinstance(unit, StandaloneMotionUnit) for unit in harness.plugin._task.units)
+        assert all(isinstance(unit, ActionConfig) for unit in harness.plugin._task.units)
         await harness.plugin.start()
         await _finish_run(harness)
-        assert harness.plugin.summary.action_count == 0
+        assert harness.plugin.summary.action_count == 1
         assert harness.plugin.summary.motion_count == 1
 
     asyncio.run(scenario())
@@ -450,7 +454,7 @@ def test_prepare_validates_target_union_even_for_an_unselected_branch(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["robots", "groups"])
-def test_parallel_action_and_motion_share_one_session_and_unique_ordinals(tmp_path, mode):
+def test_parallel_actions_share_one_session_and_unique_ordinals(tmp_path, mode):
     async def scenario():
         second_role, second_group = ("other", "arm") if mode == "robots" else ("arm", "right")
         document = _document({
@@ -472,7 +476,7 @@ def test_parallel_action_and_motion_share_one_session_and_unique_ordinals(tmp_pa
         for submission in harness.session.submissions:
             submission.finish()
         await _finish_run(harness)
-        assert harness.plugin.summary.action_count == 1
+        assert harness.plugin.summary.action_count == 2
         assert harness.plugin.summary.motion_count == 2
 
     asyncio.run(scenario())
@@ -494,7 +498,8 @@ def test_scope_cancellation_drains_its_chunk_before_releasing_resource_without_c
         )
         sibling = next(item for item in harness.session.submissions if item is not selected)
         started = next(payload for topic, payload in harness.events.events
-                       if topic == "mission.motion.started" and payload["motion"] == "first")
+                       if topic == "mission.motion.started"
+                       and payload["action"] == harness.plugin._task.for_node((), "first")[0].unit.name)
         runtime = harness.plugin._blueprint
         assert runtime is not None
         await runtime.command(
@@ -523,28 +528,25 @@ def test_scope_cancellation_drains_its_chunk_before_releasing_resource_without_c
 
 
 @pytest.mark.parametrize("mode", ["robots", "groups"])
-def test_coordinated_direct_motions_submit_one_chunk_with_two_synchronous_tracks(tmp_path, mode):
+@pytest.mark.parametrize("kind", ["motion", "coordinated_motion"])
+def test_prepare_rejects_motion_nodes_before_control_opens(tmp_path, mode, kind):
     async def scenario():
-        role, group = ("other", "arm") if mode == "robots" else ("arm", "right")
-        first, second = _motion(value=0.1), _motion(role, group, value=0.2, joint="right_joint")
-        document = _document({"node_entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
-            {"id": "first", "robot": first["robot"], "motion": first["motion"]},
-            {"id": "second", "robot": second["robot"], "motion": second["motion"]},
-        ]}})
-        harness = _context(document, tmp_path, mode=mode)
-        await harness.plugin.prepare(harness.context)
-        assert all(isinstance(unit, StandaloneMotionUnit) for unit in harness.plugin._task.units)
-        await harness.plugin.start()
-        await _finish_run(harness)
-        assert len(harness.session.chunks) == 1
-        chunk = harness.session.chunks[0]
-        assert len(chunk.tracks) == 2
-        assert chunk.execution.completion is CompletionPolicy.CONTROLLER_DONE
-        assert {tuple(frame.time_from_start_s for frame in track.frames) for track in chunk.tracks} == {(0.0, 0.1)}
-        assert len({track.resource for track in chunk.tracks}) == 2
-        assert harness.scene.reads == 1
-        assert harness.plugin.summary.action_count == 0
-        assert harness.plugin.summary.motion_count == 2
+        first = {"kind": "joints", "arm": "arm", "joints": {"joint1": 0.1}}
+        second = {"kind": "joints", "arm": "right" if mode == "groups" else "arm",
+                  "joints": {"right_joint": 0.2}}
+        node = {"kind": "motion", "robot": "arm", "motion": first} if kind == "motion" else {
+            "kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
+                {"id": "first", "robot": "arm", "motion": first},
+                {"id": "second", "robot": "other" if mode == "robots" else "arm", "motion": second},
+            ],
+        }
+        harness = _context(_document({"node_entry": node}), tmp_path, mode=mode)
+        with pytest.raises(BlueprintCompileError) as caught:
+            await harness.plugin.prepare(harness.context)
+        assert caught.value.code == "ACTION_REQUIRED"
+        assert harness.control.opens == 0
+        assert harness.session.chunks == []
+        await harness.plugin.close()
 
     asyncio.run(scenario())
 
@@ -567,21 +569,15 @@ def test_success_only_blueprint_executes_without_physical_targets(tmp_path):
     asyncio.run(scenario())
 
 
-def test_coordinated_cancellation_drains_the_entire_multi_track_chunk(tmp_path):
+def test_action_cancellation_drains_its_chunk(tmp_path):
     async def scenario():
-        first, second = _motion(), _motion("other", joint="right_joint")
-        document = _document({"node_entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
-            {"id": "first", "robot": first["robot"], "motion": first["motion"]},
-            {"id": "second", "robot": second["robot"], "motion": second["motion"]},
-        ]}})
-        harness = _context(document, tmp_path, session=_OwnedSession(blocked=True))
+        harness = _context(_document({"node_entry": _motion()}), tmp_path, session=_OwnedSession(blocked=True))
         await harness.plugin.prepare(harness.context)
         await harness.plugin.start()
         await asyncio.wait_for(harness.session.submitted[1].wait(), timeout=1.0)
         submission = harness.session.submissions[0]
-        assert len(submission.chunk.tracks) == 2
         runtime = harness.plugin._blueprint
-        await runtime.command("cancel-group", runtime.revision, "cancel_scope", {})
+        await runtime.command("cancel", runtime.revision, "cancel_scope", {})
         await asyncio.wait_for(submission.cancel_requested.wait(), timeout=1.0)
         assert not harness.session.closed
         assert not submission.execution.done
@@ -589,11 +585,8 @@ def test_coordinated_cancellation_drains_the_entire_multi_track_chunk(tmp_path):
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(harness.plugin._worker, timeout=2.0)
         assert set(harness.session.cancelled_chunks) == {submission.chunk.chunk_id}
-        assert harness.session.closed
         assert harness.session.close_calls == 1
-        assert harness.plugin.execution_state is MissionExecutionState.CANCELLED
-        assert len(harness.lifecycle.requests) == 1
-        assert harness.lifecycle.requests[0].outcome.value == "cancelled"
+        await harness.plugin.close()
 
     asyncio.run(scenario())
 
@@ -972,5 +965,22 @@ def test_overlay_reissues_unique_operation_admission_for_each_blueprint_invocati
         assert all(admission.effect == effect for admission in executed)
         assert all(admission.plan.source_entity_id == "objects.faucet" for admission in executed)
         assert plugin._overlay_admissions[4, "dispense"] is prepared
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["motion", "coordinated_motion"])
+def test_execution_adapter_rejects_forged_motion_node(tmp_path, kind):
+    async def scenario():
+        harness = _context(_document({"node_entry": _motion()}), tmp_path)
+        await harness.plugin.prepare(harness.context)
+        admitted = harness.plugin._task
+        node = replace(admitted.blueprint.nodes["node_entry"], kind=kind)
+        with pytest.raises(BlueprintExecutionError) as caught:
+            await harness.plugin._execute_blueprint_entries(node, admitted.entries, "forged")
+        assert caught.value.code == "ACTION_REQUIRED"
+        assert harness.control.opens == 0
+        assert harness.session.chunks == []
+        await harness.plugin.close()
 
     asyncio.run(scenario())

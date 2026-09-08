@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from fastsim_plugin_mission_test_support.graphs import task_graph
+from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 
 from fastsim_plugin_mission.blueprint.cli import main, validate_file
 
@@ -189,10 +189,7 @@ def test_cli_reports_missing_non_utf8_and_oversized_inputs(tmp_path: Path) -> No
 
 def test_offline_validation_does_not_resolve_external_pose_files(tmp_path: Path) -> None:
     task = graph()
-    task["start"] = {  # type: ignore[index]
-        "kind": "motion",
-        "robot": "robot",
-        "motion": {
+    task["start"] = action_node({
             "kind": "pose",
             "arm": "left",
             "solver_profile": "configured_at_run_time",
@@ -201,8 +198,7 @@ def test_offline_validation_does_not_resolve_external_pose_files(tmp_path: Path)
                 "pose": {"source": "local", "frame": "world", "data": "absent-pose-file.yaml"},
                 "trans": [],
             },
-        },
-    }
+        }, robot="robot", action_type="move")
     result = validate_file(write(tmp_path / "task.yaml", task))
     assert result["valid"] is True
     assert result["checks"]["physical_validation"] is False  # type: ignore[index]
@@ -215,3 +211,12 @@ def test_examples_validate_as_authored() -> None:
     for path in examples:
         result = validate_file(path)
         assert result["valid"] is True, result["diagnostics"]
+
+
+def test_rejected_legacy_path_example_reports_action_boundary() -> None:
+    path = Path(__file__).resolve().parents[2] / "examples" / "blueprint" / "rejected" / "pose-path.yaml"
+    result = validate_file(path)
+    assert result["valid"] is False
+    diagnostic = result["diagnostics"][0]  # type: ignore[index]
+    assert diagnostic["code"] == "ACTION_REQUIRED"
+    assert diagnostic["path"] == "$.arc.kind"

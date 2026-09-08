@@ -95,9 +95,15 @@ flows. Repetition uses explicit return edges; recursive subgraphs are rejected.
 ## Action, Motion and Evaluation
 
 An `action` node carries the existing Action payload in `action`, preserving its
-fixed Motion recipe and parameters. A `motion` node carries `robot` and `motion`;
-`coordinated_motion` submits 2–16 disjoint direct JointMotions in one control chunk.
-These nodes expose `success` and `failure`. Dispatched branches still respect
+fixed Motion recipe and parameters. Physical execution must follow
+**Mission → Action → Motion**. Only `action` nodes may request physical execution;
+Motion definitions belong in `action.motions` and must satisfy the registered
+Action recipe. Top-level `motion` and `coordinated_motion` nodes fail compilation
+with `ACTION_REQUIRED`, including inside sequences, foreach bodies and subgraphs.
+The editor offers only Action nodes for physical execution. Existing documents
+using removed nodes must be rewritten explicitly; no automatic Action wrapping
+or parallel-to-synchronized conversion is performed. `revolute_door` uses the `move` recipe with a whole-body QP profile; `pose_path` is removed.
+Action nodes expose `success` and `failure`. Dispatched branches still respect
 resource reservations: shared physical joints, solver profiles and effect objects
 serialize conflicting work.
 

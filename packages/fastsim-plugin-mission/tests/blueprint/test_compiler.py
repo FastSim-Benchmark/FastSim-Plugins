@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 
 import pytest
-from fastsim_plugin_mission_test_support.graphs import task_graph
+from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 
 from fastsim_plugin_mission.blueprint.codec import dumps_blueprint, loads_blueprint
 from fastsim_plugin_mission.blueprint.compiler import blueprint_to_dict, compile_blueprint
@@ -15,7 +15,7 @@ def blueprint(nodes, *, entry="node_entry", **fields):
 
 
 def joint(robot="robot_a", arm="left"):
-    return {"kind": "motion", "robot": robot, "motion": {"kind": "joints", "arm": arm, "joints": {"joint_1": 0.1}}}
+    return action_node({"kind": "joints", "arm": arm, "joints": {"joint_1": 0.1}}, robot=robot)
 
 
 def source(node, output="passed"):
@@ -90,13 +90,14 @@ def test_evaluator_branch_and_fixed_action_compile_as_structured_graph():
 
 def test_scalar_binding_uses_typed_input_and_preserves_authority():
     motion = joint()
-    motion["bindings"] = [{"path": ["joints", "joint_1"], "type": "number", "value": {"input": "target"}}]
+    motion["bindings"] = [{"path": ["motions", "move", "joints", "joint_1"],
+        "type": "number", "value": {"input": "target"}}]
     result = compile_blueprint(blueprint({"entry": motion}, inputs={"target": {"type": "number", "default": 0.4}}))
-    assert result.nodes["node_entry"].motion.joints["joint_1"] == 0.1
-    for path in (["arm"], ["joints"]):
+    assert result.nodes["node_entry"].action.motion_list[0].joints["joint_1"] == 0.1
+    for path in (["motions", "move", "arm"], ["motions", "move", "joints"]):
         broken = copy.deepcopy(motion)
         broken["bindings"][0]["path"] = path
-        broken["bindings"][0]["type"] = "string" if path == ["arm"] else "object"
+        broken["bindings"][0]["type"] = "string" if path[-1] == "arm" else "object"
         with pytest.raises(BlueprintCompileError) as captured:
             compile_blueprint(blueprint({"entry": broken}, inputs={"target": {"type": "number"}}))
         assert captured.value.code in {"BINDING_AUTHORITY_CHANGE", "BINDING_CONTAINER_FORBIDDEN"}
@@ -132,7 +133,8 @@ def test_recovery_loop_foreach_subgraph_and_wait_have_bounded_contracts():
             "each": {"kind": "foreach", "body": "sample", "items": [0.1, 0.3], "max_items": 4, "item_type": "number"},
             "sample": {
                 **joint(),
-                "bindings": [{"path": ["joints", "joint_1"], "type": "number", "value": {"local": "item"}}],
+                "bindings": [{"path": ["motions", "move", "joints", "joint_1"],
+                    "type": "number", "value": {"local": "item"}}],
             },
             "call": {"kind": "subgraph", "graph": "inspect"},
             "wait": {"kind": "wait", "metric_id": "distance", "timeout_s": 4, "stable_ticks": 2},
@@ -176,29 +178,40 @@ def test_empty_foreach_and_initial_false_loop_remain_valid():
     assert result.nodes["loop"].kind == "switch"
 
 
-def test_coordinated_motion_rejects_a_single_member_before_runtime():
+@pytest.mark.parametrize("count", [0, 1, 2, 16, 17])
+def test_coordinated_motion_is_rejected_regardless_of_member_count(count):
     document = blueprint({"node_entry": {
         "kind": "coordinated_motion", "timeout_s": 1,
-        "motions": [{"id": "one", "robot": "robot_a", "motion": joint()["motion"]}],
+        "motions": [{"id": f"member_{index}", "robot": f"robot_{index}",
+                     "motion": joint()["action"]["motions"]["move"]} for index in range(count)],
     }})
     with pytest.raises(BlueprintCompileError) as captured:
         compile_blueprint(document)
-    assert captured.value.code == "COORDINATED_MEMBER_COUNT"
-    assert captured.value.path == "$.node_entry.motions"
+    assert captured.value.code == "ACTION_REQUIRED"
+    assert captured.value.path == "$.node_entry.kind"
 
 
-def test_coordinated_motion_accepts_only_direct_disjoint_joint_groups():
-    members = [
-        {"id": "a", "robot": "robot_a", "motion": joint()["motion"]},
-        {"id": "b", "robot": "robot_b", "motion": joint()["motion"]},
-    ]
-    document = blueprint({"node_entry": {"kind": "coordinated_motion", "motions": members, "timeout_s": 8}})
-    result = compile_blueprint(document)
-    assert [leaf.member_id for leaf in result.leaves] == ["a", "b"]
-    document["node_entry"]["motions"][1]["motion"] = {**joint()["motion"], "solver_profile": "planner"}
-    with pytest.raises(BlueprintCompileError, match="direct JointMotion") as captured:
+@pytest.mark.parametrize("kind", ["motion", "coordinated_motion"])
+@pytest.mark.parametrize("scope", ["root", "subgraph", "unused_subgraph", "sequence", "foreach", "unreachable"])
+def test_physical_nodes_cannot_bypass_actions_in_any_graph_scope(kind, scope):
+    forbidden = {"kind": kind}
+    if scope in {"subgraph", "unused_subgraph"}:
+        document = {"schema": "mission-blueprint/3", "name": "boundary", "entry": "start",
+                    "start": {"kind": "subgraph", "graph": "inner"} if scope == "subgraph" else {"kind": "success"},
+                    "subgraphs": {"inner": {"entry": "move", "move": forbidden}}}
+        path = "$.subgraphs.inner.move.kind"
+    else:
+        document = {"schema": "mission-blueprint/3", "name": "boundary", "entry": "move", "move": forbidden}
+        path = "$.move.kind"
+        if scope in {"sequence", "foreach", "unreachable"}:
+            document["entry"] = "start"
+            document["start"] = {"sequence": {"kind": "sequence", "children": ["move"]},
+                                 "foreach": {"kind": "foreach", "body": "move", "items": [], "max_items": 1},
+                                 "unreachable": {"kind": "success"}}[scope]
+    with pytest.raises(BlueprintCompileError) as captured:
         compile_blueprint(document)
-    assert captured.value.code == "CAPABILITY_UNAVAILABLE"
+    assert captured.value.code == "ACTION_REQUIRED"
+    assert captured.value.path == path
 
 
 @pytest.mark.parametrize(
@@ -365,10 +378,10 @@ def test_python_document_cycles_are_bounded_business_errors():
 def test_digest_is_mapping_order_independent_and_models_are_deeply_immutable():
     document = blueprint({"node_entry": joint()})
     compiled = compile_blueprint(document)
-    document["node_entry"]["motion"]["joints"]["joint_1"] = 99
-    assert compiled.nodes["node_entry"].motion.joints["joint_1"] == 0.1
+    document["node_entry"]["action"]["motions"]["move"]["joints"]["joint_1"] = 99
+    assert compiled.nodes["node_entry"].action.motion_list[0].joints["joint_1"] == 0.1
     with pytest.raises(TypeError):
-        compiled.nodes["node_entry"].config["motion"]["joints"]["joint_1"] = 99
+        compiled.nodes["node_entry"].config["action"]["motions"]["move"]["joints"]["joint_1"] = 99
     normalized = blueprint_to_dict(compiled)
     reversed_document = dict(reversed(list(normalized.items())))
     assert compile_blueprint(reversed_document).digest == compiled.digest

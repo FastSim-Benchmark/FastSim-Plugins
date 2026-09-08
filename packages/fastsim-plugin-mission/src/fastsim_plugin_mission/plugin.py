@@ -116,14 +116,13 @@ from fastsim.control import (
 from fastsim.plan import FrozenDict, ImmutableValue
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
 from fastsim.plugins.easy import (
-    CaptureTarget,
+    ControlResult as PluginControlResult,
+)
+from fastsim.plugins.easy import (
     PluginCapture,
     PluginClient,
     PluginControlStatus,
     PluginTargetView,
-)
-from fastsim.plugins.easy import (
-    ControlResult as PluginControlResult,
 )
 from fastsim.runtime import (
     FLUID_EMITTER_SERVICE_ID,
@@ -133,7 +132,6 @@ from fastsim.runtime import (
 )
 
 from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_transform
-from fastsim_plugin_mission.task.unisolver.arm.pose_path import PosePathExecution
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
 from ._checkpoint_fastsim import MissionCheckpoint, execute_checkpoint
@@ -152,7 +150,6 @@ from .blueprint.admission import (
     AdmittedBlueprint,
     AdmittedExecutionUnit,
     ExecutionUnit,
-    StandaloneMotionUnit,
     admit_blueprint,
 )
 from .blueprint.compiler import compile_blueprint
@@ -199,7 +196,6 @@ from .task.motions import (
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
-    PosePathMotion,
     RevoluteDoorMotion,
 )
 from .task.motions.models import motion_pose_target
@@ -2777,7 +2773,7 @@ class MissionPlugin:
                     solver_profile = motion.solver_profile
                     requested_group = None
                 elif (
-                    isinstance(motion, (JointMotion, PoseMotion, PosePathMotion))
+                    isinstance(motion, (JointMotion, PoseMotion))
                     and motion.solver_profile is not None
                 ):
                     solver_profile = motion.solver_profile
@@ -2791,8 +2787,6 @@ class MissionPlugin:
                     and (solver is None or solver.backend != "curobo")
                 ):
                     raise PluginContractError("hold_axis requires a curobo solver profile")
-                if isinstance(motion, PosePathMotion) and (solver is None or solver.backend != "curobo"):
-                    raise PluginContractError("pose_path requires a cuRobo V2 MPC solver profile")
                 if solver is not None and solver.backend == "lula":
                     if isinstance(motion, CuroboAttachmentMotion):
                         raise PluginContractError(
@@ -2914,8 +2908,6 @@ class MissionPlugin:
                             "lock x/y/yaw exactly at zero"
                         )
                     if planned_carrier:
-                        if isinstance(motion, PosePathMotion):
-                            raise PluginContractError("pose_path currently requires a fixed planning carrier")
                         planned_carrier_joints[key] = carrier_contract.joint_ids
                 validated.add(key)
         for action in _program_units(task):
@@ -3280,7 +3272,6 @@ class MissionPlugin:
                     JointMotion,
                     NavigationMotion,
                     PoseMotion,
-                    PosePathMotion,
                     RevoluteDoorMotion,
                     PhysicalAttachmentMotion,
                     CuroboAttachmentMotion,
@@ -3304,9 +3295,7 @@ class MissionPlugin:
             else:
                 group = (
                     motion.arm
-                    if isinstance(
-                        motion, (JointMotion, PoseMotion, PosePathMotion, RevoluteDoorMotion, PhysicalAttachmentMotion)
-                    )
+                    if isinstance(motion, (JointMotion, PoseMotion, RevoluteDoorMotion, PhysicalAttachmentMotion))
                     else self._navigation_groups[action.robot]
                 )
                 target = self._targets[action.robot, group]
@@ -3692,14 +3681,8 @@ class MissionPlugin:
     ) -> Mapping[str, object]:
         token = self._invocation_context.set(invocation_id)
         try:
-            if node.kind == "coordinated_motion":
-                result = await self._execute_coordinated_joint_motions(entries)
-                self._blueprint_motions_completed += len(entries)
-                return result
-            if len(entries) != 1:
-                raise BlueprintExecutionError(
-                    "INVALID_EXECUTION_UNIT", "an Action or Motion requires one admitted unit"
-                )
+            if node.kind != "action" or len(entries) != 1 or not isinstance(entries[0].unit, ActionConfig):
+                raise BlueprintExecutionError("ACTION_REQUIRED", "physical execution requires one admitted Action")
             entry = entries[0]
             for boundary, ordinal in self._checkpoint_boundaries:
                 if boundary.before_node == node.id and (
@@ -3747,110 +3730,6 @@ class MissionPlugin:
                 raise BlueprintExecutionError(
                     "RESOURCE_SETTLEMENT_UNKNOWN", "an effect did not prove settlement; stop this execution"
                 )
-
-    async def _execute_coordinated_joint_motions(
-        self, entries: tuple[AdmittedExecutionUnit, ...],
-    ) -> Mapping[str, object]:
-        session = self._session
-        if session is None or not 2 <= len(entries) <= 16:
-            raise BlueprintExecutionError(
-                "CAPABILITY_UNAVAILABLE", "coordinated control requires 2-16 prepared targets"
-            )
-        pairs: list[tuple[_MissionTargetState, JointMotion]] = []
-        claimed: set[str] = set()
-        for entry in entries:
-            motion = entry.unit.motion_list[0]
-            if not isinstance(motion, JointMotion) or motion.solver_profile is not None:
-                raise BlueprintExecutionError(
-                    "CAPABILITY_UNAVAILABLE", "coordinated control requires direct JointMotion"
-                )
-            resources = set(self._blueprint_resources((entry,)))
-            if claimed & resources:
-                raise BlueprintExecutionError("RESOURCE_CONFLICT", "coordinated members overlap physical resources")
-            claimed.update(resources)
-            pairs.append((self._blueprint_motion_target(entry.unit, motion), motion))
-        self._motion_ordinal += 1
-        ordinal = self._motion_ordinal
-        client = self._client
-        source: PluginCapture | None = None
-        targets: list[_MissionTargetState] = []
-        commanded: list[tuple[float, ...]] = []
-        tracks: list[ControlTrack] = []
-        try:
-            if client is not None:
-                source = await client.capture_many(
-                    tuple(CaptureTarget(target.actor, target.group) for target, _ in pairs),
-                    geometry=self._direct_capture_geometry, timeout=self._motion_timeout_s,
-                )
-                if (
-                    self._blueprint_generation is not None
-                    and source.view.planning.generation != self._blueprint_generation
-                ):
-                    raise BlueprintExecutionError(
-                        "GENERATION_CHANGED", "coordinated capture belongs to a new world generation"
-                    )
-            else:
-                await self._refresh_blueprint_targets(tuple(target for target, _ in pairs))
-            for index, (target, motion) in enumerate(pairs):
-                start = target.positions
-                if source is not None:
-                    live = source.view.target(target.actor, target.group)
-                    self._validate_captured_target(target, live)
-                    start = live.positions
-                authored = dict(motion.joints)
-                goal = tuple(authored.get(axis, current) for axis, current in zip(target.joint_ids, start, strict=True))
-                tracks.append(ControlTrack(
-                    track_id=f"mission-coordinated-{ordinal:08d}-{index:02d}",
-                    resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.group)),
-                    controller=ControllerId(target.controller_id),
-                    command_space=CommandSpaceId(target.command_space_id),
-                    frames=(ControlFrame(0.0, target.joint_ids, start, target.position_units),
-                            ControlFrame(self._motion_duration_s, target.joint_ids, goal, target.position_units)),
-                    interpolation=InterpolationMode.LINEAR,
-                ))
-                targets.append(target)
-                commanded.append(goal)
-            if source is not None:
-                assert client is not None
-                receipt = await client.control.physical_tracks(
-                    tuple(tracks), source=source,
-                    expected_motion_entities=tuple(sorted({t.entity_id for t in targets})),
-                    timeout=self._motion_timeout_s,
-                )
-                result = receipt.raw.terminal
-                if not receipt.ok or result is None:
-                    raise _CapturedControlError.from_result(receipt, receipt.message)
-                observation = self._require_controller_convergence(result, motion_name="coordinated_motion")
-                settled: list[tuple[float, ...]] = []
-                for target, goal in zip(targets, commanded, strict=True):
-                    positions, _ = await self._postprocess_captured_motion(
-                        client, target=target, commanded_positions=goal, control_observation=observation,
-                        motion_name="coordinated_motion",
-                    )
-                    settled.append(positions)
-            else:
-                context = await session.observe(self._motion_timeout_s)
-                if self._blueprint_generation is not None and context.generation != self._blueprint_generation:
-                    raise BlueprintExecutionError("GENERATION_CHANGED", "control authority differs from start state")
-                chunk = ControlChunk(
-                    run_id=context.run_id, chunk_id=f"mission-coordinated-chunk-{ordinal:08d}",
-                    session_id=session.session_id, generation=context.generation, dependency=context.dependency,
-                    observation=context.observation_ref, tracks=tuple(tracks),
-                    execution=ChunkExecutionPolicy(completion=CompletionPolicy.CONTROLLER_DONE),
-                    provenance=ControlProvenance(producer=PLUGIN_ID, producer_version=PLUGIN_VERSION,
-                                                 trace_id=f"mission-coordinated-{ordinal:08d}"),
-                )
-                result = await self._submit_owned_chunk(session, chunk)
-                self._require_controller_convergence(result, motion_name="coordinated_motion")
-                settled = [self._postprocess_direct_motion(
-                    result, target=target, commanded_positions=goal, motion_name="coordinated_motion",
-                )[0] for target, goal in zip(targets, commanded, strict=True)]
-            for target, positions in zip(targets, settled, strict=True):
-                self._commit_target_positions(target, positions)
-            return {"chunk_id": result.chunk_id, "started_tick": result.started_tick, "motion_count": len(entries)}
-        finally:
-            if source is not None:
-                await source.close()
 
     def _publish_execution_terminal(
         self,
@@ -3940,7 +3819,7 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion | PoseMotion | PosePathMotion | RevoluteDoorMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion | RevoluteDoorMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
@@ -3966,18 +3845,16 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion | PoseMotion | PosePathMotion | RevoluteDoorMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion | RevoluteDoorMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
-        if isinstance(motion, PosePathMotion):
-            return await self._submit_pose_path_bounded(target=target, motion=motion, ordinal=ordinal)
         if isinstance(motion, RevoluteDoorMotion):
             return await self._submit_revolute_door_bounded(
                 target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
             )
-        if isinstance(motion, (JointMotion, PoseMotion, PosePathMotion)) and motion.solver_profile is not None:
+        if isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
             if self._solver_backends.get(motion.solver_profile) == "lula":
                 return await self._submit_lula_arm_bounded(
                     client=client,
@@ -4094,7 +3971,7 @@ class MissionPlugin:
         *,
         client: PluginClient,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion | PosePathMotion,
+        motion: JointMotion | PoseMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None,
         grasp_collision_entity_id: str | None,
@@ -4432,7 +4309,7 @@ class MissionPlugin:
         planning: PlanningCaptureView,
         live: PluginTargetView,
         target: _MissionTargetState,
-        motion: PoseMotion | PosePathMotion,
+        motion: PoseMotion,
         candidates: tuple[PoseEntry, ...],
         frame_id: FrameId,
         robot_root: RobotRootState,
@@ -4531,7 +4408,7 @@ class MissionPlugin:
         self,
         planning: PlanningCaptureView,
         target: _MissionTargetState,
-        motion: PoseMotion | PosePathMotion | PoseTarget,
+        motion: PoseMotion | PoseTarget,
         roots: tuple[Transform, ...],
     ) -> tuple[Transform, ...]:
         """Evaluate the solver-independent named target transform chain."""
@@ -4585,7 +4462,7 @@ class MissionPlugin:
                 ).inverse(),
             )
 
-        pose_target = motion.target if isinstance(motion, (PoseMotion, PosePathMotion)) else motion
+        pose_target = motion.target if isinstance(motion, PoseMotion) else motion
         return evaluate_target_chain(pose_target, roots, relations_for)
 
     @staticmethod
@@ -4693,7 +4570,6 @@ class MissionPlugin:
             raise PluginContractError(f"secondary pose has unsupported frame {pose.frame.value!r}")
         roots = tuple(base.compose(Transform(item.position, item.quaternion)) for item in candidates)
         return self._apply_pose_target_trans(planning, target, pose_target, roots)
-
 
     async def _submit_revolute_door_bounded(
         self,
@@ -4840,52 +4716,14 @@ class MissionPlugin:
         finally:
             await self._run_retained_thread(f"wholebody-close:{ordinal}", execution.close)
 
-
-    async def _submit_pose_path_bounded(
-        self, *, target: _MissionTargetState, motion: PosePathMotion, ordinal: int,
-    ) -> _CapturedMotionOutcome:
-        profile = motion.solver_profile
-        if self._solver_backends.get(profile) != "curobo":
-            raise PluginContractError("pose_path requires a cuRobo V2 MPC solver profile")
-        if self._planned_carrier_for(profile, target):
-            raise PluginContractError("pose_path currently requires a fixed planning carrier")
-        solver = next(item for item in self._solver_configuration.solvers if item.key == profile)
-        config = cast(CuroboConfig, solver.config)
-        if config.interpolation_dt + 1e-12 < 1.0 / target.descriptor.max_command_rate_hz:
-            raise PluginContractError("pose_path MPC timestep exceeds the target command-rate limit")
-        execution = PosePathExecution(
-            position_tolerance_m=motion.position_tolerance_m,
-            orientation_tolerance_rad=motion.orientation_tolerance_rad,
-            terminal_joint_velocity_tolerance=motion.terminal_joint_velocity_tolerance,
-            max_steps=motion.max_steps,
-            command_dt=config.interpolation_dt,
-        )
-        candidates = motion.target.pose.data
-        assert isinstance(candidates, tuple)
-        try:
-            while not execution.done:
-                outcome = await self._submit_profiled_arm_bounded(
-                    target=target, motion=motion, ordinal=ordinal,
-                    pose_candidates=candidates, path_execution=execution,
-                )
-                self._publish("mission.pose_path.progress", {
-                    "ordinal": ordinal, "motion": motion.name, "waypoint_index": execution.index,
-                    "waypoint_count": len(candidates), "control_steps": execution.steps,
-                    "path_done": execution.done,
-                })
-            return outcome
-        finally:
-            await self._run_retained_thread(f"pose-path-close:{ordinal:08d}", execution.close)
-
     async def _submit_profiled_arm_bounded(
         self,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion | PosePathMotion,
+        motion: JointMotion | PoseMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
-        path_execution: PosePathExecution | None = None,
     ) -> _CapturedMotionOutcome:
         profile = motion.solver_profile
         planning_service = self._planning
@@ -4925,7 +4763,7 @@ class MissionPlugin:
                 mesh_root,
             )
             self._curobo_mesh_store = mesh_store
-        attempt_base = 0 if path_execution is None else path_execution.steps * (_CAPTURE_STALE_RETRY_LIMIT + 1)
+        attempt_base = 0
         for retry in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             attempt = attempt_base + retry
             lease, heartbeat, planning, locked_evidence = await self._capture_profiled_arm_source(
@@ -5045,23 +4883,16 @@ class MissionPlugin:
                         for candidate in pose_candidates
                         for _ in range(motion.target.variants_per_root)
                     )
+                    goals = self._captured_pose_goals(
+                        planning, projection, target, motion, selected_candidates,
+                    )
                     request = PosePlanRequest(
                         start_state=start,
-                        goals=self._captured_pose_goals(
-                            planning,
-                            projection,
-                            target,
-                            motion,
-                            selected_candidates,
-                        ),
+                        goals=goals,
                         collision_policy=collision_policy,
                         options=motion_plan_options,
                         robot_root=projection.robot_root,
-                        hold_axis=(
-                            self._captured_axis_hold(planning, projection, target, motion)
-                            if isinstance(motion, PoseMotion)
-                            else None
-                        ),
+                        hold_axis=self._captured_axis_hold(planning, projection, target, motion),
                     )
                 curobo_facts = await self._run_retained_thread(
                     f"curobo-apply-align:{ordinal:08d}:{attempt:04d}",
@@ -5091,7 +4922,7 @@ class MissionPlugin:
                 try:
                     plan = await self._run_retained_thread(
                         f"curobo-plan:{ordinal:08d}:{attempt:04d}",
-                        partial(self._plan_profiled_arm, path_execution=path_execution),
+                        self._plan_profiled_arm,
                         profile,
                         request,
                         on_cancel=partial(self._cancel_active_solver, profile),
@@ -5232,10 +5063,8 @@ class MissionPlugin:
                     "sim_tick": planning.publication.sim_tick,
                     "solver_profile": profile,
                     "solver_operation": (
-                        "step_pose_path" if path_execution is not None
-                        else "plan_to_pose" if isinstance(motion, PoseMotion) else "plan_to_joints"
+                        "plan_to_pose" if isinstance(motion, PoseMotion) else "plan_to_joints"
                     ),
-                    **(dict(plan.diagnostics) if path_execution is not None else {}),
                     "selected_pose_candidate": selected_pose_candidate,
                     "alignment_sample_id": sample.sample_id,
                     "alignment_disposition": report.disposition.value,
@@ -5244,7 +5073,7 @@ class MissionPlugin:
                     "verified_target_positions_sha256": _sha256_json(trajectory.position[-1]),
                     "position_units": target.position_units,
                 }
-                if same_state and (path_execution is None or path_execution.done):
+                if same_state:
                     self._world_capture_evidence.append(evidence)
                     self._publish_curobo_capture_completed(
                         evidence,
@@ -5359,8 +5188,7 @@ class MissionPlugin:
                     ordinal=ordinal,
                     attempt=attempt,
                     completion=(
-                        CompletionPolicy.ALL_FRAMES_APPLIED if path_execution is not None
-                        else CompletionPolicy.CONTROLLER_DONE
+                        CompletionPolicy.CONTROLLER_DONE
                     ),
                 )
                 result = await self._submit_sealed_arm_control(
@@ -5369,15 +5197,7 @@ class MissionPlugin:
                     planning_submission=submission_handle,
                     motion_name=motion.name,
                 )
-                if path_execution is None:
-                    control_observation = self._require_controller_convergence(result, motion_name=motion.name)
-                else:
-                    if result.status is not ChunkStatus.SUCCEEDED:
-                        raise PluginContractError("pose_path control segment did not complete")
-                    final_observation = result.final_observation
-                    if not isinstance(final_observation, ControlObservationRef):
-                        raise PluginContractError("pose_path control segment omitted final observation")
-                    control_observation = final_observation
+                control_observation = self._require_controller_convergence(result, motion_name=motion.name)
                 self._world_capture_evidence.append(evidence)
                 self._publish_curobo_capture_completed(
                     evidence,
@@ -5482,7 +5302,7 @@ class MissionPlugin:
         self,
         projection: CuroboCaptureProjection,
         profile: str,
-        motion: JointMotion | PoseMotion | PosePathMotion,
+        motion: JointMotion | PoseMotion,
     ) -> CollisionPolicy:
         solver = next(
             (item for item in self._solver_configuration.solvers if item.key == profile),
@@ -6210,7 +6030,7 @@ class MissionPlugin:
         planning: PlanningCaptureView,
         projection: CuroboCaptureProjection,
         target: _MissionTargetState,
-        motion: PoseMotion | PosePathMotion,
+        motion: PoseMotion,
         candidates: tuple[PoseEntry, ...],
     ) -> tuple[SolverPose, ...]:
         base = self._captured_pose_frame(planning, projection, target, motion.arm, motion.target.pose)
@@ -6275,8 +6095,7 @@ class MissionPlugin:
                 for item in planning.frame_catalog.frames
                 if item.owner_entity_id == target.entity_id and item.kind is FrameKind.EE
             )
-            preferred = tuple(item for item in ee_frames if item.name in {arm, target.group})
-            selected = preferred if preferred else ee_frames
+            selected = tuple(item for item in ee_frames if item.name == arm)
             if len(selected) != 1:
                 raise PluginContractError(f"public planning capture cannot select one EE frame for arm {arm!r}")
             transforms = tuple(
@@ -6652,18 +6471,10 @@ class MissionPlugin:
         self,
         solver_profile: str,
         request: JointPlanRequest | PosePlanRequest,
-        *, path_execution: PosePathExecution | None = None,
     ) -> MotionPlanResult:
         session = self._solver_session
         if session is None:
             raise PluginContractError("Mission arm solver session is unavailable")
-        if path_execution is not None:
-            if not isinstance(request, PosePlanRequest):
-                raise PluginContractError("pose_path requires a pose request")
-            stepped = session.step_pose_path(solver_profile, request, path_execution)
-            if isinstance(stepped, SolverErr):
-                raise PluginContractError(f"Mission pose_path MPC failed: {stepped.error.message}")
-            return stepped.value
         planned = (
             session.plan_to_pose(solver_profile, request)
             if isinstance(request, PosePlanRequest)
@@ -6880,7 +6691,7 @@ class MissionPlugin:
         plan: MotionPlanResult,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion | PosePathMotion,
+        motion: JointMotion | PoseMotion,
         solver_profile: str,
         ordinal: int,
         alignment_sample_id: str,
@@ -9268,13 +9079,9 @@ class MissionPlugin:
     def _fluid_capture_group(action: ExecutionUnit) -> str:
         """Select the Action-local arm target used only to capture a fluid source."""
 
-        if isinstance(action, StandaloneMotionUnit):
-            if action.capture_group is None:
-                raise PluginContractError("standalone FluidMotion requires an explicit capture_group")
-            return action.capture_group
         groups = {
             motion.arm for motion in action.motion_list
-            if isinstance(motion, (JointMotion, PoseMotion, PosePathMotion))
+            if isinstance(motion, (JointMotion, PoseMotion))
         }
         if len(groups) != 1:
             raise PluginContractError(
@@ -9300,7 +9107,7 @@ class MissionPlugin:
             if any(isinstance(motion, FluidMotion) for motion in action.motion_list):
                 MissionPlugin._fluid_capture_group(action)
             for motion in action.motion_list:
-                if isinstance(motion, (JointMotion, PoseMotion, PosePathMotion, PhysicalAttachmentMotion)):
+                if isinstance(motion, (JointMotion, PoseMotion, RevoluteDoorMotion, PhysicalAttachmentMotion)):
                     descriptor = available.get((action.robot, motion.arm))
                     if descriptor is None:
                         raise PluginContractError(
@@ -9331,14 +9138,6 @@ class MissionPlugin:
                     continue
 
                 if isinstance(motion, FluidMotion):
-                    if isinstance(action, StandaloneMotionUnit):
-                        group = MissionPlugin._fluid_capture_group(action)
-                        descriptor = available.get((action.robot, group))
-                        if descriptor is None:
-                            raise PluginContractError(
-                                f"Mission fluid capture target {action.robot!r}/{group!r} is outside the grant"
-                            )
-                        used[action.robot, group] = descriptor
                     continue
 
                 assert isinstance(motion, NavigationMotion)

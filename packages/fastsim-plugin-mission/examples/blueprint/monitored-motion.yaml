@@ -15,13 +15,17 @@ scenario:
           - move
           - target
       move:
-        kind: motion
-        robot: robot_a
-        motion:
-          kind: joints
-          arm: arm
-          joints:
-            joint1: 0.2
+        kind: action
+        action:
+          name: move
+          type: move_to_joint_state
+          robot: robot_a
+          motions:
+            move:
+              kind: joints
+              arm: arm
+              joints:
+                joint1: 0.2
         ready_after:
         - target
         next:

@@ -7,26 +7,27 @@
 
 | 文件 | 演示的控制流 |
 | --- | --- |
-| `single-robot-parts.yaml` | 同一机器人左侧 Action 与右侧 Motion 并行，指标驱动分支，有界恢复与重试，连续 tick 等待，以及显式图输出。 |
-| `multiple-robots.yaml` | 两个机器人并行，物品位置评测，有界纠正重试，直接关节同步组，以及 attachment 和关节评分。 |
-| `pose-path.yaml` | 独立 `pose_path`，包含三个有序世界位姿；是假设的铰链圆弧，需要标定目标和 cuRobo profile。 |
+| `single-robot-parts.yaml` | 同一机器人左右两侧 Action 并行，指标驱动分支，有界恢复与重试，连续 tick 等待，以及显式图输出。 |
+| `multiple-robots.yaml` | 两个机器人并行，物品位置评测，有界纠正重试，并行纠正 Action（各自提交控制），以及 attachment 和关节评分。 |
 | `evaluation-only.yaml` | 等待 A 达标后，并行等待 B 与 C；不派发 Action 或 Motion。 |
 | `evaluation-flow.yaml` | 独立 Evaluation 节点：等待 A 后通过两条边并行检测 B/C，AND 汇合；不生成最终评测报告。 |
-| `monitored-motion.yaml` | Motion 与 Evaluation 并行，显式就绪与逻辑结束截止、AND 失败分支，以及指定指标的最终报告。 |
+| `monitored-motion.yaml` | Action 与 Evaluation 并行，显式就绪与逻辑结束截止、AND 失败分支，以及指定指标的最终报告。 |
 
 在 Mission 包目录运行离线检查：
 
 ```bash
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/single-robot-parts.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/multiple-robots.yaml --json
-conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/pose-path.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-only.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/evaluation-flow.yaml --json
 conda run -n isaac6 python -m fastsim_plugin_mission.blueprint.cli validate examples/blueprint/monitored-motion.yaml --json
 ```
 
-路径示例直接提供 Blueprint mapping，应放在 `scenario.behavior.task`。
-求解器与执行限制见[路径契约](../../docs/reference/pose-path-motion.zh-CN.md)。
+`rejected/pose-path.yaml` 保留旧直接 Motion 为迁移反例，校验以 `ACTION_REQUIRED` 失败。
+`revolute-door.yaml` 演示 `move` Action 中抓取完成后的门交互 Motion。省略 `secondary_ee`
+即保留单手版；添加它会给同一个 QP 增加朝向自由的第二 EE 位置目标。需要提供实际场景绑定、
+把手碰撞几何、全身控制授权和求解器配置，参见[门交互契约](../../docs/reference/revolute-door-motion.zh-CN.md)。
+多机器人示例的并发 Action 不保证共用同步控制 chunk。
 
 纯评测示例需要其他系统改变场景。判据为 false 时，Wait 持续等待新事实，直到达标
 或有限期限耗尽。A 完成后才启动 B、C，此后不再持续监视 A。蓝图使用 schema 3，指标目录使用 schema 1；

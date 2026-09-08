@@ -19,7 +19,6 @@ from fastsim_plugin_mission.task.motions.models import (
     NavigationPose,
     PhysicalAttachmentMotion,
     PoseMotion,
-    PosePathMotion,
     RevoluteDoorMotion,
     RevoluteDoorTarget,
 )
@@ -37,7 +36,6 @@ __all__ = [
     "NavigationPose",
     "PhysicalAttachmentMotion",
     "PoseMotion",
-    "PosePathMotion",
     "RevoluteDoorMotion",
     "RevoluteDoorTarget",
     "decode_motion",

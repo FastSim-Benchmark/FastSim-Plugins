@@ -1,4 +1,4 @@
-"""Freeze Blueprint execution units without inventing Actions for standalone Motions."""
+"""Freeze Action recipes before Blueprint dispatch."""
 
 from __future__ import annotations
 
@@ -20,31 +20,11 @@ from fastsim_plugin_mission.task.config.admission import (
 from fastsim_plugin_mission.task.config.codec import task_from_dict
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
-from fastsim_plugin_mission.task.motions.codec import decode_motion_slot
-from fastsim_plugin_mission.task.motions.models import MotionConfig, PoseMotion, RevoluteDoorMotion, motion_pose_target
+from fastsim_plugin_mission.task.motions.models import PoseMotion, RevoluteDoorMotion, motion_pose_target
 from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
-
-@dataclass(frozen=True, slots=True)
-class StandaloneMotionUnit:
-    """A single Motion plus its explicit actor and optional capture context."""
-
-    name: str
-    robot: str
-    motion_list: tuple[MotionConfig, ...]
-    capture_group: str | None = None
-
-    def __post_init__(self) -> None:
-        if type(self.name) is not str or not self.name:
-            raise ValueError("standalone unit requires a stable name")
-        if type(self.robot) is not str or not self.robot:
-            raise ValueError("standalone unit requires an actor")
-        if type(self.motion_list) is not tuple or len(self.motion_list) != 1:
-            raise ValueError("standalone unit contains exactly one Motion")
-
-
-ExecutionUnit: TypeAlias = ActionConfig | StandaloneMotionUnit
+ExecutionUnit: TypeAlias = ActionConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,13 +82,6 @@ def _decode_action(value: object, *, name: str, path: str) -> ActionConfig:
     return replace(result.value.actions[0], name=name)
 
 
-def _decode_motion(value: object, *, name: str, path: str) -> MotionConfig:
-    try:
-        return decode_motion_slot(name, value, path)
-    except ConfigurationError as error:
-        raise _configuration_error(error, path) from error
-
-
 def _changes(original: object, actual: object, path: tuple[str | int, ...] = ()) -> set[tuple[str | int, ...]]:
     if isinstance(original, Mapping) and isinstance(actual, Mapping):
         if set(original) != set(actual):
@@ -129,8 +102,7 @@ def _changes(original: object, actual: object, path: tuple[str | int, ...] = ())
 def _check_bound_config(node: BlueprintNode, config: Mapping[str, object]) -> None:
     allowed: set[tuple[str | int, ...]] = set()
     for raw in cast(tuple[Mapping[str, object], ...], node.config.get("bindings", ())):
-        prefix = "action" if node.kind == "action" else "motion"
-        allowed.add((prefix, *cast(tuple[str | int, ...], raw["path"])))
+        allowed.add(("action", *cast(tuple[str | int, ...], raw["path"])))
     changes = _changes(node.config, config)
     if not changes <= allowed:
         changed = sorted(changes - allowed, key=str)[0]
@@ -145,19 +117,9 @@ def _check_bound_config(node: BlueprintNode, config: Mapping[str, object]) -> No
 def _rebind(entry: AdmittedExecutionUnit, node: BlueprintNode, config: Mapping[str, object]) -> AdmittedExecutionUnit:
     _check_bound_config(node, config)
     path = f"$.{node.id}"
-    if node.kind == "action":
-        unit: ExecutionUnit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action")
-    elif node.kind == "motion":
-        unit = StandaloneMotionUnit(
-            entry.unit.name,
-            str(config["robot"]),
-            (_decode_motion(config["motion"], name=node.id, path=f"{path}.motion"),),
-            cast(str | None, config.get("capture_group")),
-        )
-    else:
-        # Coordinated members do not expose parameter bindings. Their exact
-        # prepared payload and group cancellation contract remain immutable.
-        return entry
+    if node.kind != "action":
+        raise BlueprintCompileError("ACTION_REQUIRED", f"{path}.kind", "physical execution requires an Action")
+    unit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action")
     original_motions = {motion.name: motion for motion in entry.unit.motion_list}
     frozen_sets = {pose_set.motion_name: pose_set for pose_set in entry.pose_sets}
     updated: list[AdmittedPoseSet] = []
@@ -244,14 +206,18 @@ def admit_blueprint(
 
     if not isinstance(blueprint, CompiledBlueprint):
         raise TypeError("Blueprint admission requires a CompiledBlueprint")
+    for leaf in blueprint.leaves:
+        node = _graph(blueprint, leaf.graph_path).nodes[leaf.node_id]
+        if node.kind != "action" or leaf.kind != "action" or leaf.action is None:
+            raise BlueprintCompileError(
+                "ACTION_REQUIRED", f"$.{leaf.node_id}.kind", "physical leaves must contain an Action"
+            )
     entries: list[AdmittedExecutionUnit] = []
     linear = blueprint.linear_action_nodes()
     leaves = blueprint.leaves if linear is None else tuple(
         next(leaf for leaf in blueprint.leaves if leaf.node_id == node_id) for node_id in linear
     )
     for ordinal, leaf in enumerate(leaves, start=1):
-        graph = _graph(blueprint, leaf.graph_path)
-        node = graph.nodes[leaf.node_id]
         name = _unit_name(leaf.graph_path, leaf.node_id, leaf.member_id)
         path = f"$.{leaf.node_id}"
         pose_sets: tuple[AdmittedPoseSet, ...] = ()
@@ -264,17 +230,7 @@ def admit_blueprint(
                 raise _configuration_error(frozen.error, path)
             pose_sets, pose_bindings = frozen.value.pose_sets, frozen.value.pose_bindings
         else:
-            assert leaf.motion is not None
-            unit = StandaloneMotionUnit(
-                name, leaf.robot, (leaf.motion,), cast(str | None, node.config.get("capture_group"))
-            )
-            if isinstance(leaf.motion, PoseMotion):
-                frozen_pose = admit_pose_motion(
-                    leaf.motion, action_name=name, base_path=base_path, remote_loader=remote_loader
-                )
-                if isinstance(frozen_pose, Err):
-                    raise _configuration_error(frozen_pose.error, path)
-                pose_sets = (frozen_pose.value,)
+            raise BlueprintCompileError("ACTION_REQUIRED", f"{path}.kind", "physical leaves must contain an Action")
         entries.append(
             AdmittedExecutionUnit(
                 leaf.graph_path, leaf.node_id, leaf.member_id, ordinal, unit, pose_sets, pose_bindings
@@ -283,4 +239,4 @@ def admit_blueprint(
     return AdmittedBlueprint(blueprint, tuple(entries))
 
 
-__all__ = ("AdmittedBlueprint", "AdmittedExecutionUnit", "ExecutionUnit", "StandaloneMotionUnit", "admit_blueprint")
+__all__ = ("AdmittedBlueprint", "AdmittedExecutionUnit", "ExecutionUnit", "admit_blueprint")

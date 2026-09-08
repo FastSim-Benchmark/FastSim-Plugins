@@ -45,3 +45,8 @@ its closed schema rejects all three fields as well as the former `receiver`
 field. In the `fill` recipe, the required `fill` Pose supplies the arm-bearing
 execution context from which the adapter derives its internal source-capture
 target.
+
+`move.motions.move` accepts either `PoseMotion` or `RevoluteDoorMotion`. The latter
+uses a whole-body group and measured door-angle completion, with an optional
+secondary EE target. It does not participate in pose-candidate bindings. Other
+slots keep the exact Motion kinds listed above. `PosePathMotion` was removed.

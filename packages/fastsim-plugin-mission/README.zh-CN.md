@@ -4,10 +4,6 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-`RevoluteDoorMotion` 在 `move` Action 槽中使用 `wholebody_qp` 求解器。
-它自动捕获初始 EE 位置、保持相对门轴的倾斜，并根据门实测角度判定完成。
-可选第二 EE 复用 PoseTarget；见[门 Motion 参考](docs/reference/revolute-door-motion.zh-CN.md)。
-
 Mission Blueprint 包含版本化 YAML 编译器、结构化调度器、指标评测、公开服务
 执行适配器，以及独立构建的[图形编辑器](editor/README.zh-CN.md)。编辑器支持
 作者编辑、离线校验、条件保存、已有 Mission 执行的调试与本地历史报告查看，不启动新 Run 或恢复
@@ -15,9 +11,11 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 记录已验证用例及其范围。
 参见[设计与当前语法](docs/design/blueprint.zh-CN.md)和[编写示例](examples/blueprint/README.zh-CN.md)。
 
-Blueprint 独立 `PosePathMotion` 可在同一 cuRobo V2 MPC 会话内跟踪有序世界位姿。
-参见[契约与示例](docs/reference/pose-path-motion.zh-CN.md)及
-[V2 MPC 能力调研](docs/reference/curobo-v2-mpc.zh-CN.md)。
+物理执行遵守 **Mission → Action → Motion**。Blueprint 以 `ACTION_REQUIRED`
+拒绝直接 `motion` 和 `coordinated_motion` 节点；Motion 必须定义在现有 Action 配方内。
+`RevoluteDoorMotion` 使用 `move` 槽和独立的 `wholebody_qp` 后端，保留单手开门，
+也可给同一避障 QP 增加另一只手的 EE 位置目标。完成条件是实测门角度。
+参见[门交互 Motion 契约](docs/reference/revolute-door-motion.zh-CN.md)。
 
 `scenario.behavior.task` 只接受 `mission-blueprint/3`。节点直接放在 `task` 下，
 各节点用 `next: {出口: [目标, ...]}` 声明后继，没有 `nodes` 层或 `edges` 表。
@@ -52,7 +50,7 @@ blueprint:
 
 物理节点根据实际 entity/joint 身份识别资源冲突。直接控制在每个 Motion 前读取
 当前公开场景状态，取消后再次执行也使用实际起点。资源独立的分支可并发运行；
-同步组通过一个 chunk 提交 2–16 个直接 JointMotion 轨道，带规划器的同步组尚不可用。
+各分支执行自己的 Action 配方，并发 Action 不保证共用控制 chunk 或同步起步。
 独立规划运动保留严格世界重校验，动态世界中的证据可能失效而导致失败。
 配置式粒子发射器只能使用一次，直到显式 checkpoint 恢复回退其状态；普通回边不重置发射计数。
 控制或效果无法证明已经结束时，整个执行终止。`checkpoint.before_node` 只支持

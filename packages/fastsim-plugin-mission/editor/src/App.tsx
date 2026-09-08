@@ -20,8 +20,6 @@ const KIND_INFO: Record<string, { label: string; symbol: string; category: strin
   foreach: { label: '遍历', symbol: '⋯', category: 'control', description: '逐项执行子节点' },
   subgraph: { label: '子图调用', symbol: '▧', category: 'control', description: '调用已定义的可复用子图' },
   action: { label: 'Action', symbol: '▣', category: 'motion', description: '执行现有固定 Motion 组合' },
-  motion: { label: 'Motion', symbol: '↗', category: 'motion', description: '执行一个 Motion' },
-  coordinated_motion: { label: '同步 Motion', symbol: '⇉', category: 'motion', description: '同批提交多个 directJoint Motion' },
   join: { label: 'AND / OR 汇合', symbol: '⋈', category: 'control', description: '按本次分叉的分支槽汇合，取消并排空后只放行一次' },
   evaluation: { label: 'Evaluation', symbol: '◎', category: 'evaluation', description: '独立检测：单次判断、等待达标或持续监视' },
   success: { label: '成功', symbol: '✓', category: 'terminal', description: '当前作用域成功结束' },

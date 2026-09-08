@@ -9,7 +9,7 @@ Reviewed on 2026-09-05 against upstream commit
 V2 substantially changed the public API. Integration uses
 `curobo.model_predictive_control`, not the removed `curobo.wrap` API.
 
-| Capability | V2 evidence and practical boundary | Mission path integration |
+| Capability | V2 evidence and practical boundary | Removed path executor (historical) |
 | --- | --- | --- |
 | Cartesian targets | Online position/orientation updates, optional IK-assisted joint targets | One tool, ordered frozen world poses |
 | Joint targets | `update_goal_state`, independent tracking enable/disable | Not exposed by `pose_path` |
@@ -67,15 +67,8 @@ perception, scene capture, control submission and simulator dynamics; it is not
 the plugin's end-to-end rate. The probe feeds commands back as ideal state and is
 not physical robot or door validation.
 
-A separate real-CUDA integration test exercises the new Motion executor with
-successive 0.02 m and 0.04 m Y offsets. Under ideal command replay, it completes
-both references within a 200-step budget and the configured 5 mm / 0.05 rad / 0.01
-joint-velocity tolerances. The test also verifies retargeting in one session and
-updating the native collision world. This verifies solver orchestration, without
-establishing physical contact tracking or an end-to-end control rate.
-
-The [new Motion contract](pose-path-motion.md) records the narrower implemented
-surface. Physical validation is additionally blocked in this workspace by the
-FastSim frozen Isaac Lab version `0.10.18` versus the locally modified backend
-`0.10.17`; matching Python package versions and a successful `pip check` do not
-resolve that runtime metadata mismatch.
+The former PosePathMotion executor has been removed. The cuRobo MPC backend
+protocols and this standalone probe remain available. Current door interaction
+uses the independent [wholebody QP Motion](revolute-door-motion.md), with measured
+angle completion and an optional secondary EE target. The historical integration
+column above is not a description of the current door Motion.

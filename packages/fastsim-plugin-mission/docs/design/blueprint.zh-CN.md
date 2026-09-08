@@ -86,8 +86,13 @@ Foreach 与 Subgraph 隔离每次激活的状态；`sequence.children` 表达有
 ## Action、Motion 与 Evaluation
 
 `action` 节点的 `action` 字段保存原有 Action 配置，保留 Motion 配方和全部参数。
-`motion` 节点配置 `robot` 与 `motion`；`coordinated_motion` 在一个控制 chunk 中
-同步提交 2–16 个资源独立的直接 JointMotion。这些节点提供 `success`、`failure`。
+物理执行必须遵守 **Mission → Action → Motion**：只有 `action` 节点可以发起物理执行，
+Motion 只能定义在 `action.motions` 内，并满足已注册的 Action 配方。
+直接 `motion` 和 `coordinated_motion` 节点在编译时以 `ACTION_REQUIRED` 拒绝，
+sequence、foreach 和子图内同样如此。编辑器的物理执行入口只提供 Action。
+已有直接 Motion 配置必须显式改写，不自动包装 Action，也不把并行执行解释为同步提交。
+`revolute_door` 使用 `move` 配方及全身 QP profile；`pose_path` 已删除。
+Action 节点提供 `success`、`failure`。
 并行分发仍受资源锁约束，共用物理关节、求解器或效果对象的工作会串行执行。
 
 Evaluation 引用独立的 `scenario.evaluation` 指标目录。`measure` 读取有效测量，

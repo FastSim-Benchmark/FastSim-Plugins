@@ -333,11 +333,10 @@ robot-root revision 和 state revision。session 运行期间若 object 或铰�
 
 cuRobo V2 的 `ArmMpcStepResult.command_sequence` 是不可变的四指令执行窗口，
 `command` 等于首项，`command_dt` 单位为秒。可行性不表示实测目标收敛；其他 provider
-的可选字段仍默认为空 tuple/`None`。`UniSolverSession.step_pose_path` 接收
-`PosePlanRequest` 和调用方持有的 `PosePathExecution`，沿用机械臂的所有权与取消
-检查执行一步，返回短段 `MotionPlanResult`。其 `SUCCESS` 表示短段有效；调用方必须
-检查 `execution.done` 判断路径完成，提交后反馈新的实测状态，并在成功、失败或取消时
-关闭 execution。支持范围见 [PosePathMotion 契约](../reference/pose-path-motion.zh-CN.md)。
+的可选字段仍默认为空 tuple/`None`。`UniSolverSession.wholebody_backend` 提供独立的 `wholebody` role 和
+`wholebody.velocity_qp` capability；`wholebody_qp` 创建使用实测状态的执行器，可带
+第二 EE 目标。旧路径 Motion 与 session helper 已删除，cuRobo 后端原生 MPC 接口保留。
+参见[门交互 Motion 契约](../reference/revolute-door-motion.zh-CN.md)。
 
 ## 8. cuRobo 机器人原点转换
 

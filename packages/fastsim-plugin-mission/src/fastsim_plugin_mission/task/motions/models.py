@@ -16,13 +16,12 @@ from fastsim_plugin_mission.task.effects import (
     VisualFillEffect,
 )
 from fastsim_plugin_mission.task.motions.axis_hold import AxisHold
-from fastsim_plugin_mission.task.pose.models import PoseFrame, PoseSource, PoseTarget
+from fastsim_plugin_mission.task.pose.models import PoseTarget
 
 
 class MotionKind(StrEnum):
     POSE = "pose"
     REVOLUTE_DOOR = "revolute_door"
-    POSE_PATH = "pose_path"
     JOINTS = "joints"
     NAVIGATION = "navigation"
     FLUID = "fluid"
@@ -114,54 +113,6 @@ class PoseMotion:
             raise TypeError("PoseMotion target must be a PoseTarget")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "PoseMotion solver_profile")
-
-
-@dataclass(frozen=True, slots=True)
-class PosePathMotion:
-    """An ordered, immutable world-space path tracked in one MPC session.
-
-    The target entries are successive references, never alternative IK goals.
-    This first contract deliberately excludes moving frames and sampled transforms.
-    """
-
-    name: str
-    kind: MotionKind
-    arm: str
-    target: PoseTarget
-    solver_profile: str
-    position_tolerance_m: float = 0.005
-    orientation_tolerance_rad: float = 0.05
-    terminal_joint_velocity_tolerance: float = 0.01
-    max_steps: int = 1000
-
-    def __post_init__(self) -> None:
-        _validate_name(self.name, "PosePathMotion name")
-        _validate_name(self.arm, "PosePathMotion arm")
-        _validate_name(self.solver_profile, "PosePathMotion solver_profile")
-        if self.kind is not MotionKind.POSE_PATH:
-            raise ValueError("PosePathMotion kind must be 'pose_path'")
-        if not isinstance(self.target, PoseTarget):
-            raise TypeError("PosePathMotion target must be a PoseTarget")
-        if (
-            self.target.pose.source is not PoseSource.INLINE
-            or self.target.pose.frame is not PoseFrame.WORLD
-            or self.target.trans
-        ):
-            raise ValueError("PosePathMotion requires inline world poses without target transforms")
-        if len(self.target.pose.data) > 4096:
-            raise ValueError("PosePathMotion supports at most 4096 waypoints")
-        for name in (
-            "position_tolerance_m", "orientation_tolerance_rad", "terminal_joint_velocity_tolerance",
-        ):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(f"{name} must be numeric")
-            if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f"{name} must be finite and positive")
-        if self.orientation_tolerance_rad > math.pi:
-            raise ValueError("orientation_tolerance_rad must not exceed pi")
-        if type(self.max_steps) is not int or not 1 <= self.max_steps <= 100000:
-            raise ValueError("max_steps must be an integer from 1 to 100000")
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,10 +288,14 @@ class RevoluteDoorMotion:
             raise TypeError("secondary_ee must be a PoseTarget")
 
 
-
 MotionConfig: TypeAlias = (
-    PoseMotion | PosePathMotion | RevoluteDoorMotion | JointMotion | NavigationMotion | FluidMotion
-    | PhysicalAttachmentMotion | CuroboAttachmentMotion
+    PoseMotion
+    | RevoluteDoorMotion
+    | JointMotion
+    | NavigationMotion
+    | FluidMotion
+    | PhysicalAttachmentMotion
+    | CuroboAttachmentMotion
 )
 
 

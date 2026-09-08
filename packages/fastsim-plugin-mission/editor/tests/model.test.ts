@@ -71,14 +71,18 @@ test('title changes preserve comments and formatting inside unchanged nested nod
 name: annotated\r
 entry: move\r
 move: # node annotation\r
-  kind: motion # kind annotation\r
+  kind: action # kind annotation\r
   title: 'Old title' # title annotation\r
-  robot: robot\r
   # recipe annotation\r
-  motion:\r
-    kind: joints\r
-    arm: arm\r
-    joints: {joint1: 0.25} # calibrated target\r
+  action:\r
+    name: move\r
+    type: move_to_joint_state\r
+    robot: robot\r
+    motions:\r
+      move:\r
+        kind: joints\r
+        arm: arm\r
+        joints: {joint1: 0.25} # calibrated target\r
 `;
   const data = { ...node(text, 'move').data, title: 'New title' };
   const edited = updateNode(text, 'root', 'move', data);
@@ -140,11 +144,11 @@ test('rejects plain number spellings whose Python and YAML 1.2 interpretations d
 });
 
 test('new numerical values and numeric-looking strings serialize identically for both loaders', () => {
-  const text = updateNode(source, 'root', 'measure', { kind: 'motion', robot: '12:30', motion: { kind: 'joints', arm: 'arm', joints: { joint1: 1e-8 } } });
+  const text = updateNode(source, 'root', 'measure', { kind: 'action', action: { name: 'move', type: 'move_to_joint_state', robot: '12:30', motions: { move: { kind: 'joints', arm: 'arm', joints: { joint1: 1e-8 } } } } });
   assert.ok(text.includes('1.0e-8'));
   assert.ok(text.includes('"12:30"'));
-  assert.equal(node(text, 'measure').data.robot, '12:30');
-  assert.deepEqual(node(text, 'measure').data.motion, { kind: 'joints', arm: 'arm', joints: { joint1: 1e-8 } });
+  assert.equal((node(text, 'measure').data.action as Record<string, unknown>).robot, '12:30');
+  assert.deepEqual(((node(text, 'measure').data.action as Record<string, unknown>).motions as Record<string, unknown>).move, { kind: 'joints', arm: 'arm', joints: { joint1: 1e-8 } });
   const replaced = updateNode(text, 'root', 'measure', { kind: 'success' });
   assert.deepEqual(node(replaced, 'measure').data, { kind: 'success' });
 });
@@ -196,18 +200,23 @@ test('node YAML applies the same version, key, tag, alias, finite and budget pol
 test('ordinary node YAML retains portable parameters and applies without changing other nodes', () => {
   const attributes = `%YAML 1.2
 ---
-kind: motion
-robot: "010"
-motion:
-  kind: joints
-  arm: arm
-  joints: {joint1: 1.0e-8, joint2: 0.25}
+kind: action
+action:
+  name: move
+  type: move_to_joint_state
+  robot: "010"
+  motions:
+    move:
+      kind: joints
+      arm: arm
+      joints: {joint1: 1.0e-8, joint2: 0.25}
 bindings:
-  - {path: [joints, joint2], type: number, value: {input: angle}}
+  - {path: [motions, move, joints, joint2], type: number, value: {input: angle}}
 `;
   const data = parseNodeAttributes(attributes);
-  assert.equal(data.robot, '010');
-  assert.deepEqual(data.motion, { kind: 'joints', arm: 'arm', joints: { joint1: 1e-8, joint2: 0.25 } });
+  const action = data.action as Record<string, unknown>;
+  assert.equal(action.robot, '010');
+  assert.deepEqual((action.motions as Record<string, unknown>).move, { kind: 'joints', arm: 'arm', joints: { joint1: 1e-8, joint2: 0.25 } });
   const edited = updateNode(source, 'root', 'measure', data);
   assert.deepEqual(node(edited, 'measure').data, data);
   assert.deepEqual(node(edited, 'finish').data, node(source, 'finish').data);
@@ -219,21 +228,25 @@ test('changed block properties quote numeric-looking strings and normalize expon
 name: numeric
 entry: move
 move:
-  kind: motion
-  robot: robot
-  motion:
-    kind: joints
-    arm: arm
-    joints:
-      joint1: 0
+  kind: action
+  action:
+    name: move
+    type: move_to_joint_state
+    robot: robot
+    motions:
+      move:
+        kind: joints
+        arm: arm
+        joints:
+          joint1: 0
 `;
   const edited = updateNode(text, 'root', 'move', {
     ...node(text, 'move').data,
-    motion: { kind: 'joints', arm: '12:30', joints: { joint1: 1e-8 } },
+    action: { name: 'move', type: 'move_to_joint_state', robot: 'robot', motions: { move: { kind: 'joints', arm: '12:30', joints: { joint1: 1e-8 } } } },
   });
   assert.ok(edited.includes('1.0e-8'));
   assert.ok(edited.includes('"12:30"'));
-  assert.deepEqual(node(edited, 'move').data.motion, { kind: 'joints', arm: '12:30', joints: { joint1: 1e-8 } });
+  assert.deepEqual(((node(edited, 'move').data.action as Record<string, unknown>).motions as Record<string, unknown>).move, { kind: 'joints', arm: '12:30', joints: { joint1: 1e-8 } });
 });
 
 test('does not confuse runtime plugin settings with a Blueprint authoring document', () => {
@@ -247,7 +260,11 @@ test('templates cover every compiler node kind and return independent values', (
   const template = getNodeTemplate('sequence');
   (template.children as unknown[]).push('changed');
   assert.deepEqual(getNodeTemplate('sequence').children, []);
-  assert.equal((getNodeTemplate('coordinated_motion').motions as unknown[]).length, 2);
+  for (const kind of ['motion', 'coordinated_motion']) {
+    assert.throws(() => getNodeTemplate(kind), /NODE_KIND_INVALID/);
+    assert.throws(() => addNode(source, 'root', 'forbidden', kind), /NODE_KIND_INVALID/);
+    assert.throws(() => updateNode(source, 'root', 'first', { kind }), /NODE_KIND_INVALID/);
+  }
   assert.throws(() => getNodeTemplate('__proto__'), /NODE_KIND_INVALID/);
 });
 

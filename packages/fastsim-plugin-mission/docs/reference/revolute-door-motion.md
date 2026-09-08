@@ -210,6 +210,10 @@ avoidance under arbitrary tracking error, latency or contact dynamics. Solver
 rejection is not a certified physical emergency stop. Unit/contract tests are
 separate from full G2 scene acceptance and end-to-end control-rate measurements.
 
+`PosePathMotion`, `pose_path`, its transform expansion and MPC session helper
+have been removed. Old configurations fail strict decoding. The shared navigation
+trajectory utilities and standalone cuRobo MPC backend interfaces remain.
+
 Position references are integrated persistently from the prior command, while
 kinematics and inequalities always use measured state. Non-held joint tracking
 error beyond `max_tracking_error_si` (default 0.05 in joint SI units) rejects the

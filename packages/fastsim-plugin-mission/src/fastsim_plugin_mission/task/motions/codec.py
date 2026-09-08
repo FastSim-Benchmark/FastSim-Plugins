@@ -32,7 +32,6 @@ from fastsim_plugin_mission.task.motions.models import (
     NavigationPose,
     PhysicalAttachmentMotion,
     PoseMotion,
-    PosePathMotion,
     RevoluteDoorMotion,
     RevoluteDoorTarget,
 )
@@ -72,7 +71,6 @@ def _decode_door_target(value: object, path: str) -> RevoluteDoorTarget:
     )
 
 
-
 def _decode_door_contact(value: object, path: str) -> DoorContact:
     mapping = as_mapping(value, path)
     allowed = {field.name for field in fields(DoorContact)}
@@ -85,7 +83,6 @@ def _decode_door_contact(value: object, path: str) -> DoorContact:
             for index, item in enumerate(as_sequence(mapping["robot_frames"], child_path(path, "robot_frames")))
         ),
     )
-
 
 
 def decode_motion(value: object, path: str) -> MotionConfig:
@@ -116,35 +113,6 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 door=_decode_door_target(mapping["door"], child_path(path, "door")),
                 contact=_decode_door_contact(mapping["contact"], child_path(path, "contact")),
                 secondary_ee=secondary,
-            )
-        if motion_kind is MotionKind.POSE_PATH:
-            optional = {
-                "position_tolerance_m", "orientation_tolerance_rad",
-                "terminal_joint_velocity_tolerance", "max_steps",
-            }
-            required = {"name", "kind", "arm", "target", "solver_profile"}
-            reject_unknown_fields(mapping, required | optional, path)
-            require_fields(mapping, required, path)
-            assert solver_profile is not None
-            max_steps = mapping.get("max_steps", 1000)
-            if type(max_steps) is not int:
-                raise ConfigurationError(child_path(path, "max_steps"), "must be an integer")
-            return PosePathMotion(
-                name=name, kind=motion_kind,
-                arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
-                target=decode_target(mapping["target"], child_path(path, "target")),
-                solver_profile=solver_profile,
-                position_tolerance_m=as_finite_float(
-                    mapping.get("position_tolerance_m", 0.005), child_path(path, "position_tolerance_m"),
-                ),
-                orientation_tolerance_rad=as_finite_float(
-                    mapping.get("orientation_tolerance_rad", 0.05), child_path(path, "orientation_tolerance_rad"),
-                ),
-                terminal_joint_velocity_tolerance=as_finite_float(
-                    mapping.get("terminal_joint_velocity_tolerance", 0.01),
-                    child_path(path, "terminal_joint_velocity_tolerance"),
-                ),
-                max_steps=max_steps,
             )
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
@@ -265,20 +233,13 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         else:
             door["secondary_ee"] = encode_target(value.secondary_ee)
         return door
-    if isinstance(value, (PoseMotion, PosePathMotion)):
+    if isinstance(value, PoseMotion):
         result: dict[str, object] = {
             "name": value.name,
             "kind": value.kind.value,
             "arm": value.arm,
             "target": encode_target(value.target),
         }
-        if isinstance(value, PosePathMotion):
-            result.update(
-                position_tolerance_m=value.position_tolerance_m,
-                orientation_tolerance_rad=value.orientation_tolerance_rad,
-                terminal_joint_velocity_tolerance=value.terminal_joint_velocity_tolerance,
-                max_steps=value.max_steps,
-            )
     elif isinstance(value, JointMotion):
         result = {
             "name": value.name,
