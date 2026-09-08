@@ -10,6 +10,15 @@ launch a FastSim Run, restore a checkpoint, or change a running frozen Blueprint
 The editor includes a node palette, control-edge canvas, node/YAML
 inspectors, validation diagnostics, separate layouts, a runtime panel and a local
 historical report viewer.
+The canvas uses a graphite and teal theme with cubic Bézier edges. Connected
+runtime nodes have state borders; **定位执行节点** frames active nodes at a readable
+zoom level. It is disabled without a connected active node. Disconnected observations retain their stale
+labels without live borders. The palette offers Action as the only physical node
+kind. Configure joints, pose, navigation, attachment or fluid in `action.motions`,
+following a registered Action recipe. Direct `motion` and `coordinated_motion`
+nodes are rejected with `ACTION_REQUIRED` by validation; the editor cannot create
+them. `revolute_door` belongs in a `move` Action and supports an optional second EE target. Starting a simulator still uses the Run's public launcher
+in a terminal; this bridge connects to its published control socket.
 The authoritative configuration and runtime contracts are in the
 [Blueprint design](../docs/design/blueprint.md).
 

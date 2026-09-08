@@ -142,6 +142,9 @@ last:
   await expect(panel.locator('.runtime-activation')).toHaveCount(2);
   await expect(runtimeState(panel)).toHaveText('已暂停派发');
   await expect(canvasState(page, 'main')).toHaveAttribute('data-state', 'running');
+  await expect(page.getByRole('button', { name: '定位执行节点', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '定位执行节点', exact: true }).click();
+  await expect(page.locator('.mission-node[data-runtime-state="running"]')).toBeVisible();
   await expect(canvasState(page, 'first')).toHaveAttribute('data-state', 'ready');
 
   await activation(panel, 'first').click();

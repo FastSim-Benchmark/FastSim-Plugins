@@ -9,6 +9,14 @@ FastSim Run，不恢复 checkpoint，也不修改正在执行的冻结 Blueprint
 编辑器包括节点库、控制连线画布、节点/YAML 属性编辑、校验诊断、独立布局和运行
 面板，以及本地历史报告查看。配置与运行时的权威契约见 [Blueprint 设计](../docs/design/blueprint.zh-CN.md)。
 
+画布采用石墨灰与青绿色主题，连线为三次贝塞尔曲线。已连接运行的节点通过边框显示
+状态；“定位执行节点”以可读比例定位活动节点，没有已连接的活动节点时禁用。
+断开后保留过期状态标签，移除实时边框。左侧物理节点只提供 Action；关节、位姿、
+导航、附着和流体必须按已注册的 Action 配方在 `action.motions` 内配置。
+校验以 `ACTION_REQUIRED` 拒绝直接 `motion`、`coordinated_motion` 节点，
+编辑器也不提供创建入口。`revolute_door` 放在 `move` Action 内，支持可选的另一只手 EE 目标。启动仿真器
+仍通过终端中的 Run 公开启动入口完成，编辑桥接服务连接其发布的控制 socket。
+
 ## 构建与启动
 
 在本 `editor` 目录执行。Node/npm 与 Python 都使用工作区的 `isaac6` 环境，

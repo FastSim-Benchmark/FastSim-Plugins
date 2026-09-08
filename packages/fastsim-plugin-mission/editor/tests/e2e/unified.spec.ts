@@ -160,7 +160,10 @@ test('flat graph rejected ownership and physical cutoff remain editable drafts w
   await node(page, 'b').click();
   await page.getByLabel('连接目标').selectOption('a');
   await page.getByRole('button', { name: '添加连线', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('CONTROL_CYCLE');
+  await page.getByRole('button', { name: '✓ 校验', exact: true }).click();
+  await expect(page.locator('.diagnostics')).toContainText('CYCLE_SCOPE_INVALID');
   await page.getByRole('button', { name: 'YAML', exact: true }).click();
-  expect(await page.getByLabel('完整 YAML').inputValue()).toBe(pure);
+  const draft = await page.getByLabel('完整 YAML').inputValue();
+  expect(parse(draft).scenario.behavior.task.b.next).toEqual({ success: ['a'] });
+  expect(draft).toContain('# keep branch B');
 });

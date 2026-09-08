@@ -44,7 +44,7 @@ const EVENT_LABELS: Record<string, string> = {
   'fork.created': '并行域创建', 'fork.branch_settled': '分支完成收尾', 'fork.decided': '汇合已决定',
   'evaluation.ready': '检测订阅就绪', 'evaluation.sample': '新的检测结果', 'node.settled': '节点完成收尾',
   'node.created': '节点实例创建', 'node.state': '节点状态变化', 'node.arguments': '实际参数就绪',
-  'branch.selected': '分支已选择', 'retry.attempt': '开始重试尝试', 'evaluation.completed': '评测完成',
+  'branch.selected': '分支已选择', 'cycle.reentered': '开始新一轮', 'checkpoint.exhausted': '恢复次数已用尽', 'execution.checkpoint_restored': '检查点已恢复', 'evaluation.completed': '评测完成',
   'command.accepted': '命令已受理', 'breakpoint.reached': '命中断点', 'dispatcher.paused': '派发已暂停',
 };
 const TERMINAL = new Set(['succeeded', 'failed', 'cancelled']);

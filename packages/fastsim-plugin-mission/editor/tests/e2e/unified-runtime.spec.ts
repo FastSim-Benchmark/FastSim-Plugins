@@ -58,11 +58,14 @@ test('flat graph real runtime OR cancels its pending evaluator and maps settled 
   await expect(panel.getByRole('button', { name: /done.*node-/ })).toHaveAttribute('data-state', 'succeeded');
   const pendingCanvas = page.locator('.react-flow__node').filter({ has: page.locator('code', { hasText: /^pending$/ }) });
   await expect(pendingCanvas.locator('.node-runtime')).toHaveAttribute('data-state', 'cancelled');
+  await expect(pendingCanvas.locator('.mission-node')).toHaveAttribute('data-runtime-state', 'cancelled');
+  await expect(page.locator('.mission-node[data-runtime-state="succeeded"]')).toHaveCount(4);
   await panel.getByRole('button', { name: /join.*node-/ }).click();
   const outputs = panel.locator('.runtime-value').filter({ has: page.getByRole('heading', { name: '节点输出', exact: true }) });
   await outputs.getByText('查看完整 JSON', { exact: true }).click();
   await expect(outputs.locator('pre')).toContainText(/"winner"\s*:\s*"winner"/);
   await panel.getByRole('button', { name: '断开连接', exact: true }).click();
+  await expect(page.locator('.mission-node[data-runtime-state]')).toHaveCount(0);
 });
 
 test('flat graph exported pure-evaluation OR history retains frozen routes, winner and cancelled branch with no implicit score', async ({ page }) => {

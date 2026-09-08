@@ -1,6 +1,6 @@
 import { controlPorts } from './model/blueprint';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, applyNodeChanges } from '@xyflow/react';
+import { Background, BackgroundVariant, Controls, Handle, MiniMap, Panel, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, useReactFlow } from '@xyflow/react';
 import type { Connection, Edge, Node, NodeChange, NodeProps } from '@xyflow/react';
 import { addNode, addSubgraph, connectNodes, formatAttributes, parseBlueprint, parseNodeAttributes, removeEdge, removeNode, removeSubgraph, setEntry, updateNode } from './model/blueprint';
 import type { GraphView, NodeView } from './model/blueprint';
@@ -34,7 +34,7 @@ function slots(kind: string, _schema?: string) {
 type CanvasData = Record<string, unknown> & { node: NodeView; schema?: string; entry: boolean; runtimeState?: string; live?: boolean };
 function MissionNode({ data, selected }: NodeProps<Node<CanvasData>>) {
   const info = KIND_INFO[data.node.kind] ?? { label: data.node.kind, symbol: '?', category: 'control' };
-  return <div className={`mission-node ${info.category} ${selected ? 'selected' : ''}`}>
+  return <div className={`mission-node ${info.category} ${selected ? 'selected' : ''}`} data-runtime-state={data.live ? data.runtimeState : undefined}>
     {data.schema === 'mission-blueprint/3' && data.node.kind === 'join' ? <div className="node-inputs">{(Array.isArray(data.node.data.inputs) ? data.node.data.inputs as string[] : []).map(input => <div className="node-input" key={input}><Handle type="target" id={input} position={Position.Left} aria-label={`${data.node.id} 输入 ${input}`} /><span>{input}</span></div>)}</div> : <Handle type="target" position={Position.Left} aria-label={`${data.node.id} 输入`} />}
     <div className="node-caption"><span className="node-symbol">{info.symbol}</span><span>{data.node.kind === 'join' ? `${String(data.node.data.mode ?? 'and').toUpperCase()} 汇合` : info.label}</span>{data.entry && <span className="entry-tag">入口</span>}</div>
     <strong>{data.node.title || data.node.id}</strong><code>{data.node.id}</code>{data.node.kind === 'evaluation' && <span className="node-mode">{String(data.node.data.mode)} · {String(data.node.data.metric_id)}</span>}
@@ -94,12 +94,14 @@ function Canvas({ graph, layout, selected, select, change, move, notice, runtime
   runtimeStates: Record<string, string>; live: boolean;
 }) {
   const defaults = useMemo(() => positions(graph), [graph]);
+  const { fitView } = useReactFlow();
+  const activeNodes = graph.nodes.filter(node => runtimeStates[node.id] && !['succeeded', 'failed', 'cancelled'].includes(runtimeStates[node.id]));
   const [nodes, setNodes] = useState<Node<CanvasData>[]>([]);
   useEffect(() => setNodes(current => graph.nodes.map(node => {
     const previous = current.find(item => item.id === node.id);
     return { id: node.id, type: 'mission', dragging: previous?.dragging, position: previous?.dragging ? previous.position : layout.graphs[graph.id]?.positions[node.id] ?? defaults[node.id], selected: node.id === selected, data: { node, schema: graph.schema, entry: node.id === graph.entry, runtimeState: runtimeStates[node.id], live } };
   })), [graph, layout, defaults, selected, runtimeStates, live]);
-  const edges: Edge[] = graph.edges.filter(edge => graph.nodes.some(node => node.id === edge.target)).map(edge => ({ ...edge, sourceHandle: edge.slot, targetHandle: edge.input, label: edge.index === undefined ? `${edge.slot}${edge.input ? ` → ${edge.input}` : ''}` : `${edge.slot} · ${edge.index + 1}`, type: 'smoothstep', style: { stroke: '#69778f', strokeWidth: 1.5 }, labelStyle: { fill: '#aab6cb', fontSize: 10 }, labelBgStyle: { fill: '#171e2b' } }));
+  const edges: Edge[] = graph.edges.filter(edge => graph.nodes.some(node => node.id === edge.target)).map(edge => ({ ...edge, sourceHandle: edge.slot, targetHandle: edge.input, label: edge.index === undefined ? `${edge.slot}${edge.input ? ` → ${edge.input}` : ''}` : `${edge.slot} · ${edge.index + 1}`, type: 'default', style: { stroke: '#829fa5', strokeWidth: 2 }, labelStyle: { fill: '#bdced1', fontSize: 11 }, labelBgStyle: { fill: '#192326' } }));
   const connect = (connection: Connection) => {
     if (connection.source && connection.target && connection.sourceHandle) change(text => connectNodes(text, graph.id, connection.source!, connection.target!, connection.sourceHandle!, connection.targetHandle || undefined));
   };
@@ -107,7 +109,7 @@ function Canvas({ graph, layout, selected, select, change, move, notice, runtime
     const stop = node.data.stop_when as { node?: string } | undefined;
     const ready = Array.isArray(node.data.ready_after) ? node.data.ready_after as string[] : [];
     const relations = [...ready.map(source => ({ source, label: 'ready_after' })), ...(stop?.node ? [{ source: stop.node, label: 'stop_when · settled' }] : [])];
-    for (const relation of relations) if (graph.nodes.some(item => item.id === relation.source)) edges.push({ id: `lifecycle:${node.id}:${relation.label}:${relation.source}`, source: relation.source, target: node.id, label: relation.label, type: 'smoothstep', deletable: false, selectable: false, style: { stroke: '#c5a970', strokeDasharray: '6 5' }, labelStyle: { fill: '#c5a970', fontSize: 10 }, labelBgStyle: { fill: '#171e2b' } });
+    for (const relation of relations) if (graph.nodes.some(item => item.id === relation.source)) edges.push({ id: `lifecycle:${node.id}:${relation.label}:${relation.source}`, source: relation.source, target: node.id, label: relation.label, type: 'default', deletable: false, selectable: false, style: { stroke: '#c5a970', strokeDasharray: '6 5' }, labelStyle: { fill: '#c5a970', fontSize: 11 }, labelBgStyle: { fill: '#192326' } });
   }
   const onChanges = (changes: NodeChange<Node<CanvasData>>[]) => setNodes(current => applyNodeChanges(changes, current));
   return <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onChanges} onConnect={connect}
@@ -120,6 +122,7 @@ function Canvas({ graph, layout, selected, select, change, move, notice, runtime
     onBeforeDelete={async ({ nodes: removed }) => { if (removed.length) { notice('请使用属性面板的删除按钮，以检查引用和入口。'); return false; } return true; }}
     fitView fitViewOptions={{ padding: 0.2 }} minZoom={0.2} maxZoom={1.5} colorMode="dark" aria-label="Mission 蓝图画布" >
     <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#303a4a" />
+    <Panel position="top-right"><button disabled={!live || !activeNodes.length} onClick={() => void fitView({ nodes: activeNodes.map(node => ({ id: node.id })), padding: 0.35, minZoom: 0.7, maxZoom: 1 })}>定位执行节点</button></Panel>
     <Controls showInteractive={false} /><MiniMap nodeColor="#596f91" maskColor="rgba(10,14,20,.7)" pannable zoomable />
   </ReactFlow>;
 }
