@@ -197,6 +197,10 @@ class _NativeLulaTaskSpaceTrajectoryGenerator:
     def set_c_space_velocity_limits(self, values: Any) -> None:
         self._trajectory_generator.set_velocity_limits(self._np.asarray(values, dtype=self._np.float64))
 
+    def compute_c_space_trajectory(self, waypoints: Any) -> _NativeLulaTrajectory | None:
+        trajectory = self._trajectory_generator.generate_trajectory(self._np.asarray(waypoints, dtype=float))
+        return None if trajectory is None else _NativeLulaTrajectory(trajectory)
+
     def set_c_space_acceleration_limits(self, values: Any) -> None:
         self._trajectory_generator.set_acceleration_limits(self._np.asarray(values, dtype=self._np.float64))
 

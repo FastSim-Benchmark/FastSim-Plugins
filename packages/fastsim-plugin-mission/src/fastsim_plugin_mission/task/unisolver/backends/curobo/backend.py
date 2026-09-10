@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import gc
 import logging
 import math
 import struct
@@ -1092,25 +1091,17 @@ def _release_solver_after_failure(
 
 
 class CuroboWorkspace:
-    """A single native allocation owner shared by a robot's solve profiles.
-
-    Profiles retain CPU descriptors and captured contexts. Switching releases
-    native state before allocating the next layout, under one shared lock.
-    """
+    """Serialize resident solve profiles without discarding their native caches."""
 
     def __init__(self) -> None:
         self.lock = RLock()
         self.owner: CuroboBackend | None = None
-        self.prepared = False
 
     def activate(self, backend: CuroboBackend) -> None:
         if self.owner is backend:
             return
-        if self.owner is not None:
-            self.owner._suspend_native()
-            # Native optimizer callbacks can form Python cycles. Drain them
-            # before allocating the next profile; keep PyTorch's reusable cache.
-            gc.collect()
+        if self.owner is not None and self.owner._active_mpc_session is not None:
+            raise RuntimeError("cannot switch cuRobo profiles while an MPC session is active")
         self.owner = backend
 
 
@@ -1183,6 +1174,7 @@ class CuroboBackend:
         self._mpc_bindings: CuroboBindings | None = None
         self._motion: Any | None = None
         self._prepare_requested = False
+        self._motion_warmup_completed = False
         self._ik: Any | None = None
         self._mpc: Any | None = None
         self._motion_world_key: tuple[Any, ...] | None = None
@@ -1191,6 +1183,7 @@ class CuroboBackend:
         self._motion_native_mesh_scene_sha256: str | None = None
         self._motion_attachment_key: tuple[object, ...] | None = None
         self._attached_sphere_fit: _AttachedSphereFit | None = None
+        self._attachment_fit_cache: _AttachedSphereFit | None = None
         self._attached_sphere_attestation: AttachedCollisionSphereAttestation | None = None
         self._ik_world_key: tuple[Any, ...] | None = None
         self._mpc_world_key: tuple[Any, ...] | None = None
@@ -1232,7 +1225,7 @@ class CuroboBackend:
         self,
         positions: tuple[tuple[str, float], ...],
     ) -> bool:
-        """Rebuild the cuRobo model with captured values for declared locks.
+        """Update the cuRobo model with captured values for declared locks.
 
         The configured lock name set defines which joints are not optimization
         variables.  Values are a separate runtime state layer because cuRobo
@@ -1303,13 +1296,18 @@ class CuroboBackend:
                 ):
                     raise ConfigurationError("runtime locked-joint state changed the alignment layout")
 
-            stale_solvers = (self._mpc, self._motion, self._ik)
-            self._mpc = self._motion = self._ik = None
-            self._motion_world_key = None
-            self._motion_collision_cache = None
-            self._motion_native_mesh_signatures = None
-            self._motion_native_mesh_scene_sha256 = None
+            retained_motion = self._update_motion_locked_joints(candidate_robot_config)
+            stale_solvers = (self._mpc, None if retained_motion else self._motion, self._ik)
+            self._mpc = self._ik = None
+            if not retained_motion:
+                self._motion = None
+                self._motion_world_key = None
+                self._motion_collision_cache = None
+                self._motion_native_mesh_signatures = None
+                self._motion_native_mesh_scene_sha256 = None
             self._motion_attachment_key = None
+            # Native attachment state was reset. The independent CPU fit cache
+            # is still keyed by geometry, anchor and capacity, not joint values.
             self._attached_sphere_fit = None
             self._attached_sphere_attestation = None
             self._ik_world_key = None
@@ -1339,6 +1337,49 @@ class CuroboBackend:
                 self._robot_alignment_source = candidate_alignment_source
             return True
 
+    def _update_motion_locked_joints(self, robot_config: Mapping[str, Any]) -> bool:
+        """Keep v2 planner allocations when only fixed joint values change.
+
+        The descriptor model includes all links; the planner can expose fewer
+        tool frames. Build parameters for the planner's own layout, then use
+        cuRobo's public in-place update. Attachments are reinstalled by the next
+        captured context because this update restores authored sphere values.
+        """
+        solver = self._motion
+        bindings = self._motion_bindings
+        if solver is None or bindings is None or bindings.motion_planner_cls is None:
+            return False
+        kinematics = solver.kinematics
+        config_cls = bindings.kinematics_config_cls
+        if config_cls is None or bindings.device_config_cls is None:
+            raise ConfigurationError("cuRobo v2 locked-joint updates require KinematicsCfg")
+        config = config_cls.from_robot_yaml_file(
+            _v2_robot_config(robot_config),
+            tool_frames=list(kinematics.tool_frames),
+            device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
+        )
+        if self.config.joint_velocity_limits:
+            _set_native_velocity_limits(config, self.config.joint_velocity_limits, bindings)
+        current = kinematics.config.kinematics_config
+        candidate = config.kinematics_config
+        if (
+            current.joint_names != candidate.joint_names
+            or current.tool_frames != candidate.tool_frames
+            or current.total_spheres != candidate.total_spheres
+            or current.fixed_transforms.shape != candidate.fixed_transforms.shape
+        ):
+            raise ConfigurationError("runtime locked-joint state changed the native planner layout")
+        try:
+            kinematics.update_kinematics_config(candidate)
+            # The graph search buffer depends on robot geometry even when the
+            # obstacle world itself did not change.
+            solver.reset_seed()
+        except BaseException as failure:
+            self._motion = None
+            _release_solver_after_failure(solver, failure)
+            raise
+        return True
+
     @property
     def plannable_joint_names(self) -> tuple[str, ...]:
         locked = self.locked_joints
@@ -1350,16 +1391,14 @@ class CuroboBackend:
     def prepare(self) -> None:
         """Create and warm the motion planner before admitting runtime requests.
 
-        Preparation uses an empty world. The first captured planning context
-        still loads and attests the actual world before any trajectory is used.
-        Subsequent capacity-driven rebuilds must also honor this preparation.
+        Preparation uses an empty world with the configured collision capacity.
+        Every selected profile stays resident and warms once. The first captured
+        context loads and attests actual obstacles before any trajectory is used.
+        A prepared v2 planner rejects capacity overflow without rebuilding.
         """
         with self._lock:
             if self._closed:
                 raise RuntimeError("cuRobo backend is closed")
-            if self._workspace is not None and self._workspace.prepared:
-                self._prepare_requested = True
-                return
             self._assert_open()
             if self._prepare_requested and self._motion is not None:
                 return
@@ -1367,7 +1406,7 @@ class CuroboBackend:
             if self._motion is None:
                 root = RobotRootState.identity("curobo-prepare", FrameId.world())
                 self._ensure_motion(None, root, CollisionPolicy())
-            elif not self.config.warmup:
+            elif not self._motion_warmup_completed:
                 try:
                     self._warmup_motion(self._motion)
                 except BaseException as failure:
@@ -1375,8 +1414,6 @@ class CuroboBackend:
                     self._motion = None
                     _release_solver_after_failure(solver, failure)
                     raise
-            if self._workspace is not None:
-                self._workspace.prepared = True
 
     def bind_workspace(self, workspace: CuroboWorkspace) -> None:
         """Bind a newly created profile before session preparation or use."""
@@ -1408,15 +1445,19 @@ class CuroboBackend:
         self._loaded_surface_cache.clear()
 
     def _warmup_motion(self, solver: Any) -> None:
+        if self._motion_warmup_completed:
+            return
         bindings = self._motion_bindings
         kwargs: dict[str, object] = {"enable_graph": self.config.warmup_graph}
         if bindings is not None and bindings.motion_planner_cls is None:
             kwargs["warmup_js_trajopt"] = self.config.warmup_js_trajopt
         if solver.warmup(**kwargs) is False:
             raise ConfigurationError("cuRobo motion planner warmup failed")
+        self._motion_warmup_completed = True
 
     def close(self) -> None:
         with self._lock:
+            self._attachment_fit_cache = None
             self._loaded_surface_cache.clear()
             self._materialization_cache = None
             self._world_materializer = None
@@ -1790,7 +1831,8 @@ class CuroboBackend:
                 return Err(error)
 
     def _invalidate_world_keys(self) -> None:
-        self._motion_world_key = None
+        # Motion's content key describes the loaded state, not the incoming
+        # source. Retain it so explicit mutations can use native local updates.
         self._ik_world_key = None
         self._mpc_world_key = None
 
@@ -2482,7 +2524,7 @@ class CuroboBackend:
         if config_error is not None:
             raise ConfigurationError(config_error.message)
         geometry_sha256 = attached_object_geometry_sha256(payload, attachment)
-        fit = self._attached_sphere_fit
+        fit = self._attached_sphere_fit or self._attachment_fit_cache
         if (
             fit is None
             or fit.object_id != attachment.object_id
@@ -2496,7 +2538,8 @@ class CuroboBackend:
                 attachment,
                 configured_capacity,
             )
-            self._attached_sphere_fit = fit
+        self._attachment_fit_cache = fit
+        self._attached_sphere_fit = fit
         attachment_key = (
             id(solver), fit.geometry_sha256, fit.sphere_set_sha256, task_state.joint_names, task_state.position,
         )
@@ -3062,16 +3105,18 @@ class CuroboBackend:
                 self._motion_collision_cache,
                 materialized,
             )
-            or _native_mesh_cache_conflicts(
+            or (bindings.scene_cls is None and _native_mesh_cache_conflicts(
                 self._motion_native_mesh_signatures,
                 materialized,
-            )
-            or _native_mesh_cache_exhausted(
+            ))
+            or (bindings.scene_cls is None and _native_mesh_cache_exhausted(
                 self._motion_native_mesh_signatures,
                 self._motion_collision_cache,
                 materialized,
-            )
+            ))
         ):
+            if bindings.scene_cls is not None and self._prepare_requested:
+                raise ConfigurationError("collision world exceeds the prepared collision_cache capacity")
             stale_solver = self._motion
             self._motion = None
             self._motion_world_key = None
@@ -3104,6 +3149,11 @@ class CuroboBackend:
                 )
                 solver = planner_cls(planner_config)
                 try:
+                    # Warmup uses synthetic goals, not this scene's task goals.
+                    # Allocate its kernels at the required capacity before real
+                    # obstacles can make that initialization query infeasible.
+                    if (self.config.warmup or self._prepare_requested) and not self._motion_warmup_completed:
+                        self._warmup_motion(solver)
                     if world is not None:
                         solver.update_world(native_world)
                         self._attest_loaded_world(
@@ -3112,8 +3162,6 @@ class CuroboBackend:
                             solver,
                             materialized,
                         )
-                    if self.config.warmup or self._prepare_requested:
-                        self._warmup_motion(solver)
                 except BaseException as failure:
                     _release_solver_after_failure(solver, failure)
                     raise
@@ -3150,7 +3198,7 @@ class CuroboBackend:
             )
             solver = solver_cls(config)
             try:
-                if self.config.warmup or self._prepare_requested:
+                if (self.config.warmup or self._prepare_requested) and not self._motion_warmup_completed:
                     self._warmup_motion(solver)
             except BaseException as failure:
                 _release_solver_after_failure(solver, failure)
@@ -3189,7 +3237,10 @@ class CuroboBackend:
                 raise
             if self._motion_native_mesh_signatures is None:
                 self._motion_native_mesh_signatures = {}
-            self._motion_native_mesh_signatures.update(materialized.native_mesh_signatures)
+            if bindings.scene_cls is not None:
+                self._motion_native_mesh_signatures = dict(materialized.native_mesh_signatures)
+            else:
+                self._motion_native_mesh_signatures.update(materialized.native_mesh_signatures)
             self._motion_native_mesh_scene_sha256 = materialized.native_mesh_scene_sha256
         return bindings, self._motion
 
@@ -3404,13 +3455,13 @@ class CuroboBackend:
         )
         self._motion_pose_materialization = (
             (id(solver), materialized)
-            if materialized.geometries and size <= 256 * 1024 * 1024 else None
+            if size <= 256 * 1024 * 1024 else None
         )
 
     def _update_motion_poses(
         self, bindings: CuroboBindings, solver: Any, materialized: CuroboWorldMaterialization, key: tuple[Any, ...],
     ) -> bool:
-        """Use cuRobo v2's public pose update only for an unchanged loaded shape set.
+        """Apply only changed v2 obstacles, preserving unmentioned native shapes.
 
         No error fallback: partial native updates poison the solver through the
         caller's existing failure cleanup. Mission still reads loaded alignment
@@ -3425,28 +3476,44 @@ class CuroboBackend:
             bindings.scene_cls is None or not callable(update_pose)
             or previous is None or previous[0] != id(solver) or loaded_key is None
             or len(loaded_key) != len(key)
-            or loaded_key[2] != key[2]  # Verified external mesh-file identities.
         ):
             return False
         old = previous[1]
-        if (
-            old.obstacle_ids != materialized.obstacle_ids
-            or old.native_mesh_signatures != materialized.native_mesh_signatures
-        ):
-            return False
         before = {item.collision_id: item for item in old.geometries}
         after = {item.collision_id: item for item in materialized.geometries}
-        if set(before) != set(old.obstacle_ids) or set(after) != set(before):
+        if set(before) != set(old.obstacle_ids) or set(after) != set(materialized.obstacle_ids):
             return False
-        if any(before[name].geometry != after[name].geometry for name in before):
+        common = before.keys() & after.keys()
+        old_signatures = dict(old.native_mesh_signatures)
+        new_signatures = dict(materialized.native_mesh_signatures)
+        old_files, new_files = dict(loaded_key[2]), dict(key[2])
+        replaced = set()
+        for name in common:
+            shape = after[name].geometry
+            if (
+                before[name].geometry != shape
+                or old_signatures.get(name) != new_signatures.get(name)
+                or (isinstance(shape, TriangleMesh)
+                    and old_files.get(shape.file_path) != new_files.get(shape.file_path))
+            ):
+                replaced.add(name)
+        upserted = (after.keys() - before.keys()) | replaced
+        removed = before.keys() - after.keys()
+        update_objects = getattr(checker, "apply_obstacle_updates", None)
+        if (upserted or removed) and not callable(update_objects):
             return False
         graph = getattr(solver, "graph_planner", None)
         reset_graph = getattr(graph, "reset_buffer", None)
         if graph is not None and not callable(reset_graph):
             return False
-        changed = tuple(name for name in before if (
+        changed = tuple(sorted(name for name in common - replaced if (
             before[name].robot_root_from_geometry != after[name].robot_root_from_geometry
-        ))
+        )))
+        if upserted or removed:
+            assert callable(update_objects)
+            native = materialized.native_world
+            objects = {item.name: item for item in (*(native.mesh or []), *(native.cuboid or []))}
+            update_objects([objects[name] for name in sorted(upserted)], sorted(removed), env_idx=0)
         for name in changed:
             pose = after[name].robot_root_from_geometry
             native = bindings.pose_cls(
@@ -3458,7 +3525,7 @@ class CuroboBackend:
                 ),
             )
             update_pose(name, native, env_idx=0)
-        if changed and callable(reset_graph):
+        if (changed or upserted or removed) and callable(reset_graph):
             reset_graph()
         return True
 

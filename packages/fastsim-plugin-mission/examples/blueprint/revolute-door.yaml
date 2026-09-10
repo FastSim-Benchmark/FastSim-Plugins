@@ -1,3 +1,4 @@
+# Set geometry_backend: cuda in the door_qp profile config to use optional GPU collision math.
 # Post-grasp fragment. Capture the current EE; select only the permitted contact collider.
 # Omit secondary_ee for one hand; its value uses the shared PoseTarget contract.
 scenario:
@@ -29,19 +30,20 @@ scenario:
               - gripper_r_left_support_link
               - gripper_r_right_support_link
             secondary_ee:
-              name: world_to_left_gripper_center
-              pose:
-                source: inline
-                frame: world
-                data:
-                - name: assist
-                  position:
-                  - 0.95
-                  - 0.1
-                  - 1.2
-                  quaternion:
-                  - 1
-                  - 0
-                  - 0
-                  - 0
-              trans: []
+              target:
+                name: world_to_left_gripper_center
+                pose:
+                  source: inline
+                  frame: world
+                  data:
+                  - name: assist
+                    position:
+                    - 0.95
+                    - 0.1
+                    - 1.2
+                    quaternion:
+                    - 1
+                    - 0
+                    - 0
+                    - 0
+                trans: []

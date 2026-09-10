@@ -244,6 +244,10 @@ class FastSimNavigationBackend:
                     self._bindings = bindings
             try:
                 self._token = bindings.CancellationToken()
+                # Create the native planner/stream during session preparation.
+                # The first coherent Mission context supplies the actual grid.
+                empty = bindings.Costmap(self._cells_factory(((0, 0), (0, 0))), 1.0, 0.0, 0.0)
+                self._planner = bindings.HybridAStar(empty)
             except Exception as error:
                 return _error(
                     NavigationErrorCode.BACKEND_FAILURE,
@@ -311,7 +315,11 @@ class FastSimNavigationBackend:
                     costmap.origin_x,
                     costmap.origin_y,
                 )
-                planner = bindings.HybridAStar(native_costmap)
+                planner = self._planner
+                if planner is None:
+                    planner = bindings.HybridAStar(native_costmap)
+                else:
+                    planner.update_costmap(native_costmap)
             except Exception as error:
                 return _error(
                     NavigationErrorCode.BACKEND_FAILURE,

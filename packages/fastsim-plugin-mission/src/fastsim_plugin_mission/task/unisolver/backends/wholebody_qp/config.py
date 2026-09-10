@@ -1,9 +1,36 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+
+
+@dataclass(frozen=True, slots=True)
+class EffectorPreset:
+    frame: str
+    contact_frames: tuple[str, ...]
+    point: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    open_joints: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.frame, str) or not self.frame.strip():
+            raise ValueError("effector.frame must be nonempty")
+        if isinstance(self.contact_frames, str) or not self.contact_frames:
+            raise ValueError("effector.contact_frames must be a nonempty sequence")
+        names = tuple(self.contact_frames)
+        if any(not isinstance(n, str) or not n.strip() for n in names) or len(set(names)) != len(names):
+            raise ValueError("effector.contact_frames must be unique nonempty names")
+        if len(self.point) != 3 or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                                     or not math.isfinite(v) for v in self.point):
+            raise ValueError("effector.point must be a finite local 3-vector")
+        if any(not isinstance(n, str) or not n.strip() or isinstance(v, bool)
+               or not isinstance(v, (int, float)) or not math.isfinite(v) for n, v in self.open_joints.items()):
+            raise ValueError("effector.open_joints must contain named finite targets")
+        object.__setattr__(self, "contact_frames", names)
+        object.__setattr__(self, "point", tuple(self.point))
+        object.__setattr__(self, "open_joints", MappingProxyType(dict(self.open_joints)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +42,7 @@ class WholeBodyQPConfig:
     safe_distance: float = 0.02
     activation_distance: float = 0.12
     max_iterations: int = 1500
+    obstacle_capacity: int = 256
     joint_motion: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     excluded_frame_pairs: tuple[tuple[str, str], ...] = ()
     held_joints: tuple[str, ...] = ()
@@ -23,8 +51,19 @@ class WholeBodyQPConfig:
     allowed_static_contacts: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     alignment_tolerance_m: float = 0.002
     alignment_tolerance_rad: float = 0.01
+    effectors: Mapping[str, EffectorPreset] = field(default_factory=dict)
+    geometry_backend: str = "cpu"
+    geometry_device: str | None = None
 
     def __post_init__(self) -> None:
+        if self.geometry_backend not in ("cpu", "cuda"):
+            raise ValueError("geometry_backend must be cpu or cuda")
+        if self.geometry_device is not None and (
+            self.geometry_backend != "cuda"
+            or not isinstance(self.geometry_device, str)
+            or re.fullmatch(r"cuda(?::[0-9]+)?", self.geometry_device) is None
+        ):
+            raise ValueError("geometry_device requires backend=cuda and cuda or cuda:N")
         for name in ("urdf_path", "tool_frame", "reference_link"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise ValueError(f"{name} must be a nonempty string")
@@ -43,6 +82,16 @@ class WholeBodyQPConfig:
             raise ValueError("dt must be <= 0.25 and activation distance must exceed safe distance")
         if type(self.max_iterations) is not int or not 1 <= self.max_iterations <= 100000:
             raise ValueError("max_iterations must be an integer in [1, 100000]")
+        if type(self.obstacle_capacity) is not int or not 0 <= self.obstacle_capacity <= 4096:
+            raise ValueError("obstacle_capacity must be an integer in [0, 4096]")
+        effectors = {}
+        for name, value in self.effectors.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("effector preset name must be nonempty")
+            effectors[name] = value if isinstance(value, EffectorPreset) else EffectorPreset(**value)
+            if set(effectors[name].open_joints) - set(self.held_joints):
+                raise ValueError("effector open_joints must belong to held_joints")
+        object.__setattr__(self, "effectors", MappingProxyType(effectors))
         prefs: dict[str, Mapping[str, float]] = {}
         for name, values in self.joint_motion.items():
             if set(values) - {"speed_limit", "weight", "acceleration_scale"}:

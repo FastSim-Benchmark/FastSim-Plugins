@@ -35,6 +35,25 @@ def arc_request(segments, **kwargs):
     )
 
 
+@pytest.mark.parametrize("rotation", [False, True])
+def test_dense_search_samples_do_not_throttle_straight_or_rotation_speed(rotation):
+    duration = []
+    for count in (60, 1200):
+        segment = SE2Segment((0., 0., 0.), 0. if rotation else 30., 0., 12. if rotation else 0., count)
+        request = replace(
+            arc_request([segment]), sample_period_s=1/60,
+            limits=(JointLimits("x", "m", 5., 2., 8.), JointLimits("y", "m", 5., 2., 8.),
+                    JointLimits("yaw", "rad", 3., 2., 8.)),
+        )
+        trajectory = parameterize_se2(request)
+        axis = 2 if rotation else 0
+        peak = max(abs(v[axis]) for v in trajectory.velocities)
+        bound = 3. if rotation else 5.
+        assert .995 * bound <= peak <= bound * (1 + 1.e-9)
+        duration.append(trajectory.duration_s)
+    assert duration[0] == pytest.approx(duration[1])
+
+
 @pytest.mark.parametrize(
     "length,curvature,rotation",
     [

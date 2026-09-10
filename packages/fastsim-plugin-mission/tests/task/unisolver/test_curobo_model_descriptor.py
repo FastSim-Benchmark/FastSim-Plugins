@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -289,12 +290,16 @@ def test_runtime_locked_joint_values_rebuild_model_epoch_and_preserve_layout() -
         RobotRootState.identity("robot", FrameId.world()),
         CollisionPolicy(),
     )
+    retained_fit = object()
+    backend._attachment_fit_cache = retained_fit
 
     assert backend.apply_locked_joint_positions((("locked_joint", -0.4),)) is True
 
     assert backend.locked_joint_positions == (("locked_joint", -0.4),)
     assert backend._native_robot_model is not original_model
     assert backend._motion is None
+    assert backend._attached_sphere_fit is None
+    assert backend._attachment_fit_cache is retained_fit
     assert backend.arm_model_descriptor.model_sha256 != original_descriptor.model_sha256
     assert (
         alignment_source_from_model_descriptor(backend.arm_model_descriptor, ()).joint_layout_sha256
@@ -335,6 +340,66 @@ def test_runtime_locked_joint_values_reject_layout_changes_and_active_mpc() -> N
     backend._active_mpc_session = object()
     with pytest.raises(RuntimeError, match="MPC session is active"):
         backend.apply_locked_joint_positions((("locked_joint", -0.4),))
+
+
+@pytest.mark.parametrize("mode", ["success", "layout_changed", "native_failed"])
+def test_v2_locked_joint_update_preserves_allocations_or_fails_closed(mode: str) -> None:
+    calls = []
+
+    def parameters(*, changed=False):
+        return SimpleNamespace(
+            joint_names=["joint_a", "joint_b"], tool_frames=["tool"],
+            total_spheres=3 if changed else 2,
+            fixed_transforms=SimpleNamespace(shape=(3, 4, 4)),
+        )
+
+    class Config:
+        @staticmethod
+        def from_robot_yaml_file(robot, *, tool_frames, device_cfg):
+            assert tool_frames == ["tool"]
+            assert robot["robot_cfg"]["kinematics"]["lock_joints"]["locked_joint"] == -0.4
+            return SimpleNamespace(kinematics_config=parameters(changed=mode == "layout_changed"))
+
+    def update(candidate):
+        calls.append("update")
+        if mode == "native_failed":
+            raise RuntimeError("native copy failed")
+
+    motion = SimpleNamespace(
+        kinematics=SimpleNamespace(
+            tool_frames=["tool"], config=SimpleNamespace(kinematics_config=parameters()),
+            update_kinematics_config=update,
+        ),
+        reset_seed=lambda: calls.append("reset_seed"),
+        destroy=lambda: calls.append("destroy"),
+    )
+    backend = CuroboBackend(
+        CuroboConfig(robot_config=_locked_robot_config(), device="cpu", publish_model_descriptor=True),
+        model_bindings_loader=_model_bindings,
+    )
+    backend._motion_bindings = replace(
+        _motion_bindings(), motion_planner_cls=object, kinematics_config_cls=Config,
+        device_config_cls=FakeDeviceConfig,
+    )
+    backend._motion = motion
+    original_model = backend._native_robot_model
+    try:
+        if mode == "success":
+            assert backend.apply_locked_joint_positions((("locked_joint", -0.4),))
+            assert backend._motion is motion
+            assert calls == ["update", "reset_seed"]
+            assert not backend.apply_locked_joint_positions((("locked_joint", -0.4),))
+            assert calls == ["update", "reset_seed"]
+        else:
+            error = ConfigurationError if mode == "layout_changed" else RuntimeError
+            with pytest.raises(error, match=r"native planner layout|native copy failed"):
+                backend.apply_locked_joint_positions((("locked_joint", -0.4),))
+            assert backend._native_robot_model is original_model
+            assert backend.locked_joint_positions == (("locked_joint", 0.25),)
+            assert calls == ([] if mode == "layout_changed" else ["update", "destroy"])
+            assert backend._motion is (motion if mode == "layout_changed" else None)
+    finally:
+        backend.close()
 
 
 def test_descriptor_digest_is_deterministic_and_binds_native_model_facts() -> None:

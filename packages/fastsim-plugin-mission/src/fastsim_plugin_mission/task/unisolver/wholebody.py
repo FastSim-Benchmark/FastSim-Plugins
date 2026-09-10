@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from fastsim_plugin_mission.task.motions.models import RevoluteDoorMotion
 from fastsim_plugin_mission.task.unisolver.core.capabilities import Capability, SolverDescriptor
 from fastsim_plugin_mission.task.unisolver.core.models import Transform
 
@@ -35,11 +34,28 @@ class WholeBodyCommand:
     grasp_error_m: float
     secondary_error_m: float | None
     secondary_goal_index: int | None = None
+    phase: str = "pull"
+
+
+@dataclass(frozen=True, slots=True)
+class WholeBodyProblem:
+    """Numerical values in the solver model frame; no Motion or scene names.
+
+    Native SE3, geometry and objective values stay inside this optional native
+    library boundary. Mission owns their construction and identity validation.
+    """
+    q: Any
+    target: Any
+    obstacles: tuple[Any, ...]
+    point_tasks: tuple[Any, ...] = ()
+    joint_targets: Mapping[str, float | None] | None = None
 
 
 @runtime_checkable
 class WholeBodyExecution(Protocol):
-    def step(self, state: WholeBodyState) -> WholeBodyCommand: ...
+    def reset(self, *, posture: Any) -> None: ...
+
+    def step(self, problem: WholeBodyProblem) -> Any: ...
 
     def close(self) -> None: ...
 
@@ -53,6 +69,6 @@ class WholeBodyBackend(Protocol):
 
     def supports(self, capability: Capability) -> bool: ...
 
-    def start(self, motion: RevoluteDoorMotion) -> WholeBodyExecution: ...
+    def start(self) -> WholeBodyExecution: ...
 
     def close(self) -> None: ...

@@ -10,6 +10,8 @@ import asyncio
 import hashlib
 import math
 import struct
+from array import array
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -44,6 +46,7 @@ from fastsim.api.geometry import (
 from fastsim.api.planning import PlanningCaptureView, PlanningGeometryResourceRef
 from fastsim.api.scene import Pose
 
+from fastsim_plugin_mission._geometry_cache import _Mesh, _resource_mesh_key, _ResourceMeshCache
 from fastsim_plugin_mission._thread_runner import run_one_shot_thread
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.task.unisolver.core.frames import FrameId
@@ -281,12 +284,6 @@ class NavigationWorld:
 
 
 @dataclass(frozen=True, slots=True)
-class _Mesh:
-    vertices: tuple[_Point3, ...]
-    triangles: tuple[tuple[int, int, int], ...]
-
-
-@dataclass(frozen=True, slots=True)
 class _ResourceGeometryMetadata:
     minimum_xyz_m: _Point3
     maximum_xyz_m: _Point3
@@ -299,11 +296,16 @@ _ResourceMetadata = Mapping[_ResourceResolutionKey, _ResourceGeometryMetadata]
 
 @dataclass(frozen=True, slots=True)
 class _CachedResourcePayload:
-    """One verified immutable wire payload, never a decoded Python mesh."""
+    """Verified wire payload and optional decoded immutable local geometry."""
 
     data: bytes
     schema: MeshResourceSchema
     axis_convention: GeometryAxisConvention
+    mesh: _Mesh | None = None
+
+    @property
+    def retained_bytes(self) -> int:
+        return self.byte_size + (0 if self.mesh is None else 256 * (len(self.mesh.vertices) + len(self.mesh.triangles)))
 
     @property
     def byte_size(self) -> int:
@@ -367,6 +369,117 @@ class _RasterBudget:
                 "obstacle rasterization exceeds the fixed cell-work limit",
             )
         self.cell_tests += cell_tests
+
+
+class _SparseRasterRows:
+    """Per-object raster contribution; allocate only touched rows."""
+
+    def __init__(self, width: int) -> None:
+        self.width = width
+        self.rows: dict[int, bytearray] = {}
+
+    def __getitem__(self, row: int) -> bytearray:
+        if row not in self.rows:
+            self.rows[row] = bytearray(self.width)
+        return self.rows[row]
+
+
+class _ObstacleRasterCache:
+    """Object-to-cell ownership with overlap counts and exact invalidation."""
+
+    def __init__(self) -> None:
+        self.window: _MapWindow | None = None
+        self.scope: tuple[object, ...] = ()
+        self.entries: dict[str, tuple[tuple[object, ...], array[int]]] = {}
+        self.counts: array[int] = array("I")
+        self.rows: list[bytearray] = []
+        self.seen: set[str] = set()
+        self.cell_count = 0
+        self.height_breaks: dict[str, tuple[float, ...]] = {}
+        self.height_count = 0
+        self.hits = 0
+        self.updates = 0
+
+    def begin(self, window: _MapWindow, scope: tuple[object, ...]) -> None:
+        if self.window != window or self.scope != scope:
+            self.entries.clear()
+            self.height_breaks.clear()
+            self.height_count = 0
+            self.counts = array("I", [0]) * (window.width * window.height)
+            self.rows = [bytearray(window.width) for _ in range(window.height)]
+            self.cell_count = 0
+            self.window, self.scope = window, scope
+        self.seen.clear()
+
+    def _remove(self, name: str) -> None:
+        _, cells = self.entries.pop(name)
+        self.height_count -= len(self.height_breaks.pop(name, ()))
+        assert self.window is not None
+        self.cell_count -= len(cells)
+        for cell in cells:
+            self.counts[cell] -= 1
+            if self.counts[cell] == 0:
+                self.rows[cell // self.window.width][cell % self.window.width] = 0
+
+    def rasterize(
+        self, entry: GeometryCatalogEntry, pose: Pose, mesh: _Mesh | None,
+        envelope: _VerticalEnvelope, window: _MapWindow, budget: _RasterBudget,
+        cancellation: _WorkCancellation,
+    ) -> bool:
+        key = (entry, pose, envelope)
+        name = entry.geometry_id
+        self.seen.add(name)
+        previous = self.entries.get(name)
+        same_projection = previous is not None and previous[0][:2] == key[:2]
+        heights = self.height_breaks.get(name, ()) if same_projection else ()
+        old_envelope = None if previous is None else cast(_VerticalEnvelope, previous[0][2])
+        unchanged_height_selection = bool(heights and old_envelope is not None and (
+            bisect_right(heights, old_envelope.lower_z_m) == bisect_right(heights, envelope.lower_z_m)
+            and bisect_left(heights, old_envelope.upper_z_m) == bisect_left(heights, envelope.upper_z_m)
+        ))
+        if previous is not None and (previous[0] == key or (same_projection and unchanged_height_selection)):
+            self.hits += 1
+            return bool(previous[1])
+        if not heights:
+            if mesh is not None:
+                heights = tuple(sorted({point[2] for point in _mesh_world_vertices(entry, pose, mesh, cancellation)}))
+            elif type(entry.inline) in (InlineBox, InlineSphere, InlineCapsule, InlineCylinder):
+                heights = _primitive_world_z_bounds(
+                    cast(InlineBox | InlineSphere | InlineCapsule | InlineCylinder, entry.inline),
+                    pose, entry.scale_xyz,
+                )
+        layer = _SparseRasterRows(window.width)
+        for polygon in _obstacle_polygons(
+            entry, pose, mesh, obstacle_envelope=envelope, cancellation=cancellation,
+        ):
+            if _polygon_intersects_window(polygon, window):
+                budget.reserve_polygon()
+                _rasterize(layer, window, polygon, budget, cancellation)
+        cells = array("I", (
+            row * window.width + column
+            for row, values in layer.rows.items()
+            for column, value in enumerate(values) if value
+        ))
+        retained = self.cell_count - (len(previous[1]) if previous is not None else 0)
+        if retained + len(cells) > _MAX_RASTER_CELL_TESTS:
+            raise _error(NavigationWorldErrorCode.COSTMAP_LIMIT, "obstacle cell ownership exceeds cache budget")
+        if previous is not None:
+            self._remove(name)
+        self.entries[name] = (key, cells)
+        if self.height_count + len(heights) <= _MAX_RASTER_CELL_TESTS:
+            self.height_breaks[name] = heights
+            self.height_count += len(heights)
+        self.cell_count += len(cells)
+        for cell in cells:
+            self.counts[cell] += 1
+            self.rows[cell // window.width][cell % window.width] = 254
+        self.updates += 1
+        return bool(cells)
+
+    def finish(self) -> list[bytearray]:
+        for name in self.entries.keys() - self.seen:
+            self._remove(name)
+        return self.rows
 
 
 def _error(
@@ -1410,7 +1523,7 @@ def _polygon_slab_x_bounds(
 
 
 def _rasterize(
-    rows: list[bytearray],
+    rows: list[bytearray] | _SparseRasterRows,
     window: _MapWindow,
     polygon: _Polygon,
     budget: _RasterBudget,
@@ -1670,11 +1783,12 @@ class _ResourceBudget:
 class _ResourcePayloadCache:
     """Byte- and entry-bounded LRU of verified immutable raw resources."""
 
-    __slots__ = ("_byte_size", "_entries")
+    __slots__ = ("_byte_size", "_entries", "mesh_cache")
 
-    def __init__(self) -> None:
+    def __init__(self, mesh_cache: _ResourceMeshCache | None = None) -> None:
         self._entries: OrderedDict[_ResourceResolutionKey, _CachedResourcePayload] = OrderedDict()
         self._byte_size = 0
+        self.mesh_cache = _ResourceMeshCache() if mesh_cache is None else mesh_cache
 
     def get(self, entry: GeometryCatalogEntry) -> _CachedResourcePayload | None:
         key = entry.resolution_key
@@ -1719,18 +1833,27 @@ class _ResourcePayloadCache:
             )
         previous = self._entries.pop(key, None)
         if previous is not None:
-            self._byte_size -= previous.byte_size
+            self._byte_size -= previous.retained_bytes
         self._entries[key] = payload
-        self._byte_size += payload.byte_size
+        self._byte_size += payload.retained_bytes
         while (
             len(self._entries) > _RESOURCE_PAYLOAD_CACHE_ENTRY_LIMIT
             or self._byte_size > _RESOURCE_PAYLOAD_CACHE_BYTE_LIMIT
         ):
             _, evicted = self._entries.popitem(last=False)
-            self._byte_size -= evicted.byte_size
+            self._byte_size -= evicted.retained_bytes
 
     def __len__(self) -> int:
         return len(self._entries)
+
+
+def _validate_mesh_size(schema: MeshResourceSchema, entry: GeometryCatalogEntry) -> None:
+    if schema.vertex_shape[0] > _MAX_MESH_VERTICES or schema.index_shape[0] > _MAX_MESH_TRIANGLES:
+        raise _error(
+            NavigationWorldErrorCode.RESOURCE_INVALID,
+            "mesh resource exceeds the fixed vertex or triangle limit",
+            entry=entry,
+        )
 
 
 def _decode_mesh(
@@ -1741,14 +1864,9 @@ def _decode_mesh(
     cancellation: _WorkCancellation,
 ) -> _Mesh:
     cancellation.check()
+    _validate_mesh_size(schema, entry)
     vertex_count = schema.vertex_shape[0]
     triangle_count = schema.index_shape[0]
-    if vertex_count > _MAX_MESH_VERTICES or triangle_count > _MAX_MESH_TRIANGLES:
-        raise _error(
-            NavigationWorldErrorCode.RESOURCE_INVALID,
-            "mesh resource exceeds the fixed vertex or triangle limit",
-            entry=entry,
-        )
     vertex_code = {GeometryDType.FLOAT32: "f", GeometryDType.FLOAT64: "d"}.get(schema.vertex_dtype)
     index_code = {
         GeometryDType.UINT16: "H",
@@ -1969,6 +2087,8 @@ def _consume_mesh_batch(
     budget: _ResourceBudget,
     processor: Callable[[GeometryCatalogEntry, _Mesh, _WorkCancellation], _T],
     cancellation: _WorkCancellation,
+    planning: PlanningCaptureView,
+    mesh_cache: _ResourceMeshCache,
 ) -> tuple[_ProcessedResource, ...]:
     processed: list[_ProcessedResource] = []
     next_index = 0
@@ -2041,13 +2161,16 @@ def _consume_mesh_batch(
                     "resolved mesh descriptor schema changed during its live batch lease",
                     entry=entry,
                 )
-            mesh = _decode_mesh(
+            _validate_mesh_size(schema, entry)
+            key = _resource_mesh_key(planning, descriptor)
+            mesh = mesh_cache.get(key) or _decode_mesh(
                 payload,
                 schema,
                 descriptor.axis_convention,
                 entry,
                 cancellation,
             )
+            mesh_cache.put(key, mesh)
             result = processor(entry, mesh, cancellation)
             cancellation.check()
             processed.append(
@@ -2064,6 +2187,8 @@ def _consume_mesh_batch(
                         payload,
                         schema,
                         descriptor.axis_convention,
+                        mesh if len(payload) + 256 * (len(mesh.vertices) + len(mesh.triangles))
+                        <= _RESOURCE_PAYLOAD_CACHE_BYTE_LIMIT else None,
                     ),
                 )
             )
@@ -2112,7 +2237,7 @@ async def _process_resource_entries(
             consumed: list[_ProcessedResource] = []
             for entry, cached in cached_requests:
                 cancellation.check()
-                mesh = _decode_mesh(
+                mesh = cached.mesh or _decode_mesh(
                     cached.data,
                     cached.schema,
                     cached.axis_convention,
@@ -2169,6 +2294,8 @@ async def _process_resource_entries(
                     budget,
                     processor,
                     cancellation,
+                    planning,
+                    payload_cache.mesh_cache,
                 )
 
             consumed = await _run_cpu(consume_batch)
@@ -2272,10 +2399,17 @@ def _select_and_rasterize_inline_obstacles(
     window: _MapWindow,
     budget: _RasterBudget,
     cancellation: _WorkCancellation,
+    cache: _ObstacleRasterCache | None = None,
 ) -> tuple[GeometryCatalogEntry, ...]:
     selected_entries: list[GeometryCatalogEntry] = []
     for entry in entries:
         cancellation.check()
+        if cache is not None:
+            if cache.rasterize(
+                entry, world_poses[entry.geometry_id], None, obstacle_envelope, window, budget, cancellation,
+            ):
+                selected_entries.append(entry)
+            continue
         selected = False
         for polygon in _obstacle_polygons(
             entry,
@@ -2303,7 +2437,11 @@ def _rasterize_resource_obstacle(
     window: _MapWindow,
     budget: _RasterBudget,
     cancellation: _WorkCancellation,
+    cache: _ObstacleRasterCache | None = None,
 ) -> None:
+    if cache is not None:
+        cache.rasterize(entry, pose, mesh, obstacle_envelope, window, budget, cancellation)
+        return
     for polygon in _obstacle_polygons(
         entry,
         pose,
@@ -2326,6 +2464,7 @@ def _materialize_cold_resource_obstacle(
     window: _MapWindow,
     budget: _RasterBudget,
     cancellation: _WorkCancellation,
+    cache: _ObstacleRasterCache | None = None,
 ) -> tuple[_ResourceGeometryMetadata, bool]:
     """Decode metadata and, when selected, raster one cold mesh immediately."""
 
@@ -2354,6 +2493,7 @@ def _materialize_cold_resource_obstacle(
             window,
             budget,
             cancellation,
+            cache,
         )
     return metadata, selected
 
@@ -2415,18 +2555,22 @@ class NavigationWorldBuilder:
         "_busy",
         "_entity_scales",
         "_last_context_revision",
+        "_raster_cache",
         "_resource_metadata",
         "_resource_payloads",
     )
 
-    def __init__(self, entity_scales: NavigationEntityScales | None = None) -> None:
+    def __init__(
+        self, entity_scales: NavigationEntityScales | None = None, *, mesh_cache: _ResourceMeshCache | None = None,
+    ) -> None:
         if entity_scales is not None and type(entity_scales) is not NavigationEntityScales:
             raise TypeError("navigation entity scales must be exact NavigationEntityScales or None")
         self._last_context_revision = -1
         self._busy = False
         self._entity_scales = NavigationEntityScales({}) if entity_scales is None else entity_scales
         self._resource_metadata: OrderedDict[_ResourceResolutionKey, _ResourceGeometryMetadata] = OrderedDict()
-        self._resource_payloads = _ResourcePayloadCache()
+        self._resource_payloads = _ResourcePayloadCache(mesh_cache)
+        self._raster_cache = _ObstacleRasterCache()
 
     def _remember_resource_metadata(
         self,
@@ -3135,7 +3279,18 @@ class NavigationWorldBuilder:
         moving_inline_projections.clear()
 
         window = _map_window(base_world, goal_world, footprint_polygons)
-        rows = [bytearray(window.width) for _ in range(window.height)]
+        assert planning.geometry_transforms is not None
+        scope = (planning.run_id, planning.plan_digest, planning.generation,
+                 planning.plugin_instance_id, planning.session_id, planning.authorization_digest,
+                 planning.geometry_transforms.world_frame_id)
+        previous_window = self._raster_cache.window
+        if previous_window is not None and scope == self._raster_cache.scope:
+            old = _window_xy_bounds(previous_window)
+            new = _window_xy_bounds(window)
+            if old[0] <= new[0] and old[1] <= new[1] and old[2] >= new[2] and old[3] >= new[3]:
+                window = previous_window
+        self._raster_cache.begin(window, scope)
+        rows = self._raster_cache.rows
         raster_budget = _RasterBudget()
         resource_obstacle_candidates = tuple(entry for entry in obstacle_candidates if entry.resource_id is not None)
         missing_resource_metadata = tuple(
@@ -3159,6 +3314,7 @@ class NavigationWorldBuilder:
                 window,
                 raster_budget,
                 cancellation,
+                self._raster_cache,
             ),
             progress_phase="obstacle_resource_metadata",
             progress=progress,
@@ -3203,6 +3359,7 @@ class NavigationWorldBuilder:
                 window,
                 raster_budget,
                 cancellation,
+                self._raster_cache,
             )
         )
         if inline_obstacle_candidates:
@@ -3249,6 +3406,7 @@ class NavigationWorldBuilder:
                 window,
                 raster_budget,
                 cancellation,
+                self._raster_cache,
             ),
             progress_phase="obstacle_resources",
             progress=progress,
@@ -3272,6 +3430,7 @@ class NavigationWorldBuilder:
         transforms = planning.geometry_transforms
         catalog = planning.geometry_catalog
         assert transforms is not None and catalog is not None
+        rows = self._raster_cache.finish()
         costmap = NavigationCostmap(
             frame_id=FrameId(transforms.world_frame_id),
             cells=tuple(tuple(row) for row in rows),

@@ -87,7 +87,12 @@ class FakePlanner:
     )
 
     def __init__(self, _costmap: object) -> None:
-        pass
+        self.costmap = _costmap
+        self.updates = 0
+
+    def update_costmap(self, costmap: object) -> None:
+        self.costmap = costmap
+        self.updates += 1
 
     def plan(self, _request: object, _config: object, _token: object) -> object:
         return self.result
@@ -339,7 +344,7 @@ def test_identical_costmap_reuses_planner_and_cells_but_advances_request_revisio
 
 
 @pytest.mark.parametrize("change", ["cell", "resolution", "origin_x", "origin_y", "frame"])
-def test_changed_costmap_rebuilds_planner(change):
+def test_changed_costmap_updates_resident_planner(change):
     backend = make_backend()
     assert backend.build() == Ok(None)
     costmap = make_costmap(FrameId.world())
@@ -352,7 +357,8 @@ def test_changed_costmap_rebuilds_planner(change):
     else:
         updated = replace(costmap, **{change: 0.2})
     assert backend.update_costmap(updated) == Ok(None)
-    assert backend._planner is not planner
+    assert backend._planner is planner
+    assert planner.updates == 2
     backend.close()
 
 

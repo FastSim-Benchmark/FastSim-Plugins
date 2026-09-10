@@ -31,13 +31,13 @@ def document():
 
 
 def secondary_document(position=(0.3, 1, 0), tool_frame="left"):
-    return {
+    return {"target": {
         "name": f"world_to_{tool_frame}",
         "pose": {"source": "inline", "frame": "world", "data": [
             {"name": "goal", "position": list(position), "quaternion": [1, 0, 0, 0]},
         ]},
         "trans": [],
-    }
+    }}
 
 
 @pytest.mark.parametrize("secondary", [False, True])
@@ -243,6 +243,17 @@ def native_backend(tmp_path):
     return WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right", "base"))
 
 
+def start_door(backend, motion):
+    from fastsim_plugin_mission.task.motions.door_execution import RevoluteDoorExecution
+
+    numerical = backend.start()
+    try:
+        return RevoluteDoorExecution(backend.config, motion, backend._robot, numerical, backend._solver_config)
+    except BaseException:
+        numerical.close()
+        raise
+
+
 def state(angle=0.0, timestamp=0.0, secondary_goals=()):
     import numpy as np
     import pinocchio as pin
@@ -262,13 +273,32 @@ def state(angle=0.0, timestamp=0.0, secondary_goals=()):
 
 def test_measured_completion_stops_without_further_commands(native_backend):
     motion = decode_motion(document(), "$.motion")
-    execution = native_backend.start(motion)
+    execution = start_door(native_backend, motion)
     command = execution.step(state())
     assert not command.done  # Even though the primary tool has zero error.
     assert execution.step(state(0.8, 0.1)).done
     execution.close()
     with pytest.raises(RuntimeError, match="closed"):
         execution.step(state(0.8, 0.2))
+
+
+def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
+    motion = decode_motion(document(), "$.motion")
+    robot, solver = native_backend._robot, native_backend._solver
+    osqp = solver.solver
+    first = start_door(native_backend, motion)
+    with pytest.raises(RuntimeError, match="already active"):
+        start_door(native_backend, motion)
+    assert not first.step(state()).done
+    assert first.step(state(0.8, 0.1)).done
+    second = start_door(native_backend, motion)
+    assert not second.step(state(timestamp=1.0)).done
+    assert second.robot is robot and second.solver.solver is solver
+    assert solver.solver is osqp
+    native_backend.close()
+    assert second._prepared_solver.closed
+    with pytest.raises(RuntimeError, match="closed"):
+        start_door(native_backend, motion)
 
 
 @pytest.mark.parametrize("radius,dt,speed,expected_angle", [
@@ -285,7 +315,7 @@ def test_reference_advance_uses_radius_period_and_joint_speed(native_backend, ra
     from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.backend import WholeBodyQPBackend
 
     config = replace(native_backend.config, dt=dt, joint_motion={"right_x": {"speed_limit": speed}})
-    execution = WholeBodyQPBackend(config).start(decode_motion(document(), "$"))
+    execution = start_door(WholeBodyQPBackend(config), decode_motion(document(), "$"))
     observed = replace(state(), hinge_pose=pin.SE3(np.eye(3), np.array([0., -radius, 0.])))
     assert not execution.step(observed).done
     angle = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, np.zeros(3), np.zeros(3))
@@ -297,7 +327,7 @@ def test_small_door_has_smaller_reference_arc(native_backend):
     import numpy as np
     import pinocchio as pin
 
-    execution = native_backend.start(decode_motion(document(), "$"))
+    execution = start_door(native_backend, decode_motion(document(), "$"))
     execution.step(state())
     arcs = []
     for radius in (0.2, 0.4):
@@ -313,8 +343,8 @@ def test_unresolved_radius_is_rejected_unless_already_complete(native_backend):
     motion = decode_motion(document(), "$")
     observed = replace(state(), hinge_pose=pin.SE3.Identity())
     with pytest.raises(RuntimeError, match="radius is unresolved"):
-        native_backend.start(motion).step(observed)
-    assert native_backend.start(motion).step(replace(observed, measured_angle=0.8)).done
+        start_door(native_backend, motion).step(observed)
+    assert start_door(native_backend, motion).step(replace(observed, measured_angle=0.8)).done
 
 
 def test_held_joint_cannot_supply_reference_speed(native_backend):
@@ -322,11 +352,11 @@ def test_held_joint_cannot_supply_reference_speed(native_backend):
 
     config = replace(native_backend.config, held_joints=("right_x",))
     with pytest.raises(RuntimeError, match="no modeled tangential"):
-        WholeBodyQPBackend(config).start(decode_motion(document(), "$")).step(state())
+        start_door(WholeBodyQPBackend(config), decode_motion(document(), "$")).step(state())
 
 
 def test_grasp_drift_uses_model_alignment_precision(native_backend):
-    execution = native_backend.start(decode_motion(document(), "$"))
+    execution = start_door(native_backend, decode_motion(document(), "$"))
     execution.step(state())
     observed = replace(state(), positions={"right_x": 0.003, "left_x": 0})
     with pytest.raises(RuntimeError, match="EE/door position drifted"):
@@ -342,7 +372,7 @@ def test_initial_ee_position_is_captured_without_a_manual_contact_offset(native_
         door_pose=pin.SE3(pin.rpy.rpyToMatrix(0.1, 0.2, 0.3), np.array([0.7, -0.2, 0.1])),
     )
     motion = decode_motion(document(), "$")
-    execution = native_backend.start(motion)
+    execution = start_door(native_backend, motion)
     assert execution.step(observed).grasp_error_m == pytest.approx(0, abs=1e-12)
     np.testing.assert_allclose(execution.ee_in_door, observed.door_pose.actInv(np.array([0.25, 0., 0.])))
     frozen = execution.ee_in_door.copy()
@@ -351,7 +381,7 @@ def test_initial_ee_position_is_captured_without_a_manual_contact_offset(native_
         execution.step(shifted)
     np.testing.assert_allclose(execution.ee_in_door, frozen)
     # A new Motion captures its own established grasp rather than reusing the old one.
-    assert native_backend.start(motion).step(shifted).grasp_error_m == pytest.approx(0, abs=1e-12)
+    assert start_door(native_backend, motion).step(shifted).grasp_error_m == pytest.approx(0, abs=1e-12)
 
 
 @pytest.mark.parametrize("direction", [-1, 1])
@@ -373,7 +403,7 @@ def test_captured_ee_follows_measured_door_arc_in_both_directions(tmp_path, dire
     backend = WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right", "base"))
     data = document()
     data["door"]["target_angle_rad"] = 0.2 + direction * 0.04
-    execution = backend.start(decode_motion(data, "$"))
+    execution = start_door(backend, decode_motion(data, "$"))
     initial = replace(
         state(angle=0.2), positions={"x": 0.2, "y": 0.1},
         door_pose=pin.SE3(pin.rpy.rpyToMatrix(0.1, 0.2, 0.3), np.array([0.7, -0.2, 0.1])),
@@ -425,7 +455,7 @@ def test_captured_hinge_in_tool_preserves_inclination_and_allows_spin(tmp_path, 
         for i, (name, kind, axis) in enumerate(joints)
     ) + '</robot>')
     backend = WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right", "base"))
-    execution = backend.start(decode_motion(document(), "$"))
+    execution = start_door(backend, decode_motion(document(), "$"))
     initial = {"x": 0., "y": 0., "yaw": 0., "pitch": 0.4, "roll": 0.2}
     execution.step(replace(state(), positions=initial))
     captured = execution.hinge_in_tool.copy()
@@ -459,7 +489,7 @@ def test_axis_tracking_rejects_unusable_model_precision(native_backend):
 
 
 def test_completion_uses_the_native_internal_tolerance(native_backend):
-    execution = native_backend.start(decode_motion(document(), "$.motion"))
+    execution = start_door(native_backend, decode_motion(document(), "$.motion"))
     assert not execution.step(state(angle=0.794)).done
     assert execution.step(state(angle=0.796, timestamp=0.1)).done
     assert execution.goal.tolerance == 0.005
@@ -468,7 +498,7 @@ def test_completion_uses_the_native_internal_tolerance(native_backend):
 def test_secondary_selects_nearest_generated_position_and_freezes_it(native_backend):
     data = document()
     data["secondary_ee"] = secondary_document()
-    execution = native_backend.start(decode_motion(data, "$.motion"))
+    execution = start_door(native_backend, decode_motion(data, "$.motion"))
     goals = (Transform((0.7, 1, 0)), Transform((0.2, 1, 0)))
     first = execution.step(state(secondary_goals=goals))
     assert first.secondary_goal_index == 1
@@ -482,20 +512,22 @@ def test_secondary_requires_resolved_candidates_and_valid_distinct_frame(native_
     data = document()
     data["secondary_ee"] = secondary_document()
     with pytest.raises(ValueError, match="resolved pose candidates"):
-        native_backend.start(decode_motion(data, "$")).step(state())
+        start_door(native_backend, decode_motion(data, "$")).step(state())
     for frame in ("right", "absent"):
         data["secondary_ee"] = secondary_document(tool_frame=frame)
         with pytest.raises(ValueError, match="frame"):
-            native_backend.start(decode_motion(data, "$"))
+            start_door(native_backend, decode_motion(data, "$"))
 
 
 def test_stale_measurements_cannot_complete(native_backend):
     motion = decode_motion(document(), "$.motion")
-    execution = native_backend.start(motion)
+    execution = start_door(native_backend, motion)
     execution.step(state())
     with pytest.raises(ValueError, match="fresh"):
         execution.step(state(0.8))
-    assert not execution.step(state(0, 0.1)).done
+    with pytest.raises(RuntimeError, match="closed"):
+        execution.step(state(0, 0.1))
+    assert not start_door(native_backend, motion).step(state(0, 0.1)).done
 
 
 def test_native_backend_registration_session_and_secondary_goal(native_backend):
@@ -521,7 +553,7 @@ def test_native_backend_registration_session_and_secondary_goal(native_backend):
     assert isinstance(backend, Ok)
     data = document()
     data["secondary_ee"] = secondary_document()
-    execution = backend.value.start(decode_motion(data, "$.motion"))
+    execution = start_door(backend.value, decode_motion(data, "$.motion"))
     command = execution.step(state(secondary_goals=(Transform((0.3, 1, 0)),)))
     assert command.positions["left_x"] > 0
     assert command.secondary_error_m == pytest.approx(0.3)
@@ -533,7 +565,7 @@ def test_native_backend_registration_session_and_secondary_goal(native_backend):
 def test_secondary_commands_accumulate_under_load_and_reject_tracking_drift(native_backend):
     data = document()
     data["secondary_ee"] = secondary_document()
-    execution = native_backend.start(decode_motion(data, "$.motion"))
+    execution = start_door(native_backend, decode_motion(data, "$.motion"))
     first = execution.step(state(secondary_goals=(Transform((0.3, 1, 0)),)))
     second = execution.step(state(timestamp=0.02))
     assert second.positions["left_x"] > first.positions["left_x"] > 0
@@ -545,7 +577,7 @@ def test_explicit_held_contact_reference_is_retained(native_backend):
     from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.backend import WholeBodyQPBackend
 
     config = replace(native_backend.config, held_joints=("left_x",), held_joint_targets={"left_x": 0.2})
-    execution = WholeBodyQPBackend(config).start(decode_motion(document(), "$.motion"))
+    execution = start_door(WholeBodyQPBackend(config), decode_motion(document(), "$.motion"))
     assert execution.step(state()).positions["left_x"] == pytest.approx(0.2)
     assert execution.step(state(timestamp=0.02)).positions["left_x"] == pytest.approx(0.2)
     with pytest.raises(ValueError, match="held_joints"):
@@ -664,3 +696,23 @@ def test_capture_uses_measured_hinge_child_and_geometry_origin_velocity(native_b
     view.generation = 2
     with pytest.raises(PluginContractError, match="generation"):
         capture.state(view)
+
+
+@pytest.mark.parametrize("value", [{}, {"target": None}, {"target": {}}])
+def test_secondary_requires_a_valid_target_wrapper(value):
+    data = document()
+    data["secondary_ee"] = value
+    with pytest.raises(ConfigurationError):
+        decode_motion(data, "$")
+
+
+def test_secondary_rejects_flat_pose_target_and_encodes_canonical_wrapper():
+    data = document()
+    secondary = secondary_document()
+    data["secondary_ee"] = secondary["target"]
+    with pytest.raises(ConfigurationError):
+        decode_motion(data, "$")
+    data["secondary_ee"] = secondary
+    encoded = encode_motion(decode_motion(data, "$"))
+    assert set(encoded["secondary_ee"]) == {"target"}
+    assert set(encoded["secondary_ee"]["target"]) == {"name", "pose", "trans"}

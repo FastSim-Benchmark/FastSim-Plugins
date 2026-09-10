@@ -7,6 +7,9 @@
 读取录制文件。它提供的 typed reader 只负责离线读取数据，不会启动仿真器，也不
 执行轨迹回放。
 
+索引条目按有界块扫描 JSON 分隔符，避免逐字节调用 Python 游标。转义和嵌套对象仍执行
+相同的规范 JSON、深度、大小和结构校验，包括跨块边界的情况。
+
 Writer 把规范化记录追加到可 seek 的二进制端口。finalize 会写入规范化结构索引、
 completion footer 和定长 trailer。Reader 只有在验证容器结构后才
 暴露记录，并支持按 stream、generation、tick 或仿真时间离线定位。

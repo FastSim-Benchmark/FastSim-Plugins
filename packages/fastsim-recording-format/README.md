@@ -21,6 +21,10 @@ clock ordering, footer counts, and truncation while seeking over payload bytes. 
 index and footer remain compactly checksummed; stream inventory never contains a fake
 or placeholder payload digest.
 
+Index entries are scanned in bounded chunks for JSON delimiters instead of invoking
+a Python cursor for every byte. Escapes and nested objects remain subject to the same
+canonical JSON, depth, size, and structural validation, including across chunk boundaries.
+
 Payload bytes are read only by `read_payload`, `read_record`, or typed decoding.
 `FSRReader.file_sha256` keeps its public `str` result but computes and caches the full
 file digest only when that property is explicitly requested. For digest-bearing files,

@@ -14,6 +14,7 @@ from fastsim.api.geometry import (
     GeometryCatalogEntry,
     GeometryMotionClass,
     GeometryPurpose,
+    GeometryRepresentation,
     InlineBox,
     InlineCapsule,
     InlineCompound,
@@ -83,27 +84,33 @@ class WholeBodyCapture:
             if item.entity_id != self.robot_entity and item.purpose is GeometryPurpose.COLLISION
         )
         self._contact_link(view)
-        if self.entries is not None:
-            if entries != self.entries:
-                raise PluginContractError("wholebody collision layout changed during execution")
+        if self.motion.handoff is not None:
+            self._contact_link(view, self.motion.handoff.push_geometry)
+        if entries == self.entries:
             return
         # Static contact exclusions cannot exempt a moving panel or a whole door.
         for name in self.config.allowed_static_contacts:
             entry = _one([item for item in entries if item.geometry_id == name], "static contact geometry")
             if entry.motion_class is not GeometryMotionClass.STATIC or entry.entity_id == self.door_entity:
                 raise PluginContractError("static contact permission cannot exempt dynamic or door geometry")
+        previous = {} if self.entries is None else {entry.geometry_id: entry for entry in self.entries}
+        updated = dict(self.shapes)
         for entry in entries:
-            self.shapes[entry.geometry_id] = await self._shape(lease, entry)
+            if previous.get(entry.geometry_id) != entry:
+                updated[entry.geometry_id] = await self._shape(lease, entry)
+        live = {entry.geometry_id for entry in entries}
+        self.shapes = {key: value for key, value in updated.items() if key in live}
         self.entries, self.identity = entries, identity
 
-    def _contact_link(self, view: PlanningCaptureView) -> Any:
+    def _contact_link(self, view: PlanningCaptureView, geometry: str | None = None) -> Any:
         """Validate ownership of the collider selected only for contact permission."""
         if view.geometry_catalog is None:
             raise PluginContractError("door contact requires a collision geometry catalog")
         contact = _one(
             [
                 entry for entry in view.geometry_catalog.entries
-                if entry.geometry_id == self.motion.contact.geometry and entry.purpose is GeometryPurpose.COLLISION
+                if entry.geometry_id == (geometry or self.motion.contact.geometry)
+                and entry.purpose is GeometryPurpose.COLLISION
             ],
             "contact geometry",
         )
@@ -133,6 +140,8 @@ class WholeBodyCapture:
                     for part in entry.inline.parts
                 )
             return (("", *_primitive(entry.inline, entry.scale_xyz, pin.SE3.Identity())),)
+        if entry.representation not in (GeometryRepresentation.TRIANGLE_MESH, GeometryRepresentation.CONVEX_MESH):
+            raise PluginContractError(f"unsupported wholebody mesh representation: {entry.representation}")
         ref = _one(
             [item for item in lease.view.geometry_resources if item.geometry_id == entry.geometry_id], "mesh resource"
         )
@@ -168,9 +177,12 @@ class WholeBodyCapture:
             mesh.beginModel(len(faces), len(points))
             mesh.addSubModel(points, faces)
             mesh.endModel()
-            # A separate hull per collider; keep contact surfaces separate from the panel.
-            mesh.buildConvexHull(True, "Qt")
-            return (("", mesh.convex, pin.SE3.Identity()),)
+            # Respect the captured representation: a hull would fill cavities
+            # in refrigerator bodies, door shelves and recessed handles.
+            if entry.representation is GeometryRepresentation.CONVEX_MESH:
+                mesh.buildConvexHull(True, "Qt")
+                return (("", mesh.convex, pin.SE3.Identity()),)
+            return (("", mesh, pin.SE3.Identity()),)
         finally:
             resource.close()
 
@@ -279,16 +291,23 @@ class WholeBodyCapture:
         if door_state.position_units[index] != "rad" or joint.axis_frame_id not in world_frames:
             raise PluginContractError("door capture omitted a world axis transform or radian state")
         hinge = world_frames[joint.axis_frame_id]
-        contact_link = self._contact_link(view)
-        # Contact permission must stay on this panel or its fixed descendants.
+        contact_links = [self._contact_link(view)]
+        if self.motion.handoff is not None:
+            assert self.motion.secondary_ee is not None
+            contact_links.append(self._contact_link(view, self.motion.handoff.push_geometry))
+            contact_links.append(_one([
+                link for link in view.scene_catalog.links
+                if link.entity_id == self.door_entity and link.authored_name == self.motion.secondary_ee.pose.link
+            ], "secondary anchor link"))
         by_child = {item.child_link_id: item for item in door_art.joints}
-        child = contact_link.link_id
-        visited = set()
-        while child != joint.child_link_id:
-            if child in visited or child not in by_child or by_child[child].joint_type != "fixed":
-                raise PluginContractError("contact link is not a fixed descendant of the selected hinge")
-            visited.add(child)
-            child = by_child[child].parent_link_id
+        for contact_link in contact_links:
+            child = contact_link.link_id
+            visited = set()
+            while child != joint.child_link_id:
+                if child in visited or child not in by_child or by_child[child].joint_type != "fixed":
+                    raise PluginContractError("contact link is not a fixed descendant of the selected hinge")
+                visited.add(child)
+                child = by_child[child].parent_link_id
         door_link = _one(
             [item for item in view.scene_catalog.links
              if item.entity_id == self.door_entity and item.link_id == joint.child_link_id],

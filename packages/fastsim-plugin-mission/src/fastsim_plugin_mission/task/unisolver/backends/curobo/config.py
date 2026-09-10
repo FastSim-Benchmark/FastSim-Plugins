@@ -20,7 +20,7 @@ class CuroboConfig:
     seed: int = 0
     ik_num_seeds: int = 32
     motion_plan_max_attempts: int = 30
-    collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 30, "mesh": 100})
+    collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 4096, "mesh": 4096})
     attached_object_sphere_budget: int = 16
     attached_object_sphere_radius: float | None = None
     locked_joints: Mapping[str, float] = field(default_factory=dict)

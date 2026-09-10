@@ -167,6 +167,7 @@ def test_restore_rebuilds_sessions_and_invalidates_mission_state(tmp_path, monke
         assert plugin._geometry_sample_identity is None and plugin._geometry_sample_refs == ()
         assert not plugin._curobo_alignment_alarms and plugin._curobo_mesh_store is None
         assert plugin._navigation_world_builder is not previous_builder
+        assert plugin._navigation_world_builder._resource_payloads.mesh_cache is plugin._curobo_resource_mesh_cache
         await plugin.close()
 
     asyncio.run(scenario())

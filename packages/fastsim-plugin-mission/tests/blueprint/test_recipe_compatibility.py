@@ -92,7 +92,7 @@ def test_custom_does_not_bypass_motion_parameter_validation(kind):
 
 @pytest.mark.parametrize("selector", [
     ["door", "object"], ["door", "joint"], ["contact", "geometry"],
-    ["contact", "robot_frames", 0], ["secondary_ee", "name"],
+    ["contact", "robot_frames", 0], ["secondary_ee", "target", "name"],
 ])
 def test_custom_door_bindings_cannot_change_resources_or_contact_permissions(selector):
     from ..task.test_revolute_door_motion import secondary_document

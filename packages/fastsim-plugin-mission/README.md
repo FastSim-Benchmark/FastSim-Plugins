@@ -2,6 +2,12 @@
 
 See [robot configuration assets](docs/reference/robot-configuration.md) for three-layer inputs and the shared cuRobo lifecycle.
 
+Profiles using captured Lula locks require the sibling `FastSim-Kinematics`
+repository. Install it first with `conda run -n isaac6 python -m pip install -e
+../FastSim-Kinematics`, then install `./packages/fastsim-plugin-mission[kinematics]`
+from the Plugins repository root. It supplies persistent FK/IK and Cartesian
+waypoints; the native Lula c-space trajectory generator remains resident.
+
 Standard Actions accept minimal goals; custom Actions contain ordered Motion lists. Reuse robot and gripper presets in task-level `actors`. See [Action configuration](docs/reference/actions.md).
 
 `PoseMotion` and `JointMotion` support an optional [per-motion `hold_axis` parameter](docs/reference/axis-hold.md) to preserve a captured direction with free twist.
@@ -23,7 +29,9 @@ Physical execution follows **Mission → Action → Motion**. Blueprint rejects 
 Action or compose Motions inside a custom Action. `RevoluteDoorMotion` is called by `revolute` or custom Actions and a
 `wholebody_qp` solver. It preserves single-hand opening and optionally adds a
 second EE position target to the same collision-constrained QP. Completion uses
-the measured door angle. See the [door motion contract](docs/reference/revolute-door-motion.md).
+the measured door angle. Optional `handoff` adds geometry-only pull/release/push
+with robot tip presets and a dynamically transformed door-relative Pose target;
+force feedback is not required. See the [door motion contract](docs/reference/revolute-door-motion.md).
 
 `scenario.behavior.task` accepts only `mission-blueprint/3`. Nodes live directly
 under `task`; each node declares `next: {outlet: [target, ...]}`. There is no
@@ -976,3 +984,9 @@ historical report files.
 
 The editor connects to an already launched Run. It does not launch a new Run,
 restore a checkpoint, or apply a changed draft to a running frozen definition.
+
+See [Mission cache lifecycle](docs/reference/cache-lifecycle.md) for resident solvers and incremental world updates.
+
+Optional CUDA collision math uses `wholebody-gpu` and the `wholebody_qp` profile option
+`config.geometry_backend: cuda`. Mission supplies the same captured numerical inputs;
+CPU remains the default. See the [GPU geometry option](docs/reference/revolute-door-motion.md#gpu-geometry-option).

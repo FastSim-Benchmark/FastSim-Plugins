@@ -287,6 +287,37 @@ def test_identical_content_in_one_batch_is_read_once_after_both_descriptors_are_
     assert resolver.batches[0].closed
 
 
+def test_navigation_consumes_mesh_decoded_by_curobo_from_shared_mission_cache(monkeypatch):
+    from fastsim_plugin_mission import navigation_world as navigation
+
+    planning, ref, resolver = _fixture()
+    cache = capture_module._ResourceMeshCache()
+    meshes = _read(planning, resolver, cache)
+    batch = _CountingBatch(resolver.descriptors, resolver.payloads)
+
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("navigation decoded content already present in the shared cache")
+
+    monkeypatch.setattr(navigation, "_decode_mesh", unexpected_decode)
+    try:
+        result = navigation._consume_mesh_batch(
+            batch, ((_entries(planning)[0].entry, ref),), resolver.descriptors,
+            navigation._ResourceBudget(), lambda entry, mesh, cancellation: mesh,
+            navigation._WorkCancellation(Event()), planning, cache,
+        )
+        assert result[0].result is meshes[ref.geometry_id]
+        assert cache.stats["hits"] == 1
+        monkeypatch.setattr(navigation, "_MAX_MESH_VERTICES", 1)
+        with pytest.raises(navigation.NavigationWorldError, match="vertex or triangle limit"):
+            navigation._consume_mesh_batch(
+                batch, ((_entries(planning)[0].entry, ref),), resolver.descriptors,
+                navigation._ResourceBudget(), lambda entry, mesh, cancellation: mesh,
+                navigation._WorkCancellation(Event()), planning, cache,
+            )
+    finally:
+        batch.close()
+
+
 def test_cancellation_drains_cached_resource_worker_and_closes_current_batch():
     planning, _, resolver = _fixture()
     cache = capture_module._ResourceMeshCache()

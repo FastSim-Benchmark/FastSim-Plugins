@@ -132,7 +132,14 @@ def _progress_limits(segment: SE2Segment, request: SE2TrajectoryRequest) -> Join
         finite(value, "SE2 derivative bound")
     # qdot=q' sdot; qddot=q' sddot+q'' sdot²;
     # qjerk=q' sjerk+3 q'' sdot sddot+q''' sdot³.
-    velocity = 1.0 / (segment.sample_count * request.sample_period_s)
+    # Straight translations and in-place rotations retain exactly the same
+    # geometry at any command sampling rate. Search-output point spacing must
+    # not become an implicit speed limit (e.g. 0.025 m * 60 Hz = 1.5 m/s).
+    # Curved translation retains the existing chord-resolution restriction.
+    velocity = (
+        1.0 / (segment.sample_count * request.sample_period_s)
+        if segment.length and segment.curvature else math.inf
+    )
     acceleration = jerk = math.inf
     for d1, d2, d3, limit in zip(first, second, third, request.limits, strict=True):
         if d1:

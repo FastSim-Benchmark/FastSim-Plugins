@@ -25,15 +25,16 @@ move:
     geometry: door_recess_lip
     robot_frames: [gripper_r_left_support_link, gripper_r_right_support_link]
   secondary_ee:
-    name: world_to_left_gripper_center
-    pose:
-      source: inline
-      frame: world
-      data:
-        - name: assist
-          position: [0.95, 0.1, 1.2]
-          quaternion: [1, 0, 0, 0]
-    trans: []
+    target:
+      name: world_to_left_gripper_center
+      pose:
+        source: inline
+        frame: world
+        data:
+          - name: assist
+            position: [0.95, 0.1, 1.2]
+            quaternion: [1, 0, 0, 0]
+      trans: []
 ```
 
 `door` 描述门对象、旋转关节和目标角度；`contact` 只描述碰撞许可，两组均必填。
@@ -72,9 +73,9 @@ move:
 无把手的门可将凹槽受力唇边手工拆成独立 mesh，并在物理资产中将其声明为**独立碰撞体**，
 再由 `contact.geometry` 选择它。无需额外填写抓取 link 或点，也不要求名字包含 handle。
 仅拆视觉网格不够；若物理捕获中仍与整块门板共用一个碰撞体，无法只豁免凹槽。
-当前每个网格碰撞体会建立凸包；应适当分解凹槽周边几何，避免凸包填平空腔。
+适配器保留捕获的三角网格，声明的凸体组件分别处理；避免上游先用整体凸包填平空腔。
 
-`secondary_ee` 直接复用现有 **PoseTarget 的 `name / pose / trans`**，不再定义单独的
+`secondary_ee.target` 直接复用现有 **PoseTarget 的 `name / pose / trans`**，不再定义单独的
 `tool_frame / position / weight` 配置。最终关系（`target.result`）中的目标帧就是第二工具帧，
 必须存在于机器人模型中且不同于主工具帧。支持 inline、local、remote 来源；候选数据在
 准入时校验并冻结。支持 world、robot、object、object_link、ee 坐标和常量、采样、查找
@@ -132,6 +133,7 @@ door_qp:
     urdf_path: robot.urdf
     tool_frame: right_gripper_center
     reference_link: mobile_base_link
+    geometry_backend: cuda
     dt: 0.02
     safe_distance: 0.02
     activation_distance: 0.12
@@ -158,7 +160,7 @@ QP 直接使用重新校验后的实测状态，包含门角度和运动几何�
 场景重置、重复时间戳、几何布局变化、模型帧不一致、QP 拒绝、缺少提交凭证或控制失败
 都会拒绝执行并释放资源。取消沿用已有提交取消及等待结算流程。
 
-支持基本几何和每个碰撞体独立的网格凸包，不支持的资源表示及非均匀缩放曲面会明确拒绝。
+支持基本几何、声明的凸网格及原始三角网格，不支持的资源表示及非均匀缩放曲面会明确拒绝。
 适配器会对照捕获的物理帧检查所有有碰撞几何的 URDF 帧；这不能证明两个不同网格资产
 完全相同。
 
@@ -175,3 +177,122 @@ QP 拒绝也不是经过认证的急停。单元及契约测试与完整 G2 场�
 `held_joint_targets` 保留接触下经过标定的夹爪闭合设定点，必须属于 `held_joints`
 且处于标量 URDF 限位内；未明确给出目标的保持关节维持其初始实测位置。
 该配置保持已有位置驱动预载，不估计接触力，也不替代物理抓取建立。
+
+## 基于几何的拉门到推门切换
+
+本节为上述单手/辅助位置模式的扩展：协作模式使用预设的局部尖端偏移，
+并以推门阶段的实测角度进展作为完成条件之一。
+
+在 custom Action 的 `revolute_door` Motion 中添加 `handoff`，启用 Mission 的
+`pull → release → push` 阶段决策。只添加 `secondary_ee` 仍保留原来的固定世界坐标
+位置目标，不会释放拉门手。
+
+```yaml
+# custom Action 的 move Motion 内字段；contact.robot_frames 必须匹配 right_tip。
+handoff:
+  pull_effector: right_tip
+  push_effector: left_tip
+  push_geometry: door_inner_panel
+secondary_ee:
+  target:
+    name: world_to_left_gripper_center
+    pose:
+      source: inline
+      frame: object_link
+      object: door
+      link: panel
+      data:
+        - name: inside_push
+          position: [0.35, 0.0, 1.1]
+          quaternion: [1, 0, 0, 0]
+    trans: []
+```
+
+以上坐标仅作示例，**必须针对资产标注**。选择门内允许推动的表面点，避开储物夹、
+搁架、把手和物品。标注的 +Z 轴指向允许进入的门内侧空间，四元数顺序为 WXYZ；
+它描述表面朝向，不约束 EE 姿态。`link` 必须是所选门轴的子 link 或其固定后代。
+`push_geometry` 必须是这扇运动门拥有的独立、非 compound 碰撞几何。
+门框、储物夹和物品应作为独立障碍进入 capture，不能把包含门板和储物夹的整体凸包
+一起豁免。标注点不能弥补缺失的障碍几何。
+
+在机器人资产中声明尖端预设，`fastsim-robot/1` 和 `fastsim-robot/2` 均支持 `effectors`：
+
+```yaml
+effectors:
+  right_tip:
+    frame: right_gripper_center
+    point: [0.0, 0.0, 0.0]
+    contact_frames: [gripper_r_left_support_link, gripper_r_right_support_link]
+    open_joints: {right_finger_joint: 0.04}
+  left_tip:
+    frame: left_gripper_center
+    point: [0.0, 0.0, 0.0]
+    contact_frames: [gripper_l_left_support_link, gripper_l_right_support_link]
+```
+
+link、关节名和张开目标须按实际资产填写。`point` 是以米表示的 link 局部尖端偏移；
+一个预设定义一个跟踪点，可以声明多个允许接触的 link。拉门预设的 `frame` 必须等于
+profile 的 EE/tool frame，第二只手的结果 frame 必须匹配推门预设。拉门接触列表必须
+等于 `contact.robot_frames`，两手接触列表不能重叠。张开关节必须是 URDF 的独立标量
+关节，在拉门阶段由 profile 保持，目标值不得越限。张开通过 QP 的关节速度和加速度
+约束积分，实测剩余误差不超过释放行程的 5%（最多 0.002 SI 单位）后才进入推门，
+不会直接跳到张开目标。
+
+Mission 一次性准入并解析 Pose 来源和变换链，将候选冻结在已准入门板 link 的局部
+坐标系。随后每个 revalidated capture 都重新计算
+`T_world_link(t) * T_link_candidate`，选定的候选索引保持不变。同一份 capture 提供
+机器人位置、实测门轴状态、门板姿态和障碍几何；锚点身份变化会失败。每步不重新读取
+文件或网络数据，也不重新采样。
+
+切换依据**实测尖端**：距标注点不超过 10 mm 加模型容差，位于允许侧，距实际门板
+碰撞几何不超过 30 mm 加容差；距离探针半径为 1 mm。完整机器人几何还必须与所有
+未豁免场景碰撞对保持净空。进入门内接近区域时，只给声明的推门 link 与指定门板
+碰撞体配对放行，其他机器人部件、门框和物品继续避障。每次提交仍须通过 QP 可行性
+检查。拉门手离开把手达到净空后，恢复其把手避障；丢失允许推动区域会失败。
+
+拉门参考在一秒内渐变启动。推动尖端从零速度开始，以 0.08 m/s² 渐变，接近阶段
+请求速度上限为 0.06 m/s，释放和推动阶段为 0.02 m/s（阶段变速也渐变）。两只手
+进入同一个 QP。实测夹爪张开后，拉门手沿向外 0.15 m 的参考，以三秒五次曲线退让，
+同时推动点沿实测门轴推进。这些是局部任务参考，不代表已经证明整条退让路径可行；
+遇到阻挡或不可达路线仍可能失败。避障约束也可能改变实际速度。需要更密集控制时降低
+`solver.config.dt`，步数预算由已有 timeout 推导，仿真器也需要支持对应控制节拍。
+
+拉门和切换均不请求、不订阅、不检查力反馈。尖端足够近即可满足接近条件，不代表已
+确认施力。不需要标注切换角或力门限。五秒内没有至少 0.005 rad 的实测开门进展会
+失败；完成还要求实测门角达到目标，并且推门阶段已有实测角度进展。
+
+阶段决策由 Mission 的 `task/motions/door_execution.py` 负责。数值后端改为 `start()`，
+只接收模型坐标系下的 `WholeBodyProblem(q, target, obstacles, point_tasks, joint_targets)`，
+负责 reset 和求解，不接收 Motion、门目标或标注来源，也不调用 FastSim。
+这替代了原 `start(motion)` 适配器契约。Mission 复用 FastSim 的公开 planning capture
+和 sealed control 通道，不需要力服务或受保护底层改动。进度事件增加 `handoff_phase`
+（`pull`、`release`、`push`）。
+
+`secondary_ee` 存在时必须包含 `target`。旧平铺结构
+`secondary_ee: {name, pose, trans}` 会被拒绝；迁移时把这三个字段放入 `target`，
+Blueprint 数值绑定路径也相应增加 `target` 层。
+
+### GPU 几何选项
+
+上述 profile 使用 `geometry_backend: cuda`；省略或设为 `cpu` 则纯 CPU 执行。
+在 `isaac6` 中安装 Mission 的 `wholebody-gpu` extra 和独立 QP 的 `gpu` extra
+（Warp 1.13）。必须有 CUDA，不会静默回退 CPU。GPU 初始化和内核编译在后端准备时
+完成；流和缓冲区跨 Motion 复用，关闭后端时释放。
+
+Mission 仍是捕获几何、位姿、速度和碰撞豁免的唯一来源，通过 `WholeBodyProblem`
+把这些数值传给后端。GPU 计算保守碰撞下界与相对雅可比行，CPU Coal 查询捕获的凸体或三角网格
+距离，CPU OSQP 求解动态精简后的 QP。`TRIANGLE_MESH` 保留原三角网格，
+`CONVEX_MESH` 保持声明的凸体模型，不需要修改底层接口。
+小场景可能因传输与启动开销而更慢，应依据实际工作量选择。
+
+`config.geometry_device: cuda:1` 可指定当前进程可见的设备；省略时采用 Warp 当前
+CUDA 设备。字段经 Mission → 数值配置 → GPU 资源所有者传递，控制内存、流及内核
+启动，没有固定显卡型号或设备 0。`cpu` 模式须省略此字段。GPU 加速仅支持 NVIDIA
+CUDA，尚未实现 AMD/Metal GPU 后端；兼容范围见[Warp 1.13 官方矩阵](https://nvidia.github.io/warp/v1.13/user_guide/compatibility.html)。
+硬件实测目前仅覆盖当前 Linux、Python 3.12、RTX 5090 环境。
+
+适配器不再把三角 mesh 统一转换成单个凸包，从而保留原网格空腔。几何 ID、变换、
+缩放和碰撞豁免不变。如果捕获结果本身已是凸包或盒子，无法恢复上游丢失的凹部。
+三角表面不提供非封闭资产的全局内外占据证明，碰撞法向不明确时拒绝数值求解，
+不能据此保证物理开门成功。只读 `benchmarks/fridge_cavity.py` 使用源 USD 的三角数据
+构造资源样本，经过真实 Mission 适配器检查；不替代实际 capture 集成测试。

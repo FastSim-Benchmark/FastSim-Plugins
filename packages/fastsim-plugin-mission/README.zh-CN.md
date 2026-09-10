@@ -1,10 +1,19 @@
 # FastSim Mission
 
+使用实时锁定关节的 Lula 配置需要同级 `FastSim-Kinematics` 仓库。先在 Plugins
+仓库根目录执行 `conda run -n isaac6 python -m pip install -e ../FastSim-Kinematics`，
+再安装 `./packages/fastsim-plugin-mission[kinematics]`。该库提供常驻 FK/IK 和笛卡尔
+路径采样，原生 Lula 关节轨迹生成器也保持常驻。
+
 三层机器人配置与共享 cuRobo 生命周期见 [机器人配置资产](docs/reference/robot-configuration.zh-CN.md)。
 
 `PoseMotion` 与 `JointMotion` 支持可选的[每次运动 `hold_axis` 参数](docs/reference/axis-hold.zh-CN.md)，保持捕获的轴向并允许绕轴旋转。
 
 [English](README.md) | [简体中文](README.zh-CN.md)
+
+协作开门可使用 `handoff`，由 Mission 根据尖端预设、门板相对 Pose 和实测几何完成
+拉门、释放、推门切换，不依赖力反馈。见[开门契约](docs/reference/revolute-door-motion.zh-CN.md)。
+
 
 Mission Blueprint 包含版本化 YAML 编译器、结构化调度器、指标评测、公开服务
 执行适配器，以及独立构建的[图形编辑器](editor/README.zh-CN.md)。编辑器支持
@@ -803,3 +812,9 @@ python -m build
 
 编辑器连接已启动的 Run，不启动新 Run、不恢复 checkpoint，也不将修改后的草稿
 应用到正在运行的冻结定义。
+
+常驻求解器与世界增量更新详见 [Mission 缓存生命周期](docs/reference/cache-lifecycle.zh-CN.md)。
+
+可选 GPU 碰撞计算使用 `wholebody-gpu` extra，并在 `wholebody_qp` profile 中设置
+`config.geometry_backend: cuda`。Mission 继续传递相同的捕获数值，默认仍为 CPU。
+详见 [GPU 几何选项](docs/reference/revolute-door-motion.zh-CN.md#gpu-几何选项)。

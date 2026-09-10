@@ -2039,13 +2039,13 @@ def test_revalidate_cancellation_drains_fresh_resource_worker_and_releases_build
     )
     decode_started = Event()
 
-    def cancellable_decode(_payload, _schema, _convention, _entry, cancellation):
+    def cancellable_decode(*_args, cancellation, **_kwargs):
         decode_started.set()
         if not cancellation.event.wait(timeout=1.0):
             raise AssertionError("revalidation cancellation was not delivered to the CPU worker")
         cancellation.check()
 
-    monkeypatch.setattr(navigation_world_module, "_decode_mesh", cancellable_decode)
+    monkeypatch.setattr(navigation_world_module, "_obstacle_polygons", cancellable_decode)
 
     async def scenario() -> None:
         async def path_free(request: NavigationPathValidationRequest) -> NavigationPathValidationResult:
@@ -2747,7 +2747,7 @@ def test_resource_batches_close_and_materialize_one_mesh_at_a_time(monkeypatch) 
     assert capture.resolve_calls == expected_ids
     assert capture.batch_resolve_calls == [tuple(expected_ids)]
     assert maximum_active_materializations == 1
-    assert materialized_geometry_ids == expected_ids
+    assert materialized_geometry_ids == expected_ids[:1]
     assert all(resource.closed for resource in resources.values())
     assert [item.geometry_id for item in world.provenance.resources] == expected_ids
     assert progress_events == [
@@ -3225,3 +3225,59 @@ def test_footprint_component_and_vertex_work_is_bounded(monkeypatch, limit_kind:
         )
 
     assert raised.value.code is NavigationWorldErrorCode.COSTMAP_LIMIT
+
+
+def test_object_raster_cache_matches_rebuild_for_moves_removal_and_overlap():
+    import random
+
+    import fastsim_plugin_mission.navigation_world as world_module
+
+    cache = world_module._ObstacleRasterCache()
+    window = world_module._MapWindow(-1.0, -1.0, 80, 80)
+    envelope = world_module._VerticalEnvelope(0.01, 1.0)
+    cancellation = world_module._WorkCancellation(world_module.Event())
+    rng = random.Random(19)
+    entries = tuple(
+        _inline_entry(f"box-{index}", "obstacle", InlineBox((0.3, 0.3, 0.3)), _filter("scene", "robot"))
+        for index in range(6)
+    )
+    poses = {entry.geometry_id: _pose(0.5, 0.5, 0.3) for entry in entries}
+    for iteration in range(20):
+        active = entries[:rng.randint(0, len(entries))] if iteration else entries
+        if active:
+            poses[active[-1].geometry_id] = _pose(rng.uniform(0.0, 1.0), rng.uniform(0.0, 1.0), 0.3)
+        cache.begin(window, ("generation-1",))
+        for entry in active:
+            cache.rasterize(entry, poses[entry.geometry_id], None, envelope, window,
+                            world_module._RasterBudget(), cancellation)
+        actual = cache.finish()
+        reference = [bytearray(window.width) for _ in range(window.height)]
+        world_module._select_and_rasterize_inline_obstacles(
+            active, poses, envelope, reference, window, world_module._RasterBudget(), cancellation,
+        )
+        assert actual == reference
+    assert cache.hits > 0
+    cache.begin(window, ("generation-2",))
+    assert not cache.entries and not any(any(row) for row in cache.finish())
+
+
+def test_object_raster_cache_reuses_height_classification_but_updates_at_boundary():
+    module = navigation_world_module
+    cache = module._ObstacleRasterCache()
+    window = module._MapWindow(-1.0, -1.0, 80, 80)
+    cancellation = module._WorkCancellation(module.Event())
+    entry = _inline_entry("box", "obstacle", InlineBox((0.3, 0.3, 0.4)), _filter("scene", "robot"))
+    pose = _pose(0.5, 0.5, 0.5)
+    for lower in (0.01, 0.02, 0.71, 0.72, 0.01):
+        envelope = module._VerticalEnvelope(lower, 1.0)
+        cache.begin(window, ("generation-1",))
+        cache.rasterize(entry, pose, None, envelope, window, module._RasterBudget(), cancellation)
+        actual = cache.finish()
+        reference = [bytearray(window.width) for _ in range(window.height)]
+        module._select_and_rasterize_inline_obstacles(
+            (entry,), {entry.geometry_id: pose}, envelope, reference, window,
+            module._RasterBudget(), cancellation,
+        )
+        assert actual == reference
+    assert cache.hits == 2
+    assert cache.updates == 3

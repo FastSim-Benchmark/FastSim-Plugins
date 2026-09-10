@@ -59,7 +59,16 @@ def test_session_prepares_arm_before_becoming_ready(fail: bool) -> None:
     assert backend.closed
 
 
-def test_curobo_prepares_once_then_loads_real_world_and_warms_capacity_rebuild() -> None:
+def test_curobo_prepares_once_and_rejects_capacity_overflow_without_rebuilding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_warmup = FakeV2MotionSolver.warmup
+
+    def warmup_in_empty_world(self, **kwargs):
+        assert self.worlds == []
+        return original_warmup(self, **kwargs)
+
+    monkeypatch.setattr(FakeV2MotionSolver, "warmup", warmup_in_empty_world)
     backend = CuroboBackend(
         CuroboConfig(robot_config=robot_config(), device="cpu", collision_cache={"obb": 4, "mesh": 1}),
         motion_bindings_loader=v2_motion_bindings,
@@ -74,9 +83,9 @@ def test_curobo_prepares_once_then_loads_real_world_and_warms_capacity_rebuild()
         assert loaded is first and len(first.worlds) == 1
         backend.prepare()
         assert backend._motion is first and len(first.worlds) == 1
-        _, larger = backend._ensure_motion(_large_native_world(2, mesh_count=2), root, CollisionPolicy())
-        assert larger is not first
-        assert first.destroy_called and larger.warmup_called
+        with pytest.raises(ConfigurationError, match="prepared collision_cache capacity"):
+            backend._ensure_motion(_large_native_world(2, mesh_count=2), root, CollisionPolicy())
+        assert backend._motion is first and not first.destroy_called
     finally:
         backend.close()
     with pytest.raises(RuntimeError, match="closed"):
@@ -93,4 +102,8 @@ def test_curobo_false_warmup_result_is_a_preparation_failure(monkeypatch: pytest
         backend.prepare()
     assert backend._motion is None
     assert FakeV2MotionSolver.instances[-1].destroy_called
+    assert not backend._motion_warmup_completed
+    monkeypatch.setattr(FakeV2MotionSolver, "warmup", lambda self, **kwargs: True)
+    backend.prepare()
+    assert backend._motion_warmup_completed
     backend.close()

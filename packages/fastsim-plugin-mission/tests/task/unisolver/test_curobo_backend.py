@@ -441,28 +441,24 @@ def robot_config():
     }
 
 
-def test_profiles_share_one_warmed_native_owner_and_release_before_switch():
+def test_profiles_remain_resident_and_warm_once_before_switch():
     workspace = CuroboWorkspace()
     backends = [CuroboBackend(CuroboConfig(robot_config=robot_config()), motion_bindings_loader=v2_motion_bindings)
                 for _ in range(4)]
     for backend in backends:
         backend.bind_workspace(workspace)
-    for backend in backends:
         backend.prepare()
-    assert sum(backend._motion is not None for backend in backends) == 1
-    assert backends[0]._motion.warmup_called
-    previous = backends[0]._motion
+    planners = [backend._motion for backend in backends]
+    assert all(planner is not None and planner.warmup_called for planner in planners)
     root = RobotRootState.identity("robot", FrameId.world())
     for index in (1, 2, 0, 3, 1):
         with workspace.lock:
             _, current = backends[index]._ensure_motion(None, root, CollisionPolicy())
-        assert previous.destroy_called
-        assert current.warmup_called
-        assert sum(backend._motion is not None for backend in backends) == 1
-        previous = current
+        assert current is planners[index]
+        assert all(not planner.destroy_called for planner in planners)
     for backend in backends:
         backend.close()
-    assert previous.destroy_called
+    assert all(planner.destroy_called for planner in planners)
     assert workspace.owner is None
 
 
@@ -1136,8 +1132,8 @@ def test_v2_motion_reuses_pose_only_mesh_and_rebuilds_same_name_geometry() -> No
         root,
         CollisionPolicy(),
     )
-    assert resized is not first
-    assert first.reset_called and first.destroy_called
+    assert resized is first
+    assert not first.destroy_called
     assert resized.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
 
@@ -1171,8 +1167,8 @@ def test_v2_motion_rebuilds_same_name_obj_scale_and_source_digest() -> None:
         root,
         CollisionPolicy(),
     )
-    assert rescaled is not first
-    assert first.reset_called and first.destroy_called
+    assert rescaled is first
+    assert not first.destroy_called
 
     _, replaced = backend._ensure_motion(
         _single_native_mesh_world(
@@ -1186,8 +1182,8 @@ def test_v2_motion_rebuilds_same_name_obj_scale_and_source_digest() -> None:
         root,
         CollisionPolicy(),
     )
-    assert replaced is not rescaled
-    assert rescaled.reset_called and rescaled.destroy_called
+    assert replaced is rescaled
+    assert not rescaled.destroy_called
     assert replaced.scene_collision_checker.get_obstacle_names() == ["mesh/collision/0"]
 
 
@@ -1214,8 +1210,8 @@ def test_v2_motion_bounds_name_churn_against_native_mesh_cache() -> None:
         CollisionPolicy(),
     )
 
-    assert second is not first
-    assert first.reset_called and first.destroy_called
+    assert second is first
+    assert not first.destroy_called
     assert second.scene_collision_checker.get_obstacle_names() == ["second"]
 
 
@@ -1811,8 +1807,8 @@ def test_alignment_capture_uses_attested_private_checker_readback(
     assert backend.apply_arm_planning_context(second_context) == Ok(None)
     second_facts = backend._capture_alignment_facts(request, simulation(), source)
     second_solver = backend._motion
-    assert second_solver is not first_solver
-    assert first_solver.reset_called and first_solver.destroy_called
+    assert second_solver is first_solver
+    assert not first_solver.destroy_called
     assert len(snapshots) == 3
     assert second_solver.worlds[-1] is snapshots[-1].native_world
     assert second_facts.obstacle_meshes[0].mesh_sha256 == (snapshots[-1].geometries[0].mesh_sha256)

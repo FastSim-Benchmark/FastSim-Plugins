@@ -274,6 +274,20 @@ class DoorContact:
 
 
 @dataclass(frozen=True, slots=True)
+class DoorHandoff:
+    """Names of robot effectors plus the exact authorized push collider."""
+    pull_effector: str
+    push_effector: str
+    push_geometry: str
+
+    def __post_init__(self) -> None:
+        for key in ("pull_effector", "push_effector", "push_geometry"):
+            _validate_name(getattr(self, key), f"handoff.{key}")
+        if self.pull_effector == self.push_effector:
+            raise ValueError("handoff requires two distinct effectors")
+
+
+@dataclass(frozen=True, slots=True)
 class RevoluteDoorMotion:
     """Track an established door grasp with one QP and measured completion.
 
@@ -289,6 +303,7 @@ class RevoluteDoorMotion:
     door: RevoluteDoorTarget
     contact: DoorContact
     secondary_ee: PoseTarget | None = None
+    handoff: DoorHandoff | None = None
 
     def __post_init__(self) -> None:
         if self.kind is not MotionKind.REVOLUTE_DOOR:
@@ -302,6 +317,14 @@ class RevoluteDoorMotion:
                 raise TypeError(f"{name} must be a {expected.__name__}")
         if self.secondary_ee is not None and not isinstance(self.secondary_ee, PoseTarget):
             raise TypeError("secondary_ee must be a PoseTarget")
+        if self.handoff is not None:
+            from fastsim_plugin_mission.task.pose.models import PoseFrame
+            if not isinstance(self.handoff, DoorHandoff):
+                raise TypeError("handoff must be a DoorHandoff")
+            if (self.secondary_ee is None or self.secondary_ee.pose.frame is not PoseFrame.OBJECT_LINK
+                    or self.secondary_ee.pose.object != self.door.object):
+                raise ValueError("handoff requires an object_link secondary_ee on door.object")
+
 
 
 MotionConfig: TypeAlias = (

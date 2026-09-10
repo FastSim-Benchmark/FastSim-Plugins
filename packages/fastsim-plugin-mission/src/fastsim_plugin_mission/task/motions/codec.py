@@ -24,6 +24,7 @@ from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
     DoorContact,
+    DoorHandoff,
     FluidMotion,
     JointMotion,
     MotionConfig,
@@ -85,6 +86,14 @@ def _decode_door_contact(value: object, path: str) -> DoorContact:
     )
 
 
+def _decode_handoff(value: object, path: str) -> DoorHandoff:
+    mapping = as_mapping(value, path)
+    keys = {field.name for field in fields(DoorHandoff)}
+    reject_unknown_fields(mapping, keys, path)
+    require_fields(mapping, keys, path)
+    return DoorHandoff(**{key: as_non_empty_string(mapping[key], child_path(path, key)) for key in keys})
+
+
 def decode_motion(value: object, path: str) -> MotionConfig:
     mapping = as_mapping(value, path)
     require_fields(mapping, {"name", "kind"}, path)
@@ -103,7 +112,10 @@ def decode_motion(value: object, path: str) -> MotionConfig:
             secondary = None
             if "secondary_ee" in mapping:
                 assist_path = child_path(path, "secondary_ee")
-                secondary = decode_target(mapping["secondary_ee"], assist_path)
+                assist = as_mapping(mapping["secondary_ee"], assist_path)
+                reject_unknown_fields(assist, {"target"}, assist_path)
+                require_fields(assist, {"target"}, assist_path)
+                secondary = decode_target(assist["target"], child_path(assist_path, "target"))
             assert solver_profile is not None
             return RevoluteDoorMotion(
                 name=name,
@@ -113,6 +125,8 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 door=_decode_door_target(mapping["door"], child_path(path, "door")),
                 contact=_decode_door_contact(mapping["contact"], child_path(path, "contact")),
                 secondary_ee=secondary,
+                handoff=_decode_handoff(mapping["handoff"], child_path(path, "handoff"))
+                if "handoff" in mapping else None,
             )
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
@@ -237,10 +251,12 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
     if isinstance(value, RevoluteDoorMotion):
         door = asdict(value)
         door["kind"] = value.kind.value
+        if value.handoff is None:
+            del door["handoff"]
         if value.secondary_ee is None:
             del door["secondary_ee"]
         else:
-            door["secondary_ee"] = encode_target(value.secondary_ee)
+            door["secondary_ee"] = {"target": encode_target(value.secondary_ee)}
         return door
     if isinstance(value, PoseMotion):
         result: dict[str, object] = {

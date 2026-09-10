@@ -8,6 +8,7 @@ from fastsim.api.geometry import (
     GeometryDType,
     GeometryLocalPose,
     GeometryPurpose,
+    GeometryRepresentation,
     InlineBox,
     InlineCompound,
     InlineCompoundPart,
@@ -89,7 +90,7 @@ def test_scaled_box_and_rotated_cylinder_use_physical_dimensions():
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
-def test_mesh_hull_reads_verified_public_bytes_and_closes_resource(corrupt):
+def test_mesh_reads_verified_public_bytes_and_closes_resource(corrupt):
     pytest.importorskip("fastsim_wholebody_qp")
     import numpy as np
 
@@ -113,6 +114,7 @@ def test_mesh_hull_reads_verified_public_bytes_and_closes_resource(corrupt):
     entry = SimpleNamespace(
         inline=None,
         geometry_id="mesh",
+        representation=GeometryRepresentation.TRIANGLE_MESH,
         scale_xyz=(1, 1, 1),
         sha256="0" * 64 if corrupt else hashlib.sha256(data).hexdigest(),
     )
@@ -126,3 +128,74 @@ def test_mesh_hull_reads_verified_public_bytes_and_closes_resource(corrupt):
         shapes[0][1].computeLocalAABB()
         np.testing.assert_allclose(shapes[0][1].aabb_local.max_, [1, 1, 1])
     assert closed == [True]
+
+
+def test_push_geometry_uses_the_same_strict_ownership_boundary():
+    capture, view, entry, link = contact_capture()
+    push = SimpleNamespace(**{**vars(entry), "geometry_id": "inside-panel"})
+    view.geometry_catalog.entries += (push,)
+    assert capture._contact_link(view, "inside-panel") is link
+    push.entity_id = "door-frame"
+    with pytest.raises(PluginContractError, match="contact"):
+        capture._contact_link(view, "inside-panel")
+
+
+def cavity_mesh():
+    import numpy as np
+
+    vertices, triangles = [], []
+    # Three closed slabs forming a U, stored in ONE mesh resource.
+    faces = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1),
+             (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    for center, half in [((-.4, 0, 0), (.05, .45, .5)), ((.4, 0, 0), (.05, .45, .5)),
+                         ((0, .4, 0), (.35, .05, .5))]:
+        start = len(vertices)
+        vertices.extend(np.array(center) + np.array(half) * np.array([x, y, z])
+                        for x in (-1, 1) for y in (-1, 1) for z in (-1, 1))
+        triangles.extend(tuple(start + i for i in face) for face in faces)
+    return np.asarray(vertices, dtype='<f8'), np.asarray(triangles, dtype='<u4')
+
+
+def captured_mesh(vertices, triangles, representation):
+    data = vertices.tobytes() + triangles.tobytes()
+    schema = MeshResourceSchema(GeometryDType.FLOAT64, vertices.shape, GeometryDType.UINT32, triangles.shape)
+    resource = SimpleNamespace(
+        descriptor=SimpleNamespace(schema=schema, units='m', byte_size=len(data)),
+        read=lambda offset, length: data[offset:offset + length], close=lambda: None,
+    )
+
+    async def resolve(_ref):
+        return resource
+
+    lease = SimpleNamespace(view=SimpleNamespace(geometry_resources=(SimpleNamespace(geometry_id='mesh'),)),
+                            resolve_resource=resolve)
+    entry = SimpleNamespace(inline=None, geometry_id='mesh', representation=representation,
+                            scale_xyz=(1, 1, 1), sha256=hashlib.sha256(data).hexdigest())
+    capture = object.__new__(WholeBodyCapture)
+    return asyncio.run(capture._shape(lease, entry))[0][1]
+
+
+def test_triangle_mesh_preserves_cavity_and_detects_slab_overlap():
+    import coal
+    import numpy as np
+    import pinocchio as pin
+    from fastsim_wholebody_qp.model import distance
+
+    vertices, triangles = cavity_mesh()
+    mesh = captured_mesh(vertices, triangles, GeometryRepresentation.TRIANGLE_MESH)
+    hull = captured_mesh(vertices, triangles, GeometryRepresentation.CONVEX_MESH)
+    assert isinstance(mesh, coal.BVHModelOBBRSS)
+    assert not isinstance(hull, coal.BVHModelOBBRSS)
+    sphere, origin = coal.Sphere(.03), pin.SE3.Identity()
+    assert distance(sphere, origin, mesh, origin)[0] == pytest.approx(.32)
+    assert distance(sphere, origin, hull, origin)[0] < 0  # Regression: the old adapter filled this void.
+    near = pin.SE3(np.eye(3), np.array([-.30, 0., 0.]))
+    assert distance(sphere, near, mesh, origin)[0] == pytest.approx(.02)
+    overlap = pin.SE3(np.eye(3), np.array([-.34, 0., 0.]))
+    assert distance(sphere, overlap, mesh, origin)[0] < 0
+
+
+@pytest.mark.parametrize('representation', [GeometryRepresentation.SDF, GeometryRepresentation.VOXEL])
+def test_mesh_does_not_mislabel_other_representations(representation):
+    with pytest.raises(PluginContractError, match='representation'):
+        captured_mesh(*cavity_mesh(), representation)

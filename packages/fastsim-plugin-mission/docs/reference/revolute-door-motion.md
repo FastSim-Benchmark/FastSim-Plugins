@@ -28,15 +28,16 @@ move:
     geometry: door_recess_lip
     robot_frames: [gripper_r_left_support_link, gripper_r_right_support_link]
   secondary_ee:
-    name: world_to_left_gripper_center
-    pose:
-      source: inline
-      frame: world
-      data:
-        - name: assist
-          position: [0.95, 0.1, 1.2]
-          quaternion: [1, 0, 0, 0]
-    trans: []
+    target:
+      name: world_to_left_gripper_center
+      pose:
+        source: inline
+        frame: world
+        data:
+          - name: assist
+            position: [0.95, 0.1, 1.2]
+            quaternion: [1, 0, 0, 0]
+      trans: []
 ```
 
 `door` selects the object, revolute joint and goal angle; `contact` owns only
@@ -44,7 +45,8 @@ collision permissions. Both groups are required. Omit `secondary_ee` for one han
 Optional groups reject `null`, and all groups reject unknown fields. `grasp`,
 `tool`, `tracking` and authored axes have been removed and are rejected.
 
-The solver's `tool_frame` selects the primary EE, using that frame's origin.
+Without handoff, the solver's `tool_frame` selects the primary EE at its origin.
+Handoff uses the robot preset's local tip offset instead (see below).
 The former `tool.point` specified a contact offset from the EE origin. Direct EE
 tracking needs no such offset. The solver's `tool_frame` remains a robot-model
 frame selector, distinct from the removed Motion `tool` group.
@@ -87,10 +89,10 @@ For a recessed grip, manually split the load-bearing lip into its own mesh and
 declare it as an **independent physical collider**, then select it with
 `contact.geometry`. No additional grasp link, point or handle naming is required.
 Splitting only the visual mesh is insufficient if capture still exposes
-the whole panel as one collider. The adapter builds one convex hull per mesh
-collider: decompose the surrounding collision pieces so they preserve the cavity.
+the whole panel as one collider. The adapter preserves captured triangle meshes; declared convex components
+remain separate. Avoid an upstream convex hull that already fills the cavity.
 
-`secondary_ee` now uses the existing **PoseTarget `name / pose / trans`** directly,
+`secondary_ee.target` uses the existing **PoseTarget `name / pose / trans`**,
 replacing the custom `tool_frame / position / weight` fields. The final relation
 (`target.result`) selects the second tool frame, which must exist in the robot
 model and differ from the primary tool. Inline, local and remote pose sources are
@@ -166,6 +168,7 @@ door_qp:
     urdf_path: robot.urdf
     tool_frame: right_gripper_center
     reference_link: mobile_base_link
+    geometry_backend: cuda
     dt: 0.02
     safe_distance: 0.02
     activation_distance: 0.12
@@ -198,7 +201,7 @@ timestamps, changed geometry layouts, mismatched model frames, solver rejection,
 missing seals and failed control segments reject execution and release owned
 resources. Existing submission cancellation drains the submitted segment.
 
-Primitive geometry and per-collider mesh hulls are supported. Unsupported
+Primitive geometry, declared convex meshes and original triangle meshes are supported. Unsupported
 resource representations and nonuniformly scaled curved primitives are rejected.
 The adapter verifies collision-bearing URDF frames against captured physical
 frames; this is not a proof that two different mesh assets are identical.
@@ -222,3 +225,147 @@ under contact; these must name `held_joints` and lie inside scalar URDF limits.
 Without an explicit target, a held joint keeps its initial measured position.
 These settings preserve an existing position-drive preload; they do not estimate
 contact force or replace physical grasp acquisition.
+
+## Geometric pull-to-push handoff
+
+Add `handoff` to a custom Action's `revolute_door` Motion to enable Mission's
+`pull → release → push` policy. `secondary_ee` alone retains its original,
+fixed-world position objective; it does not release the pulling hand.
+
+```yaml
+# Fields inside the custom Action's move Motion; contact frames must match right_tip.
+handoff:
+  pull_effector: right_tip
+  push_effector: left_tip
+  push_geometry: door_inner_panel
+secondary_ee:
+  target:
+    name: world_to_left_gripper_center
+    pose:
+      source: inline
+      frame: object_link
+      object: door
+      link: panel
+      data:
+        - name: inside_push
+          position: [0.35, 0.0, 1.1]
+          quaternion: [1, 0, 0, 0]
+    trans: []
+```
+
+These coordinates are illustrative and **must be annotated for the asset**.
+Use a point on the permitted inner surface, avoiding bins, racks, handles and
+contents. The annotation's +Z axis points into the permitted inside approach
+space; its quaternion is WXYZ. It describes the surface side, not an EE attitude.
+`link` must be the selected hinge child or a fixed descendant. The exact
+`push_geometry` must belong to that moving door and be an independent,
+non-compound collision shape. Keep the frame, bins and contents as separate
+captured obstacles. Do not exempt a convex hull covering both the panel and bins.
+A point annotation cannot compensate for missing obstacle geometry.
+
+Declare the referenced presets in the robot asset (both `fastsim-robot/1` and
+`fastsim-robot/2` support `effectors`):
+
+```yaml
+effectors:
+  right_tip:
+    frame: right_gripper_center
+    point: [0.0, 0.0, 0.0]
+    contact_frames: [gripper_r_left_support_link, gripper_r_right_support_link]
+    open_joints: {right_finger_joint: 0.04}
+  left_tip:
+    frame: left_gripper_center
+    point: [0.0, 0.0, 0.0]
+    contact_frames: [gripper_l_left_support_link, gripper_l_right_support_link]
+```
+
+Frame/joint names and opening targets are asset-specific. `point` is a local
+control-tip offset in metres; one preset defines one tracked tip, with multiple
+permitted contact links. Primary `frame` must equal the profile EE/tool frame;
+the secondary result must match the pushing preset's frame. The primary contact
+list must equal `contact.robot_frames`, and the two lists must be disjoint.
+Primary opening joints must be scalar, independent URDF joints, held by the
+profile during pulling; opening targets must respect URDF limits. Opening is
+integrated through QP joint rate/acceleration constraints, then verified from
+measured positions within 5% of the release stroke (capped at 0.002 SI units).
+It never jumps directly to the opening target.
+
+Mission resolves/admit-freezes the Pose source and transform chain once. It then
+freezes each candidate in the admitted panel-link frame and reconstructs
+`T_world_link(t) * T_link_candidate` from every revalidated capture. The selected
+candidate index stays fixed. The same capture supplies robot positions, measured
+hinge state, door pose and obstacle geometry; an anchor identity change fails.
+There is no per-tick file/network reload or repeated sampling.
+
+The readiness gate uses the **measured** tip: within 10 mm plus model tolerance
+of the annotated point, on the permitted side, and within 30 mm plus tolerance
+of the actual panel collider. The distance probe has a 1 mm radius. Full robot
+geometry must clear all non-exempt scene pairs. Only the declared pushing links
+are admitted against the exact push collider when approaching its inside region;
+other robot parts, door frame and contents retain avoidance. QP feasibility
+gates each submitted command. After the primary hand clears its handle, its
+handle exemption is removed. Leaving the admitted push region fails.
+
+Pulling ramps in over one second. The pushing-tip velocity starts at zero,
+slews at 0.08 m/s², and approaches with a 0.06 m/s bound; release/push requests
+use a 0.02 m/s bound (the speed change also slews). Both hands use the same QP.
+After measured gripper opening, the primary hand follows a 0.15 m outward retreat
+with a three-second quintic ramp while the secondary point advances around the
+measured hinge. These are local task references, not a certified global retreat
+path; a blocked or unreachable route can still fail. Collision constraints may
+change the achieved velocity. Reduce `solver.config.dt` for denser control; the
+existing timeout determines the step budget, and the simulator must support that
+control cadence.
+
+Neither pulling nor switching requests, subscribes to, or tests force feedback.
+A near tip is sufficient for readiness; this is not evidence of applied force.
+No transition angle or force threshold is annotated. Five seconds without at
+least 0.005 rad of measured opening progress fails, and successful completion
+requires the measured target angle plus measured progress during the push phase.
+
+Mission owns this state machine in `task/motions/door_execution.py`. The numerical
+backend now starts with `start()` and consumes `WholeBodyProblem(q, target,
+obstacles, point_tasks, joint_targets)` in model coordinates. It only resets and
+solves; it receives no Motion, door target or annotation source and never calls
+FastSim. This replaces the previous `start(motion)` adapter contract. Mission
+uses FastSim's existing public planning-capture and sealed-control channels;
+no force service or protected runtime change is needed. Progress events include
+`handoff_phase` (`pull`, `release`, `push`).
+
+`secondary_ee.target` is required when a secondary EE is present. The former flat
+`secondary_ee: {name, pose, trans}` form is rejected; migrate it by wrapping those
+fields in `target`, including Blueprint numeric binding paths.
+
+### GPU geometry option
+
+The example profile selects `geometry_backend: cuda`; omit it or set `cpu` for
+CPU-only execution. Install Mission's `wholebody-gpu` extra and the standalone
+QP `gpu` extra (Warp 1.13) in `isaac6`. CUDA must be available; there is no silent
+CPU fallback. GPU initialization and kernel compilation occur during backend
+preparation, not on the first command. Streams and buffers persist across
+Motions and are released when the backend closes.
+
+Mission remains the only source of captured geometry, poses, velocities and
+contact permissions. `WholeBodyProblem` carries those values to the numerical
+backend. GPU computes conservative collision bounds and relative Jacobian rows;
+CPU Coal supplies distances against the captured convex or triangle geometry, and
+CPU OSQP solves the dynamically compacted QP. TRIANGLE_MESH resources retain
+their original triangles; CONVEX_MESH resources retain their declared convex model. No bottom-layer interface changes
+are needed. Small scenes may be slower due to transfer and launch overhead.
+
+`config.geometry_device: cuda:1` selects a visible device; omitting it selects
+Warp's current CUDA device. The selection is passed Mission → numerical config →
+GPU owner, and governs allocations, streams and launches. There is no hardcoded
+GPU model or device zero. `cpu` requires this field to be omitted. This is NVIDIA
+CUDA acceleration; AMD/Metal GPU acceleration is not implemented. See the
+[Warp 1.13 compatibility matrix](https://nvidia.github.io/warp/v1.13/user_guide/compatibility.html).
+Only the current Linux/Python 3.12/RTX 5090 combination was hardware-tested.
+
+The adapter no longer fills triangle-mesh cavities by converting them into a
+single convex hull. Original geometry IDs, transforms, scale and contact
+permissions are unchanged. If the capture already contains a convex hull or box,
+its lost concavity cannot be restored. Triangle surfaces do not certify global
+inside/outside occupancy for non-watertight assets; ambiguous normals reject the
+numerical step. This is not a physical opening guarantee. The read-only
+`benchmarks/fridge_cavity.py` checks source USD triangle fixtures through the real
+Mission resource adapter; it does not replace a live capture integration test.

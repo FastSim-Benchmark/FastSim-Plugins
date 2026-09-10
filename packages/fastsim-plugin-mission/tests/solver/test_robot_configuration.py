@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from types import MappingProxyType
 
 import pytest
 import yaml
@@ -58,6 +59,27 @@ def test_curobo_uses_named_order_limits_weights_and_ee_attachment(assets):
     assert kin["self_collision_ignore"]["attached_object"] == ["finger"]
 
 
+def test_runtime_frozen_assets_compile_without_mutating_the_plan(assets):
+    def freeze(value):
+        if isinstance(value, dict):
+            return MappingProxyType({key: freeze(item) for key, item in value.items()})
+        if isinstance(value, list):
+            return tuple(freeze(item) for item in value)
+        return value
+
+    frozen = freeze(assets)
+    expected = compile_solver_assets(assets)
+    actual = compile_solver_assets(frozen)
+    assert actual == expected
+    snapshot = load_solver_assets(frozen)
+    snapshot["robot"]["chains"]["arm"].append("changed")
+    assert frozen["robot"]["chains"]["arm"] == ("wrist_joint", "elbow")
+    invalid = copy.deepcopy(assets)
+    invalid["profile"]["ee"] = "missing"
+    with pytest.raises(ConfigurationError, match="must be URDF links"):
+        compile_solver_assets(freeze(invalid))
+
+
 def test_lula_generates_description_and_bounds_from_the_same_profile(assets):
     assets["solver"] = {"schema": "fastsim-solver/1", "backend": "lula"}
     solver = decode_solver_configuration({"arm": assets}).solvers[0]
@@ -89,6 +111,14 @@ def test_navigation_gets_mission_time_parameterization_limits(assets):
     assert solver.trajectory_limits["joints"]["x"]["max_velocity"] == 0.2
     assert solver.trajectory_limits["joints"]["yaw"]["position_unit"] == "rad"
     assert solver.config.allow_reverse is True
+    from fastsim_plugin_mission.trajectory.config import decode_trajectory_profiles
+    from fastsim_plugin_mission.trajectory.model import TrajectoryRequest
+
+    profile = decode_trajectory_profiles({"navigation": solver.trajectory_limits})["navigation"]
+    bounds = profile.ordered_limits(("x", "y", "yaw"), ("m", "m", "rad"))
+    assert all(limit.min_position is None and limit.max_position is None for limit in bounds)
+    # A room-scale route may exceed the arm model's +/-2 m search window.
+    TrajectoryRequest(((0., 0., 0.), (0., -6., 0.)), bounds, 1 / 60, 600.)
     assets["profile"]["ee"] = "tool"
     with pytest.raises(ConfigurationError, match="navigation EE"):
         compile_solver_assets(assets)

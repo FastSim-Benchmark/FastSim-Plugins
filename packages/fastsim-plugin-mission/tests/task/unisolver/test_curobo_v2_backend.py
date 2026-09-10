@@ -55,6 +55,7 @@ from fastsim_plugin_mission.task.unisolver.core.collision_world import (
     CollisionElement,
     CollisionLink,
     CollisionObject,
+    CollisionPolicy,
     CollisionWorld,
 )
 from fastsim_plugin_mission.task.unisolver.core.errors import (
@@ -393,6 +394,36 @@ def _g2_configuration(profile: str, locked_joints: dict | None = None) -> dict:
     not torch.cuda.is_available() or not (_G2_ROOT / "configs/solvers/curobo.yaml").is_file(),
     reason="real G2 cuRobo integration requires CUDA and a G2 config root",
 )
+def test_real_g2_lock_update_retains_motion_buffers_and_updates_all_rollouts() -> None:
+    backend = CuroboBackend(CuroboConfig(**_g2_configuration("mobile_manipulation_right")))
+    root = RobotRootState.identity("g2", FrameId.world())
+    try:
+        _, motion = backend._ensure_motion(None, root, CollisionPolicy())
+        params = motion.kinematics.config.kinematics_config
+        transforms_ptr = params.fixed_transforms.data_ptr()
+        spheres_ptr = params.link_spheres.data_ptr()
+        old_transforms = params.fixed_transforms.clone()
+        locks = dict(backend.locked_joint_positions)
+        locks["idx71_gripper_r_inner_joint1"] = 0.0
+        assert backend.apply_locked_joint_positions(tuple(sorted(locks.items())))
+        assert backend._motion is motion
+        assert params.fixed_transforms.data_ptr() == transforms_ptr
+        assert params.link_spheres.data_ptr() == spheres_ptr
+        assert not torch.equal(params.fixed_transforms, old_transforms)
+        for solver in (motion.ik_solver, motion.trajopt_solver):
+            assert solver.kinematics.config.kinematics_config is params
+        if motion.graph_planner is not None:
+            assert motion.graph_planner.kinematics.config.kinematics_config is params
+        assert backend._ensure_motion(None, root, CollisionPolicy())[1] is motion
+        assert not backend.apply_locked_joint_positions(tuple(sorted(locks.items())))
+    finally:
+        backend.close()
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not (_G2_ROOT / "configs/solvers/curobo.yaml").is_file(),
+    reason="real G2 cuRobo integration requires CUDA and a G2 config root",
+)
 @pytest.mark.parametrize(
     ("config_name", "locked_joints", "root_link", "ee_link", "expected_joints"),
     _G2_CASES,
@@ -464,8 +495,10 @@ def test_real_g2_configs_load_fk_spheres_and_same_state_cspace_planner(
     assert backend.robot_alignment_source.joint_ids == names
     assert names == expected_joints
     assert set(fk.link_poses) == {root_link, ee_link}
-    assert len(spheres) == 154
-    assert len(backend.robot_alignment_source.sphere_templates) == 154
+    assert len(spheres) == len(backend.robot_alignment_source.sphere_templates)
+    assert len(spheres) > 0
+    authored_spheres = backend.robot_config["robot_cfg"]["kinematics"]["collision_spheres"]
+    assert len(spheres) == sum(len(values) for values in authored_spheres.values())
     extra_sphere_slots = backend.robot_config["robot_cfg"]["kinematics"].get("extra_collision_spheres", {})
     assert backend._motion is not None
     attachment_manager = backend._motion.attachment_manager
@@ -738,7 +771,7 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry(monkeypa
             simulation(resized_context, 0.2, 2.0),
         )
         resized_solver = backend._motion
-        assert resized_solver is not first_solver
+        assert resized_solver is first_solver
         assert first_facts.obstacle_meshes[0].mesh_sha256 != (resized_facts.obstacle_meshes[0].mesh_sha256)
         assert resized_solver.scene_collision_checker.get_obstacle_names() == ["mutable/geometry"]
 

@@ -25,8 +25,15 @@ class LulaConfig:
     min_time_span: float = 0.05
     max_trajectory_waypoints: int = 4096
     robot_description: Mapping[str, object] | None = None
+    capture_lock_joints: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        locks = tuple(self.capture_lock_joints)
+        if len(set(locks)) != len(locks) or any(not isinstance(n, str) or not n.strip() for n in locks):
+            raise ValueError("capture_lock_joints must contain unique explicit names")
+        if locks and (self.robot_description is None or self.meters_per_stage_unit != 1.0):
+            raise ValueError("captured locks require a generated SI robot description")
+        object.__setattr__(self, "capture_lock_joints", locks)
         if (self.robot_description_path is None) == (self.robot_description is None):
             raise ValueError("provide exactly one robot_description_path or robot_description")
         if self.robot_description_path is not None and not isinstance(self.robot_description_path, (str, Path)):
@@ -65,9 +72,7 @@ class LulaConfig:
             if values is None:
                 continue
             limits = tuple(float(value) for value in values)
-            if not limits or any(
-                not math.isfinite(value) or value <= 0.0 for value in limits
-            ):
+            if not limits or any(not math.isfinite(value) or value <= 0.0 for value in limits):
                 raise ValueError(f"{name} must contain finite positive values")
             object.__setattr__(self, name, limits)
         if type(self.max_trajectory_waypoints) is not int:

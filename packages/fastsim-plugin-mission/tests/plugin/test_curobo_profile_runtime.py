@@ -901,8 +901,11 @@ def test_profiled_alignment_observation_needs_no_filesystem_and_preserves_gate(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("velocity", [-0.0011, 0.0011])
-def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(monkeypatch, tmp_path, velocity):
+@pytest.mark.parametrize("velocity", [-0.002001, 0.002001])
+@pytest.mark.parametrize("close_failure", [False, True, "cancel"])
+def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
+    monkeypatch, tmp_path, velocity, close_failure,
+):
     async def scenario():
         plugin, target, lease, service, solver = await _configured_plugin(
             monkeypatch, tmp_path, carrier_velocities=(0.0, velocity, 0.0),
@@ -914,15 +917,30 @@ def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
         plugin._planned_carrier_joints = {("left_curobo", target.actor, target.group): carrier}
         lease.view.geometry_transforms.world_frame_id = "frame.world"
 
+        async def wait_for_progress(after):
+            assert lease.closed and after is lease.view.observation_ref
+
+        monkeypatch.setattr(plugin, "_wait_for_carrier_settle", wait_for_progress)
+
         async def forbidden_projection(*_args, **_kwargs):
             raise AssertionError("known-invalid C0 must not materialize the collision world")
 
         monkeypatch.setattr(mission_module, "capture_curobo_projection", forbidden_projection)
         motion = JointMotion("moving-base", MotionKind.JOINTS, "arm", {"joint1": 0.6},
                              solver_profile="left_curobo")
-        with pytest.raises(mission_module.PluginContractError, match="C0 capture requires a stationary base"):
+        if close_failure:
+            async def fail_close():
+                lease.closed = True
+                if close_failure == "cancel":
+                    raise asyncio.CancelledError("lease close cancelled")
+                raise RuntimeError("lease close failed")
+            monkeypatch.setattr(lease, "close", fail_close)
+        error = asyncio.CancelledError if close_failure == "cancel" else mission_module.PluginContractError
+        message = ("lease close cancelled" if close_failure == "cancel" else
+                   "retry is unsafe" if close_failure else "C0 capture requires a stationary base")
+        with pytest.raises(error, match=message):
             await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
-        assert len(service.calls) == 1
+        assert len(service.calls) == (1 if close_failure else mission_module._CAPTURE_STALE_RETRY_LIMIT + 1)
         assert solver.calls == solver.lock_updates == []
         assert plugin._session.submissions == []
         assert plugin._retained_thread_tasks == set()
@@ -931,7 +949,7 @@ def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("velocity", [-0.001, 0.0, 0.001])
+@pytest.mark.parametrize("velocity", [-0.002, -0.0013, 0.0, 0.0013, 0.002])
 def test_c0_precheck_preserves_inclusive_threshold_and_canonical_joint_mapping(monkeypatch, tmp_path, velocity):
     async def scenario():
         plugin, target, lease, service, solver = await _configured_plugin(
@@ -2965,5 +2983,99 @@ def test_profiled_arm_rejects_solver_trajectory_with_a_base_axis(monkeypatch, tm
             "mission.curobo.alignment.sample",
             "mission.curobo.alignment.alarm",
         ]
+
+    asyncio.run(scenario())
+
+
+def test_transient_carrier_motion_uses_fresh_capture_before_model_binding(monkeypatch, tmp_path):
+    async def scenario():
+        plugin, target, first, service, solver = await _configured_plugin(
+            monkeypatch, tmp_path, carrier_velocities=(0.0, 0.0021, 0.0),
+        )
+        carrier = ("base_x", "base_y", "base_yaw")
+        target = replace(target, joint_ids=(*carrier, *target.joint_ids),
+                         position_units=("m", "m", "rad", *target.position_units),
+                         positions=(0.0, 0.0, 0.0, *target.positions))
+        plugin._planned_carrier_joints = {("left_curobo", target.actor, target.group): carrier}
+        first.view.geometry_transforms.world_frame_id = "frame.world"
+        leases = []
+        waits = []
+
+        async def wait_for_progress(after):
+            assert leases[-1].closed
+            waits.append(after)
+
+        monkeypatch.setattr(plugin, "_wait_for_carrier_settle", wait_for_progress)
+
+        async def capture(**kwargs):
+            service.calls.append(kwargs)
+            view = _planning(target, carrier_velocities=(0.0, 0.0021 if len(leases) < 2 else 0.0, 0.0))
+            view.geometry_transforms.world_frame_id = "frame.world"
+            view.capture_id = f"settling-{len(leases)}"
+            lease = _Lease(view)
+            leases.append(lease)
+            return lease
+
+        async def reached_projection(*args, **kwargs):
+            assert args[0].capture_id == "settling-2"
+            raise RuntimeError("stationary source admitted")
+
+        monkeypatch.setattr(service, "capture", capture)
+        monkeypatch.setattr(mission_module, "capture_curobo_projection", reached_projection)
+        motion = JointMotion("settling-base", MotionKind.JOINTS, "arm", {"joint1": 0.6},
+                             solver_profile="left_curobo")
+        with pytest.raises(RuntimeError, match="stationary source admitted"):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+        assert len(waits) == 2
+        assert all(wait is lease.view.observation_ref for wait, lease in zip(waits, leases))
+        assert len(leases) == 3 and all(lease.closed for lease in leases)
+        assert solver.calls == ["apply_locked_joint_positions", "alignment_source"]
+        assert not plugin._session.submissions
+        assert len([topic for topic, _ in plugin._events.events
+                    if topic == "mission.curobo.carrier.settling"]) == 2
+
+    asyncio.run(scenario())
+
+
+def test_moving_c1_discards_trajectory_and_releases_both_leases_before_waiting(monkeypatch, tmp_path):
+    async def scenario():
+        plugin, target, first, service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        leases = []
+        waits = []
+
+        async def capture(**kwargs):
+            lease = _Lease(SimpleNamespace(**vars(first.view)))
+            leases.append(lease)
+            return lease
+
+        async def projection(*args, **kwargs):
+            return _projection(solver.source, carrier_yaw=math.pi - 1.0e-8)
+
+        original_state = plugin._captured_arm_joint_state
+
+        def joint_state(planning, *args):
+            if len(leases) == 1 and planning is leases[-1].revalidation.validated_at:
+                raise mission_module._PlannedCarrierMoving("C1 still moving")
+            return original_state(planning, *args)
+
+        async def wait_for_progress(after):
+            assert leases[-1].closed and leases[-1].revalidation.closed
+            assert not plugin._session.submissions
+            assert after is leases[-1].revalidation.validated_at.observation_ref
+            waits.append(after)
+
+        monkeypatch.setattr(service, "capture", capture)
+        monkeypatch.setattr(mission_module, "capture_curobo_projection", projection)
+        monkeypatch.setattr(plugin, "_captured_arm_joint_state", joint_state)
+        monkeypatch.setattr(plugin, "_wait_for_carrier_settle", wait_for_progress)
+        motion = JointMotion("wait-at-c1", MotionKind.JOINTS, "arm", {"joint1": .6},
+                             solver_profile="left_curobo")
+        await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+        assert len(waits) == 1 and len(leases) == 2
+        assert len(plugin._session.submissions) == 1
+        assert all(lease.closed and lease.revalidation.closed for lease in leases)
+        retries = [payload for topic, payload in plugin._events.events
+                   if topic == "mission.curobo.carrier.settling"]
+        assert len(retries) == 1 and retries[0]["phase"] == "C1"
 
     asyncio.run(scenario())

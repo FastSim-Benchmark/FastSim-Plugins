@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, cast
@@ -134,6 +135,10 @@ class _ObservedStream:
     last_time_key: tuple[int, float] | None = None
 
 
+_JSON_DELIMITER = re.compile(rb'[{}\[\]"]')
+_JSON_STRING_DELIMITER = re.compile(rb'[\\"]')
+
+
 class _IndexCursor:
     """Bounded cursor over canonical index metadata that survives external seeks."""
 
@@ -175,10 +180,20 @@ class _IndexCursor:
         in_string = False
         escaped = False
         while depth:
-            value = self.read_byte()
-            data.append(value)
-            if len(data) > self._limits.max_metadata_bytes:
+            if not self._ensure_buffer():
+                raise FSRFormatError("index metadata is truncated")
+            start = self._buffer_position
+            if escaped:
+                end = start + 1
+            else:
+                pattern = _JSON_STRING_DELIMITER if in_string else _JSON_DELIMITER
+                match = pattern.search(self._buffer, start)
+                end = len(self._buffer) if match is None else match.end()
+            if len(data) + end - start > self._limits.max_metadata_bytes:
                 raise FSRLimitError(f"{field} exceeds the per-entry metadata limit")
+            data.extend(self._buffer[start:end])
+            self._buffer_position = end
+            value = self._buffer[end - 1]
             if in_string:
                 if escaped:
                     escaped = False

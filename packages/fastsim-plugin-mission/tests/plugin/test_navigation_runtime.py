@@ -275,7 +275,8 @@ def _planning(
                 SimpleNamespace(
                     entity_id=_ROBOT_ENTITY_ID,
                     joints=tuple(
-                        SimpleNamespace(joint_id=name, authored_name=name) for name in ("base_x", "base_y", "base_yaw")
+                        SimpleNamespace(joint_id=name, authored_name=name, position_unit=unit, lower=None, upper=None)
+                        for name, unit in zip(("base_x", "base_y", "base_yaw"), ("m", "m", "rad"), strict=True)
                     ),
                 ),
             ),
@@ -932,8 +933,9 @@ def _install_runtime(
     global _ACTIVE_NAVIGATION_CLIENT
     _ACTIVE_NAVIGATION_CLIENT = client
 
-    def world_builder_factory(entity_scales=None):
+    def world_builder_factory(entity_scales=None, *, mesh_cache=None):
         builder.entity_scales = entity_scales
+        builder.mesh_cache = mesh_cache
         return builder
 
     monkeypatch.setattr(mission_module, "NavigationWorldBuilder", world_builder_factory)
@@ -2152,6 +2154,8 @@ def test_navigation_preserves_solver_path_and_seals_original_capture(
         assert len(client.submitted_paths[0]) > len(_path(request).poses)
         rate = _NavigationTargets().descriptors[0].max_command_rate_hz
         assert all(b - a == pytest.approx(1.0 / rate) for a, b in pairwise(client.timelines[-1]))
+        hold_count = math.ceil(0.1 * rate)
+        assert all(point == client.submitted_paths[0][-1] for point in client.submitted_paths[0][-hold_count - 1:])
         assert original.closed and final.closed and post.closed
         if replans:
             assert retry_plan.closed
@@ -2217,10 +2221,11 @@ def test_navigation_dependency_failure_is_bounded_and_closes_original_leases(
     ("x", "yaw", "accepted"),
     [
         (0.0, 0.0, True),
-        (1e-6, 0.0, True),
-        (1.01e-6, 0.0, False),
-        (0.0, 0.99e-6, True),
-        (0.0, 1.01e-6, False),
+        (6e-6, 0.0, True),  # measured stationary PhysX hold residual
+        (1e-4, 0.0, True),
+        (1.01e-4, 0.0, False),
+        (0.0, 0.99e-4, True),
+        (0.0, 1.01e-4, False),
         (0.0, 2 * math.pi, True),
     ],
 )
@@ -2256,3 +2261,54 @@ def test_navigation_start_gate_preserves_path_and_checks_wrapped_pose(
     assert geometry is path
     assert commands[0][0] == 0.0
     assert commands[0][2] == pytest.approx(2 * math.pi if yaw > math.pi else 0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("yaw,accepted", [(2 * math.pi, True), (2 * math.pi + 0.1, False), (-7.0, False)])
+def test_navigation_checks_physical_yaw_winding_before_submission(yaw, accepted):
+    view = _planning("physical-bounds", (0., 0., 0.), collision_aware=True, sim_tick=1)
+    view.scene_catalog.articulations[0].joints[2].lower = -2 * math.pi
+    view.scene_catalog.articulations[0].joints[2].upper = 2 * math.pi
+    target = SimpleNamespace(entity_id=_ROBOT_ENTITY_ID, joint_ids=("base_x", "base_y", "base_yaw"),
+                             position_units=("m", "m", "rad"))
+    if accepted:
+        mission_module.MissionPlugin._validate_navigation_physical_bounds(view, target, ((0., 0., yaw),))
+    else:
+        with pytest.raises(PluginContractError, match="exceeds captured physical bounds"):
+            mission_module.MissionPlugin._validate_navigation_physical_bounds(view, target, ((0., 0., yaw),))
+
+
+@pytest.mark.parametrize("offset,accepted", [(0.0015, True), (0.003, False)])
+def test_navigation_settle_timeout_opt_in_still_requires_measured_position(
+    monkeypatch, tmp_path, offset, accepted,
+):
+    async def scenario():
+        planned = _Capture(_planning("plan", (0., 0., 0.), collision_aware=True, sim_tick=10), (0., 0., 0.))
+        admitted = _Capture(_planning("admit", (0., 0., 0.), collision_aware=True, sim_tick=12), (0., 0., 0.))
+        measured = (0.8 + offset, 0., 0.)
+        post = _Capture(_planning("post", measured, collision_aware=False, sim_tick=150), measured)
+        client = _NavigationClient([planned, post], [PluginControlStatus.CONTROL_FAILED],
+                                   strict_revalidation_captures=[admitted])
+        _install_runtime(monkeypatch, builder=_WorldBuilder(), solver=_SolverSession(_path), client=client)
+        monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
+        config = _config()
+        config["world_capture"] = {"enabled": True, "geometry": False}
+        config["postprocess"] = {"accept_controller_settle_timeout": True, "position_tolerance_m": 0.002}
+        binding = _binding(config=config)
+        plugin = plugin_factory().create(binding)
+        events = _Events()
+        context = PluginRuntimeContext(_RUN_ID, _PLAN_DIGEST, binding,
+                                       _services(_NavigationScenario(), events, _Lifecycle()))
+        if accepted:
+            await _run(plugin, context)
+            assert any(topic == "mission.completed" for topic, _ in events.events)
+            verified = next(payload for topic, payload in events.events if topic == "mission.motion.postprocessed")
+            assert verified["maximum_position_error"] == pytest.approx(offset)
+        else:
+            with pytest.raises((PluginContractError, BlueprintExecutionError), match="exceeds tolerance"):
+                await _run(plugin, context)
+            assert not any(topic == "mission.completed" for topic, _ in events.events)
+        assert len(client.paths) == 1
+        assert all(capture.closed for capture in (planned, admitted, post))
+        await plugin.close()
+
+    asyncio.run(scenario())

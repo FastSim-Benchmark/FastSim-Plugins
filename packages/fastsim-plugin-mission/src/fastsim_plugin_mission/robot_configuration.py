@@ -1,13 +1,12 @@
 """Three-layer robot assets, compiled before native solver construction.
 
-The URDF owns topology and physical position/velocity bounds. Robot assets own
+The URDF owns topology and planning-model position/velocity bounds. Robot assets own
 named chains, defaults and costs; solver assets own native tuning/geometry;
 solve profiles own the selected coordinates, frames, locks and motion limits.
 """
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import math
 from collections.abc import Callable, Mapping
@@ -23,6 +22,15 @@ from fastsim_plugin_mission.task.errors import ConfigurationError
 
 AssetResolver = Callable[[str, Path | None], Path]
 LAYERS = frozenset({"robot", "solver", "profile"})
+
+
+def _snapshot(value: Any) -> Any:
+    """Detach asset containers, including the runtime's frozen mappings/tuples."""
+    if isinstance(value, Mapping):
+        return {key: _snapshot(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_snapshot(item) for item in value]
+    return value
 
 
 def _object(value: object, path: str, allowed: set[str] | None = None) -> dict[str, Any]:
@@ -87,15 +95,16 @@ def load_solver_assets(
                 source = yaml.safe_load(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, yaml.YAMLError) as error:
                 raise ConfigurationError(layer, f"cannot read {path}: {error}") from error
-        document = copy.deepcopy(_object(source, layer))
+        document = _snapshot(_object(source, layer))
         if layer == "profile" and selector:
             library = _object(document, layer, {"schema", "profiles"})
-            if library.get("schema") != "fastsim-solve-profiles/1":
-                raise ConfigurationError(layer, "expected fastsim-solve-profiles/1")
+            if library.get("schema") not in {"fastsim-solve-profiles/1", "fastsim-solve-profiles/2"}:
+                raise ConfigurationError(layer, "expected fastsim-solve-profiles/1 or /2")
             entries = _object(library.get("profiles"), "profiles")
             if selector not in entries:
                 raise ConfigurationError(layer, f"unknown profile {selector!r}")
-            document = {"schema": "fastsim-solve-profile/1", **_object(entries[selector], selector)}
+            version = library["schema"].rsplit("/", 1)[1]
+            document = {"schema": f"fastsim-solve-profile/{version}", **_object(entries[selector], selector)}
         elif layer == "solver":
             variants = _object(document.pop("variants", {}), "solver.variants")
             if selector:
@@ -236,7 +245,10 @@ def _limits(
 def compile_solver_assets(value: object) -> CompiledRobotSolver:
     """Validate and adapt a frozen three-layer declaration to one native backend."""
     assets = load_solver_assets(value)
-    robot = _object(assets["robot"], "robot", {"schema", "id", "urdf", "urdf_sha256", "joints", "chains"})
+    captured_locks = assets["profile"].get("schema") == "fastsim-solve-profile/2"
+    if captured_locks:
+        assets = _compile_explicit_joint_assets(assets)
+    robot = _object(assets["robot"], "robot", {"schema", "id", "urdf", "urdf_sha256", "joints", "chains", "effectors"})
     solver = _object(assets["solver"], "solver", {"schema", "backend", "config", "kinematics", "attachments"})
     profile = _object(assets["profile"], "profile", {"schema", "chain", "base_link", "ee", "lock_joints", "limits"})
     for document, label, schema in (
@@ -330,6 +342,7 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
         "joint_velocity_limits",
         "held_joints",
         "held_joint_targets",
+        "effectors",
     }
     if set(config) & reserved:
         raise ConfigurationError("solver.config", "robot/profile fields belong in their own layers")
@@ -439,16 +452,19 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
                 **{f"cspace_{q}_limits": tuple(vectors[q]) for q in vectors},
             }
         )
+        if captured_locks:
+            config["capture_lock_joints"] = tuple(locks)
         role = "arm"
     elif backend == "wholebody_qp":
         config.update(
             {
                 "urdf_path": str(urdf),
                 "tool_frame": ee,
+                "effectors": _object(robot.get("effectors", {}), "robot.effectors"),
                 "reference_link": base,
                 "joint_motion": {n: {"weight": weights[n], "speed_limit": limits["velocity"][n]} for n in active},
                 "held_joints": tuple(locks),
-                "held_joint_targets": locks,
+                "held_joint_targets": {} if captured_locks else locks,
             }
         )
         role = "wholebody"
@@ -468,8 +484,9 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
                     "max_velocity": limits["velocity"][n],
                     "max_acceleration": limits["acceleration"][n],
                     "max_jerk": limits["jerk"][n],
-                    "min_position": joints[n].lower,
-                    "max_position": joints[n].upper,
+                    # These are unwrapped world-navigation coordinates, not
+                    # the arm planner's local virtual-base search window.
+                    # The runtime owns physical travel-limit admission.
                     "stationary_velocity_tolerance": tolerance,
                 }
                 for n in active
@@ -481,6 +498,77 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
             "profile.limits", "stationary_tolerance is only used by navigation time parameterization"
         )
     return CompiledRobotSolver(backend, role, config, f"{identity}:{digest}", trajectory)
+
+
+def _joint_names(value: object, path: str) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ConfigurationError(path, "expected an explicit list of joint names")
+    names = tuple(_text(name, path) for name in value)
+    if len(set(names)) != len(names):
+        raise ConfigurationError(path, "duplicate joint names")
+    return names
+
+
+def _compile_explicit_joint_assets(assets: dict[str, Any]) -> dict[str, Any]:
+    """Validate the complete v2 inventory before lowering to native model inputs.
+
+    Defaults below are construction seeds only. Runtime planners bind named
+    locks from their coherent planning capture; QP retains its initial state.
+    """
+    robot = _object(assets["robot"], "robot", {
+        "schema", "id", "urdf", "urdf_sha256", "joints", "fixed_joints", "mimic_joints", "effectors",
+    })
+    if robot.get("schema") != "fastsim-robot/2":
+        raise ConfigurationError("robot.schema", "explicit profiles require fastsim-robot/2")
+    path = Path(robot["urdf"])
+    joints, _, _, mimics = _read_urdf(path, _text(robot.get("urdf_sha256"), "robot.urdf_sha256"))
+    fixed = {item.get("name") for item in ET.parse(path).getroot().findall("joint") if item.get("type") == "fixed"}
+    if set(_joint_names(robot.get("fixed_joints"), "robot.fixed_joints")) != fixed:
+        raise ConfigurationError("robot.fixed_joints", "must name every fixed URDF joint exactly once")
+    raw_mimics = _object(robot.get("mimic_joints"), "robot.mimic_joints")
+    if set(raw_mimics) != set(mimics):
+        raise ConfigurationError("robot.mimic_joints", "must name every mimic URDF joint exactly once")
+    for name, (leader, multiplier, offset) in mimics.items():
+        rule = _object(raw_mimics[name], name, {"joint", "multiplier", "offset"})
+        declared = (
+            rule.get("joint"), _number(rule.get("multiplier"), f"{name}.multiplier"),
+            _number(rule.get("offset"), f"{name}.offset"),
+        )
+        if declared != (leader, multiplier, offset):
+            raise ConfigurationError(name, "mimic declaration differs from URDF")
+    raw_joints = _object(robot.get("joints"), "robot.joints")
+    if set(raw_joints) != set(joints):
+        raise ConfigurationError("robot.joints", "must name every independent movable URDF joint exactly once")
+    for name, value in raw_joints.items():
+        if set(_object(value, name)) != {"default", "weight"}:
+            raise ConfigurationError(name, "explicit joints require default and weight")
+    profile = _object(assets["profile"], "profile", {
+        "schema", "joints", "base_link", "ee", "lock_joints", "limits",
+    })
+    active = _joint_names(profile.get("joints"), "profile.joints")
+    locked = _joint_names(profile.get("lock_joints"), "profile.lock_joints")
+    if not active or set(active) & set(locked) or set(active) | set(locked) != set(joints):
+        raise ConfigurationError("profile", "active and locked names must partition every independent joint")
+    limits = _object(profile.get("limits"), "profile.limits")
+    required = ("velocity",) if assets["solver"].get("backend") == "wholebody_qp" else (
+        "velocity", "acceleration", "jerk",
+    )
+    for quantity in required:
+        if set(_object(limits.get(quantity), f"profile.limits.{quantity}")) != set(active):
+            raise ConfigurationError(quantity, "must explicitly name every active joint; group selectors are forbidden")
+    return {
+        "robot": {
+            "schema": "fastsim-robot/1", "id": robot["id"], "urdf": robot["urdf"],
+            "urdf_sha256": robot["urdf_sha256"], "joints": robot["joints"], "chains": {"selected": list(active)},
+            "effectors": robot.get("effectors", {}),
+        },
+        "solver": assets["solver"],
+        "profile": {
+            "schema": "fastsim-solve-profile/1", "chain": "selected", "base_link": profile["base_link"],
+            "ee": profile["ee"], "limits": limits,
+            "lock_joints": {name: raw_joints[name]["default"] for name in locked},
+        },
+    }
 
 
 __all__ = ["CompiledRobotSolver", "compile_solver_assets", "load_solver_assets"]

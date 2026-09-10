@@ -94,7 +94,9 @@ async def execute_checkpoint(
         plugin._geometry_sample_refs = ()
         plugin._curobo_alignment_alarms.clear()
         plugin._curobo_mesh_store = None
-        plugin._navigation_world_builder = type(plugin._navigation_world_builder)()
+        plugin._navigation_world_builder = type(plugin._navigation_world_builder)(
+            plugin._entity_scales, mesh_cache=plugin._curobo_resource_mesh_cache,
+        )
         plugin._solver_session = plugin._prepare_solver_session(plugin._task)
         if plugin._solver_session is not None:
             targets = context.services.require("control.targets")

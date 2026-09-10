@@ -2,18 +2,61 @@
 
 [English](robot-configuration.md) | [简体中文](robot-configuration.zh-CN.md)
 
+## Explicit joints and fast/steady tiers (v2)
+
+Current G2 SwiftPicker assets use `fastsim-robot/2` and `fastsim-solve-profiles/2`.
+The inventory explicitly covers 35 independent movable, 12 fixed and 10 mimic
+joints. Every independent joint declares its construction seed and weight;
+fixed names and mimic equations must match the URDF. There are no `chains`.
+Each profile has an ordered `joints` list and a name-only `lock_joints` list.
+Together they must partition all independent joints without omissions or overlaps.
+
+Velocity, acceleration and jerk maps explicitly name every active joint; group
+selectors are forbidden. QP still supports velocity bounds only. `profiles.yaml`
+is the steady tier; `profiles-fast.yaml` is the fast tier, using the same explicit
+joint lists. Fast planar axes allow 5 m/s and yaw allows 3 rad/s; arm velocities
+retain original URDF bounds. Acceleration/jerk require physical validation for the
+specific robot, payload and path; configuration values alone do not certify stability.
+
+Fast base limits (SI units):
+
+| Joint | Velocity | Acceleration | Jerk |
+| --- | ---: | ---: | ---: |
+| `joint_mobile_forward` | 5 | 2 | 8 |
+| `joint_mobile_side` | 5 | 2 | 8 |
+| `joint_mobile_yaw` | 3 | 4 | 16 |
+
+Empty-floor G2 calibration at 120 Hz physics / 60 Hz control reached about
+5 m/s on a 30 m straight and 2.996 rad/s on a half-turn. These are separate
+calibration motions; the loaded 1e task continues to select the steady tier.
+
+Mission's capture at planning start owns lock values. Asset defaults are model
+construction/optimization seeds, not runtime lock targets. cuRobo applies captured
+fixed coordinates; QP holds its first control state. Lula paths use independent
+`fastsim-kinematics` dynamic FK/IK followed by the resident Lula c-space time
+parameterizer. Equal lock values reuse results; changed values update the model
+without reloading it. Install Mission's `kinematics` extra. The numerical library
+does not perform collision checking.
+
+An internally rebased base coordinate of zero denotes the captured root; it does
+not command the physical base to zero. Captured fixed coordinates may exceed a
+local planning window; active optimization coordinates retain their position bounds.
+The `/1` sections below document the supported legacy contract only. New SVN
+configuration uses the `/2` contract above.
+
+
 Mission 0.1.18 accepts three inputs for each named solver selection:
 
 ```yaml
 solvers:
   right:
-    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/configs/robot.yaml
-    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/configs/solvers/curobo.yaml
-    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/configs/profiles.yaml#mobile_manipulation_right
+    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
+    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/curobo.yaml
+    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#mobile_manipulation_right
   button:
-    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/configs/robot.yaml
-    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/configs/solvers/lula.yaml#button
-    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/configs/profiles.yaml#right_arm_button
+    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
+    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/lula.yaml#button
+    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#right_arm_button
 ```
 
 Motions select these names with `solver_profile: right` or `button`. Files and
@@ -85,33 +128,72 @@ native solver construction. There is no implicit deep merge or solver fallback.
 The weight is shared authored data, not a promise of numerically equivalent
 objectives across algorithms. Navigation profiles supply Mission trajectory
 limits automatically; do not also author `trajectory_limits` under the same
-selection name. Its optional `stationary_tolerance` defaults to 0.001 and must
+selection name. Navigation does not inherit virtual-base URDF position bounds:
+its coordinates are unwrapped world travel, while the arm model may use a local
+search window. Mission checks captured physical joint bounds before submission,
+including unwrapped yaw, and rejects out-of-range paths. Its optional
+`stationary_tolerance` defaults to 0.001 and must
 be between zero and every selected velocity bound. The older explicit
 `backend`/`role`/`config` declaration remains supported independently; it cannot
 be mixed with the three asset inputs.
 
 ## Switching and preparation
 
-Mission creates/prepares solvers in a retained worker, awaits readiness, and
-drains and closes a cancelled initialization. Configurations containing no used
-solver do not allocate/warm a solver. Three-layer cuRobo selections with the same
-robot ID and URDF digest share one native allocation owner. Only the first
-selected profile is warmed during initialization; other profiles retain their
-CPU descriptions. Native calls share a lock. Switching releases the previous
-native state, collects native callback cycles, reconstructs the selected
-profile and warms it before planning. Active MPC prevents a profile switch.
-Captured worlds and attached-object geometry are still loaded and attested
-before use. Per-profile captured contexts do not leak to another profile.
+Inline assets also accept the runtime's recursively frozen mappings and tuples;
+loading detaches them without mutating the execution Plan. Each profile warms synthetic goals once in an empty world before loading and
+attesting the captured task world. Every selected profile prepares before Mission
+becomes ready and remains resident. Switching profiles uses their existing native
+instances under the robot's shared lock; active MPC prevents switching. Captured
+contexts remain profile-specific. Prepared v2 planners reject collision-capacity
+overflow instead of reallocating or rewarming. GPU memory must accommodate every
+selected profile, including its seeds and collision capacity.
 
-This implements a bounded resident planner count, **not millisecond native
-hot mutation** of arbitrary EE/lock/base/limit layouts. Switching profiles can
-take seconds, including when returning to a previous profile. Reusing the
-currently active profile reuses its planner. GPU allocation depends on the
-active joint layout, seeds, collision capacity and scene meshes; PyTorch's
-reserved cache may retain the largest previous allocation. The number of
-profiles is not a multiplier on simultaneously warmed planners. Legacy
-declarations do not participate in this shared-asset lifecycle.
+Mission creates/prepares solvers in a retained worker and drains cancelled
+initialization before closing resources. Unused solvers are not allocated.
+See [cache lifecycle](cache-lifecycle.md) for shared geometry, local obstacle
+updates, navigation cell ownership and capacity limits.
+
+Changing only captured locked-joint values preserves a v2 motion planner through
+the public `Kinematics.update_kinematics_config` API. Its own tool-frame and sphere
+layout is checked before updating fixed transforms in place. Obstacle allocations
+remain valid; geometry-dependent graph buffers and attachment attestations are
+invalidated, and captured attachments are reinstalled before planning. Separate
+IK/MPC allocations and legacy motion bindings are still rebuilt for changed locks.
+Unchanged lock values do not update either model.
 
 cuRobo velocity limits are materialized as absolute bounds in a public `KinematicsCfg`,
 with unit native scale factors. This avoids repeated velocity scaling in the
 current native loader and configuration clones; the URDF remains unchanged.
+
+A planned mobile-base C0 capture must still satisfy the 0.002 SI/s
+stationary threshold. After a controller terminal receipt, residual settling
+may require another measured capture. Mission releases a moving C0 capture and
+waits for 50 ms of committed simulation progress through `scene.query` before
+retrying within its 16-retry capture budget. Cached reads cannot consume the budget
+on one physics tick. The bounded wait closes its subscription on completion, timeout
+or cancellation and rejects a Run/generation change. Before binding a model or
+planning, it repeats the same stationary check. It publishes `mission.curobo.carrier.settling` for each retry. Invalid
+state, cleanup failure and an exhausted budget remain fatal. A moving C1
+revalidation also discards the trajectory, closes both leases and waits before
+replanning. Both C0 and C1 retain the same stationary threshold; no motion is
+submitted to force the check to pass.
+
+Profiled navigation honors `postprocess.accept_controller_settle_timeout`, just
+like profiled arm and direct motions. This opt-in accepts only the controller's
+settling timeout and still requires a terminal observation followed by measured
+position verification against the authored postprocess tolerances. Other control
+failures remain fatal; the default remains strict controller convergence.
+
+The planned-carrier threshold accounts for measured 60 Hz contact-solver residuals:
+a stationary G2 yaw reported 0.00120–0.00129 rad/s while varying less than
+1.4e-6 rad over three seconds. The gate bounds one-tick residual displacement
+to 3.4e-5 SI and retains measured velocities in evidence; C0/C1 position and
+geometry revalidation remain independent. It does not change navigation
+`stationary_tolerance` or any trajectory speed/acceleration limit.
+
+Robot assets may declare `effectors` for Mission's [geometric door handoff](revolute-door-motion.md#geometric-pull-to-push-handoff).
+Each named preset contains `frame`, local `point` (default zero), `contact_frames`
+and optional `open_joints`. Both robot schema versions preserve these through
+profile compilation into `WholeBodyQPConfig.effectors`; placing them in the
+three-layer `solver.config` is rejected. The Motion references preset names,
+while panel-relative annotations remain in its existing Pose channel.

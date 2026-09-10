@@ -673,6 +673,11 @@ def test_real_g2_public_budget_fit_update_fk_and_detach(
             bindings,
             expected_names=tuple(str(name) for name in solver.kinematics.joint_names),
         )
+        native_spheres = solver.attachment_manager.kinematics_params.link_spheres.reshape(-1, 4)
+        authored_spheres = native_spheres.clone()
+        authored_count = int(torch.count_nonzero(authored_spheres[:, 3] > 0).item())
+        assert authored_count > 0
+        assert torch.all(solver.attachment_manager.kinematics_params.get_link_spheres("attached_object")[:, 3] < 0)
         attestation = backend._sync_motion_attachment(
             bindings,
             solver,
@@ -688,11 +693,26 @@ def test_real_g2_public_budget_fit_update_fk_and_detach(
         assert attestation.configured_capacity == 16
         assert len(attestation.local_spheres) == attestation.actual_count
         assert len(attestation.world_spheres) == attestation.actual_count
-        native_spheres = solver.attachment_manager.kinematics_params.link_spheres.reshape(-1, 4)
-        assert int(torch.count_nonzero(native_spheres[:, 3] > 0).item()) == (154 + attestation.actual_count)
+        assert int(torch.count_nonzero(native_spheres[:, 3] > 0).item()) == (authored_count + attestation.actual_count)
+
+        fit = backend._attached_sphere_fit
+        locks = dict(backend.locked_joint_positions)
+        locks["idx71_gripper_r_inner_joint1"] = 0.0
+        assert backend.apply_locked_joint_positions(tuple(sorted(locks.items())))
+        assert backend._motion is solver
+        assert backend._attached_sphere_fit is None
+        assert backend._attachment_fit_cache is fit
+        assert backend._attached_sphere_attestation is None
+        updated_authored_spheres = native_spheres.clone()
+        assert int(torch.count_nonzero(updated_authored_spheres[:, 3] > 0).item()) == authored_count
+        assert backend.apply_arm_planning_context(context) == Ok(None)
+        updated = backend._sync_motion_attachment(bindings, solver, state, native_state, context.robot_root)
+        assert updated is not None and updated.actual_count == attestation.actual_count
+        assert backend._attached_sphere_fit is fit
+        assert int(torch.count_nonzero(native_spheres[:, 3] > 0).item()) == (authored_count + updated.actual_count)
 
         backend._detach_motion_attachment(solver)
-        assert int(torch.count_nonzero(native_spheres[:, 3] > 0).item()) == 154
+        assert torch.equal(native_spheres, updated_authored_spheres)
         assert torch.all(solver.attachment_manager.kinematics_params.get_link_spheres("attached_object")[:, 3] < 0)
     finally:
         backend.close()

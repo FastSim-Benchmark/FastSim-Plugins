@@ -131,6 +131,7 @@ from fastsim.runtime import (
     Freshness,
 )
 
+from fastsim_plugin_mission._geometry_cache import _ResourceMeshCache
 from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_transform
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
@@ -245,7 +246,6 @@ from .task.unisolver.backends.curobo.capture import (
     DirectoryMeshArtifactStore,
     RobotAlignmentSource,
     _GeometryProjectionCache,
-    _ResourceMeshCache,
     capture_curobo_projection,
     solver_joint_state_sha256,
 )
@@ -271,6 +271,9 @@ _CUROBO_EVENT_OBSTACLE_ID_SAMPLE_LIMIT = 32
 _JSON_HASH_BATCH_SIZE = 1_024
 _JSON_ENCODER = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"), sort_keys=True)
 _NAVIGATION_PATH_START_TOLERANCE = 1.0e-6
+# Physical hold residuals are not solver geometry errors. Keep the geometry
+# check above exact, but admit sub-0.1-mm / 0.1-milliradian hold drift at handoff.
+_NAVIGATION_HANDOFF_START_TOLERANCE = 1.0e-4
 _NAVIGATION_GOAL_POSITION_TOLERANCE_M = 0.025
 _NAVIGATION_GOAL_YAW_TOLERANCE_RAD = 0.05
 _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
@@ -278,7 +281,11 @@ _NAVIGATION_DEBUG_PIXELS_PER_CELL = 8
 # carrier remains exact below, and the subsequent FK/sphere alignment is the geometry gate.
 _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
 _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI = 1.0e-3
-_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI = 1.0e-3
+# At 60 Hz, stationary contact-constrained G2 poses report up to 1.3e-3
+# SI/s while their positions vary by less than 1.4e-6 SI over three seconds.
+# This gate bounds one-tick residual displacement to 3.4e-5 SI; independent
+# C0/C1 position and geometry revalidation still reject actual pose drift.
+_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI = 2.0e-3
 _CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI = 1.0e-3
 _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT = 32
 _CUROBO_PLAN_FAILURE_DIAGNOSTIC_DEPTH_LIMIT = 6
@@ -526,6 +533,12 @@ class _CapturedControlError(PluginContractError):
         else:
             code = result.status.value if isinstance(result.status, PluginControlStatus) else "MOTION_EXECUTION_FAILED"
         return cls(code, message)
+
+
+class _PlannedCarrierMoving(PluginContractError):
+    """A valid capture whose planned base has not reached rest yet."""
+
+    observation: ControlObservationRef | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1167,13 +1180,14 @@ class MissionPlugin:
         self._curobo_mesh_root: Path | None = None
         self._curobo_mesh_store: DirectoryMeshArtifactStore | None = None
         self._curobo_resource_mesh_cache = _ResourceMeshCache()
+        self._wholebody_captures: dict[tuple[str, str, str], WholeBodyCapture] = {}
         self._curobo_projection_cache = _GeometryProjectionCache()
         self._curobo_alignment_alarms: dict[str, AlignmentAlarm] = {}
         self._curobo_alignment_hook: Callable[
             [str, AlignmentSample, AlignmentReport, AlignmentRenderData],
             None,
         ] = self._publish_curobo_alignment_sample
-        self._navigation_world_builder = NavigationWorldBuilder()
+        self._navigation_world_builder = NavigationWorldBuilder(mesh_cache=self._curobo_resource_mesh_cache)
         self._next_navigation_context_revision = 0
         self._worker: asyncio.Task[MissionExecutionSummary] | None = None
         self._retained_thread_tasks: set[asyncio.Task[object]] = set()
@@ -1369,7 +1383,9 @@ class MissionPlugin:
                 raise PluginContractError(f"invalid locked Scene {qualifier} scale facts: {error}") from error
             self._entity_scales = entity_scales
         if navigation_profiles:
-            self._navigation_world_builder = NavigationWorldBuilder(entity_scales)
+            self._navigation_world_builder = NavigationWorldBuilder(
+                entity_scales, mesh_cache=self._curobo_resource_mesh_cache,
+            )
         capture_enabled = (
             self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(fluid_motions)
         )
@@ -4079,25 +4095,47 @@ class MissionPlugin:
                     ),
                     robot_root=robot_root,
                 )
-                context_result = solver_session.apply_arm_context(
-                    profile,
-                    ArmPlanningContext(
+                arm_context = ArmPlanningContext(
+                    revision=planning.scene_state.sequence,
+                    collision_world=CollisionWorld.empty(
+                        frame_id,
                         revision=planning.scene_state.sequence,
-                        collision_world=CollisionWorld.empty(
-                            frame_id,
-                            revision=planning.scene_state.sequence,
-                        ),
-                        robot_root=robot_root,
-                        attachments=RobotAttachmentState.empty(
-                            target.entity_id,
-                            revision=planning.scene_state.sequence,
-                        ),
+                    ),
+                    robot_root=robot_root,
+                    attachments=RobotAttachmentState.empty(
+                        target.entity_id,
+                        revision=planning.scene_state.sequence,
                     ),
                 )
+                context_result = solver_session.apply_arm_context(profile, arm_context)
                 if isinstance(context_result, SolverErr):
                     raise PluginContractError(
                         f"Mission Lula context update failed: {context_result.error.message}"
                     )
+                capture_locks = getattr(solver_config, "capture_lock_joints", ())
+                if capture_locks:
+                    articulations = [a for a in planning.scene_catalog.articulations if a.entity_id == target.entity_id]
+                    states = [s for s in planning.scene_state.articulation_states if s.entity_id == target.entity_id]
+                    if len(articulations) != 1 or len(states) != 1:
+                        raise PluginContractError("captured Lula locks require one complete articulation")
+                    names = {j.authored_name: j.joint_id for j in articulations[0].joints}
+                    state = states[0]
+                    values = dict(zip(state.joint_ids, state.positions, strict=True))
+                    units = dict(zip(state.joint_ids, state.position_units, strict=True))
+                    if (len(names) != len(articulations[0].joints) or len(values) != len(state.joint_ids)
+                            or any(n not in names or names[n] not in values or units[names[n]] not in {"m", "rad"}
+                                   for n in capture_locks)):
+                        raise PluginContractError("captured Lula locked-joint state is incomplete or ambiguous")
+                    lock_values = tuple(sorted((n, float(values[names[n]])) for n in capture_locks))
+                    applied = solver_session.apply_arm_locked_joint_positions(profile, lock_values)
+                    if isinstance(applied, SolverErr):
+                        raise PluginContractError(f"Lula captured lock update failed: {applied.error.message}")
+                    # A changed lock invalidates the session's context seal.
+                    # Rebind the same capture after updating model parameters;
+                    # the backend retains the model and the bound coordinates.
+                    context_result = solver_session.apply_arm_context(profile, arm_context)
+                    if isinstance(context_result, SolverErr):
+                        raise PluginContractError(f"Lula context sealing failed: {context_result.error.message}")
                 plan = await self._run_retained_thread(
                     f"lula-plan:{ordinal:08d}:{attempt:04d}",
                     self._plan_profiled_arm,
@@ -4110,7 +4148,10 @@ class MissionPlugin:
                     raise PluginContractError(
                         f"Mission Lula solver {profile!r} failed with status {plan.status.value}"
                     )
-                if plan.diagnostics.get("generator") != "LulaTaskSpaceTrajectoryGenerator":
+                expected_generator = (
+                    "CapturedKinematics+LulaCSpace" if capture_locks else "LulaTaskSpaceTrajectoryGenerator"
+                )
+                if plan.diagnostics.get("generator") != expected_generator:
                     raise PluginContractError(
                         f"Mission Lula solver {profile!r} did not identify the required task-space generator"
                     )
@@ -4163,7 +4204,7 @@ class MissionPlugin:
                     ),
                     "solver_profile": profile,
                     "solver_operation": "plan_to_pose",
-                    "trajectory_generator": "LulaTaskSpaceTrajectoryGenerator",
+                    "trajectory_generator": expected_generator,
                     "trajectory_waypoint_count": len(trajectory.position),
                     "trajectory_dt_s": trajectory_dt,
                     "trajectory_duration_s": trajectory_dt * (len(trajectory.position) - 1),
@@ -4187,6 +4228,7 @@ class MissionPlugin:
                         solver_profile=profile,
                         ordinal=ordinal,
                         trajectory=trajectory,
+                        generator=expected_generator,
                     )
                     return _CapturedMotionOutcome(
                         trajectory.position[-1],
@@ -4230,6 +4272,7 @@ class MissionPlugin:
                     solver_profile=profile,
                     ordinal=ordinal,
                     trajectory=trajectory,
+                    generator=expected_generator,
                 )
                 return _CapturedMotionOutcome(
                     trajectory.position[-1],
@@ -4531,6 +4574,7 @@ class MissionPlugin:
         solver_profile: str,
         ordinal: int,
         trajectory: JointTrajectory,
+        generator: str = "LulaTaskSpaceTrajectoryGenerator",
     ) -> None:
         self._publish(
             "mission.lula.capture.completed",
@@ -4538,7 +4582,7 @@ class MissionPlugin:
                 "schema_version": "fastsim-mission-lula-capture/1",
                 "ordinal": ordinal,
                 "solver_profile": solver_profile,
-                "generator": "LulaTaskSpaceTrajectoryGenerator",
+                "generator": generator,
                 "collision_checked": False,
                 "capture_id": evidence.capture_id,
                 "generation": evidence.generation,
@@ -4602,6 +4646,22 @@ class MissionPlugin:
         roots = tuple(base.compose(Transform(item.position, item.quaternion)) for item in candidates)
         return self._apply_pose_target_trans(planning, target, pose_target, roots)
 
+    def _captured_door_secondary_anchor(
+        self, planning: PlanningCaptureView, pose_target: PoseTarget,
+    ) -> tuple[str, Transform]:
+        pose = pose_target.pose
+        assert pose.object is not None
+        entity = self._pose_entity_ids.get(pose.object)
+        links = tuple(link for link in planning.scene_catalog.links
+                      if link.entity_id == entity and link.authored_name == pose.link)
+        if len(links) != 1:
+            raise PluginContractError("attached target requires one admitted anchor link")
+        poses = tuple(item.pose for item in planning.scene_state.link_states if item.link_id == links[0].link_id)
+        worlds = tuple(item.frame_id for item in planning.frame_catalog.frames if item.kind is FrameKind.WORLD)
+        if len(poses) != 1 or len(worlds) != 1:
+            raise PluginContractError("attached target requires a coherent world link pose")
+        return links[0].link_id, self._fastsim_pose_transform(poses[0], worlds[0])
+
     async def _submit_revolute_door_bounded(
         self,
         *,
@@ -4623,15 +4683,32 @@ class MissionPlugin:
         if not isinstance(config, WholeBodyQPConfig):
             raise PluginContractError("revolute_door requires WholeBodyQPConfig")
         door_entity = self._pose_entity_ids[motion.door.object]
-        capture = await self._run_retained_thread(
-            f"wholebody-capture-model:{ordinal}",
-            WholeBodyCapture,
-            config,
-            motion,
-            target.entity_id,
-            door_entity,
-        )
-        execution = await self._run_retained_thread(f"wholebody-start:{ordinal}", backend.value.start, motion)
+        capture_key = (motion.solver_profile, target.entity_id, door_entity)
+        capture = self._wholebody_captures.get(capture_key)
+        if capture is None:
+            capture = await self._run_retained_thread(
+                f"wholebody-capture-model:{ordinal}", WholeBodyCapture,
+                config, motion, target.entity_id, door_entity,
+            )
+            self._wholebody_captures[capture_key] = capture
+        else:
+            capture.motion = motion
+        from fastsim_wholebody_qp import JointMotion, SolverConfig
+
+        from .task.motions.door_execution import RevoluteDoorExecution
+
+        numerical = await self._run_retained_thread(f"wholebody-start:{ordinal}", backend.value.start)
+        try:
+            execution = RevoluteDoorExecution(
+                config, motion, capture.robot, numerical,
+                SolverConfig(joint_motion={
+                    key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
+                }),
+            )
+        except BaseException:
+            numerical.close()
+            raise
+        secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
         try:
             for step in range(step_budget + 1):
@@ -4661,6 +4738,17 @@ class MissionPlugin:
                             view, target, motion.secondary_ee, pose_candidates, state,
                         )
                         state = replace(state, secondary_goals=goals)
+                        if motion.handoff is not None:
+                            anchor_id, anchor = self._captured_door_secondary_anchor(view, motion.secondary_ee)
+                            secondary_binding = (anchor_id, tuple(anchor.inverse().compose(goal) for goal in goals))
+                    elif motion.handoff is not None:
+                        assert secondary_binding is not None and motion.secondary_ee is not None
+                        anchor_id, anchor = self._captured_door_secondary_anchor(view, motion.secondary_ee)
+                        if anchor_id != secondary_binding[0]:
+                            raise PluginContractError("attached secondary target anchor identity changed")
+                        state = replace(
+                            state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
+                        )
                     command = await self._run_retained_thread(f"wholebody-step:{ordinal}:{step}", execution.step, state)
                     self._publish(
                         "mission.revolute_door.progress",
@@ -4674,6 +4762,7 @@ class MissionPlugin:
                             "grasp_error_m": command.grasp_error_m,
                             "secondary_error_m": command.secondary_error_m,
                             "secondary_goal_index": command.secondary_goal_index,
+                            "handoff_phase": command.phase,
                         },
                     )
                     if command.done:
@@ -4686,6 +4775,7 @@ class MissionPlugin:
                                 "target_angle_rad": motion.door.target_angle_rad,
                                 "secondary_error_m": command.secondary_error_m,
                                 "secondary_goal_index": command.secondary_goal_index,
+                                "handoff_phase": command.phase,
                             },
                         )
                     if step == step_budget:
@@ -4795,15 +4885,38 @@ class MissionPlugin:
             )
             self._curobo_mesh_store = mesh_store
         attempt_base = 0
+        settle_after: ControlObservationRef | None = None
         for retry in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+            if settle_after is not None:
+                await self._wait_for_carrier_settle(settle_after)
+                settle_after = None
             attempt = attempt_base + retry
-            lease, heartbeat, planning, locked_evidence = await self._capture_profiled_arm_source(
-                planning_service=planning_service,
-                control_session=control_session,
-                target=target,
-                solver_profile=profile,
-                planned_carrier_joint_ids=planned_carrier_joint_ids,
-            )
+            try:
+                lease, heartbeat, planning, locked_evidence = await self._capture_profiled_arm_source(
+                    planning_service=planning_service,
+                    control_session=control_session,
+                    target=target,
+                    solver_profile=profile,
+                    planned_carrier_joint_ids=planned_carrier_joint_ids,
+                )
+            except _PlannedCarrierMoving as error:
+                # A controller terminal receipt can precede the last physics
+                # settling transient. Release the capture, then wait on committed
+                # simulation progress; fast cached captures must not exhaust the
+                # retry budget against the same physics tick.
+                if retry >= _CAPTURE_STALE_RETRY_LIMIT:
+                    raise
+                self._publish("mission.curobo.carrier.settling", {
+                    "ordinal": ordinal, "solver_profile": profile,
+                    "attempt": attempt, "message": str(error),
+                    "phase": "C0",
+                    "sim_tick": None if error.observation is None else error.observation.sim_tick,
+                    "sim_time_s": None if error.observation is None else error.observation.sim_time_s,
+                })
+                if error.observation is None:
+                    raise PluginContractError("cuRobo settling source omitted its observation") from error
+                settle_after = error.observation
+                continue
             revalidation: PlanningRevalidationLease | None = None
             revalidation_heartbeat: asyncio.Task[None] | None = None
             primary: BaseException | None = None
@@ -5283,6 +5396,19 @@ class MissionPlugin:
                     },
                     selected_pose_candidate=selected_pose_candidate,
                 )
+            except _PlannedCarrierMoving as error:
+                if retry >= _CAPTURE_STALE_RETRY_LIMIT or revalidation is None:
+                    primary = error
+                    raise
+                settle_after = revalidation.validated_at.observation_ref
+                self._publish("mission.curobo.carrier.settling", {
+                    "ordinal": ordinal, "solver_profile": profile,
+                    "attempt": attempt, "phase": "C1", "message": str(error),
+                    "sim_tick": settle_after.sim_tick, "sim_time_s": settle_after.sim_time_s,
+                })
+                # finally closes both captures before the next iteration waits.
+                # This trajectory is discarded and never reaches submission.
+                continue
             except PlanningCaptureError as error:
                 if error.code == "CAPTURE_STALE" and retry < _CAPTURE_STALE_RETRY_LIMIT:
                     continue
@@ -5383,6 +5509,30 @@ class MissionPlugin:
             "disabled_collision_ids_sha256": _sha256_json(collision_ids),
         }
 
+    async def _wait_for_carrier_settle(self, after: ControlObservationRef | None) -> None:
+        """Give the held base 50 ms of simulation time before another capture."""
+
+        service = self._blueprint_scene_query
+        if service is None or after is None:
+            raise PluginContractError("cuRobo settling requires a measured source and scene.query")
+        subscription = service.subscribe(capacity=16)
+        deadline = asyncio.get_running_loop().time() + self._motion_timeout_s
+        try:
+            async with asyncio.timeout_at(deadline):
+                while True:
+                    state = service.state()
+                    if state.run_id != after.run_id or state.generation != after.generation:
+                        raise PluginContractError("cuRobo settling crossed a Run or generation boundary")
+                    if state.sim_tick > after.sim_tick and state.sim_time_s >= after.sim_time_s + 0.05:
+                        return
+                    # Notifications only wake the wait; the committed scene state
+                    # above remains authoritative, including after coalesced deltas.
+                    await subscription.get_async(timeout=max(0.0, deadline - asyncio.get_running_loop().time()))
+        except TimeoutError as error:
+            raise PluginContractError("cuRobo settling timed out waiting for simulation progress") from error
+        finally:
+            subscription.close()
+
     async def _capture_profiled_arm_source(
         self,
         *,
@@ -5436,9 +5586,17 @@ class MissionPlugin:
             )
             return batch_lease, heartbeat, planning, locked_evidence
         except BaseException as error:
+            if isinstance(error, _PlannedCarrierMoving):
+                error.observation = lease.view.observation_ref
             try:
                 await self._close_planning_lease(heartbeat, lease)
             except BaseException as cleanup_error:
+                if isinstance(error, _PlannedCarrierMoving):
+                    if isinstance(cleanup_error, asyncio.CancelledError):
+                        raise
+                    raise PluginContractError(
+                        "cuRobo settling capture cleanup failed; retry is unsafe"
+                    ) from cleanup_error
                 error.add_note(f"additional cuRobo diagnostic capture cleanup failure: {cleanup_error}")
             raise
 
@@ -6036,9 +6194,9 @@ class MissionPlugin:
             if abs(velocity) > _CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI
         )
         if outlier_joint_ids:
-            raise PluginContractError(
+            raise _PlannedCarrierMoving(
                 f"Mission planned-carrier {phase} capture requires a stationary base before planning or "
-                f"sealed submission: joint_ids={outlier_joint_ids!r}, "
+                f"sealed submission: joint_ids={outlier_joint_ids!r}, velocities={velocities!r}, "
                 "velocity_abs_tolerance_si_per_s="
                 f"{_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI!r}"
             )
@@ -7019,6 +7177,24 @@ class MissionPlugin:
                         f"Mission navigation trajectory failed: {trajectory_error}"
                     ) from trajectory_error
                 assert trajectory is not None
+                # Keep the stopped endpoint under control before requesting
+                # controller completion. A controller's convergence threshold
+                # can be wider than Mission's independently checked tolerance.
+                hold_count = max(1, math.ceil(self._motion_duration_s / trajectory_request.sample_period_s))
+                hold_s = hold_count * trajectory_request.sample_period_s
+                if (trajectory.duration_s + hold_s > trajectory_request.max_duration_s
+                        or len(trajectory.times_s) + hold_count > trajectory_request.max_samples):
+                    raise PluginContractError("navigation endpoint hold exceeds the trajectory budget")
+                zero = tuple(0.0 for _ in trajectory.joint_ids)
+                trajectory = replace(
+                    trajectory,
+                    times_s=(*trajectory.times_s, *(trajectory.duration_s + index * trajectory_request.sample_period_s
+                                                   for index in range(1, hold_count + 1))),
+                    positions=(*trajectory.positions, *((trajectory.positions[-1],) * hold_count)),
+                    velocities=(*trajectory.velocities, *((zero,) * hold_count)),
+                    accelerations=(*trajectory.accelerations, *((zero,) * hold_count)),
+                    stop_indices=(*trajectory.stop_indices, len(trajectory.times_s) + hold_count - 1),
+                )
                 planned = replace(
                     planned,
                     trajectory=trajectory,
@@ -7039,6 +7215,11 @@ class MissionPlugin:
                             strict_cycle_started_ns=strict_cycle_started_ns,
                         )
                     except _NavigationReplanRequired as stale:
+                        self._publish("mission.navigation.replan", {
+                            "ordinal": ordinal, "motion": motion.name,
+                            "solver_profile": motion.solver_profile,
+                            "attempt": planning_attempt, "reason": str(stale),
+                        })
                         if replan_count >= _CAPTURE_STALE_RETRY_LIMIT:
                             raise PluginContractError(
                                 f"Mission navigation {motion.name!r} dependencies remained stale "
@@ -7215,6 +7396,7 @@ class MissionPlugin:
             # Source joints may use another 2*pi winding, but geometry is unchanged.
             yaw_offset = 2.0 * math.pi * round((submission_positions[2] - trajectory.positions[0][2]) / (2.0 * math.pi))
             submission_path = tuple((point[0], point[1], point[2] + yaw_offset) for point in trajectory.positions)
+            self._validate_navigation_physical_bounds(validated_view, target, submission_path)
             limits = self._trajectory_profiles[planned.solver_profile].ordered_limits(
                 target.joint_ids, target.position_units,
             )
@@ -7281,7 +7463,10 @@ class MissionPlugin:
                 except BaseException:
                     await self._cancel_and_drain_submission(session, submission)
                     raise
-                if result.status is not ChunkStatus.SUCCEEDED:
+                if (
+                    result.status is not ChunkStatus.SUCCEEDED
+                    and not self._accepts_controller_settle_timeout(result)
+                ):
                     reason = "" if result.reason_code is None else f" ({result.reason_code})"
                     failure = PluginContractError(
                         f"Mission Motion {planned.motion_name!r} control finished with {result.status.value}{reason}"
@@ -8231,6 +8416,29 @@ class MissionPlugin:
         except TrajectoryError as error:
             return None, error
 
+    @staticmethod
+    def _validate_navigation_physical_bounds(
+        view: PlanningCaptureView,
+        target: _MissionTargetState,
+        positions: tuple[tuple[float, ...], ...],
+    ) -> None:
+        catalogs = tuple(item for item in view.scene_catalog.articulations if item.entity_id == target.entity_id)
+        if len(catalogs) != 1:
+            raise PluginContractError("navigation limits require one captured articulation")
+        for index, (axis, unit) in enumerate(zip(target.joint_ids, target.position_units, strict=True)):
+            matches = tuple(joint for joint in catalogs[0].joints
+                            if joint.joint_id == axis or joint.authored_name == axis)
+            if len(matches) != 1 or matches[0].position_unit != unit:
+                raise PluginContractError("navigation limits require exact joint names and units")
+            joint = matches[0]
+            for point in positions:
+                if ((joint.lower is not None and point[index] < joint.lower - _NAVIGATION_PATH_START_TOLERANCE)
+                        or (joint.upper is not None and point[index] > joint.upper + _NAVIGATION_PATH_START_TOLERANCE)):
+                    raise PluginContractError(
+                        f"navigation raw joint {axis!r} position {point[index]:g} exceeds captured physical "
+                        f"bounds [{joint.lower}, {joint.upper}]; a different route or yaw winding is required"
+                    )
+
     def _require_stationary_navigation_start(
         self, view: PlanningCaptureView, target: _MissionTargetState, profile: str,
     ) -> None:
@@ -8959,6 +9167,7 @@ class MissionPlugin:
             raise primary
 
     def _close_solver_session(self) -> None:
+        self._wholebody_captures.clear()
         self._curobo_projection_cache.clear()
         self._curobo_resource_mesh_cache.clear()
         session = self._solver_session
@@ -9370,13 +9579,18 @@ class MissionPlugin:
         first = planned_path.poses[0]
         if (
             math.hypot(first.x - source_base.x_m, first.y - source_base.y_m)
-            > _NAVIGATION_PATH_START_TOLERANCE
+            > _NAVIGATION_HANDOFF_START_TOLERANCE
             or abs(math.atan2(
                 math.sin(first.yaw - source_base.yaw_rad),
                 math.cos(first.yaw - source_base.yaw_rad),
-            )) > _NAVIGATION_PATH_START_TOLERANCE
+            )) > _NAVIGATION_HANDOFF_START_TOLERANCE
         ):
-            raise _NavigationReplanRequired("robot position or heading moved from the planned start")
+            raise _NavigationReplanRequired(
+                "robot position or heading moved from the planned start: "
+                f"planned=({first.x:.12g}, {first.y:.12g}, {first.yaw:.12g}), "
+                f"current=({source_base.x_m:.12g}, {source_base.y_m:.12g}, "
+                f"{source_base.yaw_rad:.12g})"
+            )
         submission_navigation_path = planned_path
         wrapped_tail = tuple(
             MissionPlugin._navigation_joint_positions_for_pose(
