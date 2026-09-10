@@ -43,8 +43,8 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-control-source-spi` | `0.1.0` | Dependency-light observation, intent, and inference envelope contracts |
 | `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
 | `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
-| `fastsim-model-reference-remote` | `0.1.8` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
-| `fastsim-plugin-model` | `0.2.8` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-model-reference-remote` | `0.1.9` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
+| `fastsim-plugin-model` | `0.2.9` | Model Host with sequential and receding-horizon scheduling |
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
@@ -71,7 +71,7 @@ or central registration table is required.
 
 | Release train | Python | FastSim Core | Producer Kit |
 | --- | --- | --- | --- |
-| Model Host `0.2.8` and Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
+| Model Host `0.2.9` and Teleop Host `0.2.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | `>=0.2.7,<0.3` |
 | Record `0.3.11` and managed Replay `0.2.17` | `>=3.11,<3.13` | Record `>=0.1.0a23`; Replay `>=0.1.0a21` | not required |
 | Mission `0.1.17` | `>=3.11,<3.13` | `>=0.1.0a27,<0.2` | `>=0.2.8,<0.3` |
 | Installed conformance `0.1.8` | `>=3.11,<3.13` | `>=0.1.0a15,<0.2` | not required |

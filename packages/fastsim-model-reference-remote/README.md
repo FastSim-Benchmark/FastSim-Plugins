@@ -1,6 +1,6 @@
 # FastSim deterministic remote-model reference
 
-Release `0.1.8` is an installable conformance fixture for Model Host `0.2.8`, not a
+Release `0.1.9` is an installable conformance fixture for Model Host `0.2.9`, not a
 learned model. It publishes one semantic joint adapter, one bounded TCP transport,
 and an independently launched deterministic service. The service receives only
 versioned inference envelopes and returns 40-frame action payloads. It does not
@@ -23,3 +23,7 @@ service also uses an intentionally independent, deterministic peer monotonic clo
 proving that a Host cannot compare a remote timestamp with its own deadline clock.
 Closing the service closes every accepted connection, waits for each handler, and
 delivers EOF to connected clients before returning.
+
+Release 0.1.9 selects Model Host 0.2.9, which waits for required observations
+before each inference. Adapter, transport, and service behavior are unchanged;
+all earlier catalog manifests remain available with their original digests.

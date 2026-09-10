@@ -14,6 +14,7 @@ from typing import TypeVar, cast
 
 from fastsim.control import ChunkResult, ChunkStatus, ControlContext
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
+from fastsim.runtime import Freshness
 from fastsim_control_producer import (
     ControlProducerKernel,
     ExecutionHandle,
@@ -143,6 +144,10 @@ class _ProgressTrigger:
 
 class ModelProgressOverrun(RuntimeError):
     pass
+
+
+class ModelObservationTimeout(TimeoutError):
+    """Required observations did not become usable within the configured budget."""
 
 
 class _LateResultDisposed(RuntimeError):
@@ -538,6 +543,10 @@ class ModelPlugin:
         context: ControlContext,
         generation_token: GenerationToken,
     ) -> _InferenceCycle | _GenerationReset:
+        ready = await self._wait_for_observation(context, generation_token)
+        if isinstance(ready, _GenerationReset):
+            return ready
+        context, generation_token = ready
         adapter = self._required_adapter()
         transport = self._required_transport()
         kernel = self._required_kernel()
@@ -631,6 +640,55 @@ class ModelPlugin:
             self._status.inflight_requests = 0
             if not task.done():
                 await self._settle_cancelled_task(task, timeout_s=_TRANSPORT_CANCEL_TIMEOUT_S)
+
+    async def _wait_for_observation(
+        self,
+        context: ControlContext,
+        generation_token: GenerationToken,
+    ) -> tuple[ControlContext, GenerationToken] | _GenerationReset:
+        """Wait for one complete canonical snapshot; never combine ticks or generations."""
+
+        scheduling = self._required_config().scheduling
+        deadline = asyncio.get_running_loop().time() + scheduling.observation_timeout_s
+        required = self._required_adapter().descriptor.required_observation_channels
+        while not self._stop_requested.is_set():
+            pending: list[str] = []
+            for key in required:
+                sample = context.observation.values.get(key)
+                if sample is None:
+                    pending.append(f"{key}=absent")
+                elif sample.freshness is Freshness.ERROR:
+                    raise ValueError(f"required model observation provider failed: {key} ({sample.error_code})")
+                elif sample.freshness is not Freshness.FRESH or sample.value is None:
+                    reason = "empty" if sample.value is None else sample.freshness.value
+                    pending.append(f"{key}={reason}")
+            if not pending:
+                return context, generation_token
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise ModelObservationTimeout(f"required model observations not ready: {', '.join(pending)}")
+            await asyncio.sleep(min(scheduling.poll_interval_s, remaining))
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise ModelObservationTimeout(f"required model observations not ready: {', '.join(pending)}")
+            try:
+                latest, update = await self._await_external(
+                    self._required_kernel().observe(),
+                    name=f"fastsim-model-observation:{self._binding.instance}",
+                    timeout_s=remaining,
+                )
+            except TimeoutError:
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise ModelObservationTimeout(
+                        f"required model observations not ready: {', '.join(pending)}"
+                    ) from None
+                raise
+            if asyncio.get_running_loop().time() >= deadline:
+                raise ModelObservationTimeout(f"required model observations not ready: {', '.join(pending)}")
+            if update.changed or latest.generation != context.generation:
+                return _GenerationReset(latest, update.token)
+            context, generation_token = latest, update.token
+        raise asyncio.CancelledError
 
     async def _cancel_inference_task(
         self,
@@ -1029,4 +1087,4 @@ def _dispose_unopened_component(component: object) -> None:
         asyncio.run(_consume(result))
 
 
-__all__ = ("ModelHostStatus", "ModelPlugin", "ModelProgressOverrun")
+__all__ = ("ModelHostStatus", "ModelObservationTimeout", "ModelPlugin", "ModelProgressOverrun")

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-model"
-version = "0.2.8"
+version = "0.2.9"
 description = "FastSim Model control-producer lifecycle package"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

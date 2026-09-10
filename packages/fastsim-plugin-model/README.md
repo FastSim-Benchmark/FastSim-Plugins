@@ -1,6 +1,6 @@
 # FastSim Model Host
 
-`fastsim-plugin-model` `0.2.8` is the simulator-facing Host for model control
+`fastsim-plugin-model` `0.2.9` is the simulator-facing Host for model control
 sources on the FastSim Core `>=0.1.0a15,<0.2` compatibility train. It separates model semantics and communication
 from simulation authority:
 
@@ -106,6 +106,7 @@ config:
   scheduling:
     mode: receding_horizon
     inference_timeout_s: 2.0
+    observation_timeout_s: 30.0
     execution_timeout_s: null
     poll_interval_s: 0.001
     trigger_after_applied_frames: 20
@@ -154,6 +155,17 @@ Two scheduling modes are implemented:
   `ChunkProgress.applied_frames` reaches or crosses the configured trigger, then
   uses Core's replacement operation and verifies that the predecessor was preempted
   after the threshold and before its full horizon.
+
+Before every inference, the Host waits for one canonical snapshot containing all
+required channels with FRESH, non-None values. Absent, MISSING, STALE, or empty
+required channels are retried at `poll_interval_s`; optional channels do not delay
+inference. Provider ERROR samples fail immediately. `observation_timeout_s` defaults
+to 30 seconds (also for older expanded configs) and bounds readiness separately from
+the inference deadline. Stop cancels the wait; reset discards its old generation.
+A timeout identifies the unresolved channels. No samples are combined across ticks.
+Choose channel cadences that can produce a complete snapshot: a combination that
+never overlaps, or complete ticks consistently missed by latest-snapshot polling,
+will time out rather than produce a synthetic input.
 
 At most one inference request is in flight. On current FastSim Core, receding-horizon
 scheduling waits on the control ticket's applied-frame event and performs no periodic

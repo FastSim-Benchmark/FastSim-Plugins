@@ -24,12 +24,12 @@ DISTRIBUTION_RELEASES = {
     "fastsim-kinematics-solver-portable": "0.1.0",
     "fastsim-kinematics-solver-spi": "0.1.0",
     "fastsim-model-adapter-spi": "0.1.0",
-    "fastsim-model-reference-remote": "0.1.8",
+    "fastsim-model-reference-remote": "0.1.9",
     "fastsim-model-transport-spi": "0.1.0",
     "fastsim-plugin-interactive-debug": "0.1.3",
     "fastsim-plugin-mcp": "0.2.3",
     "fastsim-plugin-mission": "0.1.15",
-    "fastsim-plugin-model": "0.2.8",
+    "fastsim-plugin-model": "0.2.9",
     "fastsim-plugin-record": "0.3.8",
     "fastsim-plugin-replay": "0.2.15",
     "fastsim-plugin-server": "0.8.4",
@@ -134,7 +134,7 @@ RUNTIME_PACKAGES = (
         "fastsim.model",
         "fastsim_plugin_model.factory:plugin_factory",
         model_factory,
-        "0.2.8",
+        "0.2.9",
         "fastsim>=0.1.0a15,<0.2",
         configuration_catalog=("fastsim-model-reference-remote/src/fastsim_model_reference_remote/catalog/index.yaml"),
         configuration_preset="model-preset://fastsim/reference-droid",
@@ -542,7 +542,7 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
             ["fastsim>=0.1.0a21,<0.2", "fastsim-control-producer-kit>=0.2.8,<0.3", "PyYAML>=6.0,<7"],
         ),
         "fastsim-plugin-model": (
-            "0.2.8",
+            "0.2.9",
             [
                 "fastsim>=0.1.0a15,<0.2",
                 "fastsim-control-producer-kit>=0.2.7,<0.3",
@@ -562,7 +562,7 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
             ],
         ),
         "fastsim-model-reference-remote": (
-            "0.1.8",
+            "0.1.9",
             [
                 "fastsim-control-source-spi==0.1.0",
                 "fastsim-model-adapter-spi==0.1.0",
@@ -610,8 +610,8 @@ def test_control_package_release_line_is_exact_and_internally_consistent() -> No
         (
             "fastsim-plugin-model",
             "fastsim_plugin_model",
-            "0.2.8",
-            ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"),
+            "0.2.9",
+            ("0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.2.8"),
         ),
         (
             "fastsim-plugin-teleop",

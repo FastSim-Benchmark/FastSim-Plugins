@@ -18,7 +18,7 @@ from fastsim_model_reference_remote.transport import ReferenceTcpTransport
 from fastsim_model_reference_remote.wire import request_from_mapping, response_to_mapping
 
 
-def test_catalog_preserves_released_components_and_publishes_model_host_028_preset() -> None:
+def test_catalog_preserves_released_components_and_publishes_model_host_029_preset() -> None:
     catalog = component_index().parent
     expected = {
         "adapter-0.1.0.yaml": "a8d8a6611a281529094ed72d7edc66d80cf506f50eacd277b173fcaf5316985d",
@@ -29,7 +29,8 @@ def test_catalog_preserves_released_components_and_publishes_model_host_028_pres
         "adapter-0.1.5.yaml": "1e66225827b87bfcb0c5494792a6213bcc9f7af993dd7e015fafc557bdf5546c",
         "adapter-0.1.6.yaml": "d9469b8b533e0b8cefa4e7a178a0cb0bc734e0c459a57f12f5926698e1c23908",
         "adapter-0.1.7.yaml": "4ec230fe5c12ec221edb9d46769973b6df731b5d299e525a1cf3117b1ce6f1b7",
-        "adapter.yaml": "d2611038d930899a254bd097ec2fa2de214c0e5c2b673be57963cae93b77d11b",
+        "adapter-0.1.8.yaml": "d2611038d930899a254bd097ec2fa2de214c0e5c2b673be57963cae93b77d11b",
+        "adapter.yaml": "3f67097736260d3a4fa5fba040c4885e32526cb4ac76336f003746bc15943368",
         "transport-0.1.0.yaml": "b773f4ec5aa26116090ff045b945d416b69396c64cf46a8cc46a2a3e87c4a0ce",
         "transport-0.1.1.yaml": "521f94cb9afc14099bf0def0ba6c028b5a4754e19a49af3283b7ea4b93d37d5f",
         "transport-0.1.2.yaml": "55f7a3490ac48505141b980c4d3295e1e88251a020e1cc80c0ccae5db9964cd4",
@@ -38,7 +39,8 @@ def test_catalog_preserves_released_components_and_publishes_model_host_028_pres
         "transport-0.1.5.yaml": "0f44bbaa31ae82a6d8a3c81fd585d6c6eb7ce274f37a0461b176c52c98a3a03f",
         "transport-0.1.6.yaml": "74bae9abbac98fd30166c50fe20fee32564564cf65b1c64bf70a772fa7aa7202",
         "transport-0.1.7.yaml": "892fcd25a87e2beb997571b1647a96de34b7fe1d88fa4413979b34c279f9b473",
-        "transport.yaml": "b8e4ac14fc2f5da6e63cee7d3baa5e52f327e6c4641d04b3f055aba1a2a24a9b",
+        "transport-0.1.8.yaml": "b8e4ac14fc2f5da6e63cee7d3baa5e52f327e6c4641d04b3f055aba1a2a24a9b",
+        "transport.yaml": "4b450fb4f2b6871fdd299337479ede88b138940b5344812c0bc08750c6591141",
         "preset-0.1.0.yaml": "247c75e0c5f0767c09f328f4eccb9f1d95db1e1d58cfcf01d13e29833ad3ee1a",
         "preset-0.1.1.yaml": "66493a5058e2429a44aa6f6c644599220d5e7a0368325b422170e1348d29952d",
         "preset-0.1.2.yaml": "b34579acccb26447f232064d861d3687d81d2cdd89d157197a9d13d97d68a5a4",
@@ -47,17 +49,18 @@ def test_catalog_preserves_released_components_and_publishes_model_host_028_pres
         "preset-0.1.5.yaml": "2fad036c51a669f22107cb146567224386d340f98368e19adcc2f8cb4ea60ce5",
         "preset-0.1.6.yaml": "723e26caba0a95e5b88e168f523a39ca2207303b0f3322d6117b46a7b062428b",
         "preset-0.1.7.yaml": "c0e9cf477c67fd6a457f723f457cf5d0713df49acfa3837584a289892e0ae138",
-        "preset.yaml": "7054dcb1ab902f637eba97852141f15dfa34840699b02e09d9e694fcac7b52c5",
+        "preset-0.1.8.yaml": "7054dcb1ab902f637eba97852141f15dfa34840699b02e09d9e694fcac7b52c5",
+        "preset.yaml": "d40cdcfbe21ff04928ec44d36f5b549b2aa45c23c98bd7244e8df6c8117e889d",
     }
     index = component_index().read_text(encoding="utf-8")
     for name, digest in expected.items():
         assert hashlib.sha256((catalog / name).read_bytes()).hexdigest() == digest
         assert digest in index
     assert index.count("stable: 0.1.4") == 0
-    assert index.count("stable: 0.1.8") == 3
+    assert index.count("stable: 0.1.9") == 3
     preset = (catalog / "preset.yaml").read_text(encoding="utf-8")
     assert "identity: plugin://fastsim/model" in preset
-    assert "version: 0.2.8" in preset
+    assert "version: 0.2.9" in preset
 
 
 def _observation(sequence: int = 1) -> ObservationView:

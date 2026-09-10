@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.9 - 2026-09-10
+
+- Wait for complete, fresh required observations before every inference, including
+  startup and subsequent cycles with sparse sensor cadences.
+- Bound readiness with `scheduling.observation_timeout_s` (default 30 seconds),
+  preserve canonical snapshot/token identity, and honor stop/reset while waiting.
+- Keep provider errors visible and preserve all historical catalog manifests.
+
 ## 0.2.8 - 2026-08-28
 
 - Accept FastSim Core `>=0.1.0a15,<0.2` and compatible `0.2.x` Control

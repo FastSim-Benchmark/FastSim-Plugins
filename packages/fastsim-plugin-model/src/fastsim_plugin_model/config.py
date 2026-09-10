@@ -50,6 +50,7 @@ class ModelSchedulingConfig:
     trigger_after_applied_frames: int
     horizon_frames: int
     max_requests: int | None
+    observation_timeout_s: float = 30.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +94,7 @@ class ModelHostConfig:
         )
         if not observation_channels or len(set(observation_channels)) != len(observation_channels):
             raise ModelConfigurationError("config.observations.channels must select unique channels")
-        scheduling_raw = _mapping(root["scheduling"], "config.scheduling")
+        scheduling_raw = {"observation_timeout_s": 30.0, **_mapping(root["scheduling"], "config.scheduling")}
         _exact(
             scheduling_raw,
             {
@@ -104,6 +105,7 @@ class ModelHostConfig:
                 "trigger_after_applied_frames",
                 "horizon_frames",
                 "max_requests",
+                "observation_timeout_s",
             },
             "config.scheduling",
         )
@@ -138,6 +140,9 @@ class ModelHostConfig:
             trigger_after_applied_frames=trigger,
             horizon_frames=horizon,
             max_requests=max_requests,
+            observation_timeout_s=_number(
+                scheduling_raw["observation_timeout_s"], "config.scheduling.observation_timeout_s", 0.001, 3600.0
+            ),
         )
         return cls(
             policy=policy,
