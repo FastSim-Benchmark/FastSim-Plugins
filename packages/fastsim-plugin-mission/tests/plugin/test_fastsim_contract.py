@@ -1497,6 +1497,13 @@ def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> No
         ("base_x", "base_y", "base_yaw"),
     )
 
+    with pytest.raises(PluginContractError, match="unprojected physical capture"):
+        mission_module.MissionPlugin._rebase_curobo_planar_base(
+            rebased, physical, source, ("base_x", "base_y", "base_yaw"),
+        )
+    assert rebased.simulator_alignment is alignment
+    assert projection.projected_alignment is None
+    assert projection.planning_alignment is alignment
     assert anchor == physical.position[:3]
     assert normalized.position == (0.0, 0.0, 0.0, 0.4)
     assert rebased.robot_root.pose.position == pytest.approx((1.0, 2.0, 0.0))
@@ -1504,13 +1511,13 @@ def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> No
     assert rebased.world_filter_link == "mobile_base_link"
     assert rebased.world_filter_root is visual_base
     expected_pose = WorldPose(rebased.robot_root.pose.position, rebased.robot_root.pose.quaternion)
-    assert rebased.simulator_alignment.solver_root_world_pose == expected_pose
-    assert rebased.simulator_alignment.link_world_poses[0].world_pose == expected_pose
-    assert rebased.simulator_alignment.link_world_poses[1].world_pose == WorldPose(
+    assert rebased.planning_alignment.solver_root_world_pose == expected_pose
+    assert rebased.planning_alignment.link_world_poses[0].world_pose == expected_pose
+    assert rebased.planning_alignment.link_world_poses[1].world_pose == WorldPose(
         visual_base.pose.position,
         visual_base.pose.quaternion,
     )
-    assert rebased.simulator_alignment.joint_state_sha256 == solver_joint_state_sha256(
+    assert rebased.planning_alignment.joint_state_sha256 == solver_joint_state_sha256(
         physical.robot_id,
         physical.joint_names,
         normalized.position,

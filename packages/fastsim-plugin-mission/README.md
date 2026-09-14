@@ -597,6 +597,19 @@ the Scene to OBBs, disabling mesh collision, or silently dropping meshes
 remains an unacceptable fallback because each would weaken the collision and
 alignment contract.
 
+Planar coordinate math is shared by navigation, CuRobo rebasing, and the generic
+projection through the immutable, solver-independent `task.planar.PlanarMapping`.
+The map preserves trailing joint columns and rotates position derivatives with
+its fixed anchor. Heading policy remains explicit: navigation lifts wrapped
+samples continuously; the CuRobo product path requires **every** waypoint to
+remain within pi (plus validation tolerance) of the captured heading and rejects
+branch jumps between samples. An out-and-back full turn is rejected even when
+its final yaw equals its start. Generic projection retains its explicit periodic
+turn-intent contract; this does not enable full turns in the CuRobo product path.
+Rebasing preserves `simulator_alignment` as the original physical observations;
+`projected_alignment` stores the derived comparison view, selected explicitly by
+`planning_alignment`. A previously rebased capture cannot be rebased again.
+
 ## Canonical Scenario shape
 
 `behavior` contains exactly `task`, a flat `mission-blueprint/3` graph.

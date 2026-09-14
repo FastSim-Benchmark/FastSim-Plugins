@@ -306,6 +306,14 @@ class CuroboCaptureProjection:
     world_filter_link: str | None = None
     world_filter_root: RobotRootState | None = None
 
+    # Raw simulator observations remain in simulator_alignment after rebasing.
+    projected_alignment: SimulationAlignmentFacts | None = None
+
+    @property
+    def planning_alignment(self) -> SimulationAlignmentFacts:
+        """The explicitly derived comparison view, or unchanged physical facts."""
+        return self.simulator_alignment if self.projected_alignment is None else self.projected_alignment
+
     def __post_init__(self) -> None:
         if type(self.native_filter_root) is not RobotRootState:
             raise TypeError("native_filter_root must be an exact RobotRootState")

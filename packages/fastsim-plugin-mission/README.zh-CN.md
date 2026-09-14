@@ -461,6 +461,15 @@ carrier 均 fail closed。当前 production 路径也拒绝未经认证的 yaw b
 已全部端到端通过。把 Scene 转为 OBB、关闭 mesh collision 或静默丢弃 mesh 仍是
 不可接受的降级，因为它们都会削弱 collision 与 alignment contract。
 
+导航、CuRobo 重锚和通用投影共用求解器无关、不可变的
+`task.planar.PlanarMapping`。映射保留其余关节列，并使用固定锚点旋转位置导数。
+角度策略仍然显式区分：导航连续展开 wrapped 采样；CuRobo 产品路径要求**每个**采样
+相对捕获起点的 yaw 差均不超过 pi（加校验容差），同时拒绝相邻采样跨分支。
+因此，即使终点回到起点，中途转一整圈再转回的轨迹也会被拒绝。
+通用投影仍保留显式周期转圈意图契约，这不代表 CuRobo 产品路径开放了整圈能力。
+重锚保留 `simulator_alignment` 中的原始物理观测，派生比较视图单独存于
+`projected_alignment`，由 `planning_alignment` 显式选取；已经重锚的捕获不能再次重锚。
+
 ## 唯一 Scenario 结构
 
 `behavior` 只包含 `task`，其值是平铺的 `mission-blueprint/3` 图。

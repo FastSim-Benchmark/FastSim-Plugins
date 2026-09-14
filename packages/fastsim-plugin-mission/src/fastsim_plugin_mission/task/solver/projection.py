@@ -15,6 +15,7 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import TypeAlias, TypeGuard
 
+from fastsim_plugin_mission.task.planar import PlanarMapping
 from fastsim_plugin_mission.task.ports.kinematics import (
     PhysicalJointKind,
     PhysicalJointModel,
@@ -1853,25 +1854,15 @@ def _se2_compose(
     first: tuple[float, float, float],
     second: tuple[float, float, float],
 ) -> tuple[float, float, float]:
-    cosine = math.cos(first[2])
-    sine = math.sin(first[2])
-    return (
-        first[0] + cosine * second[0] - sine * second[1],
-        first[1] + sine * second[0] + cosine * second[1],
-        first[2] + second[2],
-    )
+    row = PlanarMapping(first).to_parent(second)
+    return row[0], row[1], row[2]
 
 
 def _se2_inverse(
     value: tuple[float, float, float],
 ) -> tuple[float, float, float]:
-    cosine = math.cos(value[2])
-    sine = math.sin(value[2])
-    return (
-        -cosine * value[0] - sine * value[1],
-        sine * value[0] - cosine * value[1],
-        -value[2],
-    )
+    row = PlanarMapping(value).to_local((0.0, 0.0, 0.0))
+    return row[0], row[1], row[2]
 
 
 def _semantic_carrier(
@@ -1894,14 +1885,8 @@ def _rotate_carrier_derivative(
     anchor_yaw: float,
 ) -> tuple[float, float, float]:
     semantic = _semantic_carrier(values, signs)
-    cosine = math.cos(anchor_yaw)
-    sine = math.sin(anchor_yaw)
-    rotated = (
-        cosine * semantic[0] - sine * semantic[1],
-        sine * semantic[0] + cosine * semantic[1],
-        semantic[2],
-    )
-    return _joint_carrier(rotated, signs)
+    rotated = PlanarMapping((0.0, 0.0, anchor_yaw)).derivative_to_parent(semantic)
+    return _joint_carrier((rotated[0], rotated[1], rotated[2]), signs)
 
 
 def _inverse_rotate_carrier_derivative(
@@ -1910,14 +1895,8 @@ def _inverse_rotate_carrier_derivative(
     anchor_yaw: float,
 ) -> tuple[float, float, float]:
     semantic = _semantic_carrier(values, signs)
-    cosine = math.cos(anchor_yaw)
-    sine = math.sin(anchor_yaw)
-    rotated = (
-        cosine * semantic[0] + sine * semantic[1],
-        -sine * semantic[0] + cosine * semantic[1],
-        semantic[2],
-    )
-    return _joint_carrier(rotated, signs)
+    rotated = PlanarMapping((0.0, 0.0, anchor_yaw)).derivative_to_local(semantic)
+    return _joint_carrier((rotated[0], rotated[1], rotated[2]), signs)
 
 
 def _carrier_anchor_yaw(

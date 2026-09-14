@@ -18,7 +18,6 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 from functools import partial
-from itertools import pairwise
 from pathlib import Path
 from typing import Protocol, TypeVar, cast
 from uuid import uuid4
@@ -199,6 +198,7 @@ from .task.motions import (
     RevoluteDoorMotion,
 )
 from .task.motions.models import motion_pose_target
+from .task.planar import PlanarMapping, lift_yaw_path, principal_yaw, validate_unwound_yaw_path
 from .task.pose import PoseConfig, PoseEntry, PoseFrame, PoseTarget, PoseTrans, evaluate_target_chain
 from .task.result import Err as TaskErr
 from .task.solver import TaskSolverConfiguration, TaskSolverRole, decode_solver_configuration
@@ -2431,11 +2431,11 @@ class MissionPlugin:
                 motion.solver_profile,
                 FkRequest(
                     start,
-                    tuple(fact.link_id for fact in projection.simulator_alignment.link_world_poses),
+                    tuple(fact.link_id for fact in projection.planning_alignment.link_world_poses),
                     projection.robot_root,
                     collision_policy=CollisionPolicy(),
                 ),
-                projection.simulator_alignment,
+                projection.planning_alignment,
             )
             if isinstance(facts, SolverErr):
                 raise PluginContractError(f"Mission cuRobo attachment synchronization failed: {facts.error.message}")
@@ -5050,7 +5050,7 @@ class MissionPlugin:
                 )
                 sample = AlignmentSample(
                     f"{planning.capture_id}:{profile}:{ordinal:08d}:{attempt:04d}",
-                    projection.simulator_alignment,
+                    projection.planning_alignment,
                     curobo_facts,
                 )
                 report, render = await self._run_retained_thread(
@@ -5925,40 +5925,20 @@ class MissionPlugin:
     ) -> tuple[float, ...]:
         """Express one physical joint row in the capture-local CuRobo base frame."""
 
-        if len(physical_positions) < 3 or any(not math.isfinite(value) for value in (*anchor, *physical_positions)):
-            raise PluginContractError("CuRobo planar-base projection requires finite x/y/yaw joint rows")
-        anchor_x, anchor_y, anchor_yaw = anchor
-        physical_x, physical_y, physical_yaw = physical_positions[:3]
-        delta_x = physical_x - anchor_x
-        delta_y = physical_y - anchor_y
-        cosine = math.cos(anchor_yaw)
-        sine = math.sin(anchor_yaw)
-        return (
-            cosine * delta_x + sine * delta_y,
-            -sine * delta_x + cosine * delta_y,
-            physical_yaw - anchor_yaw,
-            *physical_positions[3:],
-        )
+        try:
+            return PlanarMapping(anchor).to_local(physical_positions)
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
 
     @staticmethod
     def _curobo_planar_base_to_physical(
         solver_positions: tuple[float, ...],
         anchor: tuple[float, float, float],
     ) -> tuple[float, ...]:
-        """Restore one capture-local CuRobo row to ordinary physical joints."""
-
-        if len(solver_positions) < 3 or any(not math.isfinite(value) for value in (*anchor, *solver_positions)):
-            raise PluginContractError("CuRobo planar-base restoration requires finite x/y/yaw joint rows")
-        anchor_x, anchor_y, anchor_yaw = anchor
-        solver_x, solver_y, solver_yaw = solver_positions[:3]
-        cosine = math.cos(anchor_yaw)
-        sine = math.sin(anchor_yaw)
-        return (
-            anchor_x + cosine * solver_x - sine * solver_y,
-            anchor_y + sine * solver_x + cosine * solver_y,
-            anchor_yaw + solver_yaw,
-            *solver_positions[3:],
-        )
+        try:
+            return PlanarMapping(anchor).to_parent(solver_positions)
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
 
     @staticmethod
     def _curobo_planar_base_derivative_to_solver(
@@ -5967,32 +5947,20 @@ class MissionPlugin:
     ) -> tuple[float, ...] | None:
         if physical_values is None:
             return None
-        if len(physical_values) < 3 or any(not math.isfinite(value) for value in physical_values):
-            raise PluginContractError("CuRobo planar-base derivative projection requires finite joint rows")
-        cosine = math.cos(anchor_yaw)
-        sine = math.sin(anchor_yaw)
-        return (
-            cosine * physical_values[0] + sine * physical_values[1],
-            -sine * physical_values[0] + cosine * physical_values[1],
-            physical_values[2],
-            *physical_values[3:],
-        )
+        try:
+            return PlanarMapping((0.0, 0.0, anchor_yaw)).derivative_to_local(physical_values)
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
 
     @staticmethod
     def _curobo_planar_base_derivative_to_physical(
         solver_values: tuple[float, ...],
         anchor_yaw: float,
     ) -> tuple[float, ...]:
-        if len(solver_values) < 3 or any(not math.isfinite(value) for value in solver_values):
-            raise PluginContractError("CuRobo planar-base derivative restoration requires finite joint rows")
-        cosine = math.cos(anchor_yaw)
-        sine = math.sin(anchor_yaw)
-        return (
-            cosine * solver_values[0] - sine * solver_values[1],
-            sine * solver_values[0] + cosine * solver_values[1],
-            solver_values[2],
-            *solver_values[3:],
-        )
+        try:
+            return PlanarMapping((0.0, 0.0, anchor_yaw)).derivative_to_parent(solver_values)
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
 
     @classmethod
     def _rebase_curobo_planar_base(
@@ -6010,6 +5978,8 @@ class MissionPlugin:
             or source.joint_ids[:3] != carrier_joint_ids
         ):
             raise PluginContractError("CuRobo planar-base rebase requires the exact ordered x/y/yaw prefix")
+        if projection.projected_alignment is not None:
+            raise PluginContractError("CuRobo planar-base rebase requires an unprojected physical capture")
         anchor = cast(tuple[float, float, float], physical_start.position[:3])
         normalized_position = cls._curobo_planar_base_to_solver(physical_start.position, anchor)
         normalized_velocity = cls._curobo_planar_base_derivative_to_solver(
@@ -6058,7 +6028,7 @@ class MissionPlugin:
         rebased_projection = replace(
             projection,
             robot_root=rebased_root,
-            simulator_alignment=alignment,
+            projected_alignment=alignment,
         )
         normalized_start = JointState(
             robot_id=physical_start.robot_id,
@@ -6374,13 +6344,12 @@ class MissionPlugin:
                     "ordered (x, y, yaw) SI prefix"
                 )
             yaw_values = tuple(waypoint[2] for waypoint in trajectory.position)
-            if abs(yaw_values[-1] - yaw_values[0]) > math.pi + tolerance or any(
-                abs(current - previous) > math.pi + tolerance for previous, current in pairwise(yaw_values)
-            ):
+            try:
+                validate_unwound_yaw_path(yaw_values, tolerance=tolerance)
+            except ValueError as error:
                 raise PluginContractError(
-                    f"Mission arm solver {solver_profile!r} planned-carrier yaw crosses an unauthenticated "
-                    "periodic branch or complete turn"
-                )
+                    f"Mission arm solver {solver_profile!r} planned-carrier {error}"
+                ) from error
 
     @staticmethod
     def _planned_carrier_trajectory_sha256(
@@ -6649,11 +6618,11 @@ class MissionPlugin:
             solver_profile,
             FkRequest(
                 request.start_state,
-                tuple(fact.link_id for fact in projection.simulator_alignment.link_world_poses),
+                tuple(fact.link_id for fact in projection.planning_alignment.link_world_poses),
                 projection.robot_root,
                 collision_policy=request.collision_policy,
             ),
-            projection.simulator_alignment,
+            projection.planning_alignment,
         )
         if isinstance(facts, SolverErr):
             raise PluginContractError(f"Mission arm alignment capture failed: {facts.error.message}")
@@ -9508,21 +9477,13 @@ class MissionPlugin:
             )
         if any(not math.isfinite(value) for value in (world_x, world_y, world_yaw)):
             raise PluginContractError("Mission navigation pose must contain finite world coordinates")
-        delta_world_x = world_x - target.spawn_xyz_m[0]
-        delta_world_y = world_y - target.spawn_xyz_m[1]
-        cosine = math.cos(target.spawn_yaw)
-        sine = math.sin(target.spawn_yaw)
-        delta_joint_x = cosine * delta_world_x + sine * delta_world_y
-        delta_joint_y = -sine * delta_world_x + cosine * delta_world_y
-        target_yaw = math.atan2(
-            math.sin(world_yaw - target.spawn_yaw),
-            math.cos(world_yaw - target.spawn_yaw),
-        )
-        return (
-            delta_joint_x,
-            delta_joint_y,
-            target_yaw,
-        )
+        try:
+            positions = PlanarMapping((*target.spawn_xyz_m[:2], target.spawn_yaw)).to_local(
+                (world_x, world_y, world_yaw),
+            )
+            return (*positions[:2], principal_yaw(positions[2]))
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
 
     @staticmethod
     def _continuous_navigation_joint_positions(
@@ -9533,16 +9494,11 @@ class MissionPlugin:
 
         if len(current_positions) != 3 or any(len(positions) != 3 for positions in wrapped_positions):
             raise PluginContractError("Mission planned navigation positions must contain exact SE(2) samples")
-        previous_yaw = current_positions[2]
-        continuous: list[tuple[float, ...]] = []
-        for x_position, y_position, wrapped_yaw in wrapped_positions:
-            yaw_delta = math.atan2(
-                math.sin(wrapped_yaw - previous_yaw),
-                math.cos(wrapped_yaw - previous_yaw),
-            )
-            previous_yaw += yaw_delta
-            continuous.append((x_position, y_position, previous_yaw))
-        return tuple(continuous)
+        try:
+            yaws = lift_yaw_path(current_positions[2], tuple(row[2] for row in wrapped_positions))
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
+        return tuple((row[0], row[1], yaw) for row, yaw in zip(wrapped_positions, yaws, strict=True))
 
     @staticmethod
     def _navigation_trajectory_segments(
@@ -9625,16 +9581,11 @@ class MissionPlugin:
             raise PluginContractError(
                 f"Mission navigation target {target.actor!r}/{target.group!r} has an invalid embedded-base state"
             )
-        joint_x, joint_y, joint_yaw = positions
-        cosine = math.cos(target.spawn_yaw)
-        sine = math.sin(target.spawn_yaw)
-        world_x = target.spawn_xyz_m[0] + cosine * joint_x - sine * joint_y
-        world_y = target.spawn_xyz_m[1] + sine * joint_x + cosine * joint_y
-        world_yaw = math.atan2(
-            math.sin(target.spawn_yaw + joint_yaw),
-            math.cos(target.spawn_yaw + joint_yaw),
-        )
-        return world_x, world_y, world_yaw
+        try:
+            world = PlanarMapping((*target.spawn_xyz_m[:2], target.spawn_yaw)).to_parent(positions)
+            return world[0], world[1], principal_yaw(world[2])
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
 
     @staticmethod
     def _joint_space(descriptor: ControlTargetDescriptor) -> ControlCommandSpaceDescriptor:
