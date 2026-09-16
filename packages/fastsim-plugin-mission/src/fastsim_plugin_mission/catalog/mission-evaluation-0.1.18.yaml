@@ -1,0 +1,40 @@
+schema: fastsim-component/2
+id: plugin://fastsim/mission-evaluation
+version: 0.1.18
+kind: plugin
+capabilities: []
+defaults: {}
+semantics:
+  plugin:
+    role: data_consumer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.18
+      entry_point: fastsim.mission-evaluation
+      value: fastsim_plugin_mission.factory:evaluation_plugin_factory
+    scenario_inputs:
+      scene: required
+      behavior: required
+      evaluation: optional
+    services:
+      required: [event.publish, run.lifecycle, scenario.read, scene.query]
+      optional: [observations]
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+config_schema:
+  type: object
+  properties:
+    blueprint:
+      type: object
+      properties:
+        inputs: {type: object}
+        require_evaluation_pass: {type: boolean}
+        control_enabled: {type: boolean}
+        artifact_directory: {type: string}
+      additionalProperties: false
+  additionalProperties: false
+variants:
+  "*": {}
