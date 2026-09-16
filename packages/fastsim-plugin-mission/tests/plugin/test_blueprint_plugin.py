@@ -13,7 +13,7 @@ from fastsim.api.scene import (
     SCENE_QUERY_SERVICE_ID,
 )
 from fastsim.api.services import ControlAxisDescriptor
-from fastsim.control import ChunkStatus, ControlSessionError
+from fastsim.control import ChunkResult, ChunkStatus, ControlSessionError, TrackResult
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices, PluginServiceUnavailableError
 from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
@@ -80,6 +80,7 @@ class _FailedCapturedControl:
         self.control = self
         self.captures = []
         self.control_calls = 0
+        self.motion_contracts = []
         self.close_calls = 0
         self.closed = False
 
@@ -101,6 +102,7 @@ class _FailedCapturedControl:
     async def joints(self, _path, *, source, **_kwargs):
         assert not source.closed
         self.control_calls += 1
+        self.motion_contracts.append(_kwargs.get("motion_contract", "tree-planned"))
         if self.error is not None:
             raise self.error
         return ControlResult(
@@ -111,6 +113,24 @@ class _FailedCapturedControl:
     async def close(self):
         self.close_calls += 1
         self.closed = True
+
+
+@pytest.mark.parametrize("detail", ["chunk observation is stale", "", None])
+def test_captured_control_error_retains_terminal_diagnostic(detail):
+    terminal = ChunkResult(
+        chunk_id="close", session_id="mission", status=ChunkStatus.REJECTED,
+        accepted_sequence=None, accepted_tick=None, started_tick=None, finished_tick=None,
+        planned_frames=2, applied_batches=0, applied_frames=0,
+        track_results=(TrackResult("gripper", 2, 0, 0, None),), final_observation=None,
+        reason_code="control.validation_rejected", diagnostics={"message": detail},
+    )
+    result = ControlResult(
+        False, PluginControlStatus.CONTROL_REJECTED, "control refused", "close", (),
+        RawControlResult("fastsim-plugin-control-raw/1", None, terminal),
+    )
+    error = mission_module._CapturedControlError.from_result(result, result.message)
+    assert error.code == "CONTROL_REJECTED"
+    assert str(error) == (f"control refused; control diagnostic: {detail}" if detail else "control refused")
 
 
 @pytest.mark.parametrize("status", [PluginControlStatus.CAPTURE_STALE, PluginControlStatus.CONTROL_REJECTED])
@@ -130,6 +150,7 @@ def test_public_captured_failure_reaches_blueprint_with_its_exact_code(tmp_path,
             mission_module._CAPTURE_STALE_RETRY_LIMIT + 1 if status is PluginControlStatus.CAPTURE_STALE else 1
         )
         assert client.control_calls == expected_attempts * per_attempt
+        assert set(client.motion_contracts) == {"physical-joints"}
         assert len(client.captures) == client.control_calls
         assert all(capture.closed and capture.close_calls == 1 for capture in client.captures)
         records = harness.plugin._blueprint.snapshot()["nodes"]
@@ -245,6 +266,7 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
             )
         assert caught.value.code == code
         assert client.control_calls == solver.plan_calls == solver.context_calls == control_calls
+        assert set(client.motion_contracts) == {"tree-planned"}
         assert all(capture.closed and capture.close_calls == 1 for capture in client.captures)
         assert harness.plugin.world_capture_evidence == ()
         await harness.plugin.close()

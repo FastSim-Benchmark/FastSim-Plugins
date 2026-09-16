@@ -1,5 +1,15 @@
 # FastSim Mission
 
+Captured control failures retain the terminal control diagnostic message, when available,
+alongside the original failure code so rejected commands can be diagnosed.
+
+Mission 0.1.20 requires FastSim >=0.1.0a42. Unprofiled joint and navigation targets
+use `motion_contract="physical-joints"` through the existing captured-control
+transaction. Solver trajectories retain the default `tree-planned` contract and
+its closure locks. Selection depends on motion semantics, never joint names or
+robot types. Revalidation, limits, cancellation, convergence and postprocessing
+remain active; physical execution does not imply collision planning.
+
 Motion joint freedom and captured holds follow the [shared policy](docs/reference/motion-joint-policy.md).
 
 Physical joint holds are independent of reduced numerical coordinates; see the [joint hold interface](docs/interfaces/joint-holds.md).
@@ -1013,4 +1023,4 @@ Partial terminal joint goals, explicit free joints, and bounded joint sampling a
 
 ## Closed-loop grippers with tree-only arm planners
 
-Requires FastSim >=0.1.0a41. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.
+Requires FastSim >=0.1.0a42. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.

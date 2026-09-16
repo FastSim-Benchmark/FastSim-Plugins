@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-mission"
-version = "0.1.19"
+version = "0.1.20"
 description = "FastSim Mission Task execution plugin"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = "LicenseRef-Pending"
 authors = [{ name = "Hofee", email = "lexhofee@gmail.com" }]
 dependencies = [
-  "fastsim>=0.1.0a41,<0.2",
+  "fastsim>=0.1.0a42,<0.2",
   "fastsim-control-producer-kit>=0.2.8,<0.3",
   "PyYAML>=6.0,<7",
 ]

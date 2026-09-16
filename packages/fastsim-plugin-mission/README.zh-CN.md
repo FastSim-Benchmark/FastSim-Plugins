@@ -1,5 +1,13 @@
 # FastSim Mission
 
+基于采集状态执行控制失败时，如终态结果包含控制诊断消息，Mission 会将其与原失败码
+一同保留，便于定位指令被拒绝的原因。
+
+Mission 0.1.20 要求 FastSim >=0.1.0a42。无求解器的关节及导航目标通过原有采集控制事务
+显式使用 `motion_contract="physical-joints"`；求解器轨迹保持默认的 `tree-planned`
+契约及闭环锁定。选择依据是运动语义，不识别关节名称或机器人类型。重验证、限位、取消、
+收敛和执行后检查继续启用；物理执行不代表已经过碰撞规划。
+
 所有 Motion 的关节自由度和当前值保持遵循[统一规则](docs/reference/motion-joint-policy.zh-CN.md)。
 
 物理关节保持状态与裁剪后的数值坐标分离，见[通用关节保持接口](docs/interfaces/joint-holds.zh-CN.md)。
@@ -836,4 +844,4 @@ python -m build
 
 ## 树形手臂规划器与闭环夹爪
 
-要求 FastSim >=0.1.0a41。使用 profile 的手臂规划从 `scene_catalog.point_closures` 按目标实体选取闭环，并取各约束 `coupled_joint_ids` 的并集，拒绝独立移动这些轴。cuRobo 捕获路径还要求所有耦合轴都进入从现场捕获的关节锁定集合，随后才绑定模型。闭环夹爪仅驱动实际执行器，其余连杆保持被动；改变开口使用单独的直接夹爪动作。这支持夹爪保持姿态时的手臂规划，不代表支持同时规划非线性夹爪运动。
+要求 FastSim >=0.1.0a42。使用 profile 的手臂规划从 `scene_catalog.point_closures` 按目标实体选取闭环，并取各约束 `coupled_joint_ids` 的并集，拒绝独立移动这些轴。cuRobo 捕获路径还要求所有耦合轴都进入从现场捕获的关节锁定集合，随后才绑定模型。闭环夹爪仅驱动实际执行器，其余连杆保持被动；改变开口使用单独的直接夹爪动作。这支持夹爪保持姿态时的手臂规划，不代表支持同时规划非线性夹爪运动。

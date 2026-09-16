@@ -123,7 +123,7 @@ The `/1` sections below document the supported legacy contract only. New SVN
 configuration uses the `/2` contract above.
 
 
-Mission 0.1.19 accepts three inputs for each named solver selection:
+Mission 0.1.20 accepts three inputs for each named solver selection:
 
 ```yaml
 solvers:

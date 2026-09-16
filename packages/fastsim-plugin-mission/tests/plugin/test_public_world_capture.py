@@ -179,10 +179,12 @@ class _ControlClient:
         *,
         source,
         dt,
+        motion_contract,
         expected_motion_entities=(),
         wait_until_settled=False,
         timeout=None,
     ):
+        assert motion_contract == "physical-joints"
         index = len(self.owner.paths) + 1
         self.owner.events.append(f"control-{index}-start")
         self.owner.paths.append(tuple(tuple(row) for row in path))
@@ -223,6 +225,7 @@ class _ControlClient:
                     status=ChunkStatus.SUCCEEDED,
                     reason_code="control.controller_converged",
                     final_observation=final_observation,
+                    diagnostics={},
                 )
             ),
         )

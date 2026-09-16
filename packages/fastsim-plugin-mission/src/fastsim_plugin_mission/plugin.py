@@ -537,6 +537,11 @@ class _CapturedControlError(PluginContractError):
             code = "CONTROL_SETTLEMENT_UNKNOWN"
         else:
             code = result.status.value if isinstance(result.status, PluginControlStatus) else "MOTION_EXECUTION_FAILED"
+        terminal = result.raw.terminal
+        if terminal is not None:
+            detail = terminal.diagnostics.get("message")
+            if isinstance(detail, str) and detail:
+                message = f"{message}; control diagnostic: {detail}"
         return cls(code, message)
 
 
@@ -3854,6 +3859,7 @@ class MissionPlugin:
                     path,
                     source=source,
                     dt=dt,
+                    motion_contract="physical-joints",
                     expected_motion_entities=(target.entity_id,),
                     wait_until_settled=True,
                     timeout=self._motion_timeout_s,

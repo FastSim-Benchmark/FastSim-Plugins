@@ -417,6 +417,7 @@ class _NavigationControlClient:
         *,
         source,
         dt,
+        motion_contract="tree-planned",
         expected_motion_entities=(),
         wait_until_settled=False,
         timeout=None,
