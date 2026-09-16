@@ -53,7 +53,7 @@ components:
         sha256: 89c4c8c16d099b0ffeb004f70cf966bdf6df0cb0f4c6c1e3de89cea91632ce3f
       0.1.18:
         manifest: mission.yaml
-        sha256: cba6d0afa786234e1ad7bd7b582f568a7f4814cfe67b177c1ed1155223865c34
+        sha256: f4b9656ec965dc9f89aec31e2f78bd9b68d77f8def9139fe6195270d45f13d0d
   plugin://fastsim/mission-evaluation:
     stable: 0.1.18
     releases:

@@ -46,7 +46,7 @@ class RecipeStep:
 class DefinitionValidationContext:
     """Optional robot capability facts used by semantic validation."""
 
-    arm_joint_names: Mapping[tuple[str, str], frozenset[str]]
+    motion_joint_names: Mapping[tuple[str, str], frozenset[str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +72,6 @@ class ActionDefinition:
             )
         if action.type is not ActionType.CUSTOM:
             self._validate_recipe(action, path)
-            self._validate_arm_consistency(action, path, context)
         self._validate_pose_bindings(action, path)
         self._validate_joint_capability(action, path, context)
 
@@ -272,55 +271,6 @@ class ActionDefinition:
             )
 
     @staticmethod
-    def _validate_arm_consistency(
-        action: ActionConfig,
-        path: str,
-        context: DefinitionValidationContext | None,
-    ) -> None:
-        arm_motions = tuple(
-            motion
-            for motion in action.motion_list
-            if isinstance(motion, (PoseMotion, RevoluteDoorMotion, JointMotion))
-        )
-        pose_motions = tuple(
-            motion for motion in arm_motions if isinstance(motion, PoseMotion)
-        )
-        pose_arms = {motion.arm for motion in pose_motions}
-        if len(pose_arms) > 1:
-            raise ConfigurationError(
-                f"{path}.motions",
-                "all kinematic PoseMotions in one Action must use one arm; "
-                f"got {sorted(pose_arms)}",
-            )
-
-        grasp = next(
-            (
-                motion
-                for motion in pose_motions
-                if motion.name == "grasp"
-            ),
-            None,
-        )
-        reference_arm = (
-            grasp.arm
-            if grasp is not None
-            else next(iter(pose_arms), arm_motions[0].arm if arm_motions else None)
-        )
-        inconsistent = {
-            motion.arm
-            for motion in arm_motions
-            if motion.arm != reference_arm
-            and not (isinstance(motion, JointMotion) and motion.name in {"close", "open", "prepare", "partial_open"})
-        }
-        if inconsistent:
-            arms = sorted({motion.arm for motion in arm_motions})
-            raise ConfigurationError(
-                f"{path}.motions",
-                "all arm-bearing Motions in one Action must use one arm; "
-                f"got {arms}",
-            )
-
-    @staticmethod
     def _validate_pose_bindings(action: ActionConfig, path: str) -> None:
         special = action.special
         motion_by_name = {motion.name: motion for motion in action.motion_list}
@@ -354,28 +304,27 @@ class ActionDefinition:
             return
         if context is None:
             return
-        key = (action.robot, motion.arm)
-        expected = context.arm_joint_names.get(key)
+        key = (action.robot, motion.name)
+        expected = context.motion_joint_names.get(key)
         if expected is None:
             raise ConfigurationError(
-                f"{path}.motions.{motion.name}.arm",
-                f"no arm joint capability is available for robot={action.robot!r}, "
-                f"arm={motion.arm!r}",
+                f"{path}.motions.{motion.name}.robot",
+                f"no joint capability is available for robot={action.robot!r}, "
+                f"motion={motion.name!r}",
             )
-        actual = set(motion.joints)
-        if self.complete_joint_target and actual != set(expected):
-            missing = sorted(set(expected) - actual)
+        # Omitted coordinates are resolved from one capture by the shared
+        # joint policy. Capability admission validates names, not completeness
+        # of the authored fixed targets; samples and free axes are valid goals.
+        actual = set(motion.joints) | set(motion.free_joints)
+        if motion.goalset is not None:
+            actual.update(motion.goalset.samples)
+            for candidate in motion.goalset.candidates:
+                actual.update(candidate)
+        if not actual.issubset(expected):
             extra = sorted(actual - set(expected))
             raise ConfigurationError(
                 f"{path}.motions.{motion.name}.joints",
-                f"move_to_joint_state requires the complete arm joint set; "
-                f"missing={missing}, extra={extra}",
-            )
-        if self.partial_joint_target and not actual.issubset(expected):
-            extra = sorted(actual - set(expected))
-            raise ConfigurationError(
-                f"{path}.motions.{motion.name}.joints",
-                f"restore_joint_state contains unknown arm joints: {extra}",
+                f"{action.type.value} contains unknown joints: {extra}",
             )
 
 

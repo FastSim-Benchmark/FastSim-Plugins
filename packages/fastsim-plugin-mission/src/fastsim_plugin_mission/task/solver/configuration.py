@@ -5,12 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import fields
 
-from fastsim_plugin_mission.robot_configuration import compile_solver_assets
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.solver.models import (
     TaskSolverBackend,
     TaskSolverConfiguration,
     TaskSolverRole,
+)
+from fastsim_plugin_mission.task.solver.robot_models import (
+    compile_fixed_model,
+    decode_numeric_profile,
+    decode_robot_models,
+    navigation_limits,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.config import CuroboConfig
 from fastsim_plugin_mission.task.unisolver.backends.fastsim_navigation.config import (
@@ -67,7 +72,7 @@ def _backend_config(backend: str, value: object, path: str) -> object:
         raise ConfigurationError(path, f"unsupported backend {backend!r}; expected one of: {supported}")
     allowed = frozenset(field.name for field in fields(config_type))
     required = {
-        "wholebody_qp": frozenset({"urdf_path", "tool_frame", "reference_link"}),
+        "wholebody_qp": frozenset({"urdf_path", "tool_frame"}),
         "curobo": frozenset({"robot_config"}),
         "fastsim_navigation": frozenset(),
         "lula": frozenset(
@@ -81,52 +86,35 @@ def _backend_config(backend: str, value: object, path: str) -> object:
         raise ConfigurationError(path, str(error)) from error
 
 
-def decode_solver_configuration(value: object) -> TaskSolverConfiguration:
-    """Decode ``plugins.<instance>.config.solvers`` into Task-owned values."""
-
-    mapping = _mapping(value, "solvers")
-    solvers: list[TaskSolverBackend] = []
-    for key, raw_solver in mapping.items():
+def decode_solver_configuration(value: object, *, robots: object = None) -> TaskSolverConfiguration:
+    """Bind solver selections to one complete robot model and numeric profiles."""
+    models = decode_robot_models({} if robots is None else robots)
+    solvers = []
+    shared: dict[tuple[str, str], object] = {}
+    for key, raw in _mapping(value, "solvers").items():
         path = f"solvers.{key}"
-        compiled = None
-        if isinstance(raw_solver, Mapping) and set(raw_solver) & {"robot", "solver", "profile"}:
-            compiled = compile_solver_assets(raw_solver)
-            raw_solver = {"backend": compiled.backend, "role": compiled.role, "config": compiled.config}
-        solver = _closed_mapping(
-            raw_solver,
-            path,
-            allowed=frozenset({"backend", "role", "config"}),
-            required=frozenset({"backend", "role", "config"}),
-        )
-        backend = _string(solver["backend"], f"{path}.backend").lower()
-        role_text = _string(solver["role"], f"{path}.role").lower()
-        try:
-            role = TaskSolverRole(role_text)
-        except ValueError as error:
+        fields = _closed_mapping(raw, path, allowed=frozenset({"robot", "solver", "motion"}),
+                                 required=frozenset({"robot", "solver", "motion"}))
+        robot_name = _string(fields["robot"], f"{path}.robot")
+        if robot_name not in models:
+            raise ConfigurationError(f"{path}.robot", "select a robot declared in Mission config.robots")
+        model = models[robot_name]
+        compiled = compile_fixed_model(model, fields["solver"])
+        config = _backend_config(compiled.backend, compiled.config, f"{path}.solver")
+        model_key = (robot_name, compiled.backend)
+        previous = shared.setdefault(model_key, config)
+        if previous != config:
             raise ConfigurationError(
-                f"{path}.role", "expected 'arm', 'wholebody' or 'navigation'"
-            ) from error
-        if backend == "fastsim_navigation" and role is not TaskSolverRole.NAVIGATION:
-            raise ConfigurationError(
-                f"{path}.role", "fastsim_navigation requires role 'navigation'"
+                path, "one robot/backend requires one construction config; motion settings belong in motion"
             )
-        if backend in {"curobo", "lula"} and role is not TaskSolverRole.ARM:
-            raise ConfigurationError(
-                f"{path}.role", f"{backend} requires role 'arm'"
-            )
-        if (backend == "wholebody_qp") != (role is TaskSolverRole.WHOLEBODY):
-            raise ConfigurationError(f"{path}.role", "wholebody_qp requires role 'wholebody'")
-        solvers.append(
-            TaskSolverBackend(
-                key=key,
-                backend=backend,
-                role=role,
-                config=_backend_config(backend, solver["config"], f"{path}.config"),
-                robot_key=None if compiled is None else compiled.robot_key,
-                trajectory_limits=None if compiled is None else compiled.trajectory_limits,
-            )
-        )
-    return TaskSolverConfiguration(solvers=tuple(solvers), profiles=())
+        motion = decode_numeric_profile(fields["motion"], model, compiled.backend)
+        solvers.append(TaskSolverBackend(
+            key=key, backend=compiled.backend, role=TaskSolverRole(compiled.role), config=previous,
+            robot_key=compiled.robot_key, robot_reference_link=compiled.robot_reference_link,
+            trajectory_limits=navigation_limits(model, motion) if compiled.backend == "fastsim_navigation" else None,
+            robot_model=model, motion=motion,
+        ))
+    return TaskSolverConfiguration(solvers=tuple(solvers), profiles=(), robots=models)
 
 
 __all__ = ["decode_solver_configuration"]

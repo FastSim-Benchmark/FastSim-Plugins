@@ -97,121 +97,44 @@ config_schema:
                 stationary_velocity_tolerance: {type: number, minimum: 0}
               additionalProperties: false
         additionalProperties: false
+    robots:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          model: {}
+          tool_frames:
+            type: array
+            minItems: 1
+            items:
+              type: string
+          limits:
+            type: object
+            properties:
+              acceleration: {}
+              jerk: {}
+            required: [acceleration, jerk]
+            additionalProperties: false
+        required:
+        - model
+        - tool_frames
+        - limits
+        additionalProperties: false
     solvers:
       type: object
       additionalProperties:
         type: object
         properties:
-          robot: {}
+          robot:
+            type: string
           solver: {}
-          profile: {}
-          backend:
-            type: string
-            enum: [curobo, fastsim_navigation, lula, wholebody_qp]
-          role:
-            type: string
-            enum: [arm, navigation, wholebody]
-          config:
-            type: object
-            properties:
-              robot_config: {type: string}
-              device: {type: string, enum: [cpu, cuda]}
-              interpolation_dt: {type: number, exclusiveMinimum: 0}
-              collision_activation_distance: {type: number, exclusiveMinimum: 0}
-              use_cuda_graph: {type: boolean}
-              warmup: {type: boolean}
-              warmup_js_trajopt: {type: boolean}
-              warmup_graph: {type: boolean}
-              seed: {type: integer}
-              ik_num_seeds: {type: integer, minimum: 1}
-              motion_plan_max_attempts: {type: integer, minimum: 1}
-              collision_cache:
-                type: object
-                additionalProperties: {type: integer, minimum: 0}
-              locked_joints:
-                type: object
-                additionalProperties: {type: number}
-              joint_velocity_limits:
-                type: object
-                additionalProperties: {type: number, exclusiveMinimum: 0}
-              collision_exclusion_objects:
-                type: array
-                items: {type: string}
-              world_filter_radius: {type: number, minimum: 0}
-              world_filter_link: {type: string}
-              attached_object_sphere_budget: {type: integer, minimum: 1}
-              attached_object_sphere_radius: {type: number, exclusiveMinimum: 0}
-              mpc_use_mppi: {type: boolean}
-              mpc_use_lbfgs: {type: boolean}
-              mpc_collision_activation_distance: {type: number, exclusiveMinimum: 0}
-              mpc_step_max_attempts: {type: integer, minimum: 1}
-              publish_model_descriptor: {type: boolean}
-              robot_description_path: {type: string}
-              urdf_path: {type: string}
-              end_effector_frame: {type: string}
-              robot_root_frame: {type: string}
-              meters_per_stage_unit: {type: number, exclusiveMinimum: 0}
-              position_tolerance: {type: number, minimum: 0}
-              orientation_tolerance: {type: number, minimum: 0}
-              cspace_velocity_limits:
-                type: array
-                minItems: 1
-                maxItems: 256
-                items: {type: number, exclusiveMinimum: 0}
-              cspace_acceleration_limits:
-                type: array
-                minItems: 1
-                maxItems: 256
-                items: {type: number, exclusiveMinimum: 0}
-              cspace_jerk_limits:
-                type: array
-                minItems: 1
-                maxItems: 256
-                items: {type: number, exclusiveMinimum: 0}
-              min_time_span: {type: number, exclusiveMinimum: 0}
-              max_trajectory_waypoints: {type: integer, minimum: 2, maximum: 4096}
-              tool_frame: {type: string}
-              reference_link: {type: string}
-              dt: {type: number, exclusiveMinimum: 0}
-              safe_distance: {type: number, exclusiveMinimum: 0}
-              activation_distance: {type: number, exclusiveMinimum: 0}
-              max_iterations: {type: integer, minimum: 1}
-              joint_motion: {type: object, additionalProperties: {type: object, additionalProperties: {type: number}}}
-              held_joints: {type: array, items: {type: string}}
-              held_joint_targets: {type: object, additionalProperties: {type: number}}
-              excluded_frame_pairs: {type: array, items: {type: array, items: {type: string}}}
-              allowed_static_contacts: {type: object, additionalProperties: {type: array, items: {type: string}}}
-              max_tracking_error_si: {type: number, exclusiveMinimum: 0}
-              alignment_tolerance_m: {type: number, exclusiveMinimum: 0}
-              alignment_tolerance_rad: {type: number, exclusiveMinimum: 0}
-              minimum_turning_radius: {type: number, minimum: 0}
-              allow_in_place_rotation: {type: boolean}
-              allow_reverse: {type: boolean}
-              angle_bins: {type: integer, minimum: 8}
-              yaw_tolerance: {type: number, minimum: 0}
-              collision_check_step: {type: number, exclusiveMinimum: 0}
-              path_output_spacing: {type: number, exclusiveMinimum: 0}
-              cost_penalty: {type: number, minimum: 0}
-              non_straight_penalty: {type: number, minimum: 0}
-              reverse_penalty: {type: number, minimum: 0}
-              direction_switch_penalty: {type: number, minimum: 0}
-              steering_change_penalty: {type: number, minimum: 0}
-              retrospective_penalty: {type: number, minimum: 0}
-              max_expanded_nodes: {type: integer, minimum: 1}
-              max_planning_time_seconds: {type: number, exclusiveMinimum: 0}
-              terminal_check_interval: {type: integer, minimum: 1}
-              allow_unknown: {type: boolean}
-              cache_obstacle_heuristic: {type: boolean}
-              analytic_expansion_ratio: {type: number, exclusiveMinimum: 0}
-              analytic_expansion_max_length: {type: number, exclusiveMinimum: 0}
-              analytic_expansion_max_cost: {type: integer, minimum: 0, maximum: 255}
-              smooth_path: {type: boolean}
-              smoother_max_iterations: {type: integer, minimum: 1}
-              smoother_weight_data: {type: number, minimum: 0}
-              smoother_weight_smooth: {type: number, minimum: 0}
-              smoother_tolerance: {type: number, exclusiveMinimum: 0}
-            additionalProperties: false
+          motion: {}
+        required:
+        - robot
+        - solver
+        - motion
         additionalProperties: false
+    debug_draw: {type: boolean}
     world_capture:
       type: object
       properties:

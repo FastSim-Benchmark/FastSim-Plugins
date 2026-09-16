@@ -191,7 +191,7 @@ FK poses returned by cuRobo are transformed back with
 no spatial transform.
 
 The configured `world_filter_radius` uses the coherent simulation capture's
-world pose for `world_filter_link` as its centre when set, otherwise the cuRobo
+world pose for `robot.reference_link` as its centre when set, otherwise the cuRobo
 solver root. It never derives this centre from the potentially rebased CuRobo
 joint state.
 Primitive bounds and a triangle mesh's static `bounding_radius` are tested

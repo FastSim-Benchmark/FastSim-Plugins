@@ -1,6 +1,6 @@
 # Mission Blueprint authoring examples
 
-`minimal-actions.yaml` demonstrates a pose-only pick with reusable `actors` bindings. See [the configuration guide](../../docs/reference/actions.md).
+`minimal-actions.yaml` demonstrates a pick with explicit `robot`, `solver_profile`, `ee` and gripper joint targets. See [the configuration guide](../../docs/reference/actions.md).
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 

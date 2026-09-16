@@ -137,7 +137,7 @@ def test_read_only_manifest_rejects_authoring_that_requests_control_services(tmp
 def test_mission_disk_checkpoint_defaults_off_but_graph_checkpoint_service_is_available(tmp_path, config, entry):
     task = None if entry == "blueprint" else [{
         "name": "place", "type": "grasp", "robot": "arm", "motions": {
-            "move": {"kind": "joints", "arm": "arm", "joints": {"joint1": 0.0}},
+            "move": {"kind": "joints", "robot": "robot", "joints": {"joint1": 0.0}},
         },
     }]
     path, _ = _project(tmp_path, manifest_name="mission.yaml", config=config, task=task)

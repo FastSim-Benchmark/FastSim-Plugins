@@ -52,6 +52,7 @@ from fastsim_plugin_mission.task.unisolver.core.models import (
     RobotStateUpdateErrorCode,
     Transform,
 )
+from fastsim_plugin_mission.task.unisolver.core.motion import MotionConfiguration
 from fastsim_plugin_mission.task.unisolver.core.protocols import CollisionWorldConsumer, RobotRootConsumer
 from fastsim_plugin_mission.task.unisolver.core.registry import BackendRegistry, registry
 from fastsim_plugin_mission.task.unisolver.core.result import Err, Ok, Result
@@ -87,6 +88,7 @@ __all__ = [
     "JointCommand",
     "JointState",
     "LinkPoseUpdate",
+    "MotionConfiguration",
     "ObjectPoseUpdate",
     "Ok",
     "Pose",

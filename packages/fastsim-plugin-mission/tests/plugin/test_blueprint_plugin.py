@@ -19,18 +19,18 @@ from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginSer
 from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
 from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 from fastsim_plugin_mission_test_support.scene import JointScene as _JointScene
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 from tools.migrate_actions import convert_actions
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.blueprint.admission import AdmittedBlueprint
 from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
 from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
-from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.plugin import MissionExecutionState, MissionPluginState
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.effects import compile_configured_fluid_effect
 from fastsim_plugin_mission.task.motions.codec import decode_motion_slot
-from fastsim_plugin_mission.task.unisolver import JointTrajectory, MotionPlanResult, PlanStatus
+from fastsim_plugin_mission.task.unisolver import JointState, JointTrajectory, MotionPlanResult, PlanStatus
 from fastsim_plugin_mission.task.unisolver import Ok as SolverOk
 
 from ..evaluation.test_scene import Scene
@@ -58,7 +58,7 @@ def _document(nodes, *, entry="node_entry"):
 
 def _motion(role="arm", group="arm", *, value=0.0, joint="joint1"):
     return action_node(
-        {"kind": "joints", "arm": group, "joints": {joint: value}}, robot=role, action_type="restore_joint_state"
+        {"kind": "joints", "robot": "robot", "joints": {joint: value}}, robot=role, action_type="restore_joint_state"
     )
 
 
@@ -67,7 +67,7 @@ def _action(role="arm", group="arm", *, value=0.0):
         "kind": "action",
         "action": {
             "name": "recipe", "type": "move_to_joint_state", "robot": role,
-            "motions": {"move": {"kind": "joints", "arm": group, "joints": {"joint1": value, "joint2": value}}},
+            "motions": {"move": {"kind": "joints", "robot": "robot", "joints": {"joint1": value, "joint2": value}}},
         },
     }
 
@@ -191,6 +191,9 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
     tmp_path, status, chunk_id, code, control_calls,
 ):
     class Solver:
+        def configure_motion(self, profile, configuration):
+            return SolverOk(None)
+
         def __init__(self):
             self.context_calls = self.plan_calls = 0
 
@@ -206,7 +209,7 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
                 PlanStatus.SUCCESS,
                 JointTrajectory(request.start_state.frame_id, request.start_state.joint_names,
                                 (request.start_state.position, (0.2, 0.2)), dt=0.1),
-                diagnostics={"generator": "LulaTaskSpaceTrajectoryGenerator", "collision_checked": False},
+                diagnostics={"generator": "CapturedKinematics+LulaCSpace", "collision_checked": False},
             ))
 
         def close(self):
@@ -217,8 +220,21 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
         await harness.plugin.prepare(harness.context)
         solver = Solver()
         harness.plugin._solver_session = solver
+        from fastsim_plugin_mission_test_support.solvers import model_fixture
+        model, numeric = model_fixture()
         harness.plugin._solver_configuration = SimpleNamespace(
-            solvers=(SimpleNamespace(key="lula", config=SimpleNamespace(robot_root_frame=None)),),
+            solvers=(
+                SimpleNamespace(
+                    key="lula", robot_reference_link="root", robot_model=model, motion=numeric
+                ),
+            ),
+        )
+        # This test isolates control settlement; full capture validation is exercised separately.
+        harness.plugin._captured_joint_state = lambda _capture, target, names, frame: JointState(
+            target.entity_id, frame, names, (0., 0.), revision=1)
+        harness.plugin._validate_tree_holds = lambda *_args: None
+        harness.plugin._aligned_lula_robot_root = lambda _session, _profile, planning, target, start, _link: (
+            harness.plugin._captured_lula_robot_root(planning, target, start.frame_id, robot_root_frame=None)
         )
         motion = decode_motion_slot("move", {**_pose(), "solver_profile": "lula"}, "$.motion")
         client = _FailedCapturedControl(status, chunk_id=chunk_id)
@@ -446,7 +462,7 @@ def test_prepare_validates_target_union_even_for_an_unselected_branch(tmp_path):
             "first": _motion(), "missing": _motion("other", joint="right_joint"),
         })
         harness = _context(document, tmp_path, include_second=False)
-        with pytest.raises(PluginContractError, match="outside the compiled FastSim grant"):
+        with pytest.raises(PluginContractError, match="no granted control target"):
             await harness.plugin.prepare(harness.context)
         assert harness.control.opens == 0
         assert not harness.session.chunks
@@ -532,8 +548,8 @@ def test_scope_cancellation_drains_its_chunk_before_releasing_resource_without_c
 @pytest.mark.parametrize("kind", ["motion", "coordinated_motion"])
 def test_prepare_rejects_motion_nodes_before_control_opens(tmp_path, mode, kind):
     async def scenario():
-        first = {"kind": "joints", "arm": "arm", "joints": {"joint1": 0.1}}
-        second = {"kind": "joints", "arm": "right" if mode == "groups" else "arm",
+        first = {"kind": "joints", "robot": "robot", "joints": {"joint1": 0.1}}
+        second = {"kind": "joints", "robot": "robot",
                   "joints": {"right_joint": 0.2}}
         node = {"kind": "motion", "robot": "arm", "motion": first} if kind == "motion" else {
             "kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
@@ -723,7 +739,8 @@ def test_resource_claims_overlap_for_alias_groups_of_the_same_physical_joints(tm
         assert isinstance(admitted, AdmittedBlueprint)
         first = set(harness.plugin._blueprint_resources(admitted.for_node((), "first")))
         alias = set(harness.plugin._blueprint_resources(admitted.for_node((), "alias")))
-        assert first & alias == {"joint:robots.arm:joint1", "joint:robots.arm:joint2"}
+        assert first == alias
+        assert {"joint:robots.arm:joint1", "joint:robots.arm:joint2"} <= first
         assert harness.control.opens == 0
         await harness.plugin.close()
 

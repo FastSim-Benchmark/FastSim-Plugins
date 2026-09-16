@@ -36,7 +36,7 @@ _FIELDS = {
     "foreach": {"body", "items", "max_items", "item_type"},
     "subgraph": {"graph", "inputs"},
     "evaluation": {"metric_id"},
-    "action": {"action", "bindings", "actor"},
+    "action": {"action", "bindings"},
     "success": set(),
     "fail": {"code", "message"},
 }
@@ -52,9 +52,10 @@ _REQUIRED = {
 _RESERVED_BINDING_FIELDS = frozenset(
     {
         "robot",
-        "arm",
+        "ee",
         "group",
         "solver_profile",
+        "constraints",
         "kind",
         "type",
         "name",
@@ -180,9 +181,9 @@ def _portable(value: object, path: str, depth: int = 0, budget: list[int] | None
     raise _error("VALUE_INVALID", path, "only portable JSON values are accepted")
 
 
-def _decode_action(value: object, path: str, *, name: str, actor: Mapping[str, object]) -> ActionConfig:
+def _decode_action(value: object, path: str, *, name: str) -> ActionConfig:
     try:
-        return compile_action(value, name=name, actor=actor, path=path)
+        return compile_action(value, name=name, path=path)
     except ConfigurationError as error:
         raise _error("ACTION_INVALID", error.path or path, error.message) from error
 
@@ -278,16 +279,8 @@ class _GraphCompiler:
                 raise _error("VALUE_INVALID", f"{path}.message", "failure message must be text")
         outputs = {"status": "string", "error": "object", "result": "object"}
         action = None
-        actor = None
         if kind == "action":
-            actors = _mapping(self.document.get("actors", {}), f"{self.path}.actors")
-            selected = config.get("actor")
-            if selected is None and len(actors) == 1:
-                selected = next(iter(actors))
-            if not isinstance(selected, str) or selected not in actors:
-                raise _error("ACTOR_REQUIRED", f"{path}.actor", "select one actor declared in task.actors")
-            actor = cast(Mapping[str, object], freeze_value(actors[selected]))
-            action = _decode_action(config["action"], f"{path}.action", name=node_id, actor=actor)
+            action = _decode_action(config["action"], f"{path}.action", name=node_id)
             self.leaves.append(ExecutableLeaf(node_id, self.graph_path, kind, action.robot, action=action))
         elif kind == "evaluation":
             metric_id = _identifier(config["metric_id"], f"{path}.metric_id")
@@ -318,7 +311,6 @@ class _GraphCompiler:
             (),
             MappingProxyType(outputs),
             action=action,
-            actor=actor,
         )
 
     def _children(self, node: BlueprintNode) -> tuple[tuple[str, str], ...]:

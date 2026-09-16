@@ -26,8 +26,19 @@ class LulaConfig:
     max_trajectory_waypoints: int = 4096
     robot_description: Mapping[str, object] | None = None
     capture_lock_joints: tuple[str, ...] = ()
+    joint_weights: Mapping[str, float] | None = None
+    tool_frames: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if self.joint_weights is not None:
+            if self.robot_description is None or self.meters_per_stage_unit != 1.0:
+                raise ValueError("joint_weights require a generated SI robot description")
+            weights = dict(self.joint_weights)
+            if any(not isinstance(name, str) or not name or isinstance(value, bool)
+                   or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0
+                   for name, value in weights.items()):
+                raise ValueError("joint_weights must contain named positive finite preferences")
+            object.__setattr__(self, "joint_weights", weights)
         locks = tuple(self.capture_lock_joints)
         if len(set(locks)) != len(locks) or any(not isinstance(n, str) or not n.strip() for n in locks):
             raise ValueError("capture_lock_joints must contain unique explicit names")
@@ -46,6 +57,11 @@ class LulaConfig:
             raise TypeError("urdf_path must be a path")
         if not isinstance(self.end_effector_frame, str) or not self.end_effector_frame.strip():
             raise ValueError("end_effector_frame must be a non-empty string")
+        tools = tuple(self.tool_frames) or (self.end_effector_frame,)
+        if (len(set(tools)) != len(tools) or self.end_effector_frame not in tools
+                or any(not isinstance(frame, str) or not frame or frame != frame.strip() for frame in tools)):
+            raise ValueError("tool_frames must contain unique exact frames including the default EE")
+        object.__setattr__(self, "tool_frames", tools)
         if self.robot_root_frame is not None:
             if not isinstance(self.robot_root_frame, str) or not self.robot_root_frame.strip():
                 raise ValueError("robot_root_frame must be a non-empty string when provided")

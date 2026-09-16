@@ -1,0 +1,160 @@
+# Fixed robot models and numeric motion requests
+
+[English](fixed-model.md) | [简体中文](fixed-model.zh-CN.md)
+
+The numerical API separates a robot's construction model from each motion's
+limits, captured joint holds and named end-effector goals. Mission configuration
+uses this boundary directly: one robot model, numeric solver selections, and
+robot/solver/EE selectors on Actions and Motions.
+
+## Mission configuration
+
+`plugins.mission.config.robots.<alias>` declares `model` (`fastsim-robot/2`),
+`tool_frames` (native URDF frames), and construction `limits.acceleration` / `jerk`.
+URDF velocity ceilings, independent joints, seeds and weights remain robot facts.
+Each solver entry is `{robot, solver, motion}`: an alias, a `fastsim-solver/1` asset,
+and numeric per-motion settings. `motion.lock_joints` is a name list or
+`{except: [unlocked, ...]}`; `motion.limits` accepts scalars or partial maps using
+model defaults. Bounds cannot exceed construction ceilings. QP accepts velocity
+only. Navigation locks every non-planar coordinate and may specify `stationary_tolerance`.
+
+Actions and Motions select `robot` / `solver_profile`; Cartesian goals select
+`ee`, including QP's primary/secondary position and axial targets. A custom Action
+can forward robot and solver defaults. No actor, arm, layout or model variant is
+a task parameter. Same-robot/backend aliases must have identical construction
+settings. Runtime selection applies captured numerical holds and limits to one
+resident model; all joint branches and tools remain present. Controller groups
+are derived from granted joint coverage. See [configuration](../reference/configuration.md).
+
+## Construction and ownership
+
+`CuroboBackend.from_model(config)`, `LulaBackend.from_model(config)` and
+`WholeBodyQPBackend.from_model(config)` consume one complete robot model. Declare
+the full ordered solver coordinates and all manipulation `tool_frames` once.
+Include explicit mobile-base coordinates when manipulation may move the base.
+The model root must precede those coordinates. URDF branches, collision geometry
+and native allocation capacities do not change when an EE or hold is selected.
+
+For managed ownership, use `UniSolverSession.create(specs, fixed_models=True)`.
+Each `(robot_key, backend_id)` owns exactly one backend within that session.
+Aliases must provide the same model configuration. Conflicting model definitions
+and backends without a fixed-model factory are rejected. Separate robots and
+separate backend types retain separate instances; this is not a process singleton.
+
+The fixed-model factory does not assemble a model from a union of profiles.
+`activate_profile()` is rejected on these backends. Profile factories remain
+available to standalone numerical clients; Mission uses fixed-model factories.
+
+For Lula, supply a generated SI `robot_description`, complete `joint_weights`,
+the full `cspace`, and `tool_frames` including `end_effector_frame`. Fixed-model
+IK uses FastSim Kinematics; one native Lula generator owns time parameterization.
+For QP, supply `tool_frames` including the default `tool_frame`; capture holds
+through the motion API instead of construction `held_joints`.
+
+Lula world alignment uses the observed physical `reference_link` and FK of that
+link at the complete captured joint state. The model root is
+`world_T_reference * inverse(model_T_reference(q))`; base coordinates are never
+added twice or equated with world coordinates. `session.solve_fk(key, request)`
+reuses the prepared backend before the planning context is bound. Missing or
+ambiguous physical references are rejected.
+
+Complete arm models use capture-local X/Y/yaw even when those coordinates
+are held. Numerical holds use the local start values; physical hold evidence
+retains the observed values. Trajectories and derivatives are restored before
+control projection. QP freezes the same planar mapping for the whole Motion,
+then refreshes it at the next Motion. This keeps navigation positions outside a
+local URDF planning window from becoming invalid held model coordinates.
+
+## Motion configuration
+
+```python
+from fastsim_plugin_mission.task.unisolver import MotionConfiguration
+
+motion = MotionConfiguration(
+    velocity_limits={name: 0.1 for name in backend.joint_names},
+    held_positions={"base_x": captured_base_x, "left_joint": captured_left_joint},
+)
+backend.configure_motion(motion)
+```
+
+Names and values must match the model and the caller's coherent state capture.
+`held_positions` captures the desired constant positions once at the motion
+boundary. It does not refresh on each control cycle. Holds remain coordinates
+in all states and trajectories; selecting or releasing a hold never changes
+joint order or reconstructs the model.
+
+Nonempty `velocity_limits`, `acceleration_limits` and `jerk_limits` maps must
+cover every solver coordinate. Limits are positive SI magnitudes no greater
+than the construction limits. Empty maps restore construction limits. Empty
+`held_positions` releases motion holds. Shared joint weights stay in the model;
+speed changes do not redefine that preference metric.
+
+Managed callers use `session.configure_motion(key, motion)` after `prepare()`.
+The session rejects updates during a shared arm solve, and QP rejects them during
+an active numerical execution. Successful updates invalidate prior planning
+captures; bind fresh context before the next managed plan. Native mutation
+failures invalidate the affected backend; validation rejection preserves its
+previous configuration. Calls made directly to native libraries must be serialized
+by their owner.
+
+QP accepts hard position holds and velocity limits. It explicitly rejects hard
+acceleration or jerk requests. Its acceleration smoothing remains a preference.
+
+## Named EE goals
+
+```python
+from fastsim_plugin_mission.task.unisolver.arm import EndEffectorGoal, IkRequest, PosePlanRequest
+
+# Both poses must be satisfied together in one joint configuration.
+goal = EndEffectorGoal({"left_ee": left_pose, "right_ee": right_pose})
+ik = backend.solve_ik(IkRequest((goal,), current_state))
+plan = backend.plan_to_pose(PosePlanRequest(current_state, (goal,)))
+```
+
+Each mapping is one simultaneous goal bundle. The outer `goals` sequence contains
+alternative bundles; every alternative names the same EEs. A solver may not combine
+the left target from one alternative with the right target from another. The
+selected goal index identifies the complete accepted bundle. `BatchIkRequest`
+solves each bundle independently.
+
+All target poses use the state/request reference frame. Unknown EEs, mismatched
+reference frames and empty bundles are rejected. An omitted EE is unconstrained,
+but its collision geometry remains present. Holding its arm joints does not hold
+its world pose when the base or torso moves; use an explicit EE pose for that.
+Existing unnamed `Pose` goals still address the default EE. A cuRobo model with
+multiple EEs requires named goals. Use `FkRequest.link_names` / `FkResult.link_poses`
+to request and identify multiple FK outputs.
+
+QP uses `WholeBodyProblem(q=..., frame_targets={frame: target, ...}, obstacles=...)`.
+Targets are native `SE3` or `AxialGraspTarget` values. `point_tasks` supplies
+orientation-free point targets on other admitted frames. No primary target is
+required. All objectives enter the same QP and collision constraints. Pull/push
+roles, completion criteria and force-control semantics are not part of this API.
+
+## Capabilities and limits
+
+| Backend | Fixed-model behavior |
+| --- | --- |
+| cuRobo | Named single/multiple EE IK and endpoint pose planning; fixed native tool slots, in-place limits, collision checking and CUDA graph reuse |
+| Captured Lula | Joint multi-EE IK and synchronized Cartesian waypoint interpolation; native Lula timing; no collision checking |
+| Native Lula without captured kinematics | Single EE only; simultaneous requests explicitly rejected |
+| WholeBodyQP | Simultaneous pose, axial and point objectives; fixed OSQP workspace; latched joint holds and hard velocity bounds |
+| Navigation | Separate SE(2) model and existing navigation parameter API; no hand EE contract |
+
+Capabilities expose `arm.multi_ee_ik`, `arm.multi_ee_motion_planning` and
+`model.motion_configuration` where supported. Fixed cuRobo models do not expose
+MPC. Its current axis-hold request requires one controlled EE. Payload attachment
+retains the existing single-payload, predeclared-anchor contract; this change does
+not add independent payloads in both hands or change attachment parents at runtime.
+
+Verification uses a branched mobile dual-slider URDF, native cuRobo with CUDA
+graphs, native Lula timing and native QP. It covers EE switching, simultaneous
+goals, held-coordinate preservation, speed updates, collision retention, invalid
+requests and instance identity. This is numerical evidence, not a physical task
+acceptance run.
+
+Mission PoseMotion has one explicit EE and submits all its candidates in one
+native cuRobo goalset. `CuroboConfig.max_goalset` reserves 256 candidates by
+default (valid range 1–256). Standalone multi-EE alternative bundles retain
+ordered bundle attempts because native cuRobo chooses candidates independently
+per tool; mixing targets from different bundles would change that API contract.

@@ -21,7 +21,7 @@ def action(name):
         "name": name,
         "type": "move_to_joint_state",
         "robot": "arm",
-        "motions": {"move": {"kind": "joints", "arm": "arm", "joints": {"joint1": 0.1}}},
+        "motions": {"move": {"kind": "joints", "robot": "robot", "joints": {"joint1": 0.1}}},
     }
 
 
@@ -97,7 +97,7 @@ def test_action_converter_rewrites_core_binding_without_mutating_source():
     original["run"]["bindings"] = [{"path": ["motions", "move", "joints", "joint1"],
                                       "type": "number", "value": 0.3}]
     converted = convert_actions(original)
-    assert converted["run"]["action"] == {"type": "move_to_joint_state", "joints": {"joint1": 0.1}}
+    assert converted["run"]["action"] == {"type": "move_to_joint_state", "robot": "arm", "joints": {"joint1": 0.1}}
     assert converted["run"]["bindings"][0]["path"] == ["joints", "joint1"]
     assert original["run"]["bindings"][0]["path"] == ["motions", "move", "joints", "joint1"]
     assert admit_blueprint(compile_native(converted)).entries[0].unit.motion_list[0].joints == {"joint1": 0.1}

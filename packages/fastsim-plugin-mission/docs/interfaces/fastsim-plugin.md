@@ -57,15 +57,14 @@ behavior:
     action_name:
       kind: action
       action:
-        name: action_name
-        type: grasp
+        type: custom
         robot: binding_role
         motions:
-          close:
-            kind: joints
-            arm: resource_group
-            joints:
-              joint1: 0.0
+        - name: close
+          kind: joints
+          joints:
+            joint1: 0.0
+          robot: binding_role
 ```
 
 `task` is a flat `mission-blueprint/3` graph. There is no `actions` property at this

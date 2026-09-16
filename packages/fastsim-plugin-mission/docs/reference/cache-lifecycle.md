@@ -17,13 +17,13 @@ accounting and 4096 entries. Navigation additionally retains bounded verified ra
 payloads. These are current reusable inputs, not an unbounded history of frames.
 Cache keys never use capture sequence advancement alone to invalidate geometry.
 
-All selected cuRobo profiles prepare in an empty world and warm once during
-Mission preparation. Profiles remain resident under a shared lock. Fixed-joint
-values update native kinematic parameters without replacing the motion planner.
-The default collision cache reserves 4096 cuboid and 4096 mesh slots per profile;
-`collision_cache` can select a different deployment budget. A prepared v2 planner
-rejects overflow rather than rebuilding or repeating warmup. Account for all
-selected profiles when budgeting GPU memory.
+One cuRobo instance per robot prepares and warms in an empty world. All admitted
+profiles share its coordinate union and solver buffers; profile names retain
+configuration data only. Switching updates bounds and captured holds, and revokes
+the previous context. The default collision cache reserves 4096 cuboid and 4096
+mesh slots per instance. Admission takes the maximum declared capacity across
+profiles. A prepared v2 planner rejects overflow without rebuilding or rewarming.
+GPU memory covers one union model and one solver buffer set per robot/backend.
 
 cuRobo pose-only changes call `update_obstacle_pose`. Adds, removals and geometry
 replacement use the fork's `SceneCollision.apply_obstacle_updates`; unmentioned

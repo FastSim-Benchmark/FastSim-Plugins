@@ -33,6 +33,7 @@ def test_explicit_compile_lula_captures_locks_and_qp_holds_initial_state(explici
     explicit["solver"] = {"schema": "fastsim-solver/1", "backend": "lula"}
     result = compile_solver_assets(explicit)
     assert result.config["capture_lock_joints"] == ("x", "y", "yaw")
+    explicit["robot"]["reference_link"] = "base"
     explicit["solver"]["backend"] = "wholebody_qp"
     explicit["profile"]["limits"] = {"velocity": explicit["profile"]["limits"]["velocity"]}
     result = compile_solver_assets(explicit)
@@ -64,11 +65,12 @@ def test_explicit_rejects_omissions_and_group_shortcuts(explicit, case):
 
 
 def test_robot_effector_presets_reach_wholebody_config(explicit):
-    from fastsim_plugin_mission.task.solver.configuration import decode_solver_configuration
+    from fastsim_plugin_mission_test_support.solvers import numeric_configuration as decode_solver_configuration
 
     explicit["robot"]["effectors"] = {"tip": {
         "frame": "tool", "point": [0.01, 0.02, 0.03], "contact_frames": ["finger"],
     }}
+    explicit["robot"]["reference_link"] = "base"
     explicit["solver"] = {"schema": "fastsim-solver/1", "backend": "wholebody_qp"}
     explicit["profile"]["limits"] = {"velocity": explicit["profile"]["limits"]["velocity"]}
     config = decode_solver_configuration({"qp": explicit}).solvers[0].config

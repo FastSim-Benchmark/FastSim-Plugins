@@ -709,7 +709,7 @@ actions:
       pre_grasp: null
       grasp:
         kind: pose
-        arm: arm
+        ee: arm
         target:
           name: world_to_ee
           pose:
@@ -723,7 +723,6 @@ actions:
           trans: []
       close:
         kind: joints
-        arm: arm
         joints:
           j1: 0.0
         attachment:
@@ -820,7 +819,7 @@ actions:
       pre_grasp: null
       grasp:
         kind: pose
-        arm: arm
+        ee: arm
         target:
           name: world_to_ee
           pose:
@@ -834,7 +833,6 @@ actions:
           trans: []
       close:
         kind: joints
-        arm: arm
         joints:
           j1: 0.0
         attachment:
@@ -848,7 +846,7 @@ actions:
       pre_place: null
       place:
         kind: pose
-        arm: arm
+        ee: arm
         solver_profile: default
         target:
           name: world_to_ee
@@ -863,7 +861,6 @@ actions:
           trans: []
       open:
         kind: joints
-        arm: arm
         joints:
           j1: 1.0
         attachment:
@@ -872,7 +869,7 @@ actions:
           link: gripper
       retreat:
         kind: pose
-        arm: arm
+        ee: arm
         target:
           name: world_to_ee
           pose:

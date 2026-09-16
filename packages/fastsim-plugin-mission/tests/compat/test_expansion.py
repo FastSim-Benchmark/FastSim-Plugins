@@ -53,7 +53,7 @@ def test_relative_joint_compact_input_becomes_absolute_complete_map() -> None:
     validate_action(
         action,
         context=DefinitionValidationContext(
-            arm_joint_names={("robot", "arm"): frozenset({"j1", "j2"})}
+            motion_joint_names={("robot", "move"): frozenset({"j1", "j2"})}
         ),
     )
 

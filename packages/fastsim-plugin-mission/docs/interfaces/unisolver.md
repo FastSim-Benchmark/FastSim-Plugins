@@ -38,6 +38,15 @@ outside the contract.
 
 ## 2. Packages
 
+Within a session, `(robot_key, backend_id)` owns one backend instance. Keys for
+different layouts or speed modes alias that instance. Registry extensions may
+register `profile_factory(configs)` to admit all selections before allocation;
+the returned backend implements `activate_profile(config)` without replacing its
+native solver. Without this contract, only identical configurations may share an
+instance. Switching during a solve is rejected and switching clears every alias's
+planning context. An update failure invalidates the shared instance. Prepare and
+close run once per instance. See [runtime profiles](../reference/robot-configuration.md).
+
 - `fastsim_plugin_mission.task.unisolver.core`: frames, transforms, robot observations, collision values, errors,
   capabilities, `Result`, and backend registry.
 - `fastsim_plugin_mission.task.unisolver.arm`: backend-neutral arm requests, results, and protocols.
@@ -413,12 +422,14 @@ reference-link IDs, isolation mode, and collision-sphere ID layout must remain
 unchanged, while the model digest and capture-derived fixed transforms may
 change. Profiled Mission arm planning supplies every non-carrier locked value
 from coherent capture `C1`; active axes use the same capture as their start
-state. Carrier x/y/yaw remain strict configured zeros. Sealed capture `C2`
+state. Carrier x/y/yaw are zero in the rebased solver frame, while physical capture
+values define the hold. Stationary velocity and position drift use the bounds
+in [robot configuration](../reference/robot-configuration.md#captured-stationary-base-holds). Sealed capture `C2`
 validates the `C1` values and drift but never performs another update.
 
 `CuroboConfig.world_filter_radius` defaults to `4.0` metres and uses conservative
 primitive bounds or a mesh's static `bounding_radius`. Set it to `None` to
-disable the radial filter. `world_filter_link` optionally names the visual robot
+disable the radial filter. `robot.reference_link` optionally names the physical robot
 link whose world pose from the coherent simulation capture centres that radius;
 a new captured pose invalidates the loaded collision-world key. This pose is not
 recomputed from the CuRobo `JointState`, which may already contain a zeroed
@@ -555,6 +566,16 @@ not inferred from missing methods. A backend instance is non-thread-safe by
 default; its mutable native state is protected by its instance lock. Closing
 a backend or session is idempotent.
 
+Session creation uses `registry.create_scope()`. Registrations may supply
+`scoped_factory`, a lazy provider of a `(config, robot_key)` factory for that
+scope. Ordinary single-argument factories and `registry.create()` retain their
+existing behavior. The provider owns backend-specific sharing decisions; cuRobo
+groups workspace locks by robot identity within one session. Other robots and
+sessions remain independent. Backends own the resulting resources and release
+them on close. A factory that fails after allocating an instance must clean it
+up before propagating the error; Session closes previously accepted instances.
+Session does not import concrete backend classes to arrange shared resources.
+
 Task creates a session from immutable `SolverSpec` values. The session state
 machine is:
 
@@ -570,6 +591,14 @@ thread before releasing its session. Planning is rejected before
 prepare, after close, or before Task has applied a context for the selected
 solver key. `close()` visits owned backends in reverse specification order,
 attempts every cleanup, and reports the first typed cleanup failure.
+
+cuRobo validates candidate locked-joint layouts before mutating native state.
+Validation rejection preserves the previous usable model. If the native copy,
+seed reset, or subsequent old IK/MPC cleanup fails, the affected backend is
+invalidated and closed. Cleanup attempts every retained solver and preserves the
+original failure. Its context, model, cache attestations and warmup state are
+discarded; model-state queries and further planning reject the instance. Recovery
+requires a new backend/session. Other resident profiles remain independent.
 
 Before every Task-integrated arm solve, `apply_arm_context` forwards one
 atomic `ArmPlanningContext` envelope:

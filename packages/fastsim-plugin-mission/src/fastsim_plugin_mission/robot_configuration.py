@@ -67,6 +67,35 @@ def _local_path(value: str, directory: Path | None) -> Path:
     return path.resolve()
 
 
+def _composed_profile(document: Mapping[str, Any], selector: str, robot: Mapping[str, Any]) -> dict[str, Any]:
+    library = _object(document, "profile", {"schema", "layouts", "speed_modes", "profiles"})
+    entries = _object(library.get("profiles"), "profiles")
+    if selector not in entries:
+        raise ConfigurationError("profile", f"unknown profile {selector!r}")
+    selection = _object(entries[selector], selector, {"layout", "speed_mode", "stationary_tolerance"})
+    layout_name = _text(selection.get("layout"), f"{selector}.layout")
+    speed_name = _text(selection.get("speed_mode"), f"{selector}.speed_mode")
+    layouts = _object(library.get("layouts"), "layouts")
+    speeds = _object(library.get("speed_modes"), "speed_modes")
+    if layout_name not in layouts or speed_name not in speeds:
+        raise ConfigurationError(selector, "unknown layout or speed_mode")
+    layout = _object(layouts[layout_name], f"layouts.{layout_name}", {"joints", "lock_joints", "base_link", "ee"})
+    active = set(_joint_names(layout.get("joints"), f"layouts.{layout_name}.joints"))
+    known = set(_object(robot.get("joints"), "robot.joints"))
+    speed = _object(speeds[speed_name], f"speed_modes.{speed_name}", {"velocity", "acceleration", "jerk"})
+    limits: dict[str, Any] = {}
+    for quantity, raw in speed.items():
+        values = _object(raw, f"speed_modes.{speed_name}.{quantity}")
+        if set(values) - known:
+            raise ConfigurationError(speed_name, f"unknown joints in {quantity}")
+        for joint, value in values.items():
+            _number(value, f"{speed_name}.{quantity}.{joint}", positive=True)
+        limits[quantity] = {name: value for name, value in values.items() if name in active}
+    if "stationary_tolerance" in selection:
+        limits["stationary_tolerance"] = selection["stationary_tolerance"]
+    return {"schema": "fastsim-solve-profile/2", **layout, "limits": limits}
+
+
 def load_solver_assets(
     value: object,
     *,
@@ -96,7 +125,11 @@ def load_solver_assets(
             except (OSError, UnicodeError, yaml.YAMLError) as error:
                 raise ConfigurationError(layer, f"cannot read {path}: {error}") from error
         document = _snapshot(_object(source, layer))
-        if layer == "profile" and selector:
+        if layer == "profile" and document.get("schema") == "fastsim-solve-profiles/3":
+            if not selector:
+                raise ConfigurationError(layer, "composed profile libraries require a named fragment")
+            document = _composed_profile(document, selector, result["robot"])
+        elif layer == "profile" and selector:
             library = _object(document, layer, {"schema", "profiles"})
             if library.get("schema") not in {"fastsim-solve-profiles/1", "fastsim-solve-profiles/2"}:
                 raise ConfigurationError(layer, "expected fastsim-solve-profiles/1 or /2")
@@ -129,6 +162,7 @@ class CompiledRobotSolver:
     config: Mapping[str, Any]
     robot_key: str
     trajectory_limits: Mapping[str, Any] | None = None
+    robot_reference_link: str | None = None
 
 
 @dataclass(frozen=True)
@@ -248,7 +282,9 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
     captured_locks = assets["profile"].get("schema") == "fastsim-solve-profile/2"
     if captured_locks:
         assets = _compile_explicit_joint_assets(assets)
-    robot = _object(assets["robot"], "robot", {"schema", "id", "urdf", "urdf_sha256", "joints", "chains", "effectors"})
+    robot = _object(assets["robot"], "robot", {
+        "schema", "id", "urdf", "urdf_sha256", "joints", "chains", "effectors", "reference_link",
+    })
     solver = _object(assets["solver"], "solver", {"schema", "backend", "config", "kinematics", "attachments"})
     profile = _object(assets["profile"], "profile", {"schema", "chain", "base_link", "ee", "lock_joints", "limits"})
     for document, label, schema in (
@@ -324,10 +360,16 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
         for quantity in ("acceleration", "jerk"):
             if set(limits[quantity]) != set(active):
                 raise ConfigurationError(f"profile.limits.{quantity}", "requires every active joint")
+    reference = robot.get("reference_link")
+    if reference is not None or backend == "wholebody_qp":
+        reference = _text(reference, "robot.reference_link")
+        if reference not in links:
+            raise ConfigurationError("robot.reference_link", "must name a URDF link")
     config = _object(solver.get("config", {}), "solver.config")
     reserved = {
         "robot_config",
         "locked_joints",
+        "physical_hold_positions",
         "robot_description_path",
         "robot_description",
         "urdf_path",
@@ -336,8 +378,10 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
         "cspace_velocity_limits",
         "cspace_acceleration_limits",
         "cspace_jerk_limits",
+        "joint_weights",
         "tool_frame",
         "reference_link",
+        "world_filter_link",
         "joint_motion",
         "joint_velocity_limits",
         "held_joints",
@@ -419,6 +463,7 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
             }
             kinematics.setdefault("collision_spheres", {})["attached_object"] = []
             kinematics.setdefault("self_collision_ignore", {})["attached_object"] = ignored
+        config["physical_hold_positions"] = dict(locks)
         config["robot_config"] = {"robot_cfg": {"kinematics": kinematics}}
         config["joint_velocity_limits"] = limits["velocity"]
         role = "arm"
@@ -452,8 +497,9 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
                 **{f"cspace_{q}_limits": tuple(vectors[q]) for q in vectors},
             }
         )
-        if captured_locks:
+        if captured_locks or locks:
             config["capture_lock_joints"] = tuple(locks)
+            config["joint_weights"] = {name: weights[name] for name in active}
         role = "arm"
     elif backend == "wholebody_qp":
         config.update(
@@ -461,7 +507,6 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
                 "urdf_path": str(urdf),
                 "tool_frame": ee,
                 "effectors": _object(robot.get("effectors", {}), "robot.effectors"),
-                "reference_link": base,
                 "joint_motion": {n: {"weight": weights[n], "speed_limit": limits["velocity"][n]} for n in active},
                 "held_joints": tuple(locks),
                 "held_joint_targets": {} if captured_locks else locks,
@@ -497,7 +542,7 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
         raise ConfigurationError(
             "profile.limits", "stationary_tolerance is only used by navigation time parameterization"
         )
-    return CompiledRobotSolver(backend, role, config, f"{identity}:{digest}", trajectory)
+    return CompiledRobotSolver(backend, role, config, f"{identity}:{digest}", trajectory, reference)
 
 
 def _joint_names(value: object, path: str) -> tuple[str, ...]:
@@ -516,7 +561,7 @@ def _compile_explicit_joint_assets(assets: dict[str, Any]) -> dict[str, Any]:
     locks from their coherent planning capture; QP retains its initial state.
     """
     robot = _object(assets["robot"], "robot", {
-        "schema", "id", "urdf", "urdf_sha256", "joints", "fixed_joints", "mimic_joints", "effectors",
+        "schema", "id", "urdf", "urdf_sha256", "joints", "fixed_joints", "mimic_joints", "effectors", "reference_link",
     })
     if robot.get("schema") != "fastsim-robot/2":
         raise ConfigurationError("robot.schema", "explicit profiles require fastsim-robot/2")
@@ -561,6 +606,7 @@ def _compile_explicit_joint_assets(assets: dict[str, Any]) -> dict[str, Any]:
             "schema": "fastsim-robot/1", "id": robot["id"], "urdf": robot["urdf"],
             "urdf_sha256": robot["urdf_sha256"], "joints": robot["joints"], "chains": {"selected": list(active)},
             "effectors": robot.get("effectors", {}),
+            **({"reference_link": robot["reference_link"]} if "reference_link" in robot else {}),
         },
         "solver": assets["solver"],
         "profile": {

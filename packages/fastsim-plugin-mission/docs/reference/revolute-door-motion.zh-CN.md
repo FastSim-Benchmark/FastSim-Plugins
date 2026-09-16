@@ -15,7 +15,8 @@
 ```yaml
 move:
   kind: revolute_door
-  arm: whole_body
+  robot: g2
+  ee: right_gripper_center
   solver_profile: door_qp
   door:
     object: door
@@ -25,6 +26,7 @@ move:
     geometry: door_recess_lip
     robot_frames: [gripper_r_left_support_link, gripper_r_right_support_link]
   secondary_ee:
+    ee: left_gripper_center
     target:
       name: world_to_left_gripper_center
       pose:
@@ -41,7 +43,7 @@ move:
 单手时删除 `secondary_ee`。所有组都拒绝未知字段，可选组不能写 `null`。
 不再提供 `grasp`、`tool`、`tracking` 或手填轴；显式填写会被拒绝。
 
-主 EE 由 solver 的 `tool_frame` 选择，使用该帧的原点。原来的 `tool.point` 表示
+主 EE 由 Motion 的 `ee` 选择，使用该帧的原点。原来的 `tool.point` 表示
 相对 EE 原点的接触点偏移；直接使用 EE 后不再需要这组偏移。`tool_frame` 仍是
 机器人模型中的 EE 帧选择，与已删除的 Motion `tool` 组不同。
 
@@ -123,7 +125,19 @@ Blueprint 参数绑定允许修改已有数值叶节点，包括 inline 第二�
 ## 安装与控制契约
 
 在 Python 3.12 的 `isaac6` 中安装独立求解器仓库和 Mission 的可选 `wholebody` extra。
-不使用该后端时，Mission 不导入 QP 原生依赖。示例 profile：
+不使用该后端时，Mission 不导入 QP 原生依赖。物理执行使用三层声明：
+
+```yaml
+door_qp:
+  robot: /assets/robot.yaml
+  solver: /assets/qp.yaml
+  profile: /assets/profiles.yaml#door
+```
+
+在机器人资产中设置 `reference_link: mobile_base_link`（与 `schema`、`urdf` 同级）。
+它属于 Mission 机器人公共映射，同时用于坐标对齐和 1 m 筛选，不进入求解器配置。
+`profile.base_link` 定义求解链范围，与物理参考 link 可以不同。
+以下为仅构造数值后端的配置示例；直接声明缺少机器人映射，不能用于物理开门：
 
 ```yaml
 door_qp:
@@ -132,7 +146,6 @@ door_qp:
   config:
     urdf_path: robot.urdf
     tool_frame: right_gripper_center
-    reference_link: mobile_base_link
     geometry_backend: cuda
     dt: 0.02
     safe_distance: 0.02
@@ -296,3 +309,21 @@ CUDA，尚未实现 AMD/Metal GPU 后端；兼容范围见[Warp 1.13 官方矩�
 三角表面不提供非封闭资产的全局内外占据证明，碰撞法向不明确时拒绝数值求解，
 不能据此保证物理开门成功。只读 `benchmarks/fridge_cavity.py` 使用源 USD 的三角数据
 构造资源样本，经过真实 Mission 适配器检查；不替代实际 capture 集成测试。
+
+### 物理底盘周围的障碍窗口
+
+Mission 仅将**当前实测物理底盘 link 周围 1 m 闭球范围**内的保守候选传给数值 QP。
+`robot.reference_link` 指定该物理 link 的 authored name，同时用于模型坐标对齐和障碍窗口中心。中心取重新验证 capture 中该 link 的世界位姿，再换算到求解器
+模型坐标系。缺少物理 link 状态时拒绝执行，不回退到 USD 实体 root 或重建的模型 root。
+范围是三维半径，不按机器人全身或 EE 扩张。
+
+与 cuRobo 的半径规则一样，筛选考虑障碍物尺寸：中心超过 1 m 的大型碰撞体，如果
+保守包围范围与球相交仍可能保留；半空间按到表面/实体侧的带符号距离判断。
+包围体仅筛选障碍，不代替真实碰撞几何，不会填平 mesh 空腔。
+每步随底盘和障碍的实测运动重算，碰撞豁免不变。机器人自碰撞仍在数值模型中处理。
+障碍数量容量针对筛选后的列表，超限时报错，不截断遗漏。
+
+Mission 完整 capture 与缓存仍供交接策略使用。筛选在策略更新后、构造
+`WholeBodyProblem` 前完成，降低 QP 工作量，不减少全量 capture 获取和初次几何加载。
+数值结果不再包含远场障碍的最小距离诊断。固定 1 m 是此次指定策略，不保证覆盖任意
+臂展或控制更新间高速接近的障碍。

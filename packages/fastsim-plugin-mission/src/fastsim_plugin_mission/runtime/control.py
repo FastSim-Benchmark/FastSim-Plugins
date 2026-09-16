@@ -549,7 +549,7 @@ def _primary_command(
             return Ok(
                 JointPositionCommand(
                     group=group,
-                    arm=motion.arm,
+                    arm=motion.robot,
                     joint_names=names,
                     positions=tuple(motion.joints[name] for name in names),
                 )
@@ -560,7 +560,7 @@ def _primary_command(
                 path,
                 "planned Joint Motion requires a trajectory",
             )
-        return Ok(_joint_trajectory(trajectory, group=group, arm=motion.arm))
+        return Ok(_joint_trajectory(trajectory, group=group, arm=motion.robot))
     if isinstance(motion, PoseMotion):
         if motion.solver_profile is None:
             target = command.resolved_target
@@ -573,7 +573,7 @@ def _primary_command(
             return Ok(
                 EEPoseCommand(
                     group="arm",
-                    arm=motion.arm,
+                    arm=motion.ee,
                     frame="world",
                     position=target.position,
                     quaternion_wxyz=target.quaternion,
@@ -585,7 +585,7 @@ def _primary_command(
                 path,
                 "planned Pose Motion requires a trajectory",
             )
-        return Ok(_joint_trajectory(trajectory, group="arm", arm=motion.arm))
+        return Ok(_joint_trajectory(trajectory, group="arm", arm=motion.robot))
     if isinstance(motion, FluidMotion):
         return _encoding_error(
             ControlEncodingErrorCode.MOTION_MISMATCH,

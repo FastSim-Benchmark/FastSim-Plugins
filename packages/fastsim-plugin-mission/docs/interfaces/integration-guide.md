@@ -23,13 +23,10 @@ scenario:
           motions:
           - name: close
             kind: joints
-            arm: arm
             joints:
               joint1: 0.0
               joint2: 0.0
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: arm
           robot: arm
 ```
 <!-- contract-example:behavior:end -->

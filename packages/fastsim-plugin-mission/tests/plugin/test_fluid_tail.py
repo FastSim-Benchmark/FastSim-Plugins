@@ -13,6 +13,7 @@ from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginSer
 from fastsim.runtime import FluidEmitterState, FluidEmitterStatus
 from fastsim_plugin_mission_test_support.graphs import execute_action_recipes, serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission._fluid_tail import (
@@ -329,9 +330,9 @@ def _fill_action(*, renderer: str = "particle_emitter") -> dict[str, object]:
         "robot": "arm",
         "motions": {
             "pre_fill": None,
-            "fill": {
+            "fill": {"robot": "robot",
                 "kind": "pose",
-                "arm": "arm",
+                "ee": "arm",
                 "solver_profile": "arm_solver",
                 "target": {
                     "name": "world_to_ee",
@@ -349,7 +350,7 @@ def _fill_action(*, renderer: str = "particle_emitter") -> dict[str, object]:
                     "trans": [],
                 },
             },
-            "dispense": {
+            "dispense": {"robot": "robot",
                 "kind": "fluid",
                 **effect,
             },
@@ -854,7 +855,8 @@ def test_capture_rejects_unknown_source_link_and_generation_mismatch() -> None:
 
 @pytest.mark.asyncio
 async def test_plugin_reports_invalid_liquid_capture_as_contract_failure() -> None:
-    plugin = mission_module.MissionPlugin(_binding())
+    from fastsim_plugin_mission_test_support.solvers import bind_solver_model
+    plugin = bind_solver_model(plugin_factory().create(_binding()))
     effect = _configured_effect()
     plan = compile_configured_fluid_effect(
         effect,
@@ -946,7 +948,7 @@ async def test_prepare_conditionally_requires_public_fluid_emitter_service() -> 
             "run.lifecycle": _Lifecycle(),
         }
     )
-    plugin = mission_module.MissionPlugin(binding)
+    plugin = plugin_factory().create(binding)
 
     with pytest.raises(PluginContractError, match=r"fluid\.emitters"):
         await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
@@ -972,7 +974,7 @@ async def test_prepare_rejects_missing_configured_emitter_before_service_acquisi
         }
     )
     scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([_fill_action()])})
-    plugin = mission_module.MissionPlugin(binding)
+    plugin = plugin_factory().create(binding)
 
     with pytest.raises(PluginContractError, match=r"emitters\.fill_cup must be a locked mapping"):
         await plugin.prepare(
@@ -1007,7 +1009,7 @@ async def test_prepare_rejects_duplicate_configured_emitter_references() -> None
     second = _fill_action()
     second["name"] = "fill-cup-again"
     scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([first, second])})
-    plugin = mission_module.MissionPlugin(binding)
+    plugin = plugin_factory().create(binding)
 
     with pytest.raises(PluginContractError, match="referenced by both"):
         await plugin.prepare(
@@ -1085,7 +1087,7 @@ async def test_prepare_rejects_overlay_budget_before_runtime_service_acquisition
         {"task": serial_task([_fill_action(renderer="visualization_overlay")])}
     )
     services = PluginServices({"scene.query": JointScene(_Targets().descriptors), "scenario.read": scenario})
-    plugin = mission_module.MissionPlugin(binding)
+    plugin = plugin_factory().create(binding)
 
     with pytest.raises(
         PluginContractError,
@@ -1144,7 +1146,7 @@ async def test_prepare_overlay_skips_fluid_emitters_and_requires_visualization()
             "run.lifecycle": _Lifecycle(),
         }
     )
-    plugin = mission_module.MissionPlugin(binding)
+    plugin = plugin_factory().create(binding)
 
     with pytest.raises(PluginContractError, match="visualization"):
         await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
@@ -1153,7 +1155,8 @@ async def test_prepare_overlay_skips_fluid_emitters_and_requires_visualization()
 def test_no_arm_fluid_uses_fill_pose_target_during_preflight() -> None:
     admitted = admit_behavior_task(freeze({"task": serial_task([_fill_action()])}), task_name="mission")
     assert isinstance(admitted, Ok)
-    plugin = mission_module.MissionPlugin(_binding())
+    from fastsim_plugin_mission_test_support.solvers import bind_solver_model
+    plugin = bind_solver_model(plugin_factory().create(_binding()))
     scenario = _Scenario("run-mission", "a" * 64)
 
     navigation_groups, targets = plugin._preflight_targets(
@@ -1173,19 +1176,20 @@ def test_fluid_capture_target_requires_one_action_local_kinematic_arm() -> None:
     action = admitted.value.units[0]
     fill, dispense = action.motion_list
 
-    with pytest.raises(PluginContractError, match="exactly one arm-bearing kinematic Motion"):
-        mission_module.MissionPlugin._fluid_capture_group(replace(action, motion_list=(dispense,)))
-
-    other_fill = replace(fill, name="other-fill", arm="other-arm")
-    with pytest.raises(PluginContractError, match="found 2"):
-        mission_module.MissionPlugin._fluid_capture_group(replace(action, motion_list=(fill, other_fill, dispense)))
+    plugin = plugin_factory().create(_binding())
+    plugin._target_for_motion = lambda _motion: SimpleNamespace(group="arm")
+    with pytest.raises(PluginContractError, match="Action-local kinematic source"):
+        plugin._fluid_capture_group(replace(action, motion_list=(dispense,)))
+    other_fill = replace(fill, name="other-fill")
+    assert plugin._fluid_capture_group(replace(action, motion_list=(fill, other_fill, dispense))) == "arm"
 
 
 @pytest.mark.asyncio
 async def test_execute_task_runs_fluid_motion_in_recipe_order(monkeypatch) -> None:
     admitted = admit_behavior_task(freeze({"task": serial_task([_fill_action()])}), task_name="mission")
     assert isinstance(admitted, Ok)
-    plugin = mission_module.MissionPlugin(_binding())
+    from fastsim_plugin_mission_test_support.solvers import bind_solver_model
+    plugin = bind_solver_model(plugin_factory().create(_binding()))
     timeline: list[str] = []
 
     class Events:
@@ -1237,6 +1241,7 @@ async def test_execute_task_runs_fluid_motion_in_recipe_order(monkeypatch) -> No
     monkeypatch.setattr(plugin, "_submit_captured_motion", submit)
     monkeypatch.setattr(plugin, "_execute_fluid_motion", liquid_tail)
 
+    plugin._target_for_motion = lambda _motion: next(iter(plugin._targets.values()))
     summary = await execute_action_recipes(plugin, admitted.value)
 
     assert summary.action_count == 1

@@ -41,14 +41,14 @@ POSE = PoseConfig(
 PLANNED_POSE = PoseMotion(
     name="move",
     kind=MotionKind.POSE,
-    arm="arm",
+    robot="robot",
     target=PoseTarget(name="world_to_ee", pose=POSE),
-    solver_profile="default",
+    solver_profile="default", ee="arm"
 )
 DIRECT_JOINTS = JointMotion(
     name="close",
     kind=MotionKind.JOINTS,
-    arm="arm",
+    robot="robot",
     joints={"finger": 0.0},
 )
 

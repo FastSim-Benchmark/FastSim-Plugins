@@ -16,9 +16,9 @@ from fastsim_plugin_mission.task.motions import FluidMotion, MotionKind
 
 
 def _pose_motion() -> dict[str, object]:
-    return {
+    return {"robot": "robot",
         "kind": "pose",
-        "arm": "left_arm",
+        "ee": "left_arm",
         "solver_profile": "left_curobo",
         "target": {
             "name": "world_to_ee",
@@ -39,7 +39,7 @@ def _pose_motion() -> dict[str, object]:
 
 
 def _configured_fluid_motion() -> dict[str, object]:
-    return {
+    return {"robot": "robot",
         "kind": "fluid",
         "verification": "visual_only",
         "renderer": "particle_emitter",
@@ -49,7 +49,7 @@ def _configured_fluid_motion() -> dict[str, object]:
 
 
 def _overlay_fluid_motion() -> dict[str, object]:
-    return {
+    return {"robot": "robot",
         "kind": "fluid",
         "verification": "visual_only",
         "renderer": "visualization_overlay",
@@ -211,7 +211,7 @@ def test_fluid_motion_model_rejects_dynamic_particle_fields() -> None:
             effect=replace(
                 motion.effect,
                 renderer=FluidEffectRenderer.PARTICLE_EMITTER,
-            ),
+            ), robot="robot"
         )
 
 

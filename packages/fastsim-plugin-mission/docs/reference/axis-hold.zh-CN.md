@@ -9,10 +9,11 @@
 ```yaml
 carry:
   kind: joints
-  arm: left_arm
+  robot: g2
   solver_profile: left_curobo
   joints: {joint_1: 0.5}
   hold_axis:
+    ee: tool
     frame: object
     object: cup
     axis: [0, 0, 1]
@@ -20,7 +21,7 @@ carry:
 ```
 
 同一个 `hold_axis` 块也可以放在 `kind: pose` 的 `target` 旁边。若要保持 EE
-自身的局部 Z 轴方向，使用 `hold_axis: {frame: ee, axis: [0, 0, 1]}`。这项参数
+自身的局部 Z 轴方向，使用 `hold_axis: {ee: tool, frame: ee, axis: [0, 0, 1]}`。这项参数
 不限制 XYZ 平移，也不限制绕所保持方向的旋转。其他约束与运动终点仍然有效：
 pose 终点保留声明的姿态，joint 终点保留指定关节值；冲突的终点会被判定为不可行。
 
@@ -41,7 +42,7 @@ cuRobo v2。不支持的后端会明确拒绝。它增加独立的轴向代价�
 各自显式指定的碰撞对和容差仍按原规则生效。
 
 UniSolver 接口中的 `PosePlanRequest`、`JointPlanRequest` 都接受
-`hold_axis=ToolAxisHold(axis=(...), tolerance_rad=...)`，其中轴已经换算到受控
+`hold_axis=ToolAxisHold(ee="tool", axis=(...), tolerance_rad=...)`，其中轴已经换算到受控
 EE 坐标系。直接调用 cuRobo 时，以 tool 名称传入：
 
 ```python

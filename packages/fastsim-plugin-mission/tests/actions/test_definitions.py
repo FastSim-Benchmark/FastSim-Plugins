@@ -56,11 +56,11 @@ def c(name: str, *, arm: str = "arm") -> PoseMotion:
     return PoseMotion(
         name=name,
         kind=MotionKind.POSE,
-        arm=arm,
+        robot="robot",
         target=PoseTarget(
             name="world_to_ee",
             pose=GRASP_POSE if name == "grasp" else POSE,
-        ),
+        ), ee=arm
     )
 
 
@@ -68,25 +68,25 @@ def e(name: str, *, arm: str = "arm") -> JointMotion:
     return JointMotion(
         name=name,
         kind=MotionKind.JOINTS,
-        arm=arm,
+        robot="robot",
         joints={"finger": 0.0},
     )
 
 
 def j(name: str, joints: dict[str, float]) -> JointMotion:
-    return JointMotion(name, MotionKind.JOINTS, "arm", joints)
+    return JointMotion(name, MotionKind.JOINTS, "robot", joints)
 
 
 def n(name: str) -> NavigationMotion:
     return NavigationMotion(
         name=name,
         kind=MotionKind.NAVIGATION,
-        pose=NavigationPose(x=1.0, y=2.0, yaw=0.5),
+        pose=NavigationPose(x=1.0, y=2.0, yaw=0.5), robot="robot"
     )
 
 
 def f(name: str) -> FluidMotion:
-    return FluidMotion(name=name, kind=MotionKind.FLUID, effect=FILL_EFFECT)
+    return FluidMotion(name=name, kind=MotionKind.FLUID, effect=FILL_EFFECT, robot="robot")
 
 
 def pa(
@@ -95,7 +95,7 @@ def pa(
     return PhysicalAttachmentMotion(
         name="change",
         kind=MotionKind.PHYSICAL_ATTACHMENT,
-        arm="arm",
+        robot="robot",
         operation=operation,
         object="object",
         link="ee" if operation is AttachmentOperation.ATTACH else None,
@@ -110,7 +110,7 @@ def ca(
         kind=MotionKind.CUROBO_ATTACHMENT,
         solver_profile="arm_solver",
         operation=operation,
-        object="object",
+        object="object", robot="robot"
     )
 
 
@@ -131,10 +131,9 @@ def action(
 
 VALID_ACTIONS = {
     ActionType.REVOLUTE: compile_action(
-        {"type": "revolute", "joint": "door/hinge", "angle": 0.8}, name="revolute_action",
-        actor={"robot": "robot", "revolute": {"arm": "wholebody", "solver_profile": "qp", "contacts": {
-            "door/hinge": {"geometry": "handle", "robot_frames": ["ee"]},
-        }}}, path="$",
+        {"type": "revolute", "robot": "robot", "ee": "ee", "solver_profile": "qp",
+         "joint": "door/hinge", "angle": 0.8,
+         "contact": {"geometry": "handle", "robot_frames": ["ee"]}}, name="revolute_action", path="$",
     ),
     ActionType.CUSTOM: action(ActionType.CUSTOM, (j("custom_step", {"j1": 0.0}),)),
     ActionType.MOVE: action(ActionType.MOVE, (c("move"),)),
@@ -262,12 +261,44 @@ def test_pick_and_place_allows_independent_pose_candidates() -> None:
     validate_action(no_binding)
 
 
-def test_joint_capability_context_distinguishes_move_and_restore() -> None:
-    context = DefinitionValidationContext(arm_joint_names={("robot", "arm"): frozenset({"j1", "j2"})})
+def test_joint_capability_context_accepts_captured_holds_and_free_joints() -> None:
+    context = DefinitionValidationContext(
+        motion_joint_names={("robot", name): frozenset({"j1", "j2"}) for name in ("move", "restore")}
+    )
     validate_action(VALID_ACTIONS[ActionType.MOVE_TO_JOINT_STATE], context=context)
     validate_action(VALID_ACTIONS[ActionType.RESTORE_JOINT_STATE], context=context)
-    with pytest.raises(ConfigurationError, match="complete arm joint set"):
+    for free in ((), ("j2",)):
+        motion = replace(j("move", {"j1": 0.0}), free_joints=free)
+        validate_action(action(ActionType.MOVE_TO_JOINT_STATE, (motion,)), context=context)
+
+
+@pytest.mark.parametrize("declaration", ("joints", "free_joints", "samples", "candidates"))
+def test_joint_capability_context_rejects_unknown_joint_references(declaration: str) -> None:
+    raw = {"type": "move_to_joint_state", "robot": "robot", "solver_profile": "curobo", "joints": {"j1": 0.0}}
+    if declaration == "joints":
+        raw["joints"] = {"unknown": 0.0}
+    elif declaration == "free_joints":
+        raw["free_joints"] = ["unknown"]
+    elif declaration == "samples":
+        raw["goalset"] = {"samples": {"unknown": {"minimum": -0.1, "maximum": 0.1, "count": 3}}}
+    else:
+        raw["goalset"] = {"candidates": [{"unknown": 0.0}]}
+    context = DefinitionValidationContext(motion_joint_names={("robot", "move"): frozenset({"j1", "j2"})})
+    with pytest.raises(ConfigurationError, match="unknown joints"):
         validate_action(
-            action(ActionType.MOVE_TO_JOINT_STATE, (j("move", {"j1": 0.0}),)),
+            compile_action(raw, path="$.action", name="test_move"),
             context=context,
         )
+
+
+def test_joint_capability_context_accepts_sampled_goal_and_free_axis() -> None:
+    compiled = compile_action(
+        {"type": "move_to_joint_state", "robot": "robot", "solver_profile": "curobo",
+         "joints": {"j1": 0.1}, "free_joints": ["j2"],
+         "goalset": {"samples": {"j3": {"minimum": -0.2, "maximum": 0.2, "count": 3}}}},
+        name="sampled", path="$.action",
+    )
+    context = DefinitionValidationContext(
+        motion_joint_names={("robot", "move"): frozenset({"j1", "j2", "j3", "j4"})},
+    )
+    validate_action(compiled, context=context)

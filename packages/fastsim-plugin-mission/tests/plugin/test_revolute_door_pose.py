@@ -145,6 +145,9 @@ def test_secondary_pose_objects_and_lookup_objects_are_reserved_with_the_door():
     plugin = object.__new__(MissionPlugin)
     plugin._pose_entity_ids = {key: key + "-id" for key in ("cabinet", "door", "payload")}
     plugin._arm_profile_targets = {}
+    plugin._solver_configuration = NS(solvers=(
+        NS(key="door_qp", backend="wholebody_qp", robot_model=None, motion=None),
+    ))
     plugin._task = admitted
     plugin._blueprint_motion_target = lambda _unit, _motion: NS(entity_id="robot", joint_ids=("joint",), group="body")
     resources = plugin._blueprint_resources(admitted.entries)

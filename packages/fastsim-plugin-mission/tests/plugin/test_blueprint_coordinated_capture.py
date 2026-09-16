@@ -14,10 +14,10 @@ def test_coordinated_capture_is_rejected_before_opening_control(tmp_path, world_
     async def scenario():
         document = _document({"node_entry": {"kind": "coordinated_motion", "timeout_s": 1.0, "motions": [
             {"id": "first", "robot": "arm", "motion": {
-                "kind": "joints", "arm": "arm", "joints": {"joint1": 0.1},
+                "kind": "joints", "robot": "robot", "joints": {"joint1": 0.1},
             }},
             {"id": "second", "robot": "other", "motion": {
-                "kind": "joints", "arm": "arm", "joints": {"right_joint": 0.2},
+                "kind": "joints", "robot": "robot", "joints": {"right_joint": 0.2},
             }},
         ]}})
         harness = _context(document, tmp_path, config_changes={"world_capture": {"enabled": world_capture}})

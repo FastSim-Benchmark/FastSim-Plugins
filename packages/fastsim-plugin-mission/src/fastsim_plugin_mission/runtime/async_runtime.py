@@ -47,6 +47,7 @@ from fastsim_plugin_mission.task.ports.models import (
     StateRevision,
     TimedTrajectory,
 )
+from fastsim_plugin_mission.task.ports.routing import state_control_group
 from fastsim_plugin_mission.task.pose.models import PoseEntry
 from fastsim_plugin_mission.task.recovery.retry import decide_retry
 from fastsim_plugin_mission.task.result import Err, Ok, Result
@@ -638,7 +639,7 @@ class AsyncTaskRuntime:
             solved = await self._planner.solve_joint(
                 JointSolveRequest(
                     robot=action.robot,
-                    arm=motion.arm,
+                    arm=state_control_group(observation.state, motion.robot, motion.joints),
                     motion=motion,
                     solver_profile=motion.solver_profile,
                     joint_targets=motion.joints,
@@ -768,7 +769,7 @@ class AsyncTaskRuntime:
             solved = await self._planner.solve_ee_pose(
                 EEPoseSolveRequest(
                     robot=action.robot,
-                    arm=motion.arm,
+                    arm=state_control_group(observation.state, motion.robot),
                     motion=motion,
                     solver_profile=motion.solver_profile,
                     target=target,
@@ -882,7 +883,7 @@ class AsyncTaskRuntime:
     ) -> PoseResolutionRequest:
         return PoseResolutionRequest(
             robot=action.robot,
-            arm=motion.arm,
+            arm=motion.ee,
             pose=motion.target.pose,
             candidate=candidate,
             state_revision=revision,

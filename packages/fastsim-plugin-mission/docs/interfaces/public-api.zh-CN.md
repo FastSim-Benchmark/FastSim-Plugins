@@ -33,7 +33,7 @@ cuRobo v2 pose；target 计算既不选择 solver，也不声明被控 link。�
 Mission 获取 coherent capture `C1` 后、解析任何 geometry resource 或 materialize
 collision world 之前，会把该 capture 中每个非 carrier locked-joint position 绑定为 cuRobo
 fixed transform 并重建原生 model；同一 `C1` 的 active axis 构成 planning start state，
-frozen carrier x/y/yaw 则保持严格零。当 backend 的 effective model 含有完整、有序的
+frozen carrier x/y/yaw 也使用实际采集的位置。当 backend 的 effective model 含有完整、有序的
 x/y/yaw 前缀时，该前缀无需额外配置开关即为 active。Mission 将 captured 位置重锚成
 cuRobo 中的 `(0, 0, 0)`，再把 solver trajectory 恢复为物理关节坐标；同时要求初始 capture 与 sealed revalidation 中的物理速度均不超过
 1e-3 SI unit/s，并把 carrier 与 arm 作为一个 resource、一个 `ControlTrack` 原子提交。

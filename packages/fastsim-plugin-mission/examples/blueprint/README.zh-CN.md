@@ -1,6 +1,6 @@
 # Mission Blueprint 配置示例
 
-`minimal-actions.yaml` 展示只传 `pose` 的 pick，机器人与夹爪预设在 `actors` 中声明；参见[完整配置](../../docs/reference/actions.zh-CN.md)。
+`minimal-actions.yaml` 展示直接指定 `robot`、`solver_profile`、`ee` 和夹爪关节目标的 pick；参见[完整配置](../../docs/reference/actions.zh-CN.md)。
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 

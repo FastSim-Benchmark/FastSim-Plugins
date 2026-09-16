@@ -114,21 +114,11 @@ def test_attached_object_sphere_radius_is_optional_finite_positive() -> None:
             )
 
 
-def test_world_filter_link_is_an_optional_exact_link_name() -> None:
+@pytest.mark.parametrize("field", ["world_filter_link", "reference_link"])
+def test_physical_reference_is_not_a_backend_configuration_option(field) -> None:
     source = {"robot_cfg": {"kinematics": {}}}
-
-    assert CuroboConfig(robot_config=source).world_filter_link is None
-    assert (
-        CuroboConfig(
-            robot_config=source,
-            world_filter_link="mobile_base_link",
-        ).world_filter_link
-        == "mobile_base_link"
-    )
-    with pytest.raises(TypeError, match="string or None"):
-        CuroboConfig(robot_config=source, world_filter_link=1)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="non-empty exact link name"):
-        CuroboConfig(robot_config=source, world_filter_link=" mobile_base_link")
+    with pytest.raises(TypeError, match=field):
+        CuroboConfig(robot_config=source, **{field: "mobile_base_link"})
 
 
 def test_planned_carrier_is_not_a_backend_configuration_option() -> None:
@@ -138,18 +128,10 @@ def test_planned_carrier_is_not_a_backend_configuration_option() -> None:
         CuroboConfig(robot_config=source, planned_carrier=True)  # type: ignore[call-arg]
 
 
-def test_collision_exclusion_objects_are_validated_and_frozen() -> None:
-    config = CuroboConfig(
-        robot_config={"robot_cfg": {"kinematics": {}}},
-        collision_exclusion_objects=["coffee_machine"],
-    )
-
-    assert config.collision_exclusion_objects == ("coffee_machine",)
-    with pytest.raises(ValueError, match="unique aliases"):
-        CuroboConfig(
-            robot_config={"robot_cfg": {"kinematics": {}}},
-            collision_exclusion_objects=["coffee_machine", "coffee_machine"],
-        )
+def test_object_collision_exclusions_are_not_a_backend_configuration() -> None:
+    with pytest.raises(TypeError, match="collision_exclusion_objects"):
+        CuroboConfig(**{"robot_config": {"robot_cfg": {"kinematics": {}}},
+                        "collision_exclusion_objects": ["coffee_machine"]})
 
 
 def test_motion_plan_max_attempts_is_positive() -> None:

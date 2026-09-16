@@ -37,15 +37,10 @@ scenario:
       rotate-arm:
         kind: action
         action:
-          name: rotate-arm
           type: move_to_joint_state
           robot: arm
-          motions:
-            move:
-              kind: joints
-              arm: arm
-              joints:
-                joint1: 0.75
+          joints:
+            joint1: 0.75
 control:
   default_robot: arm
   precedence:

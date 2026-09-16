@@ -6,8 +6,9 @@ No simulator implementation, USD stage or backend handle is accessed here.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastsim.api.frames import FrameKind
 from fastsim.api.geometry import (
@@ -30,6 +31,8 @@ from fastsim_plugin_mission.task.motions.models import RevoluteDoorMotion
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 from fastsim_plugin_mission.task.unisolver.core.models import Transform
 from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyState
+
+from .task.planar import PlanarMapping
 
 
 def native_pose(pose: Any) -> Any:
@@ -58,17 +61,48 @@ def _one(items: list[Any], label: str) -> Any:
 
 class WholeBodyCapture:
     def __init__(
-        self, config: WholeBodyQPConfig, motion: RevoluteDoorMotion, robot_entity: str, door_entity: str
+        self, config: WholeBodyQPConfig, motion: RevoluteDoorMotion, robot_entity: str, door_entity: str,
+        reference_link: str,
     ) -> None:
         from fastsim_wholebody_qp import RobotModel
 
+        self.reference_link = reference_link
         self.config, self.motion = config, motion
         self.robot_entity, self.door_entity = robot_entity, door_entity
-        self.robot = RobotModel(Path(config.urdf_path), config.tool_frame)
+        self.robot = RobotModel(Path(config.urdf_path), tool_frames=config.tool_frames)
+        if not self.robot.model.existFrame(reference_link):
+            raise PluginContractError("robot.reference_link is absent from the URDF")
         self.entries: tuple[GeometryCatalogEntry, ...] | None = None
         self.shapes: dict[str, tuple[tuple[str, Any, Any], ...]] = {}
         self.identity: tuple[str, int, str] | None = None
         self.root: Any = None
+        self._planar_joints: tuple[str, ...] = ()
+        self._planar_mapping: PlanarMapping | None = None
+
+    def begin_motion(self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...]) -> None:
+        """Freeze a new numeric base anchor without rebuilding kinematics or geometry."""
+        self.motion = motion
+        self._planar_joints = planar_joints
+        self._planar_mapping = None
+        self.root = None
+
+    def solver_positions(self, positions: Mapping[str, float]) -> dict[str, float]:
+        if not self._planar_joints:
+            return dict(positions)
+        row = tuple(positions[name] for name in self._planar_joints)
+        if self._planar_mapping is None:
+            self._planar_mapping = PlanarMapping(cast(tuple[float, float, float], row))
+        local = self._planar_mapping.to_local(row)
+        return {**positions, **dict(zip(self._planar_joints, local, strict=True))}
+
+    def physical_positions(self, positions: Mapping[str, float]) -> dict[str, float]:
+        if not self._planar_joints:
+            return dict(positions)
+        if self._planar_mapping is None:
+            raise PluginContractError("wholebody control requires a captured planar anchor")
+        local = tuple(positions[name] for name in self._planar_joints)
+        physical = self._planar_mapping.to_parent(local)
+        return {**positions, **dict(zip(self._planar_joints, physical, strict=True))}
 
     async def prepare(self, lease: PlanningCaptureLease) -> None:
         view = lease.view
@@ -234,17 +268,22 @@ class WholeBodyCapture:
         for name, unit in zip(physical.joint_ids, physical.position_units, strict=True):
             if unit != by_id[name].position_unit:
                 raise PluginContractError("wholebody physical joint units disagree with the catalog")
+        positions = self.solver_positions(positions)
         q = self.robot.configuration(positions)
         self.robot.update(q)
         reference = _one(
             [
                 item
                 for item in links.values()
-                if item.entity_id == self.robot_entity and item.authored_name == self.config.reference_link
+                if item.entity_id == self.robot_entity and item.authored_name == self.reference_link
             ],
             "robot reference link",
         )
-        root = link_pose(reference.link_id) * self.robot.pose(self.config.reference_link).inverse()
+        reference_state = link_states.get(reference.link_id)
+        if reference_state is None or reference_state.pose.frame_id != world:
+            raise PluginContractError("reference_link requires a measured world physical base link pose")
+        measured_reference = native_pose(reference_state.pose)
+        root = measured_reference * self.robot.pose(self.reference_link).inverse()
         if self.root is not None:
             error = pin.log6(self.root.inverse() * root).vector
             if (
@@ -254,6 +293,7 @@ class WholeBodyCapture:
                 raise PluginContractError("wholebody model root alignment changed")
         else:
             self.root = root
+        filter_center = root.actInv(measured_reference.translation)
         # Verify every collision-bearing link, not only the primary end effector.
         model_frames = {self.robot.model.frames[obj.parentFrame].name for obj in self.robot.geometry.geometryObjects}
         for geometry in view.geometry_catalog.entries:
@@ -362,9 +402,10 @@ class WholeBodyCapture:
             hinge.rotation @ np.asarray(joint.axis_xyz),
             link_pose(door_link.link_id),
             tuple(obstacles),
+            world_filter_center=filter_center,
             secondary_pose=(
                 None if self.motion.secondary_ee is None
-                else root * self.robot.pose(self.motion.secondary_ee.result.removeprefix("world_to_"))
+                else root * self.robot.pose(self.motion.secondary_frame)
             ),
         )
 

@@ -65,9 +65,9 @@ def pose_motion(name: str, pose_config: PoseConfig) -> PoseMotion:
     return PoseMotion(
         name=name,
         kind=MotionKind.POSE,
-        arm="arm",
+        robot="robot",
         target=PoseTarget(name="world_to_ee", pose=pose_config),
-        solver_profile="default",
+        solver_profile="default", ee="arm"
     )
 
 
@@ -259,7 +259,7 @@ def ee(name: str) -> JointMotion:
     return JointMotion(
         name=name,
         kind=MotionKind.JOINTS,
-        arm="arm",
+        robot="robot",
         joints={"finger": 0.0},
     )
 
@@ -337,7 +337,7 @@ def test_load_and_admit_resolves_relative_path_from_task_file(tmp_path) -> None:
         "    motions:\n"
         "      move:\n"
             "        kind: pose\n"
-            "        arm: arm\n"
+            "        ee: arm\n"
             "        solver_profile: default\n"
         "        target:\n"
         "          name: world_to_ee\n"

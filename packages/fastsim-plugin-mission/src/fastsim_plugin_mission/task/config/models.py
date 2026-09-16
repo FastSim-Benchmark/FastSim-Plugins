@@ -55,6 +55,8 @@ class ActionConfig:
         )
         if any(not isinstance(motion, motion_types) for motion in self.motion_list):
             raise TypeError("Action motion_list contains an unsupported Motion DTO")
+        if any(motion.robot != self.robot for motion in self.motion_list):
+            raise ValueError("every Motion must target its Action robot")
         motion_names = [motion.name for motion in self.motion_list]
         if len(motion_names) != len(set(motion_names)):
             raise ValueError("Motion names must be unique within an Action")

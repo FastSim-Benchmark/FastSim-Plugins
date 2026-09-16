@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
 from fastsim_plugin_mission.task.config._validation import (
@@ -29,11 +29,14 @@ class AxisHold:
 
     frame: PoseFrame
     axis: tuple[float, float, float]
+    ee: str = field(kw_only=True)
     object: str | None = None
     link: str | None = None
     tolerance_rad: float = 0.01
 
     def __post_init__(self) -> None:
+        if not isinstance(self.ee, str) or not self.ee or self.ee != self.ee.strip():
+            raise ValueError("hold_axis.ee must name the constrained tool frame")
         # Share pose frame/operand validation instead of defining another frame DSL.
         self.pose_reference()
         values = tuple(self.axis)
@@ -65,11 +68,12 @@ class AxisHold:
 
 def decode_axis_hold(value: object, path: str) -> AxisHold:
     mapping = as_mapping(value, path)
-    reject_unknown_fields(mapping, {"frame", "axis", "object", "link", "tolerance_rad"}, path)
-    require_fields(mapping, {"frame", "axis"}, path)
+    reject_unknown_fields(mapping, {"ee", "frame", "axis", "object", "link", "tolerance_rad"}, path)
+    require_fields(mapping, {"ee", "frame", "axis"}, path)
     axis_path = child_path(path, "axis")
     axis = tuple(as_finite_float(item, axis_path) for item in as_sequence(mapping["axis"], axis_path))
     return AxisHold(
+        ee=as_non_empty_string(mapping["ee"], child_path(path, "ee")),
         frame=as_enum(mapping["frame"], PoseFrame, child_path(path, "frame")),
         axis=cast(tuple[float, float, float], axis),
         object=(as_non_empty_string(mapping["object"], child_path(path, "object")) if "object" in mapping else None),
@@ -80,6 +84,7 @@ def decode_axis_hold(value: object, path: str) -> AxisHold:
 
 def encode_axis_hold(value: AxisHold) -> dict[str, object]:
     result: dict[str, object] = {
+        "ee": value.ee,
         "frame": value.frame.value,
         "axis": list(value.axis),
         "tolerance_rad": value.tolerance_rad,

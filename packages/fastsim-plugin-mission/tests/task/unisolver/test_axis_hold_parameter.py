@@ -9,6 +9,8 @@ import pytest
 from fastsim_plugin_mission.task.unisolver import ToolAxisHold
 from fastsim_plugin_mission.task.unisolver.arm.types import (
     JointPlanRequest,
+    MotionPlanResult,
+    PlanStatus,
     PosePlanRequest,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import CuroboBackend
@@ -23,6 +25,7 @@ from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, 
 @pytest.mark.parametrize("boundary", ["none", "start", "end", "both"])
 def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind, boundary):
     backend = CuroboBackend.__new__(CuroboBackend)
+    backend._profile_ee = None
     backend._lock = RLock()
     backend._source_world = None
     state = JointState("robot", FrameId.world(), ("joint",), (0.0,))
@@ -32,7 +35,8 @@ def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind, b
     backend._joint_state = lambda value, *args, **kwargs: value
     backend._sync_motion_attachment = lambda *args: None
     backend._goal_tool_pose = lambda *args: "native_goal"
-    backend._motion_result = lambda _start, result, elapsed: result
+    outcome = MotionPlanResult(PlanStatus.INFEASIBLE)
+    backend._motion_result = lambda _start, result, elapsed: outcome
     calls = []
 
     def record(**kwargs):
@@ -63,13 +67,13 @@ def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind, b
         request = PosePlanRequest(state, (Pose(state.frame_id, (0, 0, 0), (1, 0, 0, 0)),),
                                   hold_axis=hold, allow_boundary_collision=boundary)
         operation = backend.plan_to_pose
-    assert operation(request) == "planned"
+    assert operation(request) is outcome
     forwarded = calls[0]["hold_axis"]
     assert tuple(forwarded) == ("ee",)
     assert forwarded["ee"].axis == pytest.approx(hold.axis)
     assert forwarded["ee"].tolerance_rad == 0.02
     assert calls[0].get("allow_boundary_collision", "none") == boundary
-    assert operation(replace(request, hold_axis=None, allow_boundary_collision="none")) == "planned"
+    assert operation(replace(request, hold_axis=None, allow_boundary_collision="none")) is outcome
     assert "hold_axis" not in calls[1]
     assert "allow_boundary_collision" not in calls[1]
     if boundary != "none":
@@ -78,7 +82,7 @@ def test_adapter_forwards_one_motion_parameter_and_omits_it_on_next_call(kind, b
     with pytest.raises(ConfigurationError, match="per-motion AxisHold"):
         backend._axis_hold_options(request, replace(bindings, axis_hold_cls=None), solver)
     solver.kinematics.tool_frames = ("left", "right")
-    with pytest.raises(ConfigurationError, match="one controlled"):
+    with pytest.raises(ConfigurationError, match="one explicit"):
         backend._axis_hold_options(request, bindings, solver)
 
 

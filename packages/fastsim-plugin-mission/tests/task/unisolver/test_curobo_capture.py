@@ -402,7 +402,7 @@ def _planning(*, halfspace: bool = False, missing_ref: bool = False):
                 ),
             ),
         ),
-        frame_catalog=SimpleNamespace(),
+        frame_catalog=SimpleNamespace(frames=()),
         frame_transforms=(
             SimpleNamespace(
                 target_frame=WORLD,
@@ -531,7 +531,6 @@ def test_capture_projects_all_filtered_obstacles_without_repeating_three_metre_f
         result.robot_root,
         result.attachments,
         native_filter_root=result.native_filter_root,
-        world_filter_link=result.world_filter_link,
         world_filter_root=result.world_filter_root,
     )
     assert context.collision_world is result.collision_world
@@ -1421,3 +1420,52 @@ def test_captured_joint_order_must_match_digest_pinned_solver_layout(tmp_path) -
                 mesh_store=DirectoryMeshArtifactStore(tmp_path),
             )
         )
+
+
+@pytest.mark.parametrize("invalid", (None, "missing_pose", "ambiguous", "foreign_owner"))
+def test_explicit_payload_uses_captured_tcp_frame_with_offset(tmp_path, invalid) -> None:
+    planning, ref, payload, schema = _planning()
+    tcp = SimpleNamespace(
+        frame_id="frame.robot.tcp", owner_entity_id=ROBOT,
+        owner_link_id=LINK, name="gripper_center",
+    )
+    planning.frame_catalog.frames = (tcp,)
+    tcp_pose = Pose(WORLD, (0.3, 0.0, 0.15), (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)))
+    planning.frame_transforms += (SimpleNamespace(
+        target_frame=WORLD, source_frame=tcp.frame_id, target_T_source=tcp_pose,
+    ),)
+    if invalid == "missing_pose":
+        planning.frame_transforms = planning.frame_transforms[:-1]
+    elif invalid == "ambiguous":
+        planning.frame_catalog.frames += (SimpleNamespace(
+            frame_id="frame.robot.other_tcp", owner_entity_id=ROBOT,
+            owner_link_id=LINK, name="gripper_center",
+        ),)
+    elif invalid == "foreign_owner":
+        tcp.owner_link_id = "objects.other/link"
+    resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
+
+    async def project():
+        return await capture_curobo_projection(
+            planning, resolver, NavigationEntityScales({}), robot_entity_id=ROBOT,
+            alignment_source=replace(_source(), attachment_link="gripper_center"),
+            attachment_selections=(capture_module.CuroboAttachmentSelection("objects.payload-a"),),
+            mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        )
+
+    if invalid is not None:
+        with pytest.raises(CuroboCaptureError, match=r"anchor|attachment"):
+            asyncio.run(project())
+        return
+    result = asyncio.run(project())
+    attached = result.attachments.attachments[0]
+    assert attached.robot_link == "gripper_center"
+    assert attached.link_from_object.position == pytest.approx((0.0, 0.1, -0.15))
+    facts = result.simulator_alignment
+    expected = facts.expected_attachments[0]
+    assert expected.anchor_link_id == "gripper_center"
+    assert expected.anchor_world_pose.position_m == tcp_pose.xyz_m
+    assert "gripper_center" in {item.link_id for item in facts.link_world_poses}
+    assert {item.object_id for item in result.collision_world.objects} >= {
+        "objects.payload-a", "objects.scaled-box", "objects.far-mesh",
+    }

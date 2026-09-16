@@ -10,6 +10,7 @@ from fastsim.plugins import PluginContractError
 from fastsim_plugin_mission import plugin as mission_module
 from fastsim_plugin_mission.task.motions import decode_motion
 from fastsim_plugin_mission.task.solver.models import TaskSolverBackend, TaskSolverConfiguration, TaskSolverRole
+from fastsim_plugin_mission.task.solver.robot_models import NumericMotionProfile
 from fastsim_plugin_mission.task.unisolver import Ok
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyCommand, WholeBodyState
@@ -30,8 +31,15 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
 
         class Capture:
             robot = None
-            def __init__(self, *_args):
-                pass
+            def begin_motion(self, motion, planar_joints):
+                assert not planar_joints
+
+            def physical_positions(self, positions):
+                return positions
+
+            def __init__(self, config, motion, robot_entity, door_entity, reference_link):
+                assert reference_link == "base"
+                assert not hasattr(config, "reference_link")
 
             async def prepare(self, source):
                 assert source is lease
@@ -71,12 +79,22 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
                 self.closed = True
 
         execution = Execution()
-        backend = SimpleNamespace(start=lambda: execution)
-        plugin._solver_session = SimpleNamespace(wholebody_backend=lambda _key: Ok(backend))
+        def start():
+            assert len(configurations) == 1  # Numeric configuration must precede an active solve.
+            return execution
+        backend = SimpleNamespace(start=start)
+        configurations = []
+        plugin._solver_session = SimpleNamespace(
+            wholebody_backend=lambda _key: Ok(backend),
+            configure_motion=lambda key, numeric: (configurations.append((key, numeric)), Ok(None))[1],
+        )
+        plugin._validate_tree_holds = lambda *_args: None
         plugin._pose_entity_ids = {"door": "doors.door"}
         plugin._solver_configuration = TaskSolverConfiguration((TaskSolverBackend(
             "door_qp", "wholebody_qp", TaskSolverRole.WHOLEBODY,
-            WholeBodyQPConfig("robot.urdf", "right", "base", dt=0.1),
+            WholeBodyQPConfig("robot.urdf", "right", dt=0.1),
+            robot_reference_link="base",
+            motion=NumericMotionProfile((), {"velocity": dict.fromkeys(target.joint_ids, 1.0)}),
         ),), ())
         monkeypatch.setattr(mission_module, "WholeBodyCapture", Capture)
         from fastsim_plugin_mission.task.motions import door_execution
@@ -120,6 +138,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
             assert len(chunk.tracks) == 1
             assert chunk.tracks[0].frames[0].axes == target.joint_ids
             assert len(observed) == 2
+        assert len(configurations) == 1 and configurations[0][0] == "door_qp"
         assert execution.closed and lease.closed and lease.revalidation.closed
         assert all(entities == ("doors.door", "robots.arm") for entities, _timeout in lease.revalidation_calls)
 

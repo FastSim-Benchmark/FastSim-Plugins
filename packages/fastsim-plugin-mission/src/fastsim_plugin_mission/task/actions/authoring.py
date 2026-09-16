@@ -1,11 +1,12 @@
 """Compile minimal Action goals into existing, ordered Motion values.
 
-This module owns no simulator, solver, control handle, or execution loop. Actor
-bindings describe reusable hardware facts; Action bodies describe this invocation.
+This module owns no simulator, solver, control handle, or execution loop.
+Actions forward robot, solver selection and named Cartesian goals to Motions.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -21,171 +22,206 @@ from fastsim_plugin_mission.task.config._validation import (
 from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig
 from fastsim_plugin_mission.task.errors import ConfigurationError
+from fastsim_plugin_mission.task.goals import MAX_GOALS, JointSample
 from fastsim_plugin_mission.task.motions.codec import decode_motion, decode_motion_slot
+from fastsim_plugin_mission.task.motions.constraints import MotionConstraints, merge_constraints
 from fastsim_plugin_mission.task.motions.models import (
     JointMotion,
     MotionConfig,
     MotionKind,
     NavigationMotion,
-    NavigationPose,
     PoseMotion,
+    RevoluteDoorMotion,
 )
 from fastsim_plugin_mission.task.pose.codec import decode_target
 from fastsim_plugin_mission.task.pose.models import PoseTarget, PoseTrans
 
 ACTION_FIELDS: Mapping[str, frozenset[str]] = {
-    "move": frozenset({"pose"}),
-    "navigate": frozenset({"position"}),
-    "move_to_joint_state": frozenset({"joints"}),
-    "pick": frozenset({"pose"}),
-    "place": frozenset({"pose"}),
-    "pick_and_place": frozenset({"pick_pose", "place_pose"}),
-    "revolute": frozenset({"joint", "angle"}),
-    "insert": frozenset({"pose"}),
-    "click": frozenset({"pose"}),
-    "grasp": frozenset(),
-    "release": frozenset(),
+    "move": frozenset({"pose", "ee"}),
+    "navigate": frozenset({"position", "solver_profile"}),
+    "move_to_joint_state": frozenset(),
+    "retreat": frozenset({"directions", "distance", "ee", "solver_profile"}),
+    "pick": frozenset({"pose", "ee", "gripper"}),
+    "place": frozenset({"pose", "ee", "gripper", "solver_profile"}),
+    "pick_and_place": frozenset({"pick_pose", "place_pose", "ee", "gripper", "solver_profile"}),
+    "revolute": frozenset({"joint", "angle", "ee", "contact", "solver_profile"}),
+    "insert": frozenset({"pose", "ee"}),
+    "click": frozenset({"pose", "ee", "gripper"}),
+    "grasp": frozenset({"joints"}),
+    "release": frozenset({"joints"}),
     "custom": frozenset({"motions"}),
 }
 
 
-def validate_actor(value: object, path: str) -> Mapping[str, object]:
-    """Validate reusable bindings without guessing robot-specific joint values."""
-    actor = as_mapping(value, path)
-    reject_unknown_fields(actor, {"robot", "arm", "solver_profile", "gripper", "navigation", "revolute"}, path)
-    require_fields(actor, {"robot"}, path)
-    for key in ("robot", "arm", "solver_profile"):
-        if key in actor:
-            as_non_empty_string(actor[key], f"{path}.{key}")
-    if "solver_profile" in actor:
-        require_fields(actor, {"arm"}, path)
-    if "gripper" in actor:
-        grip_path = f"{path}.gripper"
-        grip = as_mapping(actor["gripper"], grip_path)
-        reject_unknown_fields(grip, {"arm", "open", "close"}, grip_path)
-        require_fields(grip, {"arm", "open", "close"}, grip_path)
-        opened = _gripper(actor, "open", grip_path)
-        closed = _gripper(actor, "close", grip_path)
-        if set(opened.joints) != set(closed.joints):
-            raise ConfigurationError(grip_path, "open and close must describe the same gripper joints")
-    if "navigation" in actor:
-        nav_path = f"{path}.navigation"
-        nav = as_mapping(actor["navigation"], nav_path)
-        reject_unknown_fields(nav, {"solver_profile"}, nav_path)
-        require_fields(nav, {"solver_profile"}, nav_path)
-        as_non_empty_string(nav["solver_profile"], f"{nav_path}.solver_profile")
-    if "revolute" in actor:
-        rev_path = f"{path}.revolute"
-        rev = as_mapping(actor["revolute"], rev_path)
-        reject_unknown_fields(rev, {"arm", "solver_profile", "contacts"}, rev_path)
-        require_fields(rev, {"arm", "solver_profile", "contacts"}, rev_path)
-        for key in ("arm", "solver_profile"):
-            as_non_empty_string(rev[key], f"{rev_path}.{key}")
-        contacts = as_mapping(rev["contacts"], f"{rev_path}.contacts")
-        for joint in contacts:
-            _revolute(actor, joint, 0.0, rev_path)
-    return actor
-
-
-def _gripper(actor: Mapping[str, object], operation: str, path: str) -> JointMotion:
-    require_fields(actor, {"gripper"}, path)
-    grip = as_mapping(actor["gripper"], f"{path}.gripper")
-    require_fields(grip, {"arm", operation}, f"{path}.gripper")
+def _gripper(body: Mapping[str, object], operation: str, path: str) -> JointMotion:
+    targets = as_mapping(body["gripper"], f"{path}.gripper")
+    reject_unknown_fields(targets, {"open", "close"}, f"{path}.gripper")
+    require_fields(targets, {operation}, f"{path}.gripper")
     motion = decode_motion_slot(operation, {
-        "kind": "joints", "arm": grip["arm"], "joints": grip[operation],
+        "kind": "joints", "robot": body["robot"], "joints": targets[operation],
     }, f"{path}.gripper.{operation}")
     assert isinstance(motion, JointMotion)
     return motion
 
 
-def _pose(actor: Mapping[str, object], target: PoseTarget, name: str, path: str) -> PoseMotion:
-    require_fields(actor, {"arm"}, path)
-    return PoseMotion(name, MotionKind.POSE, str(actor["arm"]), target,
-                      None if "solver_profile" not in actor else str(actor["solver_profile"]))
+def _pose(body: Mapping[str, object], target: PoseTarget, name: str, path: str) -> PoseMotion:
+    return PoseMotion(name, MotionKind.POSE, str(body["robot"]), target,
+                      None if "solver_profile" not in body else str(body["solver_profile"]), ee=str(body["ee"]))
 
 
-def _pick(actor: Mapping[str, object], target: PoseTarget, path: str) -> tuple[MotionConfig, ...]:
-    return (replace(_pose(actor, target, "grasp", path), grasp_object=target.pose.object),
-            _gripper(actor, "close", path))
+def _pick(body: Mapping[str, object], target: PoseTarget, path: str) -> tuple[MotionConfig, ...]:
+    return (replace(_pose(body, target, "grasp", path), grasp_object=target.pose.object),
+            _gripper(body, "close", path))
 
 
-def _place(
-    actor: Mapping[str, object], target: PoseTarget, path: str, boundary: str = "end",
-) -> tuple[MotionConfig, ...]:
-    require_fields(actor, {"solver_profile"}, f"{path}.actor")
-    return (replace(_pose(actor, target, "place", path), allow_boundary_collision=boundary),
-            _gripper(actor, "open", path))
+def _place(body: Mapping[str, object], target: PoseTarget, path: str,
+           boundary: str = "end") -> tuple[MotionConfig, ...]:
+    return (replace(_pose(body, target, "place", path), allow_boundary_collision=boundary),
+            _gripper(body, "open", path))
 
 
-def _revolute(actor: Mapping[str, object], joint: object, angle: object, path: str) -> MotionConfig:
-    reference = as_non_empty_string(joint, f"{path}.joint")
+def _revolute(body: Mapping[str, object], path: str) -> MotionConfig:
+    reference = as_non_empty_string(body["joint"], f"{path}.joint")
     parts = reference.split("/")
     if len(parts) != 2 or not all(parts):
         raise ConfigurationError(f"{path}.joint", "expected '<object>/<joint>'")
-    require_fields(actor, {"revolute"}, path)
-    rev = as_mapping(actor["revolute"], f"{path}.revolute")
-    require_fields(rev, {"arm", "solver_profile", "contacts"}, f"{path}.revolute")
-    contacts = as_mapping(rev["contacts"], f"{path}.revolute.contacts")
-    if reference not in contacts:
-        raise ConfigurationError(f"{path}.joint", "joint has no admitted contact binding in this actor")
     return decode_motion_slot("revolute", {
-        "kind": "revolute_door", "arm": rev["arm"], "solver_profile": rev["solver_profile"],
-        "door": {"object": parts[0], "joint": parts[1], "target_angle_rad": angle},
-        "contact": contacts[reference],
+        "kind": "revolute_door", "robot": body["robot"], "ee": body["ee"],
+        "solver_profile": body["solver_profile"], "contact": body["contact"],
+        "door": {"object": parts[0], "joint": parts[1], "target_angle_rad": body["angle"]},
+        **{key: body[key] for key in ("free_joints", "unspecified_joints") if key in body},
     }, path)
 
 
-def compile_action(value: object, *, name: str, actor: Mapping[str, object], path: str) -> ActionConfig:
-    """Lower one closed standard Action or an explicit custom Motion sequence."""
-    body = as_mapping(value, path)
+def _retreat(body: Mapping[str, object], path: str) -> MotionConfig:
+    """Compile bounded TCP displacement rays in the captured tool frame."""
+    require_fields(body, {"robot", "solver_profile", "ee"}, path)
+    raw = as_mapping(body["distance"], f"{path}.distance")
+    require_fields(raw, {"minimum", "maximum", "count"}, f"{path}.distance")
+    reject_unknown_fields(raw, {"minimum", "maximum", "count"}, f"{path}.distance")
+    try:
+        count = raw["count"]
+        if type(count) is not int:
+            raise ValueError("retreat sample count must be an exact integer")
+        distances = JointSample(as_finite_float(raw["minimum"], path),
+                                as_finite_float(raw["maximum"], path), count).values(0.0)
+    except (ValueError, TypeError) as error:
+        raise ConfigurationError(f"{path}.distance", str(error)) from error
+    if distances[0] <= 0:
+        raise ConfigurationError(f"{path}.distance", "retreat distance must be positive")
+    directions = as_sequence(body["directions"], f"{path}.directions")
+    if not 1 <= len(directions) * len(distances) <= MAX_GOALS:
+        raise ConfigurationError(path, "retreat requires 1..256 candidates")
+    entries = []
+    for index, value in enumerate(directions):
+        direction = as_sequence(value, f"{path}.directions[{index}]")
+        if len(direction) != 3:
+            raise ConfigurationError(path, "retreat direction requires three tool-frame components")
+        xyz = tuple(as_finite_float(v, path) for v in direction)
+        norm = math.hypot(*xyz)
+        if not math.isfinite(norm) or norm <= 1e-12:
+            raise ConfigurationError(path, "retreat direction must be finite and nonzero")
+        for sample, distance in enumerate(distances):
+            entries.append({"name": f"retreat_{index}_{sample}",
+                            "position": [v / norm * distance for v in xyz],
+                            "quaternion": [1.0, 0.0, 0.0, 0.0]})
+    return decode_motion_slot("retreat", {
+        "kind": "pose", "robot": body["robot"], "ee": body["ee"], "solver_profile": body["solver_profile"],
+        "target": {"name": "world_to_retreat", "pose": {"source": "inline", "frame": "ee", "data": entries},
+                   "trans": []},
+        **{key: body[key] for key in ("hold_axis", "allow_boundary_collision") if key in body},
+    }, path)
+
+
+def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
+    """Expand defaults once; each resulting Motion names its robot explicitly."""
+    body = dict(as_mapping(value, path))
     require_fields(body, {"type"}, path)
     kind = as_non_empty_string(body["type"], f"{path}.type")
     if kind not in ACTION_FIELDS:
         raise ConfigurationError(f"{path}.type", f"unsupported Action type {kind!r}; use a custom Motion sequence")
-    optional = {"special"} if kind == "custom" else set()
+    optional = {"robot", "solver_profile", "constraints"}
+    if kind == "custom":
+        optional |= {"special"}
+    if kind in {"navigate", "move_to_joint_state", "revolute"}:
+        optional |= {"free_joints", "unspecified_joints"}
+    if kind in {"move_to_joint_state", "grasp", "release"}:
+        optional |= {"joints", "goalset", "hold_axis", "allow_boundary_collision", "tolerance",
+                     "max_initial_penetration", "contact_scope"}
+    elif kind == "navigate":
+        optional |= {"yaw", "goalset"}
+    elif kind == "retreat":
+        optional |= {"hold_axis", "allow_boundary_collision"}
     reject_unknown_fields(body, {"type", *ACTION_FIELDS[kind], *optional}, path)
-    require_fields(body, {"type", *ACTION_FIELDS[kind]}, path)
-    actor = validate_actor(actor, f"{path}.actor")
+    required = {"type", *ACTION_FIELDS[kind]}
+    if kind != "custom":
+        required.add("robot")
+    if kind == "navigate" and "goalset" in body:
+        required.discard("position")
+    require_fields(body, required, path)
+    for key in ("robot", "solver_profile", "ee"):
+        if key in body:
+            body[key] = as_non_empty_string(body[key], f"{path}.{key}")
     special = None
     motions: tuple[MotionConfig, ...]
     if kind == "custom":
         raw = as_sequence(body["motions"], f"{path}.motions")
         if not 1 <= len(raw) <= 1024:
             raise ConfigurationError(f"{path}.motions", "expected 1 to 1024 ordered Motions")
-        motions = tuple(decode_motion(item, f"{path}.motions[{index}]") for index, item in enumerate(raw))
+        expanded = []
+        for index, item in enumerate(raw):
+            motion_path = f"{path}.motions[{index}]"
+            fields = dict(as_mapping(item, motion_path))
+            if "robot" in body:
+                fields.setdefault("robot", body["robot"])
+            if "solver_profile" in body and fields.get("kind") not in {"fluid", "physical_attachment"}:
+                fields.setdefault("solver_profile", body["solver_profile"])
+            expanded.append(decode_motion(fields, motion_path))
+        motions = tuple(expanded)
+        robots = {motion.robot for motion in motions}
+        if len(robots) != 1 or ("robot" in body and body["robot"] not in robots):
+            raise ConfigurationError(
+                path, "one Action must target one robot; use separate Actions for different robots"
+            )
+        body["robot"] = next(iter(robots))
         if "special" in body:
             special = decode_special(body["special"], f"{path}.special")
-    elif kind in {"grasp", "release"}:
-        motions = (_gripper(actor, "close" if kind == "grasp" else "open", path),)
-    elif kind == "move_to_joint_state":
-        require_fields(actor, {"arm"}, f"{path}.actor")
-        fields = {"kind": "joints", "arm": actor["arm"], "joints": body["joints"]}
-        if "solver_profile" in actor:
-            fields["solver_profile"] = actor["solver_profile"]
-        motions = (decode_motion_slot("move", fields, path),)
+    elif kind in {"move_to_joint_state", "grasp", "release"}:
+        fields = {"kind": "joints", **{key: body[key] for key in optional if key in body and key != "constraints"}}
+        slot = {"grasp": "close", "release": "open"}.get(kind, "move")
+        motions = (decode_motion_slot(slot, fields, path),)
+    elif kind == "retreat":
+        motions = (_retreat(body, path),)
     elif kind == "navigate":
-        xy = as_sequence(body["position"], f"{path}.position")
-        if len(xy) != 2:
-            raise ConfigurationError(f"{path}.position", "expected [x, y] in world meters")
-        x, y = (as_finite_float(item, f"{path}.position[{index}]") for index, item in enumerate(xy))
-        require_fields(actor, {"navigation"}, f"{path}.actor")
-        nav = as_mapping(actor["navigation"], f"{path}.actor.navigation")
-        motions = (NavigationMotion("navigate", MotionKind.NAVIGATION, NavigationPose(x, y, 0.0),
-                                    str(nav["solver_profile"])),)
+        nav_fields: dict[str, object] = {
+            "kind": "navigation",
+            "robot": body["robot"],
+            "solver_profile": body["solver_profile"],
+            **{key: body[key] for key in ("free_joints", "unspecified_joints", "goalset") if key in body},
+        }
+        if "position" in body:
+            xy = as_sequence(body["position"], f"{path}.position")
+            if len(xy) != 2:
+                raise ConfigurationError(f"{path}.position", "expected [x, y] in world meters")
+            x, y = (as_finite_float(item, f"{path}.position[{index}]") for index, item in enumerate(xy))
+            nav_fields["pose"] = {"x": x, "y": y, "yaw": as_finite_float(body.get("yaw", 0.0), f"{path}.yaw")}
+        elif "yaw" in body:
+            raise ConfigurationError(f"{path}.yaw", "standalone yaw requires position")
+        motions = (decode_motion_slot("navigate", nav_fields, path),)
     elif kind == "revolute":
-        motions = (_revolute(actor, body["joint"], body["angle"], path),)
+        motions = (_revolute(body, path),)
     elif kind == "pick_and_place":
         picked = decode_target(body["pick_pose"], f"{path}.pick_pose")
         placed = decode_target(body["place_pose"], f"{path}.place_pose")
-        motions = (*_pick(actor, picked, path), *_place(actor, placed, path, "both"))
+        motions = (*_pick(body, picked, path), *_place(body, placed, path, "both"))
     else:
         target = decode_target(body["pose"], f"{path}.pose")
         pose_name = "grasp" if kind == "pick" else kind
-        motion = _pose(actor, target, pose_name, path)
+        motion = _pose(body, target, pose_name, path)
         if kind == "pick":
-            motions = _pick(actor, target, path)
+            motions = _pick(body, target, path)
         elif kind == "place":
-            motions = _place(actor, target, path)
+            motions = _place(body, target, path)
         elif kind == "click":
             # Standard tool convention: +Z presses, the approach is 2 cm back.
             # This offset is part of the fixed recipe, never an Action parameter.
@@ -200,18 +236,32 @@ def compile_action(value: object, *, name: str, actor: Mapping[str, object], pat
             offset = PoseTrans(offset_name, (0.0, 0.0, -0.02), (1.0, 0.0, 0.0, 0.0))
             approach = replace(target, trans=(*target.trans, offset))
             motions = (
-                replace(_gripper(actor, "close", path), name="prepare"),
-                _pose(actor, approach, "approach", path),
+                replace(_gripper(body, "close", path), name="prepare"),
+                _pose(body, approach, "approach", path),
                 replace(motion, name="press"),
-                _pose(actor, approach, "retreat", path),
+                _pose(body, approach, "retreat", path),
             )
             special = ActionSpecial(pose_bindings=(PoseBinding(("approach", "press", "retreat")),))
         else:
             motions = (motion,)
+    if "constraints" in body:
+        defaults = MotionConstraints(as_mapping(body["constraints"], f"{path}.constraints"))
+        constrained = []
+        count = 0
+        for m in motions:
+            if isinstance(m, (PoseMotion, JointMotion, NavigationMotion, RevoluteDoorMotion)) and m.solver_profile:
+                m = replace(m, constraints=MotionConstraints(merge_constraints(
+                    defaults.values, {} if m.constraints is None else m.constraints.values,
+                )))
+                count += 1
+            constrained.append(m)
+        if not count:
+            raise ConfigurationError(path, "constraints require a solver-driven Motion")
+        motions = tuple(constrained)
     try:
-        return ActionConfig(name, ActionType(kind), str(actor["robot"]), motions, special)
+        return ActionConfig(name, ActionType(kind), str(body["robot"]), motions, special)
     except (ValueError, TypeError) as error:
         raise ConfigurationError(path, str(error)) from error
 
 
-__all__ = ["ACTION_FIELDS", "compile_action", "validate_actor"]
+__all__ = ["ACTION_FIELDS", "compile_action"]

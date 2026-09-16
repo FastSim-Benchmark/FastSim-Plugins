@@ -18,7 +18,8 @@ they do not disable its coordinates.
 ```yaml
 move:
   kind: revolute_door
-  arm: whole_body
+  robot: g2
+  ee: right_gripper_center
   solver_profile: door_qp
   door:
     object: door
@@ -28,6 +29,7 @@ move:
     geometry: door_recess_lip
     robot_frames: [gripper_r_left_support_link, gripper_r_right_support_link]
   secondary_ee:
+    ee: left_gripper_center
     target:
       name: world_to_left_gripper_center
       pose:
@@ -45,11 +47,10 @@ collision permissions. Both groups are required. Omit `secondary_ee` for one han
 Optional groups reject `null`, and all groups reject unknown fields. `grasp`,
 `tool`, `tracking` and authored axes have been removed and are rejected.
 
-Without handoff, the solver's `tool_frame` selects the primary EE at its origin.
+Without handoff, Motion `ee` selects the primary EE at its origin.
 Handoff uses the robot preset's local tip offset instead (see below).
 The former `tool.point` specified a contact offset from the EE origin. Direct EE
-tracking needs no such offset. The solver's `tool_frame` remains a robot-model
-frame selector, distinct from the removed Motion `tool` group.
+tracking needs no such offset. Both primary and secondary EE names must belong to the complete robot model.
 
 `door.joint` resolves a unique authored name on `door.object`. Its child link
 automatically supplies the panel frame. At the first revalidated capture, read the
@@ -158,7 +159,21 @@ waits or staging waypoints. Step-budget or Mission timeout exhaustion is failure
 
 Install the standalone repository and Mission's optional `wholebody` extra in
 the Python 3.12 `isaac6` environment. Other Mission backends do not import native
-QP dependencies. A profile declares:
+QP dependencies. Physical execution uses the three-layer declaration:
+
+```yaml
+door_qp:
+  robot: /assets/robot.yaml
+  solver: /assets/qp.yaml
+  profile: /assets/profiles.yaml#door
+```
+
+Set `reference_link: mobile_base_link` in the robot asset alongside `schema` and
+`urdf`. Mission owns this common robot mapping for alignment and the 1 m window;
+it is not forwarded to the solver. `profile.base_link` selects the solve chain
+and may differ from the physical reference link.
+The following direct declaration constructs only the numerical backend; without
+robot mapping it cannot execute a physical door motion:
 
 ```yaml
 door_qp:
@@ -167,7 +182,6 @@ door_qp:
   config:
     urdf_path: robot.urdf
     tool_frame: right_gripper_center
-    reference_link: mobile_base_link
     geometry_backend: cuda
     dt: 0.02
     safe_distance: 0.02
@@ -369,3 +383,27 @@ inside/outside occupancy for non-watertight assets; ambiguous normals reject the
 numerical step. This is not a physical opening guarantee. The read-only
 `benchmarks/fridge_cavity.py` checks source USD triangle fixtures through the real
 Mission resource adapter; it does not replace a live capture integration test.
+
+### Physical-base obstacle window
+
+Mission passes only the conservative **1 m closed ball around the current measured
+physical base link** to the numerical QP. Configure `robot.reference_link` with that physical link's authored name.
+The same measured link aligns the solver model and centers the obstacle window. The center comes from that link's world pose in the revalidated
+capture and is transformed into the solver model frame. Missing physical link
+state rejects execution; the USD entity root or reconstructed model root is
+never used as a fallback. This is a 3D radius, not a whole-robot or EE envelope.
+
+As in cuRobo's radius policy, obstacle size participates in conservative admission:
+a large collider whose center is outside 1 m can remain if its bound intersects
+the ball. Halfspaces use signed distance to their surface/solid side. Bounds only
+select colliders and do not fill mesh cavities. The window is recomputed each
+step as the base and obstacles move; declared pair exemptions stay unchanged.
+Self-collision remains part of the numerical robot model. Obstacle capacity applies
+to the selected list, and overflow is rejected rather than truncating it.
+
+The complete Mission capture/cache remains available to handoff policy. Filtering
+occurs after policy updates and before constructing `WholeBodyProblem`; it reduces
+QP workload, not full capture acquisition or initial geometry loading. Far-field
+minimum-distance diagnostics are consequently absent from the numerical result.
+The fixed 1 m window is the requested policy, not a guarantee for arbitrary arm
+reach or high-speed obstacles approaching between control updates.

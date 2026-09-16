@@ -8,6 +8,7 @@ from enum import StrEnum
 
 from fastsim_plugin_mission.task.actions import DefinitionValidationContext, validate_task
 from fastsim_plugin_mission.task.config.admission import AdmittedTask
+from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions.models import (
@@ -31,6 +32,7 @@ from fastsim_plugin_mission.task.ports.models import (
     TimedTrajectory,
     validate_physical_trajectory_provenance,
 )
+from fastsim_plugin_mission.task.ports.routing import state_control_group
 from fastsim_plugin_mission.task.ports.simulator import (
     ProjectedMotionAdmissionError,
     ProjectedMotionAdmissionErrorCode,
@@ -150,9 +152,16 @@ class TaskExecutionEngine:
         try:
             initial_state = self.simulator.read_state()
             context = DefinitionValidationContext(
-                arm_joint_names={
-                    key: frozenset(names)
-                    for key, names in initial_state.arm_joint_names.items()
+                motion_joint_names={
+                    (action.robot, motion.name): frozenset(
+                        initial_state.arm_joint_names[
+                            (action.robot, state_control_group(initial_state, action.robot, motion.joints))
+                        ]
+                    )
+                    for action in self.task.actions
+                    for motion in action.motion_list
+                    if isinstance(motion, JointMotion)
+                    and action.type in {ActionType.MOVE_TO_JOINT_STATE, ActionType.RESTORE_JOINT_STATE}
                 }
             )
             validate_task(self.task, context=context)
@@ -607,7 +616,7 @@ class TaskExecutionEngine:
                 )
             request = JointSolveRequest(
                 robot=action.robot,
-                arm=motion.arm,
+                arm=state_control_group(state, motion.robot, motion.joints),
                 motion=motion,
                 solver_profile=motion.solver_profile,
                 joint_targets=motion.joints,
@@ -728,7 +737,7 @@ class TaskExecutionEngine:
                 resolved = self.simulator.resolve_pose(
                     PoseResolutionRequest(
                         robot=action.robot,
-                        arm=motion.arm,
+                        arm=motion.ee,
                         pose=motion.target.pose,
                         candidate=candidate,
                         state_revision=state.revision,
@@ -763,7 +772,7 @@ class TaskExecutionEngine:
                     result = self.solver.solve_ee_pose(
                         EEPoseSolveRequest(
                             robot=action.robot,
-                            arm=motion.arm,
+                            arm=state_control_group(state, motion.robot),
                             motion=motion,
                             solver_profile=motion.solver_profile,
                             target=resolved,

@@ -74,12 +74,12 @@ def c(name: str, *candidates: str) -> PoseMotion:
     return PoseMotion(
         name=name,
         kind=MotionKind.POSE,
-        arm="arm",
+        robot="robot",
         target=PoseTarget(
             name="world_to_ee",
             pose=pose(*(candidates or ("candidate",)),),
         ),
-        solver_profile="default",
+        solver_profile="default", ee="arm"
     )
 
 
@@ -87,7 +87,7 @@ def e(name: str) -> JointMotion:
     return JointMotion(
         name=name,
         kind=MotionKind.JOINTS,
-        arm="arm",
+        robot="robot",
         joints={"finger": 0.0},
     )
 
@@ -112,7 +112,7 @@ def task_with_all_motion_kinds() -> TaskConfig:
                         name="navigate",
                         kind=MotionKind.NAVIGATION,
                         pose=NavigationPose(x=1.0, y=2.0, yaw=0.5),
-                        solver_profile="default",
+                        solver_profile="default", robot="robot"
                     ),
                 ),
             ),
@@ -124,7 +124,7 @@ def task_with_all_motion_kinds() -> TaskConfig:
                     JointMotion(
                         name="move",
                         kind=MotionKind.JOINTS,
-                        arm="arm",
+                        robot="robot",
                         joints={"j1": 0.5, "j2": -0.5},
                         solver_profile="default",
                     ),
@@ -230,8 +230,8 @@ def test_solver_free_pose_submits_resolved_target_directly() -> None:
     motion = PoseMotion(
         name="move",
         kind=MotionKind.POSE,
-        arm="arm",
-        target=PoseTarget(name="world_to_ee", pose=pose("direct")),
+        robot="robot",
+        target=PoseTarget(name="world_to_ee", pose=pose("direct")), ee="arm"
     )
     task = TaskConfig(
         format_version=1,
@@ -261,7 +261,7 @@ def test_retained_sync_runtime_rejects_nonempty_target_chain_without_capture() -
     motion = PoseMotion(
         name="move",
         kind=MotionKind.POSE,
-        arm="arm",
+        robot="robot",
         target=PoseTarget(
             name="world_to_object",
             pose=pose("direct"),
@@ -272,7 +272,7 @@ def test_retained_sync_runtime_rejects_nonempty_target_chain_without_capture() -
                     quaternion=(1.0, 0.0, 0.0, 0.0),
                 ),
             ),
-        ),
+        ), ee="arm"
     )
     task = TaskConfig(
         format_version=1,
@@ -301,7 +301,7 @@ def test_solver_free_navigation_submits_without_joint_solve() -> None:
     motion = NavigationMotion(
         name="navigate",
         kind=MotionKind.NAVIGATION,
-        pose=NavigationPose(x=1.0, y=2.0, yaw=0.5),
+        pose=NavigationPose(x=1.0, y=2.0, yaw=0.5), robot="robot"
     )
     task = TaskConfig(
         format_version=1,
@@ -467,10 +467,10 @@ def test_navigate_missing_virtual_joint_capability_fails_before_submission() -> 
     assert simulator.commands == []
 
 
-def test_capability_preflight_rejects_incomplete_move_joint_target() -> None:
+def test_capability_preflight_rejects_unknown_move_joint_target() -> None:
     task = TaskConfig(
         format_version=1,
-        name="incomplete_joint",
+        name="unknown_joint",
         actions=(
             ActionConfig(
                 name="joint_action",
@@ -480,8 +480,8 @@ def test_capability_preflight_rejects_incomplete_move_joint_target() -> None:
                     JointMotion(
                         name="move",
                         kind=MotionKind.JOINTS,
-                        arm="arm",
-                        joints={"j1": 0.0},
+                        robot="robot",
+                        joints={"unknown_joint": 0.0},
                     ),
                 ),
             ),
@@ -494,7 +494,7 @@ def test_capability_preflight_rejects_incomplete_move_joint_target() -> None:
     result = result.value
     assert result.status is ExecutionStatus.FAILED
     assert result.error_code == "CONFIGURATION_ERROR"
-    assert "complete arm joint set" in result.message
+    assert "no captured control group covering ['unknown_joint']" in result.message
     assert simulator.commands == []
 
 

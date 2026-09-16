@@ -25,8 +25,14 @@ from ..task.test_revolute_door_motion import document as door_document
 
 def graph(body, **node_fields):
     return {
-        "schema": "mission-blueprint/3", "name": "custom", "entry": "run", "actors": {"robot": {"robot": "robot"}},
-        "run": {"kind": "action", "action": {"type": "custom", "motions": [{"name": "step", **body}]}, **node_fields},
+        "schema": "mission-blueprint/3",
+        "name": "custom",
+        "entry": "run",
+        "run": {
+            "kind": "action",
+            "action": {"type": "custom", "robot": "robot", "motions": [{"name": "step", **body}]},
+            **node_fields,
+        },
     }
 
 def _motion_cases():
@@ -39,7 +45,11 @@ def _motion_cases():
     del path["name"]
     motions[MotionKind.REVOLUTE_DOOR] = path
     motions[MotionKind.FLUID] = _configured_fluid_motion()
+    from ..task.test_posture_motion import document as posture_document
+    posture = posture_document()
+    del posture["name"]
     cases = {kind.value: body for kind, body in motions.items()}
+    cases["joint_goalset"] = posture
     cases["fluid_overlay"] = _overlay_fluid_motion()
     for kind in (MotionKind.PHYSICAL_ATTACHMENT, MotionKind.CUROBO_ATTACHMENT):
         detached = deepcopy(motions[kind])

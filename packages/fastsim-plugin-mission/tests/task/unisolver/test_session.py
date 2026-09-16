@@ -1087,8 +1087,8 @@ def test_profile_cancellation_does_not_cancel_a_concurrent_navigation_sibling() 
     first, second = BlockingNavigationBackend(), BlockingNavigationBackend()
     session = UniSolverSession(
         (
-            SolverSpec("first", "fake_navigation", SolverRole.NAVIGATION, None),
-            SolverSpec("second", "fake_navigation", SolverRole.NAVIGATION, None),
+            SolverSpec("first", "fake_navigation", SolverRole.NAVIGATION, None, robot_key="robot-a"),
+            SolverSpec("second", "fake_navigation", SolverRole.NAVIGATION, None, robot_key="robot-b"),
         ),
         {"first": first, "second": second},
     )
@@ -1136,8 +1136,8 @@ def test_profile_arm_cancellation_discards_only_selected_plan_after_drain() -> N
     first, second = BlockingArmBackend(), BlockingArmBackend()
     session = UniSolverSession(
         (
-            SolverSpec("first", "fake_arm", SolverRole.ARM, None),
-            SolverSpec("second", "fake_arm", SolverRole.ARM, None),
+            SolverSpec("first", "fake_arm", SolverRole.ARM, None, robot_key="robot-a"),
+            SolverSpec("second", "fake_arm", SolverRole.ARM, None, robot_key="robot-b"),
         ),
         {"first": first, "second": second},
     )

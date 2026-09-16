@@ -22,11 +22,11 @@ from fastsim.api.scene_command import (
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginContractError
 from fastsim_plugin_mission_test_support.graphs import execute_action_recipes, serial_task
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission import PLUGIN_ID, PLUGIN_VERSION
 from fastsim_plugin_mission.behavior import admit_behavior_task
-from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.task.motions import (
     AttachmentOperation,
     MotionKind,
@@ -66,7 +66,7 @@ def _motion(
     return PhysicalAttachmentMotion(
         name="change",
         kind=MotionKind.PHYSICAL_ATTACHMENT,
-        arm="arm",
+        robot="robot",
         operation=operation,
         object="cube",
         link="body" if operation is AttachmentOperation.ATTACH and link is None else link,
@@ -387,6 +387,7 @@ def _prepared_tail(
         positions=(0.5,),
         position_units=("rad",),
     )
+    plugin._target_for_motion = lambda _motion: target
     return plugin, service, client, events, target
 
 
@@ -526,7 +527,7 @@ def test_attach_requires_an_explicit_semantic_or_authored_link_selector() -> Non
         PhysicalAttachmentMotion(
             name="change",
             kind=MotionKind.PHYSICAL_ATTACHMENT,
-            arm="arm",
+            robot="robot",
             operation=AttachmentOperation.ATTACH,
             object="cube",
             link=None,
@@ -733,7 +734,7 @@ def test_attachment_settled_event_precedes_standalone_motion_completion() -> Non
                             "motions": {
                                 "change": {
                                     "kind": "physical_attachment",
-                                    "arm": "arm",
+                                    "robot": "robot",
                                     "operation": "detach",
                                     "object": "cube",
                                 }
@@ -776,9 +777,9 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
             }
             if object_alias is not None:
                 pose["object"] = object_alias
-            return {
+            return {"robot": "robot",
                 "kind": "pose",
-                "arm": "arm",
+                "ee": "arm",
                 "solver_profile": "left_curobo",
                 "target": {
                     "name": "world_to_ee",
@@ -800,7 +801,7 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
                                 "grasp": pose_motion(object_alias="cube"),
                                 "close": {
                                     "kind": "joints",
-                                    "arm": "arm",
+                                    "robot": "robot",
                                     "joints": {"finger": 0.0},
                                 },
                             },
@@ -812,7 +813,7 @@ def test_manual_action_order_runs_close_then_physical_attach_then_lift() -> None
                             "motions": {
                                 "change": {
                                     "kind": "physical_attachment",
-                                    "arm": "arm",
+                                    "robot": "robot",
                                     "operation": "attach",
                                     "object": "cube",
                                     "link": "body",

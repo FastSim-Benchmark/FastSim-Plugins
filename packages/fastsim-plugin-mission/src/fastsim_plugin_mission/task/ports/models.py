@@ -361,8 +361,8 @@ class JointSolveRequest:
         _validate_non_empty(self.solver_profile, "solver_profile")
         if not isinstance(self.motion, (JointMotion, NavigationMotion)):
             raise TypeError("joint solve motion must be JointMotion or NavigationMotion")
-        if isinstance(self.motion, JointMotion) and self.arm != self.motion.arm:
-            raise ValueError("joint solve arm must match the original JointMotion")
+        if isinstance(self.motion, JointMotion) and self.robot != self.motion.robot:
+            raise ValueError("joint solve robot must match the original JointMotion")
         if isinstance(self.motion, NavigationMotion) and self.arm is not None:
             raise ValueError("navigate joint solve must not select an arm")
         if self.motion.solver_profile != self.solver_profile:
@@ -391,8 +391,8 @@ class EEPoseSolveRequest:
         _validate_non_empty(self.solver_profile, "solver_profile")
         if not isinstance(self.motion, PoseMotion):
             raise TypeError("EE pose solve motion must be a PoseMotion")
-        if self.arm != self.motion.arm:
-            raise ValueError("EE pose solve arm must match the original PoseMotion")
+        if self.robot != self.motion.robot:
+            raise ValueError("EE pose solve robot must match the original PoseMotion")
         if self.motion.solver_profile != self.solver_profile:
             raise ValueError("EE pose solve profile must match the original Motion")
         if not isinstance(self.target, PoseEntry):

@@ -19,13 +19,14 @@ def motion_document(kind="joints"):
     document = {
         "kind": kind,
         "name": "carry",
-        "arm": "arm",
+        "robot": "arm",
         "solver_profile": "curobo",
-        "hold_axis": {"frame": "object", "object": "cup", "axis": [0, 0, 1]},
+        "hold_axis": {"ee": "arm", "frame": "object", "object": "cup", "axis": [0, 0, 1]},
     }
     if kind == "joints":
         document["joints"] = {"joint": 0.5}
     else:
+        document["ee"] = "arm"
         document["target"] = {
             "name": "world_to_ee",
             "trans": [],
@@ -48,7 +49,7 @@ def motion_document(kind="joints"):
 def test_parameter_round_trip_and_omission(kind):
     document = motion_document(kind)
     motion = decode_motion(document, "motion")
-    assert motion.hold_axis == AxisHold(PoseFrame.OBJECT, (0, 0, 1), object="cup")
+    assert motion.hold_axis == AxisHold(PoseFrame.OBJECT, (0, 0, 1), object="cup", ee="arm")
     assert decode_motion(encode_motion(motion), "motion") == motion
     del document["hold_axis"]
     assert "hold_axis" not in encode_motion(decode_motion(document, "motion"))
@@ -140,7 +141,7 @@ def test_upright_cup_axis_is_resolved_for_arbitrary_ee_orientation(kind, quatern
         planning,
         projection,
         target,
-        replace(motion, hold_axis=AxisHold(PoseFrame.EE, (0, 0, 1))),
+        replace(motion, hold_axis=AxisHold(PoseFrame.EE, (0, 0, 1), ee="arm")),
     )
     assert ee.axis == pytest.approx((0, 0, 1), abs=1e-12)
     assert plugin._captured_axis_hold(planning, projection, target, replace(motion, hold_axis=None)) is None

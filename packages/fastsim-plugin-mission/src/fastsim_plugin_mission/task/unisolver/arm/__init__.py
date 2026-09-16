@@ -1,4 +1,5 @@
 from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
+from fastsim_plugin_mission.task.unisolver.arm.joint_holds import JointHoldLayout
 from fastsim_plugin_mission.task.unisolver.arm.model import (
     ArmSolverModelDescriptor,
     ArmSolverModelDescriptorProvider,
@@ -6,6 +7,7 @@ from fastsim_plugin_mission.task.unisolver.arm.model import (
 )
 from fastsim_plugin_mission.task.unisolver.arm.protocols import (
     ArmAlignmentDiagnosticsProvider,
+    ArmJointHoldLayoutProvider,
     ArmJointLayoutProvider,
     ArmKinematics,
     ArmLockedJointStateConsumer,
@@ -21,6 +23,7 @@ from fastsim_plugin_mission.task.unisolver.arm.types import (
     ArmMpcStepResult,
     BatchIkRequest,
     BatchIkResult,
+    EndEffectorGoal,
     FkRequest,
     FkResult,
     IkRequest,
@@ -37,6 +40,7 @@ from fastsim_plugin_mission.task.unisolver.arm.types import (
 
 __all__ = [
     "ArmAlignmentDiagnosticsProvider",
+    "ArmJointHoldLayoutProvider",
     "ArmJointLayoutProvider",
     "ArmKinematics",
     "ArmLockedJointStateConsumer",
@@ -54,11 +58,13 @@ __all__ = [
     "ArmSolverReferenceLink",
     "BatchIkRequest",
     "BatchIkResult",
+    "EndEffectorGoal",
     "FkRequest",
     "FkResult",
     "IkRequest",
     "IkResult",
     "IkSolution",
+    "JointHoldLayout",
     "JointPlanRequest",
     "JointTrajectory",
     "MotionPlanOptions",

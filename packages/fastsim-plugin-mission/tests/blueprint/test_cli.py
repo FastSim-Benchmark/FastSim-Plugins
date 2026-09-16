@@ -189,9 +189,9 @@ def test_cli_reports_missing_non_utf8_and_oversized_inputs(tmp_path: Path) -> No
 
 def test_offline_validation_does_not_resolve_external_pose_files(tmp_path: Path) -> None:
     task = graph()
-    task["start"] = action_node({
+    task["start"] = action_node({"robot": "robot",
             "kind": "pose",
-            "arm": "left",
+            "ee": "left",
             "solver_profile": "configured_at_run_time",
             "target": {
                 "name": "world_to_goal",

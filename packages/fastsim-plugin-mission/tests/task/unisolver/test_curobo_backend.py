@@ -935,7 +935,6 @@ def test_world_filter_root_uses_the_captured_visual_link_pose() -> None:
         CuroboConfig(
             robot_config=robot_config(),
             device="cpu",
-            world_filter_link="mobile_base_link",
         )
     )
     frame = FrameId.world()
@@ -951,12 +950,14 @@ def test_world_filter_root_uses_the_captured_visual_link_pose() -> None:
         world,
         solver_root,
         RobotAttachmentState.empty("robot", revision=1),
-        world_filter_link="mobile_base_link",
         world_filter_root=visual_base,
     )
 
     assert backend.apply_arm_planning_context(context) == Ok(None)
     assert backend._world_filter_root(world, solver_root) is visual_base
+    assert not hasattr(context, "world_filter_link")
+    with pytest.raises(ConfigurationError, match="matching planning context"):
+        backend._world_filter_root(CollisionWorld.empty(frame, revision=2), solver_root)
 
 
 def test_moving_radius_filter_root_reselects_the_cached_motion_world() -> None:
@@ -967,7 +968,6 @@ def test_moving_radius_filter_root_reselects_the_cached_motion_world() -> None:
             device="cpu",
             collision_cache={"obb": 2, "mesh": 0},
             world_filter_radius=2.0,
-            world_filter_link="mobile_base_link",
         ),
         motion_bindings_loader=v2_motion_bindings,
     )
@@ -1008,7 +1008,6 @@ def test_moving_radius_filter_root_reselects_the_cached_motion_world() -> None:
             world,
             solver_root,
             attachments,
-            world_filter_link="mobile_base_link",
             world_filter_root=old_filter_root,
         )
     ) == Ok(None)
@@ -1027,7 +1026,6 @@ def test_moving_radius_filter_root_reselects_the_cached_motion_world() -> None:
             world,
             solver_root,
             attachments,
-            world_filter_link="mobile_base_link",
             world_filter_root=moved_filter_root,
         )
     ) == Ok(None)

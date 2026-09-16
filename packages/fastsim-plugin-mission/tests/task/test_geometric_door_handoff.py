@@ -15,6 +15,8 @@ from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyProblem
 
 def handoff_document():
     data = document()
+    data["unspecified_joints"] = "hold_current"
+    data["free_joints"] = ["right_x", "left_x"]
     data["contact"]["robot_frames"] = ["right", "finger"]
     data["handoff"] = {"pull_effector": "right_tip", "push_effector": "left_tip", "push_geometry": "panel"}
     data["secondary_ee"] = secondary_document((0, 1, -0.005))
@@ -47,9 +49,9 @@ def scene(tmp_path):
     config = WholeBodyQPConfig(
         str(path),
         "right",
-        "base",
-        held_joints=("grip",),
-        held_joint_targets={"grip": 0.0},
+        # Grip is an implicit motion hold, released only by the handoff target.
+        held_joints=(),
+        held_joint_targets={},
         effectors={
             "right_tip": EffectorPreset("right", ("right", "finger"), open_joints={"grip": 0.04}),
             "left_tip": EffectorPreset("left", ("left",)),
@@ -209,7 +211,7 @@ def test_dynamic_candidates_keep_selected_index_and_require_refresh(scene):
     assert execution.closed
 
 
-@pytest.mark.parametrize("case", ["unknown", "mismatch", "unheld"])
+@pytest.mark.parametrize("case", ["unknown", "mismatch", "unknown_joint"])
 def test_invalid_effector_preset(scene, case):
     backend, motion, _ = scene
     effectors = dict(backend.config.effectors)
@@ -218,7 +220,7 @@ def test_invalid_effector_preset(scene, case):
     elif case == "mismatch":
         effectors["right_tip"] = replace(effectors["right_tip"], contact_frames=("finger",))
     else:
-        effectors["right_tip"] = replace(effectors["right_tip"], open_joints={"right_x": 0.1})
+        effectors["right_tip"] = replace(effectors["right_tip"], open_joints={"unknown_joint": 0.1})
     with pytest.raises(ValueError):
         GeometricHandoff(replace(backend.config, effectors=effectors), motion, backend._robot)
 
@@ -291,3 +293,11 @@ def test_handoff_survives_blueprint_action_admission():
     move = admitted.entries[0].unit.motion_list[0]
     assert move.handoff.push_geometry == "panel"
     assert admitted.entries[0].pose_sets[0].entries[0].position == (0.0, 1.0, -0.005)
+
+
+def test_handoff_cannot_override_a_configured_gripper_lock(scene):
+    backend, motion, _ = scene
+    from fastsim_plugin_mission.task.motions.door_execution import RevoluteDoorExecution
+    with pytest.raises(ValueError, match="conflict with configured locks"):
+        RevoluteDoorExecution(replace(backend.config, held_joints=("grip",)), motion,
+                              backend._robot, None, None)

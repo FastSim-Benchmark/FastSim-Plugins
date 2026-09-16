@@ -220,6 +220,27 @@ class FastSimNavigationBackend:
         self._planning = False
         self._lock = RLock()
 
+    @classmethod
+    def from_profiles(cls, configs: tuple[FastSimNavigationConfig, ...]) -> FastSimNavigationBackend:
+        if not configs:
+            raise ValueError("navigation requires at least one profile")
+        for config in configs:
+            error = _validate_config(config)
+            if error is not None:
+                raise ValueError(error.message)
+        return cls(configs[0])
+
+    def activate_profile(self, config: object) -> None:
+        with self._lock:
+            if self._closed or self._planning:
+                raise RuntimeError("cannot configure a closed or active navigation solver")
+            if not isinstance(config, FastSimNavigationConfig):
+                raise TypeError("navigation profile requires FastSimNavigationConfig")
+            error = _validate_config(config)
+            if error is not None:
+                raise ValueError(error.message)
+            self.config = config
+
     def supports(self, capability: Capability) -> bool:
         return capability in self.descriptor.capabilities
 
@@ -572,6 +593,9 @@ class FastSimNavigationBackend:
                 NavigationErrorCode.INVALID_REQUEST,
                 "start and goal must be NavigationPose2D values",
             )
+        if (type(request.goals) is not tuple or len(request.goals) > 256
+                or any(not isinstance(goal, NavigationPose2D) for goal in request.goals)):
+            return NavigationError(NavigationErrorCode.INVALID_REQUEST, "goals require up to 256 framed poses")
         costmap = self._costmap
         if costmap is None:
             return NavigationError(
@@ -581,6 +605,7 @@ class FastSimNavigationBackend:
         if (
             request.start.frame_id != request.goal.frame_id
             or request.start.frame_id != costmap.frame_id
+            or any(goal.frame_id != costmap.frame_id for goal in request.candidates)
         ):
             return NavigationError(
                 NavigationErrorCode.FRAME_MISMATCH,
@@ -594,7 +619,8 @@ class FastSimNavigationBackend:
             request.goal.y,
             request.goal.yaw,
         )
-        if any(not _finite_number(value) for value in pose_values):
+        if any(not _finite_number(value) for value in (*pose_values, *(
+                value for goal in request.candidates for value in (goal.x, goal.y, goal.yaw)))):
             return NavigationError(
                 NavigationErrorCode.INVALID_REQUEST,
                 "start and goal values must be finite",
@@ -616,6 +642,11 @@ class FastSimNavigationBackend:
                 NavigationErrorCode.INVALID_REQUEST,
                 "footprint geometry and revision are invalid",
             )
+        if request.goals and not hasattr(self._required_bindings().PlanRequest(), "goals"):
+            return NavigationError(
+                NavigationErrorCode.DEPENDENCY_UNAVAILABLE,
+                "navigation GoalSet requires native PlanRequest.goals; rebuild fastsim-navigation",
+            )
         return None
 
     def _native_request(self, request: NavigationPlanRequest) -> Any:
@@ -630,6 +661,10 @@ class FastSimNavigationBackend:
         native.goal = bindings.Pose2D(
             request.goal.x, request.goal.y, request.goal.yaw
         )
+        if request.goals:
+            if not hasattr(native, "goals"):
+                raise RuntimeError("navigation GoalSet requires native PlanRequest.goals; rebuild fastsim-navigation")
+            native.goals = [bindings.Pose2D(goal.x, goal.y, goal.yaw) for goal in request.goals]
         native.footprint = self._native_footprint(request.footprint)
         native.map_revision = costmap.revision
         native.robot_revision = request.robot_revision
@@ -747,6 +782,15 @@ class FastSimNavigationBackend:
                 status=status,
                 diagnostics=diagnostics,
             )
+        goal_index = getattr(result, "goal_index", None if request.goals else 0)
+        if type(goal_index) is not int or not 0 <= goal_index < len(request.candidates):
+            return _error(NavigationErrorCode.BACKEND_FAILURE, "navigation returned an invalid goal_index")
+        goal = request.candidates[goal_index]
+        end = poses[-1]
+        if (any(not math.isfinite(v) for pose in poses for v in (pose.x, pose.y, pose.yaw))
+                or math.hypot(end.x - goal.x, end.y - goal.y) > 1e-6
+                or abs(math.atan2(math.sin(end.yaw - goal.yaw), math.cos(end.yaw - goal.yaw))) > 1e-6):
+            return _error(NavigationErrorCode.BACKEND_FAILURE, "navigation path does not reach its selected goal")
         return Ok(
             NavigationPath(
                 poses=poses,
@@ -756,6 +800,7 @@ class FastSimNavigationBackend:
                 goal_revision=revisions[2],
                 diagnostics=diagnostics,
                 segments=segments,
+                goal_index=goal_index,
             )
         )
 

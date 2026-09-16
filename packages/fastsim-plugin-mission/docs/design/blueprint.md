@@ -10,7 +10,7 @@ owned by FastSim's public scene, control, capture and checkpoint services.
 ## Flat nodes and named outlets
 
 Nodes are keyed directly under `task`. Reserved metadata keys are `schema`, `name`,
-`entry`, `inputs`, `outputs`, `limits`, `subgraphs` and `actors`. Node IDs use
+`entry`, `inputs`, `outputs`, `limits` and `subgraphs`. Node IDs use
 `[A-Za-z_][A-Za-z0-9_-]{0,127}` and cannot use metadata names. Subgraph definitions
 have the same flat structure, with `entry` and local node IDs.
 
@@ -95,7 +95,7 @@ flows. Repetition uses explicit return edges; recursive subgraphs are rejected.
 ## Action, Motion and Evaluation
 
 The `action` field contains the standard Action's `type` and core goal. Robot and
-gripper bindings live in task-level `actors`; see [minimal Actions](../reference/actions.md).
+gripper targets are explicit Action joint maps; see [minimal Actions](../reference/actions.md).
 Physical execution follows **Mission → Action → Motion**. Only `action` nodes may
 request physical execution. Standard Actions compile into Motions; authored Motion
 lists belong in `type: custom` Actions. Top-level `motion` and `coordinated_motion` nodes fail compilation
@@ -164,12 +164,12 @@ move:
     type: move_to_joint_state
     joints:
       joint1: 0.25
+    robot: robot_a
   next:
     success:
     - done
     failure:
     - restore
-  actor: actor_1
 restore:
   kind: checkpoint
   operation: restore
@@ -187,10 +187,6 @@ done:
 failed:
   kind: fail
   code: RECOVERY_FAILED
-actors:
-  actor_1:
-    robot: robot_a
-    arm: arm
 ```
 
 Restore rewinds physical state through FastSim's public checkpoint service and

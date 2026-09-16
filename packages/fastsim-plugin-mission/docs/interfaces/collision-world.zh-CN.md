@@ -172,7 +172,7 @@ robot_from_goal = robot_from_world * world_from_goal
 cuRobo 返回的 FK pose 通过 `world_from_robot * robot_from_result` 转回世界坐标。
 关节轨迹和关节命令不需要空间变换。
 
-配置 `world_filter_link` 时，`world_filter_radius` 以 coherent simulation capture 中该
+配置 `robot.reference_link` 时，`world_filter_radius` 以 coherent simulation capture 中该
 视觉 link 的 world 位姿为中心，绝不从可能已经 rebase 的 CuRobo joint state 反算；未配置时
 以 cuRobo solver root 为中心。primitive 和 triangle mesh 的静态
 `bounding_radius` 都按保守包围范围判断。filter link 位姿变化时会重建选中的障碍物集合，

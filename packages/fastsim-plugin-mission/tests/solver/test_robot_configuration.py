@@ -6,10 +6,10 @@ from types import MappingProxyType
 
 import pytest
 import yaml
+from fastsim_plugin_mission_test_support.solvers import numeric_configuration as decode_solver_configuration
 
 from fastsim_plugin_mission.robot_configuration import compile_solver_assets, load_solver_assets
 from fastsim_plugin_mission.task.errors import ConfigurationError
-from fastsim_plugin_mission.task.solver import decode_solver_configuration
 
 
 @pytest.fixture
@@ -55,6 +55,7 @@ def test_curobo_uses_named_order_limits_weights_and_ee_attachment(assets):
     assert kin["cspace"]["cspace_distance_weight"] == [5, 4]
     assert kin["cspace"]["max_acceleration"] == [0.8, 0.8]
     assert kin["lock_joints"] == {}  # These locks lie above the selected root.
+    assert result.config["physical_hold_positions"] == {"x": 0.2, "y": 0.1, "yaw": 0.1}
     assert kin["extra_links"]["attached_object"]["parent_link_name"] == "tool"
     assert kin["self_collision_ignore"]["attached_object"] == ["finger"]
 
@@ -92,6 +93,7 @@ def test_lula_generates_description_and_bounds_from_the_same_profile(assets):
 
 
 def test_qp_uses_weights_speed_and_explicit_held_targets(assets):
+    assets["robot"]["reference_link"] = assets["profile"]["base_link"]
     assets["solver"] = {"schema": "fastsim-solver/1", "backend": "wholebody_qp"}
     with pytest.raises(ConfigurationError, match="no hard acceleration/jerk"):
         compile_solver_assets(assets)
@@ -174,6 +176,39 @@ def test_three_layers_cannot_be_mixed_with_legacy_config(assets):
         decode_solver_configuration({"arm": {**assets, "config": {}}})
 
 
+def test_mission_decodes_local_files_without_launcher_preprocessing(assets, tmp_path, monkeypatch):
+    assets["robot"]["urdf"] = "robot.urdf"
+    assets["solver"]["variants"] = {"many_seeds": {"ik_num_seeds": 64}}
+    profile = {k: v for k, v in assets["profile"].items() if k != "schema"}
+    assets["profile"] = {"schema": "fastsim-solve-profiles/1", "profiles": {"slow": profile}}
+    references = {}
+    for layer, document in assets.items():
+        path = tmp_path / f"{layer}.yaml"
+        path.write_text(yaml.safe_dump(document))
+        references[layer] = str(path)
+    references["solver"] += "#many_seeds"
+    references["profile"] += "#slow"
+    # Loading must be independent of the CLI caller's current directory.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    result = decode_solver_configuration({"arm": references}).solvers[0]
+    assert result.backend == "curobo"
+    assert result.config.ik_num_seeds == 64
+    assert result.config.joint_velocity_limits == {"wrist_joint": 0.4, "elbow": 0.2}
+    # A decoded selection remains detached from later file edits.
+    (tmp_path / "solver.yaml").write_text("schema: invalid\n")
+    assert result.config.ik_num_seeds == 64
+    with pytest.raises(ConfigurationError):
+        decode_solver_configuration({"arm": references})
+
+
+@pytest.mark.parametrize("reference", ["missing.yaml", "svn://server/robot.yaml"])
+def test_mission_rejects_unresolved_top_level_files(assets, reference):
+    with pytest.raises(ConfigurationError):
+        decode_solver_configuration({"arm": {**assets, "robot": reference}})
+
+
 def test_solver_variant_only_changes_solver_tuning(assets, tmp_path):
     assets["solver"]["variants"] = {"many_seeds": {"ik_num_seeds": 64}}
     path = tmp_path / "solver.yaml"
@@ -230,9 +265,48 @@ def test_native_qp_accepts_a_locked_continuous_coordinate(assets):
       <axis xyz="0 0 1"/><limit velocity="1" effort="1"/></joint></robot>'''))
     assets["robot"]["urdf_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     assets["robot"]["joints"]["wheel_joint"] = {"default": 0.2}
+    assets["robot"]["reference_link"] = assets["profile"]["base_link"]
     assets["solver"] = {"schema": "fastsim-solver/1", "backend": "wholebody_qp"}
     assets["profile"]["limits"] = {"velocity": {"arm": 0.3}}
     declaration = decode_solver_configuration({"arm": assets}).solvers[0]
     backend = WholeBodyQPBackend(declaration.config)
     assert "wheel_joint" in backend.config.held_joints
     backend.close()
+
+
+@pytest.mark.parametrize("reference", [None, "", "unknown", " base"])
+def test_qp_requires_robot_owned_reference(assets, reference):
+    assets["solver"] = {"schema": "fastsim-solver/1", "backend": "wholebody_qp"}
+    assets["profile"]["limits"] = {"velocity": {"arm": 0.3}}
+    if reference is not None:
+        assets["robot"]["reference_link"] = reference
+    with pytest.raises(ConfigurationError, match=r"robot\.reference_link"):
+        compile_solver_assets(assets)
+
+
+def test_robot_reference_stays_in_mission_and_can_differ_from_profile_base(assets):
+    assets["robot"]["reference_link"] = "x_link"
+    assets["solver"] = {"schema": "fastsim-solver/1", "backend": "wholebody_qp"}
+    assets["profile"]["limits"] = {"velocity": {"arm": 0.3}}
+    compiled = compile_solver_assets(assets)
+    assert compiled.robot_reference_link == "x_link"
+    assert "reference_link" not in compiled.config
+    declaration = decode_solver_configuration({"qp": assets}).solvers[0]
+    assert declaration.robot_reference_link == "x_link"
+    spec = declaration.to_unisolver_spec()
+    assert not hasattr(spec, "robot_reference_link")
+    assert not hasattr(spec.config, "reference_link")
+    assets["solver"]["config"] = {"reference_link": "base"}
+    with pytest.raises(ConfigurationError, match="own layers"):
+        compile_solver_assets(assets)
+
+
+def test_curobo_reference_is_mission_metadata_only(assets):
+    assets["robot"]["reference_link"] = "base"
+    declaration = decode_solver_configuration({"arm": assets}).solvers[0]
+    assert declaration.robot_reference_link == "base"
+    assert not hasattr(declaration.config, "world_filter_link")
+    assert not hasattr(declaration.to_unisolver_spec(), "robot_reference_link")
+    assets["solver"]["config"]["world_filter_link"] = "base"
+    with pytest.raises(ConfigurationError, match="own layers"):
+        compile_solver_assets(assets)

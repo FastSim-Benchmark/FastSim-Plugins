@@ -57,7 +57,7 @@ def _task_from_dict(value: object) -> TaskConfig:
             else:
                 decoded_slots[slot_name] = decode_motion_slot(
                     slot_name,
-                    raw_motion,
+                    {"robot": action["robot"], **as_mapping(raw_motion, child_path(motions_path, slot_name))},
                     child_path(motions_path, slot_name),
                 )
         motions = compile_motion_slots(action_type, decoded_slots, path=motions_path)

@@ -14,10 +14,10 @@ from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginSer
 from fastsim.plugins.easy import PluginControlStatus
 from fastsim_plugin_mission_test_support.graphs import serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
-from fastsim_plugin_mission.factory import plugin_factory
 from tests.plugin.test_fastsim_contract import (
     _action,
     _binding,

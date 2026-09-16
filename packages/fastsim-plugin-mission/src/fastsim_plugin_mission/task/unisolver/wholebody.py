@@ -23,6 +23,8 @@ class WholeBodyState:
     obstacles: tuple[Any, ...]
     secondary_pose: Any | None = None
     secondary_goals: tuple[Transform, ...] = ()
+    # Measured physical base origin, in the solver model frame; never a USD root.
+    world_filter_center: Any | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,10 +47,12 @@ class WholeBodyProblem:
     library boundary. Mission owns their construction and identity validation.
     """
     q: Any
-    target: Any
-    obstacles: tuple[Any, ...]
+    target: Any = None
+    obstacles: tuple[Any, ...] = ()
     point_tasks: tuple[Any, ...] = ()
     joint_targets: Mapping[str, float | None] | None = None
+    frame_targets: Mapping[str, Any] | None = None
+    held_positions: Mapping[str, float] | None = None
 
 
 @runtime_checkable

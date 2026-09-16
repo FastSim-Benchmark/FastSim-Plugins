@@ -600,6 +600,50 @@ def _moving_entities(
     return payload_ids, anchor_by_entity
 
 
+def _captured_attachment_anchor(
+    planning: PlanningCaptureView,
+    robot_entity_id: str,
+    selector: str,
+    *,
+    by_id: bool = False,
+) -> tuple[str, str, FastSimPose]:
+    """Resolve a physical link or declared TCP using the same captured world."""
+    robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == robot_entity_id)
+    links = tuple(
+        item for item in robot_links
+        if (item.link_id if by_id else item.authored_name) == selector
+    )
+    if links:
+        if len(links) != 1:
+            raise _fail(f"attachment anchor {selector!r} does not map uniquely through SceneCatalog")
+        link = links[0]
+        poses = tuple(item.pose for item in planning.scene_state.link_states if item.link_id == link.link_id)
+        anchor_id, name = link.link_id, link.authored_name
+    else:
+        link_ids = {item.link_id for item in robot_links}
+        frames = tuple(
+            item for item in planning.frame_catalog.frames
+            if item.owner_entity_id == robot_entity_id
+            and item.owner_link_id in link_ids
+            and (item.frame_id if by_id else item.name) == selector
+        )
+        if len(frames) != 1 or frames[0].name is None:
+            raise _fail(f"attachment anchor {selector!r} does not map uniquely through SceneCatalog or named frames")
+        anchor_id, name = frames[0].frame_id, frames[0].name
+        assert planning.geometry_transforms is not None
+        poses = tuple(
+            item.target_T_source for item in planning.frame_transforms
+            if item.source_frame == anchor_id
+            and item.target_frame == planning.geometry_transforms.world_frame_id
+        )
+    if len(poses) != 1:
+        raise _fail(f"attachment anchor {selector!r} has no unique captured world pose")
+    assert planning.geometry_transforms is not None
+    if poses[0].frame_id != planning.geometry_transforms.world_frame_id:
+        raise _fail(f"attachment anchor {selector!r} pose is not expressed in the captured world")
+    return anchor_id, name, poses[0]
+
+
 def _selected_moving_entities(
     planning: PlanningCaptureView,
     robot_entity_id: str,
@@ -623,16 +667,8 @@ def _selected_moving_entities(
     }
     if not collision_ids:
         raise _fail(f"explicit cuRobo payload {object_id!r} has no collision geometry")
-    links = tuple(
-        item
-        for item in planning.scene_catalog.links
-        if item.entity_id == robot_entity_id and item.authored_name == attachment_link
-    )
-    if len(links) != 1:
-        raise _fail(
-            f"solver-owned cuRobo attachment link {attachment_link!r} does not map to one captured robot link"
-        )
-    return (object_id,), {object_id: links[0].link_id}
+    anchor_id, _, _ = _captured_attachment_anchor(planning, robot_entity_id, attachment_link)
+    return (object_id,), {object_id: anchor_id}
 
 
 def _authored_attachment_links(
@@ -640,17 +676,10 @@ def _authored_attachment_links(
     robot_entity_id: str,
     anchor_by_entity: dict[str, str],
 ) -> dict[str, str]:
-    robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == robot_entity_id)
-    authored_by_payload: dict[str, str] = {}
-    for payload_id in sorted(anchor_by_entity):
-        anchor_id = anchor_by_entity[payload_id]
-        matches = tuple(item for item in robot_links if item.link_id == anchor_id)
-        if len(matches) != 1:
-            raise _fail(
-                f"payload {payload_id!r} robot-link anchor {anchor_id!r} does not map uniquely through SceneCatalog"
-            )
-        authored_by_payload[payload_id] = matches[0].authored_name
-    return authored_by_payload
+    return {
+        payload_id: _captured_attachment_anchor(planning, robot_entity_id, anchor_id, by_id=True)[1]
+        for payload_id, anchor_id in sorted(anchor_by_entity.items())
+    }
 
 
 def _interacts(left: CollisionFilterMetadata, right: CollisionFilterMetadata) -> bool:
@@ -1165,13 +1194,15 @@ def _assemble_projection(
     )
 
     attachments: list[AttachedObject] = []
+    attachment_poses: dict[str, FastSimPose] = {}
     for payload_id in payload_ids:
         payload_state = entity_states.get(payload_id)
         anchor_id = anchor_by_entity[payload_id]
-        anchor_state = link_states.get(anchor_id)
-        if payload_state is None or anchor_state is None:
+        _, anchor_name, anchor_pose = _captured_attachment_anchor(planning, robot_entity_id, anchor_id, by_id=True)
+        attachment_poses[anchor_name] = anchor_pose
+        if payload_state is None:
             raise _fail(f"payload {payload_id!r} lacks an entity pose or robot-link anchor pose")
-        relative = _core_transform(anchor_state.pose).inverse().compose(_core_transform(payload_state.pose))
+        relative = _core_transform(anchor_pose).inverse().compose(_core_transform(payload_state.pose))
         attachments.append(
             AttachedObject(
                 payload_id,
@@ -1254,6 +1285,7 @@ def _assemble_projection(
     # link. Its digest-locked URDF fixed transform maps that physical root back
     # to the exact solver root without changing the simulator asset.
     authored_pose_by_name.setdefault(alignment_source.root_link, root_world_pose)
+    authored_pose_by_name.update(attachment_poses)
     expected_attachments: list[ExpectedAttachedObject] = []
     for attachment in sorted(
         attachment_state.attachments,
@@ -1262,10 +1294,7 @@ def _assemble_projection(
         payload = objects_by_id.get(attachment.object_id)
         if payload is None:
             raise _fail(f"attached payload {attachment.object_id!r} is absent from the Mission collision world")
-        anchor = robot_link_by_authored_name.get(attachment.robot_link)
-        anchor_state = None if anchor is None else link_states.get(anchor.link_id)
-        if anchor_state is None:
-            raise _fail(f"attached payload anchor {attachment.robot_link!r} has no captured Stage link pose")
+        anchor_pose = attachment_poses[attachment.robot_link]
         expected_attachments.append(
             ExpectedAttachedObject(
                 object_id=attachment.object_id,
@@ -1275,7 +1304,7 @@ def _assemble_projection(
                 ),
                 attachment_revision=attachment_state.revision,
                 anchor_link_id=attachment.robot_link,
-                anchor_world_pose=_world_pose(anchor_state.pose),
+                anchor_world_pose=_world_pose(anchor_pose),
                 link_from_object=WorldPose(
                     attachment.link_from_object.position,
                     attachment.link_from_object.quaternion,
@@ -1289,6 +1318,10 @@ def _assemble_projection(
         *(attachment.robot_link for attachment in attachment_state.attachments),
     }
     if world_filter_link is not None:
+        physical_reference = robot_link_by_authored_name.get(world_filter_link)
+        physical_state = None if physical_reference is None else link_states.get(physical_reference.link_id)
+        if physical_state is None or physical_state.pose.frame_id != transforms.world_frame_id:
+            raise _fail("robot.reference_link requires a measured world physical link pose")
         required_links.add(world_filter_link)
     if not required_links <= set(authored_pose_by_name):
         raise _fail("sphere templates reference links absent from captured authored link names")

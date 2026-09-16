@@ -1,35 +1,37 @@
 schema: mission-blueprint/3
 name: explicit-recovery
 entry: save
-actors:
-  actor_1:
-    robot: robot_a
-    arm: arm
 save:
   kind: checkpoint
   operation: save
   checkpoint: before_move
   next:
-    success: [move]
+    success:
+    - move
 move:
   kind: action
-  actor: actor_1
   action:
     type: move_to_joint_state
     joints:
       joint1: 0.25
+    robot: robot_a
   next:
-    success: [done]
-    failure: [restore]
+    success:
+    - done
+    failure:
+    - restore
 restore:
   kind: checkpoint
   operation: restore
   checkpoint: before_move
   max_restores: 3
   next:
-    success: [move]
-    failure: [failed]
-    exhausted: [failed]
+    success:
+    - move
+    failure:
+    - failed
+    exhausted:
+    - failed
 done:
   kind: success
 failed:

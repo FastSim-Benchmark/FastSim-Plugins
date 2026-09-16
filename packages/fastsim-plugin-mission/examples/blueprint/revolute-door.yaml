@@ -1,24 +1,17 @@
-# Set geometry_backend: cuda in the door_qp profile config to use optional GPU collision math.
-# Post-grasp fragment. Capture the current EE; select only the permitted contact collider.
-# Omit secondary_ee for one hand; its value uses the shared PoseTarget contract.
 scenario:
   behavior:
     task:
       schema: mission-blueprint/3
       name: revolute-door
       entry: pull
-      actors:
-        actor_1:
-          robot: g2
       pull:
         kind: action
-        actor: actor_1
         action:
           type: custom
           motions:
           - name: move
             kind: revolute_door
-            arm: whole_body
+            unspecified_joints: free
             solver_profile: door_qp
             door:
               object: door
@@ -47,3 +40,7 @@ scenario:
                     - 0
                     - 0
                 trans: []
+              ee: left_gripper_center
+            robot: g2
+            ee: whole_body
+          robot: g2

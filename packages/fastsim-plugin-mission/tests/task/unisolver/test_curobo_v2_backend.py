@@ -385,7 +385,7 @@ def _g2_configuration(profile: str, locked_joints: dict | None = None) -> dict:
     # lock overlays must also remove the corresponding absolute velocity axes.
     locks = {} if locked_joints is None else locked_joints
     return {
-        **compiled.config, "warmup": False, "world_filter_link": None,
+        **compiled.config, "warmup": False,
         "joint_velocity_limits": {n: v for n, v in compiled.config["joint_velocity_limits"].items() if n not in locks},
     }
 

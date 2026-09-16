@@ -16,7 +16,7 @@ def blueprint(nodes, *, entry="node_entry", **fields):
 
 
 def joint(robot="robot_a", arm="left"):
-    return action_node({"kind": "joints", "arm": arm, "joints": {"joint_1": 0.1}}, robot=robot)
+    return action_node({"kind": "joints", "robot": "robot", "joints": {"joint_1": 0.1}}, robot=robot)
 
 
 def source(node, output="passed"):
@@ -74,7 +74,7 @@ def test_evaluator_branch_and_fixed_action_compile_as_structured_graph():
                     "type": "move_to_joint_state",
                     "robot": "robot_a",
                     "motions": {
-                        "move": {"kind": "joints", "arm": "left", "joints": {"joint_1": 0.5}},
+                        "move": {"kind": "joints", "robot": "robot", "joints": {"joint_1": 0.5}},
                     },
                 },
             },
@@ -95,10 +95,10 @@ def test_scalar_binding_uses_typed_input_and_preserves_authority():
         "type": "number", "value": {"input": "target"}}]
     result = compile_blueprint(blueprint({"entry": motion}, inputs={"target": {"type": "number", "default": 0.4}}))
     assert result.nodes["node_entry"].action.motion_list[0].joints["joint_1"] == 0.1
-    for path in (["arm"], ["motions", "move", "joints"]):
+    for path in (["robot"], ["motions", "move", "joints"]):
         broken = copy.deepcopy(motion)
         broken["bindings"][0]["path"] = path
-        broken["bindings"][0]["type"] = "string" if path[-1] == "arm" else "object"
+        broken["bindings"][0]["type"] = "string" if path[-1] == "robot" else "object"
         with pytest.raises(BlueprintCompileError) as captured:
             compile_blueprint(blueprint({"entry": broken}, inputs={"target": {"type": "number"}}))
         assert captured.value.code in {"BINDING_AUTHORITY_CHANGE", "BINDING_CONTAINER_FORBIDDEN"}

@@ -39,7 +39,7 @@ def evaluation(mode="check", **fields):
 
 
 def joint(**fields):
-    return action_node({"kind": "joints", "arm": "left", "joints": {"j1": 0.1}}, robot="robot_a", **fields)
+    return action_node({"kind": "joints", "robot": "robot", "joints": {"j1": 0.1}}, robot="robot_a", **fields)
 
 
 def fork(mode="and"):
@@ -179,8 +179,8 @@ def test_data_after_join_can_bind_to_motion_without_changing_resource_identity()
     replace_node(document, 'd', joint(bindings=[{"path": ["motions", "move", "joints", "j1"], "type": "number",
                                               "value": {"from": {"node": "b", "output": "value"}}}]))
     result = compile_(document)
-    assert result.nodes["d"].action.motion_list[0].arm == "left"
-    document["d"]["bindings"][0]["path"] = ["arm"]
+    assert result.nodes["d"].action.motion_list[0].robot == "robot_a"
+    document["d"]["bindings"][0]["path"] = ["robot"]
     reject(document, "BINDING_AUTHORITY_CHANGE")
 
 

@@ -205,7 +205,7 @@ def materialize_joint_action(
             JointMotion(
                 name=motion_name,
                 kind=MotionKind.JOINTS,
-                arm=arm,
+                robot=robot,
                 joints=absolute,
                 solver_profile="default",
             ),
@@ -279,28 +279,31 @@ def materialize_click_action(
         JointMotion(
             name="prepare",
             kind=MotionKind.JOINTS,
-            arm=arm,
+            robot=robot,
             joints=prepare_joints,
         ),
         PoseMotion(
             name="approach",
             kind=MotionKind.POSE,
+            ee=arm,
             solver_profile="default",
-            arm=arm,
+            robot=robot,
             target=_target("approach", point("click", -approach)),
         ),
         PoseMotion(
             name="press",
             kind=MotionKind.POSE,
+            ee=arm,
             solver_profile="default",
-            arm=arm,
+            robot=robot,
             target=_target("press", point("click", overtravel)),
         ),
         PoseMotion(
             name="retreat",
             kind=MotionKind.POSE,
+            ee=arm,
             solver_profile="default",
-            arm=arm,
+            robot=robot,
             target=_target("retreat", point("click", -(approach + extra))),
         ),
     ]
@@ -309,7 +312,7 @@ def materialize_click_action(
             JointMotion(
                 name="open",
                 kind=MotionKind.JOINTS,
-                arm=arm,
+                robot=robot,
                 joints=open_joints,
             )
         )
@@ -359,8 +362,9 @@ def materialize_twist_action(
             PoseMotion(
                 name="pre_grasp",
                 kind=MotionKind.POSE,
+            ee=arm,
                 solver_profile="default",
-                arm=arm,
+                robot=robot,
                 target=_target(
                     "pre_grasp",
                     materialize_approach_pose(grasp_pose, pre_grasp_distance),
@@ -372,8 +376,9 @@ def materialize_twist_action(
         PoseMotion(
             name="grasp",
             kind=MotionKind.POSE,
+            ee=arm,
             solver_profile="default",
-            arm=arm,
+            robot=robot,
             target=_target("grasp", grasp_pose),
         )
     )
@@ -382,7 +387,7 @@ def materialize_twist_action(
         JointMotion(
             name="close",
             kind=MotionKind.JOINTS,
-            arm=arm,
+            robot=robot,
             joints=close_joints,
         )
     )
@@ -392,8 +397,9 @@ def materialize_twist_action(
             PoseMotion(
                 name=motion_name,
                 kind=MotionKind.POSE,
+            ee=arm,
                 solver_profile="default",
-                arm=arm,
+                robot=robot,
                 target=_target(
                     motion_name,
                     materialize_arc_pose(
@@ -410,7 +416,7 @@ def materialize_twist_action(
         JointMotion(
             name="open",
             kind=MotionKind.JOINTS,
-            arm=arm,
+            robot=robot,
             joints=open_joints,
         )
     )
@@ -419,8 +425,9 @@ def materialize_twist_action(
             PoseMotion(
                 name="retreat",
                 kind=MotionKind.POSE,
+            ee=arm,
                 solver_profile="default",
-                arm=arm,
+                robot=robot,
                 target=_target("retreat", retreat_pose),
             )
         )
@@ -468,8 +475,9 @@ def materialize_pull_revolute_action(
             PoseMotion(
                 name="pre_grasp",
                 kind=MotionKind.POSE,
+            ee=arm,
                 solver_profile="default",
-                arm=arm,
+                robot=robot,
                 target=_target(
                     "pre_grasp",
                     materialize_approach_pose(grasp_pose, pre_grasp_distance),
@@ -481,8 +489,9 @@ def materialize_pull_revolute_action(
         PoseMotion(
             name="grasp",
             kind=MotionKind.POSE,
+            ee=arm,
             solver_profile="default",
-            arm=arm,
+            robot=robot,
             target=_target("grasp", grasp_pose),
         )
     )
@@ -491,7 +500,7 @@ def materialize_pull_revolute_action(
         JointMotion(
             name="close",
             kind=MotionKind.JOINTS,
-            arm=arm,
+            robot=robot,
             joints=close_joints,
         )
     )
@@ -501,8 +510,9 @@ def materialize_pull_revolute_action(
             PoseMotion(
                 name=motion_name,
                 kind=MotionKind.POSE,
+            ee=arm,
                 solver_profile="default",
-                arm=arm,
+                robot=robot,
                 target=_target(
                     motion_name,
                     materialize_arc_pose(
@@ -520,20 +530,21 @@ def materialize_pull_revolute_action(
             JointMotion(
                 name="partial_open",
                 kind=MotionKind.JOINTS,
-                arm=arm,
+                robot=robot,
                 joints=partial_open_joints,
             ),
             PoseMotion(
                 name="retreat",
                 kind=MotionKind.POSE,
+            ee=arm,
                 solver_profile="default",
-                arm=arm,
+                robot=robot,
                 target=_target("retreat", retreat_pose),
             ),
             JointMotion(
                 name="open",
                 kind=MotionKind.JOINTS,
-                arm=arm,
+                robot=robot,
                 joints=open_joints,
             ),
         )

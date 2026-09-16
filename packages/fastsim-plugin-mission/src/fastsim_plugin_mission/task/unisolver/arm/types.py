@@ -43,15 +43,57 @@ class MotionPlanOptions:
         object.__setattr__(self, "graph_attempt", int(self.graph_attempt))
 
 
+@dataclass(frozen=True, slots=True)
+class EndEffectorGoal:
+    """Simultaneous named EE poses; each request goal is one alternative bundle.
+
+    All poses use the request's reference frame. Omitted EEs have no Cartesian
+    target. Holding a hand in world space requires an explicit pose here.
+    """
+
+    poses: Mapping[str, Pose]
+
+    def __post_init__(self) -> None:
+        poses = dict(self.poses)
+        if not poses or any(not isinstance(name, str) or not name or name != name.strip() for name in poses):
+            raise ValueError("end effector goals require nonempty exact frame names")
+        if any(not isinstance(pose, Pose) for pose in poses.values()):
+            raise TypeError("end effector goals must contain Pose values")
+        object.__setattr__(self, "poses", MappingProxyType(poses))
+
+
+def resolve_pose_goals(
+    goals: tuple[Pose | EndEffectorGoal, ...], default_frame: str | None, tool_frames: tuple[str, ...],
+) -> tuple[Mapping[str, Pose], ...]:
+    """Resolve numeric goals against a fixed model's admitted EE inventory."""
+    resolved: list[Mapping[str, Pose]] = []
+    for goal in goals:
+        if isinstance(goal, EndEffectorGoal):
+            poses = goal.poses
+        elif default_frame is not None:
+            poses = {default_frame: goal}
+        else:
+            raise ValueError("an unnamed pose requires a default end effector")
+        if set(poses) - set(tool_frames):
+            raise ValueError("goal contains an end effector outside the fixed robot model")
+        if resolved and set(poses) != set(resolved[0]):
+            raise ValueError("alternative goals must target the same end effectors")
+        resolved.append(poses)
+    return tuple(resolved)
+
+
 def _validate_context(
     state: JointState,
-    goals: tuple[Pose, ...],
+    goals: tuple[Pose | EndEffectorGoal, ...],
     robot_root: RobotRootState | None,
 ) -> None:
     if not goals:
         raise ValueError("at least one goal pose is required")
     expected = state.frame_id
-    if any(goal.frame_id != expected for goal in goals):
+    poses = [pose for goal in goals for pose in (goal.poses.values() if isinstance(goal, EndEffectorGoal) else (goal,))]
+    if any(not isinstance(pose, Pose) for pose in poses):
+        raise TypeError("goals must contain Pose or EndEffectorGoal values")
+    if any(pose.frame_id != expected for pose in poses):
         raise FrameMismatchError("state and goals must use the same frame")
     _validate_robot_root(state, robot_root)
 
@@ -70,7 +112,7 @@ def _validate_robot_root(
 
 @dataclass(frozen=True, slots=True)
 class IkRequest:
-    goals: tuple[Pose, ...]
+    goals: tuple[Pose | EndEffectorGoal, ...]
     current_state: JointState
     retract_position: tuple[float, ...] | None = None
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
@@ -94,7 +136,7 @@ class IkRequest:
 
 @dataclass(frozen=True, slots=True)
 class BatchIkRequest:
-    goals: tuple[Pose, ...]
+    goals: tuple[Pose | EndEffectorGoal, ...]
     current_state: JointState
     retract_position: tuple[float, ...] | None = None
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
@@ -133,8 +175,11 @@ class ToolAxisHold:
 
     axis: tuple[float, float, float]
     tolerance_rad: float = 0.01
+    ee: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.ee is not None and (not self.ee or self.ee != self.ee.strip()):
+            raise ValueError("hold_axis.ee must be an exact frame name")
         axis = finite_tuple(self.axis, length=3, name="hold_axis.axis")
         norm = math.hypot(*axis)
         if norm == 0.0 or not math.isfinite(norm):
@@ -147,7 +192,7 @@ class ToolAxisHold:
 @dataclass(frozen=True, slots=True)
 class PosePlanRequest:
     start_state: JointState
-    goals: tuple[Pose, ...]
+    goals: tuple[Pose | EndEffectorGoal, ...]
     options: MotionPlanOptions = field(default_factory=MotionPlanOptions)
     collision_policy: CollisionPolicy = field(default_factory=CollisionPolicy)
     robot_root: RobotRootState | None = None
@@ -164,6 +209,45 @@ class PosePlanRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class PosturePlan:
+    goals: tuple[JointState, ...]
+    free_joints: tuple[str, ...]
+    held_joints: tuple[str, ...]
+    tolerance: float
+    max_initial_penetration: float = 0.002
+    contact_scope: str = "robot"
+
+    def __post_init__(self) -> None:
+        if not self.goals or len(self.goals) > 256:
+            raise ValueError("posture requires 1..256 goals")
+        if (
+            isinstance(self.tolerance, bool)
+            or not isinstance(self.tolerance, (int, float))
+            or not math.isfinite(self.tolerance)
+            or self.tolerance <= 0
+        ):
+            raise ValueError("posture tolerance must be positive and finite")
+        if (
+            isinstance(self.max_initial_penetration, bool)
+            or not isinstance(self.max_initial_penetration, (int, float))
+            or not math.isfinite(self.max_initial_penetration)
+            or self.max_initial_penetration <= 0
+        ):
+            raise ValueError("max_initial_penetration must be positive and finite")
+        if self.contact_scope not in {"robot", "attached_object"}:
+            raise ValueError("contact_scope must be robot or attached_object")
+        if len(set(self.free_joints)) != len(self.free_joints) or len(set(self.held_joints)) != len(self.held_joints):
+            raise ValueError("posture free/held joints must be unique")
+        names = self.goals[0].joint_names
+        if any(g.joint_names != names for g in self.goals):
+            raise ValueError("posture goal joint layouts must match")
+        if set(self.free_joints) & set(self.held_joints) or (set(self.free_joints) | set(self.held_joints)) - set(
+            names
+        ):
+            raise ValueError("posture free/held joints overlap or are unknown")
+
+
+@dataclass(frozen=True, slots=True)
 class JointPlanRequest:
     start_state: JointState
     goal_state: JointState
@@ -172,6 +256,8 @@ class JointPlanRequest:
     robot_root: RobotRootState | None = None
     hold_axis: ToolAxisHold | None = None
     allow_boundary_collision: str = "none"
+
+    posture: PosturePlan | None = None
 
     def __post_init__(self) -> None:
         _validate_boundary_collision(self.allow_boundary_collision)
@@ -184,6 +270,16 @@ class JointPlanRequest:
         if self.start_state.joint_names != self.goal_state.joint_names:
             raise ValueError("joint planning layouts must match")
         _validate_robot_root(self.start_state, self.robot_root)
+        if self.posture is not None:
+            if not isinstance(self.posture, PosturePlan):
+                raise TypeError("posture must be PosturePlan")
+            for candidate in self.posture.goals:
+                if (
+                    candidate.robot_id != self.start_state.robot_id
+                    or candidate.frame_id != self.start_state.frame_id
+                    or candidate.joint_names != self.start_state.joint_names
+                ):
+                    raise ValueError("posture goals must share the start robot, frame and joint layout")
 
 
 def _validate_boundary_collision(value: str) -> None:

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from fastsim_plugin_mission.task.unisolver.arm import (
     ArmAlignmentDiagnosticsProvider,
     ArmJointLayoutProvider,
+    ArmKinematics,
     ArmLockedJointStateProvider,
     ArmMotionPlanning,
     ArmPlanningContext,
@@ -19,6 +20,7 @@ from fastsim_plugin_mission.task.unisolver.arm import (
     ArmSolverModelDescriptorProvider,
     ArmSolverReferenceLink,
     FkRequest,
+    FkResult,
     JointPlanRequest,
     MotionPlanResult,
     PosePlanRequest,
@@ -30,12 +32,14 @@ from fastsim_plugin_mission.task.unisolver.core import (
     BackendRegistry,
     Capability,
     Err,
+    MotionConfiguration,
     Ok,
     Result,
     SolverDescriptor,
     Transform,
     registry,
 )
+from fastsim_plugin_mission.task.unisolver.core.protocols import MotionConfigurable
 from fastsim_plugin_mission.task.unisolver.navigation import (
     NavigationError,
     NavigationErrorCode,
@@ -160,6 +164,13 @@ class _PreparableArmSolver(Protocol):
     def prepare(self) -> None: ...
 
 
+@runtime_checkable
+class _ProfiledSolver(Protocol):
+    def activate_profile(self, config: object) -> None:
+        """Validate and apply parameters without replacing native solver instances."""
+        ...
+
+
 class UniSolverSession:
     """Task-owned facade over exactly the solver backends used by one Task."""
 
@@ -169,8 +180,22 @@ class UniSolverSession:
         backends: Mapping[str, ManagedSolver],
     ) -> None:
         self.specs = specs
+        resources: dict[tuple[str, str | None], ManagedSolver] = {}
+        for spec in specs:
+            resource = (spec.backend_id, spec.robot_key)
+            existing = resources.setdefault(resource, backends[spec.key])
+            if existing is not backends[spec.key]:
+                raise ValueError("one robot/backend must own exactly one solver instance")
         self._spec_by_key = MappingProxyType({spec.key: spec for spec in specs})
         self._backends = MappingProxyType(dict(backends))
+        self._active_profiles: dict[int, str] = {}
+        self._invalid_backends: set[int] = set()
+        self._aliases = {
+            key: frozenset(alias for alias, other in backends.items() if other is backend)
+            for key, backend in backends.items()
+        }
+        for spec in specs:
+            self._active_profiles.setdefault(id(backends[spec.key]), spec.key)
         self._arm_context_keys: set[str] = set()
         self._active_arm_plans: set[str] = set()
         self._cancelled_arm_plans: set[str] = set()
@@ -186,7 +211,10 @@ class UniSolverSession:
         specs: tuple[SolverSpec, ...],
         *,
         backend_registry: BackendRegistry = registry,
+        fixed_models: bool = False,
     ) -> Result[UniSolverSession, SolverSessionError]:
+        if type(fixed_models) is not bool:
+            return Err(SolverSessionError(SolverSessionErrorCode.INVALID_SPEC, "fixed_models must be a bool"))
         specs = tuple(specs)
         if any(not isinstance(spec, SolverSpec) for spec in specs):
             return Err(
@@ -204,11 +232,30 @@ class UniSolverSession:
                 )
             )
         backends: dict[str, ManagedSolver] = {}
-        from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import CuroboBackend, CuroboWorkspace
-
-        workspaces: dict[str, CuroboWorkspace] = {}
+        factories = backend_registry.create_scope()
+        groups: dict[tuple[str, str | None], list[SolverSpec]] = {}
         for spec in specs:
-            match backend_registry.create(spec.backend_id, spec.config):
+            groups.setdefault((spec.backend_id, spec.robot_key), []).append(spec)
+        for selections in groups.values():
+            spec = selections[0]
+            if any(selection.role is not spec.role for selection in selections):
+                cleanup_errors = _close_backends(tuple(backends.values()))
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.INVALID_SPEC,
+                    _with_cleanup_errors("one robot/backend cannot have multiple solver roles", cleanup_errors),
+                    solver_key=spec.key,
+                ))
+            if fixed_models and any(selection.config != spec.config for selection in selections):
+                cleanup_errors = _close_backends(tuple(backends.values()))
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.INVALID_SPEC,
+                    _with_cleanup_errors("one robot/backend must have one fixed model configuration", cleanup_errors),
+                    solver_key=spec.key,
+                ))
+            created = (factories.create_model(spec.backend_id, spec.config) if fixed_models else
+                       factories.create_profiles(spec.backend_id, tuple(selection.config for selection in selections),
+                                                  robot_key=spec.robot_key))
+            match created:
                 case Err(registry_error):
                     cleanup_errors = _close_backends(tuple(backends.values()))
                     return Err(
@@ -219,9 +266,6 @@ class UniSolverSession:
                         )
                     )
                 case Ok(backend):
-                    if spec.robot_key is not None and isinstance(backend, CuroboBackend):
-                        workspace = workspaces.setdefault(spec.robot_key, CuroboWorkspace())
-                        backend.bind_workspace(workspace)
                     validated = _validate_backend(spec, backend)
             match validated:
                 case Err(validation_error):
@@ -240,7 +284,17 @@ class UniSolverSession:
                         )
                     )
                 case Ok(managed):
-                    backends[spec.key] = managed
+                    if any(selection.config != spec.config for selection in selections) and not isinstance(
+                        managed, _ProfiledSolver,
+                    ):
+                        cleanup_errors = _close_backend_objects((*backends.values(), managed))
+                        return Err(SolverSessionError(
+                            SolverSessionErrorCode.INVALID_BACKEND,
+                            _with_cleanup_errors("profile factory requires activate_profile()", cleanup_errors),
+                            solver_key=spec.key,
+                        ))
+                    for selection in selections:
+                        backends[selection.key] = managed
         return Ok(cls(specs, backends))
 
     @property
@@ -257,6 +311,76 @@ class UniSolverSession:
                 return Err(error)
             case Ok(backend):
                 return Ok(backend.descriptor)
+
+    def configure_motion(
+        self, solver_key: str, motion: MotionConfiguration,
+    ) -> Result[None, SolverSessionError]:
+        """Update a resident model between operations and invalidate old captures."""
+        with self._lock:
+            key = str(solver_key).strip()
+            match self._backend(key):
+                case Err(error):
+                    return Err(error)
+                case Ok(backend):
+                    pass
+            if self._state is not SolverSessionState.PREPARED:
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.NOT_PREPARED, "prepare() must complete first", key,
+                ))
+            if id(backend) in self._invalid_backends:
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.BACKEND_FAILURE, "shared solver is invalidated", key,
+                ))
+            if not isinstance(motion, MotionConfiguration):
+                return Err(SolverSessionError(SolverSessionErrorCode.INVALID_SPEC, "expected MotionConfiguration", key))
+            if not isinstance(backend, MotionConfigurable) or not backend.supports(Capability.MOTION_CONFIGURATION):
+                return Err(SolverSessionError(SolverSessionErrorCode.UNSUPPORTED_CAPABILITY,
+                                              "backend does not support fixed-model motion configuration", key))
+            aliases = self._aliases[key]
+            if aliases & (self._active_arm_plans | self._active_navigation_plans):
+                return Err(SolverSessionError(SolverSessionErrorCode.BACKEND_FAILURE,
+                                              "cannot configure the shared solver while it is planning", key))
+            try:
+                backend.configure_motion(motion)
+            except (ValueError, TypeError) as error:
+                return Err(_backend_failure(key, "configure_motion", error, code=SolverSessionErrorCode.INVALID_SPEC))
+            except Exception as error:
+                self._invalid_backends.add(id(backend))
+                self._arm_context_keys.difference_update(aliases)
+                return Err(_backend_failure(key, "configure_motion", error))
+            self._arm_context_keys.difference_update(aliases)
+            for alias in aliases:
+                self._navigation_contexts.pop(alias, None)
+            return Ok(None)
+
+    def solve_fk(
+        self, solver_key: str, request: FkRequest,
+    ) -> Result[FkResult, SolverSessionError]:
+        """Compute FK on the resident model, including before world alignment."""
+        key = str(solver_key).strip()
+        with self._lock:
+            match self._arm_backend(key):
+                case Err(error):
+                    return Err(error)
+                case Ok(backend):
+                    pass
+            if not isinstance(request, FkRequest):
+                return Err(SolverSessionError(SolverSessionErrorCode.INVALID_SPEC, "expected FkRequest", key))
+            if not isinstance(backend, ArmKinematics) or not backend.supports(Capability.ARM_FK):
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.UNSUPPORTED_CAPABILITY, "arm backend does not support FK", key,
+                ))
+            if self._aliases[key] & self._active_arm_plans:
+                return Err(_arm_busy_error(key, "solve_fk", SolverSessionErrorCode.BACKEND_FAILURE))
+            try:
+                result = backend.solve_fk(request)
+            except Exception as error:
+                return Err(_backend_failure(key, "solve_fk", error))
+            if not isinstance(result, FkResult) or result.end_effector_pose.frame_id != request.state.frame_id:
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.INVALID_BACKEND, "arm backend returned invalid FK or frame", key,
+                ))
+            return Ok(result)
 
     def arm_model_descriptor(
         self,
@@ -278,7 +402,10 @@ class UniSolverSession:
                         solver_key=solver_key,
                     )
                 )
-            descriptor = backend.arm_model_descriptor
+            try:
+                descriptor = backend.arm_model_descriptor
+            except Exception as error:
+                return Err(_backend_failure(solver_key, "arm_model_descriptor", error))
             if not _valid_arm_model_descriptor(descriptor):
                 return Err(
                     SolverSessionError(
@@ -556,8 +683,12 @@ class UniSolverSession:
                 return Err(_closed_error())
             if self._state is SolverSessionState.PREPARED:
                 return Ok(None)
+            prepared: set[int] = set()
             for spec in self.specs:
                 backend = self._backends[spec.key]
+                if id(backend) in prepared:
+                    continue
+                prepared.add(id(backend))
                 if spec.role is SolverRole.ARM and isinstance(backend, _PreparableArmSolver):
                     try:
                         backend.prepare()
@@ -1009,8 +1140,12 @@ class UniSolverSession:
                 operation="cancel before close",
                 code=SolverSessionErrorCode.BACKEND_CLOSE_FAILED,
             )
+            closed: set[int] = set()
             for spec in reversed(self.specs):
                 backend = self._backends[spec.key]
+                if id(backend) in closed:
+                    continue
+                closed.add(id(backend))
                 try:
                     if isinstance(backend, _ManagedNavigationSolver):
                         result = backend.close()
@@ -1157,6 +1292,39 @@ class UniSolverSession:
                     solver_key=key,
                 )
             )
+        if id(backend) in self._invalid_backends:
+            return Err(SolverSessionError(
+                SolverSessionErrorCode.BACKEND_FAILURE,
+                "shared solver was invalidated by a failed profile update; close the session",
+                solver_key=key,
+            ))
+        previous_key = self._active_profiles[id(backend)]
+        if previous_key != key:
+            aliases = self._aliases[key]
+            if aliases & (self._active_arm_plans | self._active_navigation_plans):
+                return Err(SolverSessionError(
+                    SolverSessionErrorCode.BACKEND_FAILURE,
+                    "cannot switch profiles while the shared solver is planning",
+                    solver_key=key,
+                ))
+            try:
+                if (backend.supports(Capability.MOTION_CONFIGURATION)
+                        and spec.config == self._spec_by_key[previous_key].config):
+                    pass
+                elif isinstance(backend, _ProfiledSolver):
+                    backend.activate_profile(spec.config)
+                elif spec.config != self._spec_by_key[previous_key].config:
+                    raise ValueError("backend does not support runtime profiles")
+            except Exception as error:
+                self._invalid_backends.add(id(backend))
+                self._arm_context_keys.difference_update(aliases)
+                for alias in aliases:
+                    self._navigation_contexts.pop(alias, None)
+                return Err(_backend_failure(key, "activate_profile", error))
+            self._active_profiles[id(backend)] = key
+            self._arm_context_keys.difference_update(aliases)
+            for alias in aliases:
+                self._navigation_contexts.pop(alias, None)
         return Ok(backend)
 
 
@@ -1204,7 +1372,11 @@ def _close_backends(backends: tuple[ManagedSolver, ...]) -> tuple[str, ...]:
 
 def _close_backend_objects(backends: tuple[object, ...]) -> tuple[str, ...]:
     errors: list[str] = []
+    closed: set[int] = set()
     for backend in reversed(backends):
+        if id(backend) in closed:
+            continue
+        closed.add(id(backend))
         try:
             if isinstance(backend, _ManagedNavigationSolver):
                 result = backend.close()

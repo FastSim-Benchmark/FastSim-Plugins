@@ -32,9 +32,9 @@ class _CallTrap:
 
 
 def _pose_motion() -> dict[str, object]:
-    return {
+    return {"robot": "robot",
         "kind": "pose",
-        "arm": "arm",
+        "ee": "arm",
         "target": {
             "name": "world_to_ee",
             "pose": {
@@ -54,7 +54,7 @@ def _pose_motion() -> dict[str, object]:
 
 
 def _task_document(*, renderer: str = "particle_emitter") -> dict[str, object]:
-    dispense: dict[str, object] = {
+    dispense: dict[str, object] = {"robot": "robot",
         "kind": "fluid",
         "verification": "visual_only",
         "renderer": renderer,

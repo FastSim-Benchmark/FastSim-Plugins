@@ -15,7 +15,7 @@ from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError, Bl
 def motion(**extra):
     return action_node({
             "kind": "joints",
-            "arm": "arm",
+            "robot": "robot",
             "joints": {"joint1": 0.0},
         }, robot="arm", **extra)
 

@@ -1,0 +1,89 @@
+# Motion joint policy
+
+[简体中文](motion-joint-policy.zh-CN.md)
+
+## Configuration ownership
+
+Robot construction bounds belong to `robots`; solver `motion` profiles declare
+numeric defaults through `lock_joints` and `limits`. Tasks select a profile with
+`solver_profile`. Action and Motion `constraints` may override these defaults for
+the current call, without rebuilding the robot model. Motion overrides take
+precedence over Action overrides. Limits must remain within the robot construction
+bounds; acceleration and jerk overrides are not supported by WholeBodyQP.
+
+Tasks express goals, samples and motion logic such as `free_joints` and
+`unspecified_joints`. Declaring `free` cannot raise a resolved speed limit or remove
+a resolved lock; explicitly freeing a locked joint is a conflict. Default holds
+on unmentioned joints are per-motion semantics. The integration layer captures
+and passes resolved holds and limits to UniSolver.
+See [robot configuration](robot-configuration.md).
+
+All joint-target, navigation and revolute-door Motions use the same
+motion-start rule. Configured locks are captured at their actual SI positions;
+they cannot be overridden by explicit goals or `free_joints`. This includes
+frozen embedded-base coordinates: their captured position need not be zero.
+Mimic relationships, physical closed loops, limits and collision constraints
+remain model constraints and cannot be released by declaring a joint free.
+
+| Declaration | Meaning |
+| --- | --- |
+| Configured lock | Hold the captured position throughout the motion |
+| Explicit joint target | Move to the target |
+| Explicit `free_joints` | No additional position hold or endpoint target |
+| Unmentioned joint | Hold the captured position by default |
+
+`unspecified_joints: hold_current` is the default. Explicitly setting it to `free`
+releases unmentioned joints while preserving configured locks. A target, sampled
+goalset target and free declaration must be disjoint. Conflicts and unknown names
+are rejected. Free joints may remain stationary if the planner chooses that
+solution. Values come from one capture and are not reset each control frame;
+the next motion captures fresh values. Existing capture invalidation and
+execution handoff checks remain active.
+
+**PoseMotion is the explicit exception:** every unlocked joint in its planning
+group is available for IK. It needs no `free_joints` declaration. Configuration
+locks still use the captured state. Fluid and attachment operations have no
+joint-planning variables and do not accept these policy fields.
+
+```yaml
+- name: shoulder-move
+  kind: joints
+  robot: g2
+  solver_profile: right_arm
+  joints: {shoulder: -0.8}
+  free_joints: [wrist]
+  unspecified_joints: hold_current
+- name: base-move
+  kind: navigation
+  robot: g2
+  solver_profile: navigation
+  free_joints: [base_x, base_y, base_yaw]
+  pose: {x: 1.0, y: 0.0, yaw: 0.0}
+```
+
+JointMotion uses one resolver for single targets and GoalSets. Partial cuRobo
+joint goals use its native posture planner to hold omitted joints along the path.
+Free joints are declared only at the Motion top level. See [GoalSets and explicit
+Posture migration](goalsets.md). Overlapping declarations are rejected. Direct interpolation can
+leave free coordinates at their captured value. Lula's Mission adapter continues
+to support PoseMotion only; this policy does not add joint-trajectory capability.
+
+Navigation requires explicit freedom, normally all three base coordinates.
+The SE(2) route generator is unchanged: the adapter validates captured holds on
+the resulting sampled trajectory before submission and rejects routes that move
+a held coordinate. It does not guarantee finding a route under a partial-axis
+restriction. Door QP receives explicit captured position holds via
+`WholeBodyProblem.held_positions`. A geometric handoff can release an implicit
+motion hold for its explicit opening target, but cannot override a configured
+lock. Effector opening joints are no longer required to be configured locks.
+
+Standard `move_to_joint_state`, `navigate` and `revolute` Actions forward
+`free_joints` and `unspecified_joints` to their generated Motion. Grasp/release
+joint targets follow the default rule. Existing navigation and door documents
+that relied on implicit freedom must be migrated explicitly; omitted fields do
+not silently preserve the old behavior.
+
+Action capability preflight checks all named targets, free joints and sampled/candidate
+joints against the admitted control group. It does not require a fixed target for
+every group joint: omitted coordinates are resolved from the execution capture
+under the shared hold/free policy. Unknown names still fail before execution.

@@ -1,5 +1,12 @@
 # FastSim Mission
 
+所有 Motion 的关节自由度和当前值保持遵循[统一规则](docs/reference/motion-joint-policy.zh-CN.md)。
+
+物理关节保持状态与裁剪后的数值坐标分离，见[通用关节保持接口](docs/interfaces/joint-holds.zh-CN.md)。
+
+[固定模型数值接口](docs/interfaces/fixed-model.zh-CN.md)支持具名单/双 EE 目标、固定关节
+空间内的锁定与限速更新，同一求解器实例持续复用。任务定义与 profile 资产沿用现有契约。
+
 使用实时锁定关节的 Lula 配置需要同级 `FastSim-Kinematics` 仓库。先在 Plugins
 仓库根目录执行 `conda run -n isaac6 python -m pip install -e ../FastSim-Kinematics`，
 再安装 `./packages/fastsim-plugin-mission[kinematics]`。该库提供常驻 FK/IK 和笛卡尔
@@ -22,7 +29,7 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 记录已验证用例及其范围。
 参见[设计与当前语法](docs/design/blueprint.zh-CN.md)和[编写示例](examples/blueprint/README.zh-CN.md)。
 
-标准 Action 使用最简核心参数，复杂流程使用 `custom` Motion 列表；机器人与夹爪预设在任务级 `actors` 中复用。参见[Action 配置](docs/reference/actions.zh-CN.md)。
+标准 Action 使用最简核心参数，复杂流程使用 `custom` Motion 列表；Action 或 Motion 直接指定 `robot` 和 `solver_profile`，笛卡尔目标额外指定 `ee`。参见[Action 配置](docs/reference/actions.zh-CN.md)。
 
 物理执行遵守 **Mission → Action → Motion**。Blueprint 以 `ACTION_REQUIRED`
 拒绝直接 `motion` 和 `coordinated_motion` 节点；标准 Action 编译为 Motion；自定义 Motion 必须放在 custom Action 内。
@@ -103,9 +110,18 @@ plugins:
     config:
       solvers:
         navigation:
-          backend: fastsim_navigation
-          role: navigation
-          config: {}
+          robot: g2
+          solver: /path/to/solvers/fastsim_navigation.yaml
+          motion:
+            lock_joints: []
+      robots:
+        g2:
+          model: /path/to/robot.yaml
+          tool_frames:
+          - tool
+          limits:
+            acceleration: 4.0
+            jerk: 60.0
 ```
 
 Motion 通过 key 选择该声明；目标是 captured world frame 下的绝对位姿：
@@ -129,9 +145,7 @@ scenario:
               x: 4.85
               y: 2.3
               yaw: 0.0
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: mobile_robot
           robot: mobile_robot
 ```
 
@@ -344,15 +358,15 @@ transform；有效 locked positions 改变时，才在 materialize geometry 前�
 FastSim adapter 的内存内操作，不需要修改第三方 cuRobo。simulator 中刻意未纳入 cuRobo
 model 的独立关节只保留在 capture 中，不会被静默提升为 lock。当前 G2 profile 的八个车轮
 转向/滚动关节属于这类 model-excluded axis；轮子由固定在 `mobile_base_link` 上的四个碰撞
-球代理表示。embedded carrier x/y/yaw 是另一例外：其有效值始终严格为 `0.0`，captured
-position 与 velocity 也都必须严格为零。其他 captured locked
+球代理表示。embedded carrier x/y/yaw 是另一例外：其求解值在重定位后的捕获坐标系中为 `0.0`，物理位置保持捕获值，
+复核允许最多 `0.001` SI 漂移，实测速度须在 `0.005` SI/s 以内。其他 captured locked
 joint velocity 必须有限，但只作为诊断，因为 PhysX/TGS 可能为位置稳定的关节报告非零
 瞬时速度。随后 Mission 针对 `C1` 绑定的有效 lock map 发布
 `mission.curobo.locked_state.verified`。sealed `C2` capture 不会刷新该 map 或重建 model；
 它只校验每个 locked joint 相对其 `C1` 值仍处于固定 `5e-4` SI position 包络内，并把
 观测到的 `C1` 到 `C2` secant drift 投影一个最小 target command interval，要求仍处于
 同一包络。这证明的是 handoff envelope，而不是整段 trajectory 的物理 hold 合同。当前
-production 路径仍不支持已经移动的 embedded carrier 或 periodic carrier lift。该 Mission
+production 路径仍不支持未经认证的 periodic carrier lift。该 Mission
 手臂路径不会调用通用 projection/restoration 的 periodic lift 或 turn 代码，因此其单测
 不能作为 production `+/-pi` 或多圈能力证据。
 
@@ -373,13 +387,6 @@ collider 相对 captured native robot-entity root 的已验证最高点小于等
 goal 仍以 solver root 为参考。materializer 的 admitted 与
 excluded ID 集合互斥，二者并集必须精确等于 captured expected set；不存在静默丢弃或
 第二次半径筛选。
-
-`collision_exclusion_objects` 是面向有意接触目标的显式 locked Scenario alias 列表。
-只有当 cuRobo pose request 的 `pose.object` 命中列表中的 alias 时，Mission 才对该请求
-应用这些排除；复用同一 solver 的其他 motion 仍使用完整 collision world。alias 会在
-capture 时解析成 canonical entity 与 collision ID，其中包括保留的 `environment` alias；
-无法解析或没有 collision 的选择会 fail closed。该策略只作用于 planner，不会关闭 PhysX
-执行接触。
 
 cuRobo v2 不会在这条 Scene 路径中加载 analytic primitive bucket。因此 cuboid
 保持原生 cuboid，sphere、cylinder 与 capsule 则以确定性的保守外包三角 mesh
@@ -489,13 +496,10 @@ scenario:
           motions:
           - name: close
             kind: joints
-            arm: arm
             joints:
               joint1: 0.0
               joint2: 0.0
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: arm
           robot: arm
 ```
 
@@ -519,14 +523,14 @@ scenario:
           motions:
           - name: change
             kind: physical_attachment
-            arm: left_gripper
             operation: attach
             object: dish
             link: ee
+            robot: g2
+          robot: g2
         next:
           success:
           - add-dish-to-curobo
-        actor: actor_1
       add-dish-to-curobo:
         kind: action
         action:
@@ -537,9 +541,7 @@ scenario:
             solver_profile: left_curobo
             operation: attach
             object: dish
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: g2
           robot: g2
 ```
 
@@ -563,7 +565,8 @@ Motion 没有 `arm` 或 `link`，原生 attachment link 由所选 solver 配置�
     pre_fill: null
     fill:
       kind: pose
-      arm: left_curobo
+      robot: mobile_manipulator
+      ee: left_tool
       solver_profile: left_curobo
       target:
         name: world_to_ee
@@ -631,7 +634,6 @@ scenario:
           motions:
           - name: fill
             kind: pose
-            arm: left_curobo
             solver_profile: left_curobo
             target:
               name: world_to_ee
@@ -641,15 +643,15 @@ scenario:
                 data:
                 - '...'
               trans: []
+            robot: mobile_manipulator
+            ee: left_curobo
           - name: dispense
             kind: fluid
             verification: visual_only
             renderer: particle_emitter
             fluid: water
             emitter: fill_cup
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: mobile_manipulator
           robot: mobile_manipulator
 ```
 
@@ -827,3 +829,11 @@ python -m build
 可选 GPU 碰撞计算使用 `wholebody-gpu` extra，并在 `wholebody_qp` profile 中设置
 `config.geometry_backend: cuda`。Mission 继续传递相同的捕获数值，默认仍为 CPU。
 详见 [GPU 几何选项](docs/reference/revolute-door-motion.zh-CN.md#gpu-几何选项)。
+
+设置 `plugins.mission.config.debug_draw: false` 可关闭 cuRobo 对齐调试几何的发布和清理（默认 true）。对齐校验、失败拒绝和告警事件仍然有效，仍需 visualization 服务。该开关不影响流体覆盖效果或场景渲染。
+
+部分关节终点目标、显式自由关节和有界采样见 [关节与导航 GoalSet](docs/reference/goalsets.zh-CN.md)。
+
+## 树形手臂规划器与闭环夹爪
+
+要求 FastSim >=0.1.0a41。使用 profile 的手臂规划从 `scene_catalog.point_closures` 按目标实体选取闭环，并取各约束 `coupled_joint_ids` 的并集，拒绝独立移动这些轴。cuRobo 捕获路径还要求所有耦合轴都进入从现场捕获的关节锁定集合，随后才绑定模型。闭环夹爪仅驱动实际执行器，其余连杆保持被动；改变开口使用单独的直接夹爪动作。这支持夹爪保持姿态时的手臂规划，不代表支持同时规划非线性夹爪运动。

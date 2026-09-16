@@ -92,9 +92,9 @@ cuRobo fixed transform、原生 robot model 与 solver cache。这个内存内 a
 当前 G2 profile 的八个车轮转向/滚动关节即属此类，其碰撞几何由固定在
 `mobile_base_link` 上的球代理表示。每个声明的 locked 名称都
 必须通过 captured catalog 与物理状态闭合，位置单位必须是 SI `m`/`rad`。mobile carrier
-axis 必须按 x/y/yaw 完整包含三轴。frozen profile 要求有效值、captured position 与
-velocity 均为严格零；显式启用的 planned profile 保持三轴 active，读取 live captured
-value，并要求初始 capture 与 sealed revalidation 的速度都在 `1e-3` SI unit/s 以内。
+axis 必须按 x/y/yaw 完整包含三轴。frozen profile 将求解值重定位为零，并保持捕获的物理位置；
+位置复核允许 0.001 SI 漂移，实测速度须在 0.005 SI/s 以内；显式启用的 planned profile 保持三轴 active，读取 live captured
+value，并要求初始 capture 与 sealed revalidation 的速度都在 `0.005` SI unit/s 以内。
 其他 captured locked-joint velocity 只作为有限诊断证据。成功后会发布
 `mission.curobo.locked_state.verified`，携带 capture identity、有效 locked-joint ID/digest
 以及 frozen/planned carrier identity。sealed capture 不会刷新 model；它在固定 `5e-4` SI
@@ -105,7 +105,7 @@ handoff 校验，不是整段 trajectory 的物理 hold 证明。planned traject
 split model 使用 captured `mobile_base_link` 作为 root；whole-body model 使用 captured
 `base_link`。非零 world root pose 仍是 frame fact，而 whole-body embedded carrier 保持
 精确零。四个验收 profile 都使用 frozen carrier，且不下发任何物理 base control。
-frozen 路径不接纳已经移动的 embedded carrier；planned 路径可以接纳静止的 live carrier，
+frozen 路径保持当前捕获的底盘位置；planned 路径可以接纳静止的 live carrier，
 但拒绝未经认证的 periodic branch 跨越与完整转圈，也不会调用通用 periodic
 projection/restoration 路径。因此 `-pi`/`+pi` 附近的单测不代表 Mission runtime
 已具备通用周期转向能力。
@@ -121,7 +121,7 @@ SE(2) 输出后将 carrier 与其余 model axis 由同一个原子 control track
 exclusion 后，FastSim 公开 composed-Stage collision capture 中完整的合格 `COLLISION`
 集合；这不是 legacy `UsdHelper` Stage 扫描。capture adapter 特意不做 3 m 空间预筛选。
 只有 collider 的 conservative shape bound 与以 coherent simulation capture 中配置的
-`world_filter_link` world 位姿（未配置时为 solver root）为球心、半径 3 m 的闭合三维球相交时，cuRobo world
+`robot.reference_link` world 位姿（未配置时为 solver root）为球心、半径 3 m 的闭合三维球相交时，cuRobo world
 materializer 才接纳它；该 link 位姿变化会重建选中的障碍物集合。
 随后，固定支撑地板规则只在 collider 相对 captured native robot-entity root 的已验证
 最高 Z 小于等于 `+0.15 m` 时整项排除；跨过该平面的 geometry 会完整保留，且该

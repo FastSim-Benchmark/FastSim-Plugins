@@ -32,6 +32,13 @@ Simulator port、callback、仿真器 object、USD prim handle 或传感器 buff
 
 ## 2. Package
 
+同一 session 内，`(robot_key, backend_id)` 持有一个 backend 实例。不同运动链、速度
+模式的 key 都引用该实例。注册表扩展可以注册 `profile_factory(configs)`，在分配前
+检查全部配置；返回的 backend 实现 `activate_profile(config)`，且不能更换原生
+求解器。没有该契约时只能共享完全相同的配置。求解期间拒绝切换；切换会清除所有别名
+的规划上下文，更新失败则使共享实例失效。prepare、close 对每个实例只执行一次。
+详见[运行时配置](../reference/robot-configuration.zh-CN.md)。
+
 - `fastsim_plugin_mission.task.unisolver.core`：frame、transform、机器人观测、碰撞 value、错误、capability、
   `Result` 和 backend registry。
 - `fastsim_plugin_mission.task.unisolver.arm`：backend 无关的机械臂 request、result 和 protocol。
@@ -368,12 +375,13 @@ descriptor。该 cuRobo descriptor 不能选择非 root reference。
 与 alignment source。root、active-joint layout、reference-link ID、isolation mode 与
 collision-sphere ID layout 必须保持不变；model digest 与由 capture 派生的 fixed transform
 可以变化。带 profile 的 Mission 手臂规划从 coherent capture `C1` 提供每个非 carrier
-locked value，active axis 也使用同一 capture 作为 start state。carrier x/y/yaw 始终保持
-配置中的严格零值。sealed capture `C2` 只校验 `C1` value 与 drift，绝不再次更新。
+locked value，active axis 也使用同一 capture 作为 start state。carrier x/y/yaw 在重定位求解坐标系中为零，
+物理保持值取自捕获；静止速度和位置漂移遵守
+[机器人配置](../reference/robot-configuration.zh-CN.md#捕获静止底盘并保持)中的边界。sealed capture `C2` 只校验 `C1` value 与 drift，绝不再次更新。
 
 `CuroboConfig.world_filter_radius` 默认是 `4.0` 米，使用 primitive 的保守包围范围或
-mesh 的静态 `bounding_radius`。设为 `None` 可关闭半径过滤。`world_filter_link` 可选地
-指定半径中心所在的视觉机器人 link；backend 使用 coherent simulation capture 中该 link
+mesh 的静态 `bounding_radius`。设为 `None` 可关闭半径过滤。`robot.reference_link` 可选地
+指定半径中心所在的物理机器人 link；Mission 解析 coherent simulation capture 中该 link
 的 world 位姿，其新捕获位姿会使 loaded collision-world key 失效。这个位姿不会从可能已经
 把移动底盘映射为零的 CuRobo `JointState` 反算。未配置时仍以 solver
 root 为中心；两种情况下送入 cuRobo 的 obstacle pose 都保持 solver-root-relative。
@@ -485,6 +493,13 @@ capability 由 `SolverDescriptor` 声明，不能通过缺失 method 猜测不�
 backend instance 默认非线程安全，其可变原生状态由 instance lock 保护。关闭
 backend 或 session 是幂等操作。
 
+Session 通过 `registry.create_scope()` 创建后端。注册时可提供 `scoped_factory`，
+它惰性生成当前作用域的 `(config, robot_key)` 工厂。普通单参数工厂与
+`registry.create()` 保持原有行为。后端工厂负责具体共享策略；cuRobo 在同一个
+Session 内按机器人身份组织 workspace 锁，不同机器人和 Session 相互独立。
+生成的资源由后端实例持有并在关闭时释放。工厂若在分配实例后失败，须先清理该实例
+再传播错误；Session 清理此前已接纳的实例。Session 不导入具体后端类来组织共享资源。
+
 Task 使用不可变 `SolverSpec` 创建 session。session 状态机为：
 
 ```text
@@ -497,6 +512,12 @@ cuRobo 此时创建并预热 MotionPlanner，在应用捕获 context 前使用�
 prepare 前、close 后，或 Task 尚未为所选 solver key 应用 context
 时，planning 都会明确拒绝。`close()` 按 spec 逆序访问所持有 backend，尝试全部
 清理，并报告第一个类型化 cleanup failure。
+
+cuRobo 在修改原生状态前校验候选锁定关节布局。校验拒绝保留原有可用模型；若原生
+复制、seed 重置或随后的旧 IK/MPC 清理失败，受影响后端会被标记失效并关闭。
+清理会尝试所有保留的求解器并保留原始错误；context、模型、缓存认证和预热状态
+同时丢弃。之后的模型状态查询和规划都拒绝使用该实例，恢复需要新建后端或 Session。
+其他常驻 profile 保持独立。
 
 每次 Task 集成的 arm 求解前，`apply_arm_context` 都转发一个原子的
 `ArmPlanningContext` envelope：

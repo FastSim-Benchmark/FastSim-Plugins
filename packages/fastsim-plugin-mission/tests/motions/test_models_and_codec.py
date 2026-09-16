@@ -24,9 +24,9 @@ def complete_document() -> dict[str, object]:
                 "type": "move",
                 "robot": "robot",
                 "motions": {
-                    "move": {
+                    "move": {"robot": "robot",
                         "kind": "pose",
-                        "arm": "left_arm",
+                        "ee": "left_arm",
                         "solver_profile": "default",
                         "target": {
                             "name": "world_to_goal",
@@ -66,7 +66,7 @@ def complete_document() -> dict[str, object]:
                 "motions": {
                     "restore": {
                         "kind": "joints",
-                        "arm": "left_arm",
+                        "robot": "robot",
                         "solver_profile": "default",
                         "joints": {"joint_1": 0.5, "joint_2": -0.25},
                     }
@@ -77,7 +77,7 @@ def complete_document() -> dict[str, object]:
                 "type": "navigate",
                 "robot": "robot",
                 "motions": {
-                    "navigate": {
+                    "navigate": {"robot": "robot",
                         "kind": "navigation",
                         "solver_profile": "default",
                         "pose": {"x": 1.0, "y": -2.0, "yaw": 1.57},
@@ -91,7 +91,7 @@ def complete_document() -> dict[str, object]:
                 "motions": {
                     "open": {
                         "kind": "joints",
-                        "arm": "left_arm",
+                        "robot": "robot",
                         "joints": {"finger_left": 0.04, "finger_right": 0.04},
                     }
                 },
@@ -103,7 +103,7 @@ def complete_document() -> dict[str, object]:
                 "motions": {
                     "change": {
                         "kind": "physical_attachment",
-                        "arm": "left_arm",
+                        "robot": "robot",
                         "operation": "attach",
                         "object": "cup",
                         "link": "ee",
@@ -115,7 +115,7 @@ def complete_document() -> dict[str, object]:
                 "type": "curobo_attachment",
                 "robot": "robot",
                 "motions": {
-                    "change": {
+                    "change": {"robot": "robot",
                         "kind": "curobo_attachment",
                         "solver_profile": "default",
                         "operation": "attach",
@@ -250,7 +250,7 @@ def test_pose_target_rejects_the_removed_direct_pose_field() -> None:
     invalid = task_from_dict(value)
 
     assert isinstance(invalid, Err)
-    assert "unknown field" in str(invalid.error)
+    assert "unknown field" in str(invalid.error) or "actor/arm bindings were removed" in str(invalid.error)
     assert "pose" in str(invalid.error)
 
 
@@ -263,7 +263,7 @@ def test_curobo_attachment_rejects_non_solver_fields(field: str) -> None:
     invalid = task_from_dict(value)
 
     assert isinstance(invalid, Err)
-    assert "unknown field" in str(invalid.error)
+    assert "unknown field" in str(invalid.error) or "actor/arm bindings were removed" in str(invalid.error)
     assert field in str(invalid.error)
 
 
@@ -277,7 +277,7 @@ def test_kinematic_motion_rejects_legacy_attachment_tail() -> None:
     invalid = task_from_dict(value)
 
     assert isinstance(invalid, Err)
-    assert "unknown field" in str(invalid.error)
+    assert "unknown field" in str(invalid.error) or "actor/arm bindings were removed" in str(invalid.error)
     assert "attachment" in str(invalid.error)
 
 
@@ -329,7 +329,7 @@ def test_arm_joint_and_pose_removed_fields_are_rejected(field: str) -> None:
     motion[field] = True
     invalid = task_from_dict(value)
     assert isinstance(invalid, Err)
-    assert "unknown field" in str(invalid.error)
+    assert "unknown field" in str(invalid.error) or "actor/arm bindings were removed" in str(invalid.error)
     assert field in str(invalid.error)
 
 
@@ -339,7 +339,7 @@ def test_navigate_has_only_explicit_planar_pose(field: str) -> None:
     value["actions"][2]["motions"]["navigate"][field] = True
     invalid = task_from_dict(value)
     assert isinstance(invalid, Err)
-    assert "unknown field" in str(invalid.error)
+    assert "unknown field" in str(invalid.error) or "actor/arm bindings were removed" in str(invalid.error)
 
 
 def test_navigate_yaw_is_required() -> None:
@@ -424,7 +424,7 @@ def test_pose_cannot_appear_on_non_pose_motion() -> None:
     )
     invalid = task_from_dict(value)
     assert isinstance(invalid, Err)
-    assert "unknown field" in str(invalid.error)
+    assert "unknown field" in str(invalid.error) or "actor/arm bindings were removed" in str(invalid.error)
     assert "pose" in str(invalid.error)
 
 

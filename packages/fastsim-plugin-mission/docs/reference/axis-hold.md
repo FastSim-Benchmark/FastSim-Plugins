@@ -10,10 +10,11 @@ Mission normalizes it. `object` and `link` follow the same rules as pose operand
 ```yaml
 carry:
   kind: joints
-  arm: left_arm
+  robot: g2
   solver_profile: left_curobo
   joints: {joint_1: 0.5}
   hold_axis:
+    ee: tool
     frame: object
     object: cup
     axis: [0, 0, 1]
@@ -22,7 +23,7 @@ carry:
 
 The same `hold_axis` block can be placed beside `target` in a `kind: pose`
 motion. To preserve the EE's own local Z direction, use
-`hold_axis: {frame: ee, axis: [0, 0, 1]}`. Neither declaration constrains XYZ
+`hold_axis: {ee: tool, frame: ee, axis: [0, 0, 1]}`. Neither declaration constrains XYZ
 translation or rotation around the held direction. Other constraints and the
 motion endpoint still apply: a pose target retains its orientation, and a joint
 target retains its specified joint values. An incompatible endpoint is infeasible.
@@ -49,7 +50,7 @@ cost and feasibility check; it does not replace collision checking. Native
 Their explicit collision pairs and tolerances retain their existing semantics.
 
 At the UniSolver boundary, both `PosePlanRequest` and `JointPlanRequest` accept
-`hold_axis=ToolAxisHold(axis=(...), tolerance_rad=...)`, with the axis already
+`hold_axis=ToolAxisHold(ee="tool", axis=(...), tolerance_rad=...)`, with the axis already
 expressed in the controlled EE. Direct cuRobo callers pass a tool-name mapping:
 
 ```python

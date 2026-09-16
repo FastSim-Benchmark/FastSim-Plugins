@@ -60,12 +60,12 @@ def c(name: str, *names: str) -> PoseMotion:
     return PoseMotion(
         name=name,
         kind=MotionKind.POSE,
-        arm="arm",
+        robot="robot",
         target=PoseTarget(
             name="world_to_ee",
             pose=pose(*(names or ("candidate",)),),
         ),
-        solver_profile="default",
+        solver_profile="default", ee="arm"
     )
 
 
@@ -73,7 +73,7 @@ def e(name: str) -> JointMotion:
     return JointMotion(
         name=name,
         kind=MotionKind.JOINTS,
-        arm="arm",
+        robot="robot",
         joints={"finger": 0.0},
     )
 

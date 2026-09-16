@@ -218,7 +218,8 @@ def _materialized_task(
                 PoseMotion(
                     name=motion.name,
                     kind=motion.kind,
-                    arm=motion.arm,
+                    robot=motion.robot,
+                    ee=motion.ee,
                     target=PoseTarget(
                         name=motion.target.name,
                         pose=pose,

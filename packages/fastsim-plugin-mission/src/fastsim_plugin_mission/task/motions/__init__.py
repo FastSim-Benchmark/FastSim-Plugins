@@ -7,6 +7,7 @@ from fastsim_plugin_mission.task.motions.codec import (
     encode_motion,
     encode_motion_slot,
 )
+from fastsim_plugin_mission.task.motions.constraints import MotionConstraints
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
@@ -33,6 +34,7 @@ __all__ = [
     "FluidMotion",
     "JointMotion",
     "MotionConfig",
+    "MotionConstraints",
     "MotionKind",
     "NavigationMotion",
     "NavigationPose",

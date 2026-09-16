@@ -14,8 +14,8 @@ class ArmPlanningContext:
 
     ``robot_root`` is the solver root. ``native_filter_root`` is an optional
     captured robot-entity root reserved for backend-specific floor filtering.
-    ``world_filter_link`` and ``world_filter_root`` bind an optional named
-    visual robot link to its independently captured world pose.
+    ``world_filter_root`` is an optional numerical filter pose resolved by Mission.
+    Physical link names and their mapping stay outside the solver boundary.
     """
 
     revision: int
@@ -23,7 +23,6 @@ class ArmPlanningContext:
     robot_root: RobotRootState
     attachments: RobotAttachmentState
     native_filter_root: RobotRootState | None = None
-    world_filter_link: str | None = None
     world_filter_root: RobotRootState | None = None
 
     def __post_init__(self) -> None:
@@ -38,15 +37,8 @@ class ArmPlanningContext:
             raise TypeError("attachments must be a RobotAttachmentState")
         if self.native_filter_root is not None and type(self.native_filter_root) is not RobotRootState:
             raise TypeError("native_filter_root must be an exact RobotRootState or None")
-        if self.world_filter_link is not None:
-            if type(self.world_filter_link) is not str:
-                raise TypeError("world_filter_link must be an exact string or None")
-            if not self.world_filter_link or self.world_filter_link != self.world_filter_link.strip():
-                raise ValueError("world_filter_link must be a non-empty exact link name")
         if self.world_filter_root is not None and type(self.world_filter_root) is not RobotRootState:
             raise TypeError("world_filter_root must be an exact RobotRootState or None")
-        if (self.world_filter_link is None) != (self.world_filter_root is None):
-            raise ValueError("world_filter_link and world_filter_root must be provided together")
         if self.collision_world.frame_id != self.robot_root.frame_id:
             raise ValueError("collision world and robot root must share one frame")
         if self.native_filter_root is not None:

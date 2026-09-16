@@ -9,7 +9,7 @@
 ## 平铺节点与具名出口
 
 节点直接以 ID 放在 `task` 下。`schema`、`name`、`entry`、`inputs`、`outputs`、
-`limits`、`subgraphs`、`actors` 是保留的元数据键，不能用作节点 ID。节点 ID 遵循
+`limits`、`subgraphs` 是保留的元数据键，不能用作节点 ID。节点 ID 遵循
 `[A-Za-z_][A-Za-z0-9_-]{0,127}`。子图同样平铺，以 `entry` 指定局部入口。
 
 每个节点通过 `next` 声明后继，出口对应非空目标列表。一个出口被激活时，所有目标
@@ -85,7 +85,7 @@ Foreach 与 Subgraph 隔离每次激活的状态；`sequence.children` 表达有
 
 ## Action、Motion 与 Evaluation
 
-`action` 字段只填写标准动作的 `type` 和核心目标；机器人及夹爪预设在任务级 `actors` 中声明。详见[最简 Action 配置](../reference/actions.zh-CN.md)。
+`action` 字段只填写标准动作的 `type` 和核心目标；机器人、求解配置和夹爪关节目标直接在 Action 中声明。详见[最简 Action 配置](../reference/actions.zh-CN.md)。
 物理执行必须遵守 **Mission → Action → Motion**：只有 `action` 节点可以发起物理执行，
 标准 Action 自动展开为 Motion；显式 Motion 列表只允许放在 `type: custom` 的 `action.motions` 内。
 直接 `motion` 和 `coordinated_motion` 节点在编译时以 `ACTION_REQUIRED` 拒绝，
@@ -141,12 +141,12 @@ move:
     type: move_to_joint_state
     joints:
       joint1: 0.25
+    robot: robot_a
   next:
     success:
     - done
     failure:
     - restore
-  actor: actor_1
 restore:
   kind: checkpoint
   operation: restore
@@ -164,10 +164,6 @@ done:
 failed:
   kind: fail
   code: RECOVERY_FAILED
-actors:
-  actor_1:
-    robot: robot_a
-    arm: arm
 ```
 
 恢复通过 FastSim 公开 checkpoint 服务回退物理状态，并恢复保存时的图输出绑定、

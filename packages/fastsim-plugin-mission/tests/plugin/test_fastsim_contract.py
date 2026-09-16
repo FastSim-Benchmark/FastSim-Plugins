@@ -31,11 +31,12 @@ from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginServices, PluginStopReason
 from fastsim_plugin_mission_test_support.graphs import serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
+from fastsim_plugin_mission_test_support.solvers import bind_solver_model
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission import PLUGIN_API_VERSION, PLUGIN_ID, PLUGIN_VERSION
 from fastsim_plugin_mission.behavior import admit_behavior_task
-from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.plugin import MissionExecutionState, MissionPluginState
 from fastsim_plugin_mission.task.result import Err, Ok
 from fastsim_plugin_mission.task.unisolver import (
@@ -68,7 +69,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def _action(*, attachment: bool = False) -> dict[str, object]:
     close: dict[str, object] = {
         "kind": "joints",
-        "arm": "arm",
+        "robot": "robot",
         "joints": {"joint1": 0.0, "joint2": 0.0},
     }
     if attachment:
@@ -104,9 +105,9 @@ def _pose(*, object_alias: str | None = None) -> dict[str, object]:
     }
     if object_alias is not None:
         pose["object"] = object_alias
-    return {
+    return {"robot": "robot",
         "kind": "pose",
-        "arm": "arm",
+        "ee": "arm",
         "target": {
             "name": "world_to_ee",
             "pose": pose,
@@ -123,7 +124,7 @@ def _release_action(*, object_alias: str = "cube") -> dict[str, object]:
         "motions": {
             "open": {
                 "kind": "joints",
-                "arm": "arm",
+                "robot": "robot",
                 "joints": {"joint1": 0.0, "joint2": 0.0},
                 "attachment": {
                     "operation": "detach",
@@ -143,7 +144,7 @@ def _physical_detach_action(*, object_alias: str = "cube") -> dict[str, object]:
         "motions": {
             "change": {
                 "kind": "physical_attachment",
-                "arm": "arm",
+                "robot": "robot",
                 "operation": "detach",
                 "object": object_alias,
             }
@@ -159,8 +160,9 @@ def _navigation_action(
     yaw: float,
     solver_profile: str | None = None,
 ) -> dict[str, object]:
-    navigation: dict[str, object] = {
+    navigation: dict[str, object] = {"robot": "robot",
         "kind": "navigation",
+        "free_joints": ["base_x", "base_y", "base_yaw"],
         "pose": {"x": x, "y": y, "yaw": yaw},
     }
     if solver_profile is not None:
@@ -437,23 +439,7 @@ def _mobile_manipulation_action() -> dict[str, object]:
 
 
 def _mobile_curobo_plugin():
-    return plugin_factory().create(
-        _binding(
-            config={
-                "solvers": {
-                    "arm_solver": {
-                        "backend": "curobo",
-                        "role": "arm",
-                        "config": {
-                            "robot_config": {"robot_cfg": {}},
-                            "world_filter_radius": 3.0,
-                            "publish_model_descriptor": True,
-                        },
-                    }
-                }
-            }
-        )
-    )
+    return bind_solver_model(plugin_factory().create(_binding()), names=_MOBILE_MANIPULATION_RIGHT_JOINTS)
 
 
 class _Control:
@@ -590,7 +576,7 @@ def test_checkpoint_config_and_resume_prefix_reconstruct_curobo_payload(tmp_path
                         "type": "curobo_attachment",
                         "robot": "arm",
                         "motions": {
-                            "change": {
+                            "change": {"robot": "robot",
                                 "kind": "curobo_attachment",
                                 "solver_profile": "arm_solver",
                                 "operation": "attach",
@@ -609,7 +595,7 @@ def test_checkpoint_config_and_resume_prefix_reconstruct_curobo_payload(tmp_path
                         "type": "curobo_attachment",
                         "robot": "arm",
                         "motions": {
-                            "change": {
+                            "change": {"robot": "robot",
                                 "kind": "curobo_attachment",
                                 "solver_profile": "arm_solver",
                                 "operation": "detach",
@@ -677,7 +663,7 @@ def test_explicit_attachments_are_admitted_while_unsupported_pose_motion_is_reje
                         "motions": {
                             "change": {
                                 "kind": "physical_attachment",
-                                "arm": "arm",
+                                "robot": "robot",
                                 "operation": "attach",
                                 "object": "cube",
                                 "link": "body",
@@ -689,7 +675,7 @@ def test_explicit_attachments_are_admitted_while_unsupported_pose_motion_is_reje
                         "type": "curobo_attachment",
                         "robot": "arm",
                         "motions": {
-                            "change": {
+                            "change": {"robot": "robot",
                                 "kind": "curobo_attachment",
                                 "solver_profile": "left_curobo",
                                 "operation": "attach",
@@ -800,7 +786,7 @@ def test_canonical_pick_with_profiled_grasp_and_lift_is_admitted() -> None:
                             "grasp": grasp,
                             "close": {
                                 "kind": "joints",
-                                "arm": "arm",
+                                "robot": "robot",
                                 "joints": {"joint1": 0.0, "joint2": 0.0},
                             },
                             "lift": lift,
@@ -858,7 +844,7 @@ def test_arm_and_navigation_profiles_prepare_in_one_task_owned_session(monkeypat
 
     class Sessions:
         @staticmethod
-        def create(specs, *, backend_registry):
+        def create(specs, *, backend_registry, fixed_models):
             assert backend_registry is not None
             recorded.append(tuple(specs))
             return SolverOk(session)
@@ -900,6 +886,7 @@ def test_lula_pose_profile_prepares_and_binds_its_exact_control_group(
 ) -> None:
     pose = _pose()
     pose["solver_profile"] = "lula_lift"
+    pose["ee"] = "tool"
     admitted = admit_behavior_task(
         freeze(
             {
@@ -932,7 +919,7 @@ def test_lula_pose_profile_prepares_and_binds_its_exact_control_group(
 
     class Sessions:
         @staticmethod
-        def create(specs, *, backend_registry):
+        def create(specs, *, backend_registry, fixed_models):
             assert backend_registry is not None
             recorded.append(tuple(specs))
             return SolverOk(session)
@@ -1088,7 +1075,7 @@ def test_arm_solver_model_joint_layout_must_exactly_match_the_control_group() ->
     action["motions"]["close"]["solver_profile"] = "arm_solver"
     admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
-    plugin = plugin_factory().create(_binding())
+    plugin = bind_solver_model(plugin_factory().create(_binding()), names=("joint1", "joint2"))
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         _Targets(),
@@ -1102,9 +1089,9 @@ def test_arm_solver_model_joint_layout_must_exactly_match_the_control_group() ->
         joint_names=("joint2", "joint1"),
         reference_links=(ArmSolverReferenceLink("base_link", Transform()),),
     )
-    session = SimpleNamespace(arm_model_descriptor=lambda _profile: SolverOk(mismatched))
+    session = SimpleNamespace(arm_joint_names=lambda _profile: SolverOk(mismatched.joint_names))
 
-    with pytest.raises(PluginContractError, match="joint layout differs"):
+    with pytest.raises(PluginContractError, match="complete ordered robot joint layout"):
         plugin._validate_arm_solver_targets(admitted.value, session, _Targets())
 
 
@@ -1114,7 +1101,7 @@ def test_standalone_curobo_attachment_resolves_target_from_solver_model() -> Non
         "type": "curobo_attachment",
         "robot": "arm",
         "motions": {
-            "change": {
+            "change": {"robot": "robot",
                 "kind": "curobo_attachment",
                 "solver_profile": "arm_solver",
                 "operation": "attach",
@@ -1125,7 +1112,7 @@ def test_standalone_curobo_attachment_resolves_target_from_solver_model() -> Non
     admitted = admit_behavior_task(freeze({"task": serial_task([action])}), task_name="mission")
     assert isinstance(admitted, Ok)
     targets = _Targets()
-    plugin = plugin_factory().create(_binding())
+    plugin = bind_solver_model(plugin_factory().create(_binding()), names=("joint1", "joint2"))
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1141,6 +1128,7 @@ def test_standalone_curobo_attachment_resolves_target_from_solver_model() -> Non
     )
     session = SimpleNamespace(
         arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_joint_names=lambda _profile: SolverOk(model.joint_names),
         arm_locked_joint_positions=lambda _profile: SolverOk(()),
     )
 
@@ -1165,7 +1153,7 @@ def test_arm_solver_model_itself_declares_active_base_axes() -> None:
         resource_group="arm",
     )
     targets = SimpleNamespace(descriptors=(base_descriptor,))
-    plugin = plugin_factory().create(_binding())
+    plugin = bind_solver_model(plugin_factory().create(_binding()), names=("base_x", "base_y", "base_yaw"))
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1181,6 +1169,7 @@ def test_arm_solver_model_itself_declares_active_base_axes() -> None:
     )
     session = SimpleNamespace(
         arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_joint_names=lambda _profile: SolverOk(model.joint_names),
         arm_locked_joint_positions=lambda _profile: SolverOk(()),
     )
 
@@ -1221,6 +1210,7 @@ def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> N
     )
     session = SimpleNamespace(
         arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_joint_names=lambda _profile: SolverOk(model.joint_names),
         arm_locked_joint_positions=lambda _profile: SolverOk((("gripper_joint", -0.7),)),
     )
 
@@ -1290,7 +1280,7 @@ def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> N
         FrameId("frame.world"),
         model.joint_names,
         trajectory.position[0],
-        velocity=(0.0, 2.1e-3, 0.0, *((0.0,) * 7)),
+        velocity=(0.0, 5.001e-3, 0.0, *((0.0,) * 7)),
         revision=2,
     )
     with pytest.raises(PluginContractError, match="C1 capture requires a stationary base"):
@@ -1408,7 +1398,7 @@ def test_curobo_planar_base_is_zero_at_capture_and_restored_as_physical_joints()
         solver_start,
         anchor,
     )
-    restored_trajectory = mission_module.MissionPlugin._restore_curobo_planar_base_trajectory(
+    restored_trajectory = mission_module.MissionPlugin._restore_planar_base_trajectory(
         JointTrajectory(
             FrameId("frame.world"),
             ("base_x", "base_y", "base_yaw", "arm"),
@@ -1527,8 +1517,8 @@ def test_curobo_planar_base_rebase_moves_solver_root_and_alignment_basis() -> No
 @pytest.mark.parametrize(
     ("joint_ids", "expected"),
     (
-        (("base_x", "base_y", *_RIGHT_ARM_JOINTS), "partial planned-carrier"),
-        (("base_y", "base_x", "base_yaw", *_RIGHT_ARM_JOINTS), "planned-carrier layout"),
+        (("base_x", "base_y", *_RIGHT_ARM_JOINTS), "planar"),
+        (("base_y", "base_x", "base_yaw", *_RIGHT_ARM_JOINTS), "planar"),
     ),
 )
 def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
@@ -1541,7 +1531,7 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
     )
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets(joint_ids)
-    plugin = _mobile_curobo_plugin()
+    plugin = bind_solver_model(_mobile_curobo_plugin(), names=joint_ids)
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1557,6 +1547,7 @@ def test_planned_carrier_rejects_incomplete_or_inactive_manifest_base_layouts(
     )
     session = SimpleNamespace(
         arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_joint_names=lambda _profile: SolverOk(model.joint_names),
         arm_locked_joint_positions=lambda _profile: SolverOk(()),
     )
 
@@ -1571,7 +1562,7 @@ def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
     )
     assert isinstance(admitted, Ok)
     targets = _production_shaped_mobile_targets()
-    plugin = _mobile_curobo_plugin()
+    plugin = bind_solver_model(_mobile_curobo_plugin(), names=_MOBILE_MANIPULATION_RIGHT_JOINTS, locks=("base_yaw",))
     plugin._navigation_groups, plugin._targets = plugin._preflight_targets(
         admitted.value,
         targets,
@@ -1587,10 +1578,11 @@ def test_planned_carrier_rejects_a_carrier_axis_that_remains_locked() -> None:
     )
     session = SimpleNamespace(
         arm_model_descriptor=lambda _profile: SolverOk(model),
+        arm_joint_names=lambda _profile: SolverOk(model.joint_names),
         arm_locked_joint_positions=lambda _profile: SolverOk((("base_yaw", 0.0),)),
     )
 
-    with pytest.raises(PluginContractError, match="cannot both plan and lock embedded-base axes"):
+    with pytest.raises(PluginContractError, match="lock or release the complete planar base"):
         plugin._validate_arm_solver_targets(admitted.value, session, targets)
 
 
@@ -1778,7 +1770,7 @@ async def _prepare_rejects_task_target_outside_the_compiled_grant() -> None:
             "run.lifecycle": _Lifecycle(),
         }
     )
-    with pytest.raises(PluginContractError, match="outside the compiled FastSim grant"):
+    with pytest.raises(PluginContractError, match="no granted control target"):
         await plugin.prepare(PluginRuntimeContext(run_id, plan_digest, binding, services))
 
 

@@ -19,9 +19,9 @@ def blueprint(nodes, *, entry="node_entry", **fields):
 
 def pose_motion(*, source="inline", data=None):
     entries = [{"name": "goal", "position": [0.1, 0.2, 0.3], "quaternion": [1.0, 0.0, 0.0, 0.0]}]
-    return {
+    return {"robot": "robot",
         "kind": "pose",
-        "arm": "arm",
+        "ee": "arm",
         "solver_profile": "planner",
         "target": {
             "name": "world_to_ee",
@@ -32,7 +32,7 @@ def pose_motion(*, source="inline", data=None):
 
 
 def joint_motion():
-    return {"kind": "joints", "arm": "arm", "joints": {"j1": 0.1}}
+    return {"kind": "joints", "robot": "robot", "joints": {"j1": 0.1}}
 
 
 def action():
@@ -208,7 +208,7 @@ def test_subgraph_execution_uses_definition_identity_not_call_stack():
 
 @pytest.mark.parametrize("capture_group", [None, "arm"])
 def test_standalone_fluid_is_rejected_even_with_capture_context(capture_group):
-    node = {"kind": "motion", "robot": "robot", "motion": {
+    node = {"kind": "motion", "robot": "robot", "motion": {"robot": "robot",
         "kind": "fluid", "verification": "visual_only", "renderer": "particle_emitter",
         "fluid": "fluids.water", "emitter": "pour",
     }}

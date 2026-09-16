@@ -132,6 +132,11 @@ class NavigationPlanRequest:
     footprint: NavigationFootprint
     robot_revision: int = 0
     goal_revision: int = 0
+    goals: tuple[NavigationPose2D, ...] = ()
+
+    @property
+    def candidates(self) -> tuple[NavigationPose2D, ...]:
+        return self.goals or (self.goal,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +169,7 @@ class NavigationPath:
     goal_revision: int
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
     segments: tuple[NavigationSegment, ...] = ()
+    goal_index: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "diagnostics", MappingProxyType(dict(self.diagnostics)))

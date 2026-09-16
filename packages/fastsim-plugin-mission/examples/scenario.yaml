@@ -11,10 +11,6 @@ scenario:
       schema: mission-blueprint/3
       name: mission-direct-joint-example
       entry: close
-      actors:
-        arm:
-          robot: arm
-          arm: arm
       close:
         kind: action
         action:
@@ -22,6 +18,7 @@ scenario:
           joints:
             joint1: 0.0
             joint2: 0.0
+          robot: arm
 control:
   precedence:
   - mission

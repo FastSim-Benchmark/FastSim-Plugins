@@ -1,0 +1,133 @@
+# 固定机器人模型与数值运动请求
+
+[English](fixed-model.md) | [简体中文](fixed-model.zh-CN.md)
+
+数值接口将机器人构造模型与每次运动的限速、捕获关节锁定和具名末端目标分开。
+Mission 配置直接使用这一边界：一个机器人模型、数值求解配置，以及 Action / Motion
+上的机器人、求解配置和 EE 选择。
+
+## Mission 配置
+
+`plugins.mission.config.robots.<alias>` 声明 `model`（`fastsim-robot/2`）、
+`tool_frames`（原生 URDF frame），以及构造上限 `limits.acceleration` / `jerk`。
+URDF 速度上限、独立关节、初始值和权重仍属于机器人事实。
+每项求解配置为 `{robot, solver, motion}`：机器人别名、`fastsim-solver/1` 资产和本次运动数值设置。
+`motion.lock_joints` 使用关节名列表或 `{except: [未锁定关节, ...]}`；
+`motion.limits` 接受标量或局部映射，省略项取模型默认值，不可超过构造上限。
+QP 只接受速度限制。导航锁定所有非平面关节，可配置 `stationary_tolerance`。
+
+Action 和 Motion 直接指定 `robot` / `solver_profile`；笛卡尔目标指定 `ee`，包括
+QP 的主/辅助位置目标和轴向目标。custom Action 可以转发机器人和求解配置默认值。
+actor、arm、layout、模型变体都不属于任务参数。
+同一机器人、同一后端的不同选择必须使用相同构造设置，运行时只把现场捕获的锁定值和
+数值限制应用到一个常驻模型，保留全部关节分支和工具。控制组按已授权关节范围自动推导。
+详见[配置示例](../reference/configuration.md)。
+
+## 构造与所有权
+
+`CuroboBackend.from_model(config)`、`LulaBackend.from_model(config)` 与
+`WholeBodyQPBackend.from_model(config)` 接收一个完整机器人模型。一次性声明固定的
+求解关节集合、顺序和所有操作末端 `tool_frames`。允许底盘协同时，应包含明确的
+底盘坐标，模型根必须位于这些坐标之前。选择 EE 或锁定关节不会改变 URDF 分支、
+碰撞几何及原生资源容量。
+
+通过 `UniSolverSession.create(specs, fixed_models=True)` 管理生命周期时，每个
+`(robot_key, backend_id)` 在该会话内只有一个后端实例。别名必须引用相同模型配置，
+不同模型定义或缺少固定模型工厂的后端会被拒绝。不同机器人、不同求解器类型各自拥有
+实例；此约束不是进程级全局单例。
+
+固定模型工厂不再合并 profile 的关节集合来生成模型。这些后端拒绝
+`activate_profile()`；原有 profile 工厂仅供独立数值调用方使用，Mission 使用固定模型工厂。
+
+Lula 需要生成的 SI `robot_description`、完整 `joint_weights`、固定 `cspace`，以及
+包含 `end_effector_frame` 的 `tool_frames`。固定模型 IK 使用 FastSim Kinematics，
+时间参数化由一个常驻原生 Lula 生成器负责。QP 需要包含默认 `tool_frame` 的
+`tool_frames`；关节锁定通过运动接口捕获，不写入构造配置的 `held_joints`。
+
+Lula 通过观测到的物理 `reference_link` 和完整捕获关节状态下该链接的 FK 对齐 world。
+模型根为 `world_T_reference * inverse(model_T_reference(q))`，底盘坐标不会被重复
+叠加，也不会被直接当作 world 坐标。`session.solve_fk(key, request)` 在绑定规划
+上下文前复用已准备的后端。缺少或不唯一的物理参考链接会被拒绝。
+
+完整机械臂模型始终把底盘 X/Y/yaw 转换到捕获时的局部坐标，即使本次锁定底盘。
+求解器锁定局部起点，物理锁定证据保留观测值；下发前还原轨迹及其导数，再投影到
+控制组。QP 在整个 Motion 内固定同一个平面映射，下次 Motion 才刷新。导航后
+超出 URDF 局部规划窗口的位置因此不会被误用为求解模型中的锁定坐标。
+
+## 运动配置
+
+```python
+from fastsim_plugin_mission.task.unisolver import MotionConfiguration
+
+motion = MotionConfiguration(
+    velocity_limits={name: 0.1 for name in backend.joint_names},
+    held_positions={"base_x": captured_base_x, "left_joint": captured_left_joint},
+)
+backend.configure_motion(motion)
+```
+
+示例名称和值必须匹配模型及调用方的一致状态捕获。`held_positions` 在运动边界绑定
+希望保持的关节位置，不随控制周期刷新。锁定坐标始终保留在状态和轨迹中；锁定或
+解锁均不改变关节顺序，不重建模型。
+
+非空 `velocity_limits`、`acceleration_limits`、`jerk_limits` 必须覆盖所有求解坐标，
+使用不超过构造上限的正 SI 数值。空限制映射恢复构造上限；空 `held_positions` 释放
+运动锁定。公共关节 weight 保留在模型中，改变限速不会重新定义偏好度量。
+
+受管理的调用方在 `prepare()` 后使用 `session.configure_motion(key, motion)`。
+会话在共享手臂求解期间拒绝修改，QP 在数值执行期间拒绝修改。成功更新会使旧规划
+捕获失效，下一次受管理规划前应绑定新上下文。原生参数修改失败会使对应后端失效；
+输入验证拒绝保留原配置。直接调用原生库时，由其所有者串行化调用。
+
+QP 支持硬关节位置锁定和速度限制，明确拒绝硬加速度或 jerk 要求。它的加速度平滑
+仍属于优化偏好。
+
+## 具名 EE 目标
+
+```python
+from fastsim_plugin_mission.task.unisolver.arm import EndEffectorGoal, IkRequest, PosePlanRequest
+
+# 左右目标必须在同一组关节位置下同时满足。
+goal = EndEffectorGoal({"left_ee": left_pose, "right_ee": right_pose})
+ik = backend.solve_ik(IkRequest((goal,), current_state))
+plan = backend.plan_to_pose(PosePlanRequest(current_state, (goal,)))
+```
+
+每个映射是一组同时满足的目标，外层 `goals` 序列是备选目标组。各备选组必须指定
+相同的 EE 集合，求解器不能从一组取左手目标、从另一组取右手目标拼成结果。
+返回的目标索引指向完整的选中组。`BatchIkRequest` 对每一组独立求解。
+
+所有目标位姿使用状态/请求的参考坐标系。未知 EE、参考系不一致和空目标组会被拒绝。
+没有目标的 EE 不受末端目标约束，但仍保留碰撞几何。底盘或躯干运动时，锁定手臂
+关节并不能保持手部世界位姿；该要求应使用明确的 EE 位姿目标。
+现有未具名的 `Pose` 仍指向默认 EE；包含多个 EE 的 cuRobo 模型需要具名目标。
+通过 `FkRequest.link_names` 和 `FkResult.link_poses` 指定并识别多个 FK 输出。
+
+QP 使用 `WholeBodyProblem(q=..., frame_targets={frame: target, ...}, obstacles=...)`，
+目标为原生 `SE3` 或 `AxialGraspTarget`。`point_tasks` 可为其他已注册末端指定方向自由
+的位置目标，不要求存在主目标。所有目标与碰撞约束进入同一个 QP。拉/推角色、任务
+完成条件和力控语义不属于此数值接口。
+
+## 能力与限制
+
+| 后端 | 固定模型行为 |
+| --- | --- |
+| cuRobo | 具名单/多 EE IK 与末端位姿规划；固定工具槽位，原位更新限制，保留碰撞检查和 CUDA Graph |
+| Captured Lula | 联合多 EE IK 与同步笛卡尔路点插值，使用原生 Lula 时间参数化；不做碰撞检查 |
+| 未使用捕获运动学的原生 Lula | 仅支持单 EE，明确拒绝同时约束多个 EE |
+| WholeBodyQP | 同时处理位姿、轴向和位置目标；固定 OSQP 工作区，保持捕获关节位置并约束速度 |
+| 导航 | 独立 SE(2) 模型及现有导航参数接口，不使用手部 EE 契约 |
+
+支持的后端声明 `arm.multi_ee_ik`、`arm.multi_ee_motion_planning` 和
+`model.motion_configuration` 能力。固定 cuRobo 模型不提供 MPC，当前轴向保持请求
+要求只有一个受控 EE。载荷附着沿用已注册锚点与现有单载荷契约；本次不增加双手分别
+携物或运行时更改附着父节点的能力。
+
+验证使用带移动底座的双分支滑动关节 URDF、开启 CUDA Graph 的原生 cuRobo、原生
+Lula 时间参数化和原生 QP，覆盖 EE 切换、同时目标、关节锁定、限速、碰撞保留、非法
+请求拒绝和对象身份。这些是数值验证，不代表真实物理任务验收。
+
+Mission PoseMotion 只指定一个 EE，全部候选一次传入原生 cuRobo goalset。
+`CuroboConfig.max_goalset` 默认预留 256 个候选，合法范围为 1–256。独立数值 API
+中的多 EE 备选目标组保留按组尝试，因为原生 cuRobo 对各工具独立选候选；
+从不同组混合目标会改变该 API 的契约。

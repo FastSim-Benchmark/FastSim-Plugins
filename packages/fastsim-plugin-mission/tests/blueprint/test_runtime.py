@@ -26,7 +26,11 @@ from fastsim_plugin_mission.evaluation.models import (
 
 
 def motion(arm="left", robot="robot_a", **extra):
-    return action_node({"kind": "joints", "arm": arm, "joints": {"joint_1": 0.1}}, robot=robot, **extra)
+    return action_node(
+        {"kind": "joints", "robot": "robot", "joints": {"joint_1" if arm == "left" else "joint_2": 0.1}},
+        robot=robot,
+        **extra,
+    )
 
 
 def source(node, output="passed"):
@@ -78,7 +82,7 @@ class Driver:
 
     def resources(self, node, config):
         action = node.action
-        return tuple(f"{action.robot}/{motion.arm}" for motion in action.motion_list)
+        return tuple(f"{action.robot}/{joint}" for motion in action.motion_list for joint in motion.joints)
 
     async def execute(self, node, config, invocation_id):
         self.calls.append((node.id, config, invocation_id))

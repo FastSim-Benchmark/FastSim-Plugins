@@ -41,7 +41,7 @@ Immediately after coherent capture `C1` is acquired—and before any geometry
 resource or collision-world materialization—Mission binds every non-carrier
 locked-joint position from that capture into cuRobo's fixed transforms and
 rebuilds the native model. Active axes from the same `C1` become the planning
-start state; frozen carrier x/y/yaw remain exact zeros. When the backend's
+start state; frozen carrier x/y/yaw also use captured positions. When the backend's
 effective model contains the complete ordered x/y/yaw prefix, that prefix is
 active without an additional configuration switch. Mission rebases its captured
 position to `(0, 0, 0)` for cuRobo, restores the solver trajectory to physical

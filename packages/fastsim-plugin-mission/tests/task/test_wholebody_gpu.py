@@ -4,15 +4,15 @@ import os
 from dataclasses import replace
 
 import pytest
+from fastsim_plugin_mission_test_support.solvers import numeric_configuration as decode_solver_configuration
 
-from fastsim_plugin_mission.task.solver.configuration import decode_solver_configuration
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
 
 def test_profile_carries_geometry_backend():
     profile = decode_solver_configuration({"door_qp": {
         "backend": "wholebody_qp", "role": "wholebody", "config": {
-            "urdf_path": "robot.urdf", "tool_frame": "tool", "reference_link": "base",
+            "urdf_path": "robot.urdf", "tool_frame": "tool",
             "geometry_backend": "cuda", "geometry_device": "cuda:1",
         },
     }})
@@ -20,10 +20,40 @@ def test_profile_carries_geometry_backend():
     assert profile.solvers[0].config.geometry_device == "cuda:1"
 
 
+def test_runtime_profiles_keep_native_qp_and_reject_switch_during_execution(tmp_path):
+    import numpy as np
+
+    from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.backend import WholeBodyQPBackend
+
+    urdf = tmp_path / "runtime.urdf"
+    urdf.write_text('''<robot name="test"><link name="base"/><link name="tool"/>
+      <joint name="x" type="prismatic"><parent link="base"/><child link="tool"/>
+      <axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="10" velocity="1"/></joint></robot>''')
+    slow = WholeBodyQPConfig(str(urdf), "tool", joint_motion={"x": {"speed_limit": 0.1, "weight": 3.0}})
+    fast = replace(slow, joint_motion={"x": {"speed_limit": 0.5, "weight": 3.0}})
+    backend = WholeBodyQPBackend.from_profiles((slow, fast))
+    identities = backend._solver, backend._solver.solver, backend._robot
+    try:
+        for config in (fast, slow, fast):
+            backend.activate_profile(config)
+            assert backend._solver.vmax[0] == config.joint_motion["x"]["speed_limit"]
+            np.testing.assert_array_equal(backend._solver.regularizer, [[3.0]])
+            assert identities == (backend._solver, backend._solver.solver, backend._robot)
+        execution = backend.start()
+        with pytest.raises(RuntimeError, match="executing"):
+            backend.activate_profile(slow)
+        execution.close()
+        backend.activate_profile(slow)
+        with pytest.raises(ValueError, match="not admitted"):
+            backend.activate_profile(replace(slow, dt=0.1))
+    finally:
+        backend.close()
+
+
 @pytest.mark.parametrize("value", ["gpu", "sdf", "auto", None, True])
 def test_invalid_geometry_backend_is_rejected(value):
     with pytest.raises(ValueError, match="geometry_backend"):
-        WholeBodyQPConfig("robot.urdf", "tool", "base", geometry_backend=value)
+        WholeBodyQPConfig("robot.urdf", "tool", geometry_backend=value)
 
 
 @pytest.mark.skipif(os.environ.get("WHOLEBODY_QP_TEST_CUDA") != "1", reason="Set WHOLEBODY_QP_TEST_CUDA=1")
@@ -41,7 +71,7 @@ def test_mission_gpu_execution_uses_supplied_geometry_and_releases_resources(tmp
       <link name="tool"><collision><geometry><sphere radius="0.04"/></geometry></collision></link>
       <joint name="x" type="prismatic"><parent link="base"/><child link="tool"/>
       <axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="10" velocity="1"/></joint></robot>''')
-    config = WholeBodyQPConfig(str(urdf), "tool", "base", geometry_backend="cuda", geometry_device="cuda:0")
+    config = WholeBodyQPConfig(str(urdf), "tool", geometry_backend="cuda", geometry_device="cuda:0")
     gpu = WholeBodyQPBackend(config)
     cpu = WholeBodyQPBackend(replace(config, geometry_backend="cpu", geometry_device=None))
     try:
@@ -68,4 +98,9 @@ def test_mission_gpu_execution_uses_supplied_geometry_and_releases_resources(tmp
 @pytest.mark.parametrize('backend,device', [('cpu', 'cuda:0'), ('cuda', 'cpu'), ('cuda', 'cuda:-1'), ('cuda', False)])
 def test_mission_geometry_device_validation(backend, device):
     with pytest.raises(ValueError, match='geometry_device'):
-        WholeBodyQPConfig('robot.urdf', 'tool', 'base', geometry_backend=backend, geometry_device=device)
+        WholeBodyQPConfig('robot.urdf', 'tool', geometry_backend=backend, geometry_device=device)
+
+
+def test_qp_rejects_separate_world_filter_link():
+    with pytest.raises(TypeError, match="world_filter_link"):
+        WholeBodyQPConfig("robot.urdf", "tool", world_filter_link="other")

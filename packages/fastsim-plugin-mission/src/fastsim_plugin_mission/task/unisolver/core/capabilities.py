@@ -7,6 +7,9 @@ from enum import StrEnum
 class Capability(StrEnum):
     WHOLE_BODY_VELOCITY_QP = "wholebody.velocity_qp"
     ARM_IK = "arm.ik"
+    ARM_MULTI_EE_IK = "arm.multi_ee_ik"
+    ARM_MULTI_EE_MOTION_PLANNING = "arm.multi_ee_motion_planning"
+    MOTION_CONFIGURATION = "model.motion_configuration"
     ARM_FK = "arm.fk"
     ARM_MOTION_PLANNING = "arm.motion_planning"
     ARM_REALTIME_MPC = "arm.realtime_mpc"

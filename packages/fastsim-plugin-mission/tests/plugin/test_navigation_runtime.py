@@ -34,10 +34,10 @@ from fastsim.runtime import (
 )
 from fastsim_plugin_mission_test_support.graphs import serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
-from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.navigation_world import (
     NavigationWorld,
@@ -943,7 +943,7 @@ def _install_runtime(
         mission_module,
         "UniSolverSession",
         SimpleNamespace(
-            create=lambda specs, *, backend_registry: (
+            create=lambda specs, *, backend_registry, fixed_models: (
                 SolverOk(solver)
                 if specs and backend_registry is not None
                 else SolverErr(SimpleNamespace(message="invalid test solver setup"))
@@ -1023,7 +1023,7 @@ def test_navigation_requires_stationary_measured_velocity_before_submission(monk
         monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
         binding = _binding(config=_config())
         plugin = plugin_factory().create(binding)
-        with pytest.raises((PluginContractError, BlueprintExecutionError), match=r"stationary|velocity"):
+        with pytest.raises((PluginContractError, BlueprintExecutionError), match=r"stationary|velocity") as error:
             await _run(
                 plugin,
                 PluginRuntimeContext(
@@ -1033,6 +1033,8 @@ def test_navigation_requires_stationary_measured_velocity_before_submission(monk
                     _services(_NavigationScenario(), _Events(), _Lifecycle()),
                 ),
             )
+        if velocity == 0.01:
+            assert "velocity=0.01 m/s, tolerance=0.001 m/s" in str(error.value)
         assert client.control_calls == []
         assert len(solver.requests) == count
         assert all(capture.closed for capture in (*originals, *seals))
@@ -1173,7 +1175,7 @@ def test_profile_presence_does_not_upgrade_direct_world_capture_geometry(
                             "motions": {
                                 "move": {
                                     "kind": "joints",
-                                    "arm": "mobile_base",
+                                    "robot": "robot",
                                     "joints": {"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0},
                                 }
                             },

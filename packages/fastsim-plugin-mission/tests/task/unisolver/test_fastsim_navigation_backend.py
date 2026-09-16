@@ -39,6 +39,57 @@ class FakeRequest:
     pass
 
 
+def test_goalset_is_sent_in_one_native_request_and_preserves_selected_index(monkeypatch):
+    monkeypatch.setattr(FakeRequest, "goals", (), raising=False)
+    frame = FrameId.world()
+    request = make_request(frame)
+    request = replace(request, goals=(NavigationPose2D(frame, 1.9, 1.5, 0.2), request.goal))
+    monkeypatch.setattr(FakePlanner, "result", SimpleNamespace(**vars(FakePlanner.result), goal_index=1))
+    calls = []
+
+    def plan(self, native, _config, _token):
+        calls.append(native)
+        return self.result
+
+    monkeypatch.setattr(FakePlanner, "plan", plan)
+    backend = make_backend()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    result = backend.plan_path(request)
+    assert isinstance(result, Ok) and result.value.goal_index == 1
+    assert len(calls) == 1 and calls[0].goals == [(1.9, 1.5, 0.2), (1.5, 0.5, 0.0)]
+    backend.close()
+
+
+@pytest.mark.parametrize("index", [None, -1, 2, True, 0])
+def test_goalset_rejects_missing_invalid_or_mismatched_selection(monkeypatch, index):
+    monkeypatch.setattr(FakeRequest, "goals", (), raising=False)
+    frame = FrameId.world()
+    request = make_request(frame)
+    request = replace(request, goals=(NavigationPose2D(frame, 1.9, 1.5, 0.2), request.goal))
+    monkeypatch.setattr(FakePlanner, "result", SimpleNamespace(**vars(FakePlanner.result), goal_index=index))
+    backend = make_backend()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    result = backend.plan_path(request)
+    assert isinstance(result, Err) and result.error.code == NavigationErrorCode.BACKEND_FAILURE
+    backend.close()
+
+
+def test_goalset_refuses_old_native_api_without_serial_fallback(monkeypatch):
+    calls = []
+    monkeypatch.setattr(FakePlanner, "plan", lambda *_: calls.append(True))
+    backend = make_backend()
+    frame = FrameId.world()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    request = make_request(frame)
+    result = backend.plan_path(replace(request, goals=(request.goal,)))
+    assert isinstance(result, Err) and "rebuild fastsim-navigation" in result.error.message
+    assert calls == []
+    backend.close()
+
+
 class FakeCollisionChecker:
     result = SimpleNamespace(collision=False, outside_map=False, max_cost=7)
     calls: ClassVar[list[tuple[object, bool, object, object, float]]] = []
@@ -122,6 +173,22 @@ def make_backend() -> FastSimNavigationBackend:
         bindings_loader=fake_bindings,
         cells_factory=lambda cells: cells,
     )
+
+
+def test_profile_switch_preserves_native_navigation_planner():
+    backend = make_backend()
+    frame = FrameId.world()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    assert isinstance(backend.plan_path(make_request(frame)), Ok)
+    planner = backend._planner
+    first = backend.config
+    second = replace(first, max_expanded_nodes=first.max_expanded_nodes + 10)
+    for config in (second, first, second):
+        backend.activate_profile(config)
+        assert isinstance(backend.plan_path(make_request(frame)), Ok)
+        assert backend._planner is planner
+    backend.close()
 
 
 def make_costmap(frame: FrameId) -> NavigationCostmap:

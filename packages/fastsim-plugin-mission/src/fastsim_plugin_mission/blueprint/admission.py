@@ -75,9 +75,9 @@ def _configuration_error(error: ConfigurationError | AdmissionError, path: str) 
     return BlueprintCompileError("EXECUTION_UNIT_ADMISSION_FAILED", path, error.message)
 
 
-def _decode_action(value: object, *, name: str, path: str, actor: Mapping[str, object]) -> ActionConfig:
+def _decode_action(value: object, *, name: str, path: str) -> ActionConfig:
     try:
-        return compile_action(value, name=name, actor=actor, path=path)
+        return compile_action(value, name=name, path=path)
     except ConfigurationError as error:
         raise _configuration_error(error, path) from error
 
@@ -119,8 +119,7 @@ def _rebind(entry: AdmittedExecutionUnit, node: BlueprintNode, config: Mapping[s
     path = f"$.{node.id}"
     if node.kind != "action":
         raise BlueprintCompileError("ACTION_REQUIRED", f"{path}.kind", "physical execution requires an Action")
-    assert node.actor is not None
-    unit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action", actor=node.actor)
+    unit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action")
     original_motions = {motion.name: motion for motion in entry.unit.motion_list}
     frozen_sets = {pose_set.motion_name: pose_set for pose_set in entry.pose_sets}
     updated: list[AdmittedPoseSet] = []

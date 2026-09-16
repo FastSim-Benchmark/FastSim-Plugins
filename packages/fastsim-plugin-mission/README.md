@@ -1,5 +1,13 @@
 # FastSim Mission
 
+Motion joint freedom and captured holds follow the [shared policy](docs/reference/motion-joint-policy.md).
+
+Physical joint holds are independent of reduced numerical coordinates; see the [joint hold interface](docs/interfaces/joint-holds.md).
+
+The [fixed-model numerical API](docs/interfaces/fixed-model.md) supports named
+single/dual EE goals, full-coordinate joint holds and speed updates on one solver
+instance. Task authoring and profile assets retain their existing contract.
+
 See [robot configuration assets](docs/reference/robot-configuration.md) for three-layer inputs and the shared cuRobo lifecycle.
 
 Profiles using captured Lula locks require the sibling `FastSim-Kinematics`
@@ -8,7 +16,7 @@ repository. Install it first with `conda run -n isaac6 python -m pip install -e
 from the Plugins repository root. It supplies persistent FK/IK and Cartesian
 waypoints; the native Lula c-space trajectory generator remains resident.
 
-Standard Actions accept minimal goals; custom Actions contain ordered Motion lists. Reuse robot and gripper presets in task-level `actors`. See [Action configuration](docs/reference/actions.md).
+Standard Actions accept minimal goals; custom Actions contain ordered Motion lists. Actions or Motions specify `robot` and `solver_profile`; Cartesian targets also specify `ee`. See [Action configuration](docs/reference/actions.md).
 
 `PoseMotion` and `JointMotion` support an optional [per-motion `hold_axis` parameter](docs/reference/axis-hold.md) to preserve a captured direction with free twist.
 
@@ -124,9 +132,18 @@ plugins:
     config:
       solvers:
         navigation:
-          backend: fastsim_navigation
-          role: navigation
-          config: {}
+          robot: g2
+          solver: /path/to/solvers/fastsim_navigation.yaml
+          motion:
+            lock_joints: []
+      robots:
+        g2:
+          model: /path/to/robot.yaml
+          tool_frames:
+          - tool
+          limits:
+            acceleration: 4.0
+            jerk: 60.0
 ```
 
 The Motion selects that declaration by key. The goal is an absolute pose in the
@@ -151,9 +168,7 @@ scenario:
               x: 4.85
               y: 2.3
               yaw: 0.0
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: mobile_robot
           robot: mobile_robot
 ```
 
@@ -436,8 +451,9 @@ from the cuRobo model remain capture-only and are not silently promoted to
 locks. In the current G2 profiles, the eight wheel steering/rolling joints are
 such model-excluded axes; four fixed `mobile_base_link` collision-sphere proxies
 represent the wheels. Embedded carrier x/y/yaw are the other exception: their
-effective values remain exactly `0.0`, and their captured position and velocity
-must both be exactly zero.
+solver values are `0.0` in the rebased capture frame. Physical positions are held
+at the capture value, with at most `0.001` SI drift at revalidation; measured
+velocity must remain within `0.005` SI/s.
 Other captured locked-joint velocities must be finite but are diagnostic only
 because PhysX/TGS can report non-zero instantaneous velocity for a
 position-stable joint. Mission then publishes
@@ -447,7 +463,7 @@ checks every locked joint against its `C1` value within the fixed `5e-4` SI
 position envelope and projects the observed `C1`-to-`C2` secant drift over one
 minimum target command interval into that same envelope. This proves the
 handoff envelope, not a trajectory-long physical hold contract. An
-already-moved embedded carrier and periodic carrier lift remain unsupported by
+uncertified periodic carrier lift remains unsupported by
 this production path. This Mission arm path does not call the generic
 projection/restoration periodic-lift or turn code, so its unit tests are not
 production `+/-pi` or multi-turn evidence.
@@ -477,14 +493,6 @@ and goals remain solver-root-relative, while only radius admission may use the
 configured link. The materializer's
 admitted and excluded ID sets are disjoint and their union must exactly equal
 the captured expected set; there is no silent drop or second radius filter.
-
-`collision_exclusion_objects` is an explicit list of locked Scenario aliases
-for intentional contact goals. Mission applies those exclusions only to a
-cuRobo pose request whose `pose.object` names one of the listed aliases; other
-motions using the same solver keep the complete collision world. The aliases
-are resolved to canonical entity and collision IDs at capture time, including
-the reserved `environment` alias, and an unresolved or empty selection fails
-closed. This planner-only policy does not disable PhysX execution contacts.
 
 cuRobo v2 does not load analytic primitive buckets into this Scene path.
 Cuboids therefore remain native cuboids, while spheres, cylinders, and capsules
@@ -629,13 +637,10 @@ scenario:
           motions:
           - name: close
             kind: joints
-            arm: arm
             joints:
               joint1: 0.0
               joint2: 0.0
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: arm
           robot: arm
 ```
 
@@ -660,14 +665,14 @@ scenario:
           motions:
           - name: change
             kind: physical_attachment
-            arm: left_gripper
             operation: attach
             object: dish
             link: ee
+            robot: g2
+          robot: g2
         next:
           success:
           - add-dish-to-curobo
-        actor: actor_1
       add-dish-to-curobo:
         kind: action
         action:
@@ -678,9 +683,7 @@ scenario:
             solver_profile: left_curobo
             operation: attach
             object: dish
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: g2
           robot: g2
 ```
 
@@ -705,7 +708,8 @@ as its own ordered step before an authored `retreat`:
     pre_fill: null
     fill:
       kind: pose
-      arm: left_curobo
+      robot: mobile_manipulator
+      ee: left_tool
       solver_profile: left_curobo
       target:
         name: world_to_ee
@@ -774,7 +778,6 @@ scenario:
           motions:
           - name: fill
             kind: pose
-            arm: left_curobo
             solver_profile: left_curobo
             target:
               name: world_to_ee
@@ -784,15 +787,15 @@ scenario:
                 data:
                 - '...'
               trans: []
+            robot: mobile_manipulator
+            ee: left_curobo
           - name: dispense
             kind: fluid
             verification: visual_only
             renderer: particle_emitter
             fluid: water
             emitter: fill_cup
-        actor: actor_1
-      actors:
-        actor_1:
+            robot: mobile_manipulator
           robot: mobile_manipulator
 ```
 
@@ -1003,3 +1006,11 @@ See [Mission cache lifecycle](docs/reference/cache-lifecycle.md) for resident so
 Optional CUDA collision math uses `wholebody-gpu` and the `wholebody_qp` profile option
 `config.geometry_backend: cuda`. Mission supplies the same captured numerical inputs;
 CPU remains the default. See the [GPU geometry option](docs/reference/revolute-door-motion.md#gpu-geometry-option).
+
+Set `plugins.mission.config.debug_draw: false` to disable cuRobo alignment debug geometry publication and cleanup (default: true). Alignment checks, rejection and alarm events remain active; the visualization service is still required. Fluid overlays and scene rendering are unaffected.
+
+Partial terminal joint goals, explicit free joints, and bounded joint sampling are documented in [Joint and navigation GoalSets](docs/reference/goalsets.md).
+
+## Closed-loop grippers with tree-only arm planners
+
+Requires FastSim >=0.1.0a41. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.

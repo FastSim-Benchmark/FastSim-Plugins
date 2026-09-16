@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 
 from fastsim_plugin_mission.task.config._validation import (
     as_enum,
@@ -19,7 +19,14 @@ from fastsim_plugin_mission.task.effects import (
     encode_visual_fill_effect,
 )
 from fastsim_plugin_mission.task.errors import ConfigurationError
+from fastsim_plugin_mission.task.goals import (
+    decode_joint_goalset,
+    decode_planar_goalset,
+    encode_joint_goalset,
+    encode_planar_goalset,
+)
 from fastsim_plugin_mission.task.motions.axis_hold import decode_axis_hold, encode_axis_hold
+from fastsim_plugin_mission.task.motions.constraints import MotionConstraints
 from fastsim_plugin_mission.task.motions.models import (
     AttachmentOperation,
     CuroboAttachmentMotion,
@@ -39,9 +46,9 @@ from fastsim_plugin_mission.task.motions.models import (
 from fastsim_plugin_mission.task.pose.codec import decode_target, encode_target
 
 
-def _decode_joints(value: object, path: str) -> dict[str, float]:
+def _decode_joints(value: object, path: str, *, allow_empty: bool = False) -> dict[str, float]:
     mapping = as_mapping(value, path)
-    if not mapping:
+    if not mapping and not allow_empty:
         raise ConfigurationError(path, "must not be empty")
     result: dict[str, float] = {}
     for joint_name, target in mapping.items():
@@ -95,9 +102,30 @@ def _decode_handoff(value: object, path: str) -> DoorHandoff:
 
 
 def decode_motion(value: object, path: str) -> MotionConfig:
+    raw = dict(as_mapping(value, path))
+    constraints = raw.pop("constraints", None)
+    motion = _decode_motion(raw, path)
+    if "constraints" in as_mapping(value, path):
+        if not isinstance(motion, (PoseMotion, JointMotion, NavigationMotion, RevoluteDoorMotion)):
+            raise ConfigurationError(path, "constraints require a solver-driven Motion")
+        try:
+            motion = replace(motion, constraints=MotionConstraints(as_mapping(constraints, f"{path}.constraints")))
+        except (TypeError, ValueError) as error:
+            raise ConfigurationError(path, str(error)) from error
+    return motion
+
+
+def _decode_motion(value: object, path: str) -> MotionConfig:
     mapping = as_mapping(value, path)
-    require_fields(mapping, {"name", "kind"}, path)
+    require_fields(mapping, {"name", "kind", "robot"}, path)
     name = as_non_empty_string(mapping["name"], child_path(path, "name"))
+    if mapping["kind"] == "posture":
+        raise ConfigurationError(
+            path, "kind posture was removed; migrate to kind joints with goalset and joint constraints",
+        )
+    if "arm" in mapping or "actor" in mapping:
+        raise ConfigurationError(path, "actor/arm bindings were removed; specify robot, solver_profile and goal EE")
+    robot = as_non_empty_string(mapping["robot"], child_path(path, "robot"))
     motion_kind = as_enum(mapping["kind"], MotionKind, child_path(path, "kind"))
     solver_profile = None
     if "solver_profile" in mapping:
@@ -105,48 +133,60 @@ def decode_motion(value: object, path: str) -> MotionConfig:
 
     try:
         if motion_kind is MotionKind.REVOLUTE_DOOR:
-            allowed = {field.name for field in fields(RevoluteDoorMotion)}
-            required = {"name", "kind", "arm", "solver_profile", "door", "contact"}
+            allowed = {field.name for field in fields(RevoluteDoorMotion)} - {"secondary_frame"}
+            required = {"name", "kind", "robot", "solver_profile", "ee", "door", "contact"}
             reject_unknown_fields(mapping, allowed, path)
             require_fields(mapping, required, path)
             secondary = None
+            secondary_frame = None
             if "secondary_ee" in mapping:
                 assist_path = child_path(path, "secondary_ee")
                 assist = as_mapping(mapping["secondary_ee"], assist_path)
-                reject_unknown_fields(assist, {"target"}, assist_path)
-                require_fields(assist, {"target"}, assist_path)
+                reject_unknown_fields(assist, {"ee", "target"}, assist_path)
+                require_fields(assist, {"ee", "target"}, assist_path)
+                secondary_frame = as_non_empty_string(assist["ee"], child_path(assist_path, "ee"))
                 secondary = decode_target(assist["target"], child_path(assist_path, "target"))
             assert solver_profile is not None
             return RevoluteDoorMotion(
                 name=name,
                 kind=motion_kind,
-                arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
+                robot=robot,
                 solver_profile=solver_profile,
+                free_joints=tuple(as_non_empty_string(n, child_path(path, "free_joints")) for n in
+                                  as_sequence(mapping.get("free_joints", []), child_path(path, "free_joints"))),
+                unspecified_joints=as_non_empty_string(mapping.get("unspecified_joints", "hold_current"),
+                                                       child_path(path, "unspecified_joints")),
                 door=_decode_door_target(mapping["door"], child_path(path, "door")),
                 contact=_decode_door_contact(mapping["contact"], child_path(path, "contact")),
                 secondary_ee=secondary,
+                secondary_frame=secondary_frame,
+                ee=as_non_empty_string(mapping["ee"], child_path(path, "ee")),
                 handoff=_decode_handoff(mapping["handoff"], child_path(path, "handoff"))
                 if "handoff" in mapping else None,
             )
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "target", "solver_profile", "hold_axis", "grasp_object",
+                {"name", "kind", "robot", "ee", "target", "solver_profile", "hold_axis", "grasp_object",
                  "allow_boundary_collision"},
                 path,
             )
-            require_fields(mapping, {"name", "kind", "arm", "target"}, path)
+            require_fields(mapping, {"name", "kind", "robot", "ee", "target"}, path)
             return PoseMotion(
                 name=name,
                 kind=motion_kind,
-                arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
+                robot=robot,
                 target=decode_target(mapping["target"], child_path(path, "target")),
+                ee=as_non_empty_string(mapping["ee"], child_path(path, "ee")),
                 solver_profile=solver_profile,
                 allow_boundary_collision=as_non_empty_string(
                     mapping.get("allow_boundary_collision", "none"), child_path(path, "allow_boundary_collision")
                 ),
-                grasp_object=(as_non_empty_string(mapping["grasp_object"], child_path(path, "grasp_object"))
-                              if "grasp_object" in mapping else None),
+                grasp_object=(
+                    as_non_empty_string(mapping["grasp_object"], child_path(path, "grasp_object"))
+                    if "grasp_object" in mapping
+                    else None
+                ),
                 hold_axis=(
                     decode_axis_hold(mapping["hold_axis"], child_path(path, "hold_axis"))
                     if "hold_axis" in mapping
@@ -156,15 +196,43 @@ def decode_motion(value: object, path: str) -> MotionConfig:
         if motion_kind is MotionKind.JOINTS:
             reject_unknown_fields(
                 mapping,
-                {"name", "kind", "arm", "joints", "solver_profile", "hold_axis", "allow_boundary_collision"},
+                {
+                    "name",
+                    "kind",
+                    "robot",
+                    "joints",
+                    "solver_profile",
+                    "hold_axis",
+                    "allow_boundary_collision",
+                    "goalset",
+                    "free_joints",
+                    "unspecified_joints",
+                    "tolerance",
+                    "max_initial_penetration",
+                    "contact_scope",
+                },
                 path,
             )
-            require_fields(mapping, {"name", "kind", "arm", "joints"}, path)
+            require_fields(
+                mapping, {"name", "kind", "robot"} | ({"joints"} if "goalset" not in mapping else set()), path
+            )
             return JointMotion(
                 name=name,
                 kind=motion_kind,
-                arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
-                joints=_decode_joints(mapping["joints"], child_path(path, "joints")),
+                robot=robot,
+                joints=_decode_joints(
+                    mapping.get("joints", {}), child_path(path, "joints"), allow_empty="goalset" in mapping
+                ),
+                goalset=decode_joint_goalset(mapping["goalset"]) if "goalset" in mapping else None,
+                tolerance=as_finite_float(mapping.get("tolerance", 1.0e-5), child_path(path, "tolerance")),
+                max_initial_penetration=as_finite_float(mapping.get("max_initial_penetration", 0.002),
+                                                       child_path(path, "max_initial_penetration")),
+                contact_scope=as_non_empty_string(mapping.get("contact_scope", "robot"),
+                                                  child_path(path, "contact_scope")),
+                free_joints=tuple(as_non_empty_string(n, child_path(path, "free_joints")) for n in
+                                  as_sequence(mapping.get("free_joints", []), child_path(path, "free_joints"))),
+                unspecified_joints=as_non_empty_string(mapping.get("unspecified_joints", "hold_current"),
+                                                       child_path(path, "unspecified_joints")),
                 solver_profile=solver_profile,
                 allow_boundary_collision=as_non_empty_string(
                     mapping.get("allow_boundary_collision", "none"), child_path(path, "allow_boundary_collision")
@@ -176,24 +244,25 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 ),
             )
         if motion_kind is MotionKind.FLUID:
-            effect_mapping = {key: item for key, item in mapping.items() if key not in {"name", "kind"}}
+            effect_mapping = {key: item for key, item in mapping.items() if key not in {"name", "kind", "robot"}}
             return FluidMotion(
                 name=name,
                 kind=motion_kind,
                 effect=decode_visual_fill_effect(effect_mapping, path),
+                robot=robot,
             )
         if motion_kind in {
             MotionKind.PHYSICAL_ATTACHMENT,
             MotionKind.CUROBO_ATTACHMENT,
         }:
-            allowed = {"name", "kind", "operation", "object"}
+            allowed = {"name", "kind", "robot", "operation", "object"}
             if motion_kind is MotionKind.PHYSICAL_ATTACHMENT:
-                allowed.update({"arm", "link"})
+                allowed.update({"robot", "link"})
             else:
                 allowed.add("solver_profile")
             reject_unknown_fields(mapping, allowed, path)
             required = {"name", "kind", "operation", "object"}
-            required.add("arm" if motion_kind is MotionKind.PHYSICAL_ATTACHMENT else "solver_profile")
+            required.add("robot" if motion_kind is MotionKind.PHYSICAL_ATTACHMENT else "solver_profile")
             require_fields(mapping, required, path)
             operation = as_enum(
                 mapping["operation"],
@@ -206,7 +275,7 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 return PhysicalAttachmentMotion(
                     name=name,
                     kind=motion_kind,
-                    arm=as_non_empty_string(mapping["arm"], child_path(path, "arm")),
+                    robot=robot,
                     operation=operation,
                     object=object_name,
                     link=link,
@@ -216,16 +285,30 @@ def decode_motion(value: object, path: str) -> MotionConfig:
                 name=name,
                 kind=motion_kind,
                 solver_profile=solver_profile,
+                robot=robot,
                 operation=operation,
                 object=object_name,
             )
-        reject_unknown_fields(mapping, {"name", "kind", "pose", "solver_profile"}, path)
-        require_fields(mapping, {"name", "kind", "pose"}, path)
+        reject_unknown_fields(mapping, {"name", "kind", "robot", "pose", "goalset", "solver_profile",
+                                        "free_joints", "unspecified_joints"}, path)
+        require_fields(mapping, {"name", "kind"} | ({"pose"} if "goalset" not in mapping else set()), path)
+        navigation_goals = decode_planar_goalset(mapping["goalset"]) if "goalset" in mapping else None
+        if "pose" in mapping:
+            navigation_pose = _decode_navigation_pose(mapping["pose"], child_path(path, "pose"))
+        else:
+            assert navigation_goals is not None
+            navigation_pose = navigation_goals.values()[0]
         return NavigationMotion(
             name=name,
             kind=motion_kind,
-            pose=_decode_navigation_pose(mapping["pose"], child_path(path, "pose")),
+            pose=navigation_pose,
+            robot=robot,
+            free_joints=tuple(as_non_empty_string(n, child_path(path, "free_joints")) for n in
+                              as_sequence(mapping.get("free_joints", []), child_path(path, "free_joints"))),
+            unspecified_joints=as_non_empty_string(mapping.get("unspecified_joints", "hold_current"),
+                                                   child_path(path, "unspecified_joints")),
             solver_profile=solver_profile,
+            goalset=navigation_goals,
         )
     except (TypeError, ValueError) as error:
         if isinstance(error, ConfigurationError):
@@ -249,21 +332,32 @@ def decode_motion_slot(name: str, value: object, path: str) -> MotionConfig:
 
 def encode_motion(value: MotionConfig) -> dict[str, object]:
     if isinstance(value, RevoluteDoorMotion):
-        door = asdict(value)
+        door = asdict(replace(value, constraints=None))
+        del door["constraints"]
+        if value.constraints is not None:
+            door["constraints"] = value.constraints.to_dict()
         door["kind"] = value.kind.value
+        del door["secondary_frame"]
+        if not value.free_joints:
+            del door["free_joints"]
+        else:
+            door["free_joints"] = list(value.free_joints)
+        if value.unspecified_joints == "hold_current":
+            del door["unspecified_joints"]
         if value.handoff is None:
             del door["handoff"]
         if value.secondary_ee is None:
             del door["secondary_ee"]
         else:
-            door["secondary_ee"] = {"target": encode_target(value.secondary_ee)}
+            door["secondary_ee"] = {"ee": value.secondary_frame, "target": encode_target(value.secondary_ee)}
         return door
     if isinstance(value, PoseMotion):
         result: dict[str, object] = {
             "name": value.name,
             "kind": value.kind.value,
-            "arm": value.arm,
+            "robot": value.robot,
             "target": encode_target(value.target),
+            "ee": value.ee,
         }
         if value.grasp_object is not None:
             result["grasp_object"] = value.grasp_object
@@ -271,9 +365,18 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         result = {
             "name": value.name,
             "kind": value.kind.value,
-            "arm": value.arm,
+            "robot": value.robot,
             "joints": dict(value.joints),
         }
+        if value.free_joints:
+            result["free_joints"] = list(value.free_joints)
+        if value.unspecified_joints != "hold_current":
+            result["unspecified_joints"] = value.unspecified_joints
+        if value.goalset is not None:
+            result["goalset"] = encode_joint_goalset(value.goalset)
+        for key, default in (("tolerance", 1.0e-5), ("max_initial_penetration", 0.002), ("contact_scope", "robot")):
+            if getattr(value, key) != default:
+                result[key] = getattr(value, key)
     elif isinstance(value, NavigationMotion):
         result = {
             "name": value.name,
@@ -284,6 +387,12 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
                 "yaw": value.pose.yaw,
             },
         }
+        if value.free_joints:
+            result["free_joints"] = list(value.free_joints)
+        if value.unspecified_joints != "hold_current":
+            result["unspecified_joints"] = value.unspecified_joints
+        if value.goalset is not None:
+            result["goalset"] = encode_planar_goalset(value.goalset)
     elif isinstance(value, FluidMotion):
         result = {
             "name": value.name,
@@ -298,7 +407,7 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             "object": value.object,
         }
         if isinstance(value, PhysicalAttachmentMotion):
-            result["arm"] = value.arm
+            result["robot"] = value.robot
         if isinstance(value, PhysicalAttachmentMotion) and value.link is not None:
             result["link"] = value.link
     else:
@@ -307,6 +416,10 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         result["hold_axis"] = encode_axis_hold(value.hold_axis)
     if isinstance(value, (PoseMotion, JointMotion)) and value.allow_boundary_collision != "none":
         result["allow_boundary_collision"] = value.allow_boundary_collision
+    constraints = getattr(value, "constraints", None)
+    if constraints is not None:
+        result["constraints"] = constraints.to_dict()
+    result["robot"] = value.robot
     solver_profile = getattr(value, "solver_profile", None)
     if solver_profile is not None:
         result["solver_profile"] = solver_profile

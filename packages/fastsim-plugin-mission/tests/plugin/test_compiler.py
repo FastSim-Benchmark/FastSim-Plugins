@@ -29,7 +29,6 @@ actions:
     motions:
       move:
         kind: joints
-        arm: arm
         joints:
           j1: 0.5
 policy:
@@ -50,7 +49,7 @@ actions:
     motions:
       move:
         kind: pose
-        arm: arm
+        ee: arm
         solver_profile: default
         target:
           name: world_to_ee
@@ -94,7 +93,6 @@ actions:
     motions:
       change:
         kind: physical_attachment
-        arm: arm
         operation: detach
         object: cube
 policy:

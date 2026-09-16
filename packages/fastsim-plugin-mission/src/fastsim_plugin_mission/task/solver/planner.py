@@ -17,6 +17,7 @@ from fastsim_plugin_mission.task.ports.models import (
     TimedTrajectory,
     TimedTrajectoryPoint,
 )
+from fastsim_plugin_mission.task.ports.routing import state_control_group
 from fastsim_plugin_mission.task.ports.simulator import ProjectedMotionAdmissionPort
 from fastsim_plugin_mission.task.ports.solver import SolverPort
 from fastsim_plugin_mission.task.result import Err as TaskErr
@@ -39,6 +40,7 @@ from fastsim_plugin_mission.task.solver.projecting import (
 from fastsim_plugin_mission.task.solver.projection import PhysicalJointTrajectory
 from fastsim_plugin_mission.task.unisolver import (
     ArmPlanningContext,
+    EndEffectorGoal,
     Err,
     JointPlanRequest,
     JointState,
@@ -157,15 +159,14 @@ class OwnedUniSolverPlanner(SolverPort):
                             "Task-owned navigation execution plans are not connected yet",
                         )
                     )
-                arm = motion.arm if isinstance(motion, (JointMotion, PoseMotion)) else None
-                projection_key = (profile_name, action.robot, arm)
+                bindings = [key for key in self._projections if key[:2] == (profile_name, action.robot)]
                 if profile_name in self._projected_profiles:
-                    if arm is None or projection_key not in self._projections:
+                    if not isinstance(motion, (JointMotion, PoseMotion)) or len(bindings) != 1:
                         return TaskErr(
                             PlannerBindingError(
                                 PlannerBindingErrorCode.PROJECTION_BINDING_MISSING,
                                 "projected solver profile has no exact binding for "
-                                f"{(profile_name, action.robot, arm)!r}",
+                                f"{(profile_name, action.robot)!r}",
                             )
                         )
                     requires_physical_snapshot = True
@@ -188,6 +189,8 @@ class OwnedUniSolverPlanner(SolverPort):
         return TaskOk(None)
 
     def solve_joint(self, request: JointSolveRequest) -> SolveResult:
+        if isinstance(request.motion, JointMotion) and request.motion.goalset is not None:
+            return _failed("GOALSET_CAPTURE_REQUIRED", "joint goalset requires the live Mission planning path")
         if isinstance(request.motion, NavigationMotion):
             return SolveResult.unsupported(
                 "navigation must use the Task-owned navigation planning path"
@@ -200,7 +203,7 @@ class OwnedUniSolverPlanner(SolverPort):
             )
         prepared = self._arm_inputs(
             request.robot,
-            request.motion.arm,
+            request.arm or state_control_group(request.state, request.robot, request.joint_targets),
             request.solver_profile,
             request.motion.name,
             request.state,
@@ -214,8 +217,12 @@ class OwnedUniSolverPlanner(SolverPort):
             return SolveResult.unsupported(
                 f"joint targets are outside the observed arm: {list(unknown)}"
             )
-        current = dict(zip(start.joint_names, start.position, strict=False))
-        current.update(request.joint_targets)
+        from dataclasses import replace
+
+        from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
+        from fastsim_plugin_mission.task.unisolver.arm.types import PosturePlan
+        rows, policy = resolve_joint_motion(request.motion, start.joint_names, start.position)
+        current = dict(zip(start.joint_names, rows[0], strict=True))
         goal = JointState(
             robot_id=start.robot_id,
             frame_id=start.frame_id,
@@ -233,6 +240,13 @@ class OwnedUniSolverPlanner(SolverPort):
             JointPlanRequest(
                 start_state=start,
                 goal_state=goal,
+                posture=(PosturePlan(
+                    goals=tuple(replace(goal, position=row) for row in rows),
+                    free_joints=policy.free_joints, held_joints=tuple(policy.held_positions),
+                    tolerance=request.motion.tolerance,
+                    max_initial_penetration=request.motion.max_initial_penetration,
+                    contact_scope=request.motion.contact_scope,
+                ) if request.motion.requires_goalset_planning or policy.held_positions or policy.free_joints else None),
                 options=profile.joint_options,
                 allow_boundary_collision=request.motion.allow_boundary_collision,
                 collision_policy=profile.collision_policy,
@@ -277,7 +291,7 @@ class OwnedUniSolverPlanner(SolverPort):
             profile.arm_solver_key,
             PosePlanRequest(
                 start_state=start,
-                goals=(target,),
+                goals=(EndEffectorGoal({request.motion.ee: target}),),
                 options=profile.pose_options,
                 allow_boundary_collision=request.motion.allow_boundary_collision,
                 collision_policy=profile.collision_policy,
@@ -301,7 +315,8 @@ class OwnedUniSolverPlanner(SolverPort):
         motion_name: str,
         state: SimulatorState,
     ) -> _ArmInputs | SolveResult:
-        projected = self._projections.get((profile, robot, arm))
+        bindings = [value for key, value in self._projections.items() if key[:2] == (profile, robot)]
+        projected = bindings[0] if len(bindings) == 1 else None
         if projected is not None:
             physical_provider = self._physical_snapshot_provider
             if physical_provider is None:

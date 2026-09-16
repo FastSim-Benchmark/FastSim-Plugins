@@ -22,9 +22,7 @@ class GeometricHandoff:
             self.push = config.effectors[spec.push_effector]
         except KeyError as error:
             raise ValueError(f"unknown handoff effector preset: {error.args[0]}") from error
-        if self.pull.frame != config.tool_frame or self.push.frame != motion.secondary_ee.result.removeprefix(
-            "world_to_"
-        ):
+        if self.pull.frame != motion.ee or self.push.frame != motion.secondary_frame:
             raise ValueError("handoff preset frames must match the primary tool and secondary result")
         if set(self.pull.contact_frames) != set(motion.contact.robot_frames):
             raise ValueError("primary contact frames must match the pull effector preset")

@@ -636,7 +636,7 @@ def _joint_task() -> TaskConfig:
                     JointMotion(
                         name="move",
                         kind=MotionKind.JOINTS,
-                        arm="arm",
+                        robot="robot",
                         joints={"j1": 0.5, "j2": -0.5},
                         solver_profile="default",
                     ),
@@ -651,7 +651,7 @@ def _pose_motion() -> PoseMotion:
     return PoseMotion(
         name="move",
         kind=MotionKind.POSE,
-        arm="arm",
+        robot="robot",
         target=PoseTarget(
             name="world_to_ee",
             pose=PoseConfig(
@@ -666,7 +666,7 @@ def _pose_motion() -> PoseMotion:
                 ),
             ),
         ),
-        solver_profile="default",
+        solver_profile="default", ee="arm"
     )
 
 
@@ -711,7 +711,7 @@ def test_task_execution_owns_solver_and_refreshes_context_for_each_motion() -> N
     assert simulator.commands[0].trajectory is not None
     assert simulator.commands[1].resolved_target is not None
     assert (
-        backend.pose_requests[0].goals[0].frame_id
+        backend.pose_requests[0].goals[0].poses["arm"].frame_id
         == backend.arm_planning_context.frame_id
     )
 
@@ -819,7 +819,7 @@ def test_projected_profile_never_falls_back_to_legacy_snapshot_provider() -> Non
 
 @pytest.mark.parametrize(
     ("bound_robot", "bound_arm"),
-    (("robot-2", "arm"), ("robot", "other-arm")),
+    (("robot-2", "arm"),),
 )
 def test_projected_profile_requires_an_exact_robot_and_arm_binding(
     bound_robot: str,
@@ -1347,7 +1347,7 @@ def test_profiled_navigation_is_rejected_instead_of_faking_base_joints() -> None
                         name="navigate",
                         kind=MotionKind.NAVIGATION,
                         pose=NavigationPose(1.0, 2.0, 0.5),
-                        solver_profile="default",
+                        solver_profile="default", robot="robot"
                     ),
                 ),
             ),
@@ -1372,8 +1372,8 @@ def test_solver_free_task_uses_the_same_aggregate_without_a_session_backend() ->
     direct_motion = PoseMotion(
         name=direct_motion.name,
         kind=direct_motion.kind,
-        arm=direct_motion.arm,
-        target=direct_motion.target,
+        robot="robot",
+        target=direct_motion.target, ee=direct_motion.robot
     )
     task = TaskConfig(
         format_version=1,

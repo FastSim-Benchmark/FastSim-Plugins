@@ -2,6 +2,70 @@
 
 [English](robot-configuration.md) | [简体中文](robot-configuration.zh-CN.md)
 
+## Mission 使用一个完整机器人模型
+
+Mission 在 `robots.<alias>` 声明一次完整模型，求解配置只包含 `{robot, solver, motion}`。
+所有工具 frame 和独立关节常驻模型；motion 只更新数值锁定与限制，目标自己选择 EE。
+详见[配置](configuration.md)及[固定模型](../interfaces/fixed-model.zh-CN.md)。
+下文资产编译 API 继续供独立调用和离线工具使用，其 layout profile 不再作为
+Mission `config.solvers` 的配置格式。
+
+## 组合配置与每种后端单实例（v3）
+
+三层分别负责机器人事实和公共关节偏好、求解器适配，以及运行时选择。
+`fastsim-solve-profiles/3` 在**同一份文件**中分开定义 `layouts` 和 `speed_modes`。
+命名 profile 只包含 `layout`、`speed_mode`，以及可选的导航 `stationary_tolerance`，
+不能覆盖权重或关节列表。下面是只有三个独立坐标的机器人示例：
+
+```yaml
+schema: fastsim-solve-profiles/3
+layouts:
+  arm: {joints: [shoulder, elbow], lock_joints: [base_x], base_link: base, ee: tool}
+  mobile: {joints: [base_x, shoulder, elbow], lock_joints: [], base_link: root, ee: tool}
+speed_modes:
+  precise:
+    velocity: {base_x: 0.1, shoulder: 0.2, elbow: 0.2}
+    acceleration: {base_x: 0.2, shoulder: 0.4, elbow: 0.4}
+    jerk: {base_x: 0.8, shoulder: 1.6, elbow: 1.6}
+  fast:
+    velocity: {base_x: 0.2, shoulder: 0.4, elbow: 0.4}
+    acceleration: {base_x: 0.4, shoulder: 0.8, elbow: 0.8}
+    jerk: {base_x: 1.6, shoulder: 3.2, elbow: 3.2}
+profiles:
+  right_precise: {layout: arm, speed_mode: precise}
+  right_fast: {layout: arm, speed_mode: fast}
+  mobile_precise: {layout: mobile, speed_mode: precise}
+```
+
+通过 `profiles.yaml#right_precise` 选择组合。速度表可以覆盖其他已知机器人关节，
+编译时选出活动关节，并检查所需限制完整。未知关节、遗漏限制或求解器能力不匹配
+都会报错。QP 模式只包含速度；要求加速度或 jerk 硬限制的组合明确拒绝。
+继续支持读取 `/1`、`/2`；加载或准备会话不会改写已有 SVN 文件。
+
+同一个 Task 会话中，`(robot_key, backend_id)` 只拥有一个后端和一个常驻原生规划器。
+`robot_key` 来自机器人 ID 和经过验证的 URDF 摘要，同一身份在会话中应只代表一台机器人。
+没有身份的旧式声明共用该后端的一个匿名机器人作用域。不同机器人、不同求解器后端
+分别拥有实例。这是会话的资源所有权，不是整个进程的全局单例。
+
+部署时需配套使用本次求解器库修改：cuRobo fork 的 `update_joint_limits`、
+Kinematics 的 `configure(..., weights=...)`，以及 WholeBodyQP 的
+`configure_motion` / `fixed_workspace`。缺少这些接口的旧版本无法提供此生命周期，
+也不会回退到多实例池。
+
+cuRobo 一次性分配已声明关节和工具的并集模型，以共同祖先为根；每个选择仍发布自己的
+活动关节列表和捕获的锁值。原生位置上下界相等实现硬锁定，输出核验后投影到请求的
+运动链。速度更新同步原生限制、代价副本、采样器和优化器缓冲。IK 使用规划器已有的
+IK 组件。共用的碰撞几何与附着拓扑必须一致；设备、构造算法参数变化，以及多模式
+MPC 暂不支持，都会明确拒绝。碰撞容量在分配前统一确定，不为不兼容组合另建规划器。
+
+Lula 保留一个已解析的运动学模型和一个覆盖关节并集的原生轨迹生成器。捕获 IK 只选择
+活动列；其余轨迹坐标保持固定，投影前验证。Mission 中的 QP 保留一个完整机器人模型和
+固定容量 OSQP 实例。导航保留规划器，每次请求传入算法参数；速度时间参数化由 Mission 负责。
+
+关节权重仅在机器人清单中定义一次，权重大表示更少使用该关节。捕获 Lula IK 与 QP 的
+偏好不依赖速度档位；QP 不再用当前速度上限的平方除权重，因此已有 QP 参数需要结合
+任务重新评估。公共偏好一致，不代表不同算法会生成相同轨迹。
+
 ## 显式关节配置与快、稳两档（v2）
 
 当前 G2 SwiftPicker 使用 `fastsim-robot/2` 与 `fastsim-solve-profiles/2`。
@@ -43,22 +107,26 @@ Mission 0.1.18 的每个求解器选择只需三个输入：
 ```yaml
 solvers:
   right:
-    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
-    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/curobo.yaml
-    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#mobile_manipulation_right
+    robot: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
+    solver: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/curobo.yaml
+    profile: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#mobile_manipulation_right
   button:
-    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
-    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/lula.yaml#button
-    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#right_arm_button
+    robot: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
+    solver: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/lula.yaml#button
+    profile: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#right_arm_button
 ```
 
-Motion 用 `solver_profile: right` 或 `button` 选择配置。文件和内联对象使用同一套解码器。
-Demo 启动器解析 `demo://` 和授权 SVN URI，把三层 YAML 内容冻结进物化 Run，
-并将这些内容计入 Run 文件名摘要；随后修改资产不会改变已经编译的选择。
-Python 调用方可使用 `fastsim_plugin_mission.robot_configuration` 中的
-`load_solver_assets()` 和 `compile_solver_assets()`。顶层本地文件引用须为绝对路径；
-机器人文件中的 URDF 路径可相对该文件。其他启动器负责 URI 解析并在编译前冻结内容。
-解码器不下载资产、不修改 URDF。
+Motion 用 `solver_profile: right` 或 `button` 选择配置。Mission 在插件准备阶段通过
+自己的求解器解码器读取本地文件，`fastsim run` 不需要 Demo 预处理。顶层引用须为
+本地绝对路径，请替换示例中的工作副本根目录。机器人文件中的 URDF 路径可相对该文件，
+不受启动目录影响。solver 和 profile 的片段分别选择变体和命名配置。
+
+文件和内联对象使用同一套解码器。解码完成的选择不受随后 YAML 编辑影响，但新的准备
+过程会重新读取文件；Core Plan 锁不会冻结这些外部 YAML 内容。需要复现时应保存资产
+快照。解码器校验 `urdf_sha256`，不下载资产、不修改 URDF，并拒绝未解析的 `svn://`
+和 `demo://` 引用。需要内联快照的调用方可使用
+`fastsim_plugin_mission.robot_configuration` 中公开的 `load_solver_assets()` 和
+`compile_solver_assets()`。
 
 ## 三层职责
 
@@ -102,7 +170,7 @@ limits:
 | 后端 | 公共关节权重 | 运动限制 | 坐标系与锁定 |
 | --- | --- | --- | --- |
 | cuRobo | 同时生成距离和 null-space 权重 | 在 URDF 边界内设置逐关节绝对速度、加速度、jerk | 以 base 为根裁剪模型，选择 EE 和相关固定关节；碰撞链接必须在该子树内 |
-| Lula | 当前适配器没有关节代价接口 | 逐关节速度、加速度、jerk | 自动生成描述，固定非活动关节及其 mimic 从动关节；将观测 base 位姿换算为原生 URDF 根位姿 |
+| Lula | 捕获 FK/IK 配置使用公共权重 | 逐关节速度、加速度、jerk | 自动生成描述，固定非活动关节及其 mimic 从动关节；将观测 base 位姿换算为原生 URDF 根位姿 |
 | FastSim Navigation | 没有关节代价接口 | SE(2) 搜索后由 Mission/Ruckig 执行所选限制 | 要求 x/y/yaw 坐标；世界位姿仍由现有公开导航/控制投影负责 |
 | WholeBody QP | 逐关节运动权重 | 速度硬限制；明确拒绝加速度/jerk 配置 | 保留完整 URDF，选择 EE、观测参考链接和固定坐标；连续关节保留原生角度表示 |
 
@@ -118,11 +186,10 @@ limits:
 包括展开后的 yaw，超限路径明确拒绝。
 
 内联资产支持运行时递归冻结的映射和元组，加载时创建独立数据，不修改执行 Plan。
-每个配置只在空世界成功完成一次合成目标预热，再加载并核验真实任务世界。
-所有选中的配置都在 Mission 就绪前完成准备并保持常驻。切换时使用已有原生实例，
-调用共用同一机器人的互斥锁；活动 MPC 阻止切换。各配置保留独立的捕获上下文。
-已准备的 v2 规划器遇到碰撞容量溢出时明确拒绝，不重新分配或预热。
-显存预算需要容纳全部选中的配置，以及各自的 seeds 和碰撞容量。
+每个机器人/后端只在空世界预热一次，再加载并核验任务世界。profile 只保存配置数据。
+参数切换会撤销共享实例的旧上下文；切回原 profile 也必须重新捕获。求解期间以及 QP
+执行期间禁止切换。准备和关闭按实例去重，只执行一次。已准备的 v2 规划器遇到容量
+溢出时明确拒绝。显存预算覆盖一个并集模型和该机器人/后端的一套求解缓冲。
 
 Mission 在受管理工作线程中创建和准备求解器，取消初始化时先等待线程退出再关闭资源。
 没有使用的求解器不分配。共享几何、障碍物局部更新、导航格子对应关系和容量上限见
@@ -137,14 +204,17 @@ Mission 在受管理工作线程中创建和准备求解器，取消初始化时
 cuRobo 使用公开 `KinematicsCfg` 的绝对速度边界，并保持原生缩放因子为 1。
 这样避免当前原生加载器和配置 clone 重复缩放速度；URDF 保持不变。
 
-规划移动底盘的 C0 捕获仍须满足0.002 SI/s 静止阈值。控制器返回终态后，
+规划移动底盘的 C0 捕获仍须满足 0.005 SI/s 静止阈值。G2 放杯静止诊断中，
+速度读数约 0.00232 SI/s，而底盘位置在 2.2 秒内波动不到 0.00000048 SI。
+该阈值容纳此速度残差；独立的 C0/C1 位置和几何复核仍拒绝真实漂移。控制器返回终态后，
+
 残余收敛可能需要再次读取实测状态。Mission 释放仍在运动的 C0 捕获，在既有
 16 次捕获重试预算内，通过 `scene.query` 等待实际仿真时间推进 50 ms 后重新采样，
 避免高速缓存读取在同一个物理 tick 耗尽预算。等待有超时限制，完成、超时或取消均
 关闭订阅，Run/generation 改变即拒绝。静止前不绑定锁定模型、不规划。每次重试发布
 `mission.curobo.carrier.settling`。无效状态、释放失败或预算耗尽仍会终止任务，
 C1 下发前复核仍在运动时，也丢弃轨迹、关闭两份捕获后等待并重新规划。
-C0/C1 均保留原静止阈值，不通过额外提交动作强行满足检查。
+C0/C1 使用相同静止阈值，不通过额外提交动作强行满足检查。
 
 配置导航与配置机械臂、直接动作一样遵守 `postprocess.accept_controller_settle_timeout`。
 该显式选项仅允许控制器收敛超时，仍要求终态观测及随后按任务容差验收实测位置。
@@ -160,3 +230,27 @@ C0/C1 均保留原静止阈值，不通过额外提交动作强行满足检查�
 两种机器人 schema 均通过 profile 编译保留到 `WholeBodyQPConfig.effectors`；不允许把
 这些字段放进三层配置的 `solver.config`。Motion 引用预设名称，门板相对标注继续使用
 已有 Pose 信息通道。
+
+
+物理 wholebody QP 执行要求在机器人资产（v1 或 v2）中声明 `reference_link`。Mission 保留该公共信息，用于 capture/模型坐标对齐和 1 m 障碍筛选；它与 profile 的求解链基座职责不同，不传入 QP 后端配置。缺失或未知 link 会被拒绝。
+
+
+cuRobo 同样通过 Mission 读取可选的 `robot.reference_link`。Mission 解析该物理 link
+的实测位姿，只向规划上下文传递数值 `world_filter_root`；`CuroboConfig` 和
+`ArmPlanningContext` 均不接收物理 link 名称。旧的 `solver.config.world_filter_link`
+应移到机器人资产的 `reference_link`。数值筛选半径和未声明参考 link 时以求解器根为
+中心的既有行为保持不变。已声明的参考 link 缺少实测物理位姿时拒绝执行，不能用重建的
+虚拟根替代。
+
+### 捕获的附着锚点
+
+附着 EE 可以是物理 link，也可以是已声明的机器人 TCP 坐标系。Mission 使用同一次规划快照中的锚点世界位姿，转换负载几何和校验求解器对齐时保留 TCP 的偏移与朝向。缺失或有歧义的坐标系、属于其他实体的 link，以及缺失世界变换的情况均被拒绝。物理附着与 cuRobo 负载选择仍是两个独立操作。
+
+`from_object: mug, to_link: right_gripper_center` 这样的目标变换链同样包含捕获的“物理父 link 到 TCP”变换。物理附着关系本身只描述刚体父节点，不能直接当作带偏移的 TCP。
+
+## 捕获静止底盘并保持
+
+frozen 底盘保持捕获时的物理 x/y/yaw，在重定位后的求解坐标系中表示为零。
+实测速度允许不超过 0.005 SI/s，与 planned 底盘使用相同静止门槛；下发前
+复核拒绝相对该捕获超过 0.001 SI 的底盘位置漂移。其他锁定关节包络及碰撞
+检查不变，也不会为满足检查额外提交底盘运动。

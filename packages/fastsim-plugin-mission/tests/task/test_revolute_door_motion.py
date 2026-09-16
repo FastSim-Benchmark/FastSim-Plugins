@@ -4,6 +4,7 @@ import math
 from dataclasses import replace
 
 import pytest
+from fastsim_plugin_mission_test_support.solvers import numeric_configuration as decode_solver_configuration
 
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions import (
@@ -11,17 +12,17 @@ from fastsim_plugin_mission.task.motions import (
     decode_motion,
     encode_motion,
 )
-from fastsim_plugin_mission.task.solver.configuration import decode_solver_configuration
 from fastsim_plugin_mission.task.unisolver import Ok, SolverRole, Transform, UniSolverSession
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyState
 
 
 def document():
-    return {
+    return {"robot": "robot",
         "name": "open",
         "kind": "revolute_door",
-        "arm": "whole_body",
+        "unspecified_joints": "free",
+        "ee": "right",
         "solver_profile": "door_qp",
         "door": {"object": "door", "joint": "hinge", "target_angle_rad": 0.8},
         "contact": {
@@ -31,7 +32,7 @@ def document():
 
 
 def secondary_document(position=(0.3, 1, 0), tool_frame="left"):
-    return {"target": {
+    return {"ee": tool_frame, "target": {
         "name": f"world_to_{tool_frame}",
         "pose": {"source": "inline", "frame": "world", "data": [
             {"name": "goal", "position": list(position), "quaternion": [1, 0, 0, 0]},
@@ -135,7 +136,7 @@ def test_automatic_tracking_is_absent_from_authoring_roundtrip():
     motion = decode_motion(data, "$.motion")
     assert decode_motion(encode_motion(motion), "$.motion") == motion
     assert set(encode_motion(motion)) == {
-        "name", "kind", "arm", "solver_profile", "door", "contact",
+        "name", "kind", "robot", "ee", "solver_profile", "door", "contact", "unspecified_joints",
     }
 
 
@@ -211,7 +212,6 @@ def test_wholebody_solver_role_is_distinct():
             "config": {
                 "urdf_path": "robot.urdf",
                 "tool_frame": "right",
-                "reference_link": "base",
             },
         }
     }
@@ -225,7 +225,7 @@ def test_wholebody_solver_role_is_distinct():
 @pytest.mark.parametrize("value", [True, 0, 100001, 1.5])
 def test_solver_iteration_budget_rejects_invalid_values(value):
     with pytest.raises(ValueError, match="max_iterations"):
-        WholeBodyQPConfig("robot.urdf", "right", "base", max_iterations=value)
+        WholeBodyQPConfig("robot.urdf", "right", max_iterations=value)
 
 
 @pytest.fixture
@@ -240,7 +240,7 @@ def native_backend(tmp_path):
       <joint name="left_x" type="prismatic"><parent link="base"/><child link="left"/>
         <origin xyz="0 1 0"/><axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="10" velocity="1"/></joint>
     </robot>""")
-    return WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right", "base"))
+    return WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right"))
 
 
 def start_door(backend, motion):
@@ -268,6 +268,7 @@ def state(angle=0.0, timestamp=0.0, secondary_goals=()):
         pin.SE3.Identity(),
         (),
         secondary_goals=secondary_goals,
+        world_filter_center=np.zeros(3),
     )
 
 
@@ -400,7 +401,7 @@ def test_captured_ee_follows_measured_door_arc_in_both_directions(tmp_path, dire
       <joint name="y" type="prismatic"><parent link="slide"/><child link="right"/>
         <axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="10" velocity="1"/></joint>
     </robot>''')
-    backend = WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right", "base"))
+    backend = WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right"))
     data = document()
     data["door"]["target_angle_rad"] = 0.2 + direction * 0.04
     execution = start_door(backend, decode_motion(data, "$"))
@@ -454,7 +455,7 @@ def test_captured_hinge_in_tool_preserves_inclination_and_allows_spin(tmp_path, 
         f'<axis xyz="{axis}"/><limit lower="-3" upper="3" effort="10" velocity="1"/></joint>'
         for i, (name, kind, axis) in enumerate(joints)
     ) + '</robot>')
-    backend = WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right", "base"))
+    backend = WholeBodyQPBackend(WholeBodyQPConfig(str(path), "right"))
     execution = start_door(backend, decode_motion(document(), "$"))
     initial = {"x": 0., "y": 0., "yaw": 0., "pitch": 0.4, "roll": 0.2}
     execution.step(replace(state(), positions=initial))
@@ -540,7 +541,6 @@ def test_native_backend_registration_session_and_secondary_goal(native_backend):
                 "config": {
                     "urdf_path": config.urdf_path,
                     "tool_frame": config.tool_frame,
-                    "reference_link": config.reference_link,
                 },
             }
         }
@@ -578,8 +578,9 @@ def test_explicit_held_contact_reference_is_retained(native_backend):
 
     config = replace(native_backend.config, held_joints=("left_x",), held_joint_targets={"left_x": 0.2})
     execution = start_door(WholeBodyQPBackend(config), decode_motion(document(), "$.motion"))
-    assert execution.step(state()).positions["left_x"] == pytest.approx(0.2)
-    assert execution.step(state(timestamp=0.02)).positions["left_x"] == pytest.approx(0.2)
+    # Configured locks capture the measured value, not the authored placeholder.
+    assert execution.step(state()).positions["left_x"] == pytest.approx(state().positions["left_x"])
+    assert execution.step(state(timestamp=0.02)).positions["left_x"] == pytest.approx(state().positions["left_x"])
     with pytest.raises(ValueError, match="held_joints"):
         replace(native_backend.config, held_joint_targets={"left_x": 0.2})
     with pytest.raises(ValueError, match="limit"):
@@ -603,7 +604,7 @@ def test_capture_uses_measured_hinge_child_and_geometry_origin_velocity(native_b
         return NS(frame_id="world", xyz_m=(x, 0, 0), quat_xyzw=(0, 0, 0, 1))
 
     motion = decode_motion(document(), "$.motion")
-    capture = WholeBodyCapture(native_backend.config, motion, "robot", "door")
+    capture = WholeBodyCapture(native_backend.config, motion, "robot", "door", "base")
     entry = NS(
         geometry_id="door_handle",
         entity_id="door",
@@ -686,6 +687,25 @@ def test_capture_uses_measured_hinge_child_and_geometry_origin_velocity(native_b
     np.testing.assert_allclose(obstacle.angular_velocity, [0, 0, 1])
     assert obstacle.allowed_frames == frozenset({"right"})
     assert result.obstacles[1].allowed_frames == frozenset()
+    # The same measured reference supplies alignment and the filter center.
+    np.testing.assert_allclose(result.world_filter_center, [0, 0, 0])
+    capture.reference_link = "right"
+    physical_link = NS(link_id="chassis", authored_name="right", entity_id="robot", frame_id="chassis_frame")
+    physical_state = NS(link_id="chassis", pose=pose(0.3))
+    view.scene_catalog.links += (physical_link,)
+    original_states = view.scene_state.link_states
+    view.scene_state.link_states += (physical_state,)
+    robot_state = view.scene_state.articulation_states[0]
+    robot_state.positions = (0.3, 0)
+    np.testing.assert_allclose(capture.state(view).world_filter_center, [0.3, 0, 0])
+    physical_state.pose = pose(0.4)
+    robot_state.positions = (0.4, 0)
+    np.testing.assert_allclose(capture.state(view).world_filter_center, [0.4, 0, 0])
+    view.scene_state.link_states = original_states
+    with pytest.raises(PluginContractError, match="physical base"):
+        capture.state(view)
+    capture.reference_link = "base"
+    robot_state.positions = (0, 0)
     joint.child_link_id = "unrelated-link"
     with pytest.raises(PluginContractError, match="fixed descendant"):
         capture.state(view)
@@ -714,5 +734,23 @@ def test_secondary_rejects_flat_pose_target_and_encodes_canonical_wrapper():
         decode_motion(data, "$")
     data["secondary_ee"] = secondary
     encoded = encode_motion(decode_motion(data, "$"))
-    assert set(encoded["secondary_ee"]) == {"target"}
+    assert set(encoded["secondary_ee"]) == {"ee", "target"}
     assert set(encoded["secondary_ee"]["target"]) == {"name", "pose", "trans"}
+
+
+def test_door_omitted_joint_axes_are_held_instead_of_implicitly_freed(native_backend):
+    data = document()
+    data.pop("unspecified_joints")
+    execution = start_door(native_backend, decode_motion(data, "$"))
+    with pytest.raises(RuntimeError, match="no modeled tangential motion capability"):
+        execution.step(state())
+
+
+def test_door_free_cannot_override_configuration_lock(native_backend):
+    from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.backend import WholeBodyQPBackend
+    config = replace(native_backend.config, held_joints=("right_x",))
+    data = document()
+    data["free_joints"] = ["right_x"]
+    execution = start_door(WholeBodyQPBackend(config), decode_motion(data, "$"))
+    with pytest.raises(ValueError, match="conflict"):
+        execution.step(state())

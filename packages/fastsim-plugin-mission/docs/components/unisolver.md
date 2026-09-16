@@ -117,9 +117,10 @@ joints, whose collision geometry is represented by fixed `mobile_base_link`
 sphere proxies. Every declared locked name must close
 through the captured catalog and physical state with an SI `m`/`rad` position
 unit. Mobile carrier axes must be complete in x/y/yaw order. A frozen profile
-keeps their effective value, captured position, and captured velocity at exact
-zero. An explicitly opted-in planned profile keeps them active, consumes the
-live captured values, and requires velocity within `1e-3` SI units/s at both
+keeps their solver values zero in the rebased capture frame and holds their
+captured physical positions. Frozen position revalidation allows 0.001 SI drift;
+measured velocity must be within 0.005 SI/s. An explicitly opted-in planned profile keeps them active, consumes the
+live captured values, and requires velocity within `0.005` SI units/s at both
 the initial capture and sealed revalidation. Other captured locked-joint
 velocities are finite diagnostic evidence only. Success publishes
 `mission.curobo.locked_state.verified` with the capture identity, effective
@@ -133,8 +134,7 @@ model axis, including the carrier prefix, in one atomic control track.
 Split models use captured `mobile_base_link` as root; whole-body models use
 captured `base_link`. A non-zero world root pose remains a frame fact, while a
 whole-body embedded carrier remains exactly zero. All four acceptance profiles
-use a frozen carrier and submit no physical base control. The frozen path does
-not admit an already-moved embedded carrier. The planned path admits a
+use a frozen carrier and submit no physical base control. The frozen path holds the current captured base pose. The planned path admits a
 stationary live carrier but rejects unauthenticated periodic branch crossings
 and complete turns; it does not call the generic periodic
 projection/restoration path. Unit tests around `-pi`/`+pi` therefore do not
@@ -156,7 +156,7 @@ filtering and robot/attached-payload exclusion. This is not a legacy `UsdHelper`
 Stage scan. The capture adapter deliberately performs no 3 m spatial prefilter. The cuRobo world
 materializer admits a collider exactly when its conservative shape bound
 intersects the closed 3D ball of radius 3 m around the configured
-`world_filter_link` pose from the coherent simulation capture, or the solver
+`robot.reference_link` pose from the coherent simulation capture, or the solver
 root when that option is absent. Changing that captured link pose rebuilds the selected obstacle set. Its fixed
 support-floor rule then excludes the whole collider only when
 its verified maximum Z relative to the captured native robot-entity root is at

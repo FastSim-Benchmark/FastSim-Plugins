@@ -274,6 +274,7 @@ class NavigationWorldProvenance:
     provider_id: str | None = None
     world_id: str | None = None
     environment_index: int | None = None
+    goal_worlds: tuple[WorldSE2, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1151,13 +1152,15 @@ def _world_to_robot(point: _Point2, base: WorldSE2) -> _Point2:
     return cosine * dx + sine * dy, -sine * dx + cosine * dy
 
 
-def _map_window(start: WorldSE2, goal: WorldSE2, footprint: tuple[_Polygon, ...]) -> _MapWindow:
+def _map_window(start: WorldSE2, goal: WorldSE2, footprint: tuple[_Polygon, ...],
+                goals: tuple[WorldSE2, ...] = ()) -> _MapWindow:
     footprint_radius = max(math.hypot(point[0], point[1]) for polygon in footprint for point in polygon)
     margin = _WINDOW_MARGIN_M + footprint_radius
-    minimum_x = math.floor((min(start.x_m, goal.x_m) - margin) / _RESOLUTION_M) * _RESOLUTION_M
-    minimum_y = math.floor((min(start.y_m, goal.y_m) - margin) / _RESOLUTION_M) * _RESOLUTION_M
-    maximum_x = math.ceil((max(start.x_m, goal.x_m) + margin) / _RESOLUTION_M) * _RESOLUTION_M
-    maximum_y = math.ceil((max(start.y_m, goal.y_m) + margin) / _RESOLUTION_M) * _RESOLUTION_M
+    poses = (start, *(goals or (goal,)))
+    minimum_x = math.floor((min(pose.x_m for pose in poses) - margin) / _RESOLUTION_M) * _RESOLUTION_M
+    minimum_y = math.floor((min(pose.y_m for pose in poses) - margin) / _RESOLUTION_M) * _RESOLUTION_M
+    maximum_x = math.ceil((max(pose.x_m for pose in poses) + margin) / _RESOLUTION_M) * _RESOLUTION_M
+    maximum_y = math.ceil((max(pose.y_m for pose in poses) + margin) / _RESOLUTION_M) * _RESOLUTION_M
     width = max(2, round((maximum_x - minimum_x) / _RESOLUTION_M))
     height = max(2, round((maximum_y - minimum_y) / _RESOLUTION_M))
     if width > _MAX_MAP_DIMENSION_CELLS or height > _MAX_MAP_DIMENSION_CELLS or width * height > _MAX_MAP_CELLS:
@@ -2856,7 +2859,7 @@ class NavigationWorldBuilder:
                 NavigationWorldRevalidationCode.WORLD_FRAME_MISMATCH,
                 "navigation world frame changed after planning",
             )
-        if provenance.goal_world != goal_world:
+        if goal_world not in (provenance.goal_worlds or (provenance.goal_world,)):
             return _revalidation(
                 NavigationWorldRevalidationDisposition.REJECTED,
                 NavigationWorldRevalidationCode.GOAL_CHANGED,
@@ -3128,6 +3131,7 @@ class NavigationWorldBuilder:
         context_revision: int,
         resource_timeout_s: float | None = None,
         progress: _ProgressCallback | None = None,
+        goal_worlds: tuple[WorldSE2, ...] = (),
     ) -> NavigationWorld:
         if self._busy:
             raise _error(NavigationWorldErrorCode.BUILD_BUSY, "navigation world builder is already in use")
@@ -3145,6 +3149,9 @@ class NavigationWorldBuilder:
             raise _error(NavigationWorldErrorCode.INVALID_INPUT, "robot entity ID must be non-empty")
         if type(base_world) is not WorldSE2 or type(goal_world) is not WorldSE2:
             raise _error(NavigationWorldErrorCode.INVALID_INPUT, "base and goal must be exact WorldSE2 values")
+        if (type(goal_worlds) is not tuple or len(goal_worlds) > 256
+                or any(type(goal) is not WorldSE2 for goal in goal_worlds)):
+            raise _error(NavigationWorldErrorCode.INVALID_INPUT, "navigation requires up to 256 world goals")
         timeout = None if resource_timeout_s is None else _finite(resource_timeout_s, "resource timeout")
         if timeout is not None and timeout <= 0.0:
             raise _error(NavigationWorldErrorCode.INVALID_INPUT, "resource timeout must be positive")
@@ -3159,6 +3166,7 @@ class NavigationWorldBuilder:
                 robot_entity_id=robot_entity_id,
                 base_world=base_world,
                 goal_world=goal_world,
+                goal_worlds=goal_worlds,
                 context_revision=context_revision,
                 resource_timeout_s=timeout,
                 progress=progress,
@@ -3179,6 +3187,7 @@ class NavigationWorldBuilder:
         context_revision: int,
         resource_timeout_s: float | None,
         progress: _ProgressCallback | None,
+        goal_worlds: tuple[WorldSE2, ...],
     ) -> NavigationWorld:
         catalog_entries, captured_world_poses = _validate_capture(capture, planning)
         entries, world_poses = _effective_geometry_projection(
@@ -3278,7 +3287,7 @@ class NavigationWorldBuilder:
         moving_resource_projections.clear()
         moving_inline_projections.clear()
 
-        window = _map_window(base_world, goal_world, footprint_polygons)
+        window = _map_window(base_world, goal_world, footprint_polygons, goal_worlds)
         assert planning.geometry_transforms is not None
         scope = (planning.run_id, planning.plan_digest, planning.generation,
                  planning.plugin_instance_id, planning.session_id, planning.authorization_digest,
@@ -3460,6 +3469,7 @@ class NavigationWorldBuilder:
             context_revision=context_revision,
             base_world=base_world,
             goal_world=goal_world,
+            goal_worlds=goal_worlds,
             moving_min_z_m=obstacle_envelope.moving_min_z_m,
             moving_max_z_m=obstacle_envelope.moving_max_z_m,
             vertical_contact_epsilon_m=_VERTICAL_CONTACT_EPSILON_M,

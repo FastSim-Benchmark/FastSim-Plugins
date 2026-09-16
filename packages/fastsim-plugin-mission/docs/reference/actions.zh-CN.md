@@ -2,17 +2,18 @@
 
 [English](actions.md) | [简体中文](actions.zh-CN.md)
 
-标准 Action 只接收本次动作的核心目标。编译器将目标和任务级 actor 绑定展开为
-`ActionConfig.motion_list`，仍由现有 Motion 执行链负责捕获、规划、控制、取消与完成。
-Action 编译器不访问仿真器，不直接执行控制，也不实现第二套求解器。
+标准 Action 直接指定 `robot`、`solver_profile` 和动作目标，编译器转发到
+`ActionConfig.motion_list`。Motion 负责捕获、规划、控制、取消和结束；Action 编译器
+不访问仿真器，也不实现求解器或动作结束后的任务评测。
 
 ## 标准动作
 
 | type | 必填参数 | 展开的 Motion |
 | --- | --- | --- |
 | `move` | `pose` | `PoseMotion(move)` |
-| `navigate` | `position: [x, y]` | `NavigationMotion(navigate)` |
-| `move_to_joint_state` | `joints` | `JointMotion(move)` |
+| `navigate` | `position: [x, y]` / `goalset` | `NavigationMotion(navigate)` |
+| `move_to_joint_state` | `joints` / `goalset` | `JointMotion(move)` |
+| `retreat` | `directions`, `distance` | `PoseMotion(retreat)` |
 | `pick` | `pose` | `PoseMotion(grasp)` → `JointMotion(close)` |
 | `place` | `pose` | `PoseMotion(place, end)` → `JointMotion(open)` |
 | `pick_and_place` | `pick_pose, place_pose` | pick → `PoseMotion(place, both)` → `JointMotion(open)` |
@@ -27,7 +28,7 @@ Action 编译器不访问仿真器，不直接执行控制，也不实现第二�
 后续运动负责自己的接触脱离和路径规划。物理 attachment 和规划 payload 的变化仍须通过
 相应 Motion 显式表达，闭合夹爪不会自动建立固定 attachment。
 
-`retreat`、`safe_release` 本轮暂缓；`pull`、`push`、`pour`、`twist` 尚未加入。
+`safe_release` 本轮暂缓；`pull`、`push`、`pour`、`twist` 尚未加入。
 `acquire`、`restore_joint_state`、`fill`、`pull_revolute`、`push_revolute`、
 `pull_and_push_revolute` 不再是 Blueprint 标准 Action。
 独立 attachment 操作通过 custom 中的 attachment Motion 表达。
@@ -43,7 +44,8 @@ Action 编译器不访问仿真器，不直接执行控制，也不实现第二�
 custom 中的 PoseMotion、JointMotion 可设置 `allow_boundary_collision`：`none`
 （默认）、`start`、`end`、`both`。该值在接纳时冻结，不能通过运行时参数绑定改变。
 非默认值要求 cuRobo solver profile 及原生按次调用的边界接触接口；其他后端明确拒绝。
-标准 Action 的配置体仍只接受核心目标字段。
+`move_to_joint_state` 和 `retreat` 也可转发各自 Motion 支持的规划约束。
+关节 GoalSet 的接触范围和 `none/start` 限制见 [GoalSet](goalsets.zh-CN.md)。
 
 求解器根据端点状态捕获明确的碰撞球／静态长方体接触。当前原生契约支持单个规划问题、
 每端一个长方体，模型重叠最多 2 mm，脱离／接近间隙为 5 mm。`both` 要求先脱离、
@@ -55,46 +57,43 @@ custom 中的 PoseMotion、JointMotion 可设置 `allow_boundary_collision`：`n
 被搬运物体必须已正确纳入碰撞模型。这些选项不负责建立 attachment、整体禁用世界
 障碍物或保证物理抓持稳定。参见[组合示例](../../examples/blueprint/minimal-pick-and-place.yaml)。
 
-## 任务级绑定
+## 机器人和求解配置
 
-机器人、控制组、求解器和夹爪关节预设在 `task.actors` 中声明一次。有且仅有一个 actor 时
-节点自动选择它；多个 actor 时在 Action 节点同级填写 `actor`。Action 的执行名称直接使用
-节点 ID，不再在 `action` 内重复填写 `name` 或 `robot`。
+不再支持 `task.actors`、节点 `actor` 或 Motion `arm`。标准 Action 直接指定 `robot`；
+custom Action 可以提供 `robot` 和 `solver_profile` 默认值，也可以由每个 Motion 自己指定。
+一个 Action 只操作一个机器人，节点 ID 就是执行名称。
+PoseMotion 要求显式 `ee`，QP 的主、辅助位置及轴向目标同样指定 EE。
+夹爪直接使用关节目标；pick/place/click 通过 `gripper.open`、`gripper.close` 提供所需目标。
 
 ```yaml
 schema: mission-blueprint/3
 name: minimal-example
 entry: close
-actors:
-  left:
-    robot: robot_a
-    arm: left_arm
-    solver_profile: left_solver
-    gripper:
-      arm: left_gripper
-      open: {finger_joint: 0.04}
-      close: {finger_joint: 0.0}
-    navigation:
-      solver_profile: navigation_solver
 close:
   kind: action
   action:
     type: grasp
+    robot: robot_a
+    joints: {finger_joint: 0.0}
   next:
     success: [open]
 open:
   kind: action
   action:
     type: release
+    robot: robot_a
+    joints: {finger_joint: 0.04}
 ```
 
-只需声明实际使用的绑定。夹爪 open/close 必须来自机器人配置并覆盖同一组关节；缺失时
-拒绝编译，不根据关节极限猜测开合方向。`arm` 与 gripper 的控制组可以不同。
-`solver_profile` 省略时仍沿用 Motion 原有的直接执行语义，并受现有能力检查约束。
+`plugins.mission.config.robots` 每个机器人只声明一个完整模型。solver 文件负责后端构造；
+其 `motion` 只提供锁定关节和数值限制，不能选择手臂、EE 或切换模型分支。
+适配层根据未锁定关节和已授权的控制范围选择控制目标。
+详见[配置](configuration.md)和[固定模型](../interfaces/fixed-model.zh-CN.md)。
 
-`navigate.position` 使用 world 坐标、单位米。标准动作使用固定 world yaw `0`；需要指定
-朝向时使用 custom 的 NavigationMotion。`insert` 仅向 PoseMotion 提供目标，不额外承诺
-接触力控制或沿直线插入；这类过程约束属于 Motion/solver 能力。
+导航目标使用 world 米/弧度；`goalset` 提供候选站位或有限区域。
+`move_to_joint_state` 接受 `joints` 和/或 `goalset`；`retreat` 将方向与距离范围展开成
+EE 候选。候选交给一次原生规划调用选取可行结果，Motion 结束后不再添加任务评测。
+详见 [GoalSet](goalsets.zh-CN.md)。
 
 ## 共用 pose 表达
 
@@ -106,6 +105,10 @@ open:
 kind: action
 action:
   type: pick
+  robot: robot_a
+  solver_profile: arm_solver
+  ee: tool
+  gripper: {close: {finger_joint: 0.0}}
   pose:
     name: world_to_ee
     pose:
@@ -122,6 +125,8 @@ action:
 物体坐标系的 pick 会把明确的目标物体编入 PoseMotion 的 `grasp_object`，由现有抓取碰撞
 策略处理。该字段必须与根 pose 的物体身份一致；custom 的 PoseMotion 也可以显式声明它。
 执行器根据 Motion 字段选择策略，不根据外层 Action 类型或 Motion 名称猜测抓取意图。
+绑定目标只校验碰撞几何存在且身份明确，不会关闭目标物体的碰撞检查。抓取规划期间，
+物体主体和把手仍是障碍物；目标存在碰撞时应拒绝规划，不能静默排除整个物体来获得轨迹。
 
 放置使用期望物体位姿，再链接当前抓持关系：
 
@@ -129,6 +134,10 @@ action:
 kind: action
 action:
   type: place
+  robot: robot_a
+  solver_profile: arm_solver
+  ee: tool
+  gripper: {open: {finger_joint: 0.04}}
   pose:
     name: world_to_cup
     pose:
@@ -150,25 +159,21 @@ action:
 
 ## 独立 revolute
 
-actor 中复用 whole-body 控制组、求解器和精确碰撞许可；每次只传关节和绝对目标角度：
+Action 将显式 EE 和精确接触许可转发给 QP：
 
 ```yaml
-actors:
-  right:
-    robot: g2
-    revolute:
-      arm: whole_body
-      solver_profile: door_qp
-      contacts:
-        fridge/door_hinge:
-          geometry: handle_collision
-          robot_frames: [right_finger_a, right_finger_b]
 turn:
   kind: action
   action:
     type: revolute
+    robot: g2
+    solver_profile: door_qp
+    ee: right_gripper_center
     joint: fridge/door_hinge
     angle: 1.2
+    contact:
+      geometry: handle_collision
+      robot_frames: [right_finger_a, right_finger_b]
 ```
 
 `joint` 是 `<object>/<authored_joint_name>`，`angle` 为弧度。轴来自物理关节，初始 EE
@@ -179,17 +184,15 @@ turn:
 
 ```yaml
 kind: action
-actor: left
 action:
   type: custom
+  robot: robot_a
   motions:
     - name: first
       kind: joints
-      arm: left_arm
       joints: {elbow_joint: 0.2}
     - name: second
       kind: joints
-      arm: left_gripper
       joints: {finger_joint: 0.04}
 ```
 
@@ -199,8 +202,8 @@ codec、能力接纳和执行检查。仅 custom 可声明既有 `special.pose_b
 
 Blueprint 的数值绑定路径直接指向核心参数，例如 `[pose, pose, data, 0, position, 0]`、
 `[joints, elbow_joint]` 或 `[angle]`。custom 使用 `[motions, 0, ...]`。身份、坐标系、
-actor、关节选择和碰撞许可不能在运行时绑定中改变。重绑定会重新编译 Action 并保留已接纳
-的外部候选源；actor 声明进入 Blueprint 摘要和 checkpoint 身份。
+robot、solver_profile、EE、关节选择和碰撞许可不能在运行时绑定中改变。重绑定会重新编译 Action 并保留已接纳
+的外部候选源；机器人和求解配置引用进入 Blueprint 摘要和 checkpoint 身份。
 
 旧的具名 Motion 槽位语法不会在运行时自动转换。可使用离线工具生成待审阅文件：
 
@@ -211,3 +214,29 @@ conda run -n isaac6 python tools/migrate_actions.py old.yaml new.yaml
 简单 move/joint 转成核心参数；其他已有配方保留为 custom Motion 列表。工具不覆盖已有
 目标文件。审阅后重新构建 Plan 和 checkpoint。旧 Task V1 codec 与配方表仅用于内部 IR
 和离线迁移，不是 Blueprint 的标准 Action 配置入口。
+
+离线迁移工具可展开旧 actor；迁移后需把历史 EE 别名明确映射到模型原生 frame。
+运行时不会把控制组名称当作 EE，也不会自动兼容旧格式。
+
+## 每个 Motion 的约束
+
+在 `solvers` 中对每个机器人/后端声明一次，`motion` 保存数值默认值。Action 以及
+使用求解器的 Motion 可以通过 `constraints` 覆盖：
+
+```yaml
+robot: g2
+solver_profile: curobo
+constraints:
+  lock_joints: {except: [right_arm_joint, wrist_joint]}
+  limits:
+    velocity: {wrist_joint: 0.3}
+```
+
+`lock_joints` 整体替换；`limits` 按物理量、关节
+合并，标量替换该物理量所有关节的限值。Motion 设置优先于 Action 默认值。未覆盖的
+字段保留求解器默认值，包括局部限值表未提到的关节，且不得超过机器人构造上限。
+QP 支持速度限值，导航还支持 `stationary_tolerance`。
+
+约束在蓝图准入后不可修改，并参与资源预留。自动生成的夹爪指令以及 attachment、
+fluid 操作不继承求解器约束。每次规划捕获重新应用锁定与限值，模型、EE 列表和
+后端身份保持一致。Motion 结束后不执行任务评测。

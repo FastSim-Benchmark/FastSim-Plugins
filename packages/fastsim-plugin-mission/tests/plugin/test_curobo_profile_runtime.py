@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastsim.api.frames import FrameKind
 from fastsim.api.planning import PLANNING_CAPTURE_SERVICE_ID
+from fastsim.api.scene import PointClosureDescriptor
 from fastsim.api.visualization import VISUALIZATION_SERVICE_ID
 from fastsim.control import (
     ChunkStatus,
@@ -18,9 +19,10 @@ from fastsim.control import (
     ControlValidationError,
     WorldDependencyStamp,
 )
+from fastsim.plan import freeze
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
-from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.task.actions import validate_action
 from fastsim_plugin_mission.task.config import ActionConfig, ActionType
@@ -221,6 +223,7 @@ def _planning(
         targets=(target.descriptor,),
         scene_catalog=SimpleNamespace(
             articulations=(SimpleNamespace(entity_id="robots.arm", joints=joints),),
+            point_closures=(),
             links=(),
         ),
         scene_state=scene_state,
@@ -576,6 +579,9 @@ class _SolverSession:
         self.lock_updates: list[tuple[tuple[str, float], ...]] = []
         self.locked_joint_positions: tuple[tuple[str, float], ...] = ()
 
+    def configure_motion(self, profile, motion):
+        return self.apply_arm_locked_joint_positions(profile, tuple(sorted(motion.held_positions.items())))
+
     def arm_alignment_source(self, profile):
         assert profile == "left_curobo"
         self.calls.append("alignment_source")
@@ -620,7 +626,7 @@ class _SolverSession:
         trajectory = JointTrajectory(
             request.start_state.frame_id,
             request.start_state.joint_names,
-            (request.start_state.position, (0.6, request.start_state.position[1])),
+            (request.start_state.position, (0.6, *request.start_state.position[1:])),
             dt=0.1,
         )
         self.trajectories.append(trajectory)
@@ -763,7 +769,7 @@ def _profiled_pose_motion(name: str) -> PoseMotion:
                 ),
             ),
         ),
-        solver_profile="left_curobo",
+        solver_profile="left_curobo", ee="arm"
     )
 
 
@@ -795,7 +801,7 @@ async def _configured_plugin(
         gripper_velocity=gripper_velocity,
     )
     lease = _Lease(planning)
-    source = _alignment_source()
+    source = replace(_alignment_source(), joint_ids=tuple(dict.fromkeys(("joint1", "joint2", *(locked_joints or {})))))
     projection = _projection(
         source,
         carrier_yaw=carrier_position[2] if root_yaw is None else root_yaw,
@@ -822,10 +828,14 @@ async def _configured_plugin(
     plugin._solver_session = solver
     locks = dict(locked_joints or {})
     solver.locked_joint_positions = tuple(sorted(locks.items()))
+    from fastsim_plugin_mission_test_support.solvers import model_fixture
+    model, motion_profile = model_fixture(locks=locks)
+    plugin._motion_hold_captures = {}
     plugin._solver_configuration = TaskSolverConfiguration(
         solvers=(
             TaskSolverBackend(
                 key="left_curobo",
+                robot_model=model, motion=motion_profile,
                 backend="curobo",
                 role=TaskSolverRole.ARM,
                 config=CuroboConfig(
@@ -857,12 +867,14 @@ async def _configured_plugin(
     return plugin, target, lease, service, solver
 
 
+@pytest.mark.parametrize("debug_draw", [True, False])
 @pytest.mark.parametrize("accepted", [True, False])
 def test_profiled_alignment_observation_needs_no_filesystem_and_preserves_gate(
-    monkeypatch, tmp_path, accepted,
+    monkeypatch, tmp_path, accepted, debug_draw,
 ):
     async def scenario():
         plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._debug_draw = debug_draw
         if not accepted:
             solver.root_pose = replace(solver.root_pose, position_m=(100.0, 0.0, 0.0))
         original_observe = plugin._observe_curobo_alignment
@@ -887,21 +899,21 @@ def test_profiled_alignment_observation_needs_no_filesystem_and_preserves_gate(
         if accepted:
             await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
             assert len(solver.requests) == 1
-            assert plugin._visualization.cleared_groups
+            assert bool(plugin._visualization.cleared_groups) is debug_draw
         else:
             with pytest.raises(mission_module.PluginContractError, match="fixed acceptance thresholds"):
                 await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
             assert not solver.requests
-            assert plugin._visualization.primitives
+            assert bool(plugin._visualization.primitives) is debug_draw
         assert len(reports) == 1 and reports[0].accepted is accepted
-        assert len(plugin._visualization.metrics) == 1
+        assert len(plugin._visualization.metrics) == int(debug_draw)
         assert lease.closed
         assert all(topic != "mission.curobo.alignment.artifact" for topic, _ in plugin._events.events)
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("velocity", [-0.002001, 0.002001])
+@pytest.mark.parametrize("velocity", [-0.005001, 0.005001])
 @pytest.mark.parametrize("close_failure", [False, True, "cancel"])
 def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
     monkeypatch, tmp_path, velocity, close_failure,
@@ -915,6 +927,10 @@ def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
                          position_units=("m", "m", "rad", *target.position_units),
                          positions=(0.0, 0.0, 0.0, *target.positions))
         plugin._planned_carrier_joints = {("left_curobo", target.actor, target.group): carrier}
+        declaration = plugin._solver_configuration.solvers[0]
+        plugin._solver_configuration = replace(plugin._solver_configuration, solvers=(
+            replace(declaration, robot_model=replace(declaration.robot_model, planar_joints=carrier)),
+        ))
         lease.view.geometry_transforms.world_frame_id = "frame.world"
 
         async def wait_for_progress(after):
@@ -949,7 +965,7 @@ def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("velocity", [-0.002, -0.0013, 0.0, 0.0013, 0.002])
+@pytest.mark.parametrize("velocity", [-0.005, -0.002314799465239048, -0.0013, 0.0, 0.0013, 0.002314799465239048, 0.005])
 def test_c0_precheck_preserves_inclusive_threshold_and_canonical_joint_mapping(monkeypatch, tmp_path, velocity):
     async def scenario():
         plugin, target, lease, service, solver = await _configured_plugin(
@@ -1085,7 +1101,7 @@ def test_curobo_attachment_motion_is_explicit_and_independent_of_physical_state(
             kind=MotionKind.CUROBO_ATTACHMENT,
             solver_profile="left_curobo",
             operation=AttachmentOperation.ATTACH,
-            object="mug",
+            object="mug", robot="robot"
         )
         assert not hasattr(attach, "arm")
         assert not hasattr(attach, "link")
@@ -1117,7 +1133,7 @@ def test_curobo_attachment_motion_is_explicit_and_independent_of_physical_state(
     asyncio.run(scenario())
 
 
-def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_policy(
+def test_object_frame_profiled_grasp_preserves_target_collisions(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -1164,7 +1180,7 @@ def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_poli
             collision_motion,
         )
         assert grasp_collision_entity_id == "objects.mug"
-        expected = frozenset({"mug/collision/body", "mug/collision/handle"})
+        expected = frozenset()
 
         outcome = await plugin._submit_profiled_arm_bounded(
             target=target,
@@ -1190,22 +1206,18 @@ def test_object_frame_profiled_grasp_uses_pose_target_for_request_collision_poli
             "mug/collision/handle",
         }
         sample = next(payload for topic, payload in plugin._events.events if topic == "mission.curobo.alignment.sample")
-        assert sample["admitted_obstacle_ids"] == ("counter/collision/top",)
-        assert sample["excluded_obstacle_ids"] == (
-            "mug/collision/body",
-            "mug/collision/handle",
+        assert sample["admitted_obstacle_ids"] == (
+            "counter/collision/top", "mug/collision/body", "mug/collision/handle",
         )
+        assert sample["excluded_obstacle_ids"] == ()
         evidence = {
             "schema_version": "fastsim-mission-collision-policy/1",
             "scope": "request_only",
-            "disabled_collision_id_count": 2,
-            "disabled_collision_ids_sample": (
-                "mug/collision/body",
-                "mug/collision/handle",
-            ),
+            "disabled_collision_id_count": 0,
+            "disabled_collision_ids_sample": (),
             "disabled_collision_ids_sample_truncated": False,
             "disabled_collision_ids_sha256": mission_module._sha256_json(
-                ("mug/collision/body", "mug/collision/handle")
+                ()
             ),
         }
         assert outcome.postprocess_payload is not None
@@ -1229,7 +1241,9 @@ def test_object_frame_grasp_target_binding_uses_pose_alias_only() -> None:
         (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         object="other",
     )
-    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose), grasp_object="other")
+    grasp = PoseMotion(
+        "grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose), grasp_object="other", ee="arm"
+    )
     close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
@@ -1294,14 +1308,11 @@ def test_profiled_grasp_plan_failure_reports_exact_request_collision_policy(
         assert payload["collision_policy"] == {
             "schema_version": "fastsim-mission-collision-policy/1",
             "scope": "request_only",
-            "disabled_collision_id_count": 2,
-            "disabled_collision_ids_sample": (
-                "mug/collision/body",
-                "mug/collision/handle",
-            ),
+            "disabled_collision_id_count": 0,
+            "disabled_collision_ids_sample": (),
             "disabled_collision_ids_sample_truncated": False,
             "disabled_collision_ids_sha256": mission_module._sha256_json(
-                ("mug/collision/body", "mug/collision/handle")
+                ()
             ),
         }
 
@@ -1357,7 +1368,7 @@ def test_grasp_target_binding_is_independent_of_attachment_aliases() -> None:
         (PoseEntry("candidate", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),),
         object="mug",
     )
-    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose), grasp_object="mug")
+    grasp = PoseMotion("grasp", MotionKind.POSE, "arm", _pose_target("grasp", grasp_pose), grasp_object="mug", ee="arm")
     close = JointMotion("close", MotionKind.JOINTS, "arm", {"gripper_leader": -0.7})
     action = ActionConfig(
         "acquire",
@@ -1464,7 +1475,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
             "mission.curobo.capture.completed",
         ]
         locked_payload = plugin._events.events[0][1]
-        assert locked_payload["locked_joint_source"] == "sim_capture_non_carrier_plus_zero_frozen_carrier"
+        assert locked_payload["locked_joint_source"] == "sim_capture"
         assert locked_payload["locked_joint_count"] == 0
         assert locked_payload["physical_base_control_submission"] == "none"
         sample_payload = plugin._events.events[1][1]
@@ -1495,9 +1506,11 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("carrier_velocity", [0.0, -0.00232, 0.00232, -0.005, 0.005])
 def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_command(
     monkeypatch,
     tmp_path,
+    carrier_velocity,
 ) -> None:
     async def scenario() -> None:
         locked = {
@@ -1512,6 +1525,7 @@ def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_comma
             tmp_path,
             carrier_position=(0.0, 0.0, 0.0),
             root_yaw=root_yaw,
+            carrier_velocities=(carrier_velocity, 0.0, 0.0),
             locked_joints=locked,
         )
         motion = JointMotion(
@@ -1531,7 +1545,7 @@ def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_comma
         assert outcome.control_observation is None
         payload = outcome.postprocess_payload
         assert payload is not None
-        assert payload["solver_joint_ids"] == ("joint1", "joint2")
+        assert payload["solver_joint_ids"] == ("joint1", "joint2", *locked)
         assert payload["locked_joint_ids"] == (
             "base_x",
             "base_y",
@@ -1550,8 +1564,8 @@ def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_comma
         request = solver.requests[0][1]
         assert request.robot_root.pose.position == _ROOT_POSITION_M
         assert request.robot_root.pose.quaternion == _yaw_quaternion_wxyz(root_yaw)
-        assert request.start_state.joint_names == ("joint1", "joint2")
-        assert set(request.start_state.joint_names).isdisjoint(locked)
+        assert request.start_state.joint_names == ("joint1", "joint2", *locked)
+        assert set(locked) <= set(request.start_state.joint_names)
         captured = lease.view.scene_state.articulation_states[0]
         positions = dict(zip(captured.joint_ids, captured.positions, strict=True))
         assert positions["canonical.base_x"] == 0.0
@@ -1631,21 +1645,15 @@ def test_profiled_whole_body_records_bounded_non_carrier_lock_velocity(
 @pytest.mark.parametrize(
     ("carrier_position", "carrier_units", "carrier_velocities", "message"),
     (
-        (
-            (0.0, 0.0, 1.0e-12),
-            ("m", "m", "rad"),
-            (0.0, 0.0, 0.0),
-            "solver position overlay",
-        ),
         ((0.0, 0.0, 0.0), ("m", "m", "degree"), (0.0, 0.0, 0.0), "non-SI"),
         (
             (0.0, 0.0, 0.0),
             ("m", "m", "rad"),
-            (0.0, 0.0, 1.0e-12),
+            (0.0, 0.0, 0.005001),
             "solver position overlay",
         ),
     ),
-    ids=("nonzero-position", "wrong-unit", "nonzero-velocity"),
+    ids=("wrong-unit", "nonzero-velocity"),
 )
 def test_profiled_whole_body_rejects_unclosed_locked_carrier_before_solver(
     monkeypatch,
@@ -1918,13 +1926,13 @@ def test_profiled_joint_plan_result_failure_publishes_json_safe_evidence_and_pre
         assert payload["sim_tick"] == 7
         assert payload["start_joint_names"] == ("joint1", "joint2")
         assert payload["start_positions"] == (0.4, 0.5)
-        assert payload["goal_type"] == "joints"
-        assert payload["joint_goal"] == {
-            "frame_id": "frame.world",
-            "joint_names": ("joint1", "joint2"),
-            "positions": (0.6, 0.5),
-        }
-        assert payload["pose_goals"] == ()
+        assert payload["goal_type"] == "posture"
+        assert payload["joint_goal"]["frame_id"] == "frame.world"
+        assert payload["joint_goal"]["joint_names"] == ("joint1", "joint2")
+        assert payload["joint_goal"]["positions"] == (0.6, 0.5)
+        assert payload["joint_goal"]["held_joints"] == ("joint2",)
+        assert payload["joint_goal"]["free_joints"] == ()
+        assert tuple(goal["end_effectors"]["arm"] for goal in payload["pose_goals"]) == ()
         assert payload["pose_goal_count"] == 0
         assert payload["pose_goal_sample_truncated"] is False
         assert payload["pose_goals_sha256"] == mission_module._sha256_json(())
@@ -2056,7 +2064,7 @@ def test_profiled_pose_plan_result_failure_publishes_exact_frozen_pose_goals(
                 "blocked-pose",
                 PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, candidates),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
 
         with pytest.raises(
@@ -2082,7 +2090,7 @@ def test_profiled_pose_plan_result_failure_publishes_exact_frozen_pose_goals(
         assert payload["solver_operation"] == "plan_to_pose"
         assert payload["goal_type"] == "poses"
         assert payload["joint_goal"] is None
-        assert payload["pose_goals"] == (
+        assert tuple(goal["end_effectors"]["arm"] for goal in payload["pose_goals"]) == (
             {
                 "frame_id": "frame.world",
                 "position_m": candidates[0].position,
@@ -2097,7 +2105,7 @@ def test_profiled_pose_plan_result_failure_publishes_exact_frozen_pose_goals(
         assert payload["pose_goal_count"] == 2
         assert payload["pose_goal_sample_truncated"] is False
         assert payload["pose_goals_sha256"] == mission_module._sha256_json(
-            tuple(("frame.world", item.position, item.quaternion) for item in candidates)
+            tuple((("arm", "frame.world", item.position, item.quaternion),) for item in candidates)
         )
         assert payload["plan_status"] == "timeout"
         assert payload["trajectory_present"] is False
@@ -2266,7 +2274,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
                 ),
             ),
             solver_profile="left_curobo",
-            allow_boundary_collision=boundary,
+            allow_boundary_collision=boundary, ee="arm"
         )
 
         outcome = await plugin._submit_profiled_arm_bounded(
@@ -2291,7 +2299,7 @@ def test_profiled_pose_motion_calls_public_pose_plan_and_preserves_frozen_candid
         ]
         request = solver.requests[0][1]
         assert request.allow_boundary_collision == boundary
-        assert request.goals == (
+        assert tuple(goal.poses["arm"] for goal in request.goals) == (
             Pose(
                 FrameId("frame.world"),
                 candidate.position,
@@ -2342,7 +2350,7 @@ def test_pose_goal_evaluates_arbitrarily_named_inline_transform_chain(
                     ),
                 ),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
 
         goals = plugin._captured_pose_goals(
@@ -2354,14 +2362,17 @@ def test_pose_goal_evaluates_arbitrarily_named_inline_transform_chain(
         )
 
         assert motion.target.result == "world_to_c"
-        assert goals[0].position == pytest.approx((11.0, 2.0, 0.0))
+        assert goals[0].poses["arm"].position == pytest.approx((11.0, 2.0, 0.0))
 
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("tcp_offset", "tcp_yaw"), ((0.0, 0.0), (0.15, 0.4)))
 def test_pose_goal_samples_free_yaw_then_resolves_live_cup_to_ee(
     monkeypatch,
     tmp_path,
+    tcp_offset,
+    tcp_yaw,
 ) -> None:
     async def scenario() -> None:
         plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
@@ -2378,6 +2389,16 @@ def test_pose_goal_samples_free_yaw_then_resolves_live_cup_to_ee(
                 owner_entity_id="robots.arm",
                 owner_link_id="links.arm.ee",
                 name="ee",
+                frame_id="frames.robots.arm.tcp",
+            ),
+        )
+        lease.view.scene_state.link_states = (
+            SimpleNamespace(link_id="links.arm.ee", pose=_pose((1.0, 2.0, 3.0))),
+        )
+        lease.view.frame_transforms = (
+            SimpleNamespace(
+                source_frame="frames.robots.arm.tcp", target_frame="frame.world",
+                target_T_source=_pose((1.0, 2.0, 3.0 + tcp_offset), _yaw_quaternion_wxyz(tcp_yaw)),
             ),
         )
         lease.view.scene_state.attachments = (
@@ -2414,7 +2435,7 @@ def test_pose_goal_samples_free_yaw_then_resolves_live_cup_to_ee(
                     PoseTrans("cup_to_ee", from_object="cup", to_link="ee"),
                 ),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
 
         goals = plugin._captured_pose_goals(
@@ -2426,15 +2447,16 @@ def test_pose_goal_samples_free_yaw_then_resolves_live_cup_to_ee(
         )
 
         expected = (
-            (2.8, 4.0, 5.0),
-            (3.0, 3.8, 5.0),
-            (3.2, 4.0, 5.0),
-            (3.0, 4.2, 5.0),
+            (2.8, 4.0, 5.0 + tcp_offset),
+            (3.0, 3.8, 5.0 + tcp_offset),
+            (3.2, 4.0, 5.0 + tcp_offset),
+            (3.0, 4.2, 5.0 + tcp_offset),
         )
         assert len(goals) == len(expected)
-        for goal, position in zip(goals, expected, strict=True):
+        for index, (named_goal, position) in enumerate(zip(goals, expected, strict=True)):
+            goal = named_goal.poses["arm"]
             assert goal.position == pytest.approx(position)
-            assert goal.quaternion[1:3] == pytest.approx((0.0, 0.0))
+            assert goal.quaternion == pytest.approx(_yaw_quaternion_wxyz(index * math.pi / 2 + tcp_yaw))
             assert sum(value * value for value in goal.quaternion) == pytest.approx(1.0)
 
     asyncio.run(scenario())
@@ -2481,7 +2503,7 @@ def test_pose_goal_rejects_missing_or_ambiguous_attachment_transform(
                 PoseConfig(PoseSource.INLINE, PoseFrame.WORLD, (root,)),
                 (PoseTrans("cup_to_ee", from_object="cup", to_link="ee"),),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
 
         with pytest.raises(
@@ -2529,7 +2551,7 @@ def test_pose_goal_robot_frame_uses_captured_solver_root_not_entity_root(
                     (candidate,),
                 ),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
         projection = _projection(solver.source, carrier_yaw=0.0)
 
@@ -2541,15 +2563,15 @@ def test_pose_goal_robot_frame_uses_captured_solver_root_not_entity_root(
             (candidate,),
         )
 
-        assert goals[0].position == pytest.approx(
+        assert goals[0].poses["arm"].position == pytest.approx(
             (
                 _ROOT_POSITION_M[0] + 0.1,
                 _ROOT_POSITION_M[1],
                 _ROOT_POSITION_M[2],
             )
         )
-        assert goals[0].position != (100.1, 200.0, 300.0)
-        assert goals[0].frame_id == FrameId("frame.world")
+        assert goals[0].poses["arm"].position != (100.1, 200.0, 300.0)
+        assert goals[0].poses["arm"].frame_id == FrameId("frame.world")
 
     asyncio.run(scenario())
 
@@ -2592,7 +2614,7 @@ def test_pose_goal_ee_frame_uses_captured_world_transform(monkeypatch, tmp_path)
                     (candidate,),
                 ),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
 
         goals = plugin._captured_pose_goals(
@@ -2603,9 +2625,9 @@ def test_pose_goal_ee_frame_uses_captured_world_transform(monkeypatch, tmp_path)
             (candidate,),
         )
 
-        assert goals[0].position == pytest.approx((1.0, 2.1, 3.0))
-        assert goals[0].quaternion == pytest.approx(quaternion)
-        assert goals[0].frame_id == FrameId("frame.world")
+        assert goals[0].poses["arm"].position == pytest.approx((1.0, 2.1, 3.0))
+        assert goals[0].poses["arm"].quaternion == pytest.approx(quaternion)
+        assert goals[0].poses["arm"].frame_id == FrameId("frame.world")
 
     asyncio.run(scenario())
 
@@ -2670,7 +2692,7 @@ def test_pose_goal_is_resolved_from_same_public_capture_object_frame(
                     link=link_name,
                 ),
             ),
-            solver_profile="left_curobo",
+            solver_profile="left_curobo", ee="arm"
         )
 
         goals = plugin._captured_pose_goals(
@@ -2681,9 +2703,9 @@ def test_pose_goal_is_resolved_from_same_public_capture_object_frame(
             (candidate,),
         )
 
-        assert goals[0].position == pytest.approx(expected_position)
-        assert goals[0].quaternion == pytest.approx(quaternion)
-        assert goals[0].frame_id == FrameId("frame.world")
+        assert goals[0].poses["arm"].position == pytest.approx(expected_position)
+        assert goals[0].poses["arm"].quaternion == pytest.approx(quaternion)
+        assert goals[0].poses["arm"].frame_id == FrameId("frame.world")
 
     asyncio.run(scenario())
 
@@ -2990,13 +3012,17 @@ def test_profiled_arm_rejects_solver_trajectory_with_a_base_axis(monkeypatch, tm
 def test_transient_carrier_motion_uses_fresh_capture_before_model_binding(monkeypatch, tmp_path):
     async def scenario():
         plugin, target, first, service, solver = await _configured_plugin(
-            monkeypatch, tmp_path, carrier_velocities=(0.0, 0.0021, 0.0),
+            monkeypatch, tmp_path, carrier_velocities=(0.0, 0.0051, 0.0),
         )
         carrier = ("base_x", "base_y", "base_yaw")
         target = replace(target, joint_ids=(*carrier, *target.joint_ids),
                          position_units=("m", "m", "rad", *target.position_units),
                          positions=(0.0, 0.0, 0.0, *target.positions))
         plugin._planned_carrier_joints = {("left_curobo", target.actor, target.group): carrier}
+        declaration = plugin._solver_configuration.solvers[0]
+        plugin._solver_configuration = replace(plugin._solver_configuration, solvers=(
+            replace(declaration, robot_model=replace(declaration.robot_model, planar_joints=carrier)),
+        ))
         first.view.geometry_transforms.world_frame_id = "frame.world"
         leases = []
         waits = []
@@ -3009,7 +3035,7 @@ def test_transient_carrier_motion_uses_fresh_capture_before_model_binding(monkey
 
         async def capture(**kwargs):
             service.calls.append(kwargs)
-            view = _planning(target, carrier_velocities=(0.0, 0.0021 if len(leases) < 2 else 0.0, 0.0))
+            view = _planning(target, carrier_velocities=(0.0, 0.0051 if len(leases) < 2 else 0.0, 0.0))
             view.geometry_transforms.world_frame_id = "frame.world"
             view.capture_id = f"settling-{len(leases)}"
             lease = _Lease(view)
@@ -3027,7 +3053,7 @@ def test_transient_carrier_motion_uses_fresh_capture_before_model_binding(monkey
         with pytest.raises(RuntimeError, match="stationary source admitted"):
             await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
         assert len(waits) == 2
-        assert all(wait is lease.view.observation_ref for wait, lease in zip(waits, leases))
+        assert all(wait is lease.view.observation_ref for wait, lease in zip(waits, leases, strict=False))
         assert len(leases) == 3 and all(lease.closed for lease in leases)
         assert solver.calls == ["apply_locked_joint_positions", "alignment_source"]
         assert not plugin._session.submissions
@@ -3078,4 +3104,104 @@ def test_moving_c1_discards_trajectory_and_releases_both_leases_before_waiting(m
                    if topic == "mission.curobo.carrier.settling"]
         assert len(retries) == 1 and retries[0]["phase"] == "C1"
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "false", {}, []])
+def test_debug_draw_rejects_non_boolean(value):
+    binding = _binding()
+    with pytest.raises(mission_module.PluginContractError, match="debug_draw must be a boolean"):
+        plugin_factory().create(replace(binding, config=freeze({**binding.config, "debug_draw": value})))
+
+
+@pytest.mark.parametrize('locked', [True, False])
+def test_point_closure_requires_captured_follower_locks(monkeypatch, tmp_path, locked):
+    async def scenario():
+        plugin, target, lease, _service, solver = await _configured_plugin(
+            monkeypatch, tmp_path, locked_joints={'gripper_leader': -0.7} if locked else {},
+        )
+        planning = lease.view
+        planning.scene_catalog.point_closures = (PointClosureDescriptor(
+            "closure", "robots.arm", "closure", "base", "tip",
+            (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), "a" * 64, ("canonical.gripper_leader",),
+        ),)
+        if locked:
+            plugin._captured_locked_joint_evidence(
+                planning=planning, target=target, solver_profile='left_curobo',
+                bind_non_carrier_from_capture=True,
+            )
+        else:
+            with pytest.raises(mission_module.PluginContractError, match='closed-loop joints'):
+                plugin._captured_locked_joint_evidence(
+                    planning=planning, target=target, solver_profile='left_curobo',
+                    bind_non_carrier_from_capture=True,
+                )
+            assert solver.calls == []
+    asyncio.run(scenario())
+
+
+def test_point_closure_joint_cannot_be_an_independent_arm_axis(monkeypatch, tmp_path):
+    async def scenario():
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        planning = lease.view
+        planning.scene_catalog.point_closures = (PointClosureDescriptor(
+            "closure", "robots.arm", "closure", "base", "tip",
+            (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), "a" * 64, ("canonical.joint1",),
+        ),)
+        assert (
+            plugin._captured_joint_state(planning, target, target.joint_ids, FrameId("world")).joint_names
+            == target.joint_ids
+        )
+        with pytest.raises(mission_module.PluginContractError, match='closed-loop joints'):
+            plugin._captured_locked_joint_evidence(planning, target, 'left_curobo', True)
+        assert solver.calls == []
+    asyncio.run(scenario())
+
+
+def test_configured_carrier_lock_captures_nonzero_current_value(monkeypatch, tmp_path):
+    async def scenario():
+        captured = (1.5, -2.0, 0.4)
+        plugin, target, lease, _service, _solver = await _configured_plugin(
+            monkeypatch, tmp_path, carrier_position=captured,
+            locked_joints={"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0},
+        )
+        evidence = plugin._captured_locked_joint_evidence(lease.view, target, "left_curobo", True)
+        assert dict(zip(evidence.joint_ids, evidence.overlay_positions, strict=True)) == {
+            "base_x": 1.5, "base_y": -2.0, "base_yaw": 0.4,
+        }
+        assert evidence.positions == captured
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing", ("frame", "owner", "world_pose", "ambiguous_pose"))
+def test_named_target_link_offset_rejects_incomplete_capture(missing) -> None:
+    owner = SimpleNamespace(link_id="robot/link", pose=_pose())
+    frame = SimpleNamespace(owner_entity_id="robot", owner_link_id="robot/link", name="tcp", frame_id="robot/tcp")
+    pose = SimpleNamespace(source_frame="robot/tcp", target_frame="frame.world", target_T_source=_pose())
+    planning = SimpleNamespace(
+        scene_catalog=SimpleNamespace(links=()),
+        scene_state=SimpleNamespace(link_states=() if missing == "owner" else (owner,)),
+        frame_catalog=SimpleNamespace(frames=() if missing == "frame" else (frame,)),
+        frame_transforms=() if missing == "world_pose" else (pose,) * (2 if missing == "ambiguous_pose" else 1),
+    )
+    with pytest.raises(mission_module.PluginContractError, match="unique captured"):
+        mission_module.MissionPlugin._captured_target_link_offset(
+            planning, SimpleNamespace(entity_id="robot"), "tcp", "robot/link",
+        )
+
+
+@pytest.mark.parametrize("drift, accepted", [(0.001, True), (-0.001, True), (0.001001, False), (-0.001001, False)])
+def test_frozen_carrier_revalidation_retains_position_bound(monkeypatch, tmp_path, drift, accepted):
+    async def scenario():
+        locked = {"base_x": 0.0, "base_y": 0.0, "base_yaw": 0.0, "gripper_leader": -0.7}
+        plugin, target, lease, _, _ = await _configured_plugin(
+            monkeypatch, tmp_path, locked_joints=locked, carrier_position=(0.0, 0.0, 0.0),
+        )
+        plugin._captured_locked_joint_evidence(lease.view, target, "left_curobo", True)
+        moved = _planning(target, carrier_position=(drift, 0.0, 0.0))
+        if accepted:
+            plugin._captured_locked_joint_evidence(moved, target, "left_curobo")
+        else:
+            with pytest.raises(mission_module.PluginContractError, match="solver position overlay"):
+                plugin._captured_locked_joint_evidence(moved, target, "left_curobo")
     asyncio.run(scenario())

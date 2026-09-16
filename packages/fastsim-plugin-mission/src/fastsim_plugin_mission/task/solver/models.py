@@ -10,6 +10,7 @@ from fastsim_plugin_mission.task.ports.kinematics import PhysicalRobotModel, Phy
 from fastsim_plugin_mission.task.ports.models import StateRevision
 from fastsim_plugin_mission.task.result import Result
 from fastsim_plugin_mission.task.solver.projection import ProjectionDefinition
+from fastsim_plugin_mission.task.solver.robot_models import NumericMotionProfile, RobotModelDefinition
 from fastsim_plugin_mission.task.unisolver import (
     ArmPlanningContext,
     BackendRegistry,
@@ -234,7 +235,10 @@ class TaskSolverBackend:
     config: object
     model: TaskSolverModelDescriptor | None = None
     robot_key: str | None = None
+    robot_reference_link: str | None = None
     trajectory_limits: Mapping[str, object] | None = None
+    robot_model: RobotModelDefinition | None = None
+    motion: NumericMotionProfile | None = None
 
     def __post_init__(self) -> None:
         key = str(self.key).strip()
@@ -266,6 +270,7 @@ class TaskSolverConfiguration:
         repr=False,
         compare=False,
     )
+    robots: Mapping[str, RobotModelDefinition] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         solvers = tuple(self.solvers)
@@ -300,6 +305,7 @@ class TaskSolverConfiguration:
         object.__setattr__(self, "solvers", solvers)
         object.__setattr__(self, "profiles", profiles)
         object.__setattr__(self, "projections", projections)
+        object.__setattr__(self, "robots", MappingProxyType(dict(self.robots)))
 
     @property
     def profile_by_name(self) -> Mapping[str, TaskSolverProfile]:

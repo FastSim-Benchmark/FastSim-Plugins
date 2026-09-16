@@ -10,6 +10,7 @@ from fastsim_plugin_mission.task.unisolver.core.collision_world import (
     WorldUpdateError,
 )
 from fastsim_plugin_mission.task.unisolver.core.models import RobotRootState, RobotStateUpdateError
+from fastsim_plugin_mission.task.unisolver.core.motion import MotionConfiguration
 from fastsim_plugin_mission.task.unisolver.core.result import Result
 
 
@@ -67,4 +68,9 @@ class RobotRootConsumer(Protocol):
     ) -> Result[None, RobotStateUpdateError]: ...
 
 
-__all__ = ["CollisionWorldConsumer", "RobotRootConsumer"]
+@runtime_checkable
+class MotionConfigurable(Protocol):
+    def configure_motion(self, motion: MotionConfiguration) -> None: ...
+
+
+__all__ = ["CollisionWorldConsumer", "MotionConfigurable", "RobotRootConsumer"]

@@ -644,7 +644,7 @@ def test_real_g2_public_budget_fit_update_fk_and_detach(
         "profile": f"{_G2_CONFIG_ROOT / 'configs/profiles.yaml'}#split_left",
     })
     backend = CuroboBackend(CuroboConfig(**{
-        **compiled.config, "device": "cuda", "seed": 0, "warmup": False, "world_filter_link": None,
+        **compiled.config, "device": "cuda", "seed": 0, "warmup": False,
         "attached_object_sphere_budget": 16, "use_cuda_graph": False, "ik_num_seeds": 4,
     }))
     try:

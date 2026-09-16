@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from fastsim_plugin_mission.task.unisolver.arm.context import ArmPlanningContext
+from fastsim_plugin_mission.task.unisolver.arm.joint_holds import JointHoldLayout
 from fastsim_plugin_mission.task.unisolver.arm.types import (
     ArmMpcStartRequest,
     ArmMpcStepRequest,
@@ -61,8 +62,16 @@ class ArmAlignmentDiagnosticsProvider(Protocol):
 
 
 @runtime_checkable
+class ArmJointHoldLayoutProvider(Protocol):
+    """Physical hold coverage and its projection to a reduced numerical model."""
+
+    @property
+    def joint_hold_layout(self) -> JointHoldLayout: ...
+
+
+@runtime_checkable
 class ArmLockedJointStateProvider(Protocol):
-    """Optional backend-authored effective locked-joint state."""
+    """Complete physical held-joint positions, including reduced-model omissions."""
 
     @property
     def locked_joint_positions(self) -> tuple[tuple[str, float], ...]: ...

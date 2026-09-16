@@ -2,6 +2,84 @@
 
 [English](robot-configuration.md) | [简体中文](robot-configuration.zh-CN.md)
 
+## Mission uses one complete robot model
+
+Mission authoring declares `robots.<alias>` once and selects `{robot, solver, motion}`.
+All tools and independent joints remain resident; motion locks and limits are numeric.
+Targets select their own EE. See [configuration](configuration.md) and
+[fixed models](../interfaces/fixed-model.md). The asset compilation APIs documented
+below remain available to standalone callers and offline tooling; their layout
+profiles are not accepted as Mission `config.solvers` declarations.
+
+## Composed profiles and one instance per backend (v3)
+
+The three owners are robot facts and shared joint preferences, backend adaptation,
+and runtime selections. `fastsim-solve-profiles/3` separates `layouts` from
+`speed_modes` in **one file**. A named profile contains only `layout`, `speed_mode`
+and optional navigation `stationary_tolerance`. It cannot override weights or
+joint lists. Example for a robot with three independent coordinates:
+
+```yaml
+schema: fastsim-solve-profiles/3
+layouts:
+  arm: {joints: [shoulder, elbow], lock_joints: [base_x], base_link: base, ee: tool}
+  mobile: {joints: [base_x, shoulder, elbow], lock_joints: [], base_link: root, ee: tool}
+speed_modes:
+  precise:
+    velocity: {base_x: 0.1, shoulder: 0.2, elbow: 0.2}
+    acceleration: {base_x: 0.2, shoulder: 0.4, elbow: 0.4}
+    jerk: {base_x: 0.8, shoulder: 1.6, elbow: 1.6}
+  fast:
+    velocity: {base_x: 0.2, shoulder: 0.4, elbow: 0.4}
+    acceleration: {base_x: 0.4, shoulder: 0.8, elbow: 0.8}
+    jerk: {base_x: 1.6, shoulder: 3.2, elbow: 3.2}
+profiles:
+  right_precise: {layout: arm, speed_mode: precise}
+  right_fast: {layout: arm, speed_mode: fast}
+  mobile_precise: {layout: mobile, speed_mode: precise}
+```
+
+Select `profiles.yaml#right_precise`. Each speed map can cover other known robot
+joints; compilation selects the active layout and requires every active limit.
+Unknown joints, incomplete limits and incompatible solver capabilities fail.
+QP modes contain velocity only: acceleration/jerk requirements are rejected.
+The `/1` and `/2` formats remain readable; existing SVN files are not rewritten
+by loading or preparing a session.
+
+Within one Task session, `(robot_key, backend_id)` owns exactly one backend and
+one resident native planner. `robot_key` comes from the robot ID and verified
+URDF digest. Each robot identity must identify one robot within that session.
+Legacy declarations without identity share one unnamed robot scope per backend.
+Different robots or different backend types retain separate instances.
+This is session ownership, not a process-wide singleton.
+
+Deploy the matching solver-library revisions together: runtime profiles use the
+cuRobo fork's `update_joint_limits`, Kinematics' `configure(..., weights=...)`, and
+WholeBodyQP's `configure_motion` / `fixed_workspace` APIs. Older library revisions
+without these APIs cannot supply this lifecycle; no instance-pool fallback exists.
+
+cuRobo allocates the union of admitted coordinates and tools once, using a
+common ancestor root. Each selection publishes its active joint layout and
+captured held coordinates. Position-bound equality fixes inactive native joints;
+results are checked and projected to the requested layout. Speed changes update
+native bounds, cost copies, samplers and optimizer buffers in place. IK reuses
+the planner's IK component. Shared geometry and attachment topology must match;
+device/algorithm construction changes and runtime-profile MPC are rejected.
+Collision capacities are admitted before allocation. These checks never create
+a second planner to accommodate an incompatible selection.
+
+Lula retains one parsed kinematic model and one native trajectory generator over
+the union of coordinates. Captured IK selects active columns; inactive trajectory
+coordinates remain fixed and are verified before projection. QP retains one
+full robot model and a fixed OSQP workspace in Mission. Navigation retains its
+planner and takes algorithm settings per request; Mission owns speed retiming.
+
+Joint weights are authored once in the robot inventory. Higher weights prefer
+less motion. Captured Lula IK and QP apply these preferences independently of
+speed caps; QP no longer divides weights by the selected velocity limit squared.
+Existing QP tuning therefore needs reevaluation for the chosen task. The shared
+preference does not guarantee identical trajectories from different algorithms.
+
 ## Explicit joints and fast/steady tiers (v2)
 
 Current G2 SwiftPicker assets use `fastsim-robot/2` and `fastsim-solve-profiles/2`.
@@ -50,25 +128,30 @@ Mission 0.1.18 accepts three inputs for each named solver selection:
 ```yaml
 solvers:
   right:
-    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
-    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/curobo.yaml
-    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#mobile_manipulation_right
+    robot: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
+    solver: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/curobo.yaml
+    profile: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#mobile_manipulation_right
   button:
-    robot: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
-    solver: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/lula.yaml#button
-    profile: svn://10.249.7.192/benchmark/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#right_arm_button
+    robot: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/robot.yaml
+    solver: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/solvers/lula.yaml#button
+    profile: /path/to/svn-working-copy/trunk/data/robots/G2/g2_crsb_swiftpicker/configs/profiles.yaml#right_arm_button
 ```
 
-Motions select these names with `solver_profile: right` or `button`. Files and
-inline objects use the same decoder. The Demo launcher resolves `demo://` and
-authorized SVN URIs, snapshots all three YAML layers into the materialized Run,
-and includes their content in the Run filename digest. Editing an asset cannot
-change a compiled selection. Direct Python callers can use
-`load_solver_assets()` and `compile_solver_assets()` from
-`fastsim_plugin_mission.robot_configuration`; top-level local file references
-must be absolute, while a robot file's URDF path may be relative to that file.
-Other launchers own URI resolution and must snapshot files before compilation.
-The decoder does not fetch assets or modify the URDF.
+Motions select these names with `solver_profile: right` or `button`. Mission
+loads these local files through its own solver decoder during plugin preparation;
+`fastsim run` needs no Demo preprocessing. Top-level references must be absolute
+local paths (replace the example working-copy root). The URDF path inside a robot
+file may be relative to that file, independently of the launch directory. Solver
+and profile fragments select a variant and a named profile respectively.
+
+File inputs and inline objects use the same decoder. Each decoded selection is
+detached from later YAML edits, but a new preparation reads the files again: Core
+Plan locks do not freeze these externally referenced YAML contents. Preserve the
+asset snapshot with reproducibility evidence. The decoder verifies `urdf_sha256`
+and does not fetch assets or modify the URDF. Unresolved `svn://` and `demo://`
+references are rejected. Callers that need an inline snapshot can use the public
+`load_solver_assets()` and `compile_solver_assets()` functions from
+`fastsim_plugin_mission.robot_configuration`.
 
 ## Three owners
 
@@ -121,7 +204,7 @@ native solver construction. There is no implicit deep merge or solver fallback.
 | Backend | Common costs | Limits | Frames and locks |
 | --- | --- | --- | --- |
 | cuRobo | `weight` supplies distance and null-space weights | Absolute per-joint velocity bounded by the URDF; absolute acceleration/jerk | Reduced model rooted at `base_link`, selected EE and relevant fixed coordinates; collision links must remain below that root |
-| Lula | No joint-cost API in this adapter | Per-joint velocity/acceleration/jerk | Generated description fixes excluded coordinates and their mimic followers; reference-base pose is converted to the native URDF root |
+| Lula | Shared weights in captured FK/IK profiles | Per-joint velocity/acceleration/jerk | Generated description fixes excluded coordinates and their mimic followers; reference-base pose is converted to the native URDF root |
 | FastSim Navigation | No articulated-joint-cost API | Mission applies the selected bounds through Ruckig after SE(2) path search | Requires x/y/yaw coordinates; the existing public navigation/control projection owns world poses |
 | WholeBody QP | Per-joint motion weight | Velocity bound; acceleration/jerk profiles are explicitly rejected | Full URDF model, EE, observed reference frame and held coordinates; continuous joints retain their native angle representation |
 
@@ -140,13 +223,14 @@ be mixed with the three asset inputs.
 ## Switching and preparation
 
 Inline assets also accept the runtime's recursively frozen mappings and tuples;
-loading detaches them without mutating the execution Plan. Each profile warms synthetic goals once in an empty world before loading and
-attesting the captured task world. Every selected profile prepares before Mission
-becomes ready and remains resident. Switching profiles uses their existing native
-instances under the robot's shared lock; active MPC prevents switching. Captured
-contexts remain profile-specific. Prepared v2 planners reject collision-capacity
-overflow instead of reallocating or rewarming. GPU memory must accommodate every
-selected profile, including its seeds and collision capacity.
+loading detaches them without mutating the execution Plan. Each robot/backend
+warms once in an empty world before loading and attesting the captured task world.
+Profiles retain configuration data only. Switching parameters invalidates the
+shared instance's prior contexts, including when switching back to an earlier
+profile. A fresh capture is required before planning. A running solve or QP
+execution prevents switching. Preparation and shutdown visit each instance once.
+Prepared v2 planners reject collision-capacity overflow. GPU memory covers one
+union model and one admitted set of solver buffers per robot/backend.
 
 Mission creates/prepares solvers in a retained worker and drains cancelled
 initialization before closing resources. Unused solvers are not allocated.
@@ -165,8 +249,11 @@ cuRobo velocity limits are materialized as absolute bounds in a public `Kinemati
 with unit native scale factors. This avoids repeated velocity scaling in the
 current native loader and configuration clones; the URDF remains unchanged.
 
-A planned mobile-base C0 capture must still satisfy the 0.002 SI/s
-stationary threshold. After a controller terminal receipt, residual settling
+A planned mobile-base C0 capture must still satisfy the 0.005 SI/s
+stationary threshold. A stationary G2 release diagnostic reported 0.00232 SI/s
+while base positions varied by less than 0.00000048 SI over 2.2 seconds.
+The threshold admits this velocity residual; independent C0/C1 position and geometry
+checks still reject actual drift. After a controller terminal receipt, residual settling
 may require another measured capture. Mission releases a moving C0 capture and
 waits for 50 ms of committed simulation progress through `scene.query` before
 retrying within its 16-retry capture budget. Cached reads cannot consume the budget
@@ -197,3 +284,29 @@ and optional `open_joints`. Both robot schema versions preserve these through
 profile compilation into `WholeBodyQPConfig.effectors`; placing them in the
 three-layer `solver.config` is rejected. The Motion references preset names,
 while panel-relative annotations remain in its existing Pose channel.
+
+
+For physical wholebody QP execution, declare `reference_link` in the robot asset (v1 or v2). Mission retains it for capture/model alignment and the 1 m obstacle window. It is distinct from the profile chain base and never enters the QP backend config. Missing or unknown links are rejected.
+
+
+cuRobo also reads the optional `robot.reference_link` through Mission. Mission
+resolves its measured physical pose and supplies only `world_filter_root` to the
+planning context; neither `CuroboConfig` nor `ArmPlanningContext` accepts a physical
+link name. Move any old `solver.config.world_filter_link` into the robot asset as
+`reference_link`. The existing numerical radius and root-centred behavior when
+no reference is declared remain unchanged. A declared reference with no measured
+physical pose is rejected; a reconstructed virtual root cannot substitute for it.
+
+### Captured attachment anchors
+
+An attachment EE can be a physical link or a declared robot TCP frame. Mission uses the anchor world pose from the same planning capture, preserving the TCP offset and orientation when converting payload geometry and checking solver alignment. Missing or ambiguous frames, foreign link ownership, and missing world transforms are rejected. Physical attachment and cuRobo payload selection remain separate operations.
+
+Target transform chains such as `from_object: mug, to_link: right_gripper_center` also include the captured physical-parent-to-TCP transform. The physical attachment relation alone maps to its rigid parent, not to an offset TCP.
+
+## Captured stationary base holds
+
+A frozen base holds its captured physical x/y/yaw pose, represented as zero in the
+rebased solver frame. Its measured velocity may be up to 0.005 SI/s, the same
+stationary bound used for a planned base. Revalidation rejects more than 0.001 SI
+of base position drift from that capture. Other locked-joint bounds and collision
+checks are unchanged. No base motion is added to satisfy these checks.

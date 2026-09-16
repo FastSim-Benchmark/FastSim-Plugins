@@ -6,10 +6,10 @@ from threading import Event, get_ident
 import pytest
 from fastsim.plan import freeze
 from fastsim_plugin_mission_test_support.graphs import serial_task
+from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
 from fastsim_plugin_mission.behavior import admit_behavior_task
-from fastsim_plugin_mission.factory import plugin_factory
 from fastsim_plugin_mission.task.result import Ok
 from fastsim_plugin_mission.task.unisolver import Ok as SolverOk
 from tests.plugin.test_fastsim_contract import _action, _binding
@@ -43,7 +43,7 @@ def test_solver_preparation_runs_off_loop_and_drains_before_cancel_cleanup(monke
 
         class Sessions:
             @staticmethod
-            def create(specs, *, backend_registry):
+            def create(specs, *, backend_registry, fixed_models):
                 assert get_ident() != loop_thread
                 return SolverOk(session)
 

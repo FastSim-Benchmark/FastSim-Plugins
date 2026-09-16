@@ -37,7 +37,6 @@ class EffectorPreset:
 class WholeBodyQPConfig:
     urdf_path: str
     tool_frame: str
-    reference_link: str
     dt: float = 0.02
     safe_distance: float = 0.02
     activation_distance: float = 0.12
@@ -54,8 +53,14 @@ class WholeBodyQPConfig:
     effectors: Mapping[str, EffectorPreset] = field(default_factory=dict)
     geometry_backend: str = "cpu"
     geometry_device: str | None = None
+    tool_frames: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        tools = tuple(self.tool_frames)
+        if tools and (self.tool_frame not in tools or len(set(tools)) != len(tools)
+                      or any(not isinstance(frame, str) or not frame or frame != frame.strip() for frame in tools)):
+            raise ValueError("tool_frames must contain unique exact frames including the default EE")
+        object.__setattr__(self, "tool_frames", tools)
         if self.geometry_backend not in ("cpu", "cuda"):
             raise ValueError("geometry_backend must be cpu or cuda")
         if self.geometry_device is not None and (
@@ -64,7 +69,7 @@ class WholeBodyQPConfig:
             or re.fullmatch(r"cuda(?::[0-9]+)?", self.geometry_device) is None
         ):
             raise ValueError("geometry_device requires backend=cuda and cuda or cuda:N")
-        for name in ("urdf_path", "tool_frame", "reference_link"):
+        for name in ("urdf_path", "tool_frame"):
             if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
                 raise ValueError(f"{name} must be a nonempty string")
         for name in (
@@ -89,8 +94,6 @@ class WholeBodyQPConfig:
             if not isinstance(name, str) or not name.strip():
                 raise ValueError("effector preset name must be nonempty")
             effectors[name] = value if isinstance(value, EffectorPreset) else EffectorPreset(**value)
-            if set(effectors[name].open_joints) - set(self.held_joints):
-                raise ValueError("effector open_joints must belong to held_joints")
         object.__setattr__(self, "effectors", MappingProxyType(effectors))
         prefs: dict[str, Mapping[str, float]] = {}
         for name, values in self.joint_motion.items():

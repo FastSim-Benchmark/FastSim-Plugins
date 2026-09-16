@@ -19,20 +19,20 @@ class CuroboConfig:
     warmup_graph: bool = True
     seed: int = 0
     ik_num_seeds: int = 32
+    max_goalset: int = 256
     motion_plan_max_attempts: int = 30
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 4096, "mesh": 4096})
     attached_object_sphere_budget: int = 16
     attached_object_sphere_radius: float | None = None
     locked_joints: Mapping[str, float] = field(default_factory=dict)
     joint_velocity_limits: Mapping[str, float] = field(default_factory=dict)
-    collision_exclusion_objects: tuple[str, ...] | list[str] = ()
     world_filter_radius: float | None = 4.0
-    world_filter_link: str | None = None
     mpc_use_mppi: bool = False
     mpc_use_lbfgs: bool = True
     mpc_collision_activation_distance: float = 0.001
     mpc_step_max_attempts: int = 2
     publish_model_descriptor: bool = False
+    physical_hold_positions: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.robot_config, (str, Path, Mapping)):
@@ -55,11 +55,8 @@ class CuroboConfig:
             if not math.isfinite(radius) or radius < 0.0:
                 raise ValueError("world_filter_radius must be finite and non-negative")
             object.__setattr__(self, "world_filter_radius", radius)
-        if self.world_filter_link is not None:
-            if type(self.world_filter_link) is not str:
-                raise TypeError("world_filter_link must be a string or None")
-            if not self.world_filter_link or self.world_filter_link != self.world_filter_link.strip():
-                raise ValueError("world_filter_link must be a non-empty exact link name")
+        if type(self.max_goalset) is not int or not 1 <= self.max_goalset <= 256:
+            raise ValueError("max_goalset must be an integer in [1, 256]")
         for name in ("ik_num_seeds", "motion_plan_max_attempts", "mpc_step_max_attempts"):
             value = int(getattr(self, name))
             if value < 1:
@@ -79,16 +76,15 @@ class CuroboConfig:
         locked = {str(name): float(value) for name, value in self.locked_joints.items()}
         if any(not name or not math.isfinite(value) for name, value in locked.items()):
             raise ValueError("locked_joints requires non-empty names and finite values")
-        exclusions = tuple(self.collision_exclusion_objects)
-        if any(type(alias) is not str or not alias or alias != alias.strip() for alias in exclusions):
-            raise ValueError("collision_exclusion_objects requires non-empty exact aliases")
-        if len(set(exclusions)) != len(exclusions):
-            raise ValueError("collision_exclusion_objects requires unique aliases")
+        physical = dict(self.physical_hold_positions)
+        if any(type(n) is not str or not n or n != n.strip() or isinstance(v, bool)
+               or not isinstance(v, (int, float)) or not math.isfinite(v) for n, v in physical.items()):
+            raise ValueError("physical_hold_positions requires named finite SI positions")
+        object.__setattr__(self, "physical_hold_positions", {n: float(v) for n, v in physical.items()})
         cache = {str(name): int(value) for name, value in self.collision_cache.items()}
         if any(not name or value < 0 for name, value in cache.items()):
             raise ValueError("collision_cache values must be non-negative")
         object.__setattr__(self, "locked_joints", locked)
-        object.__setattr__(self, "collision_exclusion_objects", exclusions)
         object.__setattr__(self, "collision_cache", cache)
         velocities = dict(self.joint_velocity_limits)
         if any(not isinstance(n, str) or not n or isinstance(v, bool) or not isinstance(v, (float, int))

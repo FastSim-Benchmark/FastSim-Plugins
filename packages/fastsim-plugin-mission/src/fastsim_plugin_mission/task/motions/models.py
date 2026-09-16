@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TypeAlias
@@ -15,7 +15,9 @@ from fastsim_plugin_mission.task.effects import (
     FluidFillEffect,
     VisualFillEffect,
 )
+from fastsim_plugin_mission.task.goals import JointGoalSet, PlanarGoalSet, PlanarPose, finite
 from fastsim_plugin_mission.task.motions.axis_hold import AxisHold
+from fastsim_plugin_mission.task.motions.constraints import MotionConstraints, validate_constraints
 from fastsim_plugin_mission.task.pose.models import PoseTarget
 
 
@@ -72,36 +74,25 @@ def _validate_attachment_fields(
         raise ValueError(f"{label} detach must not declare link")
 
 
-@dataclass(frozen=True, slots=True)
-class NavigationPose:
-    """A required planar base target in meters and radians."""
-
-    x: float
-    y: float
-    yaw: float
-
-    def __post_init__(self) -> None:
-        for name, value in (("x", self.x), ("y", self.y), ("yaw", self.yaw)):
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise TypeError(f"navigation pose {name} must be numeric")
-            number = float(value)
-            if not math.isfinite(number):
-                raise ValueError(f"navigation pose {name} must be finite")
-            object.__setattr__(self, name, number)
+NavigationPose = PlanarPose
 
 
 @dataclass(frozen=True, slots=True)
 class PoseMotion:
     name: str
     kind: MotionKind
-    arm: str
+    robot: str
     target: PoseTarget
+    ee: str = field(kw_only=True)
     solver_profile: str | None = None
     hold_axis: AxisHold | None = None
     grasp_object: str | None = None
     allow_boundary_collision: str = "none"
 
+    constraints: MotionConstraints | None = field(default=None, kw_only=True)
+
     def __post_init__(self) -> None:
+        validate_constraints(self.constraints, self.solver_profile)
         _validate_boundary_collision(self.allow_boundary_collision, self.solver_profile)
         if self.hold_axis is not None:
             if not isinstance(self.hold_axis, AxisHold):
@@ -111,7 +102,8 @@ class PoseMotion:
         _validate_name(self.name, "PoseMotion name")
         if self.kind is not MotionKind.POSE:
             raise ValueError("PoseMotion kind must be 'pose'")
-        _validate_name(self.arm, "PoseMotion arm")
+        _validate_name(self.robot, "PoseMotion robot")
+        _validate_name(self.ee, "PoseMotion ee")
         if not isinstance(self.target, PoseTarget):
             raise TypeError("PoseMotion target must be a PoseTarget")
         if self.grasp_object is not None:
@@ -126,13 +118,23 @@ class PoseMotion:
 class JointMotion:
     name: str
     kind: MotionKind
-    arm: str
+    robot: str
     joints: Mapping[str, float]
     solver_profile: str | None = None
     hold_axis: AxisHold | None = None
     allow_boundary_collision: str = "none"
 
+    goalset: JointGoalSet | None = None
+    free_joints: tuple[str, ...] = ()
+    unspecified_joints: str = "hold_current"
+    tolerance: float = 1.0e-5
+    max_initial_penetration: float = 0.002
+    contact_scope: str = "robot"
+
+    constraints: MotionConstraints | None = field(default=None, kw_only=True)
+
     def __post_init__(self) -> None:
+        validate_constraints(self.constraints, self.solver_profile)
         _validate_boundary_collision(self.allow_boundary_collision, self.solver_profile)
         if self.hold_axis is not None:
             if not isinstance(self.hold_axis, AxisHold):
@@ -141,11 +143,45 @@ class JointMotion:
                 raise ValueError("hold_axis requires a curobo solver_profile")
         _validate_name(self.name, "JointMotion name")
         if self.kind is not MotionKind.JOINTS:
-            raise ValueError("JointMotion kind must be 'joints'")
-        _validate_name(self.arm, "JointMotion arm")
-        object.__setattr__(self, "joints", _freeze_joints(self.joints))
+            raise ValueError("JointMotion kind must be joints")
+        _validate_name(self.robot, "JointMotion robot")
+        object.__setattr__(
+            self,
+            "joints",
+            MappingProxyType({})
+            if self.goalset is not None and isinstance(self.joints, Mapping) and not self.joints
+            else _freeze_joints(self.joints),
+        )
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "JointMotion solver_profile")
+
+        from fastsim_plugin_mission.task.motions.joint_policy import validate_joint_policy
+        validate_joint_policy(self.free_joints, self.unspecified_joints)
+        if set(self.joints) & set(self.free_joints):
+            raise ValueError("joint targets and free_joints must be disjoint")
+        if finite(self.tolerance, "joint tolerance") <= 0:
+            raise ValueError("joint tolerance must be positive")
+        if finite(self.max_initial_penetration, "max_initial_penetration") <= 0:
+            raise ValueError("max_initial_penetration must be positive")
+        if self.contact_scope not in {"robot", "attached_object"}:
+            raise ValueError("contact_scope must be robot or attached_object")
+        if self.requires_goalset_planning and self.solver_profile is None:
+            raise ValueError("joint goalset and planning constraints require a solver profile")
+        if self.requires_goalset_planning and self.allow_boundary_collision not in {"none", "start"}:
+            raise ValueError("joint goalset planning supports only none/start boundary contact")
+        if self.goalset is not None:
+            if not isinstance(self.goalset, JointGoalSet) or self.solver_profile is None:
+                raise ValueError("joint goalset requires goalset parameters and a solver profile")
+            if self.allow_boundary_collision not in {"none", "start"}:
+                raise ValueError("joint goalset supports only none/start boundary contact")
+            names = set(self.goalset.samples) | (set(self.goalset.candidates[0]) if self.goalset.candidates else set())
+            if names & (set(self.joints) | set(self.free_joints)):
+                raise ValueError("joint targets, goalset and free joints must be disjoint")
+
+    @property
+    def requires_goalset_planning(self) -> bool:
+        return (self.goalset is not None or self.tolerance != 1.0e-5
+                or self.max_initial_penetration != 0.002 or self.contact_scope != "robot")
 
 
 def _validate_boundary_collision(value: str, solver_profile: str | None) -> None:
@@ -160,16 +196,32 @@ class NavigationMotion:
     name: str
     kind: MotionKind
     pose: NavigationPose
+    robot: str = field(kw_only=True)
     solver_profile: str | None = None
+    free_joints: tuple[str, ...] = ()
+    unspecified_joints: str = "hold_current"
+    goalset: PlanarGoalSet | None = None
+
+    constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        validate_constraints(self.constraints, self.solver_profile)
+        from .joint_policy import validate_joint_policy
+        validate_joint_policy(self.free_joints, self.unspecified_joints)
         _validate_name(self.name, "NavigationMotion name")
+        _validate_name(self.robot, "NavigationMotion robot")
         if self.kind is not MotionKind.NAVIGATION:
             raise ValueError("NavigationMotion kind must be 'navigation'")
         if not isinstance(self.pose, NavigationPose):
             raise TypeError("NavigationMotion pose must be a NavigationPose")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "NavigationMotion solver_profile")
+        if self.goalset is not None and (not isinstance(self.goalset, PlanarGoalSet) or self.solver_profile is None):
+            raise ValueError("navigation goalset requires a planar goalset and solver profile")
+
+    @property
+    def goals(self) -> tuple[PlanarPose, ...]:
+        return self.goalset.values() if self.goalset is not None else (self.pose,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,9 +231,11 @@ class FluidMotion:
     name: str
     kind: MotionKind
     effect: FluidFillEffect
+    robot: str = field(kw_only=True)
 
     def __post_init__(self) -> None:
         _validate_name(self.name, "FluidMotion name")
+        _validate_name(self.robot, "FluidMotion robot")
         if self.kind is not MotionKind.FLUID:
             raise ValueError("FluidMotion kind must be 'fluid'")
         if type(self.effect) not in {ConfiguredFluidEffect, VisualFillEffect}:
@@ -199,7 +253,7 @@ class PhysicalAttachmentMotion:
 
     name: str
     kind: MotionKind
-    arm: str
+    robot: str
     operation: AttachmentOperation
     object: str
     link: str | None = None
@@ -208,7 +262,7 @@ class PhysicalAttachmentMotion:
         _validate_name(self.name, "PhysicalAttachmentMotion name")
         if self.kind is not MotionKind.PHYSICAL_ATTACHMENT:
             raise ValueError("PhysicalAttachmentMotion kind must be 'physical_attachment'")
-        _validate_name(self.arm, "PhysicalAttachmentMotion arm")
+        _validate_name(self.robot, "PhysicalAttachmentMotion robot")
         _validate_attachment_fields(
             self.operation,
             self.object,
@@ -226,9 +280,11 @@ class CuroboAttachmentMotion:
     solver_profile: str
     operation: AttachmentOperation
     object: str
+    robot: str = field(kw_only=True)
 
     def __post_init__(self) -> None:
         _validate_name(self.name, "CuroboAttachmentMotion name")
+        _validate_name(self.robot, "CuroboAttachmentMotion robot")
         if self.kind is not MotionKind.CUROBO_ATTACHMENT:
             raise ValueError("CuroboAttachmentMotion kind must be 'curobo_attachment'")
         _validate_name(self.solver_profile, "CuroboAttachmentMotion solver_profile")
@@ -291,24 +347,33 @@ class DoorHandoff:
 class RevoluteDoorMotion:
     """Track an established door grasp with one QP and measured completion.
 
-    ``arm`` selects the whole-body control group. The initial EE position supplies
+    ``ee`` selects the constrained tool frame. The initial EE position supplies
     the door-relative reference; geometry selects only the permitted contact pairs.
     No physical attachment or door actuator command is created.
     """
 
     name: str
     kind: MotionKind
-    arm: str
+    robot: str
     solver_profile: str
     door: RevoluteDoorTarget
     contact: DoorContact
+    ee: str = field(kw_only=True)
     secondary_ee: PoseTarget | None = None
+    secondary_frame: str | None = field(default=None, kw_only=True)
     handoff: DoorHandoff | None = None
+    free_joints: tuple[str, ...] = ()
+    unspecified_joints: str = "hold_current"
+
+    constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
+        validate_constraints(self.constraints, self.solver_profile)
+        from .joint_policy import validate_joint_policy
+        validate_joint_policy(self.free_joints, self.unspecified_joints)
         if self.kind is not MotionKind.REVOLUTE_DOOR:
             raise ValueError("RevoluteDoorMotion kind must be 'revolute_door'")
-        for name in ("name", "arm", "solver_profile"):
+        for name in ("name", "robot", "solver_profile", "ee"):
             _validate_name(getattr(self, name), name)
         for name, expected in (
             ("door", RevoluteDoorTarget), ("contact", DoorContact),
@@ -317,6 +382,12 @@ class RevoluteDoorMotion:
                 raise TypeError(f"{name} must be a {expected.__name__}")
         if self.secondary_ee is not None and not isinstance(self.secondary_ee, PoseTarget):
             raise TypeError("secondary_ee must be a PoseTarget")
+        if (self.secondary_ee is None) != (self.secondary_frame is None):
+            raise ValueError("secondary_ee requires an explicit EE frame and target")
+        if self.secondary_frame is not None:
+            _validate_name(self.secondary_frame, "secondary EE frame")
+            if self.secondary_frame == self.ee:
+                raise ValueError("primary and secondary EE frames must differ")
         if self.handoff is not None:
             from fastsim_plugin_mission.task.pose.models import PoseFrame
             if not isinstance(self.handoff, DoorHandoff):

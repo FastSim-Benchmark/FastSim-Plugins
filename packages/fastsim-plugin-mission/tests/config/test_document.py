@@ -52,7 +52,7 @@ def minimal_document() -> dict[str, object]:
                 "name": "move_once",
                 "type": "move",
                 "robot": "robot",
-                "motions": {"move": {"kind": "pose"}},
+                "motions": {"move": {"ee": "ee", "robot": "robot", "kind": "pose"}},
             }
         ],
     }

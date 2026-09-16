@@ -7,12 +7,14 @@ import pytest
 
 from fastsim_plugin_mission.task.unisolver.arm import ArmSolverModelDescriptorProvider
 from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
+from fastsim_plugin_mission.task.unisolver.backends.curobo.backend import CuroboWorkspace
 from fastsim_plugin_mission.task.unisolver.backends.curobo.bindings import CuroboBindings
 from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
     alignment_source_from_model_descriptor,
 )
 from fastsim_plugin_mission.task.unisolver.core import (
     CollisionPolicy,
+    Err,
     FrameId,
     Ok,
     RobotRootState,
@@ -342,9 +344,10 @@ def test_runtime_locked_joint_values_reject_layout_changes_and_active_mpc() -> N
         backend.apply_locked_joint_positions((("locked_joint", -0.4),))
 
 
-@pytest.mark.parametrize("mode", ["success", "layout_changed", "native_failed"])
+@pytest.mark.parametrize("mode", ["success", "layout_changed", "native_failed", "seed_failed", "cleanup_failed"])
 def test_v2_locked_joint_update_preserves_allocations_or_fails_closed(mode: str) -> None:
     calls = []
+    native_locks = [0.25]
 
     def parameters(*, changed=False):
         return SimpleNamespace(
@@ -362,26 +365,43 @@ def test_v2_locked_joint_update_preserves_allocations_or_fails_closed(mode: str)
 
     def update(candidate):
         calls.append("update")
+        native_locks[0] = -0.4
         if mode == "native_failed":
             raise RuntimeError("native copy failed")
+
+    def reset_seed():
+        calls.append("reset_seed")
+        if mode == "seed_failed":
+            raise RuntimeError("seed reset failed")
+
+    def reset_ik():
+        calls.append("reset_ik")
+        raise RuntimeError("old IK cleanup failed")
 
     motion = SimpleNamespace(
         kinematics=SimpleNamespace(
             tool_frames=["tool"], config=SimpleNamespace(kinematics_config=parameters()),
             update_kinematics_config=update,
         ),
-        reset_seed=lambda: calls.append("reset_seed"),
+        reset_seed=reset_seed,
         destroy=lambda: calls.append("destroy"),
     )
     backend = CuroboBackend(
         CuroboConfig(robot_config=_locked_robot_config(), device="cpu", publish_model_descriptor=True),
         model_bindings_loader=_model_bindings,
     )
+    workspace = CuroboWorkspace()
+    backend.bind_workspace(workspace)
     backend._motion_bindings = replace(
         _motion_bindings(), motion_planner_cls=object, kinematics_config_cls=Config,
         device_config_cls=FakeDeviceConfig,
     )
     backend._motion = motion
+    backend._motion_warmup_completed = True
+    if mode == "cleanup_failed":
+        backend._ik = SimpleNamespace(reset=reset_ik, destroy=lambda: calls.append("destroy_ik"))
+    session = UniSolverSession((SolverSpec("arm", "curobo", SolverRole.ARM, backend.config),), {"arm": backend})
+    assert session.prepare() == Ok(None)
     original_model = backend._native_robot_model
     try:
         if mode == "success":
@@ -392,14 +412,71 @@ def test_v2_locked_joint_update_preserves_allocations_or_fails_closed(mode: str)
             assert calls == ["update", "reset_seed"]
         else:
             error = ConfigurationError if mode == "layout_changed" else RuntimeError
-            with pytest.raises(error, match=r"native planner layout|native copy failed"):
+            message = r"native planner layout|native copy failed|seed reset failed|old IK cleanup"
+            with pytest.raises(error, match=message):
                 backend.apply_locked_joint_positions((("locked_joint", -0.4),))
-            assert backend._native_robot_model is original_model
-            assert backend.locked_joint_positions == (("locked_joint", 0.25),)
-            assert calls == ([] if mode == "layout_changed" else ["update", "destroy"])
-            assert backend._motion is (motion if mode == "layout_changed" else None)
+            if mode == "layout_changed":
+                assert backend._native_robot_model is original_model
+                assert backend.locked_joint_positions == (("locked_joint", 0.25),)
+                assert native_locks == [0.25]
+                assert calls == []
+                assert backend._motion is motion
+                assert not backend.apply_locked_joint_positions((("locked_joint", 0.25),))
+            else:
+                assert native_locks == [-0.4]
+                assert backend._closed
+                assert backend._motion is backend._ik is backend._mpc is None
+                assert backend._native_robot_model is None
+                assert workspace.owner is None
+                assert backend.arm_planning_context is None
+                assert not backend._motion_warmup_completed
+                assert calls.count("destroy") == 1
+                if mode == "cleanup_failed":
+                    assert calls == ["update", "reset_seed", "reset_ik", "destroy_ik", "destroy"]
+                for operation in (
+                    lambda: backend.locked_joint_positions,
+                    lambda: backend.arm_model_descriptor,
+                    lambda: backend.apply_locked_joint_positions((("locked_joint", 0.25),)),
+                    backend.prepare,
+                    lambda: backend._ensure_motion(
+                        None, RobotRootState.identity("robot", FrameId.world()), CollisionPolicy(),
+                    ),
+                ):
+                    with pytest.raises(RuntimeError, match="locked-joint update failed"):
+                        operation()
+                for result in (session.arm_model_descriptor("arm"), session.arm_locked_joint_positions("arm")):
+                    assert isinstance(result, Err)
+                    assert "locked-joint update failed" in result.error.message
     finally:
+        assert session.close() == Ok(None)
+
+
+def test_close_drains_all_resources_and_releases_workspace_even_when_cleanup_fails() -> None:
+    calls = []
+    backend = CuroboBackend(CuroboConfig(robot_config=_locked_robot_config(), device="cpu"))
+    workspace = CuroboWorkspace()
+    backend.bind_workspace(workspace)
+
+    def fail_mpc_close():
+        calls.append("session_close")
+        raise RuntimeError("active MPC cleanup failed")
+
+    def fail_motion_reset():
+        calls.append("motion_reset")
+        raise RuntimeError("motion reset failed")
+
+    backend._active_mpc_session = SimpleNamespace(close=fail_mpc_close)
+    backend._mpc = SimpleNamespace(destroy=lambda: calls.append("mpc_destroy"))
+    backend._motion = SimpleNamespace(reset=fail_motion_reset, destroy=lambda: calls.append("motion_destroy"))
+    backend._ik = SimpleNamespace(destroy=lambda: calls.append("ik_destroy"))
+    with pytest.raises(RuntimeError, match="active MPC cleanup failed") as failure:
         backend.close()
+    assert any("motion reset failed" in note for note in failure.value.__notes__)
+    assert calls == ["session_close", "mpc_destroy", "motion_reset", "motion_destroy", "ik_destroy"]
+    assert backend._closed and workspace.owner is None
+    assert backend._active_mpc_session is backend._mpc is backend._motion is backend._ik is None
+    backend.close()
+    assert len(calls) == 5
 
 
 def test_descriptor_digest_is_deterministic_and_binds_native_model_facts() -> None:
