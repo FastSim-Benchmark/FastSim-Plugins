@@ -48,9 +48,9 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
-| `fastsim-plugin-mission` | `0.1.20` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
+| `fastsim-plugin-mission` | `0.1.21` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
 | `fastsim-recording-format` | `0.3.3` | 结构完整性、类型化媒体读取与 checkpoint 分支投影的后端无关 `.fsr` 容器 |
-| `fastsim-plugin-record` | `0.3.11` | 有序数值、相机、液体、生命周期和 checkpoint 事件采集及异步 `.fsr` 持久化 |
+| `fastsim-plugin-record` | `0.3.13` | 有序数值、相机、液体、生命周期和 checkpoint 事件采集及异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.17` | 无 SDK 数据读取，以及 checkpoint 重试后的连续最终分支回放 |
 | `fastsim-plugin-server` | `0.8.4` | 异步 HTTP、WebSocket、可选 WebRTC、公开 Kinematics、柔性体状态与可视化接口 |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | 按需启用的 Watch、断点、实体检查、生命周期控制和场景相机截图 |

@@ -50,9 +50,9 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
 | `fastsim-plugin-teleop` | `0.2.8` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
 | `fastsim-control-source-conformance` | `0.1.8` | Installed-distribution conformance helpers for the current Core contract |
-| `fastsim-plugin-mission` | `0.1.20` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
+| `fastsim-plugin-mission` | `0.1.21` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
 | `fastsim-recording-format` | `0.3.3` | Structural integrity, typed media reads, and checkpoint branch projection for backend-neutral `.fsr` containers |
-| `fastsim-plugin-record` | `0.3.11` | Ordered numeric, camera, fluid, lifecycle, and checkpoint-event capture with asynchronous `.fsr` persistence |
+| `fastsim-plugin-record` | `0.3.13` | Ordered numeric, camera, fluid, lifecycle, and checkpoint-event capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.17` | SDK-free data access and continuous terminal-branch replay after checkpoint retries |
 | `fastsim-plugin-server` | `0.8.4` | Asynchronous HTTP, WebSocket, optional WebRTC, public kinematics, deformable state, and visualization interface |
 | `fastsim-plugin-interactive-debug` | `0.1.3` | Demand-activated watches, breakpoints, entity inspection, lifecycle control, and scene-camera screenshots |

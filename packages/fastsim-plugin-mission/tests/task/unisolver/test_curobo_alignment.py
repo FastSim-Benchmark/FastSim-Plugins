@@ -355,6 +355,34 @@ def test_symmetric_surface_metric_matches_across_neighboring_hash_cells() -> Non
     assert report.metrics.max_obstacle_vertex_error_m == pytest.approx(2.0e-6)
 
 
+@pytest.mark.parametrize("origin_m", (-0.010001, 0.009999))
+@pytest.mark.parametrize("offset_um", ((0, 0, 0), (300, 400, 0), (-300, 400, 0), (600, 600, 500), (600, 600, 600)))
+def test_surface_vertex_metric_crosses_signed_cells_with_euclidean_threshold(origin_m, offset_um) -> None:
+    sample = _sample()
+    vertices = (
+        (origin_m, origin_m, origin_m),
+        (origin_m + 0.01, origin_m, origin_m),
+        (origin_m, origin_m + 0.01, origin_m),
+    )
+    moved = tuple(tuple(value + delta * 1.0e-6 for value, delta in zip(point, offset_um, strict=True))
+                  for point in vertices)
+    source = WorldMeshProjection("counter/collision/0", MESH_DIGEST, vertices, ((0, 1, 2),))
+    loaded = WorldMeshProjection("counter/collision/0", MESH_DIGEST, moved, ((0, 1, 2),))
+    changed = replace(
+        sample,
+        simulation=replace(sample.simulation, obstacle_meshes=(source,)),
+        curobo=replace(sample.curobo, obstacle_meshes=(loaded,)),
+    )
+
+    report = evaluate_alignment(AlignmentBatch((changed,)))
+
+    distance = sum(value * value for value in offset_um) ** 0.5 * 1.0e-6
+    assert report.accepted is (distance <= 0.001)
+    assert report.metrics.max_obstacle_vertex_error_m == pytest.approx(
+        distance if distance <= 0.001 else 0.001001,
+    )
+
+
 def test_surface_vertex_metric_keeps_referenced_points_from_quantized_degenerate_triangle() -> None:
     sample = _sample()
     shared_vertices = ((2.0, 0.0, 0.0), (2.1, 0.0, 0.0), (2.0, 0.1, 0.0))

@@ -1429,32 +1429,29 @@ def _canonical_surface_vertex_error(
         target_lookup = set(target)
         buckets: dict[QuantizedPoint, list[QuantizedPoint]] = {}
         for point in target:
-            cell = cast(
-                QuantizedPoint,
-                tuple(value // limit_q for value in point),
-            )
+            x, y, z = point
+            cell = (x // limit_q, y // limit_q, z // limit_q)
             buckets.setdefault(cell, []).append(point)
         maximum_squared = 0
         for point in source:
             if point in target_lookup:
                 continue
-            cell = cast(
-                QuantizedPoint,
-                tuple(value // limit_q for value in point),
-            )
+            x, y, z = point
+            cell = (x // limit_q, y // limit_q, z // limit_q)
             nearest_squared: int | None = None
             candidate_count = 0
-            for offsets in product((-1, 0, 1), repeat=3):
-                neighbor = cast(
-                    QuantizedPoint,
-                    tuple(cell[axis] + offsets[axis] for axis in range(3)),
-                )
+            cell_x, cell_y, cell_z = cell
+            for offset_x, offset_y, offset_z in product((-1, 0, 1), repeat=3):
+                neighbor = (cell_x + offset_x, cell_y + offset_y, cell_z + offset_z)
                 candidates = buckets.get(neighbor, ())
                 candidate_count += len(candidates)
                 if candidate_count > _MAX_SURFACE_POINT_CANDIDATES:
                     return (limit_q + 1) / _SURFACE_QUANTIZATION_PER_M
                 for candidate in candidates:
-                    squared = sum((point[axis] - candidate[axis]) ** 2 for axis in range(3))
+                    delta_x = x - candidate[0]
+                    delta_y = y - candidate[1]
+                    delta_z = z - candidate[2]
+                    squared = delta_x * delta_x + delta_y * delta_y + delta_z * delta_z
                     if nearest_squared is None or squared < nearest_squared:
                         nearest_squared = squared
             if nearest_squared is None or nearest_squared > limit_q * limit_q:

@@ -20,7 +20,7 @@ from fastsim.api.geometry import (
     InlineBox,
 )
 from fastsim.api.scene import Pose
-from fastsim.runtime import RecordedRenderStateEnvelope, RigidRenderState
+from fastsim.runtime import GeometryRenderState, RecordedRenderStateEnvelope, RigidRenderState
 
 from fastsim_plugin_record.geometry import SCENE_GEOMETRY_INDEX_ASSET_ID, capture_geometry_assets
 from fastsim_plugin_record.model import RenderStateCapture
@@ -227,6 +227,7 @@ def _render_envelope(sequence: int, sim_time_s: float, *, generation: int = 1) -
         ),
         particle_fluids=(),
         estimated_size_bytes=1024,
+        geometry_states=(GeometryRenderState("geometry.box", (sim_time_s, 0., 0.), (0., 0., 0., 1.)),),
     )
 
 
@@ -251,9 +252,9 @@ def test_geometry_capture_writes_one_index_asset_and_dynamic_transform_query() -
 
 def test_render_state_translator_respects_independent_geometry_rate_and_generation() -> None:
     service = _TransformGeometryService()
-    query = object()
     translator = RenderStateTranslator(
-        service, query, render_state_enabled=True, render_state_rate_hz=30.0,
+        geometry_ids=("geometry.box",), world_frame_id="world",
+        render_state_enabled=True, render_state_rate_hz=30.0,
         geometry_enabled=True, geometry_rate_hz=5.0,
     )
 
@@ -274,7 +275,7 @@ def test_render_state_translator_respects_independent_geometry_rate_and_generati
         captures.append(capture.geometry_transforms)
 
     assert [capture is not None for capture in captures] == [True, False, True, True, True]
-    assert service.calls == [query, query, query, query]
+    assert service.calls == []
 
 
 def test_mesh_geometry_is_bounded_compressed_and_referenced_by_the_index() -> None:

@@ -101,6 +101,7 @@ def _planning(
         generation=1,
         publication=SimpleNamespace(sim_tick=world_revision),
         scene_state=scene,
+        scene_catalog=JointScene(_Targets().descriptors).catalog(),
         frame_transforms=(
             SimpleNamespace(
                 target_frame="frame.world",
@@ -490,6 +491,7 @@ def test_world_capture_uses_live_joint_state_and_skips_direct_control_session(mo
             "mission.started",
             "mission.action.started",
             "mission.motion.started",
+            "mission.motion.time_parameterized",
             "mission.capture.completed",
             "mission.motion.postprocess.started",
             "mission.motion.postprocessed",
@@ -606,6 +608,8 @@ def test_capture_stale_once_recaptures_without_duplicate_evidence_or_events(monk
             "mission.started",
             "mission.action.started",
             "mission.motion.started",
+            "mission.motion.time_parameterized",
+            "mission.motion.time_parameterized",
             "mission.capture.completed",
             "mission.motion.postprocess.started",
             "mission.motion.postprocessed",
@@ -731,6 +735,7 @@ def test_capture_stale_retry_exhaustion_fails_without_capture_evidence_or_event(
             "mission.started",
             "mission.action.started",
             "mission.motion.started",
+            *(["mission.motion.time_parameterized"] * attempt_count),
             "mission.failed",
         ]
         await plugin.close()
@@ -1129,3 +1134,34 @@ def test_geometry_capture_cannot_be_enabled_without_world_capture() -> None:
                 }
             )
         )
+
+
+def test_effective_catalog_velocity_limits_stretch_captured_physical_motion(monkeypatch):
+    from dataclasses import replace
+
+    async def scenario():
+        planning = _planning("capture-speed-limit", (.4, .5), geometry=False)
+        catalog = planning.scene_catalog
+        planning.scene_catalog = replace(catalog, articulations=tuple(
+            replace(item, joints=tuple(replace(joint, max_velocity=.25) for joint in item.joints))
+            for item in catalog.articulations
+        ))
+        capture = _Capture(planning, (.4, .5))
+        client = _Client([capture], statuses=[PluginControlStatus.SUCCEEDED])
+        events = _Events()
+        monkeypatch.setattr(mission_module, "PluginClient", lambda _context: client)
+        binding = _binding(config=_config(geometry=False))
+        plugin = plugin_factory().create(binding)
+        await _run(plugin, PluginRuntimeContext(
+            "run-mission", "a" * 64, binding,
+            _services(_Scenario("run-mission", "a" * 64), "run-mission", "a" * 64, events=events),
+        ))
+        assert client.control_arguments[0][0] == 2.0
+        timing = [payload for topic, payload in events.events if topic == "mission.motion.time_parameterized"]
+        assert len(timing) == 1
+        assert timing[0]["requested_duration_s"] == .1
+        assert timing[0]["duration_s"] == 2.0
+        assert tuple(timing[0]["missing_velocity_limits"]) == ()
+        await plugin.close()
+
+    asyncio.run(scenario())

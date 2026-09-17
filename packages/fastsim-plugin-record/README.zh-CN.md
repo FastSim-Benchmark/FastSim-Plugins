@@ -1,5 +1,7 @@
 # FastSim Record
 
+后端集成尚待交付；部署前请检查[必须提供的公共契约](../../docs/backend-performance-contract.zh-CN.md)。
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `fastsim-plugin-record` 是 FastSim 的官方异步录制插件。它消费可移植的 Runtime、
@@ -12,7 +14,7 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.12` 将 Record 对齐到 FastSim Core `>=0.1.0a36,<0.2` 和
+`0.3.13` 将 Record 对齐到 FastSim Core `>=0.1.0a36,<0.2` 和
 `fastsim-recording-format[images]==0.3.3`，新增默认关闭的可选场景几何录制，并让 component schema 与当前 prepare
 能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
@@ -47,7 +49,7 @@ payload 摘要开销。`integrity: fast` 和 `integrity: strong` 仍作为显式
 `0.3.0` 新增有序的逐通道 Observation 捕获和原生 FSR 相机流。在每个标定时段内，RGB、
 内参、世界系平移和世界系四元数共享该时段对应的标定摘要，同时拥有各自的流内序号。
 描述符漂移、required 样本缺失或标定契约非法都会明确失败。组件目录保留所有历史
-Manifest 供旧 Lock 定位；新编译默认选择 `0.3.12`。
+Manifest 供旧 Lock 定位；新编译默认选择 `0.3.13`。
 
 标定状态按相机和 Runtime generation 分别维护。RGB 与外参可以在同一个 committed tick
 内前向引用新的摘要，但匹配的内参必须在下一 tick、reset barrier 或 terminal cut 之前
@@ -62,7 +64,7 @@ generation 到标定摘要和 profile 的对应关系。
 ```bash
 python -m pip install "fastsim>=0.1.0a36,<0.2" \
   "fastsim-recording-format[images]==0.3.3" \
-  "fastsim-plugin-record==0.3.12"
+  "fastsim-plugin-record==0.3.13"
 ```
 
 从源码安装：
@@ -126,7 +128,9 @@ plugins:
         geometry: {enabled: true, rate_hz: 30}
 ```
 
-Record 只通过公共 `scene.geometry@2` 读取几何。它优先录制 visual geometry；后端没有
+Record 通过公共 `scene.geometry@2` 读取初始目录、资源和位姿。在开发中的共同采集路径里，
+Record 将动态几何 ID 和频率交给 `render.state.capture`，写入线程不再查询实时规划状态。
+它优先录制 visual geometry；后端没有
 visual catalog 时才回退到 collision 或 planning geometry。网格资源会去重、分块并只保存
 一次，`rate_hz` 只控制动态和运动学几何的 Transform 采样；同时开启 `render_state` 时，
 两者的采样频率仍彼此独立。静态几何不会逐帧重复，材质不会
@@ -141,7 +145,10 @@ render-state 与 geometry 按各自的仿真时间频率独立采样。例如 re
 reset 仍须符合现有 FSR generation/时钟约束。
 
 现有 `render.state` payload 只携带本次到期的部分：只有 geometry 时 render 实体列表为空，
-只有 render 时不附带 geometry；geometry 保留查询结果自身的时间戳和 generation。
+只有 render 时不附带 geometry；geometry 与源 render 帧使用同一提交的 tick、时间戳和
+generation。FSR 的 `transform_revision` 使用源采集序号，独立于规划发布的修订号。
+应有的几何数据缺失时录制失败，不用稍后的场景查询补齐。此路径尚未发布，需要匹配的
+Core 共同采集 API；正式分发插件前需协调最低 Core 发布版本。
 两路均未到期时，required 流 `render.state.cadence` 使用现有 portable JSON codec，记录
 `fastsim-render-state-cadence/1`、`reason: not_due` 和原始回调身份/时间，以保持全局序号
 及 terminal cut 完整。这是调度记账，不表示新样本或数据丢失。两个输出流各有连续的流内

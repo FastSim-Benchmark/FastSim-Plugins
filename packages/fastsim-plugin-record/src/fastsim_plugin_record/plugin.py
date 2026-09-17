@@ -206,6 +206,10 @@ class RecordPlugin:
                 render_state_subscription = render_state.subscribe(
                     capacity=critical_config.max_items,
                     rate_hz=render_state_rate_hz,
+                    **({} if geometry_bundle is None else {
+                        "geometry_ids": geometry_bundle.geometry_ids,
+                        "geometry_rate_hz": config.streams.geometry.rate_hz,
+                    }),
                 )
                 self._subscriptions.append(render_state_subscription)
             observation_subscription = None
@@ -310,8 +314,8 @@ class RecordPlugin:
                         SOURCE_RENDER_STATE,
                         render_state_subscription,
                         RenderStateTranslator(
-                            geometry_service,
-                            None if geometry_bundle is None else geometry_bundle.transform_query,
+                            geometry_ids=None if geometry_bundle is None else geometry_bundle.geometry_ids,
+                            world_frame_id=None if geometry_bundle is None else geometry_bundle.world_frame_id,
                             render_state_enabled=config.streams.render_state.enabled,
                             render_state_rate_hz=config.streams.render_state.rate_hz,
                             geometry_enabled=config.streams.geometry.enabled,
@@ -322,6 +326,7 @@ class RecordPlugin:
                     )
                 )
             if observation_subscription is not None:
+                observation_translator: ObservationChannelTranslator | ObservationTranslator
                 if capture_plan.requires_channel_capture:
                     observation_translator = ObservationChannelTranslator(capture_plan)
                     self._observation_translator = observation_translator

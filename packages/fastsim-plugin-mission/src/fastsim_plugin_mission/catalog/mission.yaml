@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.20
+version: 0.1.21
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -22,7 +22,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.20
+      distribution_version: 0.1.21
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -157,6 +157,14 @@ config_schema:
             required: [before_node, path]
             additionalProperties: false
       required: [enabled]
+      additionalProperties: false
+    settling:
+      type: object
+      properties:
+        window_s: {type: number, exclusiveMinimum: 0}
+        linear_m: {type: number, exclusiveMinimum: 0}
+        angular_rad: {type: number, exclusiveMinimum: 0}
+        timeout_s: {type: number, exclusiveMinimum: 0}
       additionalProperties: false
     postprocess:
       type: object

@@ -325,6 +325,14 @@ class FakeSceneChecker:
     def load_world(self, world):
         self._world = world
 
+    def update_obstacle_poses(self, names, poses, env_idx=0):
+        assert env_idx == 0
+        objects = {name: spec for bucket in self._world.values() for name, spec in bucket.items()}
+        assert all(name in objects for name in names)
+        positions, quaternions = poses.position.tolist(), poses.quaternion.tolist()
+        for name, position, quaternion in zip(names, positions, quaternions, strict=True):
+            objects[name]["pose"] = [*position, *quaternion]
+
     def clear_cache(self):
         self.names.clear()
         self._world = {}
@@ -519,6 +527,57 @@ def v2_motion_bindings():
         motion_planner_cls=FakeV2MotionSolver,
         motion_planner_config_cls=FakeV2MotionConfig,
     )
+
+
+@pytest.mark.parametrize("native_v2", [False, True])
+@pytest.mark.parametrize("enable_graph", [False, True])
+@pytest.mark.parametrize("warmup_result", [None, True])
+def test_motion_warmup_preserves_native_api_and_runs_once(
+    native_v2: bool, enable_graph: bool, warmup_result: object,
+) -> None:
+    backend = CuroboBackend(
+        CuroboConfig(
+            robot_config=robot_config(),
+            warmup_graph=enable_graph,
+            warmup_js_trajopt=False,
+        ),
+    )
+    backend._motion_bindings = v2_motion_bindings() if native_v2 else motion_bindings()
+    calls: list[dict[str, object]] = []
+
+    def warmup(**kwargs: object) -> object:
+        calls.append(kwargs)
+        return warmup_result
+
+    solver = SimpleNamespace(warmup=warmup)
+    backend._warmup_motion(solver)
+    backend._warmup_motion(solver)
+
+    expected: dict[str, object] = {"enable_graph": enable_graph}
+    if native_v2:
+        expected["num_warmup_iterations"] = 1
+    else:
+        expected["warmup_js_trajopt"] = False
+    assert calls == [expected]
+    assert backend._motion_warmup_completed
+
+
+def test_v2_motion_false_warmup_destroys_unpublished_solver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(FakeV2MotionSolver, "warmup", lambda _self, **_kwargs: False)
+    backend = CuroboBackend(
+        CuroboConfig(robot_config=robot_config(), device="cpu", warmup=True),
+        motion_bindings_loader=v2_motion_bindings,
+    )
+
+    with pytest.raises(ConfigurationError, match="warmup failed"):
+        backend.prepare()
+
+    failed = FakeV2MotionSolver.instances[-1]
+    assert failed.reset_called and failed.destroy_called
+    assert backend._motion is None
+    assert not backend._motion_warmup_completed
 
 
 def _large_native_world(revision: int, *, mesh_count: int) -> CollisionWorld:

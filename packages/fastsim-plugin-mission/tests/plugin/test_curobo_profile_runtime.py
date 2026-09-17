@@ -6,6 +6,7 @@ import json
 import math
 from dataclasses import replace
 from pathlib import Path
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +21,7 @@ from fastsim.control import (
     WorldDependencyStamp,
 )
 from fastsim.plan import freeze
+from fastsim.plugins import PluginContractError
 from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
@@ -73,6 +75,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     WorldPose,
 )
 from fastsim_plugin_mission.task.unisolver.backends.curobo.capture import (
+    CuroboAttachmentSelection,
     CuroboCaptureProjection,
     RobotAlignmentSource,
 )
@@ -1129,6 +1132,109 @@ def test_curobo_attachment_motion_is_explicit_and_independent_of_physical_state(
             if topic == "mission.curobo_attachment.settled"
         ]
         assert [payload["operation"] for payload in settled] == ["attach", "detach"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", [AttachmentOperation.ATTACH, AttachmentOperation.DETACH])
+@pytest.mark.parametrize("stage", ["apply_arm_context", "capture_arm_alignment_facts"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+def test_curobo_attachment_context_keeps_loop_responsive_and_drains_before_cleanup(
+    monkeypatch, tmp_path, operation, stage, outcome,
+):
+    async def scenario():
+        plugin, target, lease, _service, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._attachment_entity_ids = {"mug": "objects.mug"}
+        if operation is AttachmentOperation.DETACH:
+            plugin._curobo_attachment_selections["left_curobo"] = CuroboAttachmentSelection("objects.mug")
+        original_selections = dict(plugin._curobo_attachment_selections)
+        loop = asyncio.get_running_loop()
+        loop_thread = get_ident()
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+        release = Event()
+        finished = Event()
+        original_stage = getattr(solver, stage)
+        original_close = lease.close
+
+        async def capture_projection(*_args, **_kwargs):
+            return _projection(solver.source)
+
+        def blocking_stage(*args):
+            assert get_ident() != loop_thread, "solver synchronization must run off the event loop"
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5.0), "test did not release solver synchronization"
+            try:
+                if outcome == "failure":
+                    return SolverErr(SimpleNamespace(message="attachment synchronization failed"))
+                return original_stage(*args)
+            finally:
+                finished.set()
+
+        def cancel_active(*, profile):
+            assert profile == "left_curobo"
+            assert get_ident() == loop_thread
+            cancelled.set()
+            return SolverOk(None)
+
+        async def close_after_worker():
+            assert finished.is_set(), "planning lease must outlive the retained solver worker"
+            await original_close()
+
+        monkeypatch.setattr(mission_module, "capture_curobo_projection", capture_projection)
+        monkeypatch.setattr(solver, stage, blocking_stage)
+        monkeypatch.setattr(solver, "cancel_active", cancel_active, raising=False)
+        monkeypatch.setattr(lease, "close", close_after_worker)
+        pending = asyncio.create_task(plugin._execute_curobo_attachment_motion(
+            action_name="change-curobo-payload",
+            motion=CuroboAttachmentMotion(
+                name="change", kind=MotionKind.CUROBO_ATTACHMENT,
+                solver_profile="left_curobo", operation=operation, object="mug", robot="robot",
+            ),
+            target=target, ordinal=4,
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2.0)
+            # A ready callback must run while the native worker is still blocked.
+            responsive = loop.create_future()
+            loop.call_soon(responsive.set_result, None)
+            await asyncio.wait_for(responsive, timeout=2.0)
+            assert not pending.done() and not lease.closed
+            assert plugin._curobo_attachment_selections == original_selections
+            assert not any(topic == "mission.curobo_attachment.settled" for topic, _ in plugin._events.events)
+            if outcome == "cancel":
+                pending.cancel()
+                await asyncio.wait_for(cancelled.wait(), timeout=2.0)
+                assert not pending.done() and not lease.closed
+            release.set()
+            if outcome == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(pending, timeout=2.0)
+            elif outcome == "failure":
+                with pytest.raises(PluginContractError, match="attachment synchronization failed"):
+                    await asyncio.wait_for(pending, timeout=2.0)
+            else:
+                await asyncio.wait_for(pending, timeout=2.0)
+            assert finished.is_set() and lease.closed
+            assert plugin._retained_thread_tasks == set()
+            settled = [payload for topic, payload in plugin._events.events
+                       if topic == "mission.curobo_attachment.settled"]
+            if outcome == "success":
+                assert [payload["operation"] for payload in settled] == [operation.value]
+                if operation is AttachmentOperation.ATTACH:
+                    assert plugin._curobo_attachment_selections["left_curobo"].object_entity_id == "objects.mug"
+                else:
+                    assert plugin._curobo_attachment_selections == {}
+                assert solver.calls[-2:] == ["apply_context", "capture_alignment_facts"]
+            else:
+                assert settled == []
+                assert plugin._curobo_attachment_selections == original_selections
+                if outcome == "failure" and stage == "apply_arm_context":
+                    assert solver.alignment_requests == []
+        finally:
+            release.set()
+            if not pending.done():
+                await asyncio.wait_for(pending, timeout=2.0)
 
     asyncio.run(scenario())
 

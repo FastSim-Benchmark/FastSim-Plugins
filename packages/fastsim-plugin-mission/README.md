@@ -1,9 +1,41 @@
 # FastSim Mission
 
+Backend integration is pending; see the [required public contracts](../../docs/backend-performance-contract.md) before deployment.
+
+Action settling is opt-in with `settling: {window_s: 0.2, linear_m: 0.0001, angular_rad: 0.0002, timeout_s: 60.0}`. Sequential Action Blueprints wait before the first Action and before reporting each Action complete. Committed entity and link world poses, including passive links and released objects, must remain within the displacement limits for the simulation-time window and at least three distinct samples. Existing observation tick notifications wake the wait; no scene delta stream is created. Cancellation closes the subscription; identity changes and wall-time timeout fail explicitly. All capability-visible scene poses participate. Concurrent/nonlinear Blueprints are rejected when enabled. Planning revalidation remains unchanged.
+
+Action settling requires the public `ScenePoseQueryService` capability. It reads
+fresh scoped entity/link poses through `pose_state()` without refreshing the full
+planning publication. Movement progress events identify up to five largest
+entity/link displacements and the total moving-pose count; completion reports
+pose reads, window resets and observed simulation duration. The same whole-scene
+coverage, three distinct samples and displacement thresholds remain required.
+
+Direct physical joint trajectories use the catalog's effective `max_velocity`
+limits for every joint type. Each linear segment keeps the authored duration as
+a lower bound and is stretched when needed. Missing limits preserve that authored
+duration and are explicitly listed in `mission.motion.time_parameterized`; no
+physical speed is guessed. This timing does not replace collision planning,
+controller completion or Action settling.
+
+cuRobo collision readback retains owned device copies of mesh points and indices
+and reuses validated CPU geometry only after exact comparison with all current
+device contents. In-place mesh edits still trigger a full read and validation;
+names, IDs, dimensions, enable flags and poses are checked on every snapshot.
+The cache is released with its solver. It trades additional device memory for
+fewer repeated downloads and Python geometry conversions.
+
+Loaded-mesh validation also reuses its result for the same deeply immutable CPU
+tuple trees after their first full validation. It keeps strong source references;
+fresh trees are fully checked, even when their values compare equal. This bounded
+CPU cache is cleared with the solver and does not replace live device comparison,
+metadata, pose or surface attestation. Eviction only causes validation to run again.
+
+
 Captured control failures retain the terminal control diagnostic message, when available,
 alongside the original failure code so rejected commands can be diagnosed.
 
-Mission 0.1.20 requires FastSim >=0.1.0a42. Unprofiled joint and navigation targets
+Mission 0.1.21 requires FastSim >=0.1.0a42. Unprofiled joint and navigation targets
 use `motion_contract="physical-joints"` through the existing captured-control
 transaction. Solver trajectories retain the default `tree-planned` contract and
 its closure locks. Selection depends on motion semantics, never joint names or
@@ -346,6 +378,12 @@ totals. Missing native fields are omitted, not reported as zero. These native
 fields are solver-result diagnostics, not additional Mission event fields.
 
 ## Profiled cuRobo arm alignment
+
+Arm planning and explicit cuRobo attachment changes apply the solver context and
+capture alignment facts in a retained worker thread, allowing event-loop heartbeats
+to continue. Cancellation requests solver cancellation and drains that worker
+before closing the planning lease. Attachment selection and the settled event
+are committed only after both synchronization steps succeed.
 
 Mission shares a bounded, in-memory cache of verified **local resource meshes**
 across cuRobo planning attempts and attachment Motions. Every capture still

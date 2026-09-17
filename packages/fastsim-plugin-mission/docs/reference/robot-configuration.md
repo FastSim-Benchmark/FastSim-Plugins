@@ -68,6 +68,58 @@ device/algorithm construction changes and runtime-profile MPC are rejected.
 Collision capacities are admitted before allocation. These checks never create
 a second planner to accommodate an incompatible selection.
 
+cuRobo v2 world synchronization requires the matching fork's public
+`SceneCollision.update_obstacle_poses(names, poses, env_idx=0)` API. Mission sends
+changed obstacle poses as one ordered `Pose` batch, retaining unchanged geometry,
+the loaded-scene readback checks, and one roadmap reset after an actual update.
+Missing batch support raises `ConfigurationError` before incremental world writes;
+an execution error discards the failed planner instead of retrying scalar updates.
+Legacy MotionGen keeps its existing independent world-update path. The native
+batch API, like its scalar counterpart, updates live collision storage; its CPU
+`scene_model` remains a geometry reference and is not the live-pose readback source.
+
+Loaded-scene validation owns a readback cache for each backend's native motion
+planner. Every read compares all current device mesh points and indices exactly
+against independent frozen copies. Only identical contents reuse validated CPU
+geometry; poses, dimensions, enable flags, names, slots and mesh identities are
+validated again. In-place mesh edits therefore remain observable. This trades
+additional device and CPU memory for fewer geometry downloads and conversions.
+Releasing, replacing or rejecting the motion planner clears this cache.
+
+`CuroboConfig.trajopt_optimizer_configs` optionally selects a nonempty sequence
+of cuRobo optimizer YAML names or paths, for example
+`["trajopt/lbfgs_bspline_trajopt.yml"]`. Entries must be unpadded `.yml`/`.yaml`
+strings; dictionaries and typed native config objects are not accepted. Mission
+freezes the sequence and passes a separate list to the existing public
+`MotionPlannerCfg.create` parameter. Relative names resolve under cuRobo's task
+config directory; absolute paths select external YAML files. Native YAML loading,
+inheritance and optimizer validation remain authoritative. The default `null`/`None`
+omits the argument entirely, retaining native defaults. Explicit configuration on
+an unsupported native factory or legacy MotionGen raises `ConfigurationError`;
+invalid native YAML never falls back to default settings. Changing optimizer
+iterations can change planning success and requires task-level validation; it
+does not disable trajectory, collision or execution checks.
+
+When warmup is enabled, Mission prepares each cuRobo v2 planner with one native
+warmup iteration over the configured full goalset capacity. This avoids repeated
+synthetic solves without reducing goalset or collision capacities. The graph-planner
+warmup option is preserved; CUDA Graph capture, when enabled separately, still runs
+its own internal warmup. Legacy cuRobo keeps its existing warmup arguments. Explicit
+warmup failure or exceptions still reject preparation and release the failed planner;
+real requests retain their planning and validation checks. Other request shapes may
+still initialize lazily, so compare first-request latency as well as preparation time.
+
+`CuroboConfig.trajopt_finetune_attempts` optionally selects the resident cuRobo v2
+planner's trajectory fine-tuning attempt budget. The default `null`/`None` omits the
+argument and retains the native defaults for each planning entry point. An explicit
+non-negative integer, including `0`, is passed once to `MotionPlannerCfg.create`;
+`0` disables additional fine-tuning attempts while retaining initial trajectory
+optimization and its feasibility/validity checks. This is a quality/latency tradeoff,
+not a change to physical limits or collision checking. Boolean, negative, and
+non-integer values are rejected. Explicit configuration requires the corresponding
+public native API; an older v2 API or legacy MotionGen raises `ConfigurationError`
+instead of ignoring the setting. Author it in the cuRobo solver asset's `config`.
+
 Lula retains one parsed kinematic model and one native trajectory generator over
 the union of coordinates. Captured IK selects active columns; inactive trajectory
 coordinates remain fixed and are verified before projection. QP retains one
@@ -123,7 +175,7 @@ The `/1` sections below document the supported legacy contract only. New SVN
 configuration uses the `/2` contract above.
 
 
-Mission 0.1.20 accepts three inputs for each named solver selection:
+Mission 0.1.21 accepts three inputs for each named solver selection:
 
 ```yaml
 solvers:

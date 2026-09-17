@@ -41,6 +41,93 @@ class CuroboSceneReadback:
 
 
 @dataclass(frozen=True, slots=True)
+class _MeshContent:
+    vertices: tuple[Vector3Readback, ...]
+    faces: tuple[TriangleReadback, ...]
+    dims: Vector3Readback
+
+
+@dataclass(frozen=True, slots=True)
+class _MeshBuffers:
+    name: str
+    mesh_id: int
+    slot_idx: int
+    points: Any
+    indices: Any
+
+
+class CuroboReadbackCache:
+    """Own exact device copies and validated CPU geometry for one solver.
+
+    Every lookup compares all current point/index values, including writes that
+    bypass cuRobo's mutation APIs. Metadata, poses and dimensions are never cached.
+    No live Warp storage is retained. Call ``clear`` when releasing the solver.
+    """
+
+    def __init__(self) -> None:
+        self._key: tuple[object, ...] = ()
+        self._packed: tuple[Any, ...] = ()
+        self._contents: tuple[_MeshContent, ...] = ()
+        self._pending: tuple[tuple[object, ...], tuple[Any, ...], tuple[_MeshContent, ...]] | None = None
+
+    def clear(self) -> None:
+        self._key = ()
+        self._packed = ()
+        self._contents = ()
+        self._pending = None
+
+    def freeze(self, buffers: list[_MeshBuffers], torch_module: Any, env_idx: int) -> tuple[_MeshContent, ...]:
+        self._pending = None
+        if not buffers:
+            self.clear()
+            return ()
+        groups: dict[tuple[object, object], list[Any]] = {}
+        locations: list[tuple[tuple[object, object], int, int, tuple[int, ...]]] = []
+        offsets: dict[tuple[object, object], int] = {}
+        key: list[object] = [env_idx]
+        for item in buffers:
+            key.append((item.name, item.mesh_id, item.slot_idx))
+            for value in (item.points, item.indices):
+                group = (value.dtype, value.device)
+                shape = tuple(value.shape)
+                count = int(value.numel())
+                start = offsets.get(group, 0)
+                offsets[group] = start + count
+                groups.setdefault(group, []).append(value.detach().reshape(-1))
+                locations.append((group, start, count, shape))
+                key.append((group, shape))
+        # cat always owns its output, even for a single input. These are exact
+        # frozen copies, not aliases of tensors modified by collision producers.
+        packed = tuple(torch_module.cat(values) for values in groups.values())
+        frozen_key = tuple(key)
+        if frozen_key == self._key and all(
+            torch_module.equal(current, previous)
+            for current, previous in zip(packed, self._packed, strict=True)
+        ):
+            return self._contents
+        cpu_groups = {group: _clone_cpu(value) for group, value in zip(groups, packed, strict=True)}
+        cpu_values = tuple(
+            cpu_groups[group].narrow(0, start, count).reshape(shape)
+            for group, start, count, shape in locations
+        )
+        contents = tuple(
+            _freeze_mesh_content(item.name, cpu_values[2 * index], cpu_values[2 * index + 1])
+            for index, item in enumerate(buffers)
+        )
+        # The reader commits only after all snapshot metadata also validates.
+        self._pending = (frozen_key, packed, contents)
+        return contents
+
+    def _commit(self) -> None:
+        if self._pending is not None:
+            self._key, self._packed, self._contents = self._pending
+            self._pending = None
+
+    def _discard_pending(self) -> None:
+        self._pending = None
+
+
+@dataclass(frozen=True, slots=True)
 class _CuboidLive:
     max_n: int
     num_envs: int
@@ -434,8 +521,11 @@ def _mesh_snapshots(
     env_idx: int,
     torch_module: Any,
     warp_module: Any,
+    cache: CuroboReadbackCache | None = None,
 ) -> tuple[CuroboMeshReadback, ...]:
     if store is None:
+        if cache is not None:
+            cache.clear()
         return ()
     to_torch = _attribute(warp_module, "to_torch", "warp")
     if not callable(to_torch):
@@ -445,7 +535,7 @@ def _mesh_snapshots(
         raise CuroboReadbackError("torch.is_tensor is unavailable")
 
     count = _active_count(store.count[env_idx], store.max_n, "mesh")
-    result: list[CuroboMeshReadback] = []
+    buffers: list[_MeshBuffers] = []
     for slot_idx in range(count):
         name = _name(store.names[env_idx][slot_idx], "mesh", slot_idx)
         if not _enabled(store.enable[env_idx, slot_idx], "mesh", name):
@@ -484,27 +574,27 @@ def _mesh_snapshots(
         if not bool(live_points.is_floating_point()) or bool(live_indices.is_floating_point()):
             raise CuroboReadbackError(f"loaded mesh {name!r} Warp BVH buffers have invalid dtypes")
 
-        # Warp exposes zero-copy aliases. Clone both buffers immediately after
-        # the device-wide synchronization so Mission never observes writable
-        # collision-kernel storage.
-        points = _clone_cpu(live_points)
-        indices = _clone_cpu(live_indices)
-        if points.ndim != 2 or tuple(int(item) for item in points.shape[1:]) != (3,) or points.shape[0] == 0:
+        if (
+            live_points.ndim != 2
+            or tuple(int(item) for item in live_points.shape[1:]) != (3,)
+            or live_points.shape[0] == 0
+        ):
             raise CuroboReadbackError(f"loaded mesh {name!r} has an invalid Warp points buffer")
-        if indices.ndim != 1 or indices.numel() == 0 or indices.numel() % 3 != 0:
+        if live_indices.ndim != 1 or live_indices.numel() == 0 or live_indices.numel() % 3 != 0:
             raise CuroboReadbackError(f"loaded mesh {name!r} has an invalid Warp indices buffer")
+        buffers.append(_MeshBuffers(name, slot_mesh_id, slot_idx, live_points, live_indices))
 
-        vertices = tuple((float(row[0]), float(row[1]), float(row[2])) for row in points.tolist())
-        if any(not all(math.isfinite(item) for item in vertex) for vertex in vertices):
-            raise CuroboReadbackError(f"loaded mesh {name!r} contains non-finite vertices")
-        flat_indices = tuple(int(item) for item in indices.tolist())
-        if min(flat_indices) < 0 or max(flat_indices) >= len(vertices):
-            raise CuroboReadbackError(f"loaded mesh {name!r} contains out-of-range triangle indices")
-        faces = tuple(
-            (flat_indices[index], flat_indices[index + 1], flat_indices[index + 2])
-            for index in range(0, len(flat_indices), 3)
+    contents = (
+        cache.freeze(buffers, torch_module, env_idx)
+        if cache is not None
+        else tuple(
+            _freeze_mesh_content(item.name, _clone_cpu(item.points), _clone_cpu(item.indices))
+            for item in buffers
         )
-
+    )
+    result: list[CuroboMeshReadback] = []
+    for item, content in zip(buffers, contents, strict=True):
+        name, slot_idx = item.name, item.slot_idx
         loaded_dims_value = _finite_vector(
             store.dims[env_idx, slot_idx, :3],
             3,
@@ -517,12 +607,9 @@ def _mesh_snapshots(
         )
         if any(item < 0.0 for item in loaded_dims):
             raise CuroboReadbackError(f"loaded mesh {name!r} has negative dimensions")
-        point_dims = tuple(
-            max(vertex[axis] for vertex in vertices) - min(vertex[axis] for vertex in vertices) for axis in range(3)
-        )
         if any(
             abs(actual - expected) > 1.0e-6 + 1.0e-5 * abs(expected)
-            for actual, expected in zip(point_dims, loaded_dims, strict=True)
+            for actual, expected in zip(content.dims, loaded_dims, strict=True)
         ):
             raise CuroboReadbackError(f"loaded mesh {name!r} Warp vertices disagree with its collision dimensions")
 
@@ -533,12 +620,30 @@ def _mesh_snapshots(
                     store.inv_pose[env_idx, slot_idx, :7],
                     f"loaded mesh {name!r} inverse pose",
                 ),
-                vertices=vertices,
-                faces=faces,
-                mesh_id=slot_mesh_id,
+                vertices=content.vertices,
+                faces=content.faces,
+                mesh_id=item.mesh_id,
             )
         )
     return tuple(result)
+
+
+def _freeze_mesh_content(name: str, points: Any, indices: Any) -> _MeshContent:
+    vertices = tuple((float(row[0]), float(row[1]), float(row[2])) for row in points.tolist())
+    if any(not all(math.isfinite(item) for item in vertex) for vertex in vertices):
+        raise CuroboReadbackError(f"loaded mesh {name!r} contains non-finite vertices")
+    flat_indices = tuple(int(item) for item in indices.tolist())
+    if min(flat_indices) < 0 or max(flat_indices) >= len(vertices):
+        raise CuroboReadbackError(f"loaded mesh {name!r} contains out-of-range triangle indices")
+    faces = tuple(
+        (flat_indices[index], flat_indices[index + 1], flat_indices[index + 2])
+        for index in range(0, len(flat_indices), 3)
+    )
+    dims = tuple(
+        max(vertex[axis] for vertex in vertices) - min(vertex[axis] for vertex in vertices)
+        for axis in range(3)
+    )
+    return _MeshContent(vertices, faces, cast(Vector3Readback, dims))
 
 
 def _reject_enabled_voxels(store: _VoxelCopy | None, env_idx: int) -> None:
@@ -557,12 +662,15 @@ def read_collision_checker_snapshot(
     torch_module: Any,
     warp_module: Any,
     env_idx: int = 0,
+    cache: CuroboReadbackCache | None = None,
 ) -> CuroboSceneReadback:
     """Freeze enabled collision geometry from an original cuRobo v2 checker.
 
     This private adapter deliberately relies on the long-lived ``SceneData``
     storage used by collision kernels, not on a CuRobo snapshot extension. It
     synchronizes the owning CUDA device once and returns only CPU scalar tuples.
+    An optional owned cache still compares all current device mesh contents;
+    unchanged contents reuse previously validated CPU tuples.
     """
 
     if isinstance(env_idx, bool) or not isinstance(env_idx, int):
@@ -589,13 +697,21 @@ def read_collision_checker_snapshot(
         voxels,
     )
     _reject_enabled_voxels(voxel_copy, env_idx)
-    return CuroboSceneReadback(
-        env_idx=env_idx,
-        cuboids=_cuboid_snapshots(cuboid_copy, env_idx),
-        meshes=_mesh_snapshots(
-            mesh_copy,
-            env_idx,
-            torch_module,
-            warp_module,
-        ),
-    )
+    try:
+        result = CuroboSceneReadback(
+            env_idx=env_idx,
+            cuboids=_cuboid_snapshots(cuboid_copy, env_idx),
+            meshes=_mesh_snapshots(
+                mesh_copy,
+                env_idx,
+                torch_module,
+                warp_module,
+                cache,
+            ),
+        )
+        if cache is not None:
+            cache._commit()
+        return result
+    finally:
+        if cache is not None:
+            cache._discard_pending()

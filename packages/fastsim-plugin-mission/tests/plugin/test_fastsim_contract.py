@@ -1966,6 +1966,7 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
         "mission.started",
         "mission.action.started",
         "mission.motion.started",
+        "mission.motion.time_parameterized",
         "mission.motion.postprocess.started",
         "mission.motion.postprocessed",
         "mission.motion.completed",

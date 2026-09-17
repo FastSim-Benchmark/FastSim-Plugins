@@ -182,15 +182,15 @@ def test_v2_pose_only_sync_updates_changed_id_without_clearing_world_and_fails_c
     )
     updates, resets = [], []
 
-    def update_pose(name, pose, *, env_idx):
-        updates.append((name, pose, env_idx))
+    def update_poses(names, poses, *, env_idx):
+        updates.append((names, poses, env_idx))
         if failure:
             raise RuntimeError("native pose update failed")
 
     def forbidden_clear():
         raise AssertionError("pose-only update must preserve loaded mesh slots")
 
-    monkeypatch.setattr(solver.scene_collision_checker, "update_obstacle_pose", update_pose, raising=False)
+    monkeypatch.setattr(solver.scene_collision_checker, "update_obstacle_poses", update_poses)
     monkeypatch.setattr(solver, "clear_scene_cache", forbidden_clear)
     solver.graph_planner = SimpleNamespace(reset_buffer=lambda: resets.append(True))
     new = _context(2)
@@ -214,6 +214,7 @@ def test_v2_pose_only_sync_updates_changed_id_without_clearing_world_and_fails_c
         assert current is solver and len(solver.worlds) == 1
         assert resets == [True]
     assert len(updates) == 1
-    assert updates[0][0] == "obstacle/collision/0" and updates[0][2] == 0
-    assert updates[0][1].position.tolist() == pytest.approx([0.5, 0.0, 0.5])
+    assert updates[0][0] == ("obstacle/collision/0",) and updates[0][2] == 0
+    assert updates[0][1].position.shape == (1, 3)
+    assert updates[0][1].position[0].tolist() == pytest.approx([0.5, 0.0, 0.5])
     backend.close()

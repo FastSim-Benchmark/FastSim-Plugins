@@ -21,6 +21,8 @@ class CuroboConfig:
     ik_num_seeds: int = 32
     max_goalset: int = 256
     motion_plan_max_attempts: int = 30
+    trajopt_finetune_attempts: int | None = None
+    trajopt_optimizer_configs: tuple[str, ...] | None = None
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 4096, "mesh": 4096})
     attached_object_sphere_budget: int = 16
     attached_object_sphere_radius: float | None = None
@@ -57,6 +59,23 @@ class CuroboConfig:
             object.__setattr__(self, "world_filter_radius", radius)
         if type(self.max_goalset) is not int or not 1 <= self.max_goalset <= 256:
             raise ValueError("max_goalset must be an integer in [1, 256]")
+        if self.trajopt_finetune_attempts is not None:
+            if type(self.trajopt_finetune_attempts) is not int:
+                raise TypeError("trajopt_finetune_attempts must be an int or None")
+            if self.trajopt_finetune_attempts < 0:
+                raise ValueError("trajopt_finetune_attempts must be non-negative")
+        if self.trajopt_optimizer_configs is not None:
+            sources = self.trajopt_optimizer_configs
+            if not isinstance(sources, (tuple, list)):
+                raise TypeError("trajopt_optimizer_configs must be a tuple/list of YAML names or paths, or None")
+            if not sources:
+                raise ValueError("trajopt_optimizer_configs must not be empty")
+            if any(type(source) is not str for source in sources):
+                raise TypeError("trajopt_optimizer_configs entries must be strings")
+            if any(not source or source != source.strip() or "\x00" in source
+                   or Path(source).suffix.lower() not in (".yml", ".yaml") for source in sources):
+                raise ValueError("trajopt_optimizer_configs requires non-empty YAML names or paths without padding")
+            object.__setattr__(self, "trajopt_optimizer_configs", tuple(sources))
         for name in ("ik_num_seeds", "motion_plan_max_attempts", "mpc_step_max_attempts"):
             value = int(getattr(self, name))
             if value < 1:

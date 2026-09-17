@@ -1,5 +1,7 @@
 # FastSim Record
 
+Backend integration is pending; see the [required public contracts](../../docs/backend-performance-contract.md) before deployment.
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `fastsim-plugin-record` is the official asynchronous recorder for FastSim. It consumes
@@ -13,7 +15,7 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.12` aligns Record with FastSim Core `>=0.1.0a36,<0.2` and
+Version `0.3.13` aligns Record with FastSim Core `>=0.1.0a36,<0.2` and
 `fastsim-recording-format[images]==0.3.3`. It adds optional scene-geometry capture while
 keeping that path disabled by default. Its component schema matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
@@ -67,7 +69,7 @@ streams. Within each calibration epoch, RGB, intrinsics, world translation, and 
 quaternion records share the corresponding calibration digest while retaining
 independent stream sequences. Descriptor drift, missing required samples, or an
 invalid calibration contract fails closed. The catalog retains
-all historical manifests for existing locks, while new compilation selects `0.3.12`.
+all historical manifests for existing locks, while new compilation selects `0.3.13`.
 
 Calibration is tracked independently for every camera and Runtime generation. RGB and
 extrinsics may forward-reference a new digest only within the same committed tick; the
@@ -85,7 +87,7 @@ before the plugin:
 ```bash
 python -m pip install "fastsim>=0.1.0a36,<0.2" \
   "fastsim-recording-format[images]==0.3.3" \
-  "fastsim-plugin-record==0.3.12"
+  "fastsim-plugin-record==0.3.13"
 ```
 
 For a source checkout:
@@ -182,7 +184,10 @@ plugins:
         geometry: {enabled: true, rate_hz: 30}
 ```
 
-Record reads geometry only through `scene.geometry@2`. Visual geometry is preferred;
+Record reads the initial catalog, resources and poses through `scene.geometry@2`.
+In the development shared-capture path, it supplies the dynamic geometry IDs and
+rate to `render.state.capture`; the writer never queries live planning state.
+Visual geometry is preferred;
 collision or planning geometry is used only when the backend exposes no visual
 catalog. Mesh resources are deduplicated, split into bounded chunks and stored once.
 The configured rate controls only dynamic and kinematic Transform samples, independently
@@ -204,8 +209,12 @@ Valid recorded resets must still satisfy the existing FSR generation/clock contr
 
 The existing `render.state` payload carries only freshly selected portions:
 geometry-only records have empty render entity lists, and render-only records omit
-geometry transforms. Geometry retains the snapshot service's own timestamp and
-generation. If neither channel is due, the required `render.state.cadence` stream
+geometry transforms. Geometry uses the same committed tick, timestamp and generation
+as the source render frame. Its FSR `transform_revision` is the source capture
+sequence, independent of planning-publication revisions. Missing due geometry fails
+recording rather than substituting a later scene query. This unpublished path requires
+the corresponding Core shared-capture API; coordinate its minimum Core release version
+before distributing the plugin. If neither channel is due, the required `render.state.cadence` stream
 records a small `fastsim-render-state-cadence/1` portable JSON item with
 `reason: not_due` and the original callback identity/time. This preserves global
 sequence and terminal-cut accounting without claiming a new sample or data loss.

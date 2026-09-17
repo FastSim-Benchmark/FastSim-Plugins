@@ -777,17 +777,17 @@ def test_real_v2_alignment_before_plan_rebuilds_same_name_mesh_geometry(monkeypa
 
         pose_updates = []
         checker = resized_solver.scene_collision_checker
-        update_pose = checker.update_obstacle_pose
+        update_poses = checker.update_obstacle_poses
         mesh_ids = checker.data.meshes.mesh_ids.clone()
 
-        def pose_only(name, pose, *, env_idx):
-            pose_updates.append(name)
-            return update_pose(name, pose, env_idx=env_idx)
+        def pose_only(names, poses, *, env_idx):
+            pose_updates.extend(names)
+            return update_poses(names, poses, env_idx=env_idx)
 
         def forbidden_reload(*_args, **_kwargs):
             raise AssertionError("pose-only update must not clear or reload the real native mesh")
 
-        monkeypatch.setattr(checker, "update_obstacle_pose", pose_only)
+        monkeypatch.setattr(checker, "update_obstacle_poses", pose_only)
         monkeypatch.setattr(resized_solver, "update_world", forbidden_reload)
         monkeypatch.setattr(resized_solver, "clear_scene_cache", forbidden_reload)
         moved_context = context(3, 0.2, 2.2)

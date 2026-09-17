@@ -36,6 +36,8 @@ class GeometryCaptureBundle:
     assets: tuple[EmbeddedAsset, ...]
     transform_query: GeometryQuery
     entry_count: int
+    geometry_ids: tuple[str, ...]
+    world_frame_id: str
 
 
 async def capture_geometry_assets(service: object) -> GeometryCaptureBundle:
@@ -129,7 +131,11 @@ async def capture_geometry_assets(service: object) -> GeometryCaptureBundle:
         motion_classes=(GeometryMotionClass.DYNAMIC, GeometryMotionClass.KINEMATIC),
         purposes=(selected_purpose,),
     )
-    return GeometryCaptureBundle(tuple(assets), dynamic_query, len(entries))
+    geometry_ids = tuple(sorted(
+        entry.geometry_id for entry in catalog.entries
+        if entry.motion_class in (GeometryMotionClass.DYNAMIC, GeometryMotionClass.KINEMATIC)
+    ))
+    return GeometryCaptureBundle(tuple(assets), dynamic_query, len(entries), geometry_ids, initial.world_frame_id)
 
 
 async def _capture_resources(

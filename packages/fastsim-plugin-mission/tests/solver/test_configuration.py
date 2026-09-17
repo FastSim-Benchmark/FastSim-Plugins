@@ -29,3 +29,17 @@ def test_redundant_structural_solver_fields_are_rejected(config, field, value): 
 def test_robot_model_is_required_for_authored_solver_selection():
     with pytest.raises(ConfigurationError, match="robot"):
         decode_solver_configuration({"solver": {"robot": "missing", "solver": {}, "motion": {}}})
+
+
+@pytest.mark.parametrize("attempts", [None, 0, 2])
+def test_authored_curobo_finetune_policy_reaches_resident_config(config, attempts):  # noqa: F811
+    config["solvers"]["carry"]["solver"]["config"]["trajopt_finetune_attempts"] = attempts
+    solver = decode_solver_configuration(config["solvers"], robots=config["robots"]).solvers[0]
+    assert solver.config.trajopt_finetune_attempts == attempts
+
+
+@pytest.mark.parametrize("attempts", [False, 1.0, -1])
+def test_authored_curobo_finetune_policy_reports_configuration_error(config, attempts):  # noqa: F811
+    config["solvers"]["carry"]["solver"]["config"]["trajopt_finetune_attempts"] = attempts
+    with pytest.raises(ConfigurationError, match="trajopt_finetune_attempts"):
+        decode_solver_configuration(config["solvers"], robots=config["robots"])

@@ -17,7 +17,7 @@ from fastsim.api.geometry import (
 )
 from fastsim.api.scene import Pose
 from fastsim.plugins import PluginStopReason
-from fastsim.runtime import RecordedRenderStateEnvelope, RigidRenderState
+from fastsim.runtime import GeometryRenderState, RecordedRenderStateEnvelope, RigidRenderState
 from fastsim_recording_format import FSRReader, FSRTypedReader, decode_render_state_payload
 
 from fastsim_plugin_record.model import ImmutableEnvelope
@@ -61,6 +61,7 @@ def _frame(sequence: int, sim_time: float, *, generation: int = 1) -> RecordedRe
         ),
         particle_fluids=(),
         estimated_size_bytes=2048,
+        geometry_states=(GeometryRenderState("geometry.box", (sim_time, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0)),),
     )
 
 
@@ -116,8 +117,8 @@ class _GeometryService:
 
 def _translator(render_hz: float | None, geometry_hz: float | None, service: _GeometryService) -> RenderStateTranslator:
     return RenderStateTranslator(
-        service,
-        service.query,
+        geometry_ids=("geometry.box",) if geometry_hz is not None else None,
+        world_frame_id="world" if geometry_hz is not None else None,
         render_state_enabled=render_hz is not None,
         render_state_rate_hz=render_hz or 30.0,
         geometry_enabled=geometry_hz is not None,
@@ -172,7 +173,7 @@ def test_shared_callbacks_select_only_independently_due_payloads(
             assert decoded.geometry_transforms.sim_time_s == frame.sim_time_s
     assert render_samples == list(render_indices)
     assert geometry_samples == list(geometry_indices)
-    assert len(service.calls) == len(geometry_indices)
+    assert service.calls == []
     assert all(values == list(range(1, len(values) + 1)) for values in stream_sequences.values())
 
 
@@ -226,10 +227,10 @@ def test_pause_float_boundary_jump_generation_and_backward_clock(clock, expected
             assert emission.capture.generation == generation
             assert emission.capture.sim_time_s == sim_time
     assert samples == list(expected)
-    assert len(service.calls) == len(expected)
+    assert service.calls == []
 
 
-def test_geometry_snapshot_retains_its_own_service_clock() -> None:
+def test_geometry_snapshot_uses_the_committed_frame_instead_of_a_later_service_clock() -> None:
     service = _GeometryService()
     service.current = replace(_snapshot(_frame(8, 0.4, generation=2)), sequence=17)
     emission = _translator(None, 5.0, service)(_frame(1, 0.2))
@@ -237,9 +238,20 @@ def test_geometry_snapshot_retains_its_own_service_clock() -> None:
     decoded = decode_render_state_payload(render_state_stream().encoder(value))
     assert emission.capture.generation == 1
     assert emission.capture.sim_time_s == 0.2
-    assert decoded.geometry_transforms.generation == 2
-    assert decoded.geometry_transforms.sim_time_s == 0.4
-    assert decoded.geometry_transforms.sequence == 17
+    assert decoded.geometry_transforms.generation == 1
+    assert decoded.geometry_transforms.sim_time_s == 0.2
+    assert decoded.geometry_transforms.sequence == 1
+    assert decoded.geometry_transforms.transforms[0].position_m == (0.2, 0.0, 0.0)
+    assert service.calls == []
+
+
+@pytest.mark.parametrize("states", [None, ()])
+def test_due_geometry_cannot_silently_fall_back_to_a_fresh_scene_read(states):
+    service = _GeometryService()
+    frame = replace(_frame(1, .2), geometry_states=states)
+    with pytest.raises(RuntimeError, match="geometry"):
+        _translator(None, 5., service)(frame)
+    assert service.calls == []
 
 
 def _record(frames, render_hz, geometry_hz, geometry_indices):
@@ -253,7 +265,10 @@ def _record(frames, render_hz, geometry_hz, geometry_indices):
     )
     asyncio.run(target.plugin.prepare(target.context))
     assert target.render_state is not None
-    assert target.render_state.subscribe_kwargs == {"capacity": 64, "rate_hz": max(render_hz or 0, geometry_hz or 0)}
+    expected_subscription = {"capacity": 64, "rate_hz": max(render_hz or 0, geometry_hz or 0)}
+    if geometry_hz is not None:
+        expected_subscription.update(geometry_ids=("geometry.box",), geometry_rate_hz=geometry_hz)
+    assert target.render_state.subscribe_kwargs == expected_subscription
     asyncio.run(target.plugin.start())
     try:
         target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
@@ -273,7 +288,7 @@ def _record(frames, render_hz, geometry_hz, geometry_indices):
         assert target.plugin._tracker.wait_ready(0.1)
         assert target.plugin._tracker.source_complete(SOURCE_RENDER_STATE)
         assert all(not pump.is_alive for pump in target.plugin._pumps)
-        assert len(service.calls) == len(geometry_indices)
+        assert service.calls == []
         data = target.output.transaction.lease.buffer.getvalue()
     finally:
         asyncio.run(target.plugin.close())

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import logging
 import math
 import struct
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -68,6 +70,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.config import CuroboC
 from fastsim_plugin_mission.task.unisolver.backends.curobo.readback import (
     CuroboCuboidReadback,
     CuroboMeshReadback,
+    CuroboReadbackCache,
     CuroboReadbackError,
     CuroboSceneReadback,
     read_collision_checker_snapshot,
@@ -315,6 +318,58 @@ def _loaded_faces(value: object, vertex_count: int, label: str) -> tuple[tuple[i
             raise ConfigurationError(f"cuRobo loaded {label} faces contain invalid vertex indices")
         faces.append(triangle)
     return tuple(faces)
+
+
+@dataclass(frozen=True, slots=True)
+class _ValidatedLoadedMesh:
+    source_vertices: object
+    source_faces: object
+    mesh: tuple[tuple[tuple[float, float, float], ...], tuple[tuple[int, int, int], ...]]
+    retained_bytes: int
+
+
+class _LoadedMeshValidationCache:
+    """Reuse validation of exact immutable CPU trees, never native state.
+
+    Successful existing validators prove every tuple and scalar is an exact
+    immutable builtin. Strong source references prevent ID reuse, and both
+    identities are rechecked on every hit. Fresh native content, metadata and
+    poses must still be read and attested by the caller before using the result.
+    """
+
+    def __init__(self, *, max_bytes: int = 1024 * 1024 * 1024, max_entries: int = 4096) -> None:
+        if type(max_bytes) is not int or max_bytes <= 0 or type(max_entries) is not int or max_entries <= 0:
+            raise ValueError("loaded mesh validation cache limits must be positive exact integers")
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._entries: OrderedDict[tuple[int, int], _ValidatedLoadedMesh] = OrderedDict()
+        self._retained_bytes = 0
+
+    def validate(
+        self, vertices: object, faces: object, label: str,
+    ) -> tuple[tuple[tuple[float, float, float], ...], tuple[tuple[int, int, int], ...]]:
+        key = (id(vertices), id(faces))
+        previous = self._entries.get(key)
+        if previous is not None and previous.source_vertices is vertices and previous.source_faces is faces:
+            self._entries.move_to_end(key)
+            return previous.mesh
+        validated_vertices = _loaded_vertices(vertices, label)
+        validated_faces = _loaded_faces(faces, len(validated_vertices), label)
+        mesh = (validated_vertices, validated_faces)
+        size = 1024 + 256 * (len(validated_vertices) + len(validated_faces))
+        if size <= self._max_bytes:
+            while self._entries and (
+                len(self._entries) >= self._max_entries or self._retained_bytes + size > self._max_bytes
+            ):
+                _, removed = self._entries.popitem(last=False)
+                self._retained_bytes -= removed.retained_bytes
+            self._entries[key] = _ValidatedLoadedMesh(vertices, faces, mesh, size)
+            self._retained_bytes += size
+        return mesh
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self._retained_bytes = 0
 
 
 def _loaded_world_vertices(
@@ -1240,6 +1295,8 @@ class CuroboBackend:
         self._world_materializer: tuple[CuroboBindings, CuroboWorldMaterializer] | None = None
         self._motion_pose_materialization: tuple[int, CuroboWorldMaterialization] | None = None
         self._loaded_surface_cache = _OrientedSurfaceCache()
+        self._readback_cache = CuroboReadbackCache()
+        self._loaded_mesh_validation_cache = _LoadedMeshValidationCache()
         self._lock = RLock()
 
     @classmethod
@@ -1578,6 +1635,8 @@ class CuroboBackend:
             self._mpc = self._ik = None
             if not retained_motion:
                 self._motion = None
+                self._readback_cache.clear()
+                self._loaded_mesh_validation_cache.clear()
                 self._motion_world_key = None
                 self._motion_collision_cache = None
                 self._motion_native_mesh_signatures = None
@@ -1695,6 +1754,8 @@ class CuroboBackend:
                 except BaseException as failure:
                     solver = self._motion
                     self._motion = None
+                    self._readback_cache.clear()
+                    self._loaded_mesh_validation_cache.clear()
                     _release_solver_after_failure(solver, failure)
                     raise
 
@@ -1726,6 +1787,8 @@ class CuroboBackend:
         self._world_materializer = None
         self._motion_pose_materialization = None
         self._loaded_surface_cache.clear()
+        self._readback_cache.clear()
+        self._loaded_mesh_validation_cache.clear()
 
     def _warmup_motion(self, solver: Any) -> None:
         if self._motion_warmup_completed:
@@ -1734,6 +1797,10 @@ class CuroboBackend:
         kwargs: dict[str, object] = {"enable_graph": self.config.warmup_graph}
         if bindings is not None and bindings.motion_planner_cls is None:
             kwargs["warmup_js_trajopt"] = self.config.warmup_js_trajopt
+        elif bindings is not None:
+            # One native pass covers the configured goalset shape; repeated passes
+            # solve the same synthetic goals and reset their seeds each time.
+            kwargs["num_warmup_iterations"] = 1
         if solver.warmup(**kwargs) is False:
             raise ConfigurationError("cuRobo motion planner warmup failed")
         self._motion_warmup_completed = True
@@ -1750,6 +1817,8 @@ class CuroboBackend:
             self._closed = True
             self._attachment_fit_cache = None
             self._loaded_surface_cache.clear()
+            self._readback_cache.clear()
+            self._loaded_mesh_validation_cache.clear()
             self._materialization_cache = None
             self._world_materializer = None
             self._motion_pose_materialization = None
@@ -2793,6 +2862,8 @@ class CuroboBackend:
     ) -> None:
         owned_solver = self._motion
         self._motion = None
+        self._readback_cache.clear()
+        self._loaded_mesh_validation_cache.clear()
         self._motion_world_key = None
         self._motion_collision_cache = None
         self._motion_native_mesh_signatures = None
@@ -3053,6 +3124,7 @@ class CuroboBackend:
                 torch_module=bindings.torch,
                 warp_module=bindings.warp,
                 env_idx=0,
+                cache=self._readback_cache,
             )
         except CuroboReadbackError as error:
             raise ConfigurationError(f"cuRobo collision checker readback failed: {error}") from error
@@ -3142,13 +3214,9 @@ class CuroboBackend:
                 mesh_ids.add(mesh_id)
                 if getattr(loaded, "scale_baked", None) is not True:
                     raise ConfigurationError(f"cuRobo loaded mesh {geometry_id!r} has unbaked scale")
-                vertices = _loaded_vertices(
+                vertices, triangles = self._loaded_mesh_validation_cache.validate(
                     getattr(loaded, "vertices", None),
-                    f"mesh {geometry_id!r}",
-                )
-                triangles = _loaded_faces(
                     getattr(loaded, "faces", None),
-                    len(vertices),
                     f"mesh {geometry_id!r}",
                 )
                 mesh_sha256 = expected.mesh_sha256
@@ -3410,6 +3478,8 @@ class CuroboBackend:
                 raise ConfigurationError("collision world exceeds the prepared collision_cache capacity")
             stale_solver = self._motion
             self._motion = None
+            self._readback_cache.clear()
+            self._loaded_mesh_validation_cache.clear()
             self._motion_world_key = None
             self._motion_collision_cache = None
             self._motion_native_mesh_signatures = None
@@ -3427,6 +3497,22 @@ class CuroboBackend:
                 create = getattr(planner_config_cls, "create", None)
                 if not callable(create) or not callable(bindings.device_config_cls):
                     raise ConfigurationError("cuRobo v2 MotionPlanner bindings are incomplete")
+                planner_options: dict[str, object] = {}
+                for name in ("trajopt_finetune_attempts", "trajopt_optimizer_configs"):
+                    value = getattr(self.config, name)
+                    if value is None:
+                        continue
+                    try:
+                        parameter = inspect.signature(create).parameters.get(name)
+                    except (TypeError, ValueError) as error:
+                        raise ConfigurationError(
+                            f"{name} requires an inspectable cuRobo MotionPlannerCfg.create API"
+                        ) from error
+                    if parameter is None or parameter.kind not in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+                    ):
+                        raise ConfigurationError(f"{name} requires cuRobo MotionPlannerCfg.create support")
+                    planner_options[name] = list(value) if name == "trajopt_optimizer_configs" else value
                 planner_config = create(
                     robot=self._native_robot_input(bindings),
                     device_cfg=bindings.device_config_cls(device=_native_device_name(self.config.device)),
@@ -3439,6 +3525,7 @@ class CuroboBackend:
                     random_seed=self.config.seed,
                     optimizer_collision_activation_distance=(self.config.collision_activation_distance),
                     collision_cache=collision_cache,
+                    **planner_options,
                 )
                 solver = planner_cls(planner_config)
                 try:
@@ -3471,6 +3558,9 @@ class CuroboBackend:
                 )
                 self._remember_motion_materialization(solver, materialized)
                 return bindings, solver
+            for name in ("trajopt_finetune_attempts", "trajopt_optimizer_configs"):
+                if getattr(self.config, name) is not None:
+                    raise ConfigurationError(f"{name} is unsupported by legacy cuRobo MotionGen")
             tensor_args = self._tensor_args(bindings)
             config_cls = bindings.motion_gen_config_cls
             solver_cls = bindings.motion_gen_cls
@@ -3525,6 +3615,8 @@ class CuroboBackend:
                 if self._profiles:
                     self._resident_failed = True
                 self._motion = None
+                self._readback_cache.clear()
+                self._loaded_mesh_validation_cache.clear()
                 self._motion_world_key = None
                 self._motion_collision_cache = None
                 self._motion_native_mesh_signatures = None
@@ -3767,10 +3859,13 @@ class CuroboBackend:
         previous = self._motion_pose_materialization
         loaded_key = self._motion_world_key
         checker = getattr(solver, "scene_collision_checker", None)
-        update_pose = getattr(checker, "update_obstacle_pose", None)
+        if bindings.scene_cls is None:
+            return False
+        update_poses = getattr(checker, "update_obstacle_poses", None)
+        if not callable(update_poses):
+            raise ConfigurationError("cuRobo v2 world updates require SceneCollision.update_obstacle_poses")
         if (
-            bindings.scene_cls is None or not callable(update_pose)
-            or previous is None or previous[0] != id(solver) or loaded_key is None
+            previous is None or previous[0] != id(solver) or loaded_key is None
             or len(loaded_key) != len(key)
         ):
             return False
@@ -3810,17 +3905,17 @@ class CuroboBackend:
             native = materialized.native_world
             objects = {item.name: item for item in (*(native.mesh or []), *(native.cuboid or []))}
             update_objects([objects[name] for name in sorted(upserted)], sorted(removed), env_idx=0)
-        for name in changed:
-            pose = after[name].robot_root_from_geometry
-            native = bindings.pose_cls(
+        if changed:
+            poses = tuple(after[name].robot_root_from_geometry for name in changed)
+            native_poses = bindings.pose_cls(
                 position=bindings.torch.as_tensor(
-                    pose.position, device=self.config.device, dtype=bindings.torch.float32,
+                    tuple(pose.position for pose in poses), device=self.config.device, dtype=bindings.torch.float32,
                 ),
                 quaternion=bindings.torch.as_tensor(
-                    pose.quaternion, device=self.config.device, dtype=bindings.torch.float32,
+                    tuple(pose.quaternion for pose in poses), device=self.config.device, dtype=bindings.torch.float32,
                 ),
             )
-            update_pose(name, native, env_idx=0)
+            update_poses(changed, native_poses, env_idx=0)
         if (changed or upserted or removed) and callable(reset_graph):
             reset_graph()
         return True

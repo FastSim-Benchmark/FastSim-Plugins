@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from fastsim.api.recording import TerminalSemanticCut
-from fastsim_recording_format import GapRecord
+from fastsim_recording_format import FSRGeometryTransform, FSRGeometryTransformSnapshot, GapRecord
 
 from .channels import (
     CalibrationProfile,
@@ -565,18 +565,18 @@ class RenderStateTranslator:
 
     def __init__(
         self,
-        geometry_service: object | None = None,
-        geometry_query: object | None = None,
         *,
+        geometry_ids: tuple[str, ...] | None = None,
+        world_frame_id: str | None = None,
         render_state_enabled: bool,
         render_state_rate_hz: float,
         geometry_enabled: bool,
         geometry_rate_hz: float,
     ) -> None:
-        if geometry_enabled and geometry_service is None:
-            raise ValueError("enabled geometry capture requires scene.geometry")
-        self._geometry_service = geometry_service
-        self._geometry_query = geometry_query
+        if geometry_enabled and (geometry_ids is None or world_frame_id is None):
+            raise ValueError("enabled geometry capture requires an admitted geometry selection and world frame")
+        self._geometry_ids = geometry_ids
+        self._world_frame_id = world_frame_id
         self._render_schedule = _SimulationTimeSchedule(enabled=render_state_enabled, rate_hz=render_state_rate_hz)
         self._geometry_schedule = _SimulationTimeSchedule(enabled=geometry_enabled, rate_hz=geometry_rate_hz)
         self._stream_sequences: dict[str, int] = {}
@@ -606,8 +606,21 @@ class RenderStateTranslator:
         estimated = render_estimated if render_due else 256
         geometry_transforms = None
         if geometry_due:
-            assert self._geometry_service is not None
-            geometry_transforms = self._geometry_service.transforms(self._geometry_query)  # type: ignore[attr-defined]
+            states = getattr(value, "geometry_states", None)
+            if states is None:
+                raise RuntimeError("due geometry capture is absent from the committed render-state frame")
+            selected = {state.geometry_id: state for state in states}
+            assert self._geometry_ids is not None and self._world_frame_id is not None
+            if not set(self._geometry_ids).issubset(selected):
+                raise RuntimeError("committed render-state geometry does not close the recording selection")
+            geometry_transforms = FSRGeometryTransformSnapshot(
+                run_id=str(getattr(value, "run_id", "")), generation=generation,
+                sim_tick=tick, sim_time_s=sim_time, sequence=source_sequence,
+                world_frame_id=self._world_frame_id, transform_revision=source_sequence,
+                transforms=tuple(FSRGeometryTransform(
+                    geometry_id, selected[geometry_id].position_m, selected[geometry_id].orientation_xyzw,
+                ) for geometry_id in self._geometry_ids),
+            )
             estimated += len(geometry_transforms.transforms) * 96
         stream_id = RENDER_STATE_STREAM_ID
         if render_due or geometry_due:

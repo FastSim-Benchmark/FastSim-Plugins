@@ -14,6 +14,7 @@ from fastsim.api.scene import (
     LinkState,
     Pose,
     SceneCatalogSnapshot,
+    ScenePoseSnapshot,
     SceneStateSnapshot,
     Twist,
 )
@@ -118,6 +119,17 @@ class JointScene:
         self.operations.append("scene.state")
         self.reads += 1
         return self.dynamic
+
+    def pose_state(self, query=None):
+        assert query is None
+        self.operations.append("scene.pose_state")
+        value = self.dynamic
+        return ScenePoseSnapshot(
+            run_id=value.run_id, generation=value.generation, sim_tick=value.sim_tick,
+            sim_time_s=value.sim_time_s, captured_monotonic_ns=value.captured_monotonic_ns,
+            catalog_revision=value.catalog_revision, catalog_content_sha256=value.catalog_content_sha256,
+            entity_states=value.entity_states, link_states=value.link_states,
+        )
 
     def set_positions(self, entity_id, positions):
         states = tuple(

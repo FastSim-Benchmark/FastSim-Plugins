@@ -65,6 +65,7 @@ from fastsim.api.scene import (
     SCENE_QUERY_SERVICE_KEY,
     AttachmentState,
     Pose,
+    ScenePoseQueryService,
     SceneQueryError,
     SceneQueryService,
     SceneStateSnapshot,
@@ -132,6 +133,8 @@ from fastsim.runtime import (
 
 from fastsim_plugin_mission._geometry_cache import _ResourceMeshCache
 from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_transform
+from fastsim_plugin_mission.joint_timing import physical_joint_path_timing
+from fastsim_plugin_mission.settling import settling_policy, wait_for_settling
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 
 from ._checkpoint_fastsim import MissionCheckpoint, execute_checkpoint
@@ -1135,6 +1138,9 @@ class MissionPlugin:
             raise PluginContractError(f"invalid Mission trajectory_limits: {error}") from error
         self._world_capture = world_capture
         self._checkpoint_config = checkpoint_config
+        self._settling = settling_policy(binding.config.get("settling"))
+        self._settling_started = False
+        self._settling_observations: ScopedObservationService | None = None
         self._postprocess = postprocess
         self._direct_capture_geometry = world_capture.geometry
         self._run_id: str | None = None
@@ -1265,6 +1271,8 @@ class MissionPlugin:
         compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
         if self._evaluation_only and (compiled.leaves or compiled.has_checkpoints):
             raise PluginContractError("read-only Mission cannot admit Action, Motion, or checkpoint execution")
+        if self._settling is not None and compiled.linear_action_nodes() is None:
+            raise PluginContractError("Action settling requires a sequential Action Blueprint")
         task = admit_blueprint(compiled)
         if evaluation_program is not None:
             scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
@@ -1290,6 +1298,13 @@ class MissionPlugin:
             ):
                 raise PluginContractError("Blueprint physical execution requires the public scene.query contract")
             self._blueprint_scene_query = direct_scene_query
+            if self._settling is not None:
+                if not isinstance(direct_scene_query, ScenePoseQueryService):
+                    raise PluginContractError("Action settling requires the public scene.query pose-state capability")
+                tick_observations = context.services.require("observations")
+                if not isinstance(tick_observations, ScopedObservationService):
+                    raise PluginContractError("Action settling requires observations")
+                self._settling_observations = tick_observations
         attachment_aliases = self._task_attachment_aliases(task)
         has_physical_attachment = any(
             isinstance(motion, PhysicalAttachmentMotion)
@@ -2422,29 +2437,19 @@ class MissionPlugin:
                 source,
                 projection,
             )
-            context = ArmPlanningContext(
-                revision=projection.collision_world.revision,
-                collision_world=projection.collision_world,
-                robot_root=projection.robot_root,
-                attachments=projection.attachments,
-                native_filter_root=projection.native_filter_root,
-                world_filter_root=projection.world_filter_root,
-            )
-            applied = solver_session.apply_arm_context(motion.solver_profile, context)
-            if isinstance(applied, SolverErr):
-                raise PluginContractError(f"Mission cuRobo attachment context update failed: {applied.error.message}")
-            facts = solver_session.capture_arm_alignment_facts(
+            await self._run_retained_thread(
+                f"curobo-attachment-apply-align:{ordinal:08d}",
+                self._apply_arm_context_and_capture_alignment,
                 motion.solver_profile,
+                projection,
                 FkRequest(
                     start,
                     tuple(fact.link_id for fact in projection.planning_alignment.link_world_poses),
                     projection.robot_root,
                     collision_policy=CollisionPolicy(),
                 ),
-                projection.planning_alignment,
+                on_cancel=partial(self._cancel_active_solver, motion.solver_profile),
             )
-            if isinstance(facts, SolverErr):
-                raise PluginContractError(f"Mission cuRobo attachment synchronization failed: {facts.error.message}")
             if next_selection is None:
                 self._curobo_attachment_selections.pop(motion.solver_profile, None)
             else:
@@ -3181,6 +3186,9 @@ class MissionPlugin:
     ) -> int:
         """Execute one recipe in the run-owned session, with Action-local pose state."""
 
+        if self._settling is not None and not self._settling_started:
+            await self._settle_action_boundary("startup")
+            self._settling_started = True
         action_motion_count = 0
         pose_binding_selections: dict[int, str] = {}
         fluid_capture_group = (
@@ -3506,6 +3514,8 @@ class MissionPlugin:
             self._commit_target_positions(target, positions)
             action_motion_count += 1
             self._execution_state = MissionExecutionState.RUNNING
+        if self._settling is not None:
+            await self._settle_action_boundary(action.name)
         self._publish(
             "mission.action.completed",
             {
@@ -3516,6 +3526,22 @@ class MissionPlugin:
             },
         )
         return action_motion_count
+
+    async def _settle_action_boundary(self, action: str) -> None:
+        if self._settling is None or self._blueprint_scene_query is None or self._settling_observations is None:
+            raise PluginContractError("Action settling requires scene.query")
+        if not isinstance(self._blueprint_scene_query, ScenePoseQueryService):
+            raise PluginContractError("Action settling requires the public scene.query pose-state capability")
+        self._publish("mission.settling.started", {"action": action})
+
+        def publish_progress(payload: dict[str, object]) -> None:
+            self._publish("mission.settling.progress", {"action": action, **payload})
+
+        result = await wait_for_settling(
+            self._blueprint_scene_query, self._settling, self._settling_observations,
+            on_progress=publish_progress,
+        )
+        self._publish("mission.settling.completed", {"action": action, **result})
 
     def _blueprint_motion_target(self, unit: ExecutionUnit, motion: MotionConfig) -> _MissionTargetState:
         if isinstance(motion, FluidMotion):
@@ -3854,7 +3880,19 @@ class MissionPlugin:
                                                   unspecified_joints=motion.unspecified_joints)
                     path = (live.positions, positions)
                     validate_held_path(policy, live.joint_ids, path)
-                dt = self._motion_duration_s / (len(path) - 1)
+                timing = physical_joint_path_timing(
+                    source.view.planning.scene_catalog,
+                    entity_id=target.entity_id, axes=live.joint_ids, position_units=live.position_units,
+                    path=path, requested_interval_s=self._motion_duration_s / (len(path) - 1),
+                )
+                self._publish("mission.motion.time_parameterized", {
+                    "ordinal": ordinal, "motion": motion.name, "entity_id": target.entity_id, "attempt": attempt,
+                    "requested_duration_s": self._motion_duration_s,
+                    "duration_s": timing.interval_s * (len(path) - 1),
+                    "missing_velocity_limits": timing.missing_velocity_limits,
+                    "missing_limit_policy": "authored-duration",
+                })
+                dt = timing.interval_s
                 result = await client.control.joints(
                     path,
                     source=source,
@@ -5025,7 +5063,12 @@ class MissionPlugin:
                     self._apply_arm_context_and_capture_alignment,
                     profile,
                     projection,
-                    request,
+                    FkRequest(
+                        request.start_state,
+                        tuple(fact.link_id for fact in projection.planning_alignment.link_world_poses),
+                        projection.robot_root,
+                        collision_policy=request.collision_policy,
+                    ),
                     on_cancel=partial(self._cancel_active_solver, profile),
                 )
                 sample = AlignmentSample(
@@ -6625,7 +6668,7 @@ class MissionPlugin:
         self,
         solver_profile: str,
         projection: CuroboCaptureProjection,
-        request: JointPlanRequest | PosePlanRequest,
+        request: FkRequest,
     ) -> CuroboAlignmentFacts:
         session = self._solver_session
         if session is None:
@@ -6643,12 +6686,7 @@ class MissionPlugin:
             raise PluginContractError(f"Mission arm context update failed: {applied.error.message}")
         facts = session.capture_arm_alignment_facts(
             solver_profile,
-            FkRequest(
-                request.start_state,
-                tuple(fact.link_id for fact in projection.planning_alignment.link_world_poses),
-                projection.robot_root,
-                collision_policy=request.collision_policy,
-            ),
+            request,
             projection.planning_alignment,
         )
         if isinstance(facts, SolverErr):
@@ -9061,6 +9099,20 @@ class MissionPlugin:
         if len(path) < 2:
             raise PluginContractError("Mission control path must contain at least two waypoints")
         interval = self._motion_duration_s / (len(path) - 1) if interval_s is None else interval_s
+        if self._blueprint_scene_query is None:
+            raise PluginContractError("physical joint timing requires scene.query")
+        timing = physical_joint_path_timing(
+            self._blueprint_scene_query.catalog(), entity_id=target.entity_id,
+            axes=axes, position_units=target.position_units, path=path, requested_interval_s=interval,
+        )
+        self._publish("mission.motion.time_parameterized", {
+            "ordinal": ordinal, "motion": motion_name, "entity_id": target.entity_id,
+            "requested_duration_s": interval * (len(path) - 1),
+            "duration_s": timing.interval_s * (len(path) - 1),
+            "missing_velocity_limits": timing.missing_velocity_limits,
+            "missing_limit_policy": "authored-duration",
+        })
+        interval = timing.interval_s
         track_id = f"mission-track-{ordinal:08d}"
         chunk = ControlChunk(
             run_id=context.run_id,
