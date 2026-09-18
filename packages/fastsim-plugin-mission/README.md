@@ -1,12 +1,23 @@
 # FastSim Mission
 
-Backend integration is pending; see the [required public contracts](../../docs/backend-performance-contract.md) before deployment.
+Physical joint timing reads the frozen `physics_hz` and `rate_policy` from the
+public `run.info` service (Core >=0.1.0a44). Missing clock metadata fails explicitly.
+Under `exact`, the velocity-limited interval is rounded upward to a whole physics
+tick; under `accumulate`, Core maps the continuous authored times upward. Both
+paths enforce at least one physics tick and the target maximum command rate.
+The mapped total duration must leave completion time within `motion_timeout_s`.
+Every recapture recomputes timing from the actual start. The timing event reports
+`requested_duration_s`, `velocity_limited_duration_s`, final authored `duration_s`,
+`scheduled_duration_s`, `physics_hz` and `rate_policy`. Missing velocity limits
+retain the authored lower bound, subject to these clock and rate constraints.
+
+Settling uses Core's public scene-state query. See the [backend contracts](../../docs/backend-performance-contract.md) for integration requirements, including the separate Record geometry extension.
 
 Action settling is opt-in with `settling: {window_s: 0.2, linear_m: 0.0001, angular_rad: 0.0002, timeout_s: 60.0}`. Sequential Action Blueprints wait before the first Action and before reporting each Action complete. Committed entity and link world poses, including passive links and released objects, must remain within the displacement limits for the simulation-time window and at least three distinct samples. Existing observation tick notifications wake the wait; no scene delta stream is created. Cancellation closes the subscription; identity changes and wall-time timeout fail explicitly. All capability-visible scene poses participate. Concurrent/nonlinear Blueprints are rejected when enabled. Planning revalidation remains unchanged.
 
-Action settling requires the public `ScenePoseQueryService` capability. It reads
-fresh scoped entity/link poses through `pose_state()` without refreshing the full
-planning publication. Movement progress events identify up to five largest
+Action settling uses the public `SceneQueryService.state()` contract. It compares
+entity and link poses from committed scene snapshots, including passive links.
+This state read can refresh the scoped scene publication. Movement progress events identify up to five largest
 entity/link displacements and the total moving-pose count; completion reports
 pose reads, window resets and observed simulation duration. The same whole-scene
 coverage, three distinct samples and displacement thresholds remain required.
@@ -35,7 +46,7 @@ metadata, pose or surface attestation. Eviction only causes validation to run ag
 Captured control failures retain the terminal control diagnostic message, when available,
 alongside the original failure code so rejected commands can be diagnosed.
 
-Mission 0.1.21 requires FastSim >=0.1.0a42. Unprofiled joint and navigation targets
+Mission 0.1.22 requires FastSim >=0.1.0a44. Unprofiled joint and navigation targets
 use `motion_contract="physical-joints"` through the existing captured-control
 transaction. Solver trajectories retain the default `tree-planned` contract and
 its closure locks. Selection depends on motion semantics, never joint names or
@@ -82,6 +93,36 @@ second EE position target to the same collision-constrained QP. Completion uses
 the measured door angle. Optional `handoff` adds geometry-only pull/release/push
 with robot tip presets and a dynamically transformed door-relative Pose target;
 force feedback is not required. See the [door motion contract](docs/reference/revolute-door-motion.md).
+
+Whole-body scene preparation resolves mesh resources through the public batch
+lease API and reads bounded byte groups. Every mesh still passes identity,
+byte-count and SHA-256 checks, and triangle meshes retain their cavities.
+Resources close on success, validation failure or cancellation; batching does
+not remove obstacles or grant additional contact permissions.
+The existing conservative one-metre base window is also evaluated before
+native obstacle construction, using every current geometry pose and the measured
+base position. Large shapes intersecting the window remain included. Static
+geometry skips zero-twist arithmetic; moving parts retain their point velocities.
+If capture preparation or revalidation reports `CAPTURE_STALE`, a door step
+closes that attempt and recaptures within the existing bounded stale-retry
+budget. It advances neither the numerical solver nor control until a fresh
+observation is validated. Reset, revocation and resource-close errors still fail.
+An unapplied first command rejected for staleness also closes its numerical
+session and restarts from a new capture, with a distinct command identity and
+the same bounded retry budget. Once any control step has succeeded, a stale
+submission stops the motion; executed numerical history is never silently reset.
+
+Door control preserves the last fully applied position references from its own
+control session when taking over from a planned reach. Grasp geometry still
+comes from the measured capture. This retains the servo offset supporting the
+robot under load instead of resetting drive targets to measured joint positions.
+References are scoped by run, generation, session, entity and joint; partial
+commands invalidate affected axes, and cancellation or session closure clears
+them. Collision, tracking and capture-admission checks remain active.
+Zero-effort passive joints must remain locked to planning actuation. Their
+coordinates are refreshed from each measured capture and held for that solve,
+so contact-driven linkage motion never creates a fictitious return command.
+Actuated joint holds retain their original reference.
 
 `scenario.behavior.task` accepts only `mission-blueprint/3`. Nodes live directly
 under `task`; each node declares `next: {outlet: [target, ...]}`. There is no
@@ -668,6 +709,18 @@ Rebasing preserves `simulator_alignment` as the original physical observations;
 
 ## Canonical Scenario shape
 
+For an individually verified payload fit, a cuRobo profile may set
+`config.attached_object_sphere_clip_planes` to a mapping from exact collision-object
+IDs (for example, `objects.mug_a`) to `[[nx, ny, nz], offset]`. The normal must be
+unit length; coordinates are in the assembled payload mesh's local frame, in meters.
+This requires the default MorphIt fit and cannot be combined with a fixed sphere radius.
+Only the named payload receives cuRobo's public `clip_plane` fitting argument;
+unlisted payloads keep the default fit. This option changes the approximation,
+not world collision checks or attachment contact permissions. Validate both mesh
+coverage and clearance before using a clipped fit. The pinned native fitter adds
+its own 0.02 m inward clip buffer to the offset; the configured value is passed
+through unchanged, so it is not itself the final sphere boundary.
+
 `behavior` contains exactly `task`, a flat `mission-blueprint/3` graph.
 The original Action payload remains inside each `kind: action` node.
 
@@ -1061,4 +1114,4 @@ Partial terminal joint goals, explicit free joints, and bounded joint sampling a
 
 ## Closed-loop grippers with tree-only arm planners
 
-Requires FastSim >=0.1.0a42. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.
+Requires FastSim >=0.1.0a44. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.
