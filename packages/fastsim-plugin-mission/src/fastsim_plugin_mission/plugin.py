@@ -65,7 +65,6 @@ from fastsim.api.scene import (
     SCENE_QUERY_SERVICE_KEY,
     AttachmentState,
     Pose,
-    ScenePoseQueryService,
     SceneQueryError,
     SceneQueryService,
     SceneStateSnapshot,
@@ -1299,8 +1298,6 @@ class MissionPlugin:
                 raise PluginContractError("Blueprint physical execution requires the public scene.query contract")
             self._blueprint_scene_query = direct_scene_query
             if self._settling is not None:
-                if not isinstance(direct_scene_query, ScenePoseQueryService):
-                    raise PluginContractError("Action settling requires the public scene.query pose-state capability")
                 tick_observations = context.services.require("observations")
                 if not isinstance(tick_observations, ScopedObservationService):
                     raise PluginContractError("Action settling requires observations")
@@ -3530,8 +3527,6 @@ class MissionPlugin:
     async def _settle_action_boundary(self, action: str) -> None:
         if self._settling is None or self._blueprint_scene_query is None or self._settling_observations is None:
             raise PluginContractError("Action settling requires scene.query")
-        if not isinstance(self._blueprint_scene_query, ScenePoseQueryService):
-            raise PluginContractError("Action settling requires the public scene.query pose-state capability")
         self._publish("mission.settling.started", {"action": action})
 
         def publish_progress(payload: dict[str, object]) -> None:

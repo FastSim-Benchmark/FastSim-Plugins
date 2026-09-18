@@ -7,7 +7,7 @@ import math
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
-from fastsim.api.scene import ScenePoseQueryService, ScenePoseSnapshot, SceneQueryError
+from fastsim.api.scene import SceneQueryError, SceneQueryService, SceneStateSnapshot
 from fastsim.api.services import ScopedObservationService
 from fastsim.plugins import PluginContractError
 from fastsim.runtime.observations import ObservationGenerationBarrier
@@ -37,7 +37,7 @@ def settling_policy(value: object) -> SettlingPolicy | None:
 
 
 def _pose_changes(
-    first: ScenePoseSnapshot, second: ScenePoseSnapshot,
+    first: SceneStateSnapshot, second: SceneStateSnapshot,
 ) -> Iterator[tuple[str, float, float]]:
     """Compare every visible entity/link in the same immutable pose layout."""
     if (first.run_id, first.generation, first.catalog_revision, first.catalog_content_sha256) != (
@@ -55,11 +55,17 @@ def _pose_changes(
         if a.frame_id != b.frame_id:
             raise PluginContractError("scene pose frame changed during settling")
         linear = max(abs(x - y) for x, y in zip(a.xyz_m, b.xyz_m, strict=True))
-        dot = abs(sum(x * y for x, y in zip(a.quat_xyzw, b.quat_xyzw, strict=True)))
+        # Public poses permit finite precision unit quaternions. Normalize the
+        # dot product so an unchanged float32 quaternion has zero angular drift.
+        norm_a = math.sqrt(sum(x * x for x in a.quat_xyzw))
+        norm_b = math.sqrt(sum(x * x for x in b.quat_xyzw))
+        if norm_a == 0 or norm_b == 0:
+            raise PluginContractError("scene pose quaternion is zero during settling")
+        dot = abs(sum(x * y for x, y in zip(a.quat_xyzw, b.quat_xyzw, strict=True))) / (norm_a * norm_b)
         yield key, linear, 2 * math.acos(min(1.0, dot))
 
 
-def pose_change(first: ScenePoseSnapshot, second: ScenePoseSnapshot) -> tuple[float, float]:
+def pose_change(first: SceneStateSnapshot, second: SceneStateSnapshot) -> tuple[float, float]:
     """Compare world poses, including passive links and independently moving objects."""
     linear = angular = 0.0
     for _key, displacement, rotation in _pose_changes(first, second):
@@ -69,14 +75,14 @@ def pose_change(first: ScenePoseSnapshot, second: ScenePoseSnapshot) -> tuple[fl
 
 
 async def wait_for_settling(
-    service: ScenePoseQueryService, policy: SettlingPolicy, observations: ScopedObservationService,
+    service: SceneQueryService, policy: SettlingPolicy, observations: ScopedObservationService,
     *, on_progress: Callable[[dict[str, object]], None] | None = None,
 ) -> dict[str, object]:
     subscription = observations.subscribe(capacity=16)
     started = asyncio.get_running_loop().time()
     try:
         async with asyncio.timeout(policy.timeout_s):
-            anchor = previous = service.pose_state()
+            anchor = previous = service.state()
             samples = reads = 1
             resets = 0
             while True:
@@ -88,7 +94,7 @@ async def wait_for_settling(
                         raise PluginContractError("observation identity changed during settling")
                     if notification.sim_time_s - previous.sim_time_s >= policy.window_s / 2 - 1e-12:
                         break
-                current = service.pose_state()
+                current = service.state()
                 reads += 1
                 linear = angular = 0.0
                 movers: list[tuple[float, str, float, float]] = []

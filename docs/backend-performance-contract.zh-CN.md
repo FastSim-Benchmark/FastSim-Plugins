@@ -1,15 +1,12 @@
 # Mission 与 Record 所需的后端集成契约
 
-Mission 0.1.21 和 Record 0.3.13 保留新公共后端契约。Core/UniRoboSim/Isaac Lab
-参考实现正交接给职责方；本次插件变更是源码集成工作，不表示已发布的 Core distribution
-已经提供全部接口。依赖版本下限本身不足以证明支持，部署需要等待后端实现和联合验证。
+Mission 使用已有公共接口 `SceneQueryService.state(SceneQuery)` 及其
+`SceneStateSnapshot` 判断静止状态，不再导入当前 Core 尚未提供的提议接口
+`ScenePoseQueryService` 或 `ScenePoseSnapshot`。查询保持范围限制和状态新鲜度，
+遵守 Core 的授权、撤权与 generation 检查，不回退到缓存位姿。
 
-Mission 从 `fastsim.api.scene` 导入 `ScenePoseSnapshot`、`ScenePoseQueryService`。
-运行时服务必须实现 `pose_state(query: SceneQuery | None = None) -> ScenePoseSnapshot`，
-返回授权范围内完整、新鲜的实体/物理连杆 pose 和 twist，包括同 tick 状态写入。
-快照携带 run/generation/tick/time/capture time 与目录身份。Core 保留授权、撤权及身份检查。
-UniRoboSim 对应扩展为 `PlanningScenePoseWorld.planning_scene_pose_state(environment_index=0)`，
-返回 `PlanningScenePoseState`；不支持的 World 明确拒绝。
+Record 0.3.13 仍需要下述几何订阅扩展。依赖版本下限本身不足以证明支持；
+录制部署需要后端实现和联合集成验证。
 
 Record 几何录制在原 render-state 订阅参数之外传入 `geometry_ids`、`geometry_rate_hz`。
 帧中的 `geometry_states` 包含 `GeometryRenderState`：几何 ID、米制世界位置和 xyzw 朝向。

@@ -22,9 +22,6 @@ class Service:
         self.state_reads = 0
 
     def state(self):
-        raise AssertionError("settling must not refresh complete planning state")
-
-    def pose_state(self):
         self.state_reads += 1
         return self.current
 
@@ -102,6 +99,13 @@ def test_rotation_is_measured_and_quaternion_sign_is_equivalent():
     after.entity_states[0].pose.quat_xyzw = (0, 0, math.sin(.01 / 2), math.cos(.01 / 2))
     assert pose_change(before, after)[1] == pytest.approx(.01)
     after.entity_states[0].pose.quat_xyzw = (0, 0, 0, -1)
+    assert pose_change(before, after) == (0, 0)
+
+
+def test_identical_finite_precision_quaternions_do_not_report_motion():
+    before, after = state(0), state(1)
+    before.entity_states[0].pose.quat_xyzw = (0, 0, 0, 0.99999999)
+    after.entity_states[0].pose.quat_xyzw = (0, 0, 0, 0.99999999)
     assert pose_change(before, after) == (0, 0)
 
 
@@ -196,19 +200,21 @@ async def test_pose_only_observation_still_rejects_invalid_snapshots(mutation):
 
 @pytest.mark.asyncio
 async def test_real_pose_snapshot_keeps_full_passive_and_entity_coverage():
-    from fastsim.api.scene import EntityState, LinkState, Pose, ScenePoseSnapshot, Twist
+    from fastsim.api.scene import EntityState, LinkState, Pose, SceneStateSnapshot, Twist
 
     snapshots = []
     for tick in (0, 6, 12):
         pose = Pose("world", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))
         twist = Twist("world", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-        snapshots.append(ScenePoseSnapshot(
+        snapshots.append(SceneStateSnapshot(
             run_id="run", generation=1, sim_tick=tick, sim_time_s=tick / 60,
+            sequence=tick + 1, world_revision=1, attachment_revision=1,
+            articulation_states=(), attachments=(),
             captured_monotonic_ns=tick + 1, catalog_revision=1, catalog_content_sha256="a" * 64,
             entity_states=(EntityState("cup", pose, twist),),
             link_states=(LinkState("passive-finger", pose, twist),),
         ))
-    assert not hasattr(snapshots[0], "articulation_states")
+    assert snapshots[0].articulation_states == ()
     service = Service(snapshots)
     result = await wait_for_settling(service, SettlingPolicy(), service)
     assert result["sim_tick"] == 12
@@ -216,21 +222,8 @@ async def test_real_pose_snapshot_keeps_full_passive_and_entity_coverage():
     assert result["resets"] == 0
 
 
-@pytest.mark.asyncio
-async def test_prepare_rejects_scene_service_without_pose_capability():
-    from fastsim.plugins import PluginRuntimeContext, PluginServices
-    from fastsim_plugin_mission_test_support.scene import JointScene
-    from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory
+def test_installed_plugin_entry_point_loads_with_public_scene_contract():
+    from importlib.metadata import entry_points
 
-    from tests.plugin.test_fastsim_contract import _binding, _Control, _Events, _ExecutionSession, _Scenario, _Targets
-
-    binding = _binding(config={"settling": {}})
-    plugin = numeric_plugin_factory().create(binding)
-    scene = JointScene(_Targets().descriptors)
-    legacy = NS(service_id=scene.service_id, catalog=scene.catalog, state=scene.state, subscribe=scene.subscribe)
-    services = PluginServices({
-        "scene.query": legacy, "scenario.read": _Scenario("run-mission", "a" * 64),
-        "control.targets": _Targets(), "control": _Control(_ExecutionSession()), "event.publish": _Events(),
-    })
-    with pytest.raises(PluginContractError, match="pose-state capability"):
-        await plugin.prepare(PluginRuntimeContext("run-mission", "a" * 64, binding, services))
+    entry = next(value for value in entry_points(group="fastsim.plugins") if value.name == "fastsim.mission")
+    assert callable(entry.load())
