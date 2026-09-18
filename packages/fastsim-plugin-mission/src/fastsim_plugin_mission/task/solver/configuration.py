@@ -58,12 +58,19 @@ def _backend_config(backend: str, value: object, path: str) -> object:
         "fastsim_navigation": FastSimNavigationConfig,
         "lula": LulaConfig,
     }
+    if backend == "humanlike":
+        try:
+            from fastsim_humanlike.model import PlannerConfig
+        except ImportError as error:
+            raise ConfigurationError(path, "humanlike requires fastsim-humanlike installed") from error
+        config_types["humanlike"] = PlannerConfig
     config_type = config_types.get(backend)
     if config_type is None:
         supported = ", ".join(sorted(config_types))
         raise ConfigurationError(path, f"unsupported backend {backend!r}; expected one of: {supported}")
     allowed = frozenset(field.name for field in fields(config_type))
     required = {
+        "humanlike": frozenset({"urdf", "collision_config", "prior"}),
         "curobo": frozenset({"robot_config"}),
         "fastsim_navigation": frozenset(),
         "lula": frozenset(
@@ -102,7 +109,7 @@ def decode_solver_configuration(value: object) -> TaskSolverConfiguration:
             raise ConfigurationError(
                 f"{path}.role", "fastsim_navigation requires role 'navigation'"
             )
-        if backend in {"curobo", "lula"} and role is not TaskSolverRole.ARM:
+        if backend in {"curobo", "lula", "humanlike"} and role is not TaskSolverRole.ARM:
             raise ConfigurationError(
                 f"{path}.role", f"{backend} requires role 'arm'"
             )

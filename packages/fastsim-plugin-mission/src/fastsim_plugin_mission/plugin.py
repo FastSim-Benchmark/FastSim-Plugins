@@ -2279,7 +2279,7 @@ class MissionPlugin:
                     f"{expected_role.value} solver profile {profile!r} does not select an {expected_role.value} backend"
                 )
             if expected_role is TaskSolverRole.ARM:
-                if solver.backend not in {"curobo", "lula"}:
+                if solver.backend not in {"curobo", "lula", "humanlike"}:
                     raise PluginContractError(
                         f"arm solver profile {profile!r} must select a supported Mission arm backend"
                     )
@@ -2342,7 +2342,7 @@ class MissionPlugin:
                 else:
                     continue
                 solver = solver_by_key.get(solver_profile)
-                if solver is not None and solver.backend == "lula":
+                if solver is not None and solver.backend in {"lula", "humanlike"}:
                     if isinstance(motion, CuroboAttachmentMotion):
                         raise PluginContractError(
                             f"cuRobo attachment Motion {motion.name!r} cannot select Lula solver profile "
@@ -3177,6 +3177,18 @@ class MissionPlugin:
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
         if isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
+            if self._solver_backends.get(motion.solver_profile) == "humanlike":
+                from fastsim_humanlike.mission import submit_pose
+
+                positions, observation, evidence, selected = await submit_pose(
+                    self, client=client, target=target, motion=motion, ordinal=ordinal,
+                    pose_candidates=pose_candidates,
+                    grasp_collision_entity_id=grasp_collision_entity_id,
+                )
+                return _CapturedMotionOutcome(
+                    positions, observation, postprocess_payload=evidence,
+                    selected_pose_candidate=selected,
+                )
             if self._solver_backends.get(motion.solver_profile) == "lula":
                 return await self._submit_lula_arm_bounded(
                     client=client,

@@ -50,4 +50,4 @@ components:
         sha256: 68b6127a06ddbcb4aeaf98074bf70a8804705c9371e3f89e1d785ddcabd62b97
       0.1.17:
         manifest: mission.yaml
-        sha256: 15f6ab026c843babad64a69bb3bd987aee2f311222f167b765f9766fa1c4d09f
+        sha256: 8abbf8a10fc4e2177397c708e3f98981e250be238e9c800bc3cc1188ccc79b12

@@ -65,13 +65,29 @@ config_schema:
         properties:
           backend:
             type: string
-            enum: [curobo, fastsim_navigation, lula]
+            enum: [curobo, fastsim_navigation, lula, humanlike]
           role:
             type: string
             enum: [arm, navigation]
           config:
             type: object
             properties:
+              urdf: {type: string}
+              collision_config: {type: string}
+              prior: {type: string}
+              ee_link: {type: string}
+              dt: {type: number, exclusiveMinimum: 0}
+              time_spacing_exponent: {type: number, minimum: 0, maximum: 1}
+              trajectory_mode: {type: string, enum: [legacy, tight, bspline, bezier, auto]}
+              audit_backend: {type: string, enum: [scalar, batch_cpu, cuda]}
+              rotation_tolerance: {type: number, exclusiveMinimum: 0}
+              clearance: {type: number, exclusiveMinimum: 0}
+              syn_weight: {type: number, minimum: 0}
+              reference_weight: {type: number, minimum: 0}
+              velocity_synergy_weight: {type: number, minimum: 0}
+              smooth_weight: {type: number, minimum: 0}
+              max_time_s: {type: number, exclusiveMinimum: 0}
+              camera_up_min_cos: {type: number, minimum: -1, maximum: 1}
               robot_config: {type: string}
               device: {type: string, enum: [cpu, cuda]}
               interpolation_dt: {type: number, exclusiveMinimum: 0}

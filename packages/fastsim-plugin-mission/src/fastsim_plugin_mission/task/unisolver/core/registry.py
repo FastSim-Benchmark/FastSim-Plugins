@@ -152,7 +152,14 @@ def _create_lula(config: Any) -> Any:
     return LulaBackend(config)
 
 
+def _create_humanlike(config: Any) -> Any:
+    from fastsim_humanlike.unisolver import create_backend
+
+    return create_backend(config)
+
+
 for _backend_id, _factory in (
+    ("humanlike", _create_humanlike),
     ("curobo", _create_curobo),
     ("fastsim_navigation", _create_fastsim_navigation),
     ("lula", _create_lula),
