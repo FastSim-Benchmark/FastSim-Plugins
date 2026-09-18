@@ -5,6 +5,7 @@ No simulator implementation, USD stage or backend handle is accessed here.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,10 +13,12 @@ from typing import Any, cast
 
 from fastsim.api.frames import FrameKind
 from fastsim.api.geometry import (
+    GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES,
     GeometryCatalogEntry,
     GeometryMotionClass,
     GeometryPurpose,
     GeometryRepresentation,
+    GeometryResourceReadRequest,
     InlineBox,
     InlineCapsule,
     InlineCompound,
@@ -24,7 +27,7 @@ from fastsim.api.geometry import (
     InlineSphere,
     MeshResourceSchema,
 )
-from fastsim.api.planning import PlanningCaptureLease, PlanningCaptureView
+from fastsim.api.planning import PlanningCaptureLease, PlanningCaptureView, PlanningGeometryBatchCaptureLease
 from fastsim.plugins import PluginContractError
 
 from fastsim_plugin_mission.task.motions.models import RevoluteDoorMotion
@@ -66,6 +69,8 @@ class WholeBodyCapture:
     ) -> None:
         from fastsim_wholebody_qp import RobotModel
 
+        from .task.motions.obstacle_window import BaseObstacleWindow
+
         self.reference_link = reference_link
         self.config, self.motion = config, motion
         self.robot_entity, self.door_entity = robot_entity, door_entity
@@ -78,6 +83,7 @@ class WholeBodyCapture:
         self.root: Any = None
         self._planar_joints: tuple[str, ...] = ()
         self._planar_mapping: PlanarMapping | None = None
+        self._obstacle_window = BaseObstacleWindow()
 
     def begin_motion(self, motion: RevoluteDoorMotion, planar_joints: tuple[str, ...]) -> None:
         """Freeze a new numeric base anchor without rebuilding kinematics or geometry."""
@@ -129,9 +135,15 @@ class WholeBodyCapture:
                 raise PluginContractError("static contact permission cannot exempt dynamic or door geometry")
         previous = {} if self.entries is None else {entry.geometry_id: entry for entry in self.entries}
         updated = dict(self.shapes)
+        changed_meshes = []
         for entry in entries:
             if previous.get(entry.geometry_id) != entry:
-                updated[entry.geometry_id] = await self._shape(lease, entry)
+                if entry.inline is None:
+                    changed_meshes.append(entry)
+                else:
+                    updated[entry.geometry_id] = await self._shape(lease, entry)
+        if changed_meshes:
+            updated.update(await self._mesh_shapes(lease, tuple(changed_meshes)))
         live = {entry.geometry_id for entry in entries}
         self.shapes = {key: value for key, value in updated.items() if key in live}
         self.entries, self.identity = entries, identity
@@ -161,8 +173,6 @@ class WholeBodyCapture:
     async def _shape(
         self, lease: PlanningCaptureLease, entry: GeometryCatalogEntry
     ) -> tuple[tuple[str, Any, Any], ...]:
-        import coal
-        import numpy as np
         import pinocchio as pin
 
         if entry.inline is not None:
@@ -193,37 +203,119 @@ class WholeBodyCapture:
             data = b"".join(chunks)
             if len(data) != descriptor.byte_size or hashlib.sha256(data).hexdigest() != entry.sha256:
                 raise PluginContractError("wholebody mesh byte count or digest mismatch")
-            vertices = np.frombuffer(
-                data[: schema.vertex_byte_size], dtype=np.dtype(schema.vertex_dtype.value).newbyteorder("<")
-            )
-            vertices = vertices.reshape(schema.vertex_shape) * np.asarray(entry.scale_xyz)
-            triangles = np.frombuffer(
-                data[schema.index_byte_offset :], dtype=np.dtype(schema.index_dtype.value).newbyteorder("<")
-            )
-            triangles = triangles.reshape(schema.index_shape)
-            if not np.all(np.isfinite(vertices)) or np.max(triangles) >= len(vertices):
-                raise PluginContractError("wholebody mesh has invalid vertices or triangle indices")
-            mesh = coal.BVHModelOBBRSS()
-            points = coal.StdVec_Vec3s()
-            faces = coal.StdVec_Triangle()
-            points.extend(vertices)
-            faces.extend(coal.Triangle(*(int(index) for index in face)) for face in triangles)
-            mesh.beginModel(len(faces), len(points))
-            mesh.addSubModel(points, faces)
-            mesh.endModel()
-            # Respect the captured representation: a hull would fill cavities
-            # in refrigerator bodies, door shelves and recessed handles.
-            if entry.representation is GeometryRepresentation.CONVEX_MESH:
-                mesh.buildConvexHull(True, "Qt")
-                return (("", mesh.convex, pin.SE3.Identity()),)
-            return (("", mesh, pin.SE3.Identity()),)
+            return self._mesh_shape(entry, descriptor, data)
         finally:
             resource.close()
+
+
+    async def _mesh_shapes(
+        self, lease: PlanningCaptureLease, entries: tuple[GeometryCatalogEntry, ...]
+    ) -> dict[str, tuple[tuple[str, Any, Any], ...]]:
+        if not isinstance(lease, PlanningGeometryBatchCaptureLease):
+            raise PluginContractError("wholebody mesh preparation requires the public batch capture lease")
+        refs = {ref.geometry_id: ref for ref in lease.view.geometry_resources}
+        if any(entry.geometry_id not in refs for entry in entries):
+            raise PluginContractError("wholebody mesh has no captured resource")
+        batch = await lease.resolve_many(tuple(refs[entry.geometry_id] for entry in entries))
+        try:
+            return await self._read_mesh_batch(batch, entries)
+        finally:
+            batch.close()
+
+    async def _read_mesh_batch(
+        self, batch: Any, entries: tuple[GeometryCatalogEntry, ...]
+    ) -> dict[str, tuple[tuple[str, Any, Any], ...]]:
+        descriptors = batch.descriptors
+        if len(descriptors) != len(entries):
+            raise PluginContractError("wholebody batch descriptors differ from requested meshes")
+        metadata = {}
+        requests = []
+        chunk_size = min(1024 * 1024, GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES)
+        for entry, descriptor in zip(entries, descriptors, strict=True):
+            if descriptor.geometry_id != entry.geometry_id or descriptor.sha256 != entry.sha256:
+                raise PluginContractError("wholebody batch descriptor identity mismatch")
+            if not isinstance(descriptor.schema, MeshResourceSchema):
+                raise PluginContractError("wholebody batch requires mesh resource schemas")
+            if descriptor.units != "m" or not 0 < descriptor.byte_size <= 256 * 1024 * 1024:
+                raise PluginContractError("mesh must use metres and stay within the 256 MiB resource budget")
+            if descriptor.byte_size != descriptor.schema.decoded_byte_size:
+                raise PluginContractError("wholebody mesh schema byte count mismatch")
+            metadata[entry.geometry_id] = (entry, descriptor)
+            for offset in range(0, descriptor.byte_size, chunk_size):
+                requests.append(GeometryResourceReadRequest(
+                    entry.geometry_id, offset, min(chunk_size, descriptor.byte_size - offset),
+                ))
+        shapes = {}
+        chunks: list[bytes] = []
+        # Requests are ordered by mesh, so only one partially read mesh survives
+        # a batch boundary. Each provider operation stays within its byte budget.
+        cursor = 0
+        while cursor < len(requests):
+            end, size = cursor, 0
+            while end < len(requests):
+                length = requests[end].length
+                assert length is not None
+                if size + length > GEOMETRY_RESOURCE_BATCH_READ_LIMIT_BYTES:
+                    break
+                size += length
+                end += 1
+            group = tuple(requests[cursor:end])
+            results = batch.read_many(group, max_total_bytes=size)
+            if len(results) != len(group):
+                raise PluginContractError("wholebody mesh batch result count mismatch")
+            for request, result in zip(group, results, strict=True):
+                if result.request != request or len(result.data) != request.length:
+                    raise PluginContractError("wholebody mesh batch result span mismatch")
+                chunks.append(result.data)
+                entry, descriptor = metadata[request.geometry_id]
+                if request.offset + len(result.data) == descriptor.byte_size:
+                    shapes[entry.geometry_id] = self._mesh_shape(entry, descriptor, b"".join(chunks))
+                    chunks.clear()
+                    if len(shapes) % 32 == 0:
+                        await asyncio.sleep(0)
+            cursor = end
+            await asyncio.sleep(0)
+        return shapes
+
+    @staticmethod
+    def _mesh_shape(entry: GeometryCatalogEntry, descriptor: Any, data: bytes) -> tuple[tuple[str, Any, Any], ...]:
+        import coal
+        import numpy as np
+        import pinocchio as pin
+
+        if entry.representation not in (GeometryRepresentation.TRIANGLE_MESH, GeometryRepresentation.CONVEX_MESH):
+            raise PluginContractError(f"unsupported wholebody mesh representation: {entry.representation}")
+        if len(data) != descriptor.byte_size or hashlib.sha256(data).hexdigest() != entry.sha256:
+            raise PluginContractError("wholebody mesh byte count or digest mismatch")
+        schema = descriptor.schema
+        vertices = np.frombuffer(
+            data[: schema.vertex_byte_size], dtype=np.dtype(schema.vertex_dtype.value).newbyteorder("<")
+        )
+        vertices = vertices.reshape(schema.vertex_shape) * np.asarray(entry.scale_xyz)
+        triangles = np.frombuffer(
+            data[schema.index_byte_offset :], dtype=np.dtype(schema.index_dtype.value).newbyteorder("<")
+        )
+        triangles = triangles.reshape(schema.index_shape)
+        if not np.all(np.isfinite(vertices)) or np.max(triangles) >= len(vertices):
+            raise PluginContractError("wholebody mesh has invalid vertices or triangle indices")
+        mesh = coal.BVHModelOBBRSS()
+        points = coal.StdVec_Vec3s()
+        faces = coal.StdVec_Triangle()
+        points.extend(vertices)
+        faces.extend(coal.Triangle(*(int(index) for index in face)) for face in triangles)
+        mesh.beginModel(len(faces), len(points))
+        mesh.addSubModel(points, faces)
+        mesh.endModel()
+        # Respect the captured representation: a hull would fill cavities
+        # in refrigerator bodies, door shelves and recessed handles.
+        if entry.representation is GeometryRepresentation.CONVEX_MESH:
+            mesh.buildConvexHull(True, "Qt")
+            return (("", mesh.convex, pin.SE3.Identity()),)
+        return (("", mesh, pin.SE3.Identity()),)
 
     def state(self, view: PlanningCaptureView) -> WholeBodyState:
         import numpy as np
         import pinocchio as pin
-        from fastsim_wholebody_qp import Obstacle
 
         if self.identity != (view.run_id, view.generation, view.plan_digest) or view.geometry_catalog is None:
             raise PluginContractError("wholebody revalidated capture changed generation or omitted geometry")
@@ -357,7 +449,8 @@ class WholeBodyCapture:
         if transforms is None or self.entries is None:
             raise PluginContractError("wholebody geometry was not prepared")
         geometry_poses = {item.geometry_id: item.world_pose for item in transforms.transforms}
-        obstacles = []
+        obstacles: list[Any] = []
+        model_from_world = root.inverse()
         entity_states = {item.entity_id: item for item in view.scene_state.entity_states}
         for entry in self.entries:
             pose = geometry_poses.get(entry.geometry_id)
@@ -380,19 +473,9 @@ class WholeBodyCapture:
                 if entry.geometry_id == self.motion.contact.geometry
                 else self.config.allowed_static_contacts.get(entry.geometry_id, ())
             )
-            for suffix, shape, local in self.shapes[entry.geometry_id]:
-                part_pose = world_pose * local
-                part_linear = linear + np.cross(angular, part_pose.translation - world_pose.translation)
-                obstacles.append(
-                    Obstacle(
-                        entry.geometry_id + ("/" + suffix if suffix else ""),
-                        shape,
-                        root.inverse() * part_pose,
-                        root.rotation.T @ part_linear,
-                        root.rotation.T @ angular,
-                        frozenset(allowed),
-                    )
-                )
+            obstacles.extend(self._obstacle_parts(
+                entry, world_pose, model_from_world, linear, angular, frozenset(allowed), filter_center,
+            ))
         return WholeBodyState(
             positions,
             view.observation_ref.sim_time_s,
@@ -408,6 +491,39 @@ class WholeBodyCapture:
                 else root * self.robot.pose(self.motion.secondary_frame)
             ),
         )
+
+    def _obstacle_parts(
+        self, entry: GeometryCatalogEntry, world_pose: Any, model_from_world: Any,
+        linear: Any, angular: Any, allowed: frozenset[str], filter_center: Any = None,
+    ) -> tuple[Any, ...]:
+        import numpy as np
+        from fastsim_wholebody_qp import Obstacle
+
+        parts = []
+        for suffix, shape, local in self.shapes[entry.geometry_id]:
+            part_pose = world_pose * local
+            name = entry.geometry_id + ("/" + suffix if suffix else "")
+            pose = model_from_world * part_pose
+            if not np.isfinite(pose.homogeneous).all():
+                raise PluginContractError("wholebody obstacle transform must be finite")
+            # FastSim has already validated the captured geometry and poses.
+            # Apply the existing conservative window before allocating native
+            # obstacles; execution repeats the same admission on the survivors.
+            if filter_center is not None and not self._obstacle_window._contains(shape, pose, filter_center):
+                continue
+            if entry.motion_class is GeometryMotionClass.STATIC:
+                # Static scene geometry has zero twist at every point. Avoid
+                # thousands of zero cross products in the sealed-observation
+                # window while retaining each obstacle and its validation.
+                obstacle = Obstacle(name, shape, pose, allowed_frames=allowed)
+            else:
+                part_linear = linear + np.cross(angular, part_pose.translation - world_pose.translation)
+                obstacle = Obstacle(
+                    name, shape, pose, model_from_world.rotation @ part_linear,
+                    model_from_world.rotation @ angular, allowed,
+                )
+            parts.append(obstacle)
+        return tuple(parts)
 
 
 def _primitive(value: Any, scale: tuple[float, float, float], pose: Any) -> tuple[Any, Any]:
