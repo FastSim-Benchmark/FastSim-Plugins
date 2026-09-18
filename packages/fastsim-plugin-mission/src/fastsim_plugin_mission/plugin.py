@@ -130,6 +130,7 @@ from fastsim.runtime import (
     Freshness,
 )
 
+from fastsim_plugin_mission._control_references import ControlReferences
 from fastsim_plugin_mission._geometry_cache import _ResourceMeshCache
 from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, model_transform
 from fastsim_plugin_mission.joint_timing import physical_joint_path_timing
@@ -521,6 +522,14 @@ class _CapturedMotionOutcome:
     control_observation: ControlObservationRef | None
     postprocess_payload: Mapping[str, object] | None = None
     selected_pose_candidate: str | None = None
+
+
+class _WholeBodyStartStale(Exception):
+    """A sealed first command was rejected without applying any control."""
+
+    def __init__(self, original: PlanningCaptureError) -> None:
+        super().__init__(str(original))
+        self.original = original
 
 
 class _CapturedControlError(PluginContractError):
@@ -1184,6 +1193,7 @@ class MissionPlugin:
         self._resume_motion_count = 0
         self._motion_ordinal = 0
         self._navigation_groups: dict[str, str] = {}
+        self._control_references = ControlReferences()
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._arm_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._curobo_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
@@ -4627,6 +4637,41 @@ class MissionPlugin:
             raise PluginContractError("attached target requires a coherent world link pose")
         return links[0].link_id, self._fastsim_pose_transform(poses[0], worlds[0])
 
+    async def _capture_wholebody_step(
+        self,
+        *,
+        capture: WholeBodyCapture,
+        target_entity_id: str,
+        door_entity_id: str,
+        resources: AsyncExitStack,
+    ) -> PlanningRevalidationLease:
+        """Acquire a fresh QP observation before advancing numerical execution."""
+        planning, session = self._planning, self._session
+        if planning is None or session is None:
+            raise PluginContractError("wholebody capture requires planning and control services")
+        for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+            async with AsyncExitStack() as pending:
+                lease = await planning.capture(
+                    session_id=session.session_id, geometry=True, timeout=self._motion_timeout_s,
+                )
+                heartbeat = asyncio.create_task(self._heartbeat_planning_lease(lease))
+                pending.push_async_callback(self._close_planning_lease, heartbeat, lease)
+                try:
+                    await capture.prepare(lease)
+                    revalidation = await lease.revalidate(
+                        expected_motion_entities=tuple(sorted({target_entity_id, door_entity_id}, key=str.encode)),
+                        timeout=self._motion_timeout_s,
+                    )
+                except PlanningCaptureError as error:
+                    if error.code != "CAPTURE_STALE" or attempt == _CAPTURE_STALE_RETRY_LIMIT:
+                        raise
+                    continue
+                heartbeat = asyncio.create_task(self._heartbeat_planning_lease(revalidation))
+                pending.push_async_callback(self._close_planning_lease, heartbeat, revalidation)
+                resources.push_async_callback(pending.pop_all().aclose)
+                return revalidation
+        raise AssertionError("wholebody capture retry budget exhausted without an outcome")
+
     async def _submit_revolute_door_bounded(
         self,
         *,
@@ -4634,6 +4679,26 @@ class MissionPlugin:
         motion: RevoluteDoorMotion,
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
+    ) -> _CapturedMotionOutcome:
+        for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+            try:
+                return await self._submit_revolute_door_attempt(
+                    target=target, motion=motion, ordinal=ordinal,
+                    pose_candidates=pose_candidates, attempt=attempt,
+                )
+            except _WholeBodyStartStale as error:
+                if attempt == _CAPTURE_STALE_RETRY_LIMIT:
+                    raise error.original from error
+        raise AssertionError("wholebody start retry budget exhausted without an outcome")
+
+    async def _submit_revolute_door_attempt(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: RevoluteDoorMotion,
+        ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None,
+        attempt: int,
     ) -> _CapturedMotionOutcome:
         planning, session, solvers = self._planning, self._session, self._solver_session
         if planning is None or session is None or solvers is None:
@@ -4673,18 +4738,10 @@ class MissionPlugin:
         try:
             for step in range(step_budget + 1):
                 async with AsyncExitStack() as resources:
-                    lease = await planning.capture(
-                        session_id=session.session_id, geometry=True, timeout=self._motion_timeout_s
+                    revalidation = await self._capture_wholebody_step(
+                        capture=capture, target_entity_id=target.entity_id,
+                        door_entity_id=door_entity, resources=resources,
                     )
-                    heartbeat = asyncio.create_task(self._heartbeat_planning_lease(lease))
-                    resources.push_async_callback(self._close_planning_lease, heartbeat, lease)
-                    await capture.prepare(lease)
-                    revalidation = await lease.revalidate(
-                        expected_motion_entities=tuple(sorted({target.entity_id, door_entity}, key=str.encode)),
-                        timeout=self._motion_timeout_s,
-                    )
-                    heartbeat = asyncio.create_task(self._heartbeat_planning_lease(revalidation))
-                    resources.push_async_callback(self._close_planning_lease, heartbeat, revalidation)
                     view = revalidation.validated_at
                     if target.descriptor not in view.targets or revalidation.submission is None:
                         raise PluginContractError("wholebody capture lost its exact grant or sealed submission handle")
@@ -4693,6 +4750,12 @@ class MissionPlugin:
                     self._validate_tree_holds(view, target.entity_id, declaration.motion.lock_joints)
                     state = await self._run_retained_thread(f"wholebody-state:{ordinal}:{step}", capture.state, view)
                     if step == 0:
+                        references = self._control_references.positions(
+                            view.run_id, view.generation, session.session_id, target.entity_id,
+                        )
+                        initial_command = capture.solver_positions(
+                            capture.physical_positions(state.positions) | references
+                        ) if references else None
                         applied = solvers.configure_motion(
                             motion.solver_profile, declaration.motion.capture(state.positions)
                         )
@@ -4705,6 +4768,7 @@ class MissionPlugin:
                                 SolverConfig(joint_motion={
                                     key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
                                 }),
+                                initial_command,
                             )
                         except BaseException:
                             numerical.close()
@@ -4731,6 +4795,9 @@ class MissionPlugin:
                     command = await self._run_retained_thread(f"wholebody-step:{ordinal}:{step}", execution.step, state)
                     physical_state = capture.physical_positions(state.positions)
                     physical_command = capture.physical_positions(command.positions)
+                    references = self._control_references.positions(
+                        view.run_id, view.generation, session.session_id, target.entity_id,
+                    )
                     self._publish(
                         "mission.revolute_door.progress",
                         {
@@ -4761,7 +4828,7 @@ class MissionPlugin:
                         )
                     if step == step_budget:
                         raise PluginContractError("revolute_door exhausted the timeout-derived command budget")
-                    suffix = f"{ordinal:08d}-{step:08d}"
+                    suffix = f"{ordinal:08d}-{attempt:04d}-{step:08d}"
                     chunk = ControlChunk(
                         run_id=view.run_id,
                         chunk_id=f"mission-wholebody-chunk-{suffix}",
@@ -4779,7 +4846,8 @@ class MissionPlugin:
                                     ControlFrame(
                                         0.0,
                                         target.joint_ids,
-                                        tuple(physical_state[name] for name in target.joint_ids),
+                                        tuple(references.get(name, physical_state[name])
+                                              for name in target.joint_ids),
                                         target.position_units,
                                     ),
                                     ControlFrame(
@@ -4804,12 +4872,21 @@ class MissionPlugin:
                             },
                         ),
                     )
-                    result = await self._submit_sealed_arm_control(
-                        session,
-                        chunk,
-                        planning_submission=revalidation.submission,
-                        motion_name=motion.name,
-                    )
+                    try:
+                        result = await self._submit_sealed_arm_control(
+                            session,
+                            chunk,
+                            planning_submission=revalidation.submission,
+                            motion_name=motion.name,
+                        )
+                    except PlanningCaptureError as error:
+                        # The admission helper only reports CAPTURE_STALE after
+                        # draining an unapplied command. Restarting is safe only
+                        # before the first accepted step; later numerical history
+                        # must never be reset or advanced by an implicit retry.
+                        if step == 0 and error.code == "CAPTURE_STALE":
+                            raise _WholeBodyStartStale(error) from error
+                        raise
                     if result.status is not ChunkStatus.SUCCEEDED or not isinstance(
                         result.final_observation, ControlObservationRef
                     ):
@@ -6646,6 +6723,7 @@ class MissionPlugin:
             ) from error
         try:
             result = await submission.wait_result_async(self._motion_timeout_s)
+            self._control_references.record(chunk, result)
         except BaseException:
             await self._cancel_and_drain_submission(session, submission)
             raise
@@ -7538,6 +7616,7 @@ class MissionPlugin:
                 authority_admission_ms = (time.monotonic_ns() - admission_started_ns) / 1_000_000.0
                 try:
                     result = await submission.wait_result_async(self._motion_timeout_s)
+                    self._control_references.record(chunk, result)
                 except BaseException:
                     await self._cancel_and_drain_submission(session, submission)
                     raise
@@ -8031,6 +8110,7 @@ class MissionPlugin:
         session: ScopedControlSession,
         submission: ControlSubmission,
     ) -> None:
+        self._control_references.clear()
         async def drain() -> None:
             if not submission.execution.done:
                 with suppress(Exception):
@@ -9185,7 +9265,9 @@ class MissionPlugin:
             ) from error
         try:
             await submission.wait_admitted_async(self._motion_timeout_s)
-            return await submission.wait_result_async(self._motion_timeout_s)
+            result = await submission.wait_result_async(self._motion_timeout_s)
+            self._control_references.record(chunk, result)
+            return result
         except BaseException:
             await self._cancel_and_drain_submission(session, submission)
             raise
@@ -9197,6 +9279,7 @@ class MissionPlugin:
             await ticket.async_result(self._motion_timeout_s)
 
     async def _close_control_session(self) -> None:
+        self._control_references.clear()
         heartbeat = self._heartbeat
         self._heartbeat = None
         heartbeat_failure: BaseException | None = None

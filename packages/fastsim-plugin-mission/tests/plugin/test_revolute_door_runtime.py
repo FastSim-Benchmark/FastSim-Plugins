@@ -1,5 +1,6 @@
 import asyncio
 import math
+from contextlib import AsyncExitStack
 from types import SimpleNamespace
 
 import pytest
@@ -19,15 +20,100 @@ from ..task.test_revolute_door_motion import document, secondary_document
 from .test_curobo_profile_runtime import _configured_plugin
 
 
-@pytest.mark.parametrize("outcome", ["complete", "reject", "budget"])
+@pytest.mark.parametrize("stage", ["prepare", "revalidate"])
+@pytest.mark.parametrize("failure", ["transient", "exhausted", "reset", "cancelled", "close"])
+def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch, stage, failure):
+    async def run():
+        monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 2)
+        plugin = object.__new__(mission_module.MissionPlugin)
+        plugin._session = SimpleNamespace(session_id="session")
+        plugin._motion_timeout_s = 1.0
+        leases = []
+        valid_closed = []
+
+        class Lease:
+            closed = False
+
+            async def close(self):
+                self.closed = True
+                if failure == "close":
+                    raise RuntimeError("resource close failed")
+
+            async def revalidate(self, **kwargs):
+                assert kwargs["expected_motion_entities"] == ("door", "robot")
+                if stage == "revalidate":
+                    fail()
+
+                async def close():
+                    valid_closed.append(True)
+
+                return SimpleNamespace(close=close)
+
+        def fail():
+            if failure == "cancelled":
+                raise asyncio.CancelledError
+            if failure != "transient" or len(leases) == 1:
+                code = "CAPTURE_RESET" if failure == "reset" else "CAPTURE_STALE"
+                raise mission_module.PlanningCaptureError(code, "changed")
+
+        async def acquire(**kwargs):
+            assert kwargs["geometry"] is True
+            assert all(lease.closed for lease in leases)
+            lease = Lease()
+            leases.append(lease)
+            return lease
+
+        async def prepare(lease):
+            assert lease is leases[-1]
+            if stage == "prepare":
+                fail()
+
+        plugin._planning = SimpleNamespace(capture=acquire)
+        capture = SimpleNamespace(prepare=prepare)
+        async with AsyncExitStack() as resources:
+            if failure == "transient":
+                await plugin._capture_wholebody_step(
+                    capture=capture, target_entity_id="robot", door_entity_id="door", resources=resources,
+                )
+                assert len(leases) == 2 and not leases[-1].closed and not valid_closed
+            else:
+                expected = (asyncio.CancelledError if failure == "cancelled" else
+                            RuntimeError if failure == "close" else mission_module.PlanningCaptureError)
+                with pytest.raises(expected):
+                    await plugin._capture_wholebody_step(
+                        capture=capture, target_entity_id="robot", door_entity_id="door", resources=resources,
+                    )
+                assert len(leases) == (3 if failure == "exhausted" else 1)
+        assert all(lease.closed for lease in leases)
+        assert bool(valid_closed) == (failure == "transient")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["complete", "reject", "budget", "stale-start"])
 @pytest.mark.parametrize("mode", ["single", "secondary", "handoff"])
-def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monkeypatch, tmp_path, outcome, mode):
+@pytest.mark.parametrize("with_reference", [False, True])
+def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
+    monkeypatch, tmp_path, outcome, mode, with_reference,
+):
     secondary, handoff = mode != "single", mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
         plugin._motion_timeout_s = 0.1  # One dt: allow one command and its final completion observation.
         observed = []
         lease.revalidation.validated_at.targets = (target.descriptor,)
+        initial_reference = dict(zip(target.joint_ids, target.positions, strict=True))
+        if with_reference:
+            from .test_control_references import chunk as reference_chunk
+            from .test_control_references import result as reference_result
+            view = lease.revalidation.validated_at
+            for name, value in initial_reference.items():
+                c = reference_chunk(axis=name, value=value + 0.001,
+                                    generation=view.generation, session=plugin._session.session_id)
+                c.run_id = view.run_id
+                c.tracks[0].resource.entity_id.value = target.entity_id
+                plugin._control_references.record(c, reference_result())
+            initial_reference = {name: value + 0.001 for name, value in initial_reference.items()}
 
         class Capture:
             robot = None
@@ -35,6 +121,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
                 assert not planar_joints
 
             def physical_positions(self, positions):
+                return positions
+
+            def solver_positions(self, positions):
                 return positions
 
             def __init__(self, config, motion, robot_entity, door_entity, reference_link):
@@ -65,14 +154,15 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
             def step(self, state):
                 self.steps += 1
                 if secondary and self.steps == 1:
-                    assert state.secondary_goals[0].position == (0.3, 1, 0)
+                    expected = (1, 0.3, 0) if handoff and len(observed) > 1 else (0.3, 1, 0)
+                    assert state.secondary_goals[0].position == pytest.approx(expected)
                 elif handoff:
                     assert state.secondary_goals[0].position == pytest.approx((1, 0.3, 0))
                 else:
                     assert not state.secondary_goals  # Resolve once at Motion start.
                 if outcome == "reject":
                     raise RuntimeError("wholebody QP rejected: primal infeasible")
-                return WholeBodyCommand(state.positions, self.steps == 2 and outcome == "complete",
+                return WholeBodyCommand(state.positions, self.steps == 2 and outcome in {"complete", "stale-start"},
                                         0.8 if self.steps == 2 else 0.0, 0.05, 0.0, 0.4)
 
             def close(self):
@@ -80,7 +170,10 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
 
         execution = Execution()
         def start():
-            assert len(configurations) == 1  # Numeric configuration must precede an active solve.
+            assert len(configurations) == 1 or outcome == "stale-start"
+            if outcome == "stale-start":
+                execution.steps = 0
+                execution.closed = False
             return execution
         backend = SimpleNamespace(start=start)
         configurations = []
@@ -98,7 +191,10 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
         ),), ())
         monkeypatch.setattr(mission_module, "WholeBodyCapture", Capture)
         from fastsim_plugin_mission.task.motions import door_execution
-        monkeypatch.setattr(door_execution, "RevoluteDoorExecution", lambda *_args: execution)
+        def create_execution(*args):
+            assert args[-1] == (initial_reference if with_reference else None)
+            return execution
+        monkeypatch.setattr(door_execution, "RevoluteDoorExecution", create_execution)
         data = document()
         if secondary:
             data["secondary_ee"] = secondary_document()
@@ -112,6 +208,17 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
             ),))
         motion = decode_motion(data, "$.motion")
         candidates = motion.secondary_ee.pose.data if secondary else None
+        attempted_chunks = []
+        if outcome == "stale-start":
+            original_submit = plugin._submit_sealed_arm_control
+
+            async def submit(session, chunk, **kwargs):
+                attempted_chunks.append(chunk)
+                if len(attempted_chunks) == 1:
+                    raise mission_module.PlanningCaptureError("CAPTURE_STALE", "unapplied first command")
+                return await original_submit(session, chunk, **kwargs)
+
+            plugin._submit_sealed_arm_control = submit
         if outcome == "reject":
             with pytest.raises(RuntimeError, match="infeasible"):
                 await plugin._submit_revolute_door_bounded(
@@ -137,9 +244,39 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(monke
             assert chunk.execution.completion is CompletionPolicy.ALL_FRAMES_APPLIED
             assert len(chunk.tracks) == 1
             assert chunk.tracks[0].frames[0].axes == target.joint_ids
-            assert len(observed) == 2
-        assert len(configurations) == 1 and configurations[0][0] == "door_qp"
+            assert chunk.tracks[0].frames[0].values == tuple(initial_reference[name] for name in target.joint_ids)
+            assert len(observed) == (3 if outcome == "stale-start" else 2)
+            if outcome == "stale-start":
+                assert len(attempted_chunks) == 2
+                assert attempted_chunks[0].chunk_id != attempted_chunks[1].chunk_id
+        assert len(configurations) == (2 if outcome == "stale-start" else 1)
+        assert configurations[0][0] == "door_qp"
         assert execution.closed and lease.closed and lease.revalidation.closed
         assert all(entities == ("doors.door", "robots.arm") for entities, _timeout in lease.revalidation_calls)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["exhausted", "after-control", "cancelled"])
+def test_wholebody_start_retry_is_bounded_and_never_retries_later_history(monkeypatch, failure):
+    async def run():
+        monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 2)
+        plugin = object.__new__(mission_module.MissionPlugin)
+        attempts = []
+
+        async def attempt(**kwargs):
+            attempts.append(kwargs["attempt"])
+            if failure == "cancelled":
+                raise asyncio.CancelledError
+            error = mission_module.PlanningCaptureError("CAPTURE_STALE", "stale")
+            if failure == "exhausted":
+                raise mission_module._WholeBodyStartStale(error)
+            raise error
+
+        plugin._submit_revolute_door_attempt = attempt
+        expected = asyncio.CancelledError if failure == "cancelled" else mission_module.PlanningCaptureError
+        with pytest.raises(expected):
+            await plugin._submit_revolute_door_bounded(target=None, motion=None, ordinal=1)
+        assert attempts == ([0, 1, 2] if failure == "exhausted" else [0])
 
     asyncio.run(run())

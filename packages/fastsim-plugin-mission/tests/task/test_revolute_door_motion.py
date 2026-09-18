@@ -754,3 +754,59 @@ def test_door_free_cannot_override_configuration_lock(native_backend):
     execution = start_door(WholeBodyQPBackend(config), decode_motion(data, "$"))
     with pytest.raises(ValueError, match="conflict"):
         execution.step(state())
+
+
+def test_door_handoff_preserves_applied_servo_reference_and_measured_grasp(native_backend):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from fastsim_plugin_mission.task.motions.door_execution import RevoluteDoorExecution
+
+    solver = SimpleNamespace(
+        reset=lambda **kwargs: None,
+        step=lambda problem: SimpleNamespace(velocity=np.zeros(native_backend._robot.model.nv),
+                                             minimum_distance=1.0),
+        close=lambda: None,
+    )
+    execution = RevoluteDoorExecution(
+        native_backend.config, decode_motion(document(), "$.motion"), native_backend._robot,
+        solver, native_backend._solver_config, {"right_x": 0.001, "left_x": -0.001},
+    )
+    first = execution.step(state())
+    assert first.positions == pytest.approx({"right_x": 0.001, "left_x": -0.001})
+    assert first.grasp_error_m == pytest.approx(0.0)
+    second = execution.step(state(timestamp=0.02))
+    assert second.positions == pytest.approx(first.positions)
+    assert second.grasp_error_m == pytest.approx(0.0)
+    execution.close()
+
+
+def test_passive_linkage_uses_each_measurement_without_commanding_a_return(native_backend):
+    robot = native_backend._robot
+    joint = robot.model.joints[robot.model.getJointId("left_x")]
+    limits = robot.model.effortLimit.copy()
+    limits[joint.idx_v] = 0.0
+    robot.model.effortLimit = limits
+    data = document()
+    data["free_joints"] = ["right_x"]
+    data["unspecified_joints"] = "hold_current"
+    execution = start_door(native_backend, decode_motion(data, "$.motion"))
+    execution.step(state())
+    moved = replace(state(timestamp=0.02), positions={"right_x": 0, "left_x": 0.1})
+    command = execution.step(moved)
+    assert command.positions["left_x"] == pytest.approx(0.1)
+    assert execution.solver.solver.held_positions["left_x"] == pytest.approx(0.1)
+    execution.close()
+
+
+def test_passive_linkage_cannot_be_freed_for_actuation(native_backend):
+    robot = native_backend._robot
+    joint = robot.model.joints[robot.model.getJointId("left_x")]
+    limits = robot.model.effortLimit.copy()
+    limits[joint.idx_v] = 0.0
+    robot.model.effortLimit = limits
+    execution = start_door(native_backend, decode_motion(document(), "$.motion"))
+    with pytest.raises(ValueError, match="unactuated wholebody joints must remain held"):
+        execution.step(state())
+    assert execution.closed

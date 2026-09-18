@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 from fastsim_plugin_mission.task.motions.models import RevoluteDoorMotion
@@ -19,6 +20,7 @@ class RevoluteDoorExecution:
         robot: Any,
         solver: Any,
         solver_config: Any,
+        initial_command_positions: Mapping[str, float] | None = None,
     ) -> None:
         from .obstacle_window import BaseObstacleWindow
 
@@ -39,11 +41,16 @@ class RevoluteDoorExecution:
         self.solver_config: Any = None
         self.goal: Any = None
         self.command_q: Any = None
+        self._initial_command_positions = initial_command_positions
         self.hinge_in_tool: Any = None
         self.ee_in_door: Any = None
         self.closed = False
         self.started_at: float | None = None
         self._held_positions: dict[str, float] = {}
+        self._passive_joints = tuple(
+            name for name in robot.independent
+            if robot.model.effortLimit[robot.model.joints[robot.model.getJointId(name)].idx_v] == 0.0
+        )
         from .geometric_handoff import GeometricHandoff
 
         self.handoff = None if motion.handoff is None else GeometricHandoff(config, motion, robot)
@@ -146,8 +153,11 @@ class RevoluteDoorExecution:
                                           free_joints=self.motion.free_joints,
                                           unspecified_joints=self.motion.unspecified_joints)
             self._held_positions = dict(policy.held_positions)
+            if set(self._passive_joints) - self._held_positions.keys():
+                raise ValueError("unactuated wholebody joints must remain held")
             self.started_at = state.timestamp
-            self.command_q = q.copy()
+            self.command_q = (q.copy() if self._initial_command_positions is None else
+                              self.robot.configuration(self._initial_command_positions))
             self.hinge_in_tool = current.rotation.T @ axis
             self.ee_in_door = door.actInv(current_tip)
             self.solver_config = self._prepared_solver_config
@@ -240,6 +250,10 @@ class RevoluteDoorExecution:
         obstacles = state.obstacles
         joint_targets: dict[str, float | None] = {}
         held_targets = dict(self._held_positions)
+        # Passive linkages move under contact and cannot execute a return-to-
+        # capture command. Freeze their measured coordinates for this solve;
+        # the next capture supplies their actual geometry again.
+        held_targets.update({name: state.positions[name] for name in self._passive_joints})
         if self.handoff is not None:
             hold, point_tasks, obstacles = self.handoff.update(state, secondary, current, axis, hinge, delta)
             if hold is not None:

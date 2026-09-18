@@ -1829,6 +1829,8 @@ class _ExecutionSubmission:
     async def wait_result_async(self, _timeout=None):
         return SimpleNamespace(
             status=ChunkStatus.SUCCEEDED,
+            applied_frames=1,
+            planned_frames=1,
             reason_code="control.controller_converged",
             final_observation=ControlObservationRef(
                 run_id="run-mission",

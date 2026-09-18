@@ -439,6 +439,8 @@ class _ControlSession:
             SimpleNamespace(
                 chunk_id=chunk.chunk_id,
                 status=ChunkStatus.SUCCEEDED,
+                planned_frames=sum(len(track.frames) for track in chunk.tracks),
+                applied_frames=sum(len(track.frames) for track in chunk.tracks),
                 reason_code="control.controller_converged",
                 final_observation=observation,
             )
