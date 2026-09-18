@@ -4,6 +4,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 
@@ -26,6 +27,9 @@ class CuroboConfig:
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 4096, "mesh": 4096})
     attached_object_sphere_budget: int = 16
     attached_object_sphere_radius: float | None = None
+    attached_object_sphere_clip_planes: Mapping[str, tuple[tuple[float, float, float], float]] = field(
+        default_factory=dict
+    )
     locked_joints: Mapping[str, float] = field(default_factory=dict)
     joint_velocity_limits: Mapping[str, float] = field(default_factory=dict)
     world_filter_radius: float | None = 4.0
@@ -92,6 +96,25 @@ class CuroboConfig:
             if not math.isfinite(radius) or radius <= 0.0:
                 raise ValueError("attached_object_sphere_radius must be finite and positive")
             object.__setattr__(self, "attached_object_sphere_radius", radius)
+        if not isinstance(self.attached_object_sphere_clip_planes, Mapping):
+            raise TypeError("attached_object_sphere_clip_planes must map object IDs to native clip planes")
+        planes = {}
+        for object_id, plane in self.attached_object_sphere_clip_planes.items():
+            if not isinstance(object_id, str) or not object_id or object_id != object_id.strip():
+                raise ValueError("attached_object_sphere_clip_planes requires exact nonempty object IDs")
+            if not isinstance(plane, (tuple, list)) or len(plane) != 2:
+                raise ValueError("attachment clip plane must contain a unit normal and an offset")
+            normal, offset = plane
+            if not isinstance(normal, (tuple, list)) or len(normal) != 3:
+                raise ValueError("attachment clip plane normal must have three coordinates")
+            if any(type(value) not in (int, float) or not math.isfinite(value) for value in (*normal, offset)):
+                raise ValueError("attachment clip plane coordinates must be finite numbers")
+            if not math.isclose(sum(value * value for value in normal), 1.0, rel_tol=0, abs_tol=1e-6):
+                raise ValueError("attachment clip plane normal must have unit length")
+            planes[object_id] = (tuple(float(value) for value in normal), float(offset))
+        object.__setattr__(self, "attached_object_sphere_clip_planes", MappingProxyType(planes))
+        if planes and self.attached_object_sphere_radius is not None:
+            raise ValueError("attachment clip planes require MorphIt, not a fixed surface sphere radius")
         locked = {str(name): float(value) for name, value in self.locked_joints.items()}
         if any(not name or not math.isfinite(value) for name, value in locked.items()):
             raise ValueError("locked_joints requires non-empty names and finite values")

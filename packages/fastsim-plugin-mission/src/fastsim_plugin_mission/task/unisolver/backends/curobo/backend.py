@@ -2520,6 +2520,9 @@ class CuroboBackend:
         }
         if requested_radius is not None:
             fit_arguments["surface_radius"] = requested_radius
+        clip_plane = self.config.attached_object_sphere_clip_planes.get(attachment.object_id)
+        if clip_plane is not None:
+            fit_arguments["clip_plane"] = clip_plane
         with _ATTACHED_FIT_LOCK:
             numpy_state = numpy.random.get_state()
             torch_state = torch.random.get_rng_state()

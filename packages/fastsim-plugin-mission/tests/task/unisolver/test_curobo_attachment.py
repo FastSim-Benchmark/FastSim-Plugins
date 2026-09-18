@@ -529,6 +529,34 @@ def test_public_fit_update_readback_fk_world_exclusion_and_detach_close() -> Non
     assert torch.all(solver.attachment_manager.kinematics_params.link_spheres[0, 2:, 3] < 0)
 
 
+@pytest.mark.parametrize("object_id", ["payload", "another-payload"])
+def test_attachment_clip_plane_is_forwarded_only_for_the_named_object(object_id) -> None:
+    plane = ((0.0, 0.0, 1.0), -0.07)
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=8), device="cpu",
+        attached_object_sphere_clip_planes={object_id: plane},
+    ))
+    context, _, _ = _context(1, attached=True)
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    calls = []
+
+    def fit(mesh, **kwargs):
+        calls.append(kwargs)
+        return _fit_spheres(mesh, **kwargs)
+
+    result = backend._sync_motion_attachment(
+        _bindings(fit_spheres=fit), _Solver(),
+        JointState("robot", FrameId.world(), ("joint_a",), (0.0,)),
+        SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+    )
+    assert result is not None and result.actual_count == 2
+    assert len(calls) == 1
+    if object_id == "payload":
+        assert calls[0]["clip_plane"] == plane
+    else:
+        assert "clip_plane" not in calls[0]
+
+
 def test_fixed_attached_object_sphere_radius_uses_public_surface_fit() -> None:
     backend = CuroboBackend(
         CuroboConfig(

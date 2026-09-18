@@ -93,6 +93,33 @@ def test_attached_object_sphere_budget_is_positive_exact_int() -> None:
         )
 
 
+@pytest.mark.parametrize("planes", [
+    [], {"": [[0, 0, 1], 0]}, {" payload": [[0, 0, 1], 0]},
+    {"payload": [[0, 0, 0], 0]}, {"payload": [[0, 0, 2], 0]},
+    {"payload": [[0, 1], 0]}, {"payload": [[0, 0, 1], float("nan")]},
+    {"payload": [[False, 0, 1], 0]}, {"payload": [[0, 0, 1], True]},
+])
+def test_attachment_clip_plane_rejects_ambiguous_or_nonfinite_geometry(planes) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        CuroboConfig(robot_config={}, attached_object_sphere_clip_planes=planes)
+
+
+def test_attachment_clip_plane_copies_and_freezes_authored_values() -> None:
+    planes = {"payload": [[0, 0, 1], -0.07]}
+    config = CuroboConfig(robot_config={}, attached_object_sphere_clip_planes=planes)
+    planes["payload"][0][2] = 2
+    assert config.attached_object_sphere_clip_planes["payload"] == ((0.0, 0.0, 1.0), -0.07)
+    with pytest.raises(TypeError):
+        config.attached_object_sphere_clip_planes["other"] = ((0, 0, 1), 0)
+    assert not CuroboConfig(robot_config={}).attached_object_sphere_clip_planes
+
+
+def test_attachment_clip_plane_rejects_fixed_radius_contract() -> None:
+    with pytest.raises(ValueError, match="require MorphIt"):
+        CuroboConfig(robot_config={}, attached_object_sphere_radius=0.001,
+                     attached_object_sphere_clip_planes={"payload": ((0, 0, 1), 0)})
+
+
 def test_attached_object_sphere_radius_is_optional_finite_positive() -> None:
     source = {"robot_cfg": {"kinematics": {}}}
 
