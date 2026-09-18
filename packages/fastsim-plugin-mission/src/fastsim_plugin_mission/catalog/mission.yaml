@@ -124,16 +124,21 @@ config_schema:
       type: object
       additionalProperties:
         type: object
-        properties:
-          robot:
-            type: string
-          solver: {}
-          motion: {}
-        required:
-        - robot
-        - solver
-        - motion
-        additionalProperties: false
+        oneOf:
+        - properties:
+            robot:
+              type: string
+            solver: {}
+            motion: {}
+          required: [robot, solver, motion]
+          additionalProperties: false
+        - properties:
+            backend: {const: humanlike}
+            role: {const: arm}
+            config:
+              type: object
+          required: [backend, role, config]
+          additionalProperties: false
     debug_draw: {type: boolean}
     world_capture:
       type: object

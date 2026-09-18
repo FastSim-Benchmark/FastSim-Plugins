@@ -265,6 +265,12 @@ def _create_wholebody_qp(config: Any) -> Any:
     return WholeBodyQPBackend(config)
 
 
+def _create_humanlike(config: Any) -> Any:
+    from fastsim_humanlike.unisolver import create_backend
+
+    return create_backend(config)
+
+
 def _curobo_profiles(configs: tuple[Any, ...]) -> Any:
     from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend
 
@@ -308,6 +314,7 @@ def _wholebody_model(config: Any) -> Any:
 
 
 for _backend_id, _factory, _scoped_factory, _profiles, _model_factory in (
+    ("humanlike", _create_humanlike, None, None, None),
     ("wholebody_qp", _create_wholebody_qp, None, _wholebody_profiles, _wholebody_model),
     ("curobo", _create_curobo, _create_curobo_scope, _curobo_profiles, _curobo_model),
     ("fastsim_navigation", _create_fastsim_navigation, None, _navigation_profiles, _create_fastsim_navigation),

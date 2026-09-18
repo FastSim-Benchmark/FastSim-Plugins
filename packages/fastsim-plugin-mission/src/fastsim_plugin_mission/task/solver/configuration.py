@@ -66,12 +66,19 @@ def _backend_config(backend: str, value: object, path: str) -> object:
         "lula": LulaConfig,
         "wholebody_qp": WholeBodyQPConfig,
     }
+    if backend == "humanlike":
+        try:
+            from fastsim_humanlike.model import PlannerConfig
+        except ImportError as error:
+            raise ConfigurationError(path, "humanlike requires fastsim-humanlike installed") from error
+        config_types["humanlike"] = PlannerConfig
     config_type = config_types.get(backend)
     if config_type is None:
         supported = ", ".join(sorted(config_types))
         raise ConfigurationError(path, f"unsupported backend {backend!r}; expected one of: {supported}")
     allowed = frozenset(field.name for field in fields(config_type))
     required = {
+        "humanlike": frozenset({"urdf", "collision_config", "prior"}),
         "wholebody_qp": frozenset({"urdf_path", "tool_frame"}),
         "curobo": frozenset({"robot_config"}),
         "fastsim_navigation": frozenset(),
@@ -93,6 +100,22 @@ def decode_solver_configuration(value: object, *, robots: object = None) -> Task
     shared: dict[tuple[str, str], object] = {}
     for key, raw in _mapping(value, "solvers").items():
         path = f"solvers.{key}"
+        legacy = _mapping(raw, path)
+        if set(legacy) == {"backend", "role", "config"}:
+            backend = _string(legacy["backend"], f"{path}.backend").lower()
+            role = _string(legacy["role"], f"{path}.role").lower()
+            if backend != "humanlike" or role != "arm":
+                raise ConfigurationError(
+                    path,
+                    "legacy solver declarations are supported only for the humanlike arm backend",
+                )
+            solvers.append(TaskSolverBackend(
+                key=key,
+                backend=backend,
+                role=TaskSolverRole.ARM,
+                config=_backend_config(backend, legacy["config"], f"{path}.config"),
+            ))
+            continue
         fields = _closed_mapping(raw, path, allowed=frozenset({"robot", "solver", "motion"}),
                                  required=frozenset({"robot", "solver", "motion"}))
         robot_name = _string(fields["robot"], f"{path}.robot")

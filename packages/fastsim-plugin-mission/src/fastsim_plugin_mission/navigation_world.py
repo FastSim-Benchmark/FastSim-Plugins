@@ -1431,6 +1431,36 @@ def _attachment_metadata_equivalent(
     return True
 
 
+def navigation_attachment_metadata_equivalent(
+    planned: PlanningCaptureView,
+    fresh: PlanningCaptureView,
+    *,
+    robot_entity_id: str,
+) -> bool:
+    """Compare the robot attachment closure using navigation revalidation semantics."""
+
+    moving_entity_ids = {robot_entity_id}
+    for view in (planned, fresh):
+        transforms = view.geometry_transforms
+        if transforms is None:
+            return False
+        changed = True
+        while changed:
+            changed = False
+            for attachment in transforms.attachments:
+                if (
+                    attachment.parent_entity_id in moving_entity_ids
+                    and attachment.child_entity_id not in moving_entity_ids
+                ):
+                    moving_entity_ids.add(attachment.child_entity_id)
+                    changed = True
+    closure = frozenset(moving_entity_ids)
+    return _attachment_metadata_equivalent(
+        _relevant_attachments(planned, closure),
+        _relevant_attachments(fresh, closure),
+    )
+
+
 def _point_in_rectangle(point: _Point2, bounds: tuple[float, float, float, float]) -> bool:
     return bounds[0] <= point[0] <= bounds[2] and bounds[1] <= point[1] <= bounds[3]
 
