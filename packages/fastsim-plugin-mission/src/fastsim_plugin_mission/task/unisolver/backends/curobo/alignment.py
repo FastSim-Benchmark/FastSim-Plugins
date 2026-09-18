@@ -35,10 +35,10 @@ class _Digest(Protocol):
 
 _MAX_LINKS = 4_096
 _MAX_SPHERES = 16_384
-# Scene005 expands its captured collision catalog into 4,361 exact collision
-# elements.  Keep the evidence boundary fixed and power-of-two while admitting
-# that real first-party scene without weakening identity or topology validation.
-_MAX_MESHES = 8_192
+# Scene006 has 8,340 non-robot collision elements in its public capture.
+# Keep a bounded evidence catalog without truncating scene geometry or weakening
+# identity, topology, and selected/excluded partition validation.
+_MAX_MESHES = 16_384
 _MAX_VERTICES_PER_MESH = 250_000
 _MAX_TRIANGLES_PER_MESH = 500_000
 _SURFACE_QUANTIZATION_PER_M = 1_000_000.0

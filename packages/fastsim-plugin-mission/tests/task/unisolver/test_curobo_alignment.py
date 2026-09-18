@@ -552,16 +552,17 @@ def test_materializer_admitted_and_excluded_ids_form_an_exact_partition() -> Non
     assert AlignmentIssueCode.OBSTACLE_SET_MISMATCH in {issue.code for issue in missing_exclusion.issues}
 
 
-def test_alignment_contract_accepts_scene005_collision_element_count() -> None:
+@pytest.mark.parametrize("count", [4_361, 8_340, 16_384])
+def test_alignment_contract_accepts_full_scene_collision_element_count(count) -> None:
     sample = _sample()
     obstacle_meshes = tuple(
         WorldMeshProjection(
-            f"scene005.obstacle.{index:04d}",
+            f"scene.obstacle.{index:05d}",
             MESH_DIGEST,
             ((10.0, 0.0, 0.0), (10.1, 0.0, 0.0), (10.0, 0.1, 0.0)),
             ((0, 1, 2),),
         )
-        for index in range(4_361)
+        for index in range(count)
     )
     expected_ids = tuple(mesh.geometry_id for mesh in obstacle_meshes)
     partitioned = replace(
@@ -583,6 +584,15 @@ def test_alignment_contract_accepts_scene005_collision_element_count() -> None:
 
     assert report.accepted
     assert report.metrics.obstacle_count == 0
+
+
+def test_alignment_catalog_remains_bounded_without_truncation() -> None:
+    sample = _sample()
+    with pytest.raises(ValueError, match="limit=16384"):
+        replace(
+            sample.simulation,
+            expected_obstacle_ids=tuple(f"obstacle.{index:05d}" for index in range(16_385)),
+        )
 
 
 @pytest.mark.parametrize(
