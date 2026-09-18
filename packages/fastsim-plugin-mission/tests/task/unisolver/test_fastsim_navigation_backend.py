@@ -129,7 +129,7 @@ class FakePlanner:
         directions=(),
         segments=(SimpleNamespace(
             start=SimpleNamespace(x=0.5, y=0.5, yaw=0.0), length=1.0,
-            curvature=0.0, rotation=0.0, sample_count=1,
+            curvature=0.0, rotation=0.0, sample_count=1, control_points=(),
         ),),
         diagnostics=SimpleNamespace(
             expanded_nodes=8,
@@ -489,3 +489,18 @@ def test_native_no_path_is_mapped_to_typed_err() -> None:
                 raise AssertionError("no-path result was accepted")
     finally:
         FakePlanner.result = previous
+
+
+def test_old_segment_contract_requires_native_rebuild(monkeypatch):
+    segment = SimpleNamespace(**{key: value for key, value in vars(FakePlanner.result.segments[0]).items()
+                                 if key != "control_points"})
+    monkeypatch.setattr(FakePlanner, "result", SimpleNamespace(**{**vars(FakePlanner.result), "segments": (segment,)}))
+    backend = make_backend()
+    frame = FrameId.world()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    result = backend.plan_path(make_request(frame))
+    assert isinstance(result, Err)
+    assert result.error.code == NavigationErrorCode.DEPENDENCY_UNAVAILABLE
+    assert "rebuild fastsim-navigation >=0.1.7" in result.error.message
+    backend.close()

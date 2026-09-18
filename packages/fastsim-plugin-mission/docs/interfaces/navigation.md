@@ -105,11 +105,11 @@ the selected `fastsim_navigation` Hybrid A* backend. A successful
 embedded-base `(m, m, rad)` joints and time-parameterized as a multi-frame
 `ControlTrack`. The [trajectory module](trajectory.md) requires explicit
 `trajectory_limits[solver_profile]` for every target axis. Native `NavigationPath.segments`
-retains the actual CUDA straight, circular-arc and rotation primitives. Local
+retains the actual CUDA primitives and independently admitted planner-side blends. Local
 Ruckig scalar time laws account for geometric derivatives in reference velocity,
-acceleration and jerk. Samples inside an arc do not stop; curvature changes,
+acceleration and jerk. Samples inside an arc do not stop; remaining curvature discontinuities,
 reversals and rotation transitions have zero velocity and acceleration.
-Each segment duration is rounded upward to the public target
+Each continuous run duration is rounded upward to the public target
 cadence, and samples use `dt = 1 / max_command_rate_hz`. The full trajectory is
 computed before the final authority seal. Duration and sample budgets are
 checked without relaxing limits. The final measured joint velocities must also
@@ -260,3 +260,25 @@ and column in the explicit `FrameId`. Values `0`, `1..253`, `254`, and `255`
 mean free, graded cost, lethal obstacle, and unknown, respectively. Lengths use
 metres and yaw uses radians. A path contains only Python scalars, tuples, frozen
 dataclasses, enums, and immutable diagnostic mappings.
+
+
+## Continuous navigation junctions (Navigation >=0.1.7)
+
+The native planner prefers continuous motion and retains the admitted route when
+optional refinement cannot satisfy clearance, turning-radius or work bounds.
+`NavigationSegment.control_points` / `SE2Segment.control_points` carry eight
+Cartesian Bezier control points, or an empty tuple for historical primitives.
+The backend preserves these points; Mission transforms them into the joint frame
+and includes them in path evidence. It never fits replacement geometry.
+
+Bezier `length` is a signed parameter span; yaw follows its forward/reverse
+tangent. C2-compatible pieces share nonzero boundary speeds and zero scalar
+acceleration. Local Ruckig profiles respect velocity, acceleration, jerk and
+sampling-envelope limits, with a common time scale per continuous run. Remaining
+curvature jumps, reversals and rotation transitions still stop. Position-limit
+checks use conservative control-point/tangent hulls for Bezier pieces.
+
+Path diagnostics retain `continuity_blends`, `continuity_stops`, collision and
+geometry rejection counts, and `continuity_budget_exhausted`. Retained stops are
+not a proof that no smooth route exists. Position-only playback still approximates
+the continuous reference; physical tracking error needs its own margin.

@@ -161,4 +161,59 @@ def test_stationary_se2_request_needs_no_curve_primitive(count):
     result = parameterize_se2(request)
     assert result.duration_s == pytest.approx(0.1)
     assert result.positions == ((0.0, 0.0, 0.0),) * 11
-    assert result.backend == "ruckig-scalar-se2/1"
+    assert result.backend == "ruckig-scalar-se2/2"
+
+
+def polynomial_run(reverse=False):
+    """Known curve x=t, y=.02*t^4, degree-elevated to seven and subdivided."""
+    from fastsim_plugin_mission.trajectory import bezier
+
+    controls = tuple((i / 7, .02 * (math.comb(i, 4) if i >= 4 else 0) / math.comb(7, 4)) for i in range(8))
+    yaw = math.pi if reverse else 0.
+    sign = -1 if reverse else 1
+    left, right = bezier.split(controls)
+    first = SE2Segment((-1., 0., yaw), sign * 1., 0., 0., 100)
+    second = SE2Segment((0., 0., yaw), sign * .5, 0., 0., 100, left)
+    third = SE2Segment(second.position(1), sign * .5, 0., 0., 100, right)
+    return first, second, third
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_c2_junctions_share_nonzero_speed_and_preserve_geometry(reverse):
+    segments = polynomial_run(reverse)
+    request = arc_request(segments)
+    trajectory = parameterize_se2(request)
+    assert trajectory.stop_indices == (0, len(trajectory.positions) - 1)
+    q, v, a = map(np.asarray, (trajectory.positions, trajectory.velocities, trajectory.accelerations))
+    assert np.all(np.linalg.norm(v[1:-1], axis=1) > 0)
+    moving = q[:, 0] >= 0
+    assert q[moving, 1] == pytest.approx(.02 * q[moving, 0]**4, abs=1e-10)
+    yaw = np.arctan(.08 * q[moving, 0]**3) + (math.pi if reverse else 0)
+    assert q[moving, 2] == pytest.approx(yaw, abs=1e-10)
+    assert np.all(abs(v) <= np.array([limit.max_velocity for limit in request.limits]) + 1e-8)
+    assert np.all(abs(a) <= np.array([limit.max_acceleration for limit in request.limits]) + 1e-8)
+    assert np.all(abs(np.diff(a, axis=0) / request.sample_period_s)
+                  <= np.array([limit.max_jerk for limit in request.limits]) + 1e-7)
+    # The long straight retains its own speed limit, despite slower curve caps.
+    assert max(np.linalg.norm(v[q[:, 0] < -.2, :2], axis=1)) > .45
+    slow = parameterize_se2(replace(request, minimum_duration_s=trajectory.duration_s * 2))
+    assert slow.duration_s >= trajectory.duration_s * 2
+    assert len(slow.stop_indices) == 2
+
+
+def test_bezier_rejects_malformed_geometry_and_changed_collision_evidence():
+    first, second, third = polynomial_run()
+    for controls in (second.control_points[:7], ((math.nan, 0.),) * 8, ((0., 0.),) * 8):
+        with pytest.raises(TrajectoryError, match="INVALID_INPUT"):
+            replace(second, control_points=controls)
+    with pytest.raises(TrajectoryError, match="INVALID_INPUT"):
+        replace(second, rotation=.5)
+    request = arc_request((first, second, third))
+    points = list(request.waypoints)
+    points[150] = (points[150][0], points[150][1] + .001, points[150][2])
+    with pytest.raises(TrajectoryError, match="disagree"):
+        replace(request, waypoints=tuple(points))
+    with pytest.raises(TrajectoryError, match="POSITION_LIMIT"):
+        replace(request, limits=(request.limits[0], replace(request.limits[1], max_position=.01), request.limits[2]))
+    with pytest.raises(TrajectoryError, match="BUDGET_EXCEEDED"):
+        parameterize_se2(replace(request, max_duration_s=.01))

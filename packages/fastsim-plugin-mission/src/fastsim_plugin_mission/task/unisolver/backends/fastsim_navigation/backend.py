@@ -758,12 +758,19 @@ class FastSimNavigationBackend:
             directions = tuple(
                 NavigationDirection(int(value)) for value in raw_directions
             )
+            if any(not hasattr(segment, "control_points") for segment in result.segments):
+                return _error(
+                    NavigationErrorCode.DEPENDENCY_UNAVAILABLE,
+                    "rebuild fastsim-navigation >=0.1.7 with continuous-path geometry support",
+                    diagnostics=diagnostics,
+                )
             segments = tuple(
                 NavigationSegment(
                     NavigationPose2D(costmap.frame_id, float(segment.start.x), float(segment.start.y),
                                      float(segment.start.yaw)),
                     float(segment.length), float(segment.curvature), float(segment.rotation),
                     int(segment.sample_count),
+                    tuple((float(p.x), float(p.y)) for p in segment.control_points),
                 )
                 for segment in result.segments
             )
@@ -823,6 +830,12 @@ class FastSimNavigationBackend:
             "reverse_count",
             "direction_switch_count",
             "in_place_rotation_count",
+            "continuity_blends",
+            "continuity_stops",
+            "continuity_collision_rejections",
+            "continuity_geometry_rejections",
+            "continuity_budget_exhausted",
+
         )
         return {
             name: getattr(native, name)

@@ -81,9 +81,9 @@ Mission 把 context 推入 Task 持有的 `UniSolverSession`，再调用所选
 转换为 Manifest 声明的 embedded-base `(m, m, rad)` joints，并进行时间参数化，形成
 多帧 `ControlTrack`。[轨迹模块](trajectory.zh-CN.md) 要求在
 `trajectory_limits[solver_profile]` 中显式提供所有目标轴的约束。本地 Ruckig 标量时间律
-根据 `NavigationPath.segments` 保留真实 CUDA 直线、圆弧和原地旋转段，将几何导数计入
-参考速度、加速度和加加速度。圆弧内部不停；曲率变化、反向和旋转切换处的速度、加速度
-均为零。每段时长向上取整到公共 target cadence，按 `dt = 1 / max_command_rate_hz`
+根据 `NavigationPath.segments` 保留真实 CUDA 运动段和规划器独立验证的过渡曲线，将几何导数计入
+参考速度、加速度和加加速度。圆弧内部不停；剩余曲率突变、反向和旋转切换处的速度、加速度
+均为零。每个连续行驶区间的时长向上取整到公共 target cadence，按 `dt = 1 / max_command_rate_hz`
 采样。完整轨迹在最终 authority seal 之前计算，时长或样本数超限时直接拒绝，不放宽
 约束。最终测得的关节速度还必须满足配置的静止容差。仅位置的线性控制回放不继承
 连续参考轨迹的 jerk 保证。
@@ -209,3 +209,20 @@ match solver.plan_path(request):
 第一列。数值 `0`、`1..253`、`254` 和 `255` 分别表示自由区域、渐变代价、致命
 障碍物和未知区域。长度单位为米，yaw 单位为弧度。路径只包含 Python 标量、tuple、
 冻结 dataclass、enum 和不可变诊断 mapping。
+
+
+## 连续导航交界（Navigation >=0.1.7）
+
+原生规划器优先连续行驶；可选优化无法满足空间、转弯半径或工作预算时，保留已验证路线。
+`NavigationSegment.control_points` / `SE2Segment.control_points` 携带八个 Cartesian
+Bezier 控制点，旧有运动段为空元组。后端保留控制点，Mission 将其转换到关节坐标系，
+并纳入路径证据摘要，不在执行阶段拟合新路线。
+
+Bezier 的 `length` 是带符号的参数跨度，朝向由前进/后退切线决定。C2 连续交界共享
+非零速度和零标量加速度，各段 Ruckig 曲线分别遵守速度、加速度、加加速度和采样包络
+限制，同一连续行驶区间采用统一时间缩放。剩余曲率突变、换向和旋转切换仍然停车。
+Bezier 的位置限位采用控制点与切线凸包作保守检查。
+
+路径诊断保留 `continuity_blends`、`continuity_stops`、碰撞和几何拒绝次数，以及
+`continuity_budget_exhausted`。保留停车不证明不存在其他平滑路线。纯位置播放仍然是
+连续参考的近似，实际跟踪误差需要额外余量。

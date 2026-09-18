@@ -20,7 +20,7 @@ dependencies = [
 kinematics = ["fastsim-kinematics>=0.1.1,<0.2"]
 wholebody = ["fastsim-wholebody-qp>=0.2.1,<0.3"]
 wholebody-gpu = ["fastsim-wholebody-qp[gpu]>=0.2.1,<0.3"]
-navigation = ["fastsim-navigation>=0.1.6,<0.2", "ruckig>=0.15.3,<0.16"]
+navigation = ["fastsim-navigation>=0.1.7,<0.2", "ruckig>=0.15.3,<0.16"]
 dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1", "types-PyYAML>=6.0"]
 
 [project.entry-points."fastsim.components"]

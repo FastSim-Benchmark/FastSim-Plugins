@@ -79,6 +79,11 @@ def test_real_native_primitives_survive_mission_transform_and_collision_envelope
             segments=MissionPlugin._navigation_trajectory_segments(target, path, initial),
         )
         trajectory = parameterize_se2(request)
+        if start == (1.0, 1.0, 0.0):
+            assert path.diagnostics["continuity_blends"] > 0
+            assert path.diagnostics["continuity_stops"] == 0
+            assert len(trajectory.stop_indices) == 2
+            assert all(math.hypot(*v[:2]) > 0 for v in trajectory.velocities[1:-1])
         assert len(trajectory.stop_indices) <= len(path.segments) + 1
         assert len(trajectory.stop_indices) <= len(path.poses)
         world = tuple(MissionPlugin._world_navigation_pose(target, point) for point in trajectory.positions)

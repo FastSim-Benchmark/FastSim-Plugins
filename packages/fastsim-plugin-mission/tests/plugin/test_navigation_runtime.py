@@ -2166,7 +2166,7 @@ def test_navigation_preserves_solver_path_and_seals_original_capture(
         planned_events = [payload for topic, payload in events.events if topic == "mission.navigation.planned"]
         assert len(planned_events) == 1
         assert planned_events[0]["trajectory_compute_ms"] > 0
-        assert planned_events[0]["trajectory_backend"] == "ruckig-scalar-se2/1"
+        assert planned_events[0]["trajectory_backend"] == "ruckig-scalar-se2/2"
         assert planned_events[0]["trajectory_sample_count"] == len(client.submitted_paths[0])
         assert planned_events[0]["capture_id"] == ("retry-plan" if replans else "original")
         assert all(

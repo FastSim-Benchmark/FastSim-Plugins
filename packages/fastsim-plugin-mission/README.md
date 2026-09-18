@@ -359,9 +359,12 @@ time-parameterized, multi-frame `ControlTrack`; it is not collapsed into one
 base-joint target. Authors must supply `trajectory_limits[solver_profile]` with
 per-joint velocity, acceleration, jerk, and stationary-start velocity tolerances;
 there are no default physical limits. The reusable local Ruckig parameterizer
-preserves the planner's analytic straight, circular-arc and rotation segments,
-including curvature terms in acceleration and jerk. It moves through arc samples
-without stopping, and stops at curvature changes or direction switches. Samples
+preserves the planner's analytic straight, circular-arc, Bezier and rotation
+segments, including geometry derivatives in acceleration and jerk. Navigation
+>=0.1.7 prefers collision-checked smooth transitions and reports retained stops
+when geometry, clearance or the optional refinement budget prevents them. Mission
+shares nonzero boundary velocities across C2 joins, accelerates locally along
+straights, and stops at remaining discontinuities or direction switches. Samples
 use the public target's `max_command_rate_hz`. `motion_duration_s` is a minimum duration and
 `motion_timeout_s` remains the end-to-end budget. See the
 [trajectory API and configuration](docs/interfaces/trajectory.md) for units,

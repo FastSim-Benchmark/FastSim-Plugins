@@ -139,7 +139,7 @@ no collision map. In Mission, the segment fields `start`, signed `length`,
 `curvature`, `rotation`, and `sample_count` come from the admitted native plan.
 Do not replace its sample count with an arbitrary value. Samples within a
 segment share one scalar time law; equal-curvature, same-direction runs can
-merge conservatively. Curvature changes, reversals and rotation transitions
+merge conservatively. Remaining curvature discontinuities, reversals and rotation transitions
 still stop at zero velocity and acceleration. An arc is not a curvature-continuous
 blend at a straight/arc junction, so this does not promise non-stop motion there.
 
@@ -195,3 +195,25 @@ limits or controller gains. Choosing limits from physical properties belongs to
 the robot integrator; full torque feasibility requires a dynamics model and a
 corresponding constrained solver. Actual vibration and tracking error still need
 measurement with the supplied robot parameters and controller.
+
+
+## Continuous navigation junctions (Navigation >=0.1.7)
+
+The native planner prefers continuous motion and retains the admitted route when
+optional refinement cannot satisfy clearance, turning-radius or work bounds.
+`NavigationSegment.control_points` / `SE2Segment.control_points` carry eight
+Cartesian Bezier control points, or an empty tuple for historical primitives.
+The backend preserves these points; Mission transforms them into the joint frame
+and includes them in path evidence. It never fits replacement geometry.
+
+Bezier `length` is a signed parameter span; yaw follows its forward/reverse
+tangent. C2-compatible pieces share nonzero boundary speeds and zero scalar
+acceleration. Local Ruckig profiles respect velocity, acceleration, jerk and
+sampling-envelope limits, with a common time scale per continuous run. Remaining
+curvature jumps, reversals and rotation transitions still stop. Position-limit
+checks use conservative control-point/tangent hulls for Bezier pieces.
+
+Path diagnostics retain `continuity_blends`, `continuity_stops`, collision and
+geometry rejection counts, and `continuity_budget_exhausted`. Retained stops are
+not a proof that no smooth route exists. Position-only playback still approximates
+the continuous reference; physical tracking error needs its own margin.

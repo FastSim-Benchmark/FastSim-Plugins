@@ -287,8 +287,10 @@ Mission 把这些不可变值推入选中的 `fastsim_navigation` session，并�
 返回的 `NavigationPath` 会转成经过时间参数化的多帧 `ControlTrack`，不会再
 压缩成一个 base-joint target。用户必须通过 `trajectory_limits[solver_profile]` 显式提供
 每个关节的速度、加速度、加加速度上限和起点静止速度容差，不使用默认物理参数。
-可复用的本地 Ruckig 模块保留规划器的直线、圆弧和原地旋转段，将曲率项计入加速度和
-加加速度。圆弧内部不停，在曲率变化或方向切换处停稳，按公共 target 的
+可复用的本地 Ruckig 模块保留规划器的直线、圆弧、Bezier 过渡和原地旋转段，将几何导数
+计入加速度和加加速度。Navigation >=0.1.7 优先生成经过碰撞验证的平滑过渡；几何、空间
+或可选优化预算不允许时，保留并报告停车点。Mission 在 C2 连续交界共享非零速度，直线段
+按局部限制加速，在剩余的不连续交界或方向切换处停稳，按公共 target 的
 `max_command_rate_hz` 采样。`motion_duration_s` 是最短执行时间，`motion_timeout_s`
 仍是端到端预算。单位、位置边界、失败语义以及仅位置回放的限制见
 [轨迹接口和配置](docs/interfaces/trajectory.zh-CN.md)。

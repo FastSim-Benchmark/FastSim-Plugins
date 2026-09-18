@@ -146,6 +146,7 @@ class NavigationSegment:
     curvature: float
     rotation: float
     sample_count: int
+    control_points: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.start, NavigationPose2D) or not all(
@@ -154,6 +155,12 @@ class NavigationSegment:
             )
         ):
             raise ValueError("navigation segment geometry must be finite")
+        if type(self.control_points) is not tuple or (self.control_points and (
+            len(self.control_points) != 8 or self.rotation or self.curvature or not self.length
+            or any(type(p) is not tuple or len(p) != 2 or not all(math.isfinite(v) for v in p)
+                   for p in self.control_points)
+        )):
+            raise ValueError("navigation Bezier segment requires eight finite Cartesian control points")
         if type(self.sample_count) is not int or not 1 <= self.sample_count <= 65536:
             raise ValueError("navigation segment requires a bounded positive sample count")
         if (self.rotation and (self.length or self.curvature)) or (not self.rotation and not self.length):

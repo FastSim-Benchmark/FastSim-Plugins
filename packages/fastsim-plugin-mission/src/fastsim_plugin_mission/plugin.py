@@ -8222,7 +8222,7 @@ class MissionPlugin:
                 "directions": tuple(int(direction) for direction in submission_navigation_path.directions),
                 "segments": tuple(
                     (segment.start.frame_id.value, segment.start.x, segment.start.y, segment.start.yaw,
-                     segment.length, segment.curvature, segment.rotation, segment.sample_count)
+                     segment.length, segment.curvature, segment.rotation, segment.sample_count, segment.control_points)
                     for segment in submission_navigation_path.segments
                 ),
             }
@@ -9738,6 +9738,7 @@ class MissionPlugin:
         target: _MissionTargetState, path: NavigationPath, current_positions: tuple[float, ...],
     ) -> tuple[SE2Segment, ...]:
         segments = []
+        mapping = PlanarMapping((*target.spawn_xyz_m[:2], target.spawn_yaw))
         previous = current_positions
         for segment in path.segments:
             if segment.start.frame_id != path.poses[0].frame_id:
@@ -9749,6 +9750,8 @@ class MissionPlugin:
             curve = SE2Segment(
                 (start[0], start[1], start[2]), segment.length, segment.curvature,
                 segment.rotation, segment.sample_count,
+                tuple((local[0], local[1]) for x, y in segment.control_points
+                      for local in (mapping.to_local((x, y, segment.start.yaw)),)),
             )
             segments.append(curve)
             previous = curve.position(1.0)

@@ -49,7 +49,7 @@ def test_distribution_publishes_navigation_extra_and_only_core_entry_points() ->
         "PyYAML>=6.0,<7",
     ]
     assert project["project"]["optional-dependencies"]["navigation"] == [
-        "fastsim-navigation>=0.1.6,<0.2", "ruckig>=0.15.3,<0.16",
+        "fastsim-navigation>=0.1.7,<0.2", "ruckig>=0.15.3,<0.16",
     ]
     assert set(project["project"]["entry-points"]) == {
         "fastsim.components",
