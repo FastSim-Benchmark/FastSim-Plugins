@@ -183,7 +183,7 @@ def test_read_only_manifest_public_validation_and_distribution_identity():
     assert semantics["services"]["required"] == ["event.publish", "run.lifecycle", "scenario.read", "scene.query"]
     assert semantics["services"]["optional"] == ["observations"]
     index = yaml.safe_load((catalog / "index.yaml").read_text())
-    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.21"]
+    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.22"]
     assert release == {"manifest": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     runtime = semantics["runtime"]

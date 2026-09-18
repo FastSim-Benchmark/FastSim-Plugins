@@ -17,6 +17,7 @@ from fastsim.control import ChunkResult, ChunkStatus, ControlSessionError, Track
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices, PluginServiceUnavailableError
 from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
+from fastsim_plugin_mission_test_support.clock import RunClock
 from fastsim_plugin_mission_test_support.graphs import action_node, task_graph
 from fastsim_plugin_mission_test_support.scene import JointScene as _JointScene
 from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
@@ -395,7 +396,7 @@ def _context(
     joint_scene = _JointScene((first, second))
     joint_scene.operations = session.operations
     services = PluginServices({
-        "scenario.read": scenario, "control.targets": targets, "control": control,
+        "scenario.read": scenario, "run.info": RunClock(scenario), "control.targets": targets, "control": control,
         "event.publish": events, "run.lifecycle": lifecycle, "scene.query": joint_scene,
         **(extra_services or {}),
     })

@@ -84,9 +84,12 @@ from fastsim.api.services import (
     CONTROL_TARGET_SERVICE_ID,
     EVENT_PUBLISH_SERVICE_ID,
     OBSERVATION_SERVICE_ID,
+    RUN_INFO_SERVICE_ID,
     ControlCommandSpaceDescriptor,
     ControlTargetDescriptor,
     PublishedPluginEvent,
+    RunInfoService,
+    RunInfoSnapshot,
     ScopedControlService,
     ScopedControlSession,
     ScopedControlTargetService,
@@ -1127,6 +1130,7 @@ class MissionPlugin:
                 "world_capture.enabled: true"
             )
         self._binding = binding
+        self._timing_context: PluginRuntimeContext | None = None
         self._blueprint_settings = BlueprintSettings.from_document(binding.config.get("blueprint"))
         self._motion_duration_s = duration_s
         self._motion_timeout_s = timeout_s
@@ -1259,6 +1263,7 @@ class MissionPlugin:
         identity = scenario.identity()
         if (identity.run_id, identity.plan_digest) != (context.run_id, context.plan_digest):
             raise PluginContractError("Scenario identity differs from the Mission runtime context")
+        self._timing_context = context
         scene = scenario.get(ScenarioSection.SCENE)
         behavior = scenario.get(ScenarioSection.BEHAVIOR)
         if type(scene) is not FrozenDict or type(behavior) is not FrozenDict:
@@ -3885,14 +3890,20 @@ class MissionPlugin:
                                                   unspecified_joints=motion.unspecified_joints)
                     path = (live.positions, positions)
                     validate_held_path(policy, live.joint_ids, path)
+                clock = self._physical_joint_clock()
                 timing = physical_joint_path_timing(
                     source.view.planning.scene_catalog,
                     entity_id=target.entity_id, axes=live.joint_ids, position_units=live.position_units,
                     path=path, requested_interval_s=self._motion_duration_s / (len(path) - 1),
+                    physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+                    max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
                 )
                 self._publish("mission.motion.time_parameterized", {
                     "ordinal": ordinal, "motion": motion.name, "entity_id": target.entity_id, "attempt": attempt,
                     "requested_duration_s": self._motion_duration_s,
+                    "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
+                    "scheduled_duration_s": timing.scheduled_duration_s,
+                    "physics_hz": clock.physics_hz, "rate_policy": clock.rate_policy,
                     "duration_s": timing.interval_s * (len(path) - 1),
                     "missing_velocity_limits": timing.missing_velocity_limits,
                     "missing_limit_policy": "authored-duration",
@@ -9157,6 +9168,18 @@ class MissionPlugin:
         finally:
             resource.close()
 
+    def _physical_joint_clock(self) -> RunInfoSnapshot:
+        context = self._timing_context
+        if context is None:
+            raise PluginContractError("physical joint timing requires a prepared runtime context")
+        service = context.services.require("run.info")
+        if not isinstance(service, RunInfoService) or service.service_id != RUN_INFO_SERVICE_ID:
+            raise PluginContractError("physical joint timing requires the public run.info service")
+        clock = service.get()
+        if (clock.run_id, clock.plan_digest) != (context.run_id, context.plan_digest):
+            raise PluginContractError("run.info clock identity differs from the Mission runtime context")
+        return clock
+
     async def _submit_direct_joint_motion(
         self,
         session: ScopedControlSession,
@@ -9176,13 +9199,19 @@ class MissionPlugin:
         interval = self._motion_duration_s / (len(path) - 1) if interval_s is None else interval_s
         if self._blueprint_scene_query is None:
             raise PluginContractError("physical joint timing requires scene.query")
+        clock = self._physical_joint_clock()
         timing = physical_joint_path_timing(
             self._blueprint_scene_query.catalog(), entity_id=target.entity_id,
             axes=axes, position_units=target.position_units, path=path, requested_interval_s=interval,
+            physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+            max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
         )
         self._publish("mission.motion.time_parameterized", {
             "ordinal": ordinal, "motion": motion_name, "entity_id": target.entity_id,
             "requested_duration_s": interval * (len(path) - 1),
+            "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
+            "scheduled_duration_s": timing.scheduled_duration_s,
+            "physics_hz": clock.physics_hz, "rate_policy": clock.rate_policy,
             "duration_s": timing.interval_s * (len(path) - 1),
             "missing_velocity_limits": timing.missing_velocity_limits,
             "missing_limit_policy": "authored-duration",

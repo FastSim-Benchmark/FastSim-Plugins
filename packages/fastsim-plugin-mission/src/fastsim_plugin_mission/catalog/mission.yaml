@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.21
+version: 0.1.22
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -22,7 +22,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.21
+      distribution_version: 0.1.22
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -42,6 +42,7 @@ semantics:
         - event.publish
         - run.lifecycle
         - scenario.read
+        - run.info
       optional:
         - checkpoint
         - scene.query

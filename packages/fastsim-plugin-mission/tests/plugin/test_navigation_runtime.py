@@ -32,6 +32,7 @@ from fastsim.runtime import (
     ObservationSnapshot,
     WorldStateSnapshot,
 )
+from fastsim_plugin_mission_test_support.clock import RunClock
 from fastsim_plugin_mission_test_support.graphs import serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
 from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
@@ -174,7 +175,7 @@ def _services(
     control = _Control()
     services: dict[str, object] = {
         "scene.query": JointScene(_NavigationTargets().descriptors),
-        "scenario.read": scenario,
+        "scenario.read": scenario, "run.info": RunClock(scenario),
         "control.targets": _NavigationTargets(),
         "control": control,
         "event.publish": events,

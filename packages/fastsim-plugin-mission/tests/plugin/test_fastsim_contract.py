@@ -29,6 +29,7 @@ from fastsim.control import (
 )
 from fastsim.plan import freeze
 from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginServices, PluginStopReason
+from fastsim_plugin_mission_test_support.clock import RunClock
 from fastsim_plugin_mission_test_support.graphs import serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
 from fastsim_plugin_mission_test_support.solvers import bind_solver_model
@@ -480,7 +481,7 @@ def test_factory_manifest_and_index_share_one_identity() -> None:
         "run.lifecycle",
         "scenario.read",
     ]
-    assert len(services["required"]) == 5
+    assert services["required"][5:] == ["run.info"]
     assert services["optional"] == [
         "checkpoint",
         "scene.query",
@@ -1598,6 +1599,7 @@ async def _prepare_uses_public_services_without_starting_control() -> None:
     services = PluginServices(
         {
             "scenario.read": _Scenario(run_id, plan_digest),
+            "run.info": RunClock(_Scenario(run_id, plan_digest)),
             "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(),
@@ -1626,7 +1628,7 @@ def test_prepare_requires_scene_command_only_for_attachment_tasks() -> None:
         scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([_physical_detach_action()])})
         services = PluginServices(
             {
-                "scenario.read": scenario,
+                "scenario.read": scenario, "run.info": RunClock(scenario),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(),
@@ -1671,7 +1673,7 @@ def test_prepare_rejects_incompatible_scene_command_service_identity() -> None:
         scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([_physical_detach_action()])})
         services = PluginServices(
             {
-                "scenario.read": scenario,
+                "scenario.read": scenario, "run.info": RunClock(scenario),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(),
@@ -1698,6 +1700,7 @@ def test_prepare_rejects_incompatible_run_lifecycle_service() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "run.info": RunClock(_Scenario(run_id, plan_digest)),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(),
@@ -1728,6 +1731,7 @@ def test_prepare_rejects_a_target_without_controller_convergence() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "run.info": RunClock(_Scenario(run_id, plan_digest)),
                 "scene.query": JointScene(targets.descriptors),
                 "control.targets": targets,
                 "control": _Control(),
@@ -1762,7 +1766,7 @@ async def _prepare_rejects_task_target_outside_the_compiled_grant() -> None:
     scenario._values[ScenarioSection.BEHAVIOR] = freeze({"task": serial_task([{**_action(), "robot": "not_granted"}])})
     services = PluginServices(
         {
-            "scenario.read": scenario,
+            "scenario.read": scenario, "run.info": RunClock(scenario),
             "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(),
@@ -1804,7 +1808,7 @@ async def _prepare_rejects_incomplete_locked_initial_target_state() -> None:
     )
     services = PluginServices(
         {
-            "scenario.read": scenario,
+            "scenario.read": scenario, "run.info": RunClock(scenario),
             "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(),
@@ -1943,6 +1947,7 @@ async def _start_executes_behavior_task_as_a_host_owned_worker() -> None:
     services = PluginServices(
         {
             "scenario.read": _Scenario(run_id, plan_digest),
+            "run.info": RunClock(_Scenario(run_id, plan_digest)),
             "scene.query": JointScene(_Targets().descriptors),
             "control.targets": _Targets(),
             "control": _Control(session),
@@ -2020,6 +2025,7 @@ def test_cleanup_failure_prevents_success_and_requests_failed_run_completion() -
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "run.info": RunClock(_Scenario(run_id, plan_digest)),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
@@ -2103,6 +2109,7 @@ def test_failed_success_completion_admission_retries_once_as_failed() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "run.info": RunClock(_Scenario(run_id, plan_digest)),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
@@ -2139,6 +2146,7 @@ def test_stop_cancels_an_inflight_motion_without_success_completion() -> None:
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "run.info": RunClock(_Scenario(run_id, plan_digest)),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
@@ -2181,6 +2189,7 @@ def test_stop_immediately_after_start_still_requests_cancelled_run_completion() 
         services = PluginServices(
             {
                 "scenario.read": _Scenario(run_id, plan_digest),
+                "run.info": RunClock(_Scenario(run_id, plan_digest)),
                 "scene.query": JointScene(_Targets().descriptors),
                 "control.targets": _Targets(),
                 "control": _Control(session),
@@ -2243,7 +2252,7 @@ async def _start_executes_multiple_navigation_actions_in_order() -> None:
     )
     services = PluginServices(
         {
-            "scenario.read": scenario,
+            "scenario.read": scenario, "run.info": RunClock(scenario),
             "scene.query": JointScene(_NavigationTargets().descriptors),
             "control.targets": _NavigationTargets(),
             "control": _Control(session),

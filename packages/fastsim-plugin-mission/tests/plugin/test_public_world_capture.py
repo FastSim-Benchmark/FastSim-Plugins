@@ -12,6 +12,7 @@ from fastsim.control import ChunkStatus, ControlObservationRef
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
 from fastsim.plugins.easy import PluginControlStatus
+from fastsim_plugin_mission_test_support.clock import RunClock
 from fastsim_plugin_mission_test_support.graphs import serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
 from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
@@ -437,6 +438,7 @@ def _services(
     return PluginServices(
         {
             "scene.query": JointScene(_Targets().descriptors), "scenario.read": scenario,
+            "run.info": RunClock(scenario),
             "control.targets": _Targets(),
             "control": _Control(_ExecutionSession()),
             "event.publish": _Events() if events is None else events,
@@ -1162,6 +1164,42 @@ def test_effective_catalog_velocity_limits_stretch_captured_physical_motion(monk
         assert timing[0]["requested_duration_s"] == .1
         assert timing[0]["duration_s"] == 2.0
         assert tuple(timing[0]["missing_velocity_limits"]) == ()
+        await plugin.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("policy", ["exact", "accumulate"])
+def test_captured_physical_timing_uses_public_clock_after_recapture(monkeypatch, policy):
+    from dataclasses import replace
+
+    async def scenario():
+        starts = (.39, .40010050969655835)
+        captures = []
+        for index, start in enumerate(starts):
+            planning = _planning(f"capture-grid-{index}", (start, start), geometry=False)
+            planning.scene_catalog = replace(planning.scene_catalog, articulations=tuple(
+                replace(item, joints=tuple(replace(joint, max_velocity=.25) for joint in item.joints))
+                for item in planning.scene_catalog.articulations
+            ))
+            captures.append(_Capture(planning, (start, start)))
+        client = _Client(captures, statuses=[PluginControlStatus.CAPTURE_STALE, PluginControlStatus.SUCCEEDED])
+        monkeypatch.setattr(mission_module, "PluginClient", lambda _context: client)
+        binding = _binding(config=_config(geometry=False))
+        plugin = plugin_factory().create(binding)
+        locked = _Scenario("run-mission", "a" * 64)
+        events = _Events()
+        services = _services(locked, "run-mission", "a" * 64, events=events)
+        services = PluginServices({**{key: services.require(key) for key in services},
+                                   "run.info": RunClock(locked, rate_policy=policy)})
+        await _run(plugin, PluginRuntimeContext("run-mission", "a" * 64, binding, services))
+        expected = 97 / 60 if policy == "exact" else starts[-1] / .25
+        assert client.control_arguments[-1][0] == pytest.approx(expected)
+        assert client.paths[-1][0] == (starts[-1], starts[-1])
+        events = [payload for topic, payload in events.events if topic == "mission.motion.time_parameterized"]
+        assert len(events) == 2
+        assert events[-1]["velocity_limited_duration_s"] == pytest.approx(1.6004020387862334)
+        assert events[-1]["scheduled_duration_s"] == pytest.approx(97 / 60)
         await plugin.close()
 
     asyncio.run(scenario())

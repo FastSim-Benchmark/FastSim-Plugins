@@ -2,7 +2,7 @@
 
 PLUGIN_ID = "plugin://fastsim/mission"
 EVALUATION_PLUGIN_ID = "plugin://fastsim/mission-evaluation"
-PLUGIN_VERSION = "0.1.21"
+PLUGIN_VERSION = "0.1.22"
 PLUGIN_API_VERSION = "fastsim-plugin-runtime/1"
 
 REQUIRED_SERVICE_KEYS = (
@@ -11,6 +11,7 @@ REQUIRED_SERVICE_KEYS = (
     "event.publish",
     "run.lifecycle",
     "scenario.read",
+    "run.info",
 )
 OPTIONAL_SERVICE_KEYS = (
     "checkpoint",

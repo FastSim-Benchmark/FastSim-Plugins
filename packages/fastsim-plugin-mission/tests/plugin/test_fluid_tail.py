@@ -11,6 +11,7 @@ from fastsim.api.scenario import ScenarioSection
 from fastsim.plan import freeze
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
 from fastsim.runtime import FluidEmitterState, FluidEmitterStatus
+from fastsim_plugin_mission_test_support.clock import RunClock
 from fastsim_plugin_mission_test_support.graphs import execute_action_recipes, serial_task
 from fastsim_plugin_mission_test_support.scene import JointScene
 from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
@@ -942,6 +943,7 @@ async def test_prepare_conditionally_requires_public_fluid_emitter_service() -> 
     services = PluginServices(
         {
             "scene.query": JointScene(_Targets().descriptors), "scenario.read": scenario,
+            "run.info": RunClock(scenario),
             "control.targets": _Targets(),
             "control": _Control(),
             "event.publish": _Events(),
@@ -1139,6 +1141,7 @@ async def test_prepare_overlay_skips_fluid_emitters_and_requires_visualization()
     services = PluginServices(
         {
             "scene.query": JointScene(_Targets().descriptors), "scenario.read": scenario,
+            "run.info": RunClock(scenario),
             "control.targets": _Targets(),
             "control": _Control(),
             "planning.capture": Planning(),
