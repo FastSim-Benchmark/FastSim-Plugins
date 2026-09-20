@@ -9,6 +9,7 @@ from typing import Any
 
 from fastsim_plugin_mission.task.unisolver.core.capabilities import Capability, SolverDescriptor
 from fastsim_plugin_mission.task.unisolver.core.motion import MotionConfiguration
+from fastsim_plugin_mission.task.unisolver.solver_versions import require_solver_version
 from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyExecution, WholeBodyProblem
 
 from .config import WholeBodyQPConfig
@@ -20,6 +21,7 @@ class WholeBodyQPBackend:
     )
 
     def __init__(self, config: WholeBodyQPConfig, *, _fixed_model: bool = False) -> None:
+        require_solver_version("fastsim-wholebody-qp")
         from fastsim_wholebody_qp import RobotModel
 
         if not isinstance(config, WholeBodyQPConfig):

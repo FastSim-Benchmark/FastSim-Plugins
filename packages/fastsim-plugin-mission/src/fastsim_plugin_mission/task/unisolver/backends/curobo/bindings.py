@@ -5,6 +5,7 @@ from inspect import signature
 from typing import Any
 
 from fastsim_plugin_mission.task.unisolver.core.errors import BackendNotAvailableError
+from fastsim_plugin_mission.task.unisolver.solver_versions import require_solver_version
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +43,7 @@ class CuroboBindings:
 
 
 def _base() -> dict[str, Any]:
+    require_solver_version("nvidia-curobo")
     try:
         import torch
         from curobo.kinematics import Kinematics, KinematicsCfg

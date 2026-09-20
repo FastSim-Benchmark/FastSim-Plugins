@@ -1,5 +1,36 @@
 # FastSim Mission
 
+## 求解器版本契约
+
+Mission 0.1.23 要求以下已安装 distribution 最低版本（`>=`）：
+
+| 求解器 / Provider | Distribution | 最低版本 |
+| --- | --- | --- |
+| Navigation | `fastsim-navigation` | `0.1.7` |
+| Captured Lula 运动学 | `fastsim-kinematics` | `0.1.1` |
+| Whole-body QP（CPU/GPU） | `fastsim-wholebody-qp` | `0.2.1` |
+| cuRobo 项目 fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
+| 原生 Lula 宿主 | `isaacsim` | `6.0.1.0` |
+
+发布映射位于 `task/unisolver/solver_versions.py`。原生加载入口在构造选中的求解器前
+检查已安装 distribution 元数据。缺包、无效版本或低于最低要求时均明确失败，
+诊断包含 Mission 版本、要求版本和已安装版本。等于或高于最低版本均通过。
+通过 `packaging` 按 PEP 440 比较版本，正确处理开发版本和本地后缀，不比较字符串。
+未使用的 Provider 不检查、不导入。
+Captured Lula 同时检查原生宿主和运动学 Provider。这是 distribution 版本契约，
+不校验 editable 源码内容，也不能证明 cuRobo 安装来自项目 fork。
+
+`navigation`、`kinematics`、`wholebody`、`wholebody-gpu`、`curobo` extras
+同时使用 `>=` 声明求解器最低版本。只安装需要的 extra，例如
+`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.23'`。
+cuRobo 项目 fork 和 Isaac Sim 仍按各自安装流程配置；Mission 不自动安装 Isaac Sim。
+cuRobo 开发版本来自项目 fork 的 Git 历史，可能需要本地构建。
+
+提高求解器最低版本时，必须发布新的 Mission 版本，同步修改映射、对应 extra 和双语
+版本表，并运行版本契约测试及原生集成测试。保留旧注册表清单，更新新发布清单的摘要。
+求解器库保持独立，不反向依赖 Mission。每个 Mission 发布声明各 Provider 的最低版本；
+安装更新的求解器不需要修改 Mission。通过版本检查不替代原生 API 和集成验证。
+
 物理关节计时从公开 `run.info` 服务读取冻结的 `physics_hz` 与 `rate_policy`
 （Core >=0.1.0a44），缺失时钟元数据时明确拒绝。`exact` 下将限速后的区间向上
 对齐到整数物理 tick；`accumulate` 下由 Core 向上映射连续的 authored 时间。

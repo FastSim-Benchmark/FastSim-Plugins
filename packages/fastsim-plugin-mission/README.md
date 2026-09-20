@@ -1,5 +1,42 @@
 # FastSim Mission
 
+## Solver version contract
+
+Mission 0.1.23 requires these minimum installed distribution versions (`>=`):
+
+| Solver / provider | Distribution | Minimum version |
+| --- | --- | --- |
+| Navigation | `fastsim-navigation` | `0.1.7` |
+| Captured Lula kinematics | `fastsim-kinematics` | `0.1.1` |
+| Whole-body QP (CPU/GPU) | `fastsim-wholebody-qp` | `0.2.1` |
+| cuRobo project fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
+| Native Lula host | `isaacsim` | `6.0.1.0` |
+
+The release mapping lives in `task/unisolver/solver_versions.py`. Native loaders
+check installed distribution metadata before constructing the selected solver.
+Missing packages, invalid versions and versions below the minimum fail explicitly
+with the Mission, required and installed versions. Equal and newer versions pass.
+Comparison follows PEP 440 using `packaging`, including development versions and
+local suffixes; versions are never compared as strings. Unused providers
+are not checked or imported. Captured Lula checks both its native host and its
+kinematics provider. This is a distribution-version contract, not a checksum of
+an editable source tree or proof that a cuRobo installation came from our fork.
+
+The `navigation`, `kinematics`, `wholebody`, `wholebody-gpu` and `curobo` extras
+also declare their solver minimum with `>=`. Install only the extras you use,
+for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.23'`.
+Install the cuRobo project fork and Isaac Sim through their documented setup;
+Mission does not install Isaac Sim automatically. The cuRobo development version
+is derived from the project fork's Git history and may require a local build.
+
+When raising a solver minimum, publish a new Mission version, update this
+mapping and its matching extra, update both language tables, and run the solver
+version and native integration tests. Preserve previous catalog manifests and
+refresh the new release's manifest hashes. Solver libraries remain independent
+of Mission. Each Mission release declares a minimum per provider; newer installed
+versions do not require changing Mission. Passing this version gate does not
+replace native API and integration validation.
+
 Physical joint timing reads the frozen `physics_hz` and `rate_policy` from the
 public `run.info` service (Core >=0.1.0a44). Missing clock metadata fails explicitly.
 Under `exact`, the velocity-limited interval is rounded upward to a whole physics

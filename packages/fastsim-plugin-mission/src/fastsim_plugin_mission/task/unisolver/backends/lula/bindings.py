@@ -10,6 +10,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from fastsim_plugin_mission.task.unisolver.solver_versions import require_solver_version
+
 
 @dataclass(frozen=True, slots=True)
 class LulaBindings:
@@ -364,6 +366,7 @@ def load_lula_bindings() -> LulaBindings:
 
     import numpy as np
 
+    require_solver_version("isaacsim")
     lula = _load_lula_module()
 
     def kinematics_solver_cls(**kwargs: Any) -> _NativeLulaKinematicsSolver:

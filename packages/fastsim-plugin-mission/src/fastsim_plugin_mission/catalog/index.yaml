@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   plugin://fastsim/mission:
-    stable: 0.1.22
+    stable: 0.1.23
     releases:
       0.1.2:
         manifest: mission-0.1.2.yaml
@@ -64,10 +64,13 @@ components:
         manifest: mission-0.1.21.yaml
         sha256: 46ad3a4a1c319c7aec3d12b4e45a393a132ccae39a1d1fe3320ba469a7fc147b
       0.1.22:
-        manifest: mission.yaml
+        manifest: mission-0.1.22.yaml
         sha256: 78b967ffbeced69758f2cc2339b6d88dda8f6851ef0d2deff624dbb3dad555e6
+      0.1.23:
+        manifest: mission.yaml
+        sha256: 976419431e8078e3a63c2114e91e7ad475664a99712f21b4fe084d89eee16e11
   plugin://fastsim/mission-evaluation:
-    stable: 0.1.22
+    stable: 0.1.23
     releases:
       0.1.17:
         manifest: mission-evaluation-0.1.17.yaml
@@ -85,5 +88,8 @@ components:
         manifest: mission-evaluation-0.1.21.yaml
         sha256: 61c207fc22d72e594e407538b799f3c0d5cd586f6207e9d226226ad1e973eb8d
       0.1.22:
-        manifest: mission-evaluation.yaml
+        manifest: mission-evaluation-0.1.22.yaml
         sha256: 41a24ea6fa98d329547e5db519a20662c6553c5982187d3764447b2dec00d292
+      0.1.23:
+        manifest: mission-evaluation.yaml
+        sha256: 0797c4906c090ced098335faff56a657906da38f9da99fb55a5d3de2afe3edd9

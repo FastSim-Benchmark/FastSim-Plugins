@@ -44,6 +44,7 @@ from fastsim_plugin_mission.task.unisolver.core.frames import FrameId
 from fastsim_plugin_mission.task.unisolver.core.models import JointState, Pose, RobotRootState, Transform
 from fastsim_plugin_mission.task.unisolver.core.motion import MotionConfiguration
 from fastsim_plugin_mission.task.unisolver.core.result import Err, Ok, Result
+from fastsim_plugin_mission.task.unisolver.solver_versions import require_solver_version
 
 
 def _vector(value: Any) -> tuple[float, ...]:
@@ -122,6 +123,7 @@ class LulaBackend:
         self._captured = bool(config.capture_lock_joints) or config.joint_weights is not None
         self._bindings = bindings_loader()
         if self._captured:
+            require_solver_version("fastsim-kinematics")
             from fastsim_kinematics import CapturedKinematics
         description = cast(dict[str, Any], dict(config.robot_description or {}))
         # Both native constructors consume the description synchronously. Keep

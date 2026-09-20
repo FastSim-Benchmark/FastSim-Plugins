@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission-evaluation
-version: 0.1.22
+version: 0.1.23
 kind: plugin
 capabilities: []
 defaults: {}
@@ -10,7 +10,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.22
+      distribution_version: 0.1.23
       entry_point: fastsim.mission-evaluation
       value: fastsim_plugin_mission.factory:evaluation_plugin_factory
     scenario_inputs:

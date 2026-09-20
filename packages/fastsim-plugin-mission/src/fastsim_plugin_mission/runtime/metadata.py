@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 PLUGIN_ID = "plugin://fastsim/mission"
-PLUGIN_VERSION = "0.1.22"
+PLUGIN_VERSION = "0.1.23"
 
 
 __all__ = ["PLUGIN_ID", "PLUGIN_VERSION"]
