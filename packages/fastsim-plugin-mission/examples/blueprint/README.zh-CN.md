@@ -14,6 +14,7 @@
 | `multiple-robots.yaml` | 两个机器人并行，物品位置评测，有界纠正重试，并行纠正 Action（各自提交控制），以及 attachment 和关节评分。 |
 | `evaluation-only.yaml` | 等待 A 达标后，并行等待 B 与 C；不派发 Action 或 Motion。 |
 | `evaluation-flow.yaml` | 独立 Evaluation 节点：等待 A 后通过两条边并行检测 B/C，AND 汇合；不生成最终评测报告。 |
+| `candidate-flow.yaml` | A/B 独立候选择一，共享开门完成条件，临时放置／再次取回和最终 AND 汇总。 |
 | `monitored-motion.yaml` | Action 与 Evaluation 并行，显式就绪与逻辑结束截止、AND 失败分支，以及指定指标的最终报告。 |
 
 在 Mission 包目录运行离线检查：
@@ -91,3 +92,5 @@ CLI 验证控制流与数据流结构、现有 Action/Motion 配置语法，以�
 两个示例均在准备流程汇合后显式保存检查点，恢复节点分别允许恢复两次和一次。
 [`checkpoint-recovery.yaml`](checkpoint-recovery.yaml) 是独立最小示例，
 在恢复节点内部声明 `max_restores: 3`。
+
+candidate-flow 示例使用蓝图通用的 `after` 完成依赖与 `choice` 汇合；仅候选入口声明 `feedback: true`，自行判断放行条件并在完成后反馈选路结果；普通节点完成后直接转发。指标目录的场景身份与目标值仅用于示意，真实运行前需按所需的节点判据替换。最终报告只选择两件物品的最终放置指标。

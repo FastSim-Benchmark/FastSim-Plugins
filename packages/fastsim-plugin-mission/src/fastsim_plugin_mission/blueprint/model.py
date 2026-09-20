@@ -130,7 +130,9 @@ class CompiledBlueprint:
         current = self.entry
         while current not in order:
             node = self.nodes[current]
-            if node.kind != "action" or any(key in node.config for key in ("bindings", "ready_after", "stop_when")):
+            if node.kind != "action" or any(
+                key in node.config for key in ("bindings", "ready_after", "stop_when", "after")
+            ):
                 return None
             order.append(current)
             outgoing = tuple(edge for edge in self.edges if edge.from_node == current)

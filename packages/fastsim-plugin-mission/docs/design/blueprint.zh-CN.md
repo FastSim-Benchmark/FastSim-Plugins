@@ -83,6 +83,80 @@ failed:
 Foreach 与 Subgraph 隔离每次激活的状态；`sequence.children` 表达有序子流程。
 重复执行通过显式回边表示；递归子图仍拒绝。
 
+## 完成依赖与候选择一
+
+这些能力属于蓝图，与节点业务实现无关。节点自行决定何时成功放行，蓝图只处理生命周期
+事件。所有转发仍写在节点自己的 `next` 中，不增加独立 edge 声明；已有 AND／OR 配置的
+语义保持不变。
+
+只在需要额外完成条件的节点上增加 `after: [microwave]`。节点必须同时收到流程转发、
+并等到列表中的所有节点成功，才开始执行。完成事实会被记住，可供任意多个依赖者复用，
+包括更深层的并行分支，不会被消费。等待不占物理资源锁或派发名额。依赖节点失败或取消时，
+当前节点以 `AFTER_DEPENDENCY_FAILED` 失败，不启动自身工作；带 `after` 的 `success`
+控制节点因此也提供 `failure` 出口。这是历史完成事实，不是持续状态判据，也不允许读取
+并行兄弟尚未汇合的输出。
+
+依赖源必须是同一容器内的前置控制祖先，或当前／外层分叉中非竞争兄弟分支的无条件入口。
+拒绝可选后继、竞争候选之间的依赖；同时拒绝控制与依赖构成的环、跨容器引用、跨轮次依赖
+以及跨 checkpoint restore 的完成引用。子图调用、循环轮次和分叉激活不会复用旧的选路或
+完成状态。
+
+普通节点（包括 Action 和评分节点）完成自身工作后直接沿 `next` 转发，不增加选路判断。
+原有成功／失败语义仍然有效：评分节点可以在分数低时正常完成，而执行失败的 Action
+仍走失败路径。
+
+只有负责确认候选的节点声明 `feedback: true`。反馈节点自行实现放行条件，在**成功完成后**
+向前反馈“此路成立”；蓝图不解释节点内部业务。反馈节点必须是 `mode: choice` 汇合所属
+分叉的候选入口，反馈目标由归属关系推导，不需要配置额外目标或事件。choice 分叉的所有
+候选入口都必须是反馈节点；其他地方省略 `feedback`（或设为 false），节点完成后直接转发。
+
+第一份成功反馈锁定对应分支，取消并收尾其他候选后才允许选中入口继续转发。选中分支随后
+运行到汇合点；途中失败仍然是失败，不自动换路。反馈节点失败时关闭该候选，不确认选路；
+所有候选都失败时，choice 失败。与 `or` 等整路分支完成不同，choice 在反馈入口完成时
+就完成选路。反馈入口不能通过 failure 或 switch 出口绕过选择，也不能从分叉跳过反馈
+入口直接连到 choice 汇合。
+
+启动节点不会触发选路。并发反馈由调度器串行接纳，保证只放行一路；`choice.selected`
+记录选路决定，`fork.decided` 另行记录最终分支结果。
+
+例如，相关节点上的配置增量为：
+
+```yaml
+# 完整字段与节点见 candidate-flow.yaml。
+pick_a:
+  # ...
+  next:
+    success: [direct_a, temporary_a]
+direct_a:
+  # 入口节点自行实现放行条件。
+  feedback: true
+  after: [microwave]
+  next:
+    success: [{node: selected_a, input: direct}]
+temporary_a:
+  # 此入口确认临时放置候选。
+  feedback: true
+  next:
+    success: [temporary_place_a]
+repick_a:
+  # 临时放置完成后由前置节点转发到这里。
+  after: [microwave]
+  next:
+    success: [{node: selected_a, input: temporary}]
+selected_a:
+  kind: join
+  mode: choice
+  fork: {node: pick_a, port: success}
+  inputs: [direct, temporary]
+  next:
+    success: [place_a]
+```
+
+[完整的双物品示例](../../examples/blueprint/candidate-flow.yaml)同时启动两个开门检测，
+冰箱入口成功后展开 A／B，两件物品独立选路，直放和临放路径共享微波炉完成事实，最后
+等待两件物品都完成放置再结束。示例指标目录需要按实际场景适配，不是已标定的物理检测器
+或动作规划。
+
 ## Action、Motion 与 Evaluation
 
 `action` 字段只填写标准动作的 `type` 和核心目标；机器人、求解配置和夹爪关节目标直接在 Action 中声明。详见[最简 Action 配置](../reference/actions.zh-CN.md)。

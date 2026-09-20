@@ -92,6 +92,96 @@ Use an explicit join to continue after the combined result. `foreach` and subgra
 calls isolate their activation state. `sequence.children` expresses ordered child
 flows. Repetition uses explicit return edges; recursive subgraphs are rejected.
 
+## Completion prerequisites and candidate selection
+
+These are Blueprint capabilities, independent of node business logic. Nodes own
+when their work succeeds; the graph only observes lifecycle events. All routing
+stays in each node's `next`; no separate edge declarations are needed. Existing
+AND/OR configurations retain their semantics.
+
+Add `after: [microwave]` only where a node also needs another node's successful
+completion. All listed prerequisites must succeed before dispatch, independently
+of the incoming control route. A completion is remembered and reusable by any
+number of dependents, including deeper fork branches; it is not consumed. Waiting
+uses neither physical resource locks nor a dispatch slot. Failure or cancellation
+of a prerequisite fails the dependent with `AFTER_DEPENDENCY_FAILED` without
+starting its work. A `success` control node with `after` therefore also exposes a
+`failure` outlet. This is a historical completion fact, not a live-state predicate
+or permission to read another branch's outputs.
+
+A source must be a preceding control ancestor, or the unconditional entry of a
+non-competing peer branch of the current/enclosing fork, in the same container.
+Optional descendants and competing sibling candidates are rejected. Control and
+prerequisite cycles, cross-container references, cross-iteration dependencies,
+and dependencies spanning checkpoint restore are rejected. Subgraph calls,
+iterations and fork activations do not share stale selection/completion state.
+
+Ordinary nodes (including Actions and scoring nodes) finish their own work and
+then forward through `next`, without an extra selection decision. Their existing
+success/failure semantics still apply: a scoring node may finish successfully
+with a low score, while a failed Action follows its failure route.
+
+Only nodes that confirm a candidate declare `feedback: true`. They own their
+release condition and send positive feedback **after successful completion**.
+Blueprint does not interpret their business logic. A feedback node must be an
+entry of a fork owned by a `mode: choice` join. Its feedback target is inferred
+from that ownership; no extra target or event selector is authored. All entries
+of a choice fork must be feedback nodes. Elsewhere, omit `feedback` (or use false)
+and nodes simply forward after completion.
+
+The first positive feedback locks its branch. Other candidates are cancelled and
+drained before the winner forwards. The selected branch then runs to its join;
+its later failure remains a failure, with no implicit fallback. A failed feedback
+node closes that candidate without selecting. If all candidates fail, choice
+fails. Unlike `or`, this decision happens when the feedback entry completes, not
+when its entire continuation reaches the join. A feedback entry cannot route a
+failure or switch outlet around the decision, and a fork cannot connect directly
+to its choice join without a feedback entry.
+
+Starting a node never selects a branch. Concurrent feedback is serialized by the
+scheduler so only one branch forwards; `choice.selected` records that decision,
+separately from the eventual `fork.decided` result.
+
+For example, the relevant node-local additions are:
+
+```yaml
+# Other fields and nodes are in candidate-flow.yaml.
+pick_a:
+  # ...
+  next:
+    success: [direct_a, temporary_a]
+direct_a:
+  # The entry node implements its own release condition.
+  feedback: true
+  after: [microwave]
+  next:
+    success: [{node: selected_a, input: direct}]
+temporary_a:
+  # This entry confirms the temporary-placement candidate.
+  feedback: true
+  next:
+    success: [temporary_place_a]
+repick_a:
+  # The preceding temporary-place node forwards here.
+  after: [microwave]
+  next:
+    success: [{node: selected_a, input: temporary}]
+selected_a:
+  kind: join
+  mode: choice
+  fork: {node: pick_a, port: success}
+  inputs: [direct, temporary]
+  next:
+    success: [place_a]
+```
+
+The [complete two-item example](../../examples/blueprint/candidate-flow.yaml)
+starts both door detectors together, forks A/B after the fridge entry succeeds,
+selects each item independently, reuses the microwave completion for both direct
+and temporary routes, and joins both final placements before execution ends.
+Its illustrative metric catalog must be adapted to the scene; it is not a
+calibrated physical detector or a motion plan.
+
 ## Action, Motion and Evaluation
 
 The `action` field contains the standard Action's `type` and core goal. Robot and

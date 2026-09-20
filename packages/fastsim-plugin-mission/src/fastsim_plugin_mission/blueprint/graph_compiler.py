@@ -83,7 +83,9 @@ class _EdgeGraphCompiler(_GraphCompiler):
         path = self._path(node_id)
         config = _mapping(raw, path)
         connections = config.pop("next", {})
-        lifecycle: dict[str, object] = {key: config.pop(key) for key in ("stop_when", "ready_after") if key in config}
+        lifecycle: dict[str, object] = {
+            key: config.pop(key) for key in ("stop_when", "ready_after", "after", "feedback") if key in config
+        }
         kind = config.get("kind")
         if kind in {"parallel", "branch", "evaluate", "wait", "retry", "loop"}:
             raise _error("NODE_KIND_REMOVED", f"{path}.kind", "use next connections and explicit checkpoint recovery")
@@ -143,8 +145,8 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 {"kind", "mode", "fork", "inputs"},
                 path,
             )
-            if config["mode"] not in ("and", "or", "all_settled"):
-                raise _error("JOIN_INVALID", f"{path}.mode", "expected and, or, or all_settled")
+            if config["mode"] not in ("and", "or", "all_settled", "choice"):
+                raise _error("JOIN_INVALID", f"{path}.mode", "expected and, or, all_settled, or choice")
             fork = _mapping(config["fork"], f"{path}.fork")
             _fields(fork, {"node", "port"}, {"node", "port"}, f"{path}.fork")
             _identifier(fork["node"], f"{path}.fork.node")
@@ -199,20 +201,24 @@ class _EdgeGraphCompiler(_GraphCompiler):
                     f"{path}.stop_when.boundary",
                     "only logical_completion is supported; exact physical termination evidence is unavailable",
                 )
-        if "ready_after" in lifecycle:
+        for field in ("ready_after", "after"):
+            if field not in lifecycle:
+                continue
             ready = [
-                _identifier(value, f"{path}.ready_after[{index}]")
-                for index, value in enumerate(_sequence(lifecycle["ready_after"], f"{path}.ready_after"))
+                _identifier(value, f"{path}.{field}[{index}]")
+                for index, value in enumerate(_sequence(lifecycle[field], f"{path}.{field}"))
             ]
             if len(set(ready)) != len(ready):
-                raise _error("NODE_REFERENCE_DUPLICATE", f"{path}.ready_after", "ready dependencies must be distinct")
-            lifecycle["ready_after"] = ready
+                raise _error("NODE_REFERENCE_DUPLICATE", f"{path}.{field}", "dependencies must be distinct")
+            lifecycle[field] = ready
+        if "feedback" in lifecycle and type(lifecycle["feedback"]) is not bool:
+            raise _error("FEEDBACK_INVALID", f"{path}.feedback", "feedback must be a boolean")
         config.update(lifecycle)
         # All kinds share timeout/title checks through the leaf decoder above.
         if "timeout_s" in node.config:
             config["timeout_s"] = node.config["timeout_s"]
         if kind == "success":
-            node = replace(node, control_ports=("success",))
+            node = replace(node, control_ports=("success", "failure") if "after" in lifecycle else ("success",))
         elif kind == "fail":
             node = replace(node, control_ports=("failure",))
         config["next"] = _mapping(connections, f"{path}.next")
@@ -343,6 +349,18 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 )
                 for slot in slots
             }
+            if node.config["mode"] == "choice":
+                for branch in branches.values():
+                    if branch == node_id:
+                        raise _error("CHOICE_ENTRY_INVALID", self._path(node_id),
+                                     "each candidate requires its own entry node")
+                    entry_node = self.nodes[branch]
+                    if entry_node.config.get("feedback") is not True:
+                        raise _error("FEEDBACK_REQUIRED", self._path(branch),
+                                     "choice candidates require feedback entry nodes")
+                    if entry_node.kind == "switch" or self.outgoing[(branch, "failure")]:
+                        raise _error("CHOICE_SELECTION_BYPASS", self._path(branch),
+                                     "feedback entries must not forward before successful selection")
             owned = {
                 slot: tuple(
                     key for key, owner in self.owners.items() if (fork_node, fork_port, correspondence[slot]) in owner
@@ -358,7 +376,14 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 MappingProxyType(branches),
                 MappingProxyType(owned),
             )
+        feedback_entries = {entry for join in self.joins.values() if join.mode == "choice"
+                            for entry in join.branches.values()}
+        for feedback_id, item in self.nodes.items():
+            if item.config.get("feedback") is True and feedback_id not in feedback_entries:
+                raise _error("FEEDBACK_SCOPE_INVALID", self._path(feedback_id),
+                             "feedback requires an owning choice fork")
         self._lifecycle()
+        self._completion_dependencies()
         # Multiple selected outlets are concurrent regions, never an implicit merge.
         for source, node in self.nodes.items():
             if node.kind != "switch" or node.config["match"] != "all":
@@ -430,6 +455,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
             self.back_edges[edge.id] = tuple(sorted(members))
             for member, node in self.nodes.items():
                 references = set(cast(tuple[str, ...], node.config.get("ready_after", ())))
+                references.update(cast(tuple[str, ...], node.config.get("after", ())))
                 if "stop_when" in node.config:
                     references.add(str(cast(Mapping[str, object], node.config["stop_when"])["node"]))
                 if (references - members if member in members else references & members):
@@ -447,6 +473,87 @@ class _EdgeGraphCompiler(_GraphCompiler):
             if parallel and node.kind == "subgraph" and self.subgraphs[str(node.config["graph"])].has_checkpoints:
                 raise _error("CHECKPOINT_SCOPE_INVALID", self._path(node_id),
                              "checkpoint subgraphs require a settled world boundary")
+
+    def _completion_dependencies(self) -> None:
+        """Completion facts may cross nested forks, but never optional/cancelled regions."""
+        if not any("after" in node.config for node in self.nodes.values()):
+            return
+        restore_graphs: dict[str, bool] = {}
+
+        def restores(graph: CompiledBlueprint) -> bool:
+            if graph.digest in restore_graphs:
+                return restore_graphs[graph.digest]
+            result = any(
+                (item.kind == "checkpoint" and item.config["operation"] == "restore")
+                or (item.kind == "subgraph" and restores(graph.subgraphs[str(item.config["graph"])]))
+                for item in graph.nodes.values()
+            )
+            restore_graphs[graph.digest] = result
+            return result
+
+        resetters = {
+            key for key, item in self.nodes.items()
+            if (item.kind == "checkpoint" and item.config["operation"] == "restore")
+            or (item.kind == "subgraph" and restores(self.subgraphs[str(item.config["graph"])]))
+        }
+        resetters.update(parent for key in tuple(resetters)
+                         for parent in self.scopes[key][len(self.graph_path)::2])
+        dominators: dict[str, set[str]] = {}
+        dependencies: dict[str, set[str]] = {}
+        for node_id in reversed(self.order):
+            parents = [edge.from_node for edge in self.incoming[node_id] if edge.id not in self.back_edges]
+            inherited = set.intersection(*(dominators[p] for p in parents)) if parents else set()
+            dominators[node_id] = {node_id} | inherited
+            dependencies[node_id] = set(parents)
+        for node_id, node in self.nodes.items():
+            dependencies[node_id].update(cast(tuple[str, ...], node.config.get("ready_after", ())))
+            for source in cast(tuple[str, ...], node.config.get("after", ())):
+                path = f"{self._path(node_id)}.after"
+                if source not in self.nodes:
+                    raise _error("NODE_NOT_FOUND", path, "completion dependency does not exist")
+                if source == node_id or self.scopes[source] != self.scopes[node_id]:
+                    raise _error("AFTER_SCOPE_INVALID", path, "completion dependency must share the container scope")
+                pending = [edge.from_node for edge in self.incoming[node_id] if edge.id not in self.back_edges]
+                visited = {source}
+                while pending:
+                    predecessor = pending.pop()
+                    if predecessor in visited:
+                        continue
+                    visited.add(predecessor)
+                    if predecessor in resetters and source in dominators[predecessor]:
+                        raise _error("AFTER_SCOPE_INVALID", path,
+                                     "completion dependencies cannot cross a checkpoint restore")
+                    pending.extend(edge.from_node for edge in self.incoming[predecessor]
+                                   if edge.id not in self.back_edges)
+                if source not in dominators[node_id]:
+                    owner, other = self.owners[node_id], self.owners[source]
+                    common = 0
+                    while common < min(len(owner), len(other)) and owner[common] == other[common]:
+                        common += 1
+                    if (common >= len(owner) or len(other) != common + 1
+                            or owner[common][:2] != other[common][:2]):
+                        raise _error("AFTER_SCOPE_INVALID", path, "source must be an ancestor or a peer fork entry")
+                    fork = other[-1][:2]
+                    origin = next(edge.to_node for edge in self.outgoing[fork] if edge.id == other[-1][2])
+                    join_id = self.fork_joins.get(fork)
+                    if source != origin or (join_id is not None and self.joins[join_id].mode in {"or", "choice"}):
+                        raise _error("AFTER_SCOPE_INVALID", path,
+                                     "source must be an unconditional, non-competing entry")
+                dependencies[node_id].add(source)
+        dependents: dict[str, set[str]] = defaultdict(set)
+        for node_id, sources in dependencies.items():
+            for source in sources:
+                dependents[source].add(node_id)
+        pending = [key for key, sources in dependencies.items() if not sources]
+        while pending:
+            source = pending.pop()
+            for node_id in dependents[source]:
+                dependencies[node_id].remove(source)
+                if not dependencies[node_id]:
+                    pending.append(node_id)
+        for node_id, sources in dependencies.items():
+            if sources:
+                raise _error("LIFECYCLE_CYCLE", self._path(node_id), "completion/readiness dependencies form a cycle")
 
     def _lifecycle(self) -> None:
         for node_id, node in self.nodes.items():
@@ -511,6 +618,8 @@ class _EdgeGraphCompiler(_GraphCompiler):
             for index, case in enumerate(cast(tuple[Mapping[str, object], ...], node.config["cases"])):
                 self._expect(case["when"], "boolean", f"{self._path(node_id)}.cases[{index}].when", available, local)
         intrinsic = super()._flow(node_id, available, local)
+        if "after" in node.config:
+            intrinsic = intrinsic[0], _merge([intrinsic[1], available | {(node_id, "status"), (node_id, "error")}])
         if restored_available is not None:
             intrinsic = (
                 restored_available | frozenset((node_id, output) for output in node.outputs if output != "error"),
@@ -564,7 +673,7 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 mode = self.joins[join_id].mode if join_id is not None else "and"
                 success = (
                     _merge([branch[0] for branch in flows])
-                    if mode == "or"
+                    if mode in {"or", "choice"}
                     else None
                     if any(branch[0] is None for branch in flows)
                     else frozenset().union(*(cast(Available, branch[0]) for branch in flows))
@@ -576,6 +685,8 @@ class _EdgeGraphCompiler(_GraphCompiler):
                 if mode == "or" and any(branch[1] is None for branch in flows):
                     failure = None
                 if join_id is not None:
+                    if "after" in self.nodes[join_id].config:
+                        failure = current
                     if success is not None:
                         success |= frozenset((join_id, key) for key in self.nodes[join_id].outputs if key != "error")
                     if failure is not None:

@@ -303,7 +303,7 @@ export function controlPorts(node: NodeView): string[] {
     return [...cases.flatMap(item => typeof item.port === 'string' ? [item.port] : []),
       ...(typeof node.data.default === 'string' ? [node.data.default] : []), 'failure'];
   }
-  return node.kind === 'success' ? ['success'] : node.kind === 'fail' ? ['failure'] : ['success', 'failure'];
+  return node.kind === 'success' && !node.data.after ? ['success'] : node.kind === 'fail' ? ['failure'] : ['success', 'failure'];
 }
 
 function explicitEdges(graph: MapNode): EdgeView[] {
@@ -651,7 +651,7 @@ export function removeNode(text: string, graphId: string, nodeId: string): strin
       if (node.id === nodeId) continue;
       const fork = node.data.fork as Record<string, unknown> | undefined;
       const stop = node.data.stop_when as Record<string, unknown> | undefined;
-      if (fork?.node === nodeId || stop?.node === nodeId || (Array.isArray(node.data.ready_after) && node.data.ready_after.includes(nodeId))) {
+      if (fork?.node === nodeId || stop?.node === nodeId || (['ready_after', 'after'].some(key => Array.isArray(node.data[key]) && (node.data[key] as unknown[]).includes(nodeId)))) {
         fail('CONTROL_REFERENCE_EXISTS', `${node.id} still references ${nodeId} through ownership or lifecycle`);
       }
     }
@@ -806,7 +806,7 @@ function connectExplicit(ctx: Context, graphId: string, source: string, target: 
 /** Create an ordinary fork/join region without assigning two parallel arrivals
  * to one slot. More complex recovery tails are wired explicitly by the author.
  */
-export function addJoinForFork(text: string, graphId: string, source: string, port: string, mode: 'and' | 'or'): string {
+export function addJoinForFork(text: string, graphId: string, source: string, port: string, mode: 'and' | 'or' | 'choice'): string {
   const ctx = context(text);
   const graph = graphAt(ctx, graphId), view = graphView(ctx, graphId, graph);
   const branches = view.edges.filter(edge => edge.source === source && edge.slot === port && edge.explicit).map(edge => edge.target);
@@ -819,7 +819,30 @@ export function addJoinForFork(text: string, graphId: string, source: string, po
   let next = apply(ctx, [setField(ctx, nodesAt(graph), id, { kind: 'join', mode, fork: { node: source, port }, inputs: branches })]);
   for (const branch of branches) {
     const port = view.nodes.find(node => node.id === branch)?.kind === 'fail' ? 'failure' : 'success';
+    if (mode === 'choice') {
+      const candidate = view.nodes.find(node => node.id === branch)!;
+      if (candidate.kind === 'fail' || candidate.kind === 'switch') fail('CHOICE_ENTRY_INVALID', 'choose entries with a success outlet');
+      next = updateNode(next, graphId, branch, {...candidate.data, feedback: true});
+    }
     next = connectNodes(next, graphId, branch, id, port, branch);
   }
   return next;
+}
+
+/** Keep the candidate feedback role consistent when changing an owning join. */
+export function setJoinMode(text: string, graphId: string, nodeId: string, mode: string): string {
+  const ctx = context(text), graph = graphAt(ctx, graphId), view = graphView(ctx, graphId, graph);
+  const node = view.nodes.find(item => item.id === nodeId);
+  if (!node || node.kind !== 'join') fail('JOIN_REQUIRED', 'select a join node');
+  const fork = node.data.fork as {node?: string; port?: string} | undefined;
+  const entries = view.edges.filter(edge => edge.explicit && edge.source === fork?.node && edge.slot === fork?.port).map(edge => edge.target);
+  let result = updateNode(text, graphId, nodeId, {...node.data, mode});
+  if (mode === 'choice' || node.data.mode === 'choice') for (const entry of entries) {
+    const candidate = view.nodes.find(item => item.id === entry)!;
+    const data = {...candidate.data};
+    if (mode === 'choice') data.feedback = true;
+    else delete data.feedback;
+    result = updateNode(result, graphId, entry, data);
+  }
+  return result;
 }

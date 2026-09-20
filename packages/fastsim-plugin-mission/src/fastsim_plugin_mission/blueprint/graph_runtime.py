@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar, cast
@@ -35,14 +35,47 @@ class _Lifecycle:
     stable: int = 0
 
 
+class _Selection:
+    """Claim once, then fence the winner until all other candidates have drained."""
+
+    def __init__(self, entries: Mapping[str, str], notify: Callable[[str], None]) -> None:
+        self.slots = {node: slot for slot, node in entries.items()}
+        self.notify = notify
+        self.winner: str | None = None
+        self.released = asyncio.Event()
+
+    async def claim(self, node_id: str) -> None:
+        if node_id not in self.slots:
+            return
+        slot = self.slots[node_id]
+        if self.winner is None:
+            self.winner = slot
+            self.notify(slot)
+        if self.winner != slot:
+            raise asyncio.CancelledError
+        await self.released.wait()
+
+
 class FlowDomain:
     """One flow/fork activation; never shared between retries or subgraph calls."""
 
-    def __init__(self, runtime: BlueprintRuntime) -> None:
+    def __init__(self, runtime: BlueprintRuntime, facts: dict[str, _Lifecycle] | None = None) -> None:
         runtime._domain_counter += 1
         self.id = f"flow-{runtime._domain_counter:08d}"
         self.runtime = runtime
         self.nodes: dict[str, _Lifecycle] = {}
+        self.facts = {} if facts is None else facts
+        self.selection: _Selection | None = None
+
+    async def select(self, node_id: str) -> None:
+        if self.selection is not None:
+            await self.selection.claim(node_id)
+
+    async def after(self, node_id: str) -> None:
+        state = self.facts.setdefault(node_id, _Lifecycle())
+        await state.settled.wait()
+        if state.outcome is None or state.outcome.status != "succeeded":
+            raise BlueprintExecutionError("AFTER_DEPENDENCY_FAILED", f"node {node_id!r} did not succeed")
 
     def node(self, node_id: str) -> _Lifecycle:
         return self.nodes.setdefault(node_id, _Lifecycle())
@@ -53,6 +86,9 @@ class FlowDomain:
             raise BlueprintExecutionError("LIFECYCLE_SCOPE", "node settled twice in one activation domain")
         state.outcome = outcome
         state.settled.set()
+        fact = self.facts.setdefault(node_id, _Lifecycle())
+        fact.outcome = outcome
+        fact.settled.set()
         self.runtime._emit("node.settled", domain_id=self.id, node_id=node_id, status=outcome.status)
 
     def ready(self, node_id: str) -> None:
@@ -103,13 +139,23 @@ class GraphExecution:
             node = self.graph.nodes[current]
             if node.kind == "join":
                 raise BlueprintExecutionError("JOIN_SCOPE", "join cannot execute without its fork's branch results")
+            generation = self.runtime._evidence_generation
             if initial_outcome is None:
                 outcome = await self.runtime._invoke(self.graph, node, context, self.parent, depth)
             else:
                 outcome, initial_outcome = initial_outcome, None
             context.outputs[current] = outcome.outputs
-            if node.kind == "checkpoint" and node.config["operation"] == "restore" and outcome.status == "succeeded":
+            selection = domain.selection
+            if (selection is not None and current in selection.slots
+                    and selection.winner != selection.slots[current]):
+                # Failure before the entry's feedback closes this candidate;
+                # it cannot run a recovery continuation without having been selected.
+                return _BranchResult(outcome)
+            if generation is not None and self.runtime._evidence_generation != generation:
                 domain = FlowDomain(self.runtime)
+                restored = _Lifecycle(outcome=outcome)
+                restored.settled.set()
+                domain.facts[current] = restored
             if self.runtime._fatal_error is not None:
                 raise self.runtime._fatal_error
             if outcome.status == "cancelled":
@@ -139,8 +185,9 @@ class GraphExecution:
                         members = self.graph.back_edges[edge.id]
                         for member in members:
                             context.outputs.pop(member, None)
+                            domain.facts.pop(member, None)
                         previous = domain.id
-                        domain = FlowDomain(self.runtime)
+                        domain = FlowDomain(self.runtime, domain.facts)
                         self.runtime._emit("cycle.reentered", from_domain_id=previous, domain_id=domain.id,
                                            node_id=edge.to_node)
                     current = edge.to_node
@@ -195,7 +242,7 @@ class GraphExecution:
         self, entries: tuple[str, ...], context: _Context, join: BlueprintJoin | None, depth: int,
         source_outcome: NodeOutcome,
     ) -> NodeOutcome:
-        domain = FlowDomain(self.runtime)
+        domain = FlowDomain(self.runtime, None if context.domain is None else context.domain.facts)
         slots = entries if join is None else join.inputs
         entries = entries if join is None else tuple(join.branches[slot] for slot in slots)
         branch_contexts = {slot: context.fork() for slot in slots}
@@ -205,8 +252,14 @@ class GraphExecution:
             join=None if join is None else join.node_id, mode=mode,
             input_slots=self.runtime._store_value(f"flow/{domain.id}/input_slots", list(slots)),
         )
-        completed: asyncio.Queue[tuple[str, asyncio.Task[_BranchResult]]] = asyncio.Queue()
+        completed: asyncio.Queue[tuple[str, asyncio.Task[_BranchResult] | None]] = asyncio.Queue()
         tasks: dict[str, asyncio.Task[_BranchResult]] = {}
+        if mode == "choice":
+            assert join is not None
+            domain.selection = _Selection(
+                join.branches,
+                lambda slot: completed.put_nowait((slot, None)),
+            )
 
         async def branch(slot: str, entry: str) -> _BranchResult:
             if join is not None and entry == join.node_id:
@@ -230,14 +283,37 @@ class GraphExecution:
         winner: str | None = None
         try:
             while len(results) < len(tasks):
-                slot, task = await completed.get()
-                if task.cancelled():
+                slot, finished_task = await completed.get()
+                if finished_task is None:
+                    winner = slot
+                    self.runtime._emit("choice.selected", domain_id=domain.id, winner=winner,
+                                       node_id=entries[slots.index(slot)])
+                    # An entry may have settled with an ordinary failure while its
+                    # shielded invocation is still returning. Let that return finish:
+                    # cancelling it would misclassify the business failure as cleanup.
+                    closed = []
+                    for key, entry in zip(slots, entries, strict=True):
+                        entry_outcome = domain.node(entry).outcome
+                        if key != winner and entry_outcome is not None and entry_outcome.status != "succeeded":
+                            closed.append(tasks[key])
+                    await _drain(tuple(closed), cancel=False)
+                    await _drain(tuple(value for key, value in tasks.items()
+                                       if key != winner and value not in closed), cancel=True)
+                    if self.runtime._fatal_error is not None:
+                        raise self.runtime._fatal_error
+                    assert domain.selection is not None
+                    domain.selection.released.set()
+                    continue
+                if finished_task.cancelled():
                     result = _outcome("cancelled", code="CANCELLED", message="branch was cancelled")
                 else:
-                    arrival = task.result()
+                    arrival = finished_task.result()
                     result = arrival.outcome
                     if join is not None and not arrival.arrived and result.status == "succeeded":
                         result = _outcome("failed", code="BRANCH_CLOSED", message="branch closed before its join")
+                    if mode == "choice" and result.status == "succeeded" and slot != winner:
+                        result = _outcome("failed", code="CHOICE_NOT_SELECTED",
+                                          message="branch reached its join without successful feedback")
                 results[slot] = result
                 self.runtime._emit(
                     "fork.branch_settled", domain_id=domain.id, input=slot, status=result.status,
@@ -245,6 +321,9 @@ class GraphExecution:
                 )
                 if mode == "or" and result.status == "succeeded":
                     chosen, winner = result, slot
+                    break
+                if mode == "choice" and slot == winner:
+                    chosen = result
                     break
                 if mode == "and" and result.status != "succeeded":
                     chosen = result
@@ -365,12 +444,20 @@ async def execute_with_lifecycle(
         stop = asyncio.create_task(stop_state.settled.wait())
 
     async def dispatch() -> NodeOutcome:
+        prerequisites = tuple(asyncio.create_task(domain.after(str(source)))
+                              for source in _sequence(node.config.get("after", ()), "after"))
+        try:
+            await asyncio.gather(*prerequisites)
+        finally:
+            await _drain(prerequisites, cancel=True)
         for source in _sequence(node.config.get("ready_after", ()), "ready_after"):
             await _wait_ready(domain, str(source))
         ensure_dispatchable(node, domain)
         outcome = await runtime._dispatch_node(graph, node, context, record, depth, deadline)
         if stop_state is not None and stop_state.settled.is_set():
             raise _LogicalDeadline()
+        if outcome.status == "succeeded" and node.config.get("feedback") is True:
+            await domain.select(node.id)
         return outcome
 
     operation = asyncio.create_task(dispatch())

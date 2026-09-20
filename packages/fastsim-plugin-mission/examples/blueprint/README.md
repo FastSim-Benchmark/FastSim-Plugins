@@ -14,6 +14,7 @@ are not complete FastSim Run files and have not been physically executed.
 | `multiple-robots.yaml` | Two robots in parallel; payload position assessment, bounded corrective retry, parallel corrective Actions (separate control submissions), attachment and joint scoring. |
 | `evaluation-only.yaml` | Wait for A, then wait for B and C concurrently; no Action or Motion is dispatched. |
 | `evaluation-flow.yaml` | Independent Evaluation nodes: await A, then B/C via two edges and an AND join; no final report. |
+| `candidate-flow.yaml` | Independent A/B candidate selection, shared door completion prerequisites, temporary placement/repick and final AND aggregation. |
 | `monitored-motion.yaml` | Concurrent Action and Evaluation, explicit readiness and logical completion cutoff, AND failure branch, selected final report. |
 
 Run the offline checks from the Mission package directory:
@@ -108,3 +109,5 @@ Checkpoint recovery is explicit in both examples and starts after the prepare jo
 The restore nodes allow two and one restores respectively.
 [`checkpoint-recovery.yaml`](checkpoint-recovery.yaml) is a minimal standalone graph
 with `max_restores: 3` on its restore node.
+
+The candidate-flow example uses generic Blueprint `after` prerequisites and `choice` joins. Only candidate entry nodes declare `feedback: true`; they own their release predicates and confirm selection after completion. Ordinary nodes finish and forward without selection feedback. Its metric catalog uses illustrative scene identities and targets; replace them with the intended node predicates before a physical run. The final report selects only the two final-placement metrics.

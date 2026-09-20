@@ -238,3 +238,5 @@ Evaluation 与 Action 平级，Motion 只允许定义在 Action 配方内部。�
 删除 `retry`、`loop` 类型，由服务端校验分支、容器边界和激活预算。
 这些操作编辑 YAML，不发送即时 checkpoint 恢复命令。
 参见[配置契约](../docs/design/blueprint.zh-CN.md)。
+
+蓝图节点可以声明可选的 `after` 完成依赖。普通节点完成后直接转发；候选入口节点通过 `feedback: true` 声明反馈职责，成功完成后确认所属 `choice` 分叉。属性面板支持编辑节点反馈标记，完成依赖显示为虚线；创建或切换 choice 汇合时同步更新候选入口标记。连线仍写在节点内的 `next`，不再提供事件选择项。参见[流程契约](../docs/design/blueprint.zh-CN.md)。

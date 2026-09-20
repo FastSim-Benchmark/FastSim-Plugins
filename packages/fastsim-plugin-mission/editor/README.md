@@ -316,3 +316,5 @@ Outgoing edges may point back to the same or an earlier node. Dedicated `retry`
 and `loop` types are removed; server validation proves branch/container boundaries
 and bounded activation. These controls edit the YAML; they do not issue a live
 checkpoint restore command. See the [contract](../docs/design/blueprint.md).
+
+Blueprint nodes can declare optional `after` completion prerequisites. Ordinary nodes forward after finishing; only candidate entry nodes declare `feedback: true` to confirm an owning `choice` fork after success. The inspector edits this node role and draws completion prerequisites as dashed relations. Creating or changing a choice join updates its candidate feedback flags. Authored connections stay in node-local `next`; there is no event selector. See the [flow contract](../docs/design/blueprint.md).

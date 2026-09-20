@@ -36,7 +36,7 @@ function MissionNode({ data, selected }: NodeProps<Node<CanvasData>>) {
   const info = KIND_INFO[data.node.kind] ?? { label: data.node.kind, symbol: '?', category: 'control' };
   return <div className={`mission-node ${info.category} ${selected ? 'selected' : ''}`} data-runtime-state={data.live ? data.runtimeState : undefined}>
     {data.schema === 'mission-blueprint/3' && data.node.kind === 'join' ? <div className="node-inputs">{(Array.isArray(data.node.data.inputs) ? data.node.data.inputs as string[] : []).map(input => <div className="node-input" key={input}><Handle type="target" id={input} position={Position.Left} aria-label={`${data.node.id} 输入 ${input}`} /><span>{input}</span></div>)}</div> : <Handle type="target" position={Position.Left} aria-label={`${data.node.id} 输入`} />}
-    <div className="node-caption"><span className="node-symbol">{info.symbol}</span><span>{data.node.kind === 'join' ? `${String(data.node.data.mode ?? 'and').toUpperCase()} 汇合` : info.label}</span>{data.entry && <span className="entry-tag">入口</span>}</div>
+    <div className="node-caption"><span className="node-symbol">{info.symbol}</span><span>{data.node.kind === 'join' ? `${String(data.node.data.mode ?? 'and').toUpperCase()} 汇合` : info.label}</span>{data.entry && <span className="entry-tag">入口</span>}{data.node.data.feedback === true && <span className="entry-tag">反馈</span>}</div>
     <strong>{data.node.title || data.node.id}</strong><code>{data.node.id}</code>{data.node.kind === 'evaluation' && <span className="node-mode">{String(data.node.data.mode)} · {String(data.node.data.metric_id)}</span>}
     {data.runtimeState && <span className={`node-runtime ${data.live ? '' : 'stale'}`} data-state={data.runtimeState}>{({ ready: '就绪', running: '执行中', succeeded: '成功', failed: '失败', cancelled: '已取消', waiting_resources: '等待资源' } as Record<string, string>)[data.runtimeState] ?? data.runtimeState}</span>}
     <div className="node-ports">{[...slots(data.node.kind, data.schema).filter(slot => !['success', 'failure'].includes(slot)), ...controlPorts(data.node)].map(slot => <div className="node-port" key={slot}><span>{slot}</span><Handle type="source" id={slot} position={Position.Right} aria-label={`${data.node.id} ${slot}`} /></div>)}</div>
@@ -108,7 +108,8 @@ function Canvas({ graph, layout, selected, select, change, move, notice, runtime
   if (graph.schema === 'mission-blueprint/3') for (const node of graph.nodes) {
     const stop = node.data.stop_when as { node?: string } | undefined;
     const ready = Array.isArray(node.data.ready_after) ? node.data.ready_after as string[] : [];
-    const relations = [...ready.map(source => ({ source, label: 'ready_after' })), ...(stop?.node ? [{ source: stop.node, label: 'stop_when · settled' }] : [])];
+    const after = Array.isArray(node.data.after) ? node.data.after as string[] : [];
+    const relations = [...after.map(source => ({ source, label: 'after · success' })), ...ready.map(source => ({ source, label: 'ready_after' })), ...(stop?.node ? [{ source: stop.node, label: 'stop_when · settled' }] : [])];
     for (const relation of relations) if (graph.nodes.some(item => item.id === relation.source)) edges.push({ id: `lifecycle:${node.id}:${relation.label}:${relation.source}`, source: relation.source, target: node.id, label: relation.label, type: 'default', deletable: false, selectable: false, style: { stroke: '#c5a970', strokeDasharray: '6 5' }, labelStyle: { fill: '#c5a970', fontSize: 11 }, labelBgStyle: { fill: '#192326' } });
   }
   const onChanges = (changes: NodeChange<Node<CanvasData>>[]) => setNodes(current => applyNodeChanges(changes, current));

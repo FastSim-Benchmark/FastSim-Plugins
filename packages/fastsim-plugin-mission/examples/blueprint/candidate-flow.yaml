@@ -1,0 +1,310 @@
+# Authoring fragment with illustrative scene predicates, not a calibrated physical task.
+# Each candidate entry owns its release condition; Blueprint only observes success.
+scenario:
+  behavior:
+    task:
+      schema: mission-blueprint/3
+      name: two-item-candidates
+      entry: start
+      limits:
+        timeout_s: 120
+        max_parallel: 8
+        max_activations: 100
+      start:
+        kind: success
+        next:
+          success:
+          - fridge
+          - microwave
+      fridge:
+        kind: evaluation
+        metric_id: fridge_open
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - pick_a
+          - pick_b
+      microwave:
+        kind: evaluation
+        metric_id: microwave_open
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - node: complete
+            input: microwave
+      pick_a:
+        kind: evaluation
+        metric_id: pick_a
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - direct_a
+          - temporary_a
+      direct_a:
+        feedback: true
+        kind: evaluation
+        metric_id: direct_a
+        mode: await
+        timeout_s: 30
+        after:
+        - microwave
+        next:
+          success:
+          - node: selected_a
+            input: direct
+      temporary_a:
+        feedback: true
+        kind: evaluation
+        metric_id: temporary_a
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - temporary_place_a
+      temporary_place_a:
+        kind: evaluation
+        metric_id: temporary_place_a
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - repick_a
+      repick_a:
+        kind: evaluation
+        metric_id: repick_a
+        mode: await
+        timeout_s: 30
+        after:
+        - microwave
+        next:
+          success:
+          - node: selected_a
+            input: temporary
+      selected_a:
+        kind: join
+        mode: choice
+        fork:
+          node: pick_a
+          port: success
+        inputs:
+        - direct
+        - temporary
+        next:
+          success:
+          - place_a
+      place_a:
+        kind: evaluation
+        metric_id: place_a
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - node: items_done
+            input: a
+      pick_b:
+        kind: evaluation
+        metric_id: pick_b
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - direct_b
+          - temporary_b
+      direct_b:
+        feedback: true
+        kind: evaluation
+        metric_id: direct_b
+        mode: await
+        timeout_s: 30
+        after:
+        - microwave
+        next:
+          success:
+          - node: selected_b
+            input: direct
+      temporary_b:
+        feedback: true
+        kind: evaluation
+        metric_id: temporary_b
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - temporary_place_b
+      temporary_place_b:
+        kind: evaluation
+        metric_id: temporary_place_b
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - repick_b
+      repick_b:
+        kind: evaluation
+        metric_id: repick_b
+        mode: await
+        timeout_s: 30
+        after:
+        - microwave
+        next:
+          success:
+          - node: selected_b
+            input: temporary
+      selected_b:
+        kind: join
+        mode: choice
+        fork:
+          node: pick_b
+          port: success
+        inputs:
+        - direct
+        - temporary
+        next:
+          success:
+          - place_b
+      place_b:
+        kind: evaluation
+        metric_id: place_b
+        mode: await
+        timeout_s: 30
+        next:
+          success:
+          - node: items_done
+            input: b
+      items_done:
+        kind: join
+        mode: and
+        fork:
+          node: fridge
+          port: success
+        inputs:
+        - a
+        - b
+        next:
+          success:
+          - node: complete
+            input: items
+      complete:
+        kind: join
+        mode: and
+        fork:
+          node: start
+          port: success
+        inputs:
+        - items
+        - microwave
+  evaluation:
+    schema: mission-evaluation/2
+    metrics:
+      fridge_open:
+        kind: joint_error
+        entity_id: appliances.fridge
+        joint_id: door
+        unit: rad
+        target: 1.57
+        tolerance: 0.05
+      microwave_open:
+        kind: joint_error
+        entity_id: appliances.microwave
+        joint_id: door
+        unit: rad
+        target: 1.57
+        tolerance: 0.05
+      pick_a:
+        kind: attachment
+        entity_id: objects.a
+        parent_entity_id: robots.robot
+        target: true
+      repick_a:
+        kind: attachment
+        entity_id: objects.a
+        parent_entity_id: robots.robot
+        target: true
+      direct_a:
+        kind: position_error
+        entity_id: objects.a
+        target:
+        - 1.0
+        - 0.0
+        - 1.0
+        tolerance: 0.02
+      temporary_a:
+        kind: position_error
+        entity_id: objects.a
+        target:
+        - 0.0
+        - 0.0
+        - 1.0
+        tolerance: 0.02
+      temporary_place_a:
+        kind: position_error
+        entity_id: objects.a
+        target:
+        - 0.0
+        - 0.0
+        - 0.8
+        tolerance: 0.02
+      place_a:
+        kind: position_error
+        entity_id: objects.a
+        target:
+        - 1.2
+        - 0.0
+        - 0.8
+        tolerance: 0.02
+      pick_b:
+        kind: attachment
+        entity_id: objects.b
+        parent_entity_id: robots.robot
+        target: true
+      repick_b:
+        kind: attachment
+        entity_id: objects.b
+        parent_entity_id: robots.robot
+        target: true
+      direct_b:
+        kind: position_error
+        entity_id: objects.b
+        target:
+        - 1.0
+        - 0.2
+        - 1.0
+        tolerance: 0.02
+      temporary_b:
+        kind: position_error
+        entity_id: objects.b
+        target:
+        - 0.0
+        - 0.2
+        - 1.0
+        tolerance: 0.02
+      temporary_place_b:
+        kind: position_error
+        entity_id: objects.b
+        target:
+        - 0.0
+        - 0.2
+        - 0.8
+        tolerance: 0.02
+      place_b:
+        kind: position_error
+        entity_id: objects.b
+        target:
+        - 1.2
+        - 0.2
+        - 0.8
+        tolerance: 0.02
+    report:
+      boundary: execution_end
+      metrics:
+      - place_a
+      - place_b
+      aggregate:
+        weights: {}
+        require_pass:
+        - place_a
+        - place_b
+        missing: error

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { addJoinForFork, addNode, addSubgraph, connectNodes, controlPorts, parseBlueprint, readEvaluation, removeEdge, removeNode, updateEvaluation, updateNode } from '../src/model/blueprint.ts';
+import { addJoinForFork, addNode, addSubgraph, connectNodes, controlPorts, parseBlueprint, readEvaluation, removeEdge, removeNode, setJoinMode, updateEvaluation, updateNode } from '../src/model/blueprint.ts';
 import { createRuntimeGraphIndex } from '../src/model/runtimeGraph.ts';
 
 const base = `# unified source
@@ -153,4 +153,42 @@ test('checkpoint restore owns its budget and exhausted outlet, including self ed
   assert.deepEqual(controlPorts(graph(text).nodes.find(item => item.id === 'restore')!), ['success', 'failure', 'exhausted']);
   assert.equal(parse(text).restore.max_restores, 3);
   assert.deepEqual(parse(text).restore.next, {exhausted: ['recovery'], failure: ['restore']});
+});
+
+test('choice and completion dependencies remain node-local through edits', () => {
+  let text = addJoinForFork(fork(), 'root', 'a', 'success', 'choice');
+  const b = graph(text).nodes.find(item => item.id === 'b')!;
+  text = updateNode(text, 'root', 'b', {...b.data, after: ['a']});
+  assert.equal(parse(text).join.mode, 'choice');
+  assert.equal(parse(text).b.feedback, true);
+  assert.equal(parse(text).c.feedback, true);
+  assert.equal(parse(text).join.select_on, undefined);
+  assert.deepEqual(parse(text).b.after, ['a']);
+  assert.deepEqual(parse(text).a.next.success, ['b', 'c']);
+  assert.equal(parse(text).edges, undefined);
+  assert.equal(parse(text).nodes, undefined);
+});
+
+test('completion references prevent deleting a still-used node', () => {
+  const text = updateNode(base, 'root', 'b', {...graph(base).nodes.find(item => item.id === 'b')!.data, after: ['c']});
+  assert.throws(() => removeNode(text, 'root', 'c'), /CONTROL_REFERENCE_EXISTS/);
+});
+
+test('a success node with completion prerequisites exposes failure routing', () => {
+  const text = updateNode(base, 'root', 'a', {kind: 'success', after: ['c']});
+  assert.deepEqual(controlPorts(graph(text).nodes.find(item => item.id === 'a')!), ['success', 'failure']);
+});
+
+test('changing join mode sets feedback only on its candidate entries', () => {
+  let text = addJoinForFork(fork(), 'root', 'a', 'success', 'and');
+  assert.equal(parse(text).b.feedback, undefined);
+  text = setJoinMode(text, 'root', 'join', 'choice');
+  assert.equal(parse(text).b.feedback, true);
+  assert.equal(parse(text).c.feedback, true);
+  assert.equal(parse(text).a.feedback, undefined);
+  text = setJoinMode(text, 'root', 'join', 'or');
+  assert.equal(parse(text).b.feedback, undefined);
+  assert.equal(parse(text).c.feedback, undefined);
+  assert.equal(parse(text).join.mode, 'or');
+  assert.deepEqual(parse(text).b.next.success, [{node: 'join', input: 'b'}]);
 });
