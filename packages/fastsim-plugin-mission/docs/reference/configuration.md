@@ -46,6 +46,30 @@ EE, solver or kinematic attachment fields. A custom Action's preceding kinematic
 Motion provides its source capture. Configured emitters remain manual and disabled
 until the fluid Motion starts. See the [Action reference](actions.md) for recipes.
 
+## Navigation projection budget
+
+`plugins.mission.config.navigation_projection.max_polygons` bounds obstacle
+polygons rasterized during each navigation-world build or changed-obstacle
+revalidation. It defaults to `500000` and accepts integers from `1` through
+`5000000`; booleans, fractional values and unknown fields are rejected.
+
+```yaml
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    config:
+      navigation_projection:
+        max_polygons: 2000000
+```
+
+Increasing this limit allows more geometry work and can increase build latency.
+It does not remove collision geometry or change rasterization. The independent
+10-million cell-work limit, resource-byte, per-mesh, costmap and timeout limits
+remain unchanged. Cache hits do not consume new polygon work. World-build progress
+reports phase `raster_polygons`, with the processed count and configured limit;
+exhaustion remains an explicit `COSTMAP_LIMIT` error. This setting does not change
+the native navigation solver's search budget or prove that a route exists.
+
 ## Motion postprocessing
 
 Every kinematic Motion has a mandatory postprocess phase. FluidMotion instead
@@ -322,3 +346,9 @@ world station choices, including heading tolerance. One native search owns the
 whole candidate set and deadline. Mission retains its captured costmap, collision
 checks, retiming, stationary-start checks and sealed submission. It does not run
 next-action IK or clearance evaluation after navigation has completed.
+
+An explicit exception to joint convergence is the unprofiled joint
+`completion: all_frames_applied` mode, exposed for pick closure as
+`gripper.close_completion`. It requires world capture and records command
+completion without contact verification; it does not enable the global settle
+timeout override. See [bounded command completion](motion-joint-policy.md#bounded-command-completion).

@@ -87,3 +87,22 @@ Action capability preflight checks all named targets, free joints and sampled/ca
 joints against the admitted control group. It does not require a fixed target for
 every group joint: omitted coordinates are resolved from the execution capture
 under the shared hold/free policy. Unknown names still fail before execution.
+
+## Bounded command completion
+
+Unprofiled joint motions default to `completion: controller_done`. Explicit
+`completion: all_frames_applied` ends after the velocity-limited command timeline
+has been applied, without requiring the authored joints to reach their targets.
+It requires `world_capture.enabled: true`; fresh observed positions are retained
+and uncommanded joint holds remain checked. Control rejection, cancellation,
+stale generations and other execution errors are still failures. The default
+motion duration and timeout remain bounded by Mission configuration.
+
+For command-only simulated grasping, set `gripper.close_completion:
+all_frames_applied` on a `pick` action. This affects only closing; the approach,
+opening, navigation and placement retain their existing checks. A following
+attachment action may simulate grasping after closure. No contact is verified;
+events report `verification_mode: command_frames_applied` and
+`contact_verified: false`. This mode is not evidence of physical grasp success.
+
+Actions ending in this explicit mode also skip the optional post-action scene-settling gate, so the next attachment can run immediately. Startup settling and other action boundaries remain unchanged.

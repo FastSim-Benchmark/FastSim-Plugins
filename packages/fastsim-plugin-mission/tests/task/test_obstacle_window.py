@@ -54,6 +54,23 @@ def test_obstacle_motion_and_geometry_replacement_recompute_admission():
     assert not window._bounds
 
 
+def test_partial_triangle_mesh_overlap_admits_whole_mesh_without_identity_rules():
+    mesh = coal.BVHModelOBBRSS()
+    points, triangles = coal.StdVec_Vec3s(), coal.StdVec_Triangle()
+    points.extend([np.array([-1.1, 0., 0.]), np.array([1., 0., 0.]), np.array([-1.1, .1, 0.])])
+    triangles.append(coal.Triangle(0, 1, 2))
+    mesh.beginModel(1, 3)
+    mesh.addSubModel(points, triangles)
+    mesh.endModel()
+    obstacle = Obstacle("unrelated-mesh", mesh, pin.SE3(np.eye(3), np.array([2., 0., 0.])))
+    window = BaseObstacleWindow()
+    # Its origin and centroid are outside, but an edge lies within the ball.
+    assert window.select((obstacle,), np.zeros(3)) == (obstacle,)
+    assert obstacle.shape is mesh
+    obstacle.pose.translation[0] = 5.
+    assert not window.select((obstacle,), np.zeros(3))
+
+
 @pytest.mark.parametrize("center", [None, [0, 0], [float("nan"), 0, 0]])
 def test_missing_physical_center_is_not_replaced_by_root(center):
     with pytest.raises(ValueError, match="physical base"):

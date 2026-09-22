@@ -260,3 +260,20 @@ def test_qp_primary_and_secondary_ee_are_explicit_and_independent_of_pose_names(
     del raw["ee"]
     with pytest.raises(ConfigurationError, match="ee"):
         decode_motion(raw, "$")
+
+
+def test_pick_bounded_close_keeps_pose_and_release_checks():
+    value = body("pick")
+    value["gripper"]["close_completion"] = "all_frames_applied"
+    picked = compile_action(value, name="pick", path="$")
+    assert picked.motion_list[1].completion == "all_frames_applied"
+    place = body("place")
+    place["gripper"]["close_completion"] = "all_frames_applied"
+    assert compile_action(place, name="place", path="$").motion_list[1].completion == "controller_done"
+
+
+def test_split_place_move_preserves_explicit_end_contact():
+    value = body("move")
+    value["allow_boundary_collision"] = "end"
+    assert compile_action(value, name="place", path="$").motion_list[0].allow_boundary_collision == "end"
+    assert compile_action(body("move"), name="approach", path="$").motion_list[0].allow_boundary_collision == "none"

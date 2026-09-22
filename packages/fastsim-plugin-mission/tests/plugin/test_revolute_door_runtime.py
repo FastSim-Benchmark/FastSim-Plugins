@@ -90,8 +90,10 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("outcome", ["complete", "reject", "budget", "stale-start"])
-@pytest.mark.parametrize("mode", ["single", "secondary", "handoff"])
+@pytest.mark.parametrize("outcome,mode", [
+    (outcome, mode) for outcome in ("complete", "reject", "budget", "stale-start")
+    for mode in ("single", "secondary", "handoff")
+] + [("incremental-release", "handoff")])
 @pytest.mark.parametrize("with_reference", [False, True])
 def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     monkeypatch, tmp_path, outcome, mode, with_reference,
@@ -99,7 +101,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     secondary, handoff = mode != "single", mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
-        plugin._motion_timeout_s = 0.1  # One dt: allow one command and its final completion observation.
+        incremental = outcome == "incremental-release"
+        plugin._motion_timeout_s = 0.3 if incremental else 0.1
         observed = []
         lease.revalidation.validated_at.targets = (target.descriptor,)
         initial_reference = dict(zip(target.joint_ids, target.positions, strict=True))
@@ -150,6 +153,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         class Execution:
             steps = 0
             closed = False
+            def __init__(self):
+                self.diagnostics = {}
+                self.handoff = SimpleNamespace(release_targets={})
 
             def step(self, state):
                 self.steps += 1
@@ -162,6 +168,10 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                     assert not state.secondary_goals  # Resolve once at Motion start.
                 if outcome == "reject":
                     raise RuntimeError("wholebody QP rejected: primal infeasible")
+                if incremental:
+                    self.handoff.release_targets = {"grip": self.steps * .0005} if self.steps <= 2 else {}
+                    return WholeBodyCommand(state.positions, self.steps == 4, 0.8, 0.05, 0.0, 0.4,
+                                            phase="release" if self.steps <= 2 else "push")
                 return WholeBodyCommand(state.positions, self.steps == 2 and outcome in {"complete", "stale-start"},
                                         0.8 if self.steps == 2 else 0.0, 0.05, 0.0, 0.4)
 
@@ -191,8 +201,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         ),), ())
         monkeypatch.setattr(mission_module, "WholeBodyCapture", Capture)
         from fastsim_plugin_mission.task.motions import door_execution
-        def create_execution(*args):
+        def create_execution(*args, **kwargs):
             assert args[-1] == (initial_reference if with_reference else None)
+            assert kwargs == ({"external_release": True} if incremental else {})
             return execution
         monkeypatch.setattr(door_execution, "RevoluteDoorExecution", create_execution)
         data = document()
@@ -207,6 +218,25 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                 link_id="panel-id", entity_id="doors.door", authored_name="panel",
             ),))
         motion = decode_motion(data, "$.motion")
+        release_calls = []
+        if incremental:
+            from fastsim_plugin_mission.task.motions import JointMotion, MotionKind
+
+            release_motion = JointMotion("release", MotionKind.JOINTS, motion.robot, {"grip": .04})
+            plugin._external_door_release = lambda _motion: release_motion
+            plugin._target_for_motion = lambda _motion: target
+            plugin._client = object()
+
+            async def release(_client, **kwargs):
+                # Each increment follows an applied body command and closed
+                # capture; the next increment requires another fresh capture.
+                assert lease.closed and lease.revalidation.closed
+                assert len(observed) == len(release_calls) + 1
+                assert len(plugin._session.submissions) == len(observed)
+                assert kwargs["physical_duration_s"] == .1
+                release_calls.append(dict(kwargs["motion"].joints))
+
+            plugin._submit_captured_motion_bounded = release
         candidates = motion.secondary_ee.pose.data if secondary else None
         attempted_chunks = []
         if outcome == "stale-start":
@@ -238,14 +268,16 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             )
             assert result.postprocess_payload["verification_mode"] == "measured_door_joint_angle"
             assert result.postprocess_payload["secondary_error_m"] == 0.4  # Never a second completion gate.
-            assert len(plugin._session.submissions) == 1
+            assert len(plugin._session.submissions) == (3 if incremental else 1)
             chunk, seal = plugin._session.submissions[0]
             assert seal is lease.revalidation.submission
             assert chunk.execution.completion is CompletionPolicy.ALL_FRAMES_APPLIED
             assert len(chunk.tracks) == 1
             assert chunk.tracks[0].frames[0].axes == target.joint_ids
             assert chunk.tracks[0].frames[0].values == tuple(initial_reference[name] for name in target.joint_ids)
-            assert len(observed) == (3 if outcome == "stale-start" else 2)
+            assert len(observed) == (4 if incremental else 3 if outcome == "stale-start" else 2)
+            if incremental:
+                assert release_calls == [{"grip": .0005}, {"grip": .001}]
             if outcome == "stale-start":
                 assert len(attempted_chunks) == 2
                 assert attempted_chunks[0].chunk_id != attempted_chunks[1].chunk_id

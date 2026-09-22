@@ -17,7 +17,7 @@ def resident_config(configs: tuple[CuroboConfig, ...]) -> CuroboConfig:
     first = configs[0]
     mutable = {"robot_config", "joint_velocity_limits", "locked_joints", "physical_hold_positions", "collision_cache",
                "world_filter_radius", "motion_plan_max_attempts",
-               "attached_object_sphere_budget", "attached_object_sphere_radius"}
+               "attached_object_sphere_budget"}
     for config in configs:
         for field in fields(first):
             if field.name not in mutable and getattr(config, field.name) != getattr(first, field.name):

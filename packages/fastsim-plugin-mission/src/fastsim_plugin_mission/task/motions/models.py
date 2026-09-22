@@ -133,7 +133,13 @@ class JointMotion:
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
+    completion: str = field(default="controller_done", kw_only=True)
+
     def __post_init__(self) -> None:
+        if self.completion not in {"controller_done", "all_frames_applied"}:
+            raise ValueError("joint completion must be controller_done or all_frames_applied")
+        if self.completion == "all_frames_applied" and self.solver_profile is not None:
+            raise ValueError("all_frames_applied requires an unprofiled joint motion")
         validate_constraints(self.constraints, self.solver_profile)
         _validate_boundary_collision(self.allow_boundary_collision, self.solver_profile)
         if self.hold_axis is not None:
@@ -316,9 +322,12 @@ class DoorContact:
 
     geometry: str
     robot_frames: tuple[str, ...]
+    mode: str = "grasp"
 
     def __post_init__(self) -> None:
         _validate_name(self.geometry, "contact.geometry")
+        if self.mode not in ("grasp", "push"):
+            raise ValueError("contact.mode must be 'grasp' or 'push'")
         if not isinstance(self.robot_frames, (tuple, list)):
             raise TypeError("contact.robot_frames must be a sequence of frame names")
         frames = tuple(self.robot_frames)
@@ -335,12 +344,15 @@ class DoorHandoff:
     pull_effector: str
     push_effector: str
     push_geometry: str
+    order: str = "support_then_release"
 
     def __post_init__(self) -> None:
         for key in ("pull_effector", "push_effector", "push_geometry"):
             _validate_name(getattr(self, key), f"handoff.{key}")
         if self.pull_effector == self.push_effector:
             raise ValueError("handoff requires two distinct effectors")
+        if self.order not in ("support_then_release", "release_then_enter"):
+            raise ValueError("handoff.order must be 'support_then_release' or 'release_then_enter'")
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +404,8 @@ class RevoluteDoorMotion:
             from fastsim_plugin_mission.task.pose.models import PoseFrame
             if not isinstance(self.handoff, DoorHandoff):
                 raise TypeError("handoff must be a DoorHandoff")
+            if self.contact.mode != "grasp":
+                raise ValueError("handoff must start with a grasp contact")
             if (self.secondary_ee is None or self.secondary_ee.pose.frame is not PoseFrame.OBJECT_LINK
                     or self.secondary_ee.pose.object != self.door.object):
                 raise ValueError("handoff requires an object_link secondary_ee on door.object")

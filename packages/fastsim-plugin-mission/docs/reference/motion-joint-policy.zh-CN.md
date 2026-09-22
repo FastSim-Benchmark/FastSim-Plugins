@@ -71,3 +71,19 @@ posture 规划接口施加全程保持。自由关节统一在 Motion 顶层声�
 Action 能力预检会检查目标、自由关节以及采样/候选中的关节名是否属于已准入的控制组，
 不要求为控制组的每个关节填写固定目标。省略的关节按共享的保持/自由策略从执行快照解析；
 未知关节名仍在执行前拒绝。
+
+## 有界指令完成
+
+无规划器的关节运动默认使用 `completion: controller_done`。显式配置
+`completion: all_frames_applied` 后，按速度约束定时的指令序列执行完即结束，
+不要求所指定的关节实际到达目标。该模式要求 `world_capture.enabled: true`；
+仍读取并保留新的实测位置，检查未指定关节的保持约束。控制拒绝、取消、
+代际失效和其他执行错误仍然失败，时长与超时仍受 Mission 配置约束。
+
+采用不检测接触的模拟抓取时，在 `pick` 动作中设置
+`gripper.close_completion: all_frames_applied`。它只改变闭合步骤，
+抓取接近、开夹爪、导航和放置保留原检查。后续 attach 动作可在闭合结束后
+模拟抓取；事件明确记录 `verification_mode: command_frames_applied` 和
+`contact_verified: false`，不将其视为真实夹持成功的证据。
+
+以此显式模式结束的动作也跳过可选的动作后场景静止等待，使下一步 attach 可以立即执行。启动时和其他动作边界的稳定检查保持不变。

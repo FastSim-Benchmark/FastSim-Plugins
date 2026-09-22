@@ -474,7 +474,11 @@ class WholeBodyCapture:
                 else self.config.allowed_static_contacts.get(entry.geometry_id, ())
             )
             obstacles.extend(self._obstacle_parts(
-                entry, world_pose, model_from_world, linear, angular, frozenset(allowed), filter_center,
+                entry, world_pose, model_from_world, linear, angular, frozenset(allowed),
+                None if entry.geometry_id in {
+                    self.motion.contact.geometry,
+                    None if self.motion.handoff is None else self.motion.handoff.push_geometry,
+                } else filter_center,
             ))
         return WholeBodyState(
             positions,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import pytest
@@ -114,31 +113,9 @@ def test_attachment_clip_plane_copies_and_freezes_authored_values() -> None:
     assert not CuroboConfig(robot_config={}).attached_object_sphere_clip_planes
 
 
-def test_attachment_clip_plane_rejects_fixed_radius_contract() -> None:
-    with pytest.raises(ValueError, match="require MorphIt"):
-        CuroboConfig(robot_config={}, attached_object_sphere_radius=0.001,
-                     attached_object_sphere_clip_planes={"payload": ((0, 0, 1), 0)})
-
-
-def test_attached_object_sphere_radius_is_optional_finite_positive() -> None:
-    source = {"robot_cfg": {"kinematics": {}}}
-
-    assert CuroboConfig(robot_config=source).attached_object_sphere_radius is None
-    assert CuroboConfig(
-        robot_config=source,
-        attached_object_sphere_radius=0.0005,
-    ).attached_object_sphere_radius == pytest.approx(0.0005)
-    with pytest.raises(TypeError, match="must be a number or None"):
-        CuroboConfig(
-            robot_config=source,
-            attached_object_sphere_radius=True,  # type: ignore[arg-type]
-        )
-    for invalid in (0.0, -0.0005, math.inf):
-        with pytest.raises(ValueError, match="must be finite and positive"):
-            CuroboConfig(
-                robot_config=source,
-                attached_object_sphere_radius=invalid,
-            )
+def test_removed_surface_radius_is_not_a_configuration_option() -> None:
+    with pytest.raises(TypeError, match="attached_object_sphere_radius"):
+        CuroboConfig(robot_config={}, attached_object_sphere_radius=.001)
 
 
 @pytest.mark.parametrize("field", ["world_filter_link", "reference_link"])

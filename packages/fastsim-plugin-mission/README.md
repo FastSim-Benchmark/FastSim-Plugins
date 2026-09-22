@@ -1,5 +1,11 @@
 # FastSim Mission
 
+Navigation projection supports an explicit work budget through
+`plugins.mission.config.navigation_projection.max_polygons` (default `500000`,
+integer range `1..5000000`). Raising it preserves collision geometry and the
+independent cell-work, resource, mesh and timeout limits, but may increase latency.
+See [configuration](docs/reference/configuration.md#navigation-projection-budget).
+
 ## Solver version contract
 
 Mission 0.1.23 requires these minimum installed distribution versions (`>=`):
@@ -439,7 +445,10 @@ evidence for the same file with `final: true`. Both events report the absolute
 path, SHA-256, byte size, image dimensions, and map/path revisions. Black is
 lethal obstacle occupancy; cyan outlines are footprint samples along the path,
 not obstacle ghosts or a motion-history trail. Embedded PNG metadata includes
-the costmap origin, resolution, width, and height. The path is
+the costmap origin, resolution, width, and height, together with lossless
+zlib/base64 row-major uint8 cells and the exact circle or polygon footprint for
+offline navigation replay. These are bounded by the existing image-size limit.
+The path is
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
 (`/tmp/fastsim-navigation-debug/...` on a typical Linux host). Debug completes
 before the final authority seal, outside the final submission freshness window, and remains a

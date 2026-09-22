@@ -181,11 +181,14 @@ projections. No cuRobo snapshot type crosses the backend boundary, and
 
 If the robot config declares the fixed `attached_object` extra link,
 `attached_object_sphere_budget` overlays its native sphere capacity and defaults
-to 16. By default Mission calls public `fit_spheres_to_mesh` with MorphIt and
-that explicit budget. Setting `attached_object_sphere_radius` to a positive
-radius in metres selects the public surface fit and fixes every active sphere
-to that radius; the actual active count may still be lower than the budget. It verifies the exact finite positive
-set through link-local readback, public FK, and a digest. Coverage, surface-gap,
+to 16. Mission exclusively calls this fork's FAST fitter with that explicit
+budget. MORPHIT/SURFACE selection and `attached_object_sphere_radius` are removed.
+Missing FAST, a non-FAST result, or legacy fallback fails closed. Every sphere's
+lowest local Z must be at least the source mesh minimum local Z minus 0.002 m,
+enforced after fitting and dtype conversion. This is not a world-gravity bound
+for arbitrary rotations. Metrics describe the clipped spheres; active count may
+be below budget. The exact finite positive set is verified through link-local
+readback, public FK, and a digest. Coverage, surface-gap,
 protrusion, and volume metrics remain evidence rather than a full-coverage
 acceptance gate. An actual count above capacity fails closed without truncation.
 

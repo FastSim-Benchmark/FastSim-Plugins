@@ -55,10 +55,11 @@ ACTION_FIELDS: Mapping[str, frozenset[str]] = {
 
 def _gripper(body: Mapping[str, object], operation: str, path: str) -> JointMotion:
     targets = as_mapping(body["gripper"], f"{path}.gripper")
-    reject_unknown_fields(targets, {"open", "close"}, f"{path}.gripper")
+    reject_unknown_fields(targets, {"open", "close", "close_completion"}, f"{path}.gripper")
     require_fields(targets, {operation}, f"{path}.gripper")
     motion = decode_motion_slot(operation, {
         "kind": "joints", "robot": body["robot"], "joints": targets[operation],
+        "completion": targets.get("close_completion", "controller_done") if operation == "close" else "controller_done",
     }, f"{path}.gripper.{operation}")
     assert isinstance(motion, JointMotion)
     return motion
@@ -66,7 +67,8 @@ def _gripper(body: Mapping[str, object], operation: str, path: str) -> JointMoti
 
 def _pose(body: Mapping[str, object], target: PoseTarget, name: str, path: str) -> PoseMotion:
     return PoseMotion(name, MotionKind.POSE, str(body["robot"]), target,
-                      None if "solver_profile" not in body else str(body["solver_profile"]), ee=str(body["ee"]))
+                      None if "solver_profile" not in body else str(body["solver_profile"]), ee=str(body["ee"]),
+                      allow_boundary_collision=str(body.get("allow_boundary_collision", "none")))
 
 
 def _pick(body: Mapping[str, object], target: PoseTarget, path: str) -> tuple[MotionConfig, ...]:
@@ -152,6 +154,8 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
         optional |= {"yaw", "goalset"}
     elif kind == "retreat":
         optional |= {"hold_axis", "allow_boundary_collision"}
+    elif kind == "move":
+        optional |= {"allow_boundary_collision"}
     reject_unknown_fields(body, {"type", *ACTION_FIELDS[kind], *optional}, path)
     required = {"type", *ACTION_FIELDS[kind]}
     if kind != "custom":

@@ -307,7 +307,7 @@ def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
     (1.0, 0.01, 0.7, 0.007),
     (1.0, 0.002, 0.7, 0.0014),
     (1.0, 0.01, 0.1, 0.001),
-    (2.0, 0.01, 5.0, 0.005),  # The URDF velocity limit still caps a faster preference.
+    (2.0, 0.01, 5.0, 0.005),
 ])
 def test_reference_advance_uses_radius_period_and_joint_speed(native_backend, radius, dt, speed, expected_angle):
     import numpy as np
@@ -322,6 +322,7 @@ def test_reference_advance_uses_radius_period_and_joint_speed(native_backend, ra
     angle = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, np.zeros(3), np.zeros(3))
     assert angle == pytest.approx(expected_angle)
     assert radius * angle <= config.dt * min(speed, 1.0) + 1e-12
+    assert angle <= config.alignment_tolerance_rad
 
 
 def test_small_door_has_smaller_reference_arc(native_backend):
@@ -331,7 +332,7 @@ def test_small_door_has_smaller_reference_arc(native_backend):
     execution = start_door(native_backend, decode_motion(document(), "$"))
     execution.step(state())
     arcs = []
-    for radius in (0.2, 0.4):
+    for radius in (0.05, 0.1):
         hinge = pin.SE3(np.eye(3), np.array([0., -radius, 0.]))
         angle = execution._opening_lookahead(hinge, np.array([0., 0., 1.]), np.zeros(3), np.zeros(3))
         arcs.append(radius * angle)
@@ -362,6 +363,34 @@ def test_grasp_drift_uses_model_alignment_precision(native_backend):
     observed = replace(state(), positions={"right_x": 0.003, "left_x": 0})
     with pytest.raises(RuntimeError, match="EE/door position drifted"):
         execution.step(replace(observed, timestamp=0.02))
+
+
+def test_retained_opposing_contacts_allow_drift_without_resetting_reference(native_backend, monkeypatch):
+    import numpy as np
+
+    execution = start_door(native_backend, decode_motion(document(), "$"))
+    monkeypatch.setattr(execution._contact_witness, "observe",
+                        lambda _: {"established": True, "retained": True})
+    execution.step(state())
+    initial = execution.ee_in_door.copy()
+    command = execution.step(replace(state(timestamp=0.02), positions={"right_x": -0.02, "left_x": 0}))
+    assert command.grasp_error_m == pytest.approx(.02)
+    np.testing.assert_array_equal(execution.ee_in_door, initial)
+    # A valid rolling contact ahead of its original material reference must
+    # still advance in the opening direction, not reverse toward that reference.
+    joint = native_backend._robot.model.joints[native_backend._robot.model.getJointId("right_x")]
+    assert execution.solver.solver.previous[joint.idx_v] < 0
+
+
+def test_lost_opposing_contacts_reject_even_without_tcp_drift(native_backend, monkeypatch):
+    execution = start_door(native_backend, decode_motion(document(), "$"))
+    monkeypatch.setattr(execution._contact_witness, "observe",
+                        lambda _: {"established": True, "retained": True})
+    execution.step(state())
+    monkeypatch.setattr(execution._contact_witness, "observe",
+                        lambda _: {"established": True, "retained": False})
+    with pytest.raises(RuntimeError, match="lost established opposing"):
+        execution.step(state(timestamp=0.02))
 
 
 def test_initial_ee_position_is_captured_without_a_manual_contact_offset(native_backend):
@@ -766,7 +795,7 @@ def test_door_handoff_preserves_applied_servo_reference_and_measured_grasp(nativ
     solver = SimpleNamespace(
         reset=lambda **kwargs: None,
         step=lambda problem: SimpleNamespace(velocity=np.zeros(native_backend._robot.model.nv),
-                                             minimum_distance=1.0),
+                                             minimum_distance=1.0, closest_pair=None),
         close=lambda: None,
     )
     execution = RevoluteDoorExecution(
@@ -810,3 +839,89 @@ def test_passive_linkage_cannot_be_freed_for_actuation(native_backend):
     with pytest.raises(ValueError, match="unactuated wholebody joints must remain held"):
         execution.step(state())
     assert execution.closed
+
+
+@pytest.mark.parametrize("joint_type", ["prismatic", "revolute"])
+@pytest.mark.parametrize("overshoot", [0.00005, 0.003, 0.02])
+def test_passive_limit_precision_is_explicit_and_bounded(native_backend, overshoot, joint_type):
+    if joint_type == "revolute":
+        from pathlib import Path
+
+        from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.backend import WholeBodyQPBackend
+
+        path = Path(native_backend.config.urdf_path)
+        path.write_text(path.read_text().replace('name="left_x" type="prismatic"',
+                                                'name="left_x" type="revolute"'))
+        native_backend = WholeBodyQPBackend(native_backend.config)
+    robot = native_backend._robot
+    joint = robot.model.joints[robot.model.getJointId("left_x")]
+    limits = robot.model.effortLimit.copy()
+    limits[joint.idx_v] = 0.
+    robot.model.effortLimit = limits
+    data = document()
+    data.update(free_joints=["right_x"], unspecified_joints="hold_current")
+    execution = start_door(native_backend, decode_motion(data, "$"))
+    observed = replace(state(), positions={"right_x": 0., "left_x": 1. + overshoot})
+    tolerance = (native_backend.config.alignment_tolerance_m if joint_type == "prismatic"
+                 else native_backend.config.alignment_tolerance_rad)
+    if overshoot > tolerance:
+        with pytest.raises(ValueError, match="passive joint exceeds model alignment tolerance"):
+            execution.step(observed)
+    else:
+        execution.step(observed)
+        assert observed.positions["left_x"] == 1. + overshoot
+        assert execution.solver.solver.held_positions["left_x"] == 1.
+        assert execution.solver.solver.previous[joint.idx_v] == pytest.approx(0., abs=1e-8)
+        assert execution.diagnostics["passive_limit_adjustments"] == {
+            "left_x": {"measured": 1. + overshoot, "model": 1.},
+        }
+    execution.close()
+
+
+@pytest.mark.parametrize("bound,direction", [(0., 1.), (1., 1.), (-1., -1.)])
+@pytest.mark.parametrize("overshoot", [0., 5e-8, 3.3e-7, 5e-6])
+def test_active_hold_limit_roundoff_is_bounded(native_backend, bound, direction, overshoot):
+    robot = native_backend._robot
+    joint = robot.model.joints[robot.model.getJointId("left_x")]
+    if bound == 0.:
+        limits = robot.model.upperPositionLimit.copy()
+        limits[joint.idx_q] = bound
+        robot.model.upperPositionLimit = limits
+    data = document()
+    data.update(free_joints=["right_x"], unspecified_joints="hold_current")
+    execution = start_door(native_backend, decode_motion(data, "$"))
+    measured = bound + direction * overshoot
+    execution.step(replace(state(), positions={"right_x": 0., "left_x": bound}))
+    observed = replace(state(timestamp=0.02), positions={"right_x": 0., "left_x": measured})
+    if overshoot > 32 * 2**-23:
+        with pytest.raises(ValueError, match="Invalid held position"):
+            execution.step(observed)
+    else:
+        execution.step(observed)
+        assert observed.positions["left_x"] == measured
+        assert execution.solver.solver.held_positions["left_x"] == bound
+        assert execution.diagnostics["joint_limit_roundoff_adjustments"] == (
+            {} if overshoot == 0. else {"left_x": {"measured": measured, "model": bound}}
+        )
+    execution.close()
+
+
+def test_locked_actuator_cannot_supply_unexecuted_collision_motion(native_backend):
+    from fastsim_plugin_mission.task.motions.door_execution import RevoluteDoorExecution
+
+    data = document()
+    data["free_joints"] = ["right_x"]
+    data["unspecified_joints"] = "hold_current"
+    execution = RevoluteDoorExecution(
+        native_backend.config, decode_motion(data, "$.motion"), native_backend._robot,
+        native_backend.start(), native_backend._solver_config,
+        {"right_x": 0.0, "left_x": -0.001},
+    )
+    execution.step(state())
+    moved = replace(state(timestamp=0.02), positions={"right_x": 0, "left_x": 0.01})
+    command = execution.step(moved)
+    joint = native_backend._robot.model.joints[native_backend._robot.model.getJointId("left_x")]
+    assert execution.solver.solver.held_positions["left_x"] == pytest.approx(0.01)
+    assert execution.solver.solver.previous[joint.idx_v] == pytest.approx(0.0, abs=1e-8)
+    assert command.positions["left_x"] == pytest.approx(-0.001)
+    execution.close()

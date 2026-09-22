@@ -169,6 +169,7 @@ from .evaluation_wait import SceneQueryEvaluationPort
 from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_png
 from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
 from .navigation_world import (
+    NavigationProjectionBudget,
     NavigationWorld,
     NavigationWorldBuilder,
     NavigationWorldError,
@@ -1122,6 +1123,12 @@ class MissionPlugin:
         if not isinstance(self._debug_draw, bool):
             raise PluginContractError("debug_draw must be a boolean")
         world_capture = _world_capture_config(binding.config.get("world_capture"))
+        try:
+            self._navigation_projection = NavigationProjectionBudget.from_document(
+                binding.config.get("navigation_projection"),
+            )
+        except ValueError as error:
+            raise PluginContractError(str(error)) from error
         checkpoint_config = _checkpoint_config(binding.config.get("checkpoint"))
         postprocess = _postprocess_config(binding.config.get("postprocess"))
         if postprocess.accept_controller_settle_timeout and not world_capture.enabled:
@@ -1221,7 +1228,9 @@ class MissionPlugin:
             [str, AlignmentSample, AlignmentReport, AlignmentRenderData],
             None,
         ] = self._publish_curobo_alignment_sample
-        self._navigation_world_builder = NavigationWorldBuilder(mesh_cache=self._curobo_resource_mesh_cache)
+        self._navigation_world_builder = NavigationWorldBuilder(
+            mesh_cache=self._curobo_resource_mesh_cache, projection_budget=self._navigation_projection,
+        )
         self._next_navigation_context_revision = 0
         self._worker: asyncio.Task[MissionExecutionSummary] | None = None
         self._retained_thread_tasks: set[asyncio.Task[object]] = set()
@@ -1420,6 +1429,7 @@ class MissionPlugin:
         if navigation_profiles:
             self._navigation_world_builder = NavigationWorldBuilder(
                 entity_scales, mesh_cache=self._curobo_resource_mesh_cache,
+                projection_budget=self._navigation_projection,
             )
         capture_enabled = (
             self._world_capture.enabled or bool(profile_roles) or bool(attachment_aliases) or bool(fluid_motions)
@@ -3417,6 +3427,8 @@ class MissionPlugin:
                                 f"from {previous!r} to {selected_candidate!r}"
                             )
             else:
+                if isinstance(motion, JointMotion) and motion.completion == "all_frames_applied":
+                    raise PluginContractError("all_frames_applied requires world_capture.enabled")
                 session = self._session
                 assert session is not None
                 if self._blueprint is not None:
@@ -3492,6 +3504,8 @@ class MissionPlugin:
                     commanded_positions=commanded_positions,
                     control_observation=control_observation,
                     motion_name=motion.name,
+                    unchecked_joints=(tuple(motion.joints) if isinstance(motion, JointMotion)
+                                      and motion.completion == "all_frames_applied" else ()),
                 )
                 if solver_postprocess is not None:
                     postprocess_payload = {
@@ -3526,8 +3540,16 @@ class MissionPlugin:
             self._commit_target_positions(target, positions)
             action_motion_count += 1
             self._execution_state = MissionExecutionState.RUNNING
+        final_motion = action.motion_list[-1] if action.motion_list else None
+        command_only_end = (isinstance(final_motion, JointMotion)
+                            and final_motion.completion == "all_frames_applied")
         if self._settling is not None:
-            await self._settle_action_boundary(action.name)
+            if command_only_end:
+                self._publish("mission.settling.skipped", {
+                    "action": action.name, "reason": "explicit_all_frames_applied_completion",
+                })
+            else:
+                await self._settle_action_boundary(action.name)
         self._publish(
             "mission.action.completed",
             {
@@ -3632,6 +3654,11 @@ class MissionPlugin:
                     keys.add(f"object:{self._attachment_entity_ids[motion.object]}")
                 if isinstance(motion, RevoluteDoorMotion):
                     keys.add(f"object:{self._pose_entity_ids[motion.door.object]}")
+                    release = self._external_door_release(motion)
+                    if release is not None:
+                        release_target = self._target_for_motion(release)
+                        keys.add(f"group:{release_target.entity_id}:{release_target.group}")
+                        keys.update(f"joint:{release_target.entity_id}:{axis}" for axis in release_target.joint_ids)
                 pose_target = motion_pose_target(motion)
                 if pose_target is not None:
                     aliases = {item.from_object for item in pose_target.trans if item.from_object is not None}
@@ -3818,7 +3845,14 @@ class MissionPlugin:
         ordinal: int,
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
+        physical_duration_s: float | None = None,
     ) -> _CapturedMotionOutcome:
+        if physical_duration_s is not None and (
+            not isinstance(motion, JointMotion) or motion.solver_profile is not None
+            or isinstance(physical_duration_s, bool)
+            or not math.isfinite(physical_duration_s) or physical_duration_s <= 0
+        ):
+            raise PluginContractError("physical duration override requires a positive unprofiled joint motion")
         if isinstance(motion, RevoluteDoorMotion):
             return await self._submit_revolute_door_bounded(
                 target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
@@ -3891,16 +3925,17 @@ class MissionPlugin:
                     path = (live.positions, positions)
                     validate_held_path(policy, live.joint_ids, path)
                 clock = self._physical_joint_clock()
+                requested_duration = self._motion_duration_s if physical_duration_s is None else physical_duration_s
                 timing = physical_joint_path_timing(
                     source.view.planning.scene_catalog,
                     entity_id=target.entity_id, axes=live.joint_ids, position_units=live.position_units,
-                    path=path, requested_interval_s=self._motion_duration_s / (len(path) - 1),
+                    path=path, requested_interval_s=requested_duration / (len(path) - 1),
                     physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
                     max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
                 )
                 self._publish("mission.motion.time_parameterized", {
                     "ordinal": ordinal, "motion": motion.name, "entity_id": target.entity_id, "attempt": attempt,
-                    "requested_duration_s": self._motion_duration_s,
+                    "requested_duration_s": requested_duration,
                     "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
                     "scheduled_duration_s": timing.scheduled_duration_s,
                     "physics_hz": clock.physics_hz, "rate_policy": clock.rate_policy,
@@ -3915,7 +3950,8 @@ class MissionPlugin:
                     dt=dt,
                     motion_contract="physical-joints",
                     expected_motion_entities=(target.entity_id,),
-                    wait_until_settled=True,
+                    wait_until_settled=not (isinstance(motion, JointMotion)
+                                            and motion.completion == "all_frames_applied"),
                     timeout=self._motion_timeout_s,
                 )
                 if not result.ok:
@@ -3930,11 +3966,25 @@ class MissionPlugin:
                         if attempt < _CAPTURE_STALE_RETRY_LIMIT:
                             continue
                         raise failure
-                    if not self._accepts_controller_settle_timeout(result.raw.terminal):
+                    if ((isinstance(motion, JointMotion) and motion.completion == "all_frames_applied")
+                            or not self._accepts_controller_settle_timeout(result.raw.terminal)):
                         raise failure
-                control_observation = self._require_controller_convergence(
-                    result.raw.terminal,
-                    motion_name=motion.name,
+                if isinstance(motion, JointMotion) and motion.completion == "all_frames_applied":
+                    terminal = result.raw.terminal
+                    if terminal is None or terminal.status is not ChunkStatus.SUCCEEDED:
+                        raise PluginContractError("bounded joint command did not complete successfully")
+                    control_observation = terminal.final_observation
+                    if not isinstance(control_observation, ControlObservationRef):
+                        raise PluginContractError("bounded joint command omitted final observation")
+                else:
+                    control_observation = self._require_controller_convergence(
+                        result.raw.terminal, motion_name=motion.name,
+                    )
+                if self._session is None:
+                    raise PluginContractError("physical joint references require the owned control session")
+                self._control_references.record_completed_positions(
+                    control_observation.run_id, control_observation.generation, self._session.session_id,
+                    target.entity_id, dict(zip(live.joint_ids, positions, strict=True)),
                 )
                 self._world_capture_evidence.append(evidence)
                 self._publish(
@@ -4744,6 +4794,7 @@ class MissionPlugin:
         from .task.motions.door_execution import RevoluteDoorExecution
 
         execution: RevoluteDoorExecution | None = None
+        release_motion = self._external_door_release(motion)
         secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
         try:
@@ -4780,6 +4831,7 @@ class MissionPlugin:
                                     key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
                                 }),
                                 initial_command,
+                                **({"external_release": True} if release_motion is not None else {}),
                             )
                         except BaseException:
                             numerical.close()
@@ -4819,9 +4871,16 @@ class MissionPlugin:
                             "target_angle_rad": motion.door.target_angle_rad,
                             "angle_goal_reached": command.done,
                             "grasp_error_m": command.grasp_error_m,
+                            "minimum_distance_m": (
+                                command.minimum_distance if math.isfinite(command.minimum_distance) else None
+                            ),
+                            "maximum_joint_command_delta": max(
+                                abs(physical_command[name] - physical_state[name]) for name in target.joint_ids
+                            ),
                             "secondary_error_m": command.secondary_error_m,
                             "secondary_goal_index": command.secondary_goal_index,
                             "handoff_phase": command.phase,
+                            "diagnostics": execution.diagnostics,
                         },
                     )
                     if command.done:
@@ -4902,6 +4961,24 @@ class MissionPlugin:
                         result.final_observation, ControlObservationRef
                     ):
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
+                    if (release_motion is not None and command.phase == "release"
+                            and execution.handoff is not None and execution.handoff.release_targets):
+                        # End the QP capture before taking a separate physical-joints
+                        # transaction. The next iteration must recapture the closure.
+                        await resources.aclose()
+                        if self._client is None:
+                            raise PluginContractError("door release requires the public physical control client")
+                        release_increment = replace(release_motion, joints=execution.handoff.release_targets)
+                        release_target = self._target_for_motion(release_increment)
+                        self._publish("mission.revolute_door.release", {
+                            "ordinal": ordinal, "motion": motion.name,
+                            "group": release_target.group, "joints": dict(release_increment.joints),
+                            "motion_contract": "physical-joints",
+                        })
+                        await self._submit_captured_motion_bounded(
+                            self._client, target=release_target, motion=release_increment, ordinal=ordinal,
+                            physical_duration_s=config.dt,
+                        )
             raise PluginContractError("revolute_door exhausted its command budget before measured angle completion")
         finally:
             if execution is not None:
@@ -8960,6 +9037,7 @@ class MissionPlugin:
         commanded_positions: tuple[float, ...],
         control_observation: ControlObservationRef,
         motion_name: str,
+        unchecked_joints: tuple[str, ...] = (),
     ) -> tuple[tuple[float, ...], dict[str, object]]:
         source = await client.capture(
             target.actor,
@@ -8989,13 +9067,15 @@ class MissionPlugin:
                 for unit in target.position_units
             )
             for joint_id, error, tolerance in zip(target.joint_ids, errors, tolerances, strict=True):
-                if error > tolerance:
+                if joint_id not in unchecked_joints and error > tolerance:
                     raise PluginContractError(
                         f"Mission Motion {motion_name!r} postprocess joint {joint_id!r} "
                         f"error {error:g} exceeds tolerance {tolerance:g}"
                     )
             return live.positions, {
-                "verification_mode": "captured_state",
+                "verification_mode": "command_frames_applied" if unchecked_joints else "captured_state",
+                **({"contact_verified": False, "unchecked_position_joints": unchecked_joints}
+                   if unchecked_joints else {}),
                 "capture_id": planning.capture_id,
                 "generation": planning.generation,
                 "sim_tick": planning.publication.sim_tick,
@@ -9516,6 +9596,26 @@ class MissionPlugin:
         descriptor = self._motion_descriptor(motion, tuple(target.descriptor for target in self._targets.values()))
         return self._targets[motion.robot, descriptor.resource_group]
 
+    def _external_door_release(self, motion: MotionConfig) -> JointMotion | None:
+        """Keep locked closure joints out of tree planning; release them physically."""
+        from .task.motions.models import MotionKind
+
+        if not isinstance(motion, RevoluteDoorMotion) or motion.handoff is None:
+            return None
+        declaration = self._motion_solver(motion)
+        config = declaration.config
+        if not isinstance(config, WholeBodyQPConfig) or declaration.motion is None:
+            return None
+        effector = config.effectors.get(motion.handoff.pull_effector)
+        if effector is None or not effector.open_joints:
+            return None
+        if not set(effector.open_joints) <= set(declaration.motion.lock_joints):
+            return None
+        return JointMotion(
+            name=f"{motion.name}-release", kind=MotionKind.JOINTS, robot=motion.robot,
+            joints=effector.open_joints,
+        )
+
     def _fluid_capture_group(self, action: ExecutionUnit) -> str:
         motions = tuple(m for m in action.motion_list if isinstance(m, (JointMotion, PoseMotion)))
         if not motions:
@@ -9563,6 +9663,10 @@ class MissionPlugin:
                         raise PluginContractError("navigation control axes differ from the embedded-base declaration")
                     navigation_groups[motion.robot] = descriptor.resource_group
                 used[motion.robot, descriptor.resource_group] = descriptor
+                release = self._external_door_release(motion)
+                if release is not None:
+                    release_descriptor = self._motion_descriptor(release, tuple(targets.descriptors))
+                    used[motion.robot, release_descriptor.resource_group] = release_descriptor
             if isinstance(action, ActionConfig):
                 try:
                     validate_action(action, path=f"$.actions.{action.name}",

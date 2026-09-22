@@ -21,11 +21,14 @@ class RevoluteDoorExecution:
         solver: Any,
         solver_config: Any,
         initial_command_positions: Mapping[str, float] | None = None,
+        *,
+        external_release: bool = False,
     ) -> None:
         from .obstacle_window import BaseObstacleWindow
 
         self._obstacle_window = BaseObstacleWindow()
         self.config, self.motion = config, motion
+        self.external_release = external_release
         self.robot = robot
         self._prepared_solver = solver
         self._prepared_solver_config = solver_config
@@ -46,6 +49,15 @@ class RevoluteDoorExecution:
         self.ee_in_door: Any = None
         self.closed = False
         self.started_at: float | None = None
+        self.diagnostics: dict[str, Any] = {}
+        self._last_timestamp: float | None = None
+        from .grasp_contact import GraspContactWitness
+
+        self._contact_witness = GraspContactWitness(robot, motion.contact, config.alignment_tolerance_m)
+        from .push_contact import PanelPushContact
+
+        self.push_contact = (PanelPushContact(robot, motion.contact, config.alignment_tolerance_m)
+                             if motion.contact.mode == "push" else None)
         self._held_positions: dict[str, float] = {}
         self._passive_joints = tuple(
             name for name in robot.independent
@@ -56,7 +68,7 @@ class RevoluteDoorExecution:
         self.handoff = None if motion.handoff is None else GeometricHandoff(config, motion, robot)
         if self.handoff is not None:
             conflict = set(config.held_joints) & set(self.handoff.pull.open_joints)
-            if conflict:
+            if conflict and not external_release:
                 raise ValueError(f"handoff targets conflict with configured locks: {sorted(conflict)}")
 
     def _opening_lookahead(
@@ -110,7 +122,38 @@ class RevoluteDoorExecution:
 
         if self.closed:
             raise RuntimeError("wholebody execution is closed")
-        q = self.robot.configuration(state.positions)
+        model_positions = dict(state.positions)
+        passive_limit_adjustments = {}
+        joint_limit_roundoff_adjustments = {}
+        for name in self.robot.independent:
+            joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+            if joint.nq != 1:
+                continue
+            measured = state.positions[name]
+            bounded = float(np.clip(measured, self.robot.model.lowerPositionLimit[joint.idx_q],
+                                    self.robot.model.upperPositionLimit[joint.idx_q]))
+            if bounded == measured:
+                continue
+            # Physics coordinates pass through float32 pose/joint transforms.
+            # Use the same 32-ULP numerical budget as geometry alignment, not
+            # the much larger physical-contact tolerance. Preserve raw evidence.
+            roundoff = 32 * np.finfo(np.float32).eps * max(1., abs(bounded))
+            if abs(bounded - measured) <= roundoff:
+                model_positions[name] = bounded
+                joint_limit_roundoff_adjustments[name] = {"measured": measured, "model": bounded}
+                continue
+            if name not in self._passive_joints:
+                continue
+            tolerance = (self.config.alignment_tolerance_m if joint.shortname().startswith("JointModelP")
+                         else self.config.alignment_tolerance_rad)
+            if abs(bounded - measured) > tolerance:
+                raise ValueError(f"passive joint exceeds model alignment tolerance at its limit: {name}")
+            # Physics can report a passive closure just outside its tree limit.
+            # Keep the observation intact and disclose the bounded model value;
+            # both the QP state and its zero-velocity hold use that same value.
+            model_positions[name] = bounded
+            passive_limit_adjustments[name] = {"measured": measured, "model": bounded}
+        q = self.robot.configuration(model_positions)
         self.robot.update(q)
         root = state.world_from_model
         hinge = root.inverse() * state.hinge_pose
@@ -170,16 +213,41 @@ class RevoluteDoorExecution:
         # The native detector owns completion and timestamp freshness. Its
         # fixed-lookahead return is unused: the reference below is adaptive.
         self.goal.update(state.measured_angle, state.timestamp)
-        if (self.handoff is None or self.handoff.phase == "pull") and float(
+        contact_witness = self._contact_witness.observe(state.obstacles)
+        pushing = self.push_contact is not None
+        if not pushing and (self.handoff is None or self.handoff.phase == "pull") and float(
             axis @ (current.rotation @ self.hinge_in_tool)
-        ) < np.cos(self.config.alignment_tolerance_rad) - 1e-12:
+        ) < np.cos(self.config.alignment_tolerance_rad) - 1e-12 and not contact_witness["retained"]:
             raise RuntimeError("door-axis inclination drift exceeds the model alignment tolerance")
         # Freeze this relation once. Re-capturing it every step would hide slip
         # and move the reference away from the physical door's measured motion.
         reference_point = door.act(self.ee_in_door)
         grasp_error = float(np.linalg.norm(current_tip - reference_point))
-        if (self.handoff is None or self.handoff.phase == "pull") and grasp_error > self.config.alignment_tolerance_m:
-            raise RuntimeError(f"revolute_door captured EE/door position drifted: {grasp_error:.6f} m")
+        if self.push_contact is not None:
+            current_tip, reference_point = self.push_contact.observe(
+                state.obstacles, hinge, axis, self.goal.direction,
+            )
+            local_tip = current.actInv(current_tip)
+            grasp_error = float(np.linalg.norm(current_tip - reference_point))
+        self.diagnostics = {
+            "passive_limit_adjustments": passive_limit_adjustments,
+            "joint_limit_roundoff_adjustments": joint_limit_roundoff_adjustments,
+            "grasp_contact": contact_witness,
+            "inclination_error_rad": float(np.arccos(np.clip(axis @ (current.rotation @ self.hinge_in_tool), -1, 1))),
+            "sim_time_s": state.timestamp,
+            "capture_interval_s": (None if self._last_timestamp is None else state.timestamp - self._last_timestamp),
+            "integration_interval_s": self.config.dt,
+            "grasp_error_door_xyz_m": (door.rotation.T @ (current_tip - reference_point)).tolist(),
+        }
+        self._last_timestamp = state.timestamp
+        if self.push_contact is not None:
+            self.diagnostics["push_contact"] = self.push_contact.diagnostics
+        if not pushing and (self.handoff is None or self.handoff.phase == "pull"):
+            if contact_witness["established"]:
+                if not contact_witness["retained"]:
+                    raise RuntimeError("revolute_door lost established opposing grasp contacts")
+            elif grasp_error > self.config.alignment_tolerance_m:
+                raise RuntimeError(f"revolute_door captured EE/door position drifted: {grasp_error:.6f} m")
         secondary = self.secondary_goal
         secondary_error = (
             None
@@ -200,8 +268,10 @@ class RevoluteDoorExecution:
         if self.goal.done:
             if self.handoff is not None:
                 self.handoff.update(state, secondary, current, axis, hinge, 0.0)
+                secondary_error = self.handoff.region_distance
             if self.handoff is not None and (
                 self.handoff.phase != "push"
+                or not self.handoff.retreat_complete
                 or self.handoff.push_start_angle is None
                 or abs(state.measured_angle - self.handoff.push_start_angle) < 0.005
             ):
@@ -214,7 +284,7 @@ class RevoluteDoorExecution:
                 grasp_error,
                 secondary_error,
                 self.secondary_goal_index,
-                "pull" if self.handoff is None else self.handoff.phase,
+                ("push" if pushing else "pull") if self.handoff is None else self.handoff.stage,
             )
         tracking = pin.difference(self.robot.model, q, self.command_q)
         for name in self._held_positions:
@@ -233,6 +303,11 @@ class RevoluteDoorExecution:
             lookahead *= smoothstep(state.timestamp - self.started_at)
         remaining = self.motion.door.target_angle_rad - state.measured_angle
         delta = float(np.copysign(min(lookahead, abs(remaining)), remaining))
+        if not pushing and contact_witness["retained"]:
+            # Rolling/compliant contact is not a welded TCP. Continue the arc
+            # from the current supported grasp; keep ee_in_door frozen above
+            # for honest drift diagnostics and reject loss of the original pair.
+            reference_point = current_tip
         path = RevolutePath(hinge.translation, axis, pin.SE3(current.rotation, reference_point))
         desired_ee = path.pose(delta)
         target = AxialGraspTarget(
@@ -249,33 +324,90 @@ class RevoluteDoorExecution:
         )
         obstacles = state.obstacles
         joint_targets: dict[str, float | None] = {}
-        held_targets = dict(self._held_positions)
-        # Passive linkages move under contact and cannot execute a return-to-
-        # capture command. Freeze their measured coordinates for this solve;
-        # the next capture supplies their actual geometry again.
-        held_targets.update({name: state.positions[name] for name in self._passive_joints})
+        # A lock removes a coordinate from this QP's actuation. Under contact,
+        # both active grippers and passive linkages can differ from their first
+        # measurement. Predict zero velocity at the *current* geometry, rather
+        # than relying on an unexecuted return-to-capture motion for avoidance.
+        held_targets = {name: model_positions[name] for name in self._held_positions}
         if self.handoff is not None:
             hold, point_tasks, obstacles = self.handoff.update(state, secondary, current, axis, hinge, delta)
+            self.diagnostics["assisting_approach_complete"] = self.handoff.approach_complete
+            self.diagnostics["assisting_approach_error_m"] = self.handoff.approach_error
+            self.diagnostics["assisting_inside_complete"] = self.handoff.inside_complete
+            self.diagnostics["assisting_inside_error_m"] = self.handoff.inside_error
+            self.diagnostics["assisting_inside_path_clear"] = self.handoff.inside_path_clear
+            self.diagnostics["door_stationary"] = self.handoff.door_stationary
+            self.diagnostics["helper_held_outside"] = self.handoff.hold_helper
+            self.diagnostics["push_region_point_world_m"] = self.handoff.region_point.tolist()
+            self.diagnostics["push_contact_frame"] = self.handoff.contact_frame
+            self.diagnostics["release_joint_targets"] = dict(self.handoff.release_targets)
+            self.diagnostics["release_joint_positions"] = {
+                name: state.positions[name] for name in self.handoff.pull.open_joints
+            }
+            self.diagnostics["release_handle_clearance_m"] = self.handoff.handle_clearance
+            self.diagnostics["release_other_clearance_m"] = self.handoff.release_clearance
+            self.diagnostics["release_path_clear"] = self.handoff.release_path_clear
+            self.diagnostics["release_pose_offset_m"] = (
+                None if self.handoff.release_pose_offset is None else self.handoff.release_pose_offset.tolist()
+            )
+            self.diagnostics["primary_retreat_complete"] = self.handoff.retreat_complete
+            self.diagnostics["primary_retreat_error_m"] = self.handoff.retreat_error
+            secondary_error = self.handoff.region_distance
             if hold is not None:
                 target = hold
             if self.handoff.phase != "pull":
                 conflict = set(self.config.held_joints) & set(self.handoff.pull.open_joints)
-                if conflict:
+                if conflict and not self.external_release:
                     raise ValueError(f"handoff targets conflict with configured locks: {sorted(conflict)}")
-                joint_targets.update(self.handoff.pull.open_joints)
-                # Opening obeys the QP joint speed/acceleration constraints.
-                # Do not overwrite its integrated result with an immediate jump.
-                for name in self.handoff.pull.open_joints:
-                    held_targets.pop(name, None)
-                if self.handoff.phase == "push":
-                    held_targets.update(self.handoff.pull.open_joints)
-        obstacles = self._obstacle_window.select(obstacles, state.world_filter_center)
+                if self.external_release:
+                    # The host owns physical closure actuation between QP steps.
+                    # Its fresh capture is the only source of the changed geometry.
+                    held_targets.update({name: state.positions[name] for name in self.handoff.pull.open_joints})
+                elif self.handoff.phase == "release":
+                    joint_targets.update(self.handoff.release_targets)
+                    for name in self.handoff.pull.open_joints:
+                        if name in self.handoff.release_targets:
+                            held_targets.pop(name, None)
+                        else:
+                            held_targets[name] = state.positions[name]
+                else:
+                    held_targets.update(self.handoff.release_positions)
+        admitted = self._obstacle_window.select(obstacles, state.world_filter_center)
+        required_geometry = {self.motion.contact.geometry}
+        if self.motion.handoff is not None:
+            required_geometry.add(self.motion.handoff.push_geometry)
+        admitted_ids = {id(obstacle) for obstacle in admitted}
+        obstacles = tuple(obstacle for obstacle in obstacles if id(obstacle) in admitted_ids
+                          or obstacle.name.split("/", 1)[0] in required_geometry)
         joint_targets = {n: v for n, v in joint_targets.items() if n not in held_targets}
+        frame_targets = {self.motion.ee: target}
+        if self.handoff is not None and self.handoff.hold_helper:
+            point_tasks = ()
+            held_targets.update({name: model_positions[name] for name in self.handoff.push_branch_joints})
+        if pushing:
+            # A panel pusher controls a real finger witness, not a welded TCP
+            # or an opposing grasp. The remaining arm posture is regularized
+            # by the numerical solver's existing joint preferences.
+            frame_targets = {}
+            point_tasks = (*point_tasks, PointTarget(
+                self.motion.ee, desired_ee.translation, local_point=local_tip, weight=2.0,
+            ))
+        if self.handoff is not None and self.handoff.entry_frame_target is not None:
+            frame_targets[self.handoff.push.frame] = self.handoff.entry_frame_target
+            point_tasks = ()
+            if self.handoff.hold is not None:
+                # Insertion is a separate arm-only stage. Keep the carrier
+                # and pulling branch at their existing drive references so
+                # helper motion cannot trade away an established grasp.
+                held_targets.update({
+                    name: model_positions[name] for name in self.robot.independent
+                    if name not in self.handoff.push_branch_joints
+                })
         result = self.solver.step(
             WholeBodyProblem(
                 q=q,
                 target=None,
-                frame_targets={self.motion.ee: target},
+                frame_targets=frame_targets,
                 obstacles=obstacles,
                 point_tasks=point_tasks,
                 joint_targets=joint_targets,
@@ -284,6 +416,12 @@ class RevoluteDoorExecution:
         )
         if result.velocity is None:
             raise RuntimeError(f"wholebody QP rejected: {result.status}; closest pair={result.closest_pair}")
+        self.diagnostics.update({
+            "primary_velocity_m_s": (
+                self.robot.point_jacobian(self.robot.model.getFrameId(self.motion.ee), current_tip) @ result.velocity
+            ).tolist(),
+            "closest_pair": result.closest_pair,
+        })
         # Retain the position reference under load. Reintegrating from measured
         # q every cycle can remove the servo error needed to sustain contact.
         next_q = pin.integrate(self.robot.model, self.command_q, result.velocity * self.config.dt)
@@ -296,12 +434,24 @@ class RevoluteDoorExecution:
                     self.robot.model.upperPositionLimit[joint.idx_q],
                 )
         for name, value in held_targets.items():
+            independently_updated = name in self._passive_joints or (
+                self.handoff is not None and name in self.handoff.pull.open_joints
+                and (self.handoff.phase == "push" or (self.external_release and self.handoff.phase == "release"))
+            )
+            if not independently_updated:
+                # A zero QP velocity retains the previously applied drive
+                # reference, including its load-supporting servo offset.
+                continue
             joint = self.robot.model.joints[self.robot.model.getJointId(name)]
             if joint.nq == 1:
                 next_q[joint.idx_q] = value
             else:
                 next_q[joint.idx_q : joint.idx_q + 2] = (math.cos(value), math.sin(value))
         self.command_q = next_q
+        command_data = self.robot.model.createData()
+        pin.framesForwardKinematics(self.robot.model, command_data, next_q)
+        command_tip = command_data.oMf[self.robot.model.getFrameId(self.motion.ee)].act(local_tip)
+        self.diagnostics["command_tracking_door_xyz_m"] = (door.rotation.T @ (command_tip - current_tip)).tolist()
         positions = self.robot.positions(next_q)
         for name in self.robot.independent:
             joint = self.robot.model.joints[self.robot.model.getJointId(name)]
@@ -315,7 +465,7 @@ class RevoluteDoorExecution:
             grasp_error,
             secondary_error,
             self.secondary_goal_index,
-            "pull" if self.handoff is None else self.handoff.phase,
+            ("push" if pushing else "pull") if self.handoff is None else self.handoff.stage,
         )
 
     def close(self) -> None:

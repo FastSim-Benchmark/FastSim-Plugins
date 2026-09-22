@@ -1138,7 +1138,8 @@ def test_geometry_capture_cannot_be_enabled_without_world_capture() -> None:
         )
 
 
-def test_effective_catalog_velocity_limits_stretch_captured_physical_motion(monkeypatch):
+@pytest.mark.parametrize("duration_override", [None, .05, 3.0])
+def test_effective_catalog_velocity_limits_stretch_captured_physical_motion(monkeypatch, duration_override):
     from dataclasses import replace
 
     async def scenario():
@@ -1154,19 +1155,39 @@ def test_effective_catalog_velocity_limits_stretch_captured_physical_motion(monk
         monkeypatch.setattr(mission_module, "PluginClient", lambda _context: client)
         binding = _binding(config=_config(geometry=False))
         plugin = plugin_factory().create(binding)
+        submit = plugin._submit_captured_motion_bounded
+
+        async def submit_with_duration(*args, **kwargs):
+            return await submit(*args, **kwargs, physical_duration_s=duration_override)
+
+        monkeypatch.setattr(plugin, "_submit_captured_motion_bounded", submit_with_duration)
         await _run(plugin, PluginRuntimeContext(
             "run-mission", "a" * 64, binding,
             _services(_Scenario("run-mission", "a" * 64), "run-mission", "a" * 64, events=events),
         ))
-        assert client.control_arguments[0][0] == 2.0
+        requested = .1 if duration_override is None else duration_override
+        assert client.control_arguments[0][0] == max(2.0, requested)
         timing = [payload for topic, payload in events.events if topic == "mission.motion.time_parameterized"]
         assert len(timing) == 1
-        assert timing[0]["requested_duration_s"] == .1
-        assert timing[0]["duration_s"] == 2.0
+        assert timing[0]["requested_duration_s"] == requested
+        assert timing[0]["duration_s"] == max(2.0, requested)
         assert tuple(timing[0]["missing_velocity_limits"]) == ()
         await plugin.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("duration,profile", [(0., None), (-.1, None), (float("nan"), None),
+                                             (float("inf"), None), (True, None), (.1, "planner")])
+def test_physical_duration_override_rejects_invalid_or_profiled_motion(duration, profile):
+    from fastsim_plugin_mission.task.motions import JointMotion, MotionKind
+
+    plugin = object.__new__(mission_module.MissionPlugin)
+    motion = JointMotion("release", MotionKind.JOINTS, "robot", {"grip": .001}, solver_profile=profile)
+    with pytest.raises(PluginContractError, match="positive unprofiled joint motion"):
+        asyncio.run(plugin._submit_captured_motion_bounded(
+            None, target=None, motion=motion, ordinal=1, physical_duration_s=duration,
+        ))
 
 
 @pytest.mark.parametrize("policy", ["exact", "accumulate"])

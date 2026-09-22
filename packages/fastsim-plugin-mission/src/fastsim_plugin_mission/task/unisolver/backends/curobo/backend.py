@@ -161,6 +161,7 @@ _LOADED_POSE_FLOAT32_ULP_MULTIPLIER = 32
 _ATTACHED_SPHERE_LINK = "attached_object"
 _ATTACHED_FK_CENTER_TOLERANCE_M = 1.0e-5
 _ATTACHED_RADIUS_TOLERANCE_M = 1.0e-6
+_ATTACHED_BOTTOM_PROTRUSION_M = 0.002
 _ATTACHED_ANCHOR_ANGLE_TOLERANCE_RAD = 1.0e-6
 _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE = 1.0e-6
 _ATTACHED_FIT_LOCK = RLock()
@@ -2491,7 +2492,6 @@ class CuroboBackend:
         if not callable(fit_spheres) or fit_types is None or not callable(device_config_cls) or numpy is None:
             raise ConfigurationError("cuRobo public sphere_fit bindings are incomplete")
         requested_budget = self.config.attached_object_sphere_budget
-        requested_radius = self.config.attached_object_sphere_radius
         if configured_capacity != requested_budget:
             raise ConfigurationError(
                 "cuRobo attached_object native capacity differs from the public sphere budget: "
@@ -2502,12 +2502,8 @@ class CuroboBackend:
             payload,
             attachment,
         )
-        if requested_radius is None:
-            native_fit_type = getattr(fit_types, "MORPHIT", None)
-            expected_fit_type = "morphit"
-        else:
-            native_fit_type = getattr(fit_types, "SURFACE", None)
-            expected_fit_type = "surface"
+        native_fit_type = getattr(fit_types, "FAST", None)
+        expected_fit_type = "fast"
         if native_fit_type is None:
             raise ConfigurationError(
                 f"cuRobo public sphere fit type {expected_fit_type!r} is unavailable"
@@ -2516,10 +2512,9 @@ class CuroboBackend:
             "num_spheres": requested_budget,
             "fit_type": native_fit_type,
             "compute_metrics": True,
+            "max_bottom_protrusion_m": _ATTACHED_BOTTOM_PROTRUSION_M,
             "device_cfg": device_config_cls(device=_native_device_name(self.config.device)),
         }
-        if requested_radius is not None:
-            fit_arguments["surface_radius"] = requested_radius
         clip_plane = self.config.attached_object_sphere_clip_planes.get(attachment.object_id)
         if clip_plane is not None:
             fit_arguments["clip_plane"] = clip_plane
@@ -2553,7 +2548,7 @@ class CuroboBackend:
         debug_requested = debug.get("requested_n_spheres")
         debug_resolved = debug.get("resolved_n_spheres")
         if (
-            type(fallback_used) is not bool
+            fallback_used is not False
             or type(used_convex_hull) is not bool
             or debug.get("auto_n_spheres") is not False
             or type(debug_requested) is not int
@@ -2588,6 +2583,7 @@ class CuroboBackend:
                 "CuroboConfig.attached_object_sphere_budget to "
                 f"at least {actual_count} for this payload and seed"
             )
+        minimum_z = float(numpy.asarray(mesh.vertices)[:, 2].min()) - _ATTACHED_BOTTOM_PROTRUSION_M
         spheres: list[tuple[float, float, float, float]] = []
         try:
             for center, radius_value in zip(centers, radii, strict=True):
@@ -2600,8 +2596,8 @@ class CuroboBackend:
                     or radius <= 0.0
                 ):
                     raise ValueError
-                if requested_radius is not None and abs(radius - requested_radius) > _ATTACHED_RADIUS_TOLERANCE_M:
-                    raise ValueError
+                if center_values[2] - radius < minimum_z:
+                    raise ValueError("attached sphere exceeds the mesh-local bottom bound")
                 center_link = attachment.link_from_object.compose(Transform(center_values)).position
                 spheres.append(
                     (

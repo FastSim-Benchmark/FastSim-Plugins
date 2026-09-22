@@ -1,5 +1,26 @@
 # FastSim Mission
 
+## 导航投影预算
+
+`plugins.mission.config.navigation_projection.max_polygons` 限制每次构建导航世界
+或重新验证变化障碍时栅格化的障碍多边形数量。默认 `500000`，允许 `1..5000000`
+之间的整数；拒绝布尔值、小数和未知字段。
+
+```yaml
+plugins:
+  mission:
+    use: plugin://fastsim/mission
+    config:
+      navigation_projection:
+        max_polygons: 2000000
+```
+
+增大此值允许处理更多几何，可能增加构建耗时，但不会删除碰撞几何或改变栅格化结果。
+独立的 1000 万栅格单元工作量限制、资源字节数、单网格、地图规模和超时限制保持不变。
+缓存命中不消耗新的多边形工作量。构建进度的 `raster_polygons` 阶段报告处理数量和
+配置上限；耗尽仍明确返回 `COSTMAP_LIMIT`。这不会改变原生导航求解器的搜索预算，
+也不构成路径连通性证明。
+
 ## 求解器版本契约
 
 Mission 0.1.23 要求以下已安装 distribution 最低版本（`>=`）：
@@ -349,7 +370,7 @@ FastSim `0.1.0a20` 的 strict revalidation 会比较完整 planning publication�
 可定位证据。提交成功后，`mission.navigation.debug` 为同一文件发布最终证据
 （`final: true`）。两个事件都报告绝对路径、SHA-256、byte size、图像尺寸及 map/path
 revision。黑色表示 lethal obstacle occupancy；青色轮廓是沿路径抽样的机器人 footprint，
-不是障碍物重影或运动历史轨迹。PNG 内嵌 metadata 包含 costmap origin、resolution、width
+不是障碍物重影或运动历史轨迹。PNG 内嵌 metadata 还保留无损 zlib/base64 行优先 uint8 栅格及精确的圆形或多边形机器人轮廓，供离线导航复查；数据量受已有图像尺寸上限约束。metadata 包含 costmap origin、resolution、width
 与 height。路径为
 `<tempdir>/fastsim-navigation-debug/<sha256(run_id)[:16]>/mission-navigation-ordinal-<ordinal:08d>-attempt-<attempt:04d>.png`
 （常见 Linux 环境中 `<tempdir>` 为 `/tmp`）。debug 在最终 authority seal 之前完成，不占用

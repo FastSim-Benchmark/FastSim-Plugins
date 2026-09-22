@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import struct
 import zlib
@@ -16,6 +17,7 @@ from fastsim_plugin_mission.task.unisolver.navigation import (
     NavigationDirection,
     NavigationPath,
     NavigationPose2D,
+    PolygonFootprint,
 )
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -85,6 +87,20 @@ def _pixel(pixels: bytes, width: int, x: int, y: int) -> tuple[int, int, int]:
     return tuple(pixels[offset : offset + 3])  # type: ignore[return-value]
 
 
+def test_replay_preserves_obstacles_unknown_cells_and_exact_polygon() -> None:
+    frame = FrameId.world()
+    costmap = NavigationCostmap(frame_id=frame, cells=((0, 254, 255), (1, 253, 0)), resolution=0.1)
+    path = _path(frame, ((0.05, 0.05), (0.25, 0.15)))
+    points = ((-0.013, -0.027), (0.039, -0.027), (0.007, 0.051))
+    payload = render_navigation_debug_png(
+        costmap=costmap, path=path, start=path.poses[0], goal=path.poses[-1],
+        footprint=PolygonFootprint(points),
+    )
+    document = _decode_navigation_metadata(payload)
+    assert zlib.decompress(base64.b64decode(document["replay_costmap_zlib_base64"])) == bytes((0, 254, 255, 1, 253, 0))
+    assert document["replay_footprint"] == {"kind": "multipolygon", "polygons": [[list(p) for p in points]]}
+
+
 def test_png_is_deterministic_and_returns_content_evidence(tmp_path: Path) -> None:
     frame = FrameId.world()
     costmap = NavigationCostmap(
@@ -138,6 +154,9 @@ def test_png_is_deterministic_and_returns_content_evidence(tmp_path: Path) -> No
 
     assert first_bytes.startswith(PNG_SIGNATURE)
     assert first_bytes == second_bytes
+    replay = _decode_navigation_metadata(first_bytes)
+    assert zlib.decompress(base64.b64decode(replay["replay_costmap_zlib_base64"])) == bytes(6)
+    assert replay["replay_footprint"] == {"kind": "circle", "radius": 0.2}
     assert first_output.read_bytes() == first_bytes
     assert first_output.read_bytes() == second_output.read_bytes()
     assert first.sha256 == second.sha256

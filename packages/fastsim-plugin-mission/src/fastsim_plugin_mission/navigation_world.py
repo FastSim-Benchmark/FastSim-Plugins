@@ -352,14 +352,15 @@ class _VerticalEnvelope:
 
 @dataclass(slots=True)
 class _RasterBudget:
+    max_polygons: int = _MAX_RASTER_POLYGONS
     cell_tests: int = 0
     polygons: int = 0
 
     def reserve_polygon(self) -> None:
-        if self.polygons >= _MAX_RASTER_POLYGONS:
+        if self.polygons >= self.max_polygons:
             raise _error(
                 NavigationWorldErrorCode.COSTMAP_LIMIT,
-                "obstacle projection exceeds the raster limit",
+                f"obstacle projection exceeds the raster limit ({self.max_polygons} polygons)",
             )
         self.polygons += 1
 
@@ -2551,6 +2552,25 @@ def _revalidation_geometry_partition(
     return payload_ids, moving_entries, obstacle_candidates, relevant_ids, obstacle_envelope
 
 
+@dataclass(frozen=True, slots=True)
+class NavigationProjectionBudget:
+    """Per-build and per-revalidation polygon work limit; other limits are unchanged."""
+
+    max_polygons: int = _MAX_RASTER_POLYGONS
+
+    def __post_init__(self) -> None:
+        if type(self.max_polygons) is not int or not 1 <= self.max_polygons <= 5_000_000:
+            raise ValueError("navigation_projection.max_polygons must be an integer in [1, 5000000]")
+
+    @classmethod
+    def from_document(cls, value: object) -> NavigationProjectionBudget:
+        if value is None:
+            return cls()
+        if not isinstance(value, Mapping) or set(value) - {"max_polygons"}:
+            raise ValueError("navigation_projection must be a mapping containing only max_polygons")
+        return cls(max_polygons=value.get("max_polygons", _MAX_RASTER_POLYGONS))
+
+
 class NavigationWorldBuilder:
     """Build strictly increasing, capture-pinned navigation contexts."""
 
@@ -2558,6 +2578,7 @@ class NavigationWorldBuilder:
         "_busy",
         "_entity_scales",
         "_last_context_revision",
+        "_projection_budget",
         "_raster_cache",
         "_resource_metadata",
         "_resource_payloads",
@@ -2565,9 +2586,13 @@ class NavigationWorldBuilder:
 
     def __init__(
         self, entity_scales: NavigationEntityScales | None = None, *, mesh_cache: _ResourceMeshCache | None = None,
+        projection_budget: NavigationProjectionBudget | None = None,
     ) -> None:
         if entity_scales is not None and type(entity_scales) is not NavigationEntityScales:
             raise TypeError("navigation entity scales must be exact NavigationEntityScales or None")
+        if projection_budget is not None and type(projection_budget) is not NavigationProjectionBudget:
+            raise TypeError("navigation projection budget must be exact NavigationProjectionBudget or None")
+        self._projection_budget = NavigationProjectionBudget() if projection_budget is None else projection_budget
         self._last_context_revision = -1
         self._busy = False
         self._entity_scales = NavigationEntityScales({}) if entity_scales is None else entity_scales
@@ -3025,7 +3050,7 @@ class NavigationWorldBuilder:
             )
 
         rows = [bytearray(window.width) for _ in range(window.height)]
-        raster_budget = _RasterBudget()
+        raster_budget = _RasterBudget(max_polygons=self._projection_budget.max_polygons)
         inline_candidates = tuple(entry for entry in changed_candidates if entry.resource_id is None)
         resource_candidates = tuple(entry for entry in changed_candidates if entry.resource_id is not None)
         try:
@@ -3300,7 +3325,7 @@ class NavigationWorldBuilder:
                 window = previous_window
         self._raster_cache.begin(window, scope)
         rows = self._raster_cache.rows
-        raster_budget = _RasterBudget()
+        raster_budget = _RasterBudget(max_polygons=self._projection_budget.max_polygons)
         resource_obstacle_candidates = tuple(entry for entry in obstacle_candidates if entry.resource_id is not None)
         missing_resource_metadata = tuple(
             entry for entry in resource_obstacle_candidates if entry.resolution_key not in self._resource_metadata
@@ -3485,10 +3510,12 @@ class NavigationWorldBuilder:
             world_id=planning.publication.world_id,
             environment_index=planning.publication.environment_index,
         )
+        _report_progress(progress, "raster_polygons", raster_budget.polygons, self._projection_budget.max_polygons)
         return NavigationWorld(costmap, footprint, provenance)
 
 
 __all__ = (
+    "NavigationProjectionBudget",
     "NavigationResourceProvenance",
     "NavigationWorld",
     "NavigationWorldBuilder",

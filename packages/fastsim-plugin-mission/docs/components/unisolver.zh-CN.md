@@ -140,10 +140,12 @@ checker-data adapter 冻结同一 solver 的 active slot 与 Warp BVH，并立�
 
 robot config 声明 fixed `attached_object` extra link 时，
 `attached_object_sphere_budget` 会覆盖其 native sphere 容量，默认值为 16。Mission 以该
-显式预算调用公共 `fit_spheres_to_mesh`，默认使用 MorphIt。将
-`attached_object_sphere_radius` 设为以米为单位的正半径时，改用公共 surface fit，并把每个
-active sphere 固定为该半径；实际 active 数量仍可少于预算。它通过 link-local
-readback、公共 FK 与 digest 校验精确的有限正 sphere 集合。coverage、surface gap、
+显式预算只调用本 fork 的 FAST。MORPHIT/SURFACE 选择及
+`attached_object_sphere_radius` 入口已删除；缺少 FAST、返回其他算法或回退到旧算法
+均拒绝。拟合后及精度转换后硬性限制每个球最低局部 Z 不低于原 mesh 最低局部 Z
+减 0.002 m。这是物体局部底面约束，不保证任意旋转后的世界坐标间隙。
+实际球数可少于预算，裁剪后重新计算指标，并通过 link-local readback、公共 FK 与
+digest 校验有限正球集合。coverage、surface gap、
 protrusion 与 volume metric 只作为证据，不构成全覆盖 acceptance gate。实际数量超过
 容量时 fail closed，绝不截断。
 

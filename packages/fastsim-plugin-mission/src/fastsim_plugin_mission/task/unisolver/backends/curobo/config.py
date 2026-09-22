@@ -26,7 +26,6 @@ class CuroboConfig:
     trajopt_optimizer_configs: tuple[str, ...] | None = None
     collision_cache: Mapping[str, int] = field(default_factory=lambda: {"obb": 4096, "mesh": 4096})
     attached_object_sphere_budget: int = 16
-    attached_object_sphere_radius: float | None = None
     attached_object_sphere_clip_planes: Mapping[str, tuple[tuple[float, float, float], float]] = field(
         default_factory=dict
     )
@@ -89,13 +88,6 @@ class CuroboConfig:
             raise TypeError("attached_object_sphere_budget must be an int")
         if self.attached_object_sphere_budget < 1:
             raise ValueError("attached_object_sphere_budget must be positive")
-        if self.attached_object_sphere_radius is not None:
-            if isinstance(self.attached_object_sphere_radius, bool):
-                raise TypeError("attached_object_sphere_radius must be a number or None")
-            radius = float(self.attached_object_sphere_radius)
-            if not math.isfinite(radius) or radius <= 0.0:
-                raise ValueError("attached_object_sphere_radius must be finite and positive")
-            object.__setattr__(self, "attached_object_sphere_radius", radius)
         if not isinstance(self.attached_object_sphere_clip_planes, Mapping):
             raise TypeError("attached_object_sphere_clip_planes must map object IDs to native clip planes")
         planes = {}
@@ -113,8 +105,6 @@ class CuroboConfig:
                 raise ValueError("attachment clip plane normal must have unit length")
             planes[object_id] = (tuple(float(value) for value in normal), float(offset))
         object.__setattr__(self, "attached_object_sphere_clip_planes", MappingProxyType(planes))
-        if planes and self.attached_object_sphere_radius is not None:
-            raise ValueError("attachment clip planes require MorphIt, not a fixed surface sphere radius")
         locked = {str(name): float(value) for name, value in self.locked_joints.items()}
         if any(not name or not math.isfinite(value) for name, value in locked.items()):
             raise ValueError("locked_joints requires non-empty names and finite values")

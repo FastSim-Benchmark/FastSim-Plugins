@@ -1051,7 +1051,9 @@ class BlueprintRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                failure = BlueprintExecutionError("ADAPTER_ERROR", f"physical adapter raised {type(error).__name__}")
+                failure = BlueprintExecutionError(
+                    "ADAPTER_ERROR", f"physical adapter raised {type(error).__name__}: {error}"
+                )
                 self._mark_fatal(failure, cancel_root=False)
                 raise failure from error
             return _outcome("succeeded", thaw_value(physical_result))

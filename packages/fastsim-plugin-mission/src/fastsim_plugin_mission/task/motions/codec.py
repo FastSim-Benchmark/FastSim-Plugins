@@ -83,9 +83,10 @@ def _decode_door_contact(value: object, path: str) -> DoorContact:
     mapping = as_mapping(value, path)
     allowed = {field.name for field in fields(DoorContact)}
     reject_unknown_fields(mapping, allowed, path)
-    require_fields(mapping, allowed, path)
+    require_fields(mapping, {"geometry", "robot_frames"}, path)
     return DoorContact(
         geometry=as_non_empty_string(mapping["geometry"], child_path(path, "geometry")),
+        mode=as_non_empty_string(mapping.get("mode", "grasp"), child_path(path, "mode")),
         robot_frames=tuple(
             as_non_empty_string(item, child_path(child_path(path, "robot_frames"), index))
             for index, item in enumerate(as_sequence(mapping["robot_frames"], child_path(path, "robot_frames")))
@@ -97,8 +98,9 @@ def _decode_handoff(value: object, path: str) -> DoorHandoff:
     mapping = as_mapping(value, path)
     keys = {field.name for field in fields(DoorHandoff)}
     reject_unknown_fields(mapping, keys, path)
-    require_fields(mapping, keys, path)
-    return DoorHandoff(**{key: as_non_empty_string(mapping[key], child_path(path, key)) for key in keys})
+    require_fields(mapping, keys - {"order"}, path)
+    return DoorHandoff(**{key: as_non_empty_string(value, child_path(path, key))
+                          for key, value in mapping.items()})
 
 
 def decode_motion(value: object, path: str) -> MotionConfig:
@@ -201,6 +203,7 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                     "kind",
                     "robot",
                     "joints",
+                    "completion",
                     "solver_profile",
                     "hold_axis",
                     "allow_boundary_collision",
@@ -217,6 +220,9 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 mapping, {"name", "kind", "robot"} | ({"joints"} if "goalset" not in mapping else set()), path
             )
             return JointMotion(
+                completion=as_non_empty_string(
+                    mapping.get("completion", "controller_done"), child_path(path, "completion")
+                ),
                 name=name,
                 kind=motion_kind,
                 robot=robot,
@@ -337,6 +343,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         if value.constraints is not None:
             door["constraints"] = value.constraints.to_dict()
         door["kind"] = value.kind.value
+        if value.contact.mode == "grasp":
+            del door["contact"]["mode"]
         del door["secondary_frame"]
         if not value.free_joints:
             del door["free_joints"]
@@ -346,6 +354,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             del door["unspecified_joints"]
         if value.handoff is None:
             del door["handoff"]
+        elif value.handoff.order == "support_then_release":
+            del door["handoff"]["order"]
         if value.secondary_ee is None:
             del door["secondary_ee"]
         else:
@@ -368,6 +378,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             "robot": value.robot,
             "joints": dict(value.joints),
         }
+        if value.completion != "controller_done":
+            result["completion"] = value.completion
         if value.free_joints:
             result["free_joints"] = list(value.free_joints)
         if value.unspecified_joints != "hold_current":

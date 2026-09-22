@@ -105,6 +105,7 @@ class _DeviceConfig:
 
 
 class _SphereFitType:
+    FAST = object()
     MORPHIT = object()
     SURFACE = object()
 
@@ -299,7 +300,8 @@ def _fit_spheres(mesh, **kwargs):
     assert type(requested_budget) is int
     assert requested_budget > 0
     assert kwargs["compute_metrics"] is True
-    assert kwargs["fit_type"] is _SphereFitType.MORPHIT
+    assert kwargs["fit_type"] is _SphereFitType.FAST
+    assert kwargs["max_bottom_protrusion_m"] == .002
     assert np.asarray(mesh.centroid) == pytest.approx((0.0, 0.0, 0.0))
     centers = torch.tensor(
         [
@@ -313,12 +315,12 @@ def _fit_spheres(mesh, **kwargs):
         radii=torch.tensor([0.04, 0.04]),
         num_spheres=2,
         debug_info={
-            "fallback_used": True,
+            "fallback_used": False,
             "used_convex_hull": True,
             "auto_n_spheres": False,
             "requested_n_spheres": requested_budget,
             "resolved_n_spheres": requested_budget,
-            "fit_type": "morphit",
+            "fit_type": "fast",
         },
         metrics=SimpleNamespace(
             coverage=0.99,
@@ -343,36 +345,6 @@ def _fit_nine_spheres(mesh, **kwargs):
     result.num_spheres = 9
     return result
 
-
-def _fit_fixed_radius_spheres(mesh, **kwargs):
-    requested_budget = kwargs["num_spheres"]
-    assert kwargs["compute_metrics"] is True
-    assert kwargs["fit_type"] is _SphereFitType.SURFACE
-    assert kwargs["surface_radius"] == pytest.approx(0.0005)
-    assert np.asarray(mesh.centroid) == pytest.approx((0.0, 0.0, 0.0))
-    return SimpleNamespace(
-        centers=torch.tensor([[0.08, 0.0, 0.0], [0.12, 0.0, 0.0]], dtype=torch.float32),
-        radii=torch.full((2,), kwargs["surface_radius"], dtype=torch.float32),
-        num_spheres=2,
-        debug_info={
-            "fallback_used": False,
-            "used_convex_hull": False,
-            "auto_n_spheres": False,
-            "requested_n_spheres": requested_budget,
-            "resolved_n_spheres": requested_budget,
-            "fit_type": "surface",
-        },
-        metrics=SimpleNamespace(
-            coverage=0.1,
-            protrusion=0.0,
-            protrusion_dist_mean=0.0,
-            protrusion_dist_p95=0.0,
-            surface_gap_mean=0.02,
-            surface_gap_p95=0.03,
-            max_uncovered_gap=0.04,
-            volume_ratio=0.01,
-        ),
-    )
 
 
 def _bindings(*, fit_spheres=_fit_spheres) -> CuroboBindings:
@@ -479,9 +451,9 @@ def test_public_fit_update_readback_fk_world_exclusion_and_detach_close() -> Non
     assert attestation.requested_budget == 16
     assert attestation.actual_count == 2
     assert attestation.configured_capacity == 16
-    assert attestation.fallback_used
+    assert not attestation.fallback_used
     assert attestation.used_convex_hull
-    assert attestation.fit_type == "morphit"
+    assert attestation.fit_type == "fast"
     assert attestation.seed == 17
     assert all(
         world.center_world_m[0] == pytest.approx(local.center_link_m[0] + 0.5)
@@ -557,29 +529,9 @@ def test_attachment_clip_plane_is_forwarded_only_for_the_named_object(object_id)
         assert "clip_plane" not in calls[0]
 
 
-def test_fixed_attached_object_sphere_radius_uses_public_surface_fit() -> None:
-    backend = CuroboBackend(
-        CuroboConfig(
-            robot_config=_robot_config(slots=8),
-            device="cpu",
-            attached_object_sphere_radius=0.0005,
-        )
-    )
-    context, _, _ = _context(1, attached=True)
-    assert backend.apply_arm_planning_context(context) == Ok(None)
-
-    attestation = backend._sync_motion_attachment(
-        _bindings(fit_spheres=_fit_fixed_radius_spheres),
-        _Solver(),
-        JointState("robot", FrameId.world(), ("joint_a",), (0.0,)),
-        SimpleNamespace(position=torch.zeros((1, 1))),
-        context.robot_root,
-    )
-
-    assert attestation is not None
-    assert attestation.fit_type == "surface"
-    assert attestation.actual_count == 2
-    assert all(sphere.radius_m == pytest.approx(0.0005) for sphere in attestation.local_spheres)
+def test_legacy_fixed_radius_interface_is_rejected() -> None:
+    with pytest.raises(TypeError, match="attached_object_sphere_radius"):
+        CuroboConfig(robot_config=_robot_config(slots=8), attached_object_sphere_radius=.0005)
 
 
 def test_identical_attachment_context_preserves_native_spheres_but_refreshes_readback(monkeypatch) -> None:
@@ -996,7 +948,7 @@ def test_seeded_public_fit_is_repeatable_and_alignment_requires_mission_fact() -
     assert fit_event["requested_budget"] == 16
     assert fit_event["actual_count"] == 2
     assert fit_event["configured_capacity"] == 16
-    assert fit_event["fallback_used"] is True
+    assert fit_event["fallback_used"] is False
     assert fit_event["used_convex_hull"] is True
     assert fit_event["sphere_set_sha256"] == attached.sphere_set_sha256
     assert len(fit_event["sphere_sample"]) == 2
@@ -1211,3 +1163,27 @@ def test_attachment_context_switch_detaches_before_direct_world_mutation() -> No
         is None
     )
     assert torch.all(solver.attachment_manager.kinematics_params.link_spheres[0, 2:, 3] < 0)
+
+
+@pytest.mark.parametrize("override", [{"fit_type": "morphit"}, {"fit_type": "surface"}, {"fallback_used": True}])
+def test_attachment_rejects_legacy_algorithm_or_fallback(override) -> None:
+    def bad_fit(mesh, **kwargs):
+        result = _fit_spheres(mesh, **kwargs)
+        result.debug_info.update(override)
+        return result
+
+    backend = CuroboBackend(CuroboConfig(robot_config=_robot_config(slots=16), device="cpu"))
+    _, payload, attachment = _context(1, attached=True)
+    with pytest.raises(ConfigurationError, match="algorithm attestation"):
+        backend._fit_attachment_spheres(_bindings(fit_spheres=bad_fit), payload, attachment, 16)
+
+
+def test_attachment_rejects_spheres_crossing_bottom_bound() -> None:
+    def bad_fit(mesh, **kwargs):
+        result = _fit_spheres(mesh, **kwargs)
+        result.centers[:, 2] = float(np.asarray(mesh.vertices)[:, 2].min()) - .01
+        return result
+    backend = CuroboBackend(CuroboConfig(robot_config=_robot_config(slots=16), device="cpu"))
+    _, payload, attachment = _context(1, attached=True)
+    with pytest.raises(ConfigurationError, match="invalid centers or radii"):
+        backend._fit_attachment_spheres(_bindings(fit_spheres=bad_fit), payload, attachment, 16)

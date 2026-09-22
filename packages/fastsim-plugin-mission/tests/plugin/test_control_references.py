@@ -41,3 +41,12 @@ def test_partial_or_zero_terminal_invalidates_only_affected_axes():
     refs.record(chunk(), result())
     refs.clear()
     assert refs.positions("run", 1, "session", "robot") == {}
+
+
+def test_completed_physical_control_replaces_only_its_applied_axes():
+    refs = ControlReferences()
+    refs.record(chunk(), result())
+    refs.record_completed_positions("run", 1, "session", "robot", {"arm": .18, "gripper": -.016})
+    assert refs.positions("run", 1, "session", "robot") == {"arm": .18, "gripper": -.016}
+    assert refs.positions("run", 2, "session", "robot") == {}
+    assert refs.positions("run", 1, "other", "robot") == {}

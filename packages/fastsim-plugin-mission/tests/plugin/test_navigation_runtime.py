@@ -935,7 +935,8 @@ def _install_runtime(
     global _ACTIVE_NAVIGATION_CLIENT
     _ACTIVE_NAVIGATION_CLIENT = client
 
-    def world_builder_factory(entity_scales=None, *, mesh_cache=None):
+    def world_builder_factory(entity_scales=None, *, mesh_cache=None, projection_budget=None):
+        assert isinstance(projection_budget, mission_module.NavigationProjectionBudget)
         builder.entity_scales = entity_scales
         builder.mesh_cache = mesh_cache
         return builder

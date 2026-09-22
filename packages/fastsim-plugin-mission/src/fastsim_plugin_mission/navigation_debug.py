@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -350,6 +351,7 @@ def _canonical_metadata(
     goal: NavigationPose2D,
     width_px: int,
     height_px: int,
+    footprint: NavigationFootprint | None,
 ) -> tuple[bytes, str]:
     supplied = {} if metadata is None else dict(metadata)
     try:
@@ -363,6 +365,16 @@ def _canonical_metadata(
     except (TypeError, ValueError) as error:
         raise ValueError("metadata must be deterministically JSON serializable") from error
     document = {
+        "replay_costmap_zlib_base64": base64.b64encode(
+            zlib.compress(bytes(value for row in costmap.cells for value in row))
+        ).decode("ascii"),
+        "replay_footprint": (
+            {"kind": "circle", "radius": footprint.radius}
+            if isinstance(footprint, CircleFootprint)
+            else {"kind": "multipolygon", "polygons": _footprint_polygons(footprint)}
+            if footprint is not None
+            else None
+        ),
         "costmap_height_cells": len(costmap.cells),
         "costmap_origin_xy_m": [costmap.origin_x, costmap.origin_y],
         "costmap_resolution_m": costmap.resolution,
@@ -505,6 +517,7 @@ def _render_navigation_debug(
         goal=goal,
         width_px=width,
         height_px=height,
+        footprint=footprint,
     )
     png = _encode_png(canvas, metadata_json)
     return _RenderedNavigationDebug(

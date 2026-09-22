@@ -386,6 +386,8 @@ def test_unknown_control_settlement_and_adapter_bugs_are_unretryable_execution_f
             "GENERATION_CHANGED",
         }
         assert len(driver.calls) == 1
+        if not isinstance(failure, BlueprintExecutionError):
+            assert "unexpected adapter" in outcome.outputs["error"]["message"]
 
     asyncio.run(scenario())
 

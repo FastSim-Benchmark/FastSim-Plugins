@@ -1,5 +1,7 @@
 """Position references actually applied by this Mission control session."""
 
+from collections.abc import Mapping
+
 from fastsim.control import ChunkResult, ControlChunk, TerminalPolicy
 
 
@@ -28,3 +30,14 @@ class ControlReferences:
     def positions(self, run_id: str, generation: int, session_id: str, entity_id: str) -> dict[str, float]:
         scope = (run_id, generation, session_id, entity_id)
         return {key[-1]: value for key, value in self._values.items() if key[:-1] == scope}
+
+    def record_completed_positions(
+        self, run_id: str, generation: int, session_id: str, entity_id: str, positions: Mapping[str, float],
+    ) -> None:
+        """Bridge a fully applied physical-joints transaction owned by this plugin.
+
+        The caller must verify terminal convergence before transferring the
+        known HOLD references from its public client to its QP session.
+        """
+        for name, value in positions.items():
+            self._values[run_id, generation, session_id, entity_id, name] = value

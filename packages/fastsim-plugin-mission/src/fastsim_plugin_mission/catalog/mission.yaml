@@ -7,6 +7,8 @@ defaults:
   motion_duration_s: 0.1
   motion_timeout_s: 30.0
   solvers: {}
+  navigation_projection:
+    max_polygons: 500000
   checkpoint:
     enabled: false
   world_capture:
@@ -141,6 +143,11 @@ config_schema:
       properties:
         enabled: {type: boolean}
         geometry: {type: boolean}
+      additionalProperties: false
+    navigation_projection:
+      type: object
+      properties:
+        max_polygons: {type: integer, minimum: 1, maximum: 5000000}
       additionalProperties: false
     checkpoint:
       type: object

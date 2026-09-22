@@ -2758,6 +2758,7 @@ def test_resource_batches_close_and_materialize_one_mesh_at_a_time(monkeypatch) 
         ("obstacle_selection", len(obstacles), len(obstacles)),
         ("inline_obstacles", 0, 0),
         ("obstacle_resources", 0, 0),
+        ("raster_polygons", len(obstacles) * len(repeated_triangles), 500_000),
     ]
 
 
