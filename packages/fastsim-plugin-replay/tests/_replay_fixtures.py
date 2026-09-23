@@ -125,6 +125,7 @@ def write_recording(
     integrity: str = "structural",
     fluid_batches: tuple[dict[str, object], ...] | None = None,
     render_state_frames: tuple[object, ...] | None = None,
+    control_results: tuple[dict[str, object], ...] | None = None,
 ) -> Path:
     media_type, camera_attributes = _camera_contract(camera_codec)
     with path.open("w+b") as port:
@@ -136,6 +137,16 @@ def write_recording(
             }
         )
         writer.define_schema(AUTHORED_SCHEMA_ID, {"schema": AUTHORED_SCHEMA_ID})
+        if control_results is not None:
+            writer.define_schema("fastsim-control-result/1", {"schema": "fastsim-control-result/1"})
+            writer.define_stream(
+                "control.results",
+                "fastsim-control-result/1",
+                required=True,
+                media_type="application/json",
+                payload_codec="fastsim-portable-json-v1",
+                attributes={"kind": "event"},
+            )
         writer.define_schema("fastsim-observation/1", {"schema": "fastsim-observation/1"})
         writer.define_schema("fastsim-plugin-event-envelope/1", {"schema": "fastsim-plugin-event-envelope/1"})
         writer.define_schema("sensor.camera.rgb/1", {"schema": "sensor.camera.rgb@1"})
@@ -379,6 +390,10 @@ def write_recording(
                 )
         if applied_only:
             record(APPLIED_STREAM_ID, 2, 0.2, b'{"schema_version":"fastsim-applied-control-frame/1"}')
+        if control_results is not None:
+            for result in control_results:
+                tick = result.get("finished_tick") or 0
+                record("control.results", tick, tick / 30.0, json.dumps(result).encode())
         if terminal_sim_time_s is not None:
             terminal_payload = {
                 "committed": {"sim_time_s": terminal_sim_time_s},

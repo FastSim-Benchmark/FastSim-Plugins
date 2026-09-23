@@ -227,7 +227,7 @@ def binding(
         component=freeze(
             {
                 "identity": "plugin://fastsim/record",
-                "version": "0.3.13",
+                "version": "0.3.17",
                 "variant": "*",
                 "manifest_sha256": "a" * 64,
             }
@@ -957,7 +957,7 @@ def test_render_state_capture_writes_complete_typed_fsr_and_terminal_fence() -> 
     asyncio.run(target.plugin.close())
 
 
-def test_corrupt_readback_aborts_incomplete_and_completes_failed_finalizer() -> None:
+def test_corrupt_readback_aborts_incomplete_and_completes_failed_finalizer(caplog) -> None:
     target = harness(corrupt_readback=True)
     asyncio.run(target.plugin.prepare(target.context))
     target.control.subscription.emit(capture(CONTROL_SUBMITTED_STREAM_ID, 2, 1, SOURCE_CONTROL))
@@ -984,6 +984,10 @@ def test_corrupt_readback_aborts_incomplete_and_completes_failed_finalizer() -> 
     assert all(pump["subscription"]["dropped"] == 0 for pump in diagnostics["pumps"])
     asyncio.run(target.plugin.close())
 
+
+    assert "Record finalization failed:" in caplog.text
+    assert "stop_stage=" in caplog.text
+    assert "worker_failure_stage=" in caplog.text
 
 def test_output_validation_rejects_a_different_readback_lease_identity() -> None:
     transaction = FakeTransaction()
@@ -1667,5 +1671,30 @@ def test_capture_pump_failure_requests_core_completion_without_waiting_for_stop(
         assert diagnostics["completion"]["receipt"]["won"] is True
         assert diagnostics["completion"]["winner"]["requester_instance"] == "record"
         await target.plugin.close()
+
+    asyncio.run(scenario())
+
+
+def test_host_stop_cancellation_keeps_stage_and_propagates(caplog):
+    async def scenario():
+        plugin = RecordPlugin(binding())
+        plugin._finalizer = SimpleNamespace(effective_timeout_s=60.0)
+        entered = asyncio.Event()
+        cancelled = []
+
+        async def wait_for_cut(deadline):
+            entered.set()
+            await asyncio.Event().wait()
+
+        plugin._await_capture_cut = wait_for_cut
+        plugin._cancel_pipeline = lambda: cancelled.append(True)
+        task = asyncio.create_task(plugin.stop(PluginStopReason.RUNTIME_STOPPED))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled == [True]
+        assert not plugin._stopped
+        assert 'Record stop cancelled: stop_stage=await_capture_cut worker=None' in caplog.text
 
     asyncio.run(scenario())

@@ -321,7 +321,10 @@ class FSRReader:
     in use.
     """
 
-    def __init__(self, port: BinaryReadPort, *, limits: FSRLimits | None = None) -> None:
+    def __init__(self, port: BinaryReadPort, *, limits: FSRLimits | None = None, validation: str = "full") -> None:
+        if validation not in {"full", "finalized"}:
+            raise ValueError("validation must be full or finalized")
+        self._validation_scope = validation
         self._port = port
         self._limits = limits or FSRLimits()
         self._reader_token = object()
@@ -340,6 +343,11 @@ class FSRReader:
         self._integrity_profile = STRONG_INTEGRITY_PROFILE
         self._validate()
         self._validated = True
+
+    @property
+    def validation_scope(self) -> str:
+        """Opening evidence scope; finalized does not independently scan all data."""
+        return self._validation_scope
 
     @property
     def manifest(self) -> dict[str, Any]:
@@ -630,6 +638,10 @@ class FSRReader:
 
         index_offset = footer_values["index_offset"]
         index_size = footer_values["index_size_bytes"]
+        if self._validation_scope == "finalized":
+            from ._indexed import load_finalized_index
+            load_finalized_index(self, footer_values)
+            return
         index_cursor = self._open_index_cursor(
             index_offset,
             index_size,
@@ -681,52 +693,9 @@ class FSRReader:
         )
 
     def _validate_footer(
-        self,
-        metadata: dict[str, Any],
-        footer_offset: int,
-        *,
-        integrity_profile: str,
+        self, metadata: dict[str, Any], footer_offset: int, *, integrity_profile: str
     ) -> dict[str, Any]:
-        expected_keys = _FOOTER_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _FOOTER_KEYS_FAST
-        require_exact_keys(metadata, expected_keys, field="footer")
-        if (
-            metadata["schema"] != _FOOTER_SCHEMA
-            or metadata["format"] != FORMAT_SCHEMA
-            or metadata["canonical_profile"] != CANONICAL_PROFILE
-        ):
-            raise FSRFormatError("footer schema or recording format is unsupported")
-        index_offset = require_int(metadata["index_offset"], field="footer.index_offset")
-        index_size = require_int(metadata["index_size_bytes"], field="footer.index_size_bytes", minimum=1)
-        if index_size > self._limits.max_index_bytes:
-            raise FSRLimitError(f"index frame is {index_size} bytes; limit is {self._limits.max_index_bytes}")
-        require_range(
-            index_offset,
-            index_size,
-            lower=HEADER_STRUCT.size,
-            upper=footer_offset,
-            label="index",
-        )
-        if checked_add(index_offset, index_size) != footer_offset:
-            raise FSRIntegrityError("index does not end immediately before the footer")
-        content_end = require_int(metadata["content_end_offset"], field="footer.content_end_offset")
-        if content_end != footer_offset:
-            raise FSRIntegrityError("footer content_end_offset does not equal the footer offset")
-        require_sha256(metadata["index_sha256"], field="footer.index_sha256")
-        if integrity_profile == STRONG_INTEGRITY_PROFILE:
-            require_sha256(metadata["content_sha256"], field="footer.content_sha256")
-        elif metadata["integrity_profile"] != integrity_profile:
-            raise FSRFormatError("footer integrity profile does not match the FSR binary version")
-        completion = require_mapping(metadata["completion"], field="footer.completion")
-        require_string(completion.get("status"), field="footer.completion.status", max_length=64)
-        if metadata["primary_integrity"] not in {"complete", "degraded"}:
-            raise FSRFormatError("footer.primary_integrity is unsupported")
-        require_bool(metadata["command_replayable"], field="footer.command_replayable")
-        for key in ("frame_count", "data_record_count", "gap_count", "stream_count", "schema_count"):
-            require_int(metadata[key], field=f"footer.{key}")
-        semantic_cut = require_mapping(metadata["semantic_cut"], field="footer.semantic_cut")
-        require_exact_keys(semantic_cut, {"last_record_sequence"}, field="footer.semantic_cut")
-        require_int(semantic_cut["last_record_sequence"], field="footer.semantic_cut.last_record_sequence")
-        return metadata
+        return validate_footer(metadata, footer_offset, integrity_profile=integrity_profile, limits=self._limits)
 
     def _validate_index_and_frames(
         self,
@@ -1369,7 +1338,17 @@ class FSRReader:
         metadata_bytes = read_exact(self._port, header.metadata_length)
         if record.metadata_sha256 is not None and hashlib.sha256(metadata_bytes).hexdigest() != record.metadata_sha256:
             raise FSRIntegrityError("record metadata changed after validation")
-        metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
+        if self._validation_scope == "finalized":
+            # The admitted immutable input has a bounded indexed metadata length.
+            # Avoid canonical serialization/tree walks on each selected read.
+            try:
+                metadata = json.loads(metadata_bytes)
+            except (ValueError, UnicodeError, RecursionError) as exc:
+                raise FSRFormatError("invalid indexed record metadata JSON") from exc
+            if not isinstance(metadata, dict):
+                raise FSRFormatError("indexed record metadata must be an object")
+        else:
+            metadata = decode_canonical_object(metadata_bytes, limits=self._limits)
         if self._integrity_profile == STRUCTURAL_INTEGRITY_PROFILE:
             derived = self._validate_primary_metadata(expected_kind, metadata, header.payload_length)
             expected_projection = {
@@ -1431,3 +1410,48 @@ def _select_bisected(
     if index >= len(records) or key(records[index])[:-1] != target_low[:-1]:
         return None
     return records[index]
+
+
+def validate_footer(
+    metadata: dict[str, Any], footer_offset: int, *, integrity_profile: str, limits: FSRLimits
+) -> dict[str, Any]:
+    expected_keys = _FOOTER_KEYS_STRONG if integrity_profile == STRONG_INTEGRITY_PROFILE else _FOOTER_KEYS_FAST
+    require_exact_keys(metadata, expected_keys, field="footer")
+    if (
+        metadata["schema"] != _FOOTER_SCHEMA
+        or metadata["format"] != FORMAT_SCHEMA
+        or metadata["canonical_profile"] != CANONICAL_PROFILE
+    ):
+        raise FSRFormatError("footer schema or recording format is unsupported")
+    index_offset = require_int(metadata["index_offset"], field="footer.index_offset")
+    index_size = require_int(metadata["index_size_bytes"], field="footer.index_size_bytes", minimum=1)
+    if index_size > limits.max_index_bytes:
+        raise FSRLimitError(f"index frame is {index_size} bytes; limit is {limits.max_index_bytes}")
+    require_range(
+        index_offset,
+        index_size,
+        lower=HEADER_STRUCT.size,
+        upper=footer_offset,
+        label="index",
+    )
+    if checked_add(index_offset, index_size) != footer_offset:
+        raise FSRIntegrityError("index does not end immediately before the footer")
+    content_end = require_int(metadata["content_end_offset"], field="footer.content_end_offset")
+    if content_end != footer_offset:
+        raise FSRIntegrityError("footer content_end_offset does not equal the footer offset")
+    require_sha256(metadata["index_sha256"], field="footer.index_sha256")
+    if integrity_profile == STRONG_INTEGRITY_PROFILE:
+        require_sha256(metadata["content_sha256"], field="footer.content_sha256")
+    elif metadata["integrity_profile"] != integrity_profile:
+        raise FSRFormatError("footer integrity profile does not match the FSR binary version")
+    completion = require_mapping(metadata["completion"], field="footer.completion")
+    require_string(completion.get("status"), field="footer.completion.status", max_length=64)
+    if metadata["primary_integrity"] not in {"complete", "degraded"}:
+        raise FSRFormatError("footer.primary_integrity is unsupported")
+    require_bool(metadata["command_replayable"], field="footer.command_replayable")
+    for key in ("frame_count", "data_record_count", "gap_count", "stream_count", "schema_count"):
+        require_int(metadata[key], field=f"footer.{key}")
+    semantic_cut = require_mapping(metadata["semantic_cut"], field="footer.semantic_cut")
+    require_exact_keys(semantic_cut, {"last_record_sequence"}, field="footer.semantic_cut")
+    require_int(semantic_cut["last_record_sequence"], field="footer.semantic_cut.last_record_sequence")
+    return metadata

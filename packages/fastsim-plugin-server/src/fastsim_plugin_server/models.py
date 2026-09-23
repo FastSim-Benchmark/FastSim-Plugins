@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, StringConstraints, field_validator, model_validator
 
 EntityId = Annotated[
     str,
@@ -223,13 +224,135 @@ class UploadLaunchSource(StrictDto):
 LaunchSource = Annotated[ServerPathLaunchSource | UploadLaunchSource, Field(discriminator="kind")]
 
 
+def normalize_results_prefix(value: str) -> str:
+    normalized = value.rstrip("/")
+    if len(value) > 1024 or value.startswith("/") or any(c in value for c in "\\:%?#") or any(ord(c) <= 32 or ord(c) == 127 for c in value) or (normalized and any(not part or part.startswith(".") for part in normalized.split("/"))):
+        raise ValueError("results prefix must be a relative directory without traversal or URI syntax")
+    return normalized
+
+
+class DataBinding(StrictDto):
+    """Select operator-authorized metadata and direct-storage destinations."""
+
+    service_url: str = Field(min_length=1, max_length=2048)
+    asset_library: str = Field(min_length=1, max_length=128)
+    result_library: str | None = Field(default=None, min_length=1, max_length=128)
+    results_prefix: str = ""
+
+    _normalize_prefix = field_validator("results_prefix")(normalize_results_prefix)
+    job_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    job_token: str = Field(min_length=16, max_length=4096, exclude=True, repr=False)
+
+
+class RunInspectRequest(StrictDto):
+    """Inspect an admitted source without opening a Run or resolving assets."""
+
+    schema_id: Literal["fastsim-run-inspect/1"] = Field(alias="schema")
+    source: LaunchSource
+
+
+MAX_INPUT_ARTIFACTS = 16
+
+
+def _input_byte_limit(name: str, default: int) -> int:
+    """Operator process settings, fixed when request schemas are constructed."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+        if not 1 <= value <= 2**63 - 1:
+            raise ValueError
+        return value
+    except ValueError:
+        raise ValueError(f"{name} must be a positive integer byte limit") from None
+
+
+# Raise these process-level limits for larger FSRs; capabilities reports the actual
+# values. Restart the Server after changing either environment variable.
+MAX_INPUT_ARTIFACT_BYTES = _input_byte_limit("FASTSIM_INPUT_MAX_ARTIFACT_BYTES", 2 * 1024**3)
+MAX_INPUT_TOTAL_BYTES = _input_byte_limit("FASTSIM_INPUT_MAX_TOTAL_BYTES", 8 * 1024**3)
+InputArtifactId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
+
+
+class InputArtifact(StrictDto):
+    """Transient operator-authorized storage transfer; never executable configuration."""
+
+    url: str = Field(min_length=1, max_length=16384, exclude=True, repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, max_length=32, exclude=True, repr=False)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    size: int = Field(ge=0, le=MAX_INPUT_ARTIFACT_BYTES, strict=True)
+
+    @field_validator("url")
+    @classmethod
+    def storage_url(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        try:
+            parsed = urlsplit(value)
+            valid = (parsed.scheme in {"http", "https"} and parsed.hostname
+                     and parsed.username is None and parsed.password is None
+                     and not parsed.fragment and parsed.port != 0
+                     and not any(ord(c) <= 32 or ord(c) == 127 for c in value)
+                     and "\\" not in value)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("input transfer requires an HTTP(S) storage URL without userinfo or fragment")
+        return value
+
+    @field_validator("headers")
+    @classmethod
+    def transfer_headers(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, item in value.items():
+            if (not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}", key)
+                    or len(item) > 8192 or any(ord(c) < 32 or ord(c) > 126 for c in item)
+                    or key.lower() in {"host", "content-length", "transfer-encoding", "connection"}):
+                raise ValueError("input transfer headers are invalid")
+        return value
+
+
 class RunLaunchRequest(StrictDto):
     """Create and advance one Run in the persistent Server slot."""
 
     schema_id: Literal["fastsim-run-launch/1"] = Field(alias="schema")
     source: LaunchSource
+    source_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    launch_profile: Literal["visible", "headless", "headless-physics"] | None = None
     target_state: Literal["open", "prepared", "running"] = "running"
     planning_reads: bool | None = Field(default=None, strict=True)
+    data_binding: DataBinding | None = None
+    input_artifacts: dict[InputArtifactId, InputArtifact] = Field(default_factory=dict, max_length=MAX_INPUT_ARTIFACTS)
+    results_prefix: str = ""
+    model_services: dict[str, str | dict[str, str]] = Field(default_factory=dict, max_length=64)
+
+    model_credentials: dict[str, SecretStr] = Field(default_factory=dict, max_length=64, exclude=True, repr=False)
+
+    @field_validator("model_credentials", mode="before")
+    @classmethod
+    def private_model_credentials(cls, value):
+        if not isinstance(value, dict) or len(value) > 64:
+            raise ValueError("model credentials must be a bounded mapping")
+        for name, secret in value.items():
+            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,127}|\*", name)
+                    or not isinstance(secret, str) or not 1 <= len(secret) <= 8192
+                    or any(ord(char) < 33 or ord(char) > 126 for char in secret)):
+                raise ValueError("invalid model credential")
+        return value
+
+    @field_validator("model_services", mode="before")
+    @classmethod
+    def normalize_model_bindings(cls, value: object) -> dict[str, dict[str, str]]:
+        from fastsim.config.model_services import normalize_model_services
+
+        return normalize_model_services(value)
+
+    _normalize_prefix = field_validator("results_prefix")(normalize_results_prefix)
+
+    @model_validator(mode="after")
+    def matching_output_prefix(self):
+        if sum(item.size for item in self.input_artifacts.values()) > MAX_INPUT_TOTAL_BYTES:
+            raise ValueError("input artifacts exceed the total transfer limit")
+        if self.data_binding is not None and self.results_prefix and self.results_prefix != self.data_binding.results_prefix:
+            raise ValueError("results prefix must match the data binding")
+        return self
 
 
 class JointPathRequest(StrictDto):
@@ -589,6 +712,7 @@ __all__ = (
     "MAX_UPLOAD_CONTENT_BYTES",
     "PhysicalTrackRequest",
     "PhysicalTracksRequest",
+    "RunInspectRequest",
     "RunLaunchRequest",
     "SceneCommandId",
     "SceneCommandRequest",

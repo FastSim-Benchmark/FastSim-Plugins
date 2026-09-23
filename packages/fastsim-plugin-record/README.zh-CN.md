@@ -14,7 +14,7 @@ Control、插件事件和 Observation 数据流，并写入单个自描述的
 
 ## 当前状态
 
-`0.3.13` 将 Record 对齐到 FastSim Core `>=0.1.0a36,<0.2` 和
+`0.3.13` 将 Record 对齐到 FastSim Core `>=0.1.0a43,<0.2` 和
 `fastsim-recording-format[images]==0.3.3`，新增默认关闭的可选场景几何录制，并让 component schema 与当前 prepare
 能力一致：不可关闭的全局 source、必须保留 incomplete、空 postprocessor 集合都会在编译期校验。
 插件直接使用 Core 的精确 `FinalizerRegistrationRequest`、`FinalizerResult` 和
@@ -62,7 +62,7 @@ generation 到标定摘要和 profile 的对应关系。
 支持 Python 3.11 和 3.12。先安装匹配的 Core 与录制格式包：
 
 ```bash
-python -m pip install "fastsim>=0.1.0a36,<0.2" \
+python -m pip install "fastsim>=0.1.0a43,<0.2" \
   "fastsim-recording-format[images]==0.3.3" \
   "fastsim-plugin-record==0.3.13"
 ```
@@ -128,9 +128,7 @@ plugins:
         geometry: {enabled: true, rate_hz: 30}
 ```
 
-Record 通过公共 `scene.geometry@2` 读取初始目录、资源和位姿。在开发中的共同采集路径里，
-Record 将动态几何 ID 和频率交给 `render.state.capture`，写入线程不再查询实时规划状态。
-它优先录制 visual geometry；后端没有
+Record 通过公共 `scene.geometry@2` 读取初始目录、资源和位姿，再将动态几何 ID 和频率交给 Core 的 `render.state.capture`。写入线程消费同一物理提交的不可变几何，不再查询实时规划状态。它优先录制 visual geometry；后端没有
 visual catalog 时才回退到 collision 或 planning geometry。网格资源会去重、分块并只保存
 一次，`rate_hz` 只控制动态和运动学几何的 Transform 采样；同时开启 `render_state` 时，
 两者的采样频率仍彼此独立。静态几何不会逐帧重复，材质不会
@@ -145,10 +143,7 @@ render-state 与 geometry 按各自的仿真时间频率独立采样。例如 re
 reset 仍须符合现有 FSR generation/时钟约束。
 
 现有 `render.state` payload 只携带本次到期的部分：只有 geometry 时 render 实体列表为空，
-只有 render 时不附带 geometry；geometry 与源 render 帧使用同一提交的 tick、时间戳和
-generation。FSR 的 `transform_revision` 使用源采集序号，独立于规划发布的修订号。
-应有的几何数据缺失时录制失败，不用稍后的场景查询补齐。此路径尚未发布，需要匹配的
-Core 共同采集 API；正式分发插件前需协调最低 Core 发布版本。
+只有 render 时不附带 geometry；geometry 使用源 render 帧的 tick、时间戳和 generation，transform_revision 使用采集序号。应有的几何缺失时录制失败，不用稍后查询补齐。
 两路均未到期时，required 流 `render.state.cadence` 使用现有 portable JSON codec，记录
 `fastsim-render-state-cadence/1`、`reason: not_due` 和原始回调身份/时间，以保持全局序号
 及 terminal cut 完整。这是调度记账，不表示新样本或数据丢失。两个输出流各有连续的流内
@@ -290,14 +285,17 @@ lane，也不会轮询 Observation。
 ```text
 打开写 lease -> 写入/flush/关闭 -> seal
   -> 打开同一事务的不透明回读 lease
-  -> worker 执行结构校验，并通过 seek 跳过 payload
+  -> worker 仅读取 header、trailer、footer，并与写入时维护的计数核对
   -> 关闭回读 lease
   -> confirm_validation(同一个 lease, 不可变 receipt)
   -> commit
 ```
 
 校验 receipt 包含 validator schema/profile、已校验字节数、策略 integrity、可选 content
-SHA-256、FSR footer 身份和 completion 身份。默认 structural receipt 不含内容摘要；显式
+SHA-256、FSR footer 身份和 completion 身份。默认 `writer-finalization-footer` structural receipt 不含内容摘要，不再扫描索引和记录。
+写入时已检查序列并维护计数；结束时只核对有大小上限的 footer 和其摘要。
+`completion.recorder_finalization` 保存写入证据与 lifecycle 流中的 Mission 完成回执，
+不代表独立执行过整份录制的完整性扫描。显式
 fast/strong 模式会在封存后惰性计算一次整文件摘要，并且只能在 Core SHA-256 输出策略下
 提交。发生损坏、无法解释的全局序号空洞、缺少终止切面、编码结果超过
 入队上界、worker 超时或回读 lease 身份不一致时，均不会尝试 commit。
@@ -362,3 +360,23 @@ Record 与跨 backend Replay 证据属于集成 backend 验收阶段，不由上
 作者：Hofee <lexhofee@gmail.com>
 
 仓库许可证确定前，本包暂用 `LicenseRef-Pending`。
+
+
+## 回放时合入保留区间的源数据
+
+正式配置同时设置 Replay `render.source_data: retained_frames` 和 Record
+`replay_source_data: true`（Replay >=0.2.21，Record >=0.3.16）。与
+`render.control_only: true` 配合，只合入被选中源帧单元
+`[该帧tick, 下一源render帧tick)` 内真实记录；被过滤区间不回填。
+相邻单元在 `manifest.source_data.segments` 中合为连续区间，导出必须在每个
+区间边界拆episode，不跨空洞延用动作、状态或相机。保留原stream名称、schema、
+payload及其中run/plan身份；容器序号重新连续编号，原身份写入
+`attributes.replay_source`。相机使用成功apply回执对齐源generation/tick/time。
+缺失EE或action不会被合成；跨边界控制证据仅作为明确非时序context资产保存。
+源及目标manifest/footer与frame_map均保存在资产中。Record只上传最终合并FSR。
+完整字段、边界与限制见英文README对应章节。
+
+Record 0.3.16 reads only bounded footer/index/declarations for already admitted
+source and writer-owned spool inputs, then copies selected payloads once. It does
+not rerun full FSRReader validation during merge. Finalization failures are logged
+with exception type, message, stop stage and worker failure stage.

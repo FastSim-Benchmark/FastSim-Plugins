@@ -12,7 +12,6 @@ import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
-from fastsim_plugin_server.models import VisualizationPrimitiveRequest
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 
 Identifier = Annotated[
@@ -664,6 +663,88 @@ class VisualizationSnapshotRequest(StrictRequest):
     include_events: bool = True
 
 
+class VisualizationLifetimeRequest(StrictRequest):
+    mode: Literal["frame", "steps", "persistent", "manual"] = "persistent"
+    step_count: int | None = Field(default=None, ge=1, le=1_000_000)
+
+    @model_validator(mode="after")
+    def coherent(self) -> VisualizationLifetimeRequest:
+        if (self.mode == "steps") != (self.step_count is not None):
+            raise ValueError("step_count is required only when lifetime mode is steps")
+        return self
+
+
+class VisualizationPrimitiveRequest(StrictRequest):
+    primitive_id: Identifier
+    kind: Literal["points", "lines", "poses", "labels", "boxes", "trajectory"]
+    layer: Identifier = "debug"
+    group: Identifier = "agent"
+    frame_id: Identifier = "world"
+    color_rgba: list[float] = Field(default=[1.0, 1.0, 1.0, 1.0], min_length=4, max_length=4)
+    size: float = Field(default=1.0, gt=0.0, le=1_000_000.0)
+    lifetime: VisualizationLifetimeRequest = Field(default_factory=VisualizationLifetimeRequest)
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+    positions_m: list[list[float]] | None = Field(default=None, min_length=1, max_length=100_000)
+    segments_m: list[list[list[float]]] | None = Field(default=None, min_length=1, max_length=100_000)
+    pose_values: list[list[float]] | None = Field(default=None, min_length=1, max_length=100_000)
+    text: list[str] | None = Field(default=None, min_length=1, max_length=100_000)
+    box_values: list[list[float]] | None = Field(default=None, min_length=1, max_length=100_000)
+    sample_times_s: list[float] | None = Field(default=None, min_length=2, max_length=100_000)
+
+    @field_validator("color_rgba")
+    @classmethod
+    def color(cls, value: list[float]) -> list[float]:
+        _finite_vector(value, "color_rgba")
+        if any(item < 0.0 or item > 1.0 for item in value):
+            raise ValueError("color_rgba values must be between 0 and 1")
+        return value
+
+    @field_validator("size")
+    @classmethod
+    def finite_size(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("size must be finite")
+        return value
+
+    @model_validator(mode="after")
+    def geometry_matches_kind(self) -> VisualizationPrimitiveRequest:
+        geometry = {
+            "points": self.positions_m,
+            "lines": self.segments_m,
+            "poses": self.pose_values,
+            "labels": self.positions_m,
+            "boxes": self.box_values,
+            "trajectory": self.positions_m,
+        }[self.kind]
+        if geometry is None:
+            raise ValueError(f"{self.kind} visualization is missing its geometry field")
+        supplied = {
+            "positions_m": self.positions_m is not None,
+            "segments_m": self.segments_m is not None,
+            "pose_values": self.pose_values is not None,
+            "box_values": self.box_values is not None,
+        }
+        allowed = {
+            "points": {"positions_m"},
+            "lines": {"segments_m"},
+            "poses": {"pose_values"},
+            "labels": {"positions_m"},
+            "boxes": {"box_values"},
+            "trajectory": {"positions_m"},
+        }[self.kind]
+        if any(present and field not in allowed for field, present in supplied.items()):
+            raise ValueError("visualization request contains geometry fields for another kind")
+        if self.kind == "labels" and (self.text is None or len(self.text) != len(self.positions_m or [])):
+            raise ValueError("label text must align with positions_m")
+        if self.kind != "labels" and self.text is not None:
+            raise ValueError("text is only valid for labels")
+        if self.kind != "trajectory" and self.sample_times_s is not None:
+            raise ValueError("sample_times_s is only valid for trajectory")
+        _validate_visualization_geometry(self)
+        _validate_json(self.metadata)
+        return self
+
+
 class VisualizeRequest(MutationRequest):
     primitives: list[VisualizationPrimitiveRequest] = Field(min_length=1, max_length=128)
     event_id: SceneCommandId | None = None
@@ -736,6 +817,42 @@ def _finite_vector(value: list[float], label: str) -> list[float]:
     return value
 
 
+def _validate_visualization_geometry(value: VisualizationPrimitiveRequest) -> None:
+    if value.positions_m is not None:
+        for point in value.positions_m:
+            if len(point) != 3:
+                raise ValueError("positions_m must contain XYZ triples")
+            _finite_vector(point, "positions_m")
+    if value.segments_m is not None:
+        for segment in value.segments_m:
+            if len(segment) != 2 or any(len(point) != 3 for point in segment):
+                raise ValueError("segments_m must contain pairs of XYZ triples")
+            for point in segment:
+                _finite_vector(point, "segments_m")
+    if value.pose_values is not None:
+        for pose in value.pose_values:
+            if len(pose) != 7:
+                raise ValueError("pose_values must contain XYZ plus XYZW")
+            _finite_vector(pose, "pose_values")
+            if not math.isclose(math.sqrt(sum(item * item for item in pose[3:])), 1.0, abs_tol=1.0e-5):
+                raise ValueError("pose_values quaternions must be unit XYZW")
+    if value.box_values is not None:
+        for box in value.box_values:
+            if len(box) != 10:
+                raise ValueError("box_values must contain center XYZ, size XYZ, and XYZW")
+            _finite_vector(box, "box_values")
+            if any(item <= 0.0 for item in box[3:6]):
+                raise ValueError("box sizes must be positive")
+            if not math.isclose(math.sqrt(sum(item * item for item in box[6:])), 1.0, abs_tol=1.0e-5):
+                raise ValueError("box_values quaternions must be unit XYZW")
+    if value.sample_times_s is not None:
+        _finite_vector(value.sample_times_s, "sample_times_s")
+        if len(value.sample_times_s) != len(value.positions_m or []):
+            raise ValueError("sample_times_s must align with trajectory positions")
+        if any(right <= left for left, right in zip(value.sample_times_s, value.sample_times_s[1:], strict=False)):
+            raise ValueError("sample_times_s must increase strictly")
+
+
 def _validate_json(value: JsonValue, *, depth: int = 0, budget: list[int] | None = None) -> None:
     if depth > 8:
         raise ValueError("semantics exceeds the nesting-depth limit")
@@ -796,7 +913,9 @@ __all__ = (
     "StrictRequest",
     "UpdateEntityDragRequest",
     "VisualizationEventRequest",
+    "VisualizationLifetimeRequest",
     "VisualizationMetricRequest",
+    "VisualizationPrimitiveRequest",
     "VisualizationSnapshotRequest",
     "VisualizeRequest",
 )

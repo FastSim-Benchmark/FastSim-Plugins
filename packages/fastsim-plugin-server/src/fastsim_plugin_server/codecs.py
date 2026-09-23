@@ -12,6 +12,7 @@ from io import BytesIO
 from typing import Any, Final, cast
 
 from .contract import DeformableFrame, JsonValue, ParticleFluidFrame, RgbFrame
+from .operations import _redact_operation_error_text
 
 NOT_HANDLED: Final = object()
 _INLINE_ARRAY_VALUES = 16_384
@@ -698,7 +699,7 @@ def _application_snapshot(snapshot: Any) -> dict[str, JsonValue]:
             {
                 "operation": failure.operation,
                 "error_type": failure.error_type,
-                "message": "redacted",
+                "message": _redact_operation_error_text(failure.message, maximum=1024),
                 "fatal": failure.fatal,
             }
             for failure in snapshot.failures
@@ -937,7 +938,7 @@ def _plugin_failure(value: Any) -> dict[str, JsonValue]:
         "plugin_id": value.plugin_id,
         "phase": value.phase.value,
         "error_type": value.error_type,
-        "message": "redacted",
+        "message": _redact_operation_error_text(value.message, maximum=1024),
         "fatal": value.fatal,
         "timeout_seconds": value.timeout_seconds,
     }

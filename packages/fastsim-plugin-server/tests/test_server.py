@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import re
 import struct
 import zlib
@@ -1117,6 +1118,43 @@ async def test_snapshot_query_reconciles_the_same_async_failure_for_followup_run
         run = (await client.get("/api/v1/run")).json()
         assert run["lifecycle_state"] == "failed"
         assert run["allowed_lifecycle_actions"] == ["close"]
+        assert fake.snapshot_calls == 1
+
+        # Terminal queries must not reopen or refresh the unavailable provider.
+        fake.snapshot_value = {"unexpected": "provider was read after failure"}
+        for _ in range(2):
+            repeated = await client.get("/api/v1/run/snapshot")
+            assert repeated.status_code == 200
+            assert repeated.json() == snapshot.json()
+        assert fake.snapshot_calls == 1
+        assert (await client.get("/api/v1/state")).status_code == 503
+
+        controller = api.state.fastsim_controller
+        await controller.begin_read_barrier()
+        try:
+            blocked = await client.get("/api/v1/run/snapshot")
+            assert blocked.status_code == 503
+        finally:
+            await controller.end_read_barrier()
+
+        # Neither a replacement application nor a new generation owns this cache.
+        original = controller._application
+        controller._application = FakeApplication()
+        try:
+            assert (await client.get("/api/v1/run/snapshot")).status_code == 503
+        finally:
+            controller._application = original
+        controller._slot_generation += 1
+        try:
+            assert (await client.get("/api/v1/run/snapshot")).status_code == 503
+        finally:
+            controller._slot_generation -= 1
+        assert fake.snapshot_calls == 1
+
+        close = await client.post("/api/v1/run/close")
+        assert close.status_code == 202
+        assert (await _poll_terminal(client, close.json()["operation_id"]))["state"] == "succeeded"
+        assert (await client.get("/api/v1/run/snapshot")).status_code == 503
         assert fake.snapshot_calls == 1
 
 
@@ -2604,6 +2642,7 @@ async def test_capabilities_are_side_effect_free_truthful_and_planning_aware(fak
         assert capabilities["features"] | {
             "continuous_subscriptions": False,
         } == {
+            "performance_metrics": True,
             "planning_reads_enabled": None,
             "application_open_timeout_s": 120.0,
             "camera_depth": False,
@@ -3039,7 +3078,7 @@ async def test_plugin_instance_status_is_public_bounded_and_has_stable_errors(
         failed = await client.get("/api/v1/plugins/model/status")
         assert failed.status_code == 200
         failed_payload = failed.json()
-        assert failed_payload["status"]["failure"]["message"] == "redacted"
+        assert failed_payload["status"]["failure"]["message"] == "private token at <server-path>"
         assert secret not in repr(failed_payload)
 
 
@@ -4094,11 +4133,11 @@ async def test_snapshot_and_plugin_failure_diagnostics_are_redacted(fake: FakeAp
     assert snapshot["failures"][0] == {
         "operation": "prepare",
         "error_type": "RuntimeError",
-        "message": "redacted",
+        "message": "failed to load <server-path>",
         "fatal": True,
     }
-    assert snapshot["plugins"]["failures"][0]["message"] == "redacted"
-    assert plugin_status["failures"][0]["message"] == "redacted"
+    assert snapshot["plugins"]["failures"][0]["message"] == "failed to load <server-path>"
+    assert plugin_status["failures"][0]["message"] == "failed to load <server-path>"
     combined = repr((snapshot, plugin_status))
     assert "/srv/private" not in combined
     assert "top-secret" not in combined
@@ -5100,3 +5139,36 @@ async def test_visualization_routes_publish_all_primitive_kinds_and_clear(fake: 
         cleared = await client.delete("/api/v1/visualization/primitives", params={"layer": "debug"})
         assert cleared.status_code == 200
         assert cleared.json()["result"]["cleared_count"] == 6
+
+
+@pytest.mark.parametrize("diagnostic", [
+    "controller_settle_timeout token=private-value password=private-value Bearer private-value /srv/private/file",
+    "controller_settle_timeout https://user:private-value@host/file C:\\private\\file",
+    'controller_settle_timeout {"token": "private-value", "authorization": "Bearer private-value"}',
+    "controller_settle_timeout {'token': 'private-value', 'password': 'private-value'}",
+    "controller_settle_timeout authorization=private-value",
+    'controller_settle_timeout ' + json.dumps({"token": 'prefix"private-value'}),
+    "controller_settle_timeout {'token': 'prefix\\'private-value'}",
+    "controller_settle_timeout\n" + "界" * 1000,
+])
+def test_failure_message_preserves_reason_with_bounded_secret_redaction(diagnostic: str) -> None:
+    from fastsim.api import ApplicationFailureRecord, ApplicationSnapshot, ApplicationState
+    from fastsim_plugin_server.codecs import encode_known_public
+    from fastsim.runtime import RuntimeSnapshot, RuntimeState
+
+    value = ApplicationSnapshot(
+        run_id="demo", plan_digest="a" * 64, state=ApplicationState.FAILED,
+        runtime=RuntimeSnapshot(run_id="demo", state=RuntimeState.FAILED, tick=0,
+            sim_time_seconds=0.0, wall_time_seconds=0.0, generation=1),
+        plugins=None, application_thread_id=123,
+        failures=(ApplicationFailureRecord(operation="plugin.task", error_type="RuntimeError",
+            message=diagnostic, fatal=True),),
+    )
+    output = encode_known_public(value)
+    message = output["failures"][0]["message"]
+    assert message.startswith("controller_settle_timeout")
+    assert "private-value" not in message
+    assert "/srv/private" not in message
+    assert "C:" not in message
+    assert "\n" not in message
+    assert len(message.encode("utf-8")) <= 1024

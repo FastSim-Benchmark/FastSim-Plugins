@@ -15,8 +15,10 @@ from urllib.parse import urlsplit
 
 from starlette.routing import Match
 
-from .contract import ServerSettings, is_loopback_host, normalize_browser_origin
+from .contract import ServerSettings, is_loopback_host, is_private_http_host, normalize_browser_origin
+from .performance import PerformanceCollector, request_measurements
 from .realtime_protocol import WEBSOCKET_SUBPROTOCOL
+from .studio_auth import StudioGrantBinding, StudioGrantBindings, StudioGrantError, StudioGrantVerifier
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -29,6 +31,7 @@ _CORS_REQUEST_HEADERS = frozenset(
         "idempotency-key",
         "range",
         "x-fastsim-slot-generation",
+        "x-fastsim-client-id",
         "x-request-id",
     }
 )
@@ -51,10 +54,18 @@ _CORS_EXPOSE_HEADERS = (
 class HttpGateway:
     """Small ASGI gateway that runs before FastAPI parses request bodies."""
 
-    def __init__(self, app: Any, settings: ServerSettings, realtime: Any | None = None) -> None:
+    def __init__(
+        self, app: Any, settings: ServerSettings, realtime: Any | None = None,
+        performance: PerformanceCollector | None = None,
+    ) -> None:
         self._app = app
         self._settings = settings
         self._realtime = realtime
+        self._performance = performance
+        self._studio_verifier = (
+            StudioGrantVerifier(settings.studio_grant_trust) if settings.studio_grant_trust is not None else None
+        )
+        self._studio_bindings = StudioGrantBindings()
         self._capacity_lock = asyncio.Lock()
         self._in_flight = 0
         self._body_bytes_lock = asyncio.Lock()
@@ -86,7 +97,7 @@ class HttpGateway:
             return
 
         exposed = not is_loopback_host(self._settings.host) or not _scope_server_is_loopback(scope)
-        if exposed and scope.get("scheme") != "https":
+        if exposed and scope.get("scheme") != "https" and not _private_http_allowed(scope, self._settings):
             await _send_error(
                 response_send,
                 426,
@@ -95,7 +106,7 @@ class HttpGateway:
                 request_id,
             )
             return
-        if exposed and self._settings.bearer_token is None:
+        if exposed and self._settings.bearer_token is None and self._studio_verifier is None:
             await _send_error(
                 response_send,
                 403,
@@ -119,9 +130,32 @@ class HttpGateway:
             )
             return
 
-        if self._settings.bearer_token is not None and not _authorized(
+        binding = None
+        principal = "loopback"
+        authorized = self._settings.bearer_token is None and self._studio_verifier is None
+        if self._settings.bearer_token is not None and _authorized(
             headers.get("authorization"), self._settings.bearer_token
         ):
+            authorized = True
+            principal = "bearer:" + hashlib.sha256(self._settings.bearer_token.encode("utf-8")).hexdigest()
+        elif self._studio_verifier is not None:
+            try:
+                authorization = _header_values(scope, b"authorization")
+                clients = _header_values(scope, b"x-fastsim-client-id")
+                origins = _header_values(scope, b"origin")
+                if len(authorization) != 1 or not authorization[0].startswith("Bearer "):
+                    raise StudioGrantError("one bearer credential is required")
+                grant = self._studio_verifier.verify(
+                    authorization[0][7:],
+                    client_id=clients[0] if len(clients) == 1 else None,
+                    origin=origins[0] if len(origins) == 1 else None,
+                )
+                binding = self._studio_bindings.bind(grant)
+                principal = grant.principal
+                authorized = True
+            except StudioGrantError:
+                pass
+        if not authorized:
             await _send_error(
                 response_send,
                 401,
@@ -131,12 +165,8 @@ class HttpGateway:
                 authenticate=True,
             )
             return
-        principal = (
-            "bearer:" + hashlib.sha256(self._settings.bearer_token.encode("utf-8")).hexdigest()
-            if self._settings.bearer_token is not None
-            else "loopback"
-        )
         scope.setdefault("state", {})["auth_principal"] = principal
+        scope["state"]["studio_grant_binding"] = binding
 
         if not await self._try_enter():
             await _send_error(
@@ -148,9 +178,53 @@ class HttpGateway:
             )
             return
         try:
-            await self._dispatch(scope, receive, response_send, headers, request_id)
+            if self._performance is not None and self._performance.active:
+                with request_measurements(self._performance), self._performance.measure("http_request"):
+                    await self._dispatch_authorized(scope, receive, response_send, headers, request_id, binding)
+            else:
+                await self._dispatch_authorized(scope, receive, response_send, headers, request_id, binding)
         finally:
             await self._leave()
+
+    async def _dispatch_authorized(
+        self, scope: dict[str, Any], receive: Any, send: Any, headers: dict[str, str],
+        request_id: str, binding: StudioGrantBinding | None,
+    ) -> None:
+        if binding is None:
+            await self._dispatch(scope, receive, send, headers, request_id)
+            return
+        started = False
+
+        async def bounded_send(message: dict[str, Any]) -> None:
+            nonlocal started
+            if binding.expired:
+                raise asyncio.CancelledError
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        binding.references += 1
+        dispatch = asyncio.create_task(self._dispatch(scope, receive, bounded_send, headers, request_id))
+        expiry = asyncio.create_task(binding.wait_expired())
+        try:
+            done, _ = await asyncio.wait((dispatch, expiry), return_when=asyncio.FIRST_COMPLETED)
+            if dispatch in done and not dispatch.cancelled():
+                await dispatch
+                return
+            dispatch.cancel()
+            await asyncio.gather(dispatch, return_exceptions=True)
+            if not started:
+                await _send_error(
+                    send, 401, "unauthorized", "Studio authorization expired", request_id, authenticate=True,
+                )
+            # Once a response has started, returning without further bytes closes
+            # its incomplete transport. Never turn an expired download into a
+            # successful truncated response or cancel an already accepted Run job.
+        finally:
+            expiry.cancel()
+            dispatch.cancel()
+            await asyncio.gather(dispatch, expiry, return_exceptions=True)
+            binding.references -= 1
 
     async def _websocket(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("path") != "/api/v1/realtime":
@@ -167,7 +241,7 @@ class HttpGateway:
             await _close_websocket(send, 4403, "forbidden Host authority")
             return
         exposed = not is_loopback_host(self._settings.host) or not _scope_server_is_loopback(scope)
-        if exposed and scope.get("scheme") != "wss":
+        if exposed and scope.get("scheme") != "wss" and not _private_http_allowed(scope, self._settings):
             await _close_websocket(send, 4403, "non-loopback WebSocket access requires WSS")
             return
         origins = _header_values(scope, b"origin")
@@ -257,6 +331,11 @@ class HttpGateway:
             (b"vary", b"Origin, Access-Control-Request-Method, Access-Control-Request-Headers"),
             (b"x-request-id", request_id.encode("ascii")),
         ]
+        if (
+            _private_http_allowed(scope, self._settings)
+            and _header_values(scope, b"access-control-request-private-network") == ("true",)
+        ):
+            response_headers.append((b"access-control-allow-private-network", b"true"))
         if requested_headers:
             response_headers.append(
                 (b"access-control-allow-headers", ", ".join(sorted(requested_headers)).encode("ascii"))
@@ -483,17 +562,35 @@ def _browser_cors_origin(
     cors_origin = None if self_origin else origin
     if not self_origin and origin not in settings.browser_origins:
         return None, "the browser Origin is not in the configured allowlist", False
+    # Chromium's HTTP preflight retains only Sec-Fetch-Mode: cors even when
+    # other Fetch Metadata is omitted for a non-trustworthy target. Accept that
+    # exact OPTIONS shape on the opted-in LAN listener. Actual API requests,
+    # Origin/Host checks and the route/header preflight allowlists stay enforced.
+    metadata = _fetch_metadata(scope)
+    chromium_http_preflight = (
+        str(scope.get("method", "")).upper() == "OPTIONS"
+        and metadata == {"sec-fetch-mode": ("cors",)}
+    )
+    private_http_sparse_metadata = (
+        scope.get("scheme") == "http"
+        and _private_http_allowed(scope, settings)
+        and (not metadata or chromium_http_preflight)
+    )
     fetch_sites = _header_values(scope, b"sec-fetch-site")
     allowed_fetch_sites = {"none", "same-origin"} if self_origin else {"cross-site", "same-site"}
-    if len(fetch_sites) != 1 or fetch_sites[0].strip().lower() not in allowed_fetch_sites:
+    if not private_http_sparse_metadata and (
+        len(fetch_sites) != 1 or fetch_sites[0].strip().lower() not in allowed_fetch_sites
+    ):
         return cors_origin, "browser API requests provide inconsistent Sec-Fetch-Site metadata", False
     fetch_modes = _header_values(scope, b"sec-fetch-mode")
     allowed_fetch_modes = {"cors", "same-origin"} if self_origin else {"cors"}
-    if len(fetch_modes) != 1 or fetch_modes[0].strip().lower() not in allowed_fetch_modes:
+    if not private_http_sparse_metadata and (
+        len(fetch_modes) != 1 or fetch_modes[0].strip().lower() not in allowed_fetch_modes
+    ):
         return cors_origin, "browser API requests must use CORS or same-origin fetch mode", False
     if any(len(values) != 1 for values in _fetch_metadata(scope).values()):
         return cors_origin, "browser API requests must not duplicate Fetch Metadata headers", False
-    if not _fetch_destination_is_valid(scope, fetch_modes[0].strip().lower()):
+    if not private_http_sparse_metadata and not _fetch_destination_is_valid(scope, fetch_modes[0].strip().lower()):
         return cors_origin, "browser API requests provide inconsistent Fetch Metadata", False
     if _header_values(scope, b"cookie"):
         return cors_origin, "browser cookie credentials are not accepted; use Authorization bearer tokens", False
@@ -724,6 +821,18 @@ def _canonical_host(value: str) -> str | None:
 
 def _default_port(scheme: str) -> int:
     return 443 if scheme == "https" else 80
+
+
+def _private_http_allowed(scope: dict[str, Any], settings: ServerSettings) -> bool:
+    # Validate the actual socket address too. Host / forwarded headers cannot
+    # turn a public ASGI listener into an authorized private HTTP listener.
+    server = scope.get("server")
+    return bool(
+        settings.allow_private_http
+        and is_private_http_host(settings.host)
+        and isinstance(server, (tuple, list)) and server
+        and type(server[0]) is str and is_private_http_host(server[0])
+    )
 
 
 def _scope_server_is_loopback(scope: dict[str, Any]) -> bool:

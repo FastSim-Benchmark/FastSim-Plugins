@@ -139,6 +139,7 @@ async def test_idle_server_advertises_launch_and_rejects_run_dependent_calls() -
         launch = (await client.get("/api/v1/launch")).json()
         assert launch == {
             "schema": "fastsim-launch-status/1",
+            "inspection": {"enabled": True},
             "slot_state": "idle",
             "generation": 0,
             "sources": {
@@ -950,3 +951,184 @@ async def test_shutdown_during_source_admission_owns_and_releases_late_staging(
         await asyncio.wait_for(close_task, 1.0)
         assert len(staging) == 1
         assert not staging[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_model_launch_bindings_defaults_override_and_source_unchanged() -> None:
+    materials: list[LaunchMaterial] = []
+
+    def factory(material: LaunchMaterial) -> _Application:
+        materials.append(material)
+        return _Application()
+
+    api = create_http_app(
+        None, application_factory=factory,
+        model_service_defaults={"navigation": "nav.local:9000", "grasp": "old.local:9001"},
+    )
+    request = _upload_request(target_state="open")
+    request["model_services"] = {"grasp": {"endpoint": "new.local:9010", "token_env": "GRASP_TOKEN"}}
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post(
+            "/api/v1/run/launch", json=request, headers={"Idempotency-Key": "model-binding-launch"},
+        )
+        assert response.status_code == 202
+        terminal = await _terminal(client, response.json()["operation_id"])
+        assert terminal["state"] == "succeeded"
+        material = materials[0]
+        assert material.model_services == {
+            "navigation": {"endpoint": "http://nav.local:9000"},
+            "grasp": {"endpoint": "http://new.local:9010", "token_env": "GRASP_TOKEN"},
+        }
+        assert material.config_path.read_text() == "schema: fastsim/2\n"
+        assert "model_services" not in terminal["result"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bindings", [
+    {"grasp": "https://user:secret@model.local:9000"},
+    {"grasp": "https://model.local:9000?token=secret"},
+    {"grasp": {"endpoint": "localhost:9000", "token": "secret"}},
+    {"grasp": {"endpoint": "localhost:9000", "token_env": "secret=123"}},
+])
+async def test_model_launch_invalid_bindings_do_not_leak_secrets_or_claim_slot(bindings: dict) -> None:
+    api = create_http_app(None, application_factory=lambda material: _Application())
+    request = _upload_request(target_state="open")
+    request["model_services"] = bindings
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post(
+            "/api/v1/run/launch", json=request, headers={"Idempotency-Key": "bad-model-binding"},
+        )
+        assert response.status_code == 422
+        assert "secret" not in response.text
+        assert (await client.get("/api/v1/run")).json()["slot_generation"] == 0
+
+
+@pytest.mark.asyncio
+async def test_model_launch_ambiguous_bare_defaults_rejected_before_slot_claim() -> None:
+    api = create_http_app(
+        None, application_factory=lambda material: _Application(),
+        model_service_defaults={"*": "localhost:9000"},
+    )
+    request = _upload_request(target_state="open")
+    request["model_services"] = {"grasp": "localhost:9001"}
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post(
+            "/api/v1/run/launch", json=request, headers={"Idempotency-Key": "ambiguous-model-binding"},
+        )
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "model_bindings_ambiguous"
+        assert (await client.get("/api/v1/run")).json()["slot_generation"] == 0
+
+
+@pytest.mark.asyncio
+async def test_model_runtime_credentials_live_until_close_and_never_public() -> None:
+    materials = []
+    secret = 'private-model-credential-7ab'
+
+    def factory(material):
+        materials.append(material)
+        name = material.model_services['model']['token_env']
+        assert os.environ[name] == secret
+        assert secret not in repr(material)
+        return _Application()
+
+    api = create_http_app(None, application_factory=factory)
+    request = _upload_request(target_state='open')
+    request['model_services'] = {'model': {'endpoint': 'http://localhost:9010', 'token_env': 'OLD_TOKEN'}}
+    request['model_credentials'] = {'model': secret}
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post('/api/v1/run/launch', json=request, headers={'Idempotency-Key': 'credential-launch'})
+        terminal = await _terminal(client, response.json()['operation_id'])
+        assert terminal['state'] == 'succeeded'
+        name = materials[0].model_services['model']['token_env']
+        assert name.startswith('FASTSIM_MODEL_LAUNCH_') and os.environ[name] == secret
+        assert secret not in json.dumps(terminal)
+        assert secret not in (await client.get('/api/v1/run')).text
+        same = await client.post('/api/v1/run/launch', json=request, headers={'Idempotency-Key': 'credential-launch'})
+        assert same.status_code == 202
+        request['model_credentials']['model'] = 'different-secret'
+        conflict = await client.post('/api/v1/run/launch', json=request, headers={'Idempotency-Key': 'credential-launch'})
+        assert conflict.status_code == 409
+        assert 'different-secret' not in conflict.text
+    assert name not in os.environ
+
+
+@pytest.mark.asyncio
+async def test_model_runtime_credentials_cleanup_after_compile_failure() -> None:
+    names = []
+    def factory(material):
+        names.append(material.model_services['model']['token_env'])
+        raise ValueError('private-compile-token')
+    api = create_http_app(None, application_factory=factory)
+    request = _upload_request(target_state='open')
+    request['model_services'] = {'model': 'http://localhost:9010'}
+    request['model_credentials'] = {'model': 'private-compile-token'}
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post('/api/v1/run/launch', json=request, headers={'Idempotency-Key': 'credential-failed'})
+        terminal = await _terminal(client, response.json()['operation_id'])
+        assert terminal['state'] == 'failed'
+        assert 'private-compile-token' not in json.dumps(terminal)
+        assert names[0] not in os.environ
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('credentials', [{'unknown': 'private-token'}, {'model': ''}, {'model': 'bad\nsecret'}])
+async def test_invalid_model_credentials_do_not_claim_slot(credentials):
+    api = create_http_app(None, application_factory=lambda material: _Application())
+    request = _upload_request()
+    request['model_services'] = {'model': 'localhost:9010'}
+    request['model_credentials'] = credentials
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post('/api/v1/run/launch', json=request, headers={'Idempotency-Key': 'credential-invalid'})
+        assert response.status_code == 422
+        assert 'private-token' not in response.text and 'bad' not in response.text
+        assert (await client.get('/api/v1/run')).json()['slot_generation'] == 0
+
+
+def test_model_credentials_are_private_unique_and_cleanup_is_independent(tmp_path):
+    from fastsim_plugin_server.model_credentials import bind_model_credentials
+    from fastsim_plugin_server.models import RunLaunchRequest
+    request = _upload_request()
+    request['model_services'] = {'model': 'localhost:9010'}
+    request['model_credentials'] = {'model': 'private-unique-token'}
+    dto = RunLaunchRequest.model_validate(request)
+    assert 'private-unique-token' not in repr(dto)
+    assert 'model_credentials' not in dto.model_dump(mode='json')
+    material = LaunchMaterial(tmp_path/'run.yaml', model_services=dto.model_services)
+    first = bind_model_credentials(material, dto.model_credentials)
+    second = bind_model_credentials(material, dto.model_credentials)
+    a, b = (item.model_services['model']['token_env'] for item in [first, second])
+    try:
+        assert a != b and os.environ[a] == os.environ[b]
+        first.model_credentials.close()
+        assert a not in os.environ and b in os.environ
+    finally:
+        first.model_credentials.close()
+        second.model_credentials.close()
+
+
+@pytest.mark.asyncio
+async def test_abandoned_model_factory_retains_credentials_until_close():
+    started, release = threading.Event(), threading.Event()
+    names = []
+    def factory(material):
+        name = material.model_services['model']['token_env']
+        names.append(name)
+        started.set()
+        assert release.wait(3)
+        assert os.environ[name] == 'late-private-token'
+        return _Application()
+    api = create_http_app(None, settings=ServerSettings(shutdown_timeout_s=.1), application_factory=factory)
+    request = _upload_request(target_state='open')
+    request['model_services'] = {'model': 'localhost:9010'}
+    request['model_credentials'] = {'model': 'late-private-token'}
+    async with api.router.lifespan_context(api), await _client(api) as client:
+        response = await client.post('/api/v1/run/launch', json=request, headers={'Idempotency-Key': 'late-credentials'})
+        assert response.status_code == 202
+        assert await asyncio.to_thread(started.wait, 1)
+        close_task = asyncio.create_task(api.state.fastsim_controller.close())
+        await asyncio.sleep(.2)
+        assert not close_task.done() and names[0] in os.environ
+        release.set()
+        await asyncio.wait_for(close_task, 2)
+        assert names[0] not in os.environ

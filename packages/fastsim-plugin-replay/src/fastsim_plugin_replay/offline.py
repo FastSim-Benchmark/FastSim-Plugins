@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock
@@ -34,12 +34,12 @@ from .model import OfflineRecord, StreamKind
 class ReplayReader:
     """Validate once, then query observation/event/media streams by simulation time."""
 
-    def __init__(self, port: BinaryIO, *, limits: FSRLimits | None = None, owns_port: bool = False) -> None:
+    def __init__(self, port: BinaryIO, *, limits: FSRLimits | None = None, owns_port: bool = False, validation: str = "full") -> None:
         self._port = port
         self._owns_port = owns_port
         self._closed = False
         try:
-            self._reader = FSRReader(port, limits=limits)
+            self._reader = FSRReader(port, limits=limits, validation=validation)
             self._typed_reader = FSRTypedReader.from_validated_reader(self._reader)
             self._terminal_branch = resolve_terminal_branch(self._reader)
         except FSRError as error:
@@ -62,6 +62,8 @@ class ReplayReader:
         expected_sha256: str | None = None,
         limits: FSRLimits | None = None,
         _cancel_event: Event | None = None,
+        validation: str = "full",
+        _artifact_verified: bool = False,
     ) -> ReplayReader:
         if type(max_bytes) is not int or max_bytes < 1 or max_bytes > MAX_INPUT_BYTES_HARD:
             raise ValueError(f"max_bytes must be in [1,{MAX_INPUT_BYTES_HARD}]")
@@ -107,8 +109,8 @@ class ReplayReader:
             size = metadata.st_size
             if size > max_bytes:
                 raise ReplayInputError(f"FSR input is {size} bytes; configured maximum is {max_bytes}")
-            reader = cls(port, limits=effective, owns_port=True)
-            if expected_sha256 is not None and reader.file_sha256 != expected_sha256:
+            reader = cls(port, limits=effective, owns_port=True, validation=validation)
+            if expected_sha256 is not None and not _artifact_verified and reader.file_sha256 != expected_sha256:
                 raise ReplayInputError("pinned FSR input digest differs from the compiled artifact digest")
             return reader
         except BaseException:
@@ -155,6 +157,7 @@ class ReplayReader:
         start_generation: int | None = None,
         start_tick: int | None = None,
         start_sim_time_s: float | None = None,
+        _ref_filter: Callable[[RecordRef], bool] | None = None,
     ) -> Iterator[OfflineRecord]:
         self._require_open()
         source_sequence = 0
@@ -167,6 +170,8 @@ class ReplayReader:
             if not self._terminal_branch.contains(ref.record_sequence):
                 continue
             source_sequence += 1
+            if _ref_filter is not None and not _ref_filter(ref):
+                continue
             yield self._projected_record(ref, source_sequence)
 
     def iter_observations(self) -> Iterator[OfflineRecord]:

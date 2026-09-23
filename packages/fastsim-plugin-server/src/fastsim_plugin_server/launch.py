@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from errno import ELOOP, ENOTDIR
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 from .contract import LaunchMaterial, ServerSettings
 from .models import MAX_UPLOAD_CONTENT_BYTES, ServerPathLaunchSource, UploadLaunchSource
@@ -73,9 +75,47 @@ class LaunchSourceStore:
             return self._prepare_upload(source)
         raise LaunchSourceError("launch_source_invalid", "the launch source kind is invalid")
 
+    def inspect(self, source: ServerPathLaunchSource | UploadLaunchSource) -> dict[str, object]:
+        """Use the same source boundary as launch, without component resolution."""
+        from fastsim.config import (
+            ConfigCompileError,
+            infer_config_format,
+            inspect_launch_profile,
+            load_config_text,
+        )
+
+        material = self.prepare(source).material
+        try:
+            assert material.config_text is not None
+            try:
+                parsed = load_config_text(
+                    material.config_text,
+                    config_format=infer_config_format(material.config_path),
+                    source="<launch configuration>",
+                )
+                profile = inspect_launch_profile(parsed.data)
+            except ConfigCompileError:
+                raise LaunchSourceError(
+                    "launch_config_invalid",
+                    "configuration could not be parsed or its runtime settings are invalid",
+                ) from None
+            return {
+                "schema": "fastsim-run-inspection/1",
+                "source_sha256": source_sha256(material),
+                "launch_profile": profile,
+                "headless": profile != "visible",
+                "model_bindings": _inspect_model_bindings(parsed.data),
+            }
+        finally:
+            self.release(material)
+
     def release(self, material: LaunchMaterial | None) -> None:
         if material is None:
             return
+        if material.result_upload is not None:
+            material.result_upload.finish()
+        if material.bound_config_path is not None:
+            material.bound_config_path.unlink(missing_ok=True)
         source_dir_fd = material.source_dir_fd
         if source_dir_fd is not None and source_dir_fd in self._source_dir_fds:
             os.close(source_dir_fd)
@@ -174,9 +214,58 @@ class LaunchSourceStore:
                 lock_path=None,
                 staging_dir=staging,
                 isolated_upload=True,
+                config_text=source.content,
             ),
             "upload",
         )
+
+
+def _inspect_model_bindings(authoring: dict[str, object]) -> list[dict[str, str]]:
+    """Expose declared model instances without resolving presets or credentials."""
+    plugins = authoring.get("plugins")
+    if not isinstance(plugins, dict):
+        return []
+    bindings = []
+    for name, instance in plugins.items():
+        if not isinstance(name, str) or not isinstance(instance, dict) or instance.get("enabled") is False:
+            continue
+        use = instance.get("use")
+        if not isinstance(use, str) or re.fullmatch(r"plugin://fastsim/model(?:@[^\s@]+)?", use) is None:
+            continue
+        config = instance.get("config")
+        endpoint = None
+        if isinstance(config, dict):
+            transport = config.get("transport")
+            transport_config = transport.get("config") if isinstance(transport, dict) else None
+            if isinstance(transport_config, dict):
+                endpoint = transport_config.get("endpoint")
+            # The standard model preset authors the endpoint as a parameter.
+            # Reading it does not expand or download the preset component.
+            if endpoint is None and isinstance(config.get("preset"), str):
+                params = config.get("params")
+                if isinstance(params, dict):
+                    endpoint = params.get("endpoint")
+        bindings.append({"name": name, "endpoint": _public_model_endpoint(endpoint)})
+    return bindings
+
+
+def _public_model_endpoint(value: object) -> str:
+    """Hide sensitive URLs rather than suggesting an unusable stripped URL."""
+    if not isinstance(value, str) or not value or any(char.isspace() for char in value):
+        return ""
+    if any(ord(char) < 32 for char in value) or "\\" in value or "${" in value:
+        return ""
+    try:
+        url = urlsplit(value)
+        if url.scheme not in {"tcp", "http", "https", "ws", "wss"} or not url.hostname:
+            return ""
+        if "@" in url.netloc or url.query or url.fragment:
+            return ""
+        # Access the port so malformed authorities also produce a blank default.
+        _ = url.port
+        return value
+    except ValueError:
+        return ""
 
 
 def _upload_filename(value: str) -> str:
@@ -278,6 +367,13 @@ def _read_regular_snapshot(root: Path, parts: tuple[str, ...], *, label: str) ->
         raise LaunchSourceError("launch_config_invalid", "the configuration must be valid UTF-8") from None
     assert source_dir_fd is not None
     return text, source_dir_fd
+
+
+def source_sha256(material: LaunchMaterial) -> str:
+    """Hash the exact admitted UTF-8 snapshot, never reread an untrusted path."""
+    if material.config_text is None:
+        raise LaunchSourceError("launch_config_invalid", "configuration snapshot is unavailable")
+    return hashlib.sha256(material.config_text.encode("utf-8")).hexdigest()
 
 
 __all__ = ("LaunchSourceError", "LaunchSourceStore", "PreparedLaunchSource")

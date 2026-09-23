@@ -110,6 +110,9 @@ async def test_nvml_aggregates_current_pid_without_double_counting_graphics_view
 def test_process_metrics_http_surface_is_server_scoped_and_idle_readable() -> None:
     api = create_http_app()
     controller = api.state.fastsim_controller
+    def missing_nvml(_name):
+        raise ModuleNotFoundError("NVML absent in this fixture")
+    controller.process_metrics._nvml._module_loader = missing_nvml
     assert controller.process_metrics.sample_count == 0
     assert controller.process_metrics.nvml_initialization_attempted is False
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-server"
-version = "0.8.4"
+version = "0.8.5"
 description = "Optional HTTP v1 interface for FastSimApplication"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -23,6 +23,9 @@ dependencies = [
 fastsim-server = "fastsim_plugin_server.cli:main"
 
 [project.optional-dependencies]
+studio = [
+  "cryptography==46.0.7",
+]
 kinematics = [
   "fastsim[kinematics]>=0.1.0a19,<0.2",
 ]

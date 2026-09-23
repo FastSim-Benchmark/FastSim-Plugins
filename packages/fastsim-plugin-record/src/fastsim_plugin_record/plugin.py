@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import inspect
+import logging
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -153,6 +154,10 @@ class RecordPlugin:
             )
             manifest_value = manifest_service.get()
             manifest = _manifest_mapping(manifest_value)
+            if config.replay_source_data and not any(
+                item.get("identity") == "plugin://fastsim/replay" for item in manifest.get("plugins", ())
+            ):
+                raise ValueError("Record replay_source_data requires the Replay plugin")
             replay_provenance = ReplayProvenanceTracker(manifest)
             self._replay_provenance = replay_provenance
             capture_plan = build_observation_capture_plan(
@@ -268,6 +273,7 @@ class RecordPlugin:
                 batching=config.batching,
                 assets=() if geometry_bundle is None else geometry_bundle.assets,
                 integrity=config.integrity,
+                replay_source_data=replay_provenance.merge_request if config.replay_source_data else None,
                 name=f"fastsim-record-writer-{self._binding.instance}",
             )
             self._config = config
@@ -383,6 +389,16 @@ class RecordPlugin:
     async def start(self) -> None:
         if not self._prepared or self._closed:
             raise PluginContractError("Record plugin must be prepared before start")
+        tracker = self._replay_provenance
+        if tracker is not None and tracker.has_replay:
+            # All producers prepare before any start. Drain their authenticated
+            # prepared event before permitting capture or Replay execution.
+            if not await _wait_predicate(lambda: tracker.prepared_seen, 5.0):
+                raise PluginContractError("Replay did not publish prepared provenance before start")
+            if self._config.replay_source_data:
+                tracker.merge_request()
+            elif tracker.source_data_enabled:
+                raise PluginContractError("Replay retained_frames requires Record replay_source_data=true")
         self._started = True
         self._failure_monitor = asyncio.create_task(
             self._monitor_capture_failure(),
@@ -469,6 +485,14 @@ class RecordPlugin:
                 )
                 self._stop_stage = "complete"
             except asyncio.CancelledError:
+                # The host hook deadline cancels this coroutine before the
+                # ordinary failure path can report its causal stage. Capture
+                # the bounded worker state before cancellation changes it.
+                logging.getLogger(__name__).error(
+                    "Record stop cancelled: stop_stage=%s worker=%s",
+                    self._stop_stage,
+                    None if self._worker is None else self._worker.diagnostics(),
+                )
                 self._cancel_pipeline()
                 raise
             except Exception as error:
@@ -690,6 +714,13 @@ class RecordPlugin:
                 raise TimeoutError("Record source pump did not stop within finalizer budget")
 
     async def _finalize_failed(self, finalizer: Any, error: BaseException, deadline: float) -> None:
+        worker_state = None if self._worker is None else self._worker.diagnostics()
+        logging.getLogger(__name__).error(
+            "Record finalization failed: error_type=%s message=%s stop_stage=%s worker_failure_stage=%s",
+            type(error).__name__, (str(error) or type(error).__name__)[:1024], self._stop_stage,
+            None if worker_state is None else worker_state.get("failure_stage"),
+            exc_info=(type(error), error, error.__traceback__),
+        )
         if self._capture_failure() is None:
             self._failures.fail(error, stage=f"plugin.stop.{self._stop_stage}")
         for pump in self._pumps:

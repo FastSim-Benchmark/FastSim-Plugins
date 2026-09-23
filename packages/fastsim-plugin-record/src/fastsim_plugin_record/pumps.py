@@ -130,14 +130,27 @@ class ReplayProvenanceTracker:
             and type(item.get("instance")) is str
         )
         self._value: Mapping[str, str] | None = None
+        self._merge_request: dict[str, Any] | None = None
+        self._prepared_seen = False
+        self._frame_maps: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
     def observe(self, value: object) -> None:
-        if getattr(value, "local_topic", None) != "prepared":
+        topic = getattr(value, "local_topic", None)
+        if topic not in {"prepared", "frame_applied"}:
             return
         if getattr(value, "publisher_instance", None) not in self._instances:
             return
         payload = getattr(value, "payload", None)
+        if topic == "frame_applied":
+            if not isinstance(payload, Mapping) or payload.get("schema") != "fastsim-replay-frame-map/1":
+                raise RuntimeError("invalid Replay frame mapping")
+            with self._lock:
+                if self._merge_request is not None:
+                    self._frame_maps.append(dict(payload))
+            return
+        with self._lock:
+            self._prepared_seen = True
         if not isinstance(payload, Mapping) or payload.get("schema") != "fastsim-replay-provenance/1":
             return
         mode = payload.get("mode")
@@ -155,6 +168,28 @@ class ReplayProvenanceTracker:
             if self._value is not None and self._value != selected:
                 raise RuntimeError("Replay source provenance changed within one recording")
             self._value = selected
+            if payload.get("source_data") == "retained_frames":
+                self._merge_request = dict(payload)
+
+    @property
+    def prepared_seen(self):
+        with self._lock:
+            return self._prepared_seen
+
+    @property
+    def has_replay(self):
+        return bool(self._instances)
+
+    @property
+    def source_data_enabled(self):
+        with self._lock:
+            return self._merge_request is not None
+
+    def merge_request(self):
+        with self._lock:
+            if self._merge_request is None:
+                raise RuntimeError("Record replay_source_data requires Replay render.source_data=retained_frames")
+            return dict(self._merge_request), list(self._frame_maps)
 
     @property
     def value(self) -> Mapping[str, str] | None:

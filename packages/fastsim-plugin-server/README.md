@@ -131,6 +131,38 @@ scene, frame, and planning-geometry services for that Run only. When omitted,
 the request inherits the Server's `--planning-reads` default; without that flag,
 ordinary camera and control Runs stay lightweight.
 
+Data connections are launch parameters; they do not belong in the scenario YAML.
+With the optional `fastsim-assets` client installed, the launcher can obtain the
+service defaults and one scoped job credential:
+
+```python
+from fastsim_assets_client.client import create_run_binding
+
+binding = create_run_binding("192.168.0.36:8003", results_prefix="experiments/day1")
+request = {
+    "schema": "fastsim-run-launch/1",
+    "source": {"kind": "server_path", "root": "examples", "config": "run.yaml"},
+    "target_state": "running",
+    "data_binding": {key: value for key, value in binding.items() if key != "write_prefix"},
+}
+```
+
+Send this request to the authenticated launch endpoint. Save the data-service
+credential once with `fastsim-assets login ADDRESS`; do not log `request` because
+it contains the short-lived job credential. Native CLI uses the same binding with
+`fastsim run run.yaml --data-service ADDRESS --results-prefix experiments/day1`.
+The service resolves its default input and output roots, and stores this job's
+results below `results/experiments/day1/<job_id>/`. Each launch gets a new job ID.
+Studio sends the same binding from its connection and results-directory controls.
+
+The Server checks the job identity and authorized output prefix before preparing
+assets. `FASTSIM_DATA_SERVICES` is an optional comma-separated endpoint restriction;
+leaving it unset does not require maintaining an address list. Authentication and
+scoped job authorization still apply. File bodies transfer directly to native
+storage, bypassing the metadata API and Studio. Without a data binding, an optional
+top-level `results_prefix` groups local outputs inside the isolated launch output
+directory. Omitting both preserves ordinary local component and URI resolution.
+
 Uploaded input is one isolated configuration document. Installed component
 packages are available, but local companion files, ancestor project discovery,
 and uploaded lock files are intentionally unavailable. Dynamic server-path
@@ -243,6 +275,7 @@ client does not cancel it. Use
 | `GET /api/v1` | API version, links, hard limits, and binary media types |
 | `GET /api/v1/capabilities` | Authority-aware and launch-aware feature declaration |
 | `GET /api/v1/metrics/process` | Demand-sampled CPU, RSS, and optional NVML memory for this Server process |
+| `GET /api/v1/metrics/performance` | Optional simulation API timings and demand-leased Server/media timings |
 | `GET /api/v1/launch` | Run-slot state, generation, source roots, formats, and upload limit |
 | `GET /api/v1/openapi.json` | Authenticated OpenAPI document |
 | `GET /api/v1/docs` | Authenticated interactive API reference |
@@ -282,6 +315,80 @@ than 5. Sampling is strictly demand-driven: with no endpoint read and no active
 `metrics` subscription, the Server creates no metrics task, reads no process
 filesystem counters, and does not import or initialize NVML. Closing the last
 subscription cancels its sampler.
+
+### Simulation and media performance
+
+Authenticated `GET /api/v1/metrics/performance` returns `fastsim-performance/1`.
+Discovery exposes `performance_metrics`; `features.performance_metrics` is true.
+The existing process document and realtime `metrics` channel are unchanged.
+
+`simulation` projects only the optional public `FastSimApplication.performance()`
+snapshot. Cold/closed Runs, older Core versions, query timeouts and unavailable
+providers are explicit; this read never opens a Run or captures another camera.
+An unsupported provider can still supply genuine Core adapter/camera counters.
+The default GET is a pure read: it never enables or renews observation. Only
+`GET /api/v1/metrics/performance?observe=true` explicitly registers/renews one
+`observe_performance(observer_id, lease_seconds=5)` lease for this Server before
+reading the snapshot. Both blocks expose `enabled`; simulation uses `null` when a
+failed or unsupported read cannot determine the state.
+An older Core without both observation and stop APIs is unavailable and does not
+activate Server or encoder instrumentation. Disabled Core snapshots report
+`performance_observation_inactive`, never fabricated samples.
+Supported simulation counters with a legitimate zero count/total are preserved;
+they are distinct from an absent, unsupported counter.
+
+`server` contains an `epoch`, scope `all_server_clients`, and non-destructive
+`counters` with `name`, successful `count`, and cumulative `total_ms`. Failed calls
+are excluded from successful samples and counted in the separate `errors` list.
+No samples means an absent counter, not a fabricated zero-duration sample.
+
+| Counter | Measured API boundary |
+| --- | --- |
+| `video_frame_prepare` | RGB copy and explicit resize/reformat, after frame waiting |
+| `webrtc_encode` | Actual PyAV codec encode call, including its conversion/init work |
+| `webrtc_reformat` | Explicit VP8 pre-encode reformat, outside the codec call |
+| `camera_metadata_serialize` | Camera data-channel JSON encoding |
+| `camera_metadata_send` | Metadata channel enqueue call, not network delivery |
+| `realtime_serialize` | Canonical/replay/session JSON encodings, each actual invocation |
+| `realtime_send` | Awaited WebSocket transport handoff, including backpressure |
+| `http_serialize` | HTTP JSON response construction |
+| `http_request` | Admitted HTTP handling, including body/Core/transport waits |
+
+These are elapsed API times, **not CPU or GPU kernel times**. Parent and child
+durations overlap: do not add them into a total. Compute mean stage milliseconds
+as `delta(total_ms) / delta(count)`, restarting the baseline on an epoch change;
+with no new successful calls the mean is unavailable. Timing all clients does not
+attribute shared camera or simulation work exclusively to one Playground.
+
+`process_cpu_ms_total` and `sampled_monotonic_ms` provide an independent cumulative
+Server-process CPU scope. Their delta ratio, multiplied by 1000, gives CPU
+milliseconds per wall second, including native WebRTC encoder threads. It can
+exceed 1000, excludes the simulator worker/browser, and must not be added to stage
+wall times or described as single-client overhead.
+Both fields are `null` when observation is inactive; no CPU/monotonic timing clock
+is sampled in that state.
+
+Each `observe=true` performance read renews a five-second observation lease.
+Ordinary GETs neither renew nor revoke another client's lease. Without demand,
+there are no observation timers, codec observers or monitoring tool IDs. Disabled
+hot paths only check whether the collector is active: no timing-clock calls,
+timing locks, tokens or context managers. Lease
+expiry detaches the observer; resumed demand starts a new counter epoch. Poll at
+most once per second per visible client. Server shutdown releases all resources.
+Every HTTP renewal also renews Core's deadline (not a worker message). Last expiry,
+Run reset/stop/close and replacement revoke the Core ID explicitly; Core's own
+expiry is an independent fail-safe. Other Core consumers retain their own IDs.
+Observed public Run/generation/timing-epoch changes also fence stage histories and
+discard in-flight old-epoch samples; the process CPU total remains cumulative.
+
+Encoding uses only CPython 3.12 code-local `sys.monitoring` call/return events for
+PyAV calls in aiortc H264/VP8 encoders. It does not patch dependencies or change
+frame pacing, codec selection, RTP, or executor behavior. Python 3.11, missing or
+incompatible optional modules, and occupied monitoring tool IDs yield
+`server.encoder.available=false` with a stable reason; video continues normally.
+It is tested against aiortc 1.15.0/PyAV 17.1.0. The encode measurement excludes
+executor queueing, RTP packetization and network transit; it does not claim pure
+native-thread CPU, GPU duration, or sensor-to-screen latency.
 
 ### Applied-control realtime stream
 
@@ -551,8 +658,9 @@ curl -sS "$BASE/api/v1/deformables/deformables.cloth/nodes?timeout_s=5" -o cloth
 
 ## Remote listener security
 
-Loopback is the default. A non-loopback bind requires both TLS and a bearer
-token of 32 to 4096 RFC 6750 `b64token` characters stored in a regular file readable
+Loopback is the default. A non-loopback bind requires TLS and either pinned Studio
+grant trust (described below) or a bearer token. Personal/CLI bearer tokens have
+32 to 4096 RFC 6750 `b64token` characters stored in a regular file readable
 only by its owner. The accepted token body is ASCII letters, digits, `-._~+/`,
 with optional `=` padding only at the end; Unicode and control characters are
 rejected. The TLS private key must also be a non-symlink regular file
@@ -705,3 +813,162 @@ upload, arbitrary Python execution, backend-native handles, semantic actions
 such as pick/place, and unbounded streaming subscriptions. Those
 responsibilities belong to trusted Run roots, FastSim plugins, or a separate
 trusted control plane.
+
+## Studio grants and direct browser access
+
+Install `fastsim-plugin-server[studio]` to verify short-lived Ed25519 grants using
+locally configured public keys. The existing personal/CLI bearer remains available;
+it is never needed by ordinary Studio team members. Studio signs `service.use`
+grants only after checking current membership and the selected service ACL.
+This scope authorizes the service's complete runtime API, including controls and
+Run artifacts. Registration modification and ACL administration stay in Studio.
+
+Export a trust file from the service registration and configure it locally:
+
+```json
+{
+  "schema": "fastsim-studio-trust/1",
+  "issuer": "https://studio.example",
+  "workspace_id": "workspace-id",
+  "service_id": "service-id",
+  "keys": [{"kid": "key-id", "public_key": "base64url-raw-32-byte-Ed25519-public-key"}]
+}
+```
+
+The issuer must be a canonical Studio origin. Public keys are raw 32-byte Ed25519
+keys encoded as unpadded base64url. Configure 1–4 unique key IDs to permit planned
+rotation. Trust comes from this explicit local file, never a request header,
+remote JWKS, authorization introspection or a cloud heartbeat. In Python use
+`StudioGrantTrust` and `ServerSettings(studio_grant_trust=...)`.
+
+```bash
+fastsim-server --host 0.0.0.0 --port 8000 \
+  --trusted-host simulation.lan \
+  --browser-origin https://studio.example \
+  --studio-trust-file /srv/fastsim/studio-trust.json \
+  --tls-cert-file /srv/fastsim/server.crt \
+  --tls-key-file /srv/fastsim/server.key
+```
+
+The browser calls the service directly with `Authorization: Bearer <grant>` and
+`X-FastSim-Client-Id: <UUID>`, plus its exact allowed Origin and normal Fetch Metadata.
+Grant `aud` matches the service ID, `workspace_id` matches the configured workspace,
+and `iss` matches the configured Studio origin. Header algorithm/type/key are fixed
+to `EdDSA`, `fastsim-studio-access+jwt`, and a pinned `kid`. Integer `iat`, `nbf`, `exp`
+limit each grant to 120 seconds; future-clock tolerance is at most five seconds and
+there is no grace after expiry. Keep issuer and service clocks synchronized.
+
+Direct realtime ticket requests also bind their body `client_id` to the grant.
+Tickets remain one-use and live at most 30 seconds. Fresh verified REST calls renew
+the same issuer/user/workspace/service/client/origin binding locally. Before expiry,
+the browser obtains a fresh Studio grant and calls direct `GET /health/live` with it;
+the current WebSocket and WebRTC peer remain intact. Old grants cannot lengthen the
+binding. Bindings are capped at 4096, expired unused entries are culled, and active
+HTTP/WS references retain their binding until cleanup.
+
+If renewal fails, expiry closes realtime and its media peer and stops further
+download bytes. An interrupted artifact download is incomplete and may be resumed
+with a fresh grant and Range request. Already accepted simulation operations retain
+their normal lifecycle. Revocation is bounded by the token lifetime (up to roughly
+125 seconds with the allowed issuer clock lead), not instantaneous while offline.
+
+Health, host metrics, REST, WebSocket, signaling, video, and files all travel directly
+between browser and service. Service WebRTC uses an empty ICE-server list; Studio
+grant sessions reject TURN relay candidates in both SDP and trickle signaling.
+Direct host/server-reflexive candidates, including globally addressed hosts, remain
+allowed. No public proxy, TURN or fallback is part of this transport. Browser-valid
+local HTTPS/WSS, LAN routing and exact CORS are deployment prerequisites.
+
+## OS-visible host metrics
+
+`GET /api/v1/host/metrics` returns `fastsim-host-metrics/1` under the same authentication
+as the runtime API. It requires no prepared Run. This is separate from existing
+`/api/v1/metrics/process`: `scope: "os_visible"` describes Linux `/proc` aggregate CPU
+and RAM, plus NVIDIA devices visible to `nvidia-smi`, not just this Server process.
+Container `/proc` can show host values; these are not cgroup quotas. GPU visibility,
+MIG and driver permissions may differ from the physical machine inventory.
+
+The DTO has `sampled_at`, `cpu: {model, utilization_percent}`, `memory:
+{used_bytes, total_bytes}`, `gpus: [{id, model, memory_used_bytes, memory_total_bytes}]`,
+`availability: {cpu, memory, gpu}` and `limitations`. Availability values are
+`available` or `unavailable`; absent counters are null with explanatory limitations,
+not invented zeros. RAM used means `MemTotal - MemAvailable`. GPU memory is converted
+from reported MiB into bytes; non-NVIDIA devices are not enumerated.
+
+Sampling runs only on demand with a one-second cache and one in-flight sample.
+CPU utilization uses two aggregate counter reads 100 ms apart off the event loop.
+The optional `nvidia-smi` command has a one-second timeout and 64 KiB output bound;
+timeout, excess output and request cancellation kill and reap it. No GPU telemetry
+Python dependency, simulation tick hook, persistent polling task or cloud telemetry
+connection is added.
+
+## Installed service components
+
+`GET /api/v1/service/installation` returns `fastsim-service-installation/1` using
+the same direct bearer/Studio authentication and CORS as the other service APIs.
+No Run needs to be loaded or prepared. `scope: "python_environment"` describes
+the Python environment of this Server process. `components` contains FastSim and
+UniRoboSim distribution versions; `plugins` and `backends` contain installed
+`{name, distribution, version, discovery}` rows. The response also includes
+`sampled_at`, `truncated`, and explanatory `limitations`.
+
+Plugins are discovered from actual `fastsim.plugins` entry points, and UniRoboSim
+backends from the actual `unirobosim.backends` group, including third-party
+distribution names. No entry point is loaded and no provider module is imported.
+Auxiliary `fastsim-plugin-*` distributions without a usable runtime entry point
+(for example Server, MCP and TUI) are included with `discovery: "distribution_name"`;
+actual entry-point rows use `discovery: "entry_point"`. Identical rows are deduplicated.
+Converters and unrelated Python packages are not presented as simulation backends.
+
+Installed versions do not prove that a component is currently loaded, compatible
+or runnable. Unavailable or conflicting core versions are null; invalid package
+records cannot prevent other records from being returned. Names and versions have
+a 128-character bound and a safe character set. The API returns no installation
+paths, environment variables, entry-point code paths, tokens or whole pip inventory.
+
+Reads happen in a worker thread on demand, with a 300-second complete-inventory
+cache and one shared in-flight scan. An expired complete response is served while
+refresh runs in the background. If refresh is incomplete, the last complete
+response is retained with `freshness.state: "stale"`, refresh diagnostics and its
+original `sampled_at`; another demand refresh is eligible after 30 seconds.
+`GET /api/v1/service/installation?refresh=true` explicitly invalidates old capabilities
+and any in-flight snapshot before sampling the changed environment. During that
+refresh there may be a temporary incomplete response; obsolete capabilities are
+never restored by an earlier worker. A successful fresh scan reflects removed or
+newly installed entry points. Restarting the service also clears the cache. Scanning stops after 2048 distributions, 256 entry points per
+distribution or a 1.5-second scan budget; at most 128 plugin and 128 backend rows
+are retained. A two-second response deadline returns an explicit incomplete result.
+A blocked filesystem read cannot safely be killed inside Python, so that one scan
+remains shared until it finishes; timeouts and cancelled requests cannot create
+additional concurrent scans. There is no recurring worker, asset-tree traversal,
+simulation tick hook, dependency installation or plugin/backend initialization.
+
+### Model service launch bindings
+
+Keep model observations, actions and inference policy in the Run YAML. Bind deployments when starting the Server or launching a Run:
+
+```bash
+fastsim-server --launch-root demo=/opt/tasks --media-mode snapshot \
+  --model-service navigation=http://navigation:9000 \
+  --model-service grasp=http://grasp:9000 \
+  --model-token-env grasp=GRASP_MODEL_TOKEN
+```
+
+These bindings apply to an optional positional initial configuration and serve as defaults for later launches. The token variable must exist in the **Server process environment**; send an environment variable name, never a token value. The official SDK bridge resolves it when connecting.
+
+A `POST /api/v1/run/launch` request may include:
+
+```json
+{
+  "schema": "fastsim-run-launch/1",
+  "source": {"kind": "server_path", "root": "demo", "config": "run.yaml"},
+  "model_services": {
+    "grasp": {"endpoint": "http://alternate-grasp:9000", "token_env": "GRASP_MODEL_TOKEN"}
+  },
+  "target_state": "running"
+}
+```
+
+Use the usual `Idempotency-Key` request header. Binding names are model plugin instance names under `plugins`. An address string is also accepted. Request bindings replace server defaults for the same name; other named defaults remain. A single unnamed CLI address uses `*` and requires exactly one enabled official model plugin. Do not mix unnamed and named bindings across defaults and requests.
+
+The shared Core compiler applies explicit bindings over existing `transport.config.endpoint` before producing the execution plan. Existing YAML endpoints continue working when no override is supplied. Source files are unchanged. Unsupported transports, missing or unknown model instances and invalid addresses fail explicitly. Immutable locked configurations reject launch overrides. Model service addresses with credentials, query strings or fragments are rejected; HTTP validation responses do not echo them. This interface does not implement multi-model task orchestration.

@@ -20,6 +20,12 @@ class RenderExecutionConfig:
     max_frames: int
     max_bytes: int
     completion_timeout_s: float
+    control_only: bool = False
+    component_overrides: tuple[tuple[str, str], ...] = ()
+    source_data: str = "none"
+    timeline: str = "source"
+    enable_global_illumination: bool = True
+    enable_ambient_occlusion: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,15 +49,56 @@ class ReplayConfig:
         source = _section(value, "source", {"sha256", "uri"})
         timing = _section(value, "timing", {"mode", "speed"})
         execution = _section(value, "execution", {"chunk_timeout_s", "max_in_flight", "mode"})
-        render = _section(value, "render", {"completion_timeout_s", "max_bytes", "max_frames"})
+        render = value.get("render")
+        render_fields = {"completion_timeout_s", "max_bytes", "max_frames"}
+        if not isinstance(render, Mapping) or not render_fields <= render.keys() <= render_fields | {
+            "control_only",
+            "component_overrides",
+            "source_data",
+            "timeline",
+            "enable_global_illumination",
+            "enable_ambient_occlusion",
+        }:
+            raise ValueError("Replay config.render has invalid fields")
+        source_data = render.get("source_data", "none")
+        if source_data not in {"none", "retained_frames"} or (source_data != "none" and mode != "render"):
+            raise ValueError("Replay render.source_data must be none or retained_frames in render mode")
+        timeline = render.get("timeline", "source")
+        if timeline not in {"source", "compact"} or (timeline == "compact" and source_data != "retained_frames"):
+            raise ValueError("Replay render.timeline compact requires retained_frames source_data")
+        quality = {}
+        for name in ("enable_global_illumination", "enable_ambient_occlusion"):
+            quality[name] = render.get(name, True)
+            if type(quality[name]) is not bool:
+                raise ValueError(f"Replay render.{name} must be a boolean")
+        control_only = render.get("control_only", False)
+        if type(control_only) is not bool:
+            raise ValueError("Replay render.control_only must be a boolean")
+        if control_only and mode != "render":
+            raise ValueError("Replay render.control_only requires mode render")
+        overrides = render.get("component_overrides", ())
+        if not isinstance(overrides, (list, tuple)) or len(overrides) > 1:
+            raise ValueError("Replay render.component_overrides permits at most one robot manifest pair")
+        pairs = []
+        for pair in overrides:
+            if not isinstance(pair, Mapping) or set(pair) != {"source_sha256", "target_sha256"}:
+                raise ValueError("Replay render.component_overrides requires source_sha256/target_sha256")
+            values = (pair["source_sha256"], pair["target_sha256"])
+            if any(type(v) is not str or len(v) != 64 or any(c not in "0123456789abcdef" for c in v) for v in values):
+                raise ValueError("Replay render.component_overrides requires lowercase SHA-256 values")
+            pairs.append(values)
+        if pairs and mode != "render":
+            raise ValueError("Replay render.component_overrides requires mode render")
         input_config = _section(value, "input", {"max_bytes"})
         uri = source["uri"]
         sha256 = source["sha256"]
         input_max_bytes = _exact_int(input_config["max_bytes"], "input.max_bytes", 1, MAX_INPUT_BYTES_HARD)
         if uri != f"artifact://{ARTIFACT_ID}":
             raise ValueError("compiled Replay source.uri must be artifact://recording")
-        if type(sha256) is not str or len(sha256) != 64 or any(
-            character not in "0123456789abcdef" for character in sha256
+        if (
+            type(sha256) is not str
+            or len(sha256) != 64
+            or any(character not in "0123456789abcdef" for character in sha256)
         ):
             raise ValueError("Replay source.sha256 must be a lowercase SHA-256")
         replay_execution = ReplayExecutionConfig(
@@ -65,14 +112,18 @@ class ReplayConfig:
             ),
             max_in_flight=cast(int, execution["max_in_flight"]),
         )
-        if mode == "render" and (
-            replay_execution.timing_mode != "as_fast_as_valid" or replay_execution.speed != 1.0
-        ):
+        if mode == "render" and (replay_execution.timing_mode != "as_fast_as_valid" or replay_execution.speed != 1.0):
             raise ValueError(
                 "Replay mode render requires timing.mode=as_fast_as_valid and speed=1.0; "
                 "recorded timing applies only to mode resimulate"
             )
         render_execution = RenderExecutionConfig(
+            control_only=control_only,
+            component_overrides=tuple(pairs),
+            source_data=source_data,
+            timeline=timeline,
+            enable_global_illumination=quality["enable_global_illumination"],
+            enable_ambient_occlusion=quality["enable_ambient_occlusion"],
             max_frames=_exact_int(render["max_frames"], "render.max_frames", 1, MAX_RENDER_FRAMES_HARD),
             max_bytes=_exact_int(render["max_bytes"], "render.max_bytes", 1, MAX_RENDER_STATE_BYTES_HARD),
             completion_timeout_s=_positive_finite(

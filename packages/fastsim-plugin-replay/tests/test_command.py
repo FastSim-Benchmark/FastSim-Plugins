@@ -854,27 +854,19 @@ def test_config_rejects_invalid_max_in_flight(tmp_path: Path, bad: object) -> No
         _parse_config(binding.config)
 
 
-@pytest.mark.asyncio
-async def test_post_resolve_path_substitution_is_detected_before_control(tmp_path: Path) -> None:
+def test_unverified_offline_path_substitution_is_detected(tmp_path: Path) -> None:
+    from fastsim_plugin_replay.offline import ReplayReader
+    import hashlib
+
     source = write_recording(tmp_path / "source.fsr")
+    expected = hashlib.sha256(source.read_bytes()).hexdigest()
     replacement = write_recording(tmp_path / "replacement.fsr")
-    # Make the second valid FSR different while retaining the same simulation contract.
-    replacement_data = replacement.read_bytes()
-    assert replacement_data != source.read_bytes()
-
-    class SwappingArtifact(FakeArtifact):
-        async def resolve(self, artifact_id: str):
-            resolved = await super().resolve(artifact_id)
-            replacement.replace(self.path)
-            return resolved
-
-    binding = replay_binding(source)
-    artifact = SwappingArtifact(source)
-    control = FakeControl(FakeSession([]))
-    context, _, _ = runtime_context(source, binding, control, artifact=artifact)
+    assert replacement.read_bytes() != source.read_bytes()
+    replacement.replace(source)
+    # Offline inputs remain independently verified. Runtime inputs are already
+    # pinned by artifact admission and intentionally avoid a second full scan.
     with pytest.raises(ReplayInputError, match="pinned FSR input digest"):
-        await ReplayPlugin(binding).prepare(context)
-    assert control.open_calls == 0
+        ReplayReader.open(source, expected_sha256=expected)
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,8 @@ import secrets
 import time
 from dataclasses import dataclass
 
+from .studio_auth import StudioGrantBinding
+
 
 class TicketError(RuntimeError):
     """A ticket is malformed, expired, reused, or bound to another session."""
@@ -19,6 +21,7 @@ class TicketPrincipal:
     origin: str
     protocol: str
     principal: str
+    studio_binding: StudioGrantBinding | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +62,10 @@ class RealtimeTicketStore:
             if len(self._records) >= self._capacity:
                 oldest = min(self._records, key=lambda item: self._records[item].expires_at)
                 self._records.pop(oldest, None)
-            self._records[digest] = _TicketRecord(value=value, expires_at=now + self._ttl_s)
+            deadline = now + self._ttl_s
+            if value.studio_binding is not None:
+                deadline = min(deadline, value.studio_binding.deadline)
+            self._records[digest] = _TicketRecord(value=value, expires_at=deadline)
         return token
 
     async def consume(self, token: object, *, origin: str, protocol: str) -> TicketPrincipal:
@@ -72,6 +78,8 @@ class RealtimeTicketStore:
             record = self._records.pop(digest, None)
         if record is None or record.expires_at < now:
             raise TicketError("the realtime ticket is invalid, expired, or already used")
+        if record.value.studio_binding is not None and record.value.studio_binding.expired:
+            raise TicketError("Studio authorization has expired")
         if not secrets.compare_digest(record.value.origin, origin):
             raise TicketError("the realtime ticket Origin binding does not match")
         if not secrets.compare_digest(record.value.protocol, protocol):

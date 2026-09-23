@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import json
+import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -21,6 +23,7 @@ from fastsim_recording_format import (
     FSRWriter,
     GapRecord,
 )
+from fastsim_recording_format.finalization import read_finalization
 
 from .codecs import encode_portable_json
 from .config import BatchingConfig
@@ -73,6 +76,7 @@ class RecordWorker:
         assets: Sequence[EmbeddedAsset] = (),
         integrity: str = "structural",
         name: str = "fastsim-record-writer",
+        replay_source_data: Any = None,
     ) -> None:
         if not lanes:
             raise ValueError("RecordWorker requires at least one lane")
@@ -87,6 +91,7 @@ class RecordWorker:
             if stream.stream_id in stream_map:
                 raise ValueError(f"duplicate Record stream {stream.stream_id!r}")
             stream_map[stream.stream_id] = stream
+        self._replay_source_data = replay_source_data
         self._lease = lease
         self._lanes = tuple(lanes)
         self._streams = MappingProxyType(stream_map)
@@ -114,6 +119,8 @@ class RecordWorker:
         self._failure: WorkerFailure | None = None
         self._summary: WriterSummary | None = None
         self._validation_receipt: RunOutputValidationReceipt | None = None
+        self._mission_completion: dict[str, Any] | None = None
+        self._final_completion: dict[str, Any] | None = None
         self._record_count = 0
         self._gap_count = 0
         self._batch_count = 0
@@ -214,10 +221,14 @@ class RecordWorker:
     def _run(self) -> None:
         write_closed = False
         writer: FSRWriter | None = None
+        replay_spool = None
         try:
             self._set_stage("lease_handoff")
             self._lease.handoff_to_worker(threading.get_ident())
-            port = CoalescingAppendOnlyLeasePort(self._lease)
+            output_port = CoalescingAppendOnlyLeasePort(self._lease)
+            if self._replay_source_data is not None:
+                replay_spool = tempfile.TemporaryFile(mode="w+b")
+            port = output_port if replay_spool is None else replay_spool
             writer = FSRWriter(port, integrity=self._integrity)
             self._set_stage("writer_initialize")
             self._initialize_writer(writer)
@@ -228,12 +239,47 @@ class RecordWorker:
             degraded = self._gap_count > 0 or any(lane.metrics().degraded for lane in self._lanes)
             self._set_stage("finalize_write")
             finalize_started = time.monotonic_ns()
+            self._final_completion = _thaw_portable(completion)
+            self._final_completion["recorder_finalization"] = {
+                "schema": "fastsim-recorder-finalization/1",
+                "run_id": self._manifest.get("run_id"),
+                "mission_completion": self._mission_completion,
+            }
             writer.finalize(
-                completion=_thaw_portable(completion),
+                completion=self._final_completion,
                 last_record_sequence=cut,
                 primary_integrity="degraded" if degraded else "complete",
                 command_replayable=self._critical_streams_complete(),
             )
+            if replay_spool is not None:
+                from .source_merge import merge_retained_source
+                from .merge_index import MergeIndexReader
+                request, frames = self._replay_source_data()
+                source_path = request.get("source_local_path")
+                if not isinstance(source_path, str) or not source_path:
+                    raise RuntimeError("Replay did not provide its resolved source artifact")
+                with open(source_path, "rb") as source_port:
+                    self._set_stage("source_index")
+                    source_reader = MergeIndexReader(source_port)
+                    self._set_stage("replay_index")
+                    replay_reader = MergeIndexReader(replay_spool)
+                    self._set_stage("source_merge")
+                    merged = merge_retained_source(
+                        source_reader, replay_reader, output_port,
+                        source_sha256=request["source_fsr_sha256"], frames=frames,
+                        integrity=self._integrity, cancelled=lambda: self._cancelled,
+                        timeline=request.get("timeline", "source"),
+                    )
+                self._manifest = _freeze_manifest(merged["manifest"])
+                self._final_completion = merged["completion"]
+                self._record_count = merged["record_count"]
+                self._gap_count = merged["gap_count"]
+                self._payload_bytes = merged["payload_bytes"]
+                cut = merged["last_record_sequence"]
+                degraded = False
+                # merge_retained_source finalizes FSRWriter, which drains and
+                # flushes output_port. No writes follow: another flush would
+                # repeat the lease durability barrier on the shared filesystem.
             self._lease.close()
             self._finalize_write_elapsed_s = (time.monotonic_ns() - finalize_started) / 1_000_000_000
             write_closed = True
@@ -252,8 +298,10 @@ class RecordWorker:
             validation_started = time.monotonic_ns()
             try:
                 readback_port = BoundedReadbackLeasePort(readback)
-                reader = FSRReader(readback_port)
-                receipt = self._verify_readback(reader)
+                if self._integrity == "structural":
+                    receipt = self._verify_finalization(read_finalization(readback_port))
+                else:
+                    receipt = self._verify_readback(FSRReader(readback_port))
                 with self._lock:
                     self._validation_receipt = receipt
             finally:
@@ -280,6 +328,8 @@ class RecordWorker:
         finally:
             if writer is not None:
                 writer.close()
+            if replay_spool is not None:
+                replay_spool.close()
 
     def _initialize_writer(self, writer: FSRWriter) -> None:
         writer.write_manifest(_thaw_portable(self._manifest))
@@ -454,18 +504,14 @@ class RecordWorker:
             raise TypeError(f"encoder for {candidate.stream_id!r} returned a mutable memoryview")
         payload_size = len(payload) if isinstance(payload, bytes) else payload.nbytes
         encoded_limit = (
-            candidate.estimated_size_bytes
-            if spec.max_encoded_size_bytes is None
-            else spec.max_encoded_size_bytes
+            candidate.estimated_size_bytes if spec.max_encoded_size_bytes is None else spec.max_encoded_size_bytes
         )
         if payload_size > encoded_limit:
             if spec.max_encoded_size_bytes is None:
                 raise RuntimeError(
                     f"encoded payload for {candidate.stream_id!r} exceeded its admitted conservative byte bound"
                 )
-            raise RuntimeError(
-                f"encoded payload for {candidate.stream_id!r} exceeded its declared encoded byte limit"
-            )
+            raise RuntimeError(f"encoded payload for {candidate.stream_id!r} exceeded its declared encoded byte limit")
         return _PreparedCandidate(candidate=candidate, payload=payload, payload_size=payload_size)
 
     def _write_prepared(self, writer: FSRWriter, prepared: _PreparedCandidate) -> None:
@@ -486,6 +532,22 @@ class RecordWorker:
             attributes=_thaw_portable(candidate.attributes),
             payload=payload,
         )
+        if candidate.stream_id == "run.lifecycle" and candidate.attributes.get("event_kind") == "completion_requested":
+            event = json.loads(bytes(payload))
+            details = event.get("details") if isinstance(event, dict) else None
+            if isinstance(details, dict) and str(details.get("reason_code", "")).startswith("MISSION_"):
+                run_id = event.get("run_id")
+                self._mission_completion = {
+                    **{
+                        key: details.get(key)
+                        for key in ("outcome", "reason_code", "requester_instance", "request_id", "completion_sequence")
+                    },
+                    "run_id": run_id,
+                    "run_id_verified": isinstance(run_id, str)
+                    and bool(run_id)
+                    and run_id == self._manifest.get("run_id"),
+                    "record_sequence": candidate.record_sequence,
+                }
         self._record_count += 1
         self._payload_bytes += prepared.payload_size
 
@@ -546,6 +608,31 @@ class RecordWorker:
             self._wake.wait(0.05)
             self._wake.clear()
 
+    def _verify_finalization(self, evidence: Mapping[str, Any]) -> RunOutputValidationReceipt:
+        summary = self.summary
+        if summary is None:
+            raise RuntimeError("Record writer summary is unavailable")
+        footer = evidence["footer"]
+        if (
+            footer["semantic_cut"]["last_record_sequence"] != summary.last_record_sequence
+            or footer["primary_integrity"] != summary.primary_integrity
+            or footer["command_replayable"] != summary.command_replayable
+            or footer["data_record_count"] != summary.record_count
+            or footer["gap_count"] != summary.gap_count
+            or footer["integrity_profile"] != summary.integrity_profile
+            or footer["completion"] != self._final_completion
+            or evidence["file_size"] != self._lease.bytes_written
+        ):
+            raise RuntimeError("Record readback footer differs from the writer summary")
+        return RunOutputValidationReceipt(
+            validator_schema="fastsim-fsr-validation/1",
+            validation_profile="writer-finalization-footer",
+            validated_bytes=evidence["file_size"],
+            integrity="structural",
+            content_sha256=None,
+            footer_identity=evidence["footer_identity"],
+        )
+
     def _verify_readback(
         self,
         reader: FSRReader,
@@ -595,7 +682,7 @@ class RecordWorker:
 
     def _critical_streams_complete(self) -> bool:
         # FSRWriter rejects every gap targeting a required stream before finalization.
-        return True
+        return self._replay_source_data is None
 
     def _raise_lane_failure(self) -> None:
         for lane in self._lanes:

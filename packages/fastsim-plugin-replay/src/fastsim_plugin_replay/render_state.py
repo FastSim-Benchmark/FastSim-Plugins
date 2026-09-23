@@ -6,7 +6,7 @@ import importlib
 import math
 from collections.abc import Mapping
 
-from fastsim_recording_format import FSRRenderStateFrame
+from fastsim_recording_format import FSRRenderStateFrame, RecordRef
 
 from ._contract import (
     RENDER_STATE_AUDIT_SCHEMA_ID,
@@ -17,6 +17,7 @@ from ._contract import (
     RENDER_STATE_STREAM_ID,
 )
 from .config import RenderExecutionConfig
+from .control_intervals import contains_tick, load_control_intervals
 from .errors import ReplayCompatibilityError, ReplayInputError
 from .model import RecordedRenderStateFrame
 from .offline import ReplayReader
@@ -25,6 +26,8 @@ from .offline import ReplayReader
 def load_render_state_schedule(
     reader: ReplayReader,
     limits: RenderExecutionConfig,
+    *,
+    selection_summary: dict[str, object] | None = None,
 ) -> tuple[RecordedRenderStateFrame, ...]:
     """Load a bounded, complete state schedule for Replay ``mode: render``."""
 
@@ -56,18 +59,29 @@ def load_render_state_schedule(
         raise ReplayInputError("render-state recording manifest has no valid run_id")
 
     frames: list[RecordedRenderStateFrame] = []
+    intervals = load_control_intervals(reader) if limits.control_only else None
+    source_count = dropped_count = geometry_count = 0
+
+    def select(ref: RecordRef) -> bool:
+        nonlocal source_count, dropped_count
+        source_count += 1
+        if source_count > limits.max_frames:
+            raise ReplayInputError(f"render.state exceeds configured render.max_frames={limits.max_frames}")
+        if intervals is not None and not contains_tick(intervals, ref.generation, ref.tick):
+            dropped_count += 1
+            return False
+        return True
+
     total_bytes = 0
     previous_generation: int | None = None
     previous_tick = -1
     previous_sim_time_s = -1.0
-    for expected_sequence, record in enumerate(reader.iter_records(RENDER_STATE_STREAM_ID), 1):
+    for record in reader.iter_records(RENDER_STATE_STREAM_ID, _ref_filter=select):
         ref = record.ref
-        if expected_sequence > limits.max_frames:
-            raise ReplayInputError(f"render.state exceeds configured render.max_frames={limits.max_frames}")
         state = record.decoded
         if type(state) is not FSRRenderStateFrame:
             raise ReplayInputError("render.state payload did not decode to the frozen f32 state contract")
-        if ref.source_sequence != expected_sequence:
+        if ref.source_sequence != source_count:
             raise ReplayInputError("render.state source sequence is not contiguous from one")
         if ref.sim_time_s is None or not math.isfinite(ref.sim_time_s) or ref.sim_time_s < 0.0:
             raise ReplayInputError("render.state record has no valid simulation time")
@@ -81,7 +95,7 @@ def load_render_state_schedule(
         attributes = record.metadata.get("attributes")
         required_attributes = {"audit_schema_version", "estimated_size_bytes"}
         if not isinstance(attributes, Mapping) or not (
-            required_attributes <= attributes.keys() <= required_attributes | {"capture_sequence"}
+            required_attributes <= attributes.keys() <= required_attributes | {"capture_sequence", "replay_source"}
         ):
             raise ReplayInputError("render.state record has no exact audit attributes")
         if attributes.get("audit_schema_version") != RENDER_STATE_AUDIT_SCHEMA_ID:
@@ -103,6 +117,7 @@ def load_render_state_schedule(
         # as an empty Core render frame. Original global provenance stays on each
         # selected frame while executable schedule positions remain contiguous.
         if not (state.articulations or state.rigids or state.particle_fluids):
+            geometry_count += 1
             continue
         frames.append(
             RecordedRenderStateFrame(
@@ -119,6 +134,14 @@ def load_render_state_schedule(
         )
     if not frames:
         raise ReplayInputError("render.state stream is present but contains no executable render frames")
+    if selection_summary is not None:
+        selection_summary.update(
+            control_only=limits.control_only,
+            source_render_state_frames=source_count,
+            control_filtered_frames=dropped_count,
+            geometry_only_frames=geometry_count,
+            kept_render_state_frames=len(frames),
+        )
     return tuple(frames)
 
 

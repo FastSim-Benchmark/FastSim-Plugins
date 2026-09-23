@@ -13,7 +13,9 @@ def _json(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
-def test_terminal_branch_removes_failed_attempts_and_retimes_success() -> None:
+@pytest.mark.parametrize("validation", ["full", "finalized"])
+@pytest.mark.parametrize("tags", [False, True])
+def test_terminal_branch_removes_failed_attempts_and_retimes_success(validation: str, tags: bool) -> None:
     port = BytesIO()
     writer = FSRWriter(port)
     writer.write_manifest({"run_id": "source", "schema": "test"})
@@ -44,6 +46,7 @@ def test_terminal_branch_removes_failed_attempts_and_retimes_success() -> None:
             tick=tick,
             sim_time_s=tick / 10.0,
             payload=_json(payload),
+            attributes={"event_kind": payload["event_kind"]} if tags and isinstance(payload, dict) and "event_kind" in payload else {},
         )
 
     record(1, "state", 1, 1, {"phase": "pick"})
@@ -95,7 +98,7 @@ def test_terminal_branch_removes_failed_attempts_and_retimes_success() -> None:
     record(8, "state", 5, 7, {"phase": "done"})
     writer.finalize(completion={"status": "succeeded"}, last_record_sequence=8)
 
-    reader = FSRReader(port)
+    reader = FSRReader(port, validation=validation)
     branch = resolve_terminal_branch(reader)
 
     assert [(item.first_record_sequence, item.last_record_sequence) for item in branch.segments] == [
@@ -110,7 +113,8 @@ def test_terminal_branch_removes_failed_attempts_and_retimes_success() -> None:
     assert projected.source_sequence == 2
 
 
-def test_startup_external_checkpoint_keeps_the_restored_initial_commit() -> None:
+@pytest.mark.parametrize("validation", ["full", "finalized"])
+def test_startup_external_checkpoint_keeps_the_restored_initial_commit(validation: str) -> None:
     port = BytesIO()
     writer = FSRWriter(port)
     writer.write_manifest({"run_id": "target", "schema": "test"})
@@ -170,7 +174,7 @@ def test_startup_external_checkpoint_keeps_the_restored_initial_commit() -> None
     )
     writer.finalize(completion={"status": "succeeded"}, last_record_sequence=3)
 
-    branch = resolve_terminal_branch(FSRReader(port))
+    branch = resolve_terminal_branch(FSRReader(port, validation=validation))
 
     assert [(segment.first_record_sequence, segment.last_record_sequence) for segment in branch.segments] == [(1, 3)]
     assert branch.external_root_count == 1
@@ -260,3 +264,18 @@ def test_legacy_segment_construction_missing_time_and_coalescing_contract() -> N
     segments = _append_segment(segments, 5, 6, 2, .2, 2)
     assert len(segments) == 2
     assert [segment.clock_generation for segment in segments] == [1, 2]
+
+
+def test_finalized_branch_does_not_decode_noncheckpoint_payload(monkeypatch):
+    from fastsim_recording_format import FSRTypedReader
+    port = BytesIO()
+    writer = FSRWriter(port)
+    writer.write_manifest({'run_id': 'test'})
+    writer.define_schema('events', {})
+    writer.define_stream('run.lifecycle', 'events', required=True)
+    writer.write_record('run.lifecycle', record_sequence=1, source_sequence=1, generation=1, tick=0, sim_time_s=0.0, attributes={'event_kind': 'step_completed'}, payload=b'not-needed-for-branch')
+    writer.finalize(completion={'status': 'complete'}, last_record_sequence=1)
+    reader = FSRReader(port, validation='finalized')
+    monkeypatch.setattr(FSRTypedReader, 'read', lambda *args: pytest.fail('non-checkpoint decoded'))
+    branch = resolve_terminal_branch(reader)
+    assert branch.restore_count == 0 and branch.contains(1)
