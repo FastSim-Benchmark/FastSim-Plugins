@@ -352,3 +352,20 @@ An explicit exception to joint convergence is the unprofiled joint
 `gripper.close_completion`. It requires world capture and records command
 completion without contact verification; it does not enable the global settle
 timeout override. See [bounded command completion](motion-joint-policy.md#bounded-command-completion).
+
+## Physical navigation yaw bounds
+
+For profiled navigation, Mission maps the captured raw planar yaw joint limits
+onto the request's world-heading branch and sends `NavigationPlanRequest.yaw_bounds`
+to native `PlanRequest.yaw_bounds`. The interval is shifted by
+`world_start_yaw - current_raw_yaw`; goal headings remain equivalent modulo a
+full turn. One-sided bounds use an infinite endpoint; unbounded joints omit the
+interval. Continuous paths must start at the captured raw joint position and
+remain within the physical interval. Per-waypoint wrapping cannot replace this
+requirement. The independent execution-time physical-limit check is retained.
+
+This requires rebuilt FastSim-Navigation bindings with `yaw_bounds`. Older
+bindings reject a bounded request explicitly. No action configuration field is
+needed, and robot construction limits and collision checks remain unchanged.
+Bounded routes retain analytic straight/arc/rotation segments without optional
+Bezier refinement, whose interior yaw extrema are not yet certified.

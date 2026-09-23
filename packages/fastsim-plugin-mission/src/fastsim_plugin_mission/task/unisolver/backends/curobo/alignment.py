@@ -69,8 +69,11 @@ def _distance(left: Vector3, right: Vector3) -> float:
 
 
 def _quaternion_angle(left: Quaternion, right: Quaternion) -> float:
-    dot = abs(sum(a * b for a, b in zip(left, right, strict=True)))
-    return 2.0 * math.acos(min(1.0, max(0.0, dot)))
+    """Compare normalized rotations without acos cancellation near identity."""
+    difference = math.hypot(*(a - b for a, b in zip(left, right, strict=True)))
+    total = math.hypot(*(a + b for a, b in zip(left, right, strict=True)))
+    # q and -q encode the same rotation; select the shorter quaternion arc.
+    return 4.0 * math.atan2(min(difference, total), max(difference, total))
 
 
 @dataclass(frozen=True, slots=True)

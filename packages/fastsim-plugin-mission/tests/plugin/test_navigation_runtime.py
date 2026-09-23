@@ -2317,3 +2317,18 @@ def test_navigation_settle_timeout_opt_in_still_requires_measured_position(
         await plugin.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('raw,world', [(6., -.283185307179586), (-6., .283185307179586), (0., 1.)])
+def test_navigation_maps_physical_yaw_limits_to_request_branch(raw, world):
+    view = _planning('yaw-bounds', (0., 0., raw), collision_aware=True, sim_tick=1)
+    joint = view.scene_catalog.articulations[0].joints[2]
+    joint.lower, joint.upper = -2 * math.pi, 2 * math.pi
+    target = SimpleNamespace(entity_id=_ROBOT_ENTITY_ID, joint_ids=('base_x', 'base_y', 'base_yaw'),
+                             position_units=('m', 'm', 'rad'))
+    bounds = mission_module.MissionPlugin._navigation_yaw_bounds(view, target, (0., 0., raw), world)
+    assert bounds == pytest.approx((-2*math.pi + world - raw, 2*math.pi + world - raw))
+    joint.lower = None
+    assert mission_module.MissionPlugin._navigation_yaw_bounds(view, target, (0., 0., raw), world)[0] == -math.inf
+    joint.upper = None
+    assert mission_module.MissionPlugin._navigation_yaw_bounds(view, target, (0., 0., raw), world) is None

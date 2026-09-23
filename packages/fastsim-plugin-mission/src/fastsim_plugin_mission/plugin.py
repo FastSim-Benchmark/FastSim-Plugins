@@ -8475,6 +8475,7 @@ class MissionPlugin:
         self._next_navigation_context_revision = context_revision + 1
         request = NavigationPlanRequest(
             start=NavigationPose2D(world.costmap.frame_id, start_x, start_y, start_yaw),
+            yaw_bounds=self._navigation_yaw_bounds(source.planning, target, current_positions, start_yaw),
             goal=NavigationPose2D(
                 world.costmap.frame_id,
                 motion.pose.x,
@@ -8669,6 +8670,29 @@ class MissionPlugin:
             return None, error
 
     @staticmethod
+    def _navigation_yaw_bounds(
+        view: PlanningCaptureView,
+        target: _MissionTargetState,
+        current_positions: tuple[float, ...],
+        start_yaw: float,
+    ) -> tuple[float, float] | None:
+        """Map the captured raw yaw interval onto this request's world branch."""
+        catalogs = tuple(item for item in view.scene_catalog.articulations if item.entity_id == target.entity_id)
+        if len(catalogs) != 1 or len(current_positions) != 3 or len(target.joint_ids) != 3:
+            raise PluginContractError("navigation yaw limits require one captured planar articulation")
+        axis = target.joint_ids[2]
+        matches = tuple(joint for joint in catalogs[0].joints
+                        if joint.joint_id == axis or joint.authored_name == axis)
+        if len(matches) != 1 or matches[0].position_unit != target.position_units[2]:
+            raise PluginContractError("navigation yaw limits require exact joint names and units")
+        joint = matches[0]
+        if joint.lower is None and joint.upper is None:
+            return None
+        offset = start_yaw - current_positions[2]
+        return (joint.lower + offset if joint.lower is not None else -math.inf,
+                joint.upper + offset if joint.upper is not None else math.inf)
+
+    @staticmethod
     def _validate_navigation_physical_bounds(
         view: PlanningCaptureView,
         target: _MissionTargetState,
@@ -8796,6 +8820,7 @@ class MissionPlugin:
             metadata={
                 "attached_payload_entity_ids": provenance.attached_payload_entity_ids,
                 "goal_candidates_world_se2": tuple((p.x, p.y, p.yaw) for p in request.candidates),
+                "yaw_bounds_world_rad": request.yaw_bounds,
                 "selected_goal_index": path.goal_index if path.poses else None,
                 "attachment_revision": provenance.attachment_revision,
                 "attempt": attempt,
