@@ -277,6 +277,22 @@ def _float32_value(value: float) -> float:
     return float(struct.unpack("<f", struct.pack("<f", finite))[0])
 
 
+def _set_inward_position_bounds(
+    position: Any, names: tuple[str, ...], bounds: Mapping[str, tuple[float, float]],
+) -> None:
+    """Represent intervals without rounding a physical boundary outwards."""
+    for index, name in enumerate(names):
+        lower, upper = bounds[name]
+        position[0, index], position[1, index] = lower, upper
+        for side, boundary, direction in ((0, lower, math.inf), (1, upper, -math.inf)):
+            value = position[side, index]
+            outside = float(value) < boundary if side == 0 else float(value) > boundary
+            if outside:
+                value.copy_(value.nextafter(value.new_tensor(direction)))
+        if float(position[0, index]) > float(position[1, index]):
+            raise ValueError(f"position bounds contain no representable interval: {name}")
+
+
 def _loaded_pose_position_limit(expected: Transform) -> tuple[float, float, float]:
     scale = max(1.0, *(abs(value) for value in expected.position))
     ulp = _float32_ulp(scale)
@@ -1336,6 +1352,12 @@ class CuroboBackend:
             if defaults is None or self._motion is None:
                 raise ConfigurationError("fixed model limits were not initialized")
             names = tuple(self._motion.joint_names)
+            effective_bounds = motion.intersect_position_bounds({
+                name: (float(defaults["position"][0, i]), float(defaults["position"][1, i]))
+                for i, name in enumerate(names)
+            })
+            rounded_positions = defaults["position"].clone()
+            _set_inward_position_bounds(rounded_positions, names, effective_bounds)
             for quantity in ("velocity", "acceleration", "jerk"):
                 supplied = getattr(motion, f"{quantity}_limits")
                 for name, value in supplied.items():
@@ -1346,9 +1368,21 @@ class CuroboBackend:
                         raise ValueError(f"{quantity} limit exceeds construction limits: {name}")
             for name, value in motion.held_positions.items():
                 index = names.index(name)
-                if not float(defaults["position"][0, index]) <= value <= float(defaults["position"][1, index]):
-                    raise ValueError(f"held position exceeds construction limits: {name}")
+                lower, upper = (float(v) for v in rounded_positions[:, index])
+                tolerance = (0.0 if name in motion.position_bounds
+                             else motion.held_position_tolerances.get(name, 0.0))
+                if max(lower - _float32_value(value), _float32_value(value) - upper, 0.0) > tolerance:
+                    raise ValueError(f"held position exceeds representable position bounds: {name}")
             static = self.robot_config["robot_cfg"]["kinematics"].get("lock_joints", {})
+            for name, value in static.items():
+                if (name in effective_bounds
+                        and not effective_bounds[name][0] <= value <= effective_bounds[name][1]):
+                    raise ValueError(f"static lock exceeds effective position bounds: {name}")
+                if name in effective_bounds:
+                    index = names.index(name)
+                    lower, upper = (float(v) for v in rounded_positions[:, index])
+                    if not lower <= _float32_value(value) <= upper:
+                        raise ValueError(f"static lock exceeds representable position bounds: {name}")
             self._profile_locked_joints = {**static, **motion.held_positions}
             self._motion_configuration = motion
             self._apply_runtime_limits()
@@ -1437,6 +1471,12 @@ class CuroboBackend:
             }
         values = {name: value.clone() for name, value in self._runtime_limit_defaults.items()}
         names = tuple(solver.joint_names)
+        if self._motion_configuration is not None:
+            bounds = self._motion_configuration.intersect_position_bounds({
+                name: (float(values["position"][0, i]), float(values["position"][1, i]))
+                for i, name in enumerate(names)
+            })
+            _set_inward_position_bounds(values["position"], names, bounds)
         acceleration, jerk = {}, {}
         if not self._fixed_model:
             selected = load_robot_config(self.config)["robot_cfg"]["kinematics"]["cspace"]

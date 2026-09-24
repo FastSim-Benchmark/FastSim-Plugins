@@ -18,6 +18,15 @@ def joint(**extra):
             "joints": {"elbow": .5}, **extra}
 
 
+def test_constraints_preserve_observed_hold_tolerances(config):  # noqa: F811
+    config['solvers']['carry']['motion']['held_position_tolerances'] = {'x': 0.00005}
+    original = decode(config).solvers[0]
+    changed = resolve_solver_constraints(original, MotionConstraints({'limits': {'velocity': {'elbow': .1}}}))
+    assert changed.motion.held_position_tolerances == {'x': 0.00005}
+    with pytest.raises(ConfigurationError, match='requires locked joints'):
+        resolve_solver_constraints(original, MotionConstraints({'lock_joints': []}))
+
+
 def test_action_and_motion_defaults_merge_and_round_trip_without_aliasing():
     raw = {"lock_joints": ["x"], "limits": {"velocity": {"elbow": .1}}}
     action = compile_action({"type": "custom", "robot": "robot", "solver_profile": "carry",

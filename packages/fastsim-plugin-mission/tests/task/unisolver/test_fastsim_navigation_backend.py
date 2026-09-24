@@ -504,3 +504,22 @@ def test_old_segment_contract_requires_native_rebuild(monkeypatch):
     assert result.error.code == NavigationErrorCode.DEPENDENCY_UNAVAILABLE
     assert "rebuild fastsim-navigation >=0.1.7" in result.error.message
     backend.close()
+
+
+def test_native_yaw_bounds_are_forwarded_and_missing_api_is_rejected(monkeypatch):
+    frame = FrameId.world()
+    request = replace(make_request(frame), yaw_bounds=(-1., 1.))
+    backend = make_backend()
+    assert backend.build() == Ok(None)
+    assert backend.update_costmap(make_costmap(frame)) == Ok(None)
+    with pytest.raises(RuntimeError, match='bounded yaw requires'):
+        backend._native_request(request)
+    monkeypatch.setattr(FakeRequest, 'yaw_bounds', None, raising=False)
+    assert backend._native_request(request).yaw_bounds == (-1., 1.)
+    backend.close()
+
+
+@pytest.mark.parametrize('bounds', [(1., -1.), (float('nan'), 1.), (.1, 1.), (False, 1.), (0.,)])
+def test_request_rejects_invalid_yaw_bounds(bounds):
+    with pytest.raises(ValueError, match='yaw bounds'):
+        replace(make_request(FrameId.world()), yaw_bounds=bounds)

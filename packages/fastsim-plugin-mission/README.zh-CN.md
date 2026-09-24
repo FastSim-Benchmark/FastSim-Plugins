@@ -522,7 +522,9 @@ active sphere 可以少于预算。Mission 校验精确实际数量、有限正�
 
 每次调用 planner 前，Mission 都执行 fail-closed 的固定 alignment gate。它比较精确的
 model/layout 与 joint-state digest、原生 FK link pose、全部配置 collision sphere，以及
-每个 admitted mesh 的 world 坐标。不可配置的阈值为：root 1 µm/1 µrad，link
+每个 admitted mesh 的 world 坐标。四元数角差使用稳定的差/和 `atan2` 公式，使相同旋转
+及其符号相反的等价四元数在归一化存在舍入误差时仍得到零角差。附着变换身份阈值仍为
+1e-9 m 和 1e-9 rad；真实差异超过原阈值仍然拒绝。不可配置的阈值为：root 1 µm/1 µrad，link
 2 mm/0.5 度，sphere center/radius 2 mm/1 µm，obstacle vertex 1 mm；obstacle ID 与
 source-asset digest 必须精确相等；collision geometry 先在 materializer 与 loaded checker
 之间以每坐标 1 µm 的边界闭合 oriented float32 surface。loaded pose 的平移对每个

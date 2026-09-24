@@ -5123,6 +5123,34 @@ class MissionPlugin:
                     )
                 else:
                     start = physical_start
+                physical_yaw_bounds = None
+                if carrier_anchor is not None:
+                    from .task.planar_bounds import local_yaw_bounds
+
+                    yaw_name = solver_carrier_joint_ids[2]
+                    yaw_joints = tuple(
+                        joint for catalog in planning.scene_catalog.articulations
+                        if catalog.entity_id == target.entity_id for joint in catalog.joints
+                        if joint.joint_id == yaw_name or joint.authored_name == yaw_name
+                    )
+                    if len(yaw_joints) != 1 or yaw_joints[0].position_unit != "rad":
+                        raise PluginContractError("manipulation yaw requires exact captured joint and rad units")
+                    yaw_joint = yaw_joints[0]
+                    if yaw_joint.lower is not None or yaw_joint.upper is not None:
+                        if yaw_joint.lower is None or yaw_joint.upper is None:
+                            raise PluginContractError("one-sided manipulation yaw limits are unsupported")
+                        physical_yaw_bounds = (yaw_joint.lower, yaw_joint.upper)
+                        bounds = local_yaw_bounds(*physical_yaw_bounds, carrier_anchor[2])
+                        numeric = solver_backend.motion.capture(
+                            dict(zip(start.joint_names, start.position, strict=True)),
+                        )
+                        if self._solver_session is None:
+                            raise PluginContractError("Mission arm solver session is unavailable")
+                        applied = self._solver_session.configure_motion(
+                            profile, replace(numeric, position_bounds={yaw_name: bounds}),
+                        )
+                        if isinstance(applied, SolverErr):
+                            raise PluginContractError(f"manipulation yaw limits rejected: {applied.error.message}")
                 selected_candidates: tuple[PoseEntry, ...] = ()
                 goal: JointState | None = None
                 request: JointPlanRequest | PosePlanRequest
@@ -5318,6 +5346,11 @@ class MissionPlugin:
                 control_trajectory = self._control_trajectory(
                     trajectory, target, dict(zip(locked_evidence.joint_ids, locked_evidence.positions, strict=True)),
                 )
+                if physical_yaw_bounds is not None:
+                    from .task.planar_bounds import validate_yaw_path
+
+                    yaw_index = trajectory.joint_names.index(solver_carrier_joint_ids[2])
+                    validate_yaw_path((row[yaw_index] for row in trajectory.position), physical_yaw_bounds)
                 if isinstance(motion, JointMotion):
                     for row in trajectory.position:
                         observed = dict(zip(trajectory.joint_names, row, strict=True))
@@ -8475,6 +8508,7 @@ class MissionPlugin:
         self._next_navigation_context_revision = context_revision + 1
         request = NavigationPlanRequest(
             start=NavigationPose2D(world.costmap.frame_id, start_x, start_y, start_yaw),
+            yaw_bounds=self._navigation_yaw_bounds(source.planning, target, current_positions, start_yaw),
             goal=NavigationPose2D(
                 world.costmap.frame_id,
                 motion.pose.x,
@@ -8669,6 +8703,29 @@ class MissionPlugin:
             return None, error
 
     @staticmethod
+    def _navigation_yaw_bounds(
+        view: PlanningCaptureView,
+        target: _MissionTargetState,
+        current_positions: tuple[float, ...],
+        start_yaw: float,
+    ) -> tuple[float, float] | None:
+        """Map the captured raw yaw interval onto this request's world branch."""
+        catalogs = tuple(item for item in view.scene_catalog.articulations if item.entity_id == target.entity_id)
+        if len(catalogs) != 1 or len(current_positions) != 3 or len(target.joint_ids) != 3:
+            raise PluginContractError("navigation yaw limits require one captured planar articulation")
+        axis = target.joint_ids[2]
+        matches = tuple(joint for joint in catalogs[0].joints
+                        if joint.joint_id == axis or joint.authored_name == axis)
+        if len(matches) != 1 or matches[0].position_unit != target.position_units[2]:
+            raise PluginContractError("navigation yaw limits require exact joint names and units")
+        joint = matches[0]
+        if joint.lower is None and joint.upper is None:
+            return None
+        offset = start_yaw - current_positions[2]
+        return (joint.lower + offset if joint.lower is not None else -math.inf,
+                joint.upper + offset if joint.upper is not None else math.inf)
+
+    @staticmethod
     def _validate_navigation_physical_bounds(
         view: PlanningCaptureView,
         target: _MissionTargetState,
@@ -8796,6 +8853,7 @@ class MissionPlugin:
             metadata={
                 "attached_payload_entity_ids": provenance.attached_payload_entity_ids,
                 "goal_candidates_world_se2": tuple((p.x, p.y, p.yaw) for p in request.candidates),
+                "yaw_bounds_world_rad": request.yaw_bounds,
                 "selected_goal_index": path.goal_index if path.poses else None,
                 "attachment_revision": provenance.attachment_revision,
                 "attempt": attempt,

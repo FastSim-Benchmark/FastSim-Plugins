@@ -87,6 +87,10 @@ class WholeBodyQPBackend:
         if self._execution is not None and not self._execution.closed:
             raise ValueError("motion configuration requires an idle fixed wholebody model")
         motion.validate_joints(self.joint_names)
+        if motion.position_bounds:
+            raise ValueError("wholebody QP does not support runtime position bounds")
+        if motion.held_position_tolerances:
+            raise ValueError("wholebody QP does not support held position tolerances")
         if motion.acceleration_limits or motion.jerk_limits:
             raise ValueError("wholebody QP does not support hard acceleration or jerk limits")
         from fastsim_wholebody_qp import JointMotion

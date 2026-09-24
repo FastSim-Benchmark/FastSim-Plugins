@@ -133,6 +133,15 @@ class NavigationPlanRequest:
     robot_revision: int = 0
     goal_revision: int = 0
     goals: tuple[NavigationPose2D, ...] = ()
+    yaw_bounds: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        if self.yaw_bounds is not None:
+            bounds = self.yaw_bounds
+            if (type(bounds) is not tuple or len(bounds) != 2
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float)) or math.isnan(v) for v in bounds)
+                    or not bounds[0] <= self.start.yaw <= bounds[1]):
+                raise ValueError("navigation yaw bounds must be ordered and contain start yaw")
 
     @property
     def candidates(self) -> tuple[NavigationPose2D, ...]:
