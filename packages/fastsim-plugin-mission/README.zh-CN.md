@@ -23,7 +23,7 @@ plugins:
 
 ## 求解器版本契约
 
-Mission 0.1.23 要求以下已安装 distribution 最低版本（`>=`）：
+Mission 0.1.24 要求以下已安装 distribution 最低版本（`>=`）：
 
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ Captured Lula 同时检查原生宿主和运动学 Provider。这是 distributio
 
 `navigation`、`kinematics`、`wholebody`、`wholebody-gpu`、`curobo` extras
 同时使用 `>=` 声明求解器最低版本。只安装需要的 extra，例如
-`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.23'`。
+`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.24'`。
 cuRobo 项目 fork 和 Isaac Sim 仍按各自安装流程配置；Mission 不自动安装 Isaac Sim。
 cuRobo 开发版本来自项目 fork 的 Git 历史，可能需要本地构建。
 

@@ -8,7 +8,7 @@ See [configuration](docs/reference/configuration.md#navigation-projection-budget
 
 ## Solver version contract
 
-Mission 0.1.23 requires these minimum installed distribution versions (`>=`):
+Mission 0.1.24 requires these minimum installed distribution versions (`>=`):
 
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ an editable source tree or proof that a cuRobo installation came from our fork.
 
 The `navigation`, `kinematics`, `wholebody`, `wholebody-gpu` and `curobo` extras
 also declare their solver minimum with `>=`. Install only the extras you use,
-for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.23'`.
+for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.24'`.
 Install the cuRobo project fork and Isaac Sim through their documented setup;
 Mission does not install Isaac Sim automatically. The cuRobo development version
 is derived from the project fork's Git history and may require a local build.

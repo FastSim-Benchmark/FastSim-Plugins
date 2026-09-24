@@ -1,6 +1,6 @@
 # FastSim Model Host
 
-`fastsim-plugin-model` `0.2.9` is the simulator-facing Host for model control
+`fastsim-plugin-model` `0.2.10` is the simulator-facing Host for model control
 sources on the FastSim Core `>=0.1.0a15,<0.2` compatibility train. It separates model semantics and communication
 from simulation authority:
 

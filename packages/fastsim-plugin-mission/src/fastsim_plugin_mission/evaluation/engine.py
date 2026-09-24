@@ -48,7 +48,7 @@ def _pose(spec: MetricSpec, snapshot: EvaluationSnapshot) -> PoseFact | Evaluati
     )
     if found is None:
         return EvaluationError("POSE_UNAVAILABLE", "the requested pose is absent from the snapshot")
-    if found.frame_id != "world":
+    if found.frame_id not in {"world", "frame.world"}:
         return EvaluationError("FRAME_UNSUPPORTED", "metric requires an explicitly world-framed pose")
     for value, size in ((found.xyz_m, 3), (found.quat_xyzw, 4), (found.linear_m_s, 3)):
         if (
@@ -100,6 +100,10 @@ def _raw(spec: MetricSpec, snapshot: EvaluationSnapshot) -> float | bool | Evalu
         return pose
     if spec.kind == "position_error":
         return math.dist(pose.xyz_m, cast("tuple[float, ...]", spec.target))
+    if spec.kind == "position_region":
+        bounds = cast("tuple[float, ...]", spec.target)
+        return max(0.0, *(bounds[i] - pose.xyz_m[i] for i in range(3)),
+                   *(pose.xyz_m[i] - bounds[i + 3] for i in range(3)))
     if spec.kind == "orientation_error":
         target = cast("tuple[float, ...]", spec.target)
         norm = math.hypot(*pose.quat_xyzw)

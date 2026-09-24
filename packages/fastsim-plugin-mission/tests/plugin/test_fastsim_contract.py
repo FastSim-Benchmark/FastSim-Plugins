@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from fastsim.api.recording import RUN_LIFECYCLE_SERVICE_ID, RunCompletionRequest
+from fastsim.api.recording import RUN_LIFECYCLE_SERVICE_ID, RunCompletionReceipt, RunCompletionRequest
 from fastsim.api.scenario import SCENARIO_READ_SERVICE_ID, ScenarioIdentity, ScenarioSection
 from fastsim.api.services import (
     CONTROL_SERVICE_ID,
@@ -296,11 +296,25 @@ class _Lifecycle:
         self.session = session
         self.requests: list[RunCompletionRequest] = []
 
-    def request_completion(self, request: RunCompletionRequest) -> object:
+    @property
+    def snapshot(self):
+        winner = self.requests[0] if self.requests else None
+        return SimpleNamespace(
+            run_id="run-mission", plan_digest="a" * 64,
+            winning_request=None if winner is None else {
+                "request_id": winner.request_id,
+                "requester_instance": "mission",
+                "completion_sequence": 1,
+                "outcome": winner.outcome.value,
+                "reason_code": winner.reason_code,
+            },
+        )
+
+    def request_completion(self, request: RunCompletionRequest) -> RunCompletionReceipt:
         if self.session is not None:
             assert self.session.closed is True
         self.requests.append(request)
-        return SimpleNamespace(won=True)
+        return RunCompletionReceipt(request.request_id, "mission", 1, True, "mission", 1)
 
 
 class _FailFirstSuccessfulCompletionLifecycle(_Lifecycle):

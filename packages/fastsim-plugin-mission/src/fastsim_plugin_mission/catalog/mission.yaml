@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.23
+version: 0.1.24
 kind: plugin
 capabilities: [plugin.control_producer]
 defaults:
@@ -24,7 +24,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.23
+      distribution_version: 0.1.24
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -62,6 +62,18 @@ semantics:
 config_schema:
   type: object
   properties:
+    stage_recognition:
+      type: object
+      required: [stages]
+      properties:
+        stages: {type: object, additionalProperties: true}
+        observations: {type: object, additionalProperties: true}
+        task_scoring: {type: object, additionalProperties: true}
+        poll_s: {type: number, exclusiveMinimum: 0}
+        max_gap_s: {type: number, exclusiveMinimum: 0}
+        required_stages: {type: array, items: {type: string}}
+        final_metrics: {type: array, items: {type: string}}
+      additionalProperties: false
     blueprint:
       type: object
       properties:

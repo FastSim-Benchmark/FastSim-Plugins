@@ -146,6 +146,10 @@ class ModelProgressOverrun(RuntimeError):
     pass
 
 
+class ModelSequentialChunkFailed(RuntimeError):
+    """A sequential model chunk terminated before completing its horizon."""
+
+
 class ModelObservationTimeout(TimeoutError):
     """Required observations did not become usable within the configured budget."""
 
@@ -503,6 +507,12 @@ class ModelPlugin:
             result = await self._required_kernel().wait_terminal(handle)
             self._record_terminal(result)
             handle = None
+            if result.status is not ChunkStatus.SUCCEEDED:
+                raise ModelSequentialChunkFailed(
+                    f"sequential model chunk {result.chunk_id!r} ended {result.status.value} "
+                    f"({result.reason_code or 'unspecified'}): "
+                    f"applied {result.applied_frames}/{result.planned_frames} frames"
+                )
             if self._limit_reached():
                 return
             context, update = await self._required_kernel().observe()
@@ -651,6 +661,13 @@ class ModelPlugin:
         scheduling = self._required_config().scheduling
         deadline = asyncio.get_running_loop().time() + scheduling.observation_timeout_s
         required = self._required_adapter().descriptor.required_observation_channels
+        # SDK-style adapters declare a capability ceiling as optional channels,
+        # then select their actual required subset in policy.required_channels.
+        # Wait for that subset before calling build_request; otherwise the first
+        # request can fail while a camera has not published its initial frame.
+        selected = self._required_config().policy.config.get("required_channels")
+        if isinstance(selected, (tuple, list)) and all(type(key) is str for key in selected):
+            required = tuple(dict.fromkeys((*required, *selected)))
         while not self._stop_requested.is_set():
             pending: list[str] = []
             for key in required:

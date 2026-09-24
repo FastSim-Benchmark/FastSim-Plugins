@@ -88,7 +88,7 @@ def test_versions_are_rechecked_and_unknown_names_are_not_accepted(monkeypatch):
 def test_release_metadata_minimums_match_runtime_and_catalog():
     root = Path(__file__).resolve().parents[3]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    assert project["version"] == PLUGIN_VERSION == "0.1.23"
+    assert project["version"] == PLUGIN_VERSION == "0.1.24"
     extras = project["optional-dependencies"]
     for extra, distribution in {
         "navigation": "fastsim-navigation", "kinematics": "fastsim-kinematics",

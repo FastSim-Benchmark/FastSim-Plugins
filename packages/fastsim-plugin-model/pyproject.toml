@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastsim-plugin-model"
-version = "0.2.9"
+version = "0.2.10"
 description = "FastSim Model control-producer lifecycle package"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -16,6 +16,7 @@ dependencies = [
   "fastsim-control-source-spi>=0.1.0,<0.2",
   "fastsim-model-adapter-spi>=0.1.0,<0.2",
   "fastsim-model-transport-spi>=0.1.0,<0.2",
+  "fastsim-model>=0.1.0,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -26,6 +27,9 @@ dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1"]
 
 [project.entry-points."fastsim.plugins"]
 "fastsim.model" = "fastsim_plugin_model.factory:plugin_factory"
+
+[project.entry-points."fastsim.model_adapters"]
+"model-adapter://fastsim/g2-sdk" = "fastsim_plugin_model.g2_sdk_adapter:adapter_factory"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastsim_plugin_model"]

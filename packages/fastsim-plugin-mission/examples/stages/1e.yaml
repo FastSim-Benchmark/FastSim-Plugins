@@ -1,0 +1,72 @@
+# Overlay for 1e scene015; metre-scale world coordinates from the authored task.
+# Applied to scenario.evaluation and plugins.<mission instance>.config.stage_recognition.
+# Button joint ID is resolved against scene_catalog.json before admission.
+evaluation:
+  schema: mission-evaluation/2
+  metrics:
+    mug_attached:
+      kind: attachment
+      entity_id: objects.mug
+      parent_entity_id: robots.g2
+      target: true
+    mug_released:
+      kind: attachment
+      entity_id: objects.mug
+      parent_entity_id: robots.g2
+      target: false
+    mug_lifted:
+      kind: position_region
+      entity_id: objects.mug
+      target: [6.2, 4.3, 1.04, 6.9, 5.2, 1.5]
+      tolerance: 0
+    mug_at_machine:
+      kind: position_region
+      entity_id: objects.mug
+      target: [0.3, 3.2, 0.95, 1.3, 4.6, 1.5]
+      tolerance: 0
+    mug_on_tray:
+      kind: position_region
+      entity_id: objects.mug
+      target: [0.626, 3.329, 1.08675, 0.686, 3.390, 1.11675]
+      tolerance: 0
+    mug_still:
+      kind: linear_speed
+      entity_id: objects.mug
+      tolerance: 0.02
+    button_pressed:
+      kind: joint_error
+      entity_id: articulations.coffee_machine
+      joint_id: CoffeeMachine003_Button03_PrismaticJoint
+      target: 0.001
+      tolerance: 0.0003
+      unit: m
+    button_released:
+      kind: joint_error
+      entity_id: articulations.coffee_machine
+      joint_id: CoffeeMachine003_Button03_PrismaticJoint
+      target: 0
+      tolerance: 0.0002
+      unit: m
+stage_recognition:
+  poll_s: 0.02
+  max_gap_s: 0.25
+  stages:
+    pick_mug:
+      finish: [mug_attached, mug_lifted]
+      hold_s: 0.1
+    carry_to_machine:
+      after: [pick_mug]
+      finish: [mug_attached, mug_at_machine]
+      hold_s: 0.2
+    place_on_tray:
+      after: [carry_to_machine]
+      finish: [mug_released, mug_on_tray, mug_still]
+      hold_s: 0.3
+    press_button:
+      after: [place_on_tray]
+      finish: [button_pressed]
+      hold_s: 0.02
+    release_button:
+      after: [press_button]
+      finish: [button_released]
+      hold_s: 0.02

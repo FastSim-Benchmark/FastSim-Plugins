@@ -84,12 +84,13 @@ def test_catalog_preserves_released_hosts_and_publishes_compatible_host() -> Non
     assert a11_archive_digest == "908b0082c4b8541cf7898a7bf3f9175a9f2e608334a67aea70312a42c379f01a"
     assert a12_archive_digest == "b1a1c1bcfd429e02a5ec3449e2659f8540bd4bf21eb5a9ee5d1f653b06bb41d7"
     assert a15_archive_digest == "753192bf69cb23e2acbb979b1b1970433f9ad0107f7e7ff78775f9d439016e5d"
-    assert host_digest == "c00ba56212fced0b6377bb45c452bd51251912dff7dcc178bfc87be489c7f5a3"
+    archived_host_digest = hashlib.sha256(index.with_name("model-0.2.9.yaml").read_bytes()).hexdigest()
+    assert archived_host_digest == "c00ba56212fced0b6377bb45c452bd51251912dff7dcc178bfc87be489c7f5a3"
     assert hashlib.sha256(index.with_name("model-0.2.8.yaml").read_bytes()).hexdigest() == (
         "3c6f335a1165a660cd27c50b4de39a40b6e66d2465f9877d1998b591f3f18f4f"
     )
     text = index.read_text(encoding="utf-8")
-    assert "stable: 0.2.9" in text
+    assert "stable: 0.2.10" in text
     assert all(
         digest in text
         for digest in (
@@ -102,6 +103,7 @@ def test_catalog_preserves_released_hosts_and_publishes_compatible_host() -> Non
             a11_archive_digest,
             a12_archive_digest,
             a15_archive_digest,
+            archived_host_digest,
             host_digest,
         )
     )
@@ -111,7 +113,7 @@ def test_factory_and_manifest_publish_the_same_compatible_host_release() -> None
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/model"
-    assert descriptor.plugin_version == "0.2.9"
+    assert descriptor.plugin_version == "0.2.10"
     path = component_index().with_name("model.yaml").resolve()
     parsed = load_config_file(path)
     manifest = ComponentManifest.from_mapping(
@@ -120,7 +122,7 @@ def test_factory_and_manifest_publish_the_same_compatible_host_release() -> None
         provider="fastsim-plugin-model",
     )
     assert manifest.identity == "plugin://fastsim/model"
-    assert str(manifest.version) == "0.2.9"
+    assert str(manifest.version) == "0.2.10"
 
 
 def test_current_manifest_compiles_with_the_real_core_config_compiler(tmp_path: Path) -> None:

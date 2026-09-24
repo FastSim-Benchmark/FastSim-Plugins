@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import tempfile
@@ -52,6 +53,7 @@ from fastsim.api.recording import (
     RUN_LIFECYCLE_SERVICE_ID,
     RUN_LIFECYCLE_SERVICE_KEY,
     RunCompletionOutcome,
+    RunCompletionReceipt,
     RunCompletionRequest,
 )
 from fastsim.api.scenario import (
@@ -116,7 +118,13 @@ from fastsim.control import (
     ResourceGroupId,
 )
 from fastsim.plan import FrozenDict, ImmutableValue
-from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
+from fastsim.plugins import (
+    PluginBinding,
+    PluginContractError,
+    PluginRuntimeContext,
+    PluginServiceRevokedError,
+    PluginStopReason,
+)
 from fastsim.plugins.easy import (
     ControlResult as PluginControlResult,
 )
@@ -179,6 +187,8 @@ from .navigation_world import (
     NavigationWorldSource,
     WorldSE2,
 )
+from .physical_grasp_assist import GraspAssistSettings, PhysicalGraspAssist
+from .stage_bridge import StageEvaluationPort
 from .task.actions import DefinitionValidationContext, validate_action
 from .task.config.admission import AdmittedTask
 from .task.config.models import ActionConfig
@@ -421,7 +431,10 @@ class _RunLifecycle(Protocol):
     @property
     def service_id(self) -> str: ...
 
-    def request_completion(self, request: RunCompletionRequest) -> object: ...
+    @property
+    def snapshot(self) -> object: ...
+
+    def request_completion(self, request: RunCompletionRequest) -> RunCompletionReceipt: ...
 
     def subscribe(
         self,
@@ -1105,8 +1118,8 @@ class MissionPlugin:
         if expected_role is None or (binding.plugin_version, binding.role) != (PLUGIN_VERSION, expected_role):
             raise PluginContractError("FastSim Mission binding differs from its component contract")
         self._evaluation_only = binding.plugin_id == EVALUATION_PLUGIN_ID
-        if self._evaluation_only and set(binding.config) - {"blueprint"}:
-            raise PluginContractError("read-only Mission accepts only blueprint runtime settings")
+        if self._evaluation_only and set(binding.config) - {"blueprint", "stage_recognition", "physical_grasp_assist"}:
+            raise PluginContractError("Mission evaluation accepts only blueprint, stage and grasp-assist settings")
         duration_s = _number_config(binding.config.get("motion_duration_s", 0.1), "motion_duration_s", maximum=60.0)
         timeout_s = _number_config(
             binding.config.get("motion_timeout_s", 30.0),
@@ -1236,6 +1249,7 @@ class MissionPlugin:
         self._retained_thread_tasks: set[asyncio.Task[object]] = set()
         self._summary: MissionExecutionSummary | None = None
         self._completion_requested = False
+        self._completion_receipt_error: str | None = None
         self._stop_reason: PluginStopReason | None = None
         self._world_capture_evidence: list[MissionWorldCaptureEvidence] = []
         self._geometry_sample_identity: _GeometrySampleIdentity | None = None
@@ -1291,7 +1305,25 @@ class MissionPlugin:
             }
             for key, spec in evaluation_program.metrics.items()
         }
+        stage_document = self._binding.config.get("stage_recognition")
+        grasp_assist_document = self._binding.config.get("physical_grasp_assist")
+        grasp_assist_settings = (
+            None if grasp_assist_document is None
+            else GraspAssistSettings.from_document(thaw_value(grasp_assist_document))
+        )
+        if grasp_assist_settings is not None and (not self._evaluation_only or stage_document is None):
+            raise PluginContractError("physical_grasp_assist requires Mission evaluation with stage_recognition")
+        if stage_document is not None:
+            if evaluation_program is None:
+                raise PluginContractError("stage_recognition requires scenario.evaluation")
+            for key in stage_document.get("stages", {}):
+                metric_id = f"stage_{key}_completed"
+                if metric_id in descriptors:
+                    raise PluginContractError("stage metric collides with authored metric")
+                descriptors[metric_id] = {"value_type": "boolean", "has_score": False, "has_pass": True}
         compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
+        if stage_document is not None and (compiled.has_checkpoints or self._checkpoint_config is not None):
+            raise PluginContractError("stage orchestration requires a fresh run; checkpoint resume is not supported")
         if self._evaluation_only and (compiled.leaves or compiled.has_checkpoints):
             raise PluginContractError("read-only Mission cannot admit Action, Motion, or checkpoint execution")
         if self._settling is not None and compiled.linear_action_nodes() is None:
@@ -1310,9 +1342,15 @@ class MissionPlugin:
                 or observations.service_id != OBSERVATION_SERVICE_ID
             ):
                 raise PluginContractError("observations has an incompatible public contract")
-            self._evaluation = SceneQueryEvaluationPort(
-                evaluation_program, scene_query, observations=observations, expected_run_id=context.run_id,
-            )
+            if stage_document is None:
+                self._evaluation = SceneQueryEvaluationPort(
+                    evaluation_program, scene_query, observations=observations, expected_run_id=context.run_id,
+                )
+            else:
+                self._evaluation = StageEvaluationPort(
+                    evaluation_program, scene_query, observations=observations, expected_run_id=context.run_id,
+                    document=thaw_value(stage_document), publish=self._publish,
+                )
         if isinstance(task, AdmittedBlueprint) and task.units:
             direct_scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
             if (
@@ -1327,7 +1365,7 @@ class MissionPlugin:
                     raise PluginContractError("Action settling requires observations")
                 self._settling_observations = tick_observations
         attachment_aliases = self._task_attachment_aliases(task)
-        has_physical_attachment = any(
+        has_physical_attachment = grasp_assist_settings is not None or any(
             isinstance(motion, PhysicalAttachmentMotion)
             for action in _program_units(task)
             for motion in action.motion_list
@@ -1466,6 +1504,13 @@ class MissionPlugin:
             or not callable(getattr(scene_command, "execute", None))
         ):
             raise PluginContractError("scene.command has an incompatible public contract")
+        if grasp_assist_settings is not None:
+            if not isinstance(self._evaluation, StageEvaluationPort) or scene_command is None:
+                raise PluginContractError("physical_grasp_assist requires the stage observer and scene.command")
+            self._evaluation.assist = PhysicalGraspAssist(
+                grasp_assist_settings, scene_query.catalog(), scene_command, self._publish,
+                run_id=context.run_id,
+            )
         planning = (
             context.services.require(PLANNING_CAPTURE_SERVICE_KEY)
             if profile_roles or attachment_aliases or fluid_motions
@@ -1644,6 +1689,8 @@ class MissionPlugin:
                 self._blueprint_settings.artifact_directory
                 or Path(tempfile.gettempdir()) / "fastsim-mission"
             ) / execution_id
+            if isinstance(self._evaluation, StageEvaluationPort):
+                self._evaluation.score_report_directory = self._blueprint_directory
             self._blueprint = BlueprintRuntime(
                 task.blueprint, _BlueprintDriver(self, task),
                 ControlIdentity(context.run_id, self._binding.instance, context.plan_digest,
@@ -3121,11 +3168,30 @@ class MissionPlugin:
                 self._publish("mission.blueprint.control", {
                     "identity": runtime.identity.to_dict(), "socket_path": str(directory / "control.sock"),
                 })
+            if isinstance(self._evaluation, StageEvaluationPort):
+                await self._evaluation.start()
             outcome = await runtime.run()
         except BaseException as error:
             primary = error
         finally:
+            if isinstance(self._evaluation, StageEvaluationPort):
+                if outcome is not None:
+                    detail = outcome.outputs.get("error")
+                    message = str(detail.get("message", "")) if isinstance(detail, Mapping) else ""
+                    self._evaluation.set_execution_result(
+                        outcome.status,
+                        outcome.error_code if outcome.status != "succeeded" else None,
+                        message,
+                    )
+                elif primary is not None:
+                    cancelled = isinstance(primary, (asyncio.CancelledError, PluginServiceRevokedError))
+                    self._evaluation.set_execution_result(
+                        "cancelled" if cancelled else "failed",
+                        None if cancelled else str(getattr(primary, "code", type(primary).__name__)),
+                        str(primary),
+                    )
             for cleanup in (
+                self._close_stage_observer,
                 self._close_control_session, self._drain_retained_thread_tasks,
                 self._close_plugin_client, self._close_solver_session_async,
             ):
@@ -3763,15 +3829,106 @@ class MissionPlugin:
         lifecycle = self._lifecycle
         if lifecycle is None:
             raise PluginContractError("FastSim Mission run.lifecycle service is unavailable")
-        lifecycle.request_completion(
-            RunCompletionRequest(
-                request_id=f"{self._binding.instance}:mission-terminal",
-                outcome=outcome,
-                reason_code=reason_code,
-                summary=summary,
-            )
+        request = RunCompletionRequest(
+            request_id=f"{self._binding.instance}:mission-terminal",
+            outcome=outcome,
+            reason_code=reason_code,
+            summary=summary,
         )
+        receipt = lifecycle.request_completion(request)
         self._completion_requested = True
+        # The Core admission can win before Record's required finalizer runs.
+        # Persist its evidence without changing the established Run outcome.
+        try:
+            self._persist_completion_receipt(lifecycle, request, receipt)
+        except Exception as error:
+            self._completion_receipt_error = f"{type(error).__name__}: {error}"
+            logging.getLogger(__name__).warning(
+                "Mission completion admission artifact unavailable: %s", self._completion_receipt_error
+            )
+
+    def _persist_completion_receipt(
+        self,
+        lifecycle: _RunLifecycle,
+        request: RunCompletionRequest,
+        receipt: RunCompletionReceipt,
+    ) -> None:
+        if type(receipt) is not RunCompletionReceipt:
+            raise PluginContractError("run.lifecycle returned no official RunCompletionReceipt")
+        snapshot = lifecycle.snapshot
+        if self._run_id is None or self._plan_digest is None or (
+            snapshot.run_id != self._run_id or snapshot.plan_digest != self._plan_digest
+        ):
+            raise PluginContractError("completion lifecycle snapshot has a different Run identity")
+        if receipt.request_id != request.request_id or receipt.requester_instance != self._binding.instance:
+            raise PluginContractError("completion receipt has a different request or plugin identity")
+        winner = snapshot.winning_request
+        if not isinstance(winner, Mapping) or (
+            winner.get("requester_instance") != receipt.winning_instance
+            or winner.get("completion_sequence") != receipt.winning_sequence
+        ):
+            raise PluginContractError("completion receipt disagrees with the Core winning request")
+        if receipt.won and (
+            winner.get("request_id") != request.request_id
+            or winner.get("outcome") != request.outcome.value
+            or winner.get("reason_code") != request.reason_code
+        ):
+            raise PluginContractError("Mission completion request did not match the Core winner")
+        directory = self._blueprint_directory
+        if directory is None:
+            raise PluginContractError("Mission completion has no prepared artifact directory")
+        document = {
+            "schema": "fastsim-mission-completion-admission/1",
+            "run_id": self._run_id,
+            "plan_digest": self._plan_digest,
+            "plugin_instance": self._binding.instance,
+            "request": {
+                "request_id": request.request_id,
+                "outcome": request.outcome.value,
+                "reason_code": request.reason_code,
+            },
+            "receipt": {
+                "schema": receipt.schema,
+                "request_id": receipt.request_id,
+                "requester_instance": receipt.requester_instance,
+                "completion_sequence": receipt.completion_sequence,
+                "won": receipt.won,
+                "winning_instance": receipt.winning_instance,
+                "winning_sequence": receipt.winning_sequence,
+            },
+            "winner": {
+                "request_id": winner.get("request_id"),
+                "requester_instance": winner.get("requester_instance"),
+                "completion_sequence": winner.get("completion_sequence"),
+                "outcome": winner.get("outcome"),
+                "reason_code": winner.get("reason_code"),
+            },
+            "verification": {
+                "run_identity_matches_lifecycle": True,
+                "winner_matches_lifecycle": True,
+                "core_final_outcome_verified": False,
+                "recording_integrity_verified": False,
+            },
+            "meaning": "Core accepted this completion request; final Run outcome and Record integrity are separate.",
+        }
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        destination = directory / "mission-completion-receipt.json"
+        payload = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=destination.name + ".", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(temporary, destination)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def _request_completion_after_error(
         self,
@@ -9518,6 +9675,7 @@ class MissionPlugin:
         failures: list[BaseException] = []
         for cleanup in (
             self._cancel_worker,
+            self._close_stage_observer,
             self._close_blueprint_control,
             self._close_control_session,
             self._drain_retained_thread_tasks,
@@ -9534,6 +9692,10 @@ class MissionPlugin:
             for extra in failures[1:]:
                 primary.add_note(f"additional Mission cleanup failure: {extra}")
             raise primary
+
+    async def _close_stage_observer(self) -> None:
+        if isinstance(self._evaluation, StageEvaluationPort):
+            await self._evaluation.close()
 
     async def _close_blueprint_control(self) -> None:
         endpoint = self._blueprint_control

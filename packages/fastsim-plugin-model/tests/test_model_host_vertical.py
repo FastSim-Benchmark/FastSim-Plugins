@@ -1554,3 +1554,79 @@ def test_inference_deadline_bounds_a_nonresponsive_remote_without_closing_the_se
                 await _terminate_service(service_process)
 
     asyncio.run(scenario())
+
+
+def test_host_waits_for_configured_sdk_channels_before_first_request() -> None:
+    """An SDK camera configured as required may arrive after robot joints."""
+
+    async def scenario() -> None:
+        adapter = _WrappedAdapter()
+        plugin, context, token = _unit_plugin(adapter, _CountingTransport())
+        assert plugin._config is not None
+        policy = replace(plugin._config.policy, config={"required_channels": ("sensors.camera.camera.rgb",)})
+        scheduling = replace(plugin._config.scheduling, observation_timeout_s=0.01)
+        plugin._config = replace(plugin._config, policy=policy, scheduling=scheduling)
+        with pytest.raises(model_plugin_module.ModelObservationTimeout, match=r"sensors\.camera\.camera\.rgb=absent"):
+            await plugin._wait_for_observation(context, token)
+        assert plugin._kernel is not None
+        assert plugin._kernel.observe_calls > 0
+
+    asyncio.run(scenario())
+
+
+def test_sequential_host_stops_after_expired_chunk_without_next_infer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wall-clock lease expiry must not silently skip the next policy horizon."""
+
+    async def scenario() -> None:
+        plugin, context, token = _unit_plugin(_WrappedAdapter(), _CountingTransport())
+        handle = ExecutionHandle("expired-chunk", "session-model", ResourceSet((_ARM,)))
+        result = ChunkResult(
+            chunk_id=handle.chunk_id,
+            session_id=handle.session_id,
+            status=ChunkStatus.EXPIRED,
+            accepted_sequence=1,
+            accepted_tick=1,
+            started_tick=2,
+            finished_tick=31,
+            planned_frames=80,
+            applied_batches=30,
+            applied_frames=60,
+            track_results=(
+                TrackResult("base", 40, 30, 30, 29),
+                TrackResult("right", 40, 30, 30, 29),
+            ),
+            final_observation=None,
+            reason_code="control.lease_expired",
+        )
+        calls = {"infer": 0}
+
+        async def infer(self, context, generation_token):
+            del self, context, generation_token
+            calls["infer"] += 1
+            return object()
+
+        async def submit(self, cycle, *, replaced):
+            del self, cycle
+            assert replaced is None
+            return handle
+
+        class TerminalKernel:
+            state = ProducerState.PREPARED
+
+            async def wait_terminal(self, submitted):
+                assert submitted is handle
+                return result
+
+        monkeypatch.setattr(ModelPlugin, "_infer", infer)
+        monkeypatch.setattr(ModelPlugin, "_submit_cycle", submit)
+        plugin._kernel = TerminalKernel()  # type: ignore[assignment]
+        with pytest.raises(
+            model_plugin_module.ModelSequentialChunkFailed,
+            match=r"expired \(control\.lease_expired\): applied 60/80 frames",
+        ):
+            await plugin._run_sequential(context, token)
+        assert calls["infer"] == 1
+        assert plugin.status.last_terminal_status == "expired"
+        assert plugin.status.last_terminal_applied_frames == 60
+
+    asyncio.run(scenario())

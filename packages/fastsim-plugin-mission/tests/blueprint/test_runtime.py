@@ -537,6 +537,27 @@ def test_wait_rejects_duplicate_ticks_and_invalid_samples(results, code) -> None
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transient_code", ["EVIDENCE_STALE", "STATE_UNAVAILABLE"])
+def test_wait_retries_only_transient_invalid_read_until_fresh_metric(transient_code: str) -> None:
+    async def scenario() -> None:
+        transient = replace(
+            metric(1), value=None, score=None, passed=None, validity="unavailable",
+            error=EvaluationError(transient_code, "temporary scene read failure"),
+        )
+        evaluator = Evaluator([transient, metric(2)])
+        run = runtime(
+            {"node_entry": {"kind": "wait", "metric_id": "distance", "timeout_s": 1}},
+            evaluation=evaluator,
+        )
+        outcome = await run.run()
+        assert outcome.status == "succeeded"
+        assert evaluator.reads == 2
+        assert evaluator.next_calls == []
+        assert outcome.outputs["evidence"]["sim_tick"] == 2
+
+    asyncio.run(scenario())
+
+
 def test_coordinated_motion_is_rejected_before_driver_submission() -> None:
     from fastsim_plugin_mission.blueprint.model import BlueprintCompileError
 
