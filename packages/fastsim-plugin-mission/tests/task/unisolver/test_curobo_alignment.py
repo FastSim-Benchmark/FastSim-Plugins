@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import pytest
@@ -21,6 +22,7 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo.alignment import (
     WorldCollisionSphere,
     WorldMeshProjection,
     WorldPose,
+    _quaternion_angle,
     alignment_event_payload,
     alignment_render_data,
     canonical_triangle_surface_sha256,
@@ -32,6 +34,22 @@ MODEL_DIGEST = "a" * 64
 LAYOUT_DIGEST = "b" * 64
 STATE_DIGEST = "c" * 64
 MESH_DIGEST = "d" * 64
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_quaternion_angle_is_zero_for_identical_or_sign_equivalent_rotations(sign: float) -> None:
+    quaternion = WorldPose((0.0, 0.0, 0.0), (1.0, 2.0, 3.0, 4.0)).quaternion_wxyz
+    # The norm rounds below one; acos(dot(q, q)) reported a false 42 nrad mismatch.
+    assert sum(value * value for value in quaternion) < 1.0
+    equivalent = tuple(sign * value for value in quaternion)
+    assert _quaternion_angle(quaternion, equivalent) == 0.0
+
+
+@pytest.mark.parametrize("angle", [5.0e-10, 2.0e-9, 1.0e-7, math.pi - 1.0e-9, math.pi])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_quaternion_angle_preserves_small_and_near_pi_rotation_errors(angle: float, sign: float) -> None:
+    quaternion = (sign * math.cos(angle / 2.0), 0.0, 0.0, sign * math.sin(angle / 2.0))
+    assert _quaternion_angle((1.0, 0.0, 0.0, 0.0), quaternion) == pytest.approx(angle, abs=1.0e-15)
 
 
 def _identity() -> AlignmentIdentity:
