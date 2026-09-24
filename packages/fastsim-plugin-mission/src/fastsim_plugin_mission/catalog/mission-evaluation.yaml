@@ -50,6 +50,18 @@ config_schema:
         command_timeout_s: {type: number, exclusiveMinimum: 0}
       required: [enabled]
       additionalProperties: false
+    action_evaluation:
+      type: object
+      properties:
+        poll_s: {type: number, exclusiveMinimum: 0}
+        position_tolerance_m: {type: number, minimum: 0}
+        angle_tolerance_rad: {type: number, minimum: 0}
+        navigation_tolerance_m: {type: number, minimum: 0}
+        joint_tolerance: {type: number, minimum: 0}
+        button_threshold_m: {type: number, minimum: 0}
+        button_rebound_m: {type: number, minimum: 0}
+        place_tiers_m: {type: array, items: {type: array}}
+      additionalProperties: false
     stage_recognition:
       type: object
       required: [stages]

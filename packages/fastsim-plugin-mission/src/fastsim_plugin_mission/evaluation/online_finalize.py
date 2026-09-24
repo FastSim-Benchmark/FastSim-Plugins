@@ -16,7 +16,14 @@ import signal
 import tempfile
 from pathlib import Path
 
-from .finalize_run import finalize_run, find_score_report
+from .action_graph import render_action_report
+from .finalize_run import (
+    _canonical_model_timeout_in_log,
+    _model_callback_failed_in_log,
+    _rich_failed_plugin_statuses,
+    finalize_run,
+    find_score_report,
+)
 
 
 def _observed_run_ids(request_log: Path) -> set[str]:
@@ -50,7 +57,8 @@ def _valid_result(document: object) -> bool:
     if run_id is None:
         return not document["ok"] and bool(document.get("message"))
     return (
-        isinstance(run_id, str) and bool(run_id)
+        isinstance(run_id, str)
+        and bool(run_id)
         and isinstance(document.get("stop_reason"), str)
         and isinstance(document.get("terminal_state"), str)
         and isinstance(document.get("failures"), list)
@@ -69,8 +77,8 @@ def _read_result(path: Path, request_log: Path, *, supplied_run_id: str | None =
         raise ValueError("FastSim result run_id disagrees with model request identities")
     if supplied_run_id is not None and documented_run_id is not None and documented_run_id != supplied_run_id:
         raise ValueError("explicit run_id disagrees with FastSim result run_id")
-    resolved_run_id = supplied_run_id or documented_run_id or (
-        next(iter(observed_ids)) if len(observed_ids) == 1 else None
+    resolved_run_id = (
+        supplied_run_id or documented_run_id or (next(iter(observed_ids)) if len(observed_ids) == 1 else None)
     )
     if _valid_result(document):
         # The pinned Core also emits a short error envelope when a running
@@ -154,8 +162,12 @@ def _preserve_raw(path: Path) -> None:
 
 
 def _process_failure_result(
-    run_dir: Path, exit_status: int, *, startup_error: str | None = None,
-    known_run_id: str | None = None, conflicting_success: bool = False,
+    run_dir: Path,
+    exit_status: int,
+    *,
+    startup_error: str | None = None,
+    known_run_id: str | None = None,
+    conflicting_success: bool = False,
 ) -> dict:
     run_id = known_run_id or recover_unique_run_id(run_dir / "model-requests.jsonl")
     signal_name = _signal_name(exit_status)
@@ -164,21 +176,17 @@ def _process_failure_result(
         message = f"Online Run could not start: {startup_error}"
         error_type = "StartupError"
     elif signal_name is not None:
-        message = (
-            f"FastSim process exited with status {exit_status} ({signal_name}) "
-            + (
-                "despite reporting success in terminal JSON"
-                if conflicting_success else "before a terminal result was produced"
-            )
+        message = f"FastSim process exited with status {exit_status} ({signal_name}) " + (
+            "despite reporting success in terminal JSON"
+            if conflicting_success
+            else "before a terminal result was produced"
         )
         error_type = "SignalExit"
     else:
-        message = (
-            f"FastSim process exited with status {exit_status} "
-            + (
-                "despite reporting success in terminal JSON"
-                if conflicting_success else "before a valid terminal JSON result was produced"
-            )
+        message = f"FastSim process exited with status {exit_status} " + (
+            "despite reporting success in terminal JSON"
+            if conflicting_success
+            else "before a valid terminal JSON result was produced"
         )
         error_type = "ProcessExit" if exit_status else "ProcessProtocolError"
     result = {
@@ -192,13 +200,99 @@ def _process_failure_result(
         "plugin_failures": [],
     }
     if run_id is not None and not interrupted:
-        result["failures"] = [{
-            "operation": "fastsim.process",
-            "error_type": error_type,
-            "message": message,
-            "fatal": True,
-        }]
+        result["failures"] = [
+            {
+                "operation": "fastsim.process",
+                "error_type": error_type,
+                "message": message,
+                "fatal": True,
+            }
+        ]
     return result
+
+
+def _action_run_failure(run_dir: Path, result: dict) -> dict:
+    result_path = run_dir / "run-result.json"
+    model_message = _canonical_model_timeout_in_log(result_path)
+    if model_message is not None:
+        return {"code": "MODEL_INFERENCE_TIMEOUT", "message": model_message, "source": "model"}
+    for item in result.get("plugin_failures", ()):  # richer Core builds
+        if not item.get("fatal"):
+            continue
+        if item.get("instance") != "model" and not str(item.get("plugin_id", "")).startswith("plugin://fastsim/model@"):
+            continue
+        message = str(item.get("message", "model plugin failed"))
+        if "control.run_completing" in message:
+            continue
+        lower = message.lower()
+        code = (
+            "MODEL_INFERENCE_TIMEOUT"
+            if "timeout" in lower or "deadline" in lower
+            else "MODEL_INVALID_ACTION"
+            if "invalid" in lower or "reject" in lower
+            else "MODEL_INFERENCE_ERROR"
+        )
+        return {"code": code, "message": message, "source": "model"}
+    if _model_callback_failed_in_log(result_path):
+        return {"code": "MODEL_INFERENCE_ERROR", "message": "Model callback failed", "source": "model_service"}
+    for instance, message in _rich_failed_plugin_statuses(result_path):
+        if instance != "model" or "control.run_completing" in message:
+            continue
+        lower = message.lower()
+        code = (
+            "MODEL_INFERENCE_TIMEOUT"
+            if "timeout" in lower or "deadline" in lower
+            else "MODEL_INVALID_ACTION"
+            if "invalid" in lower or "reject" in lower
+            else "MODEL_INFERENCE_ERROR"
+        )
+        return {"code": code, "message": message, "source": "model_plugin"}
+    if result.get("stop_reason") == "interrupted" or result.get("interrupted"):
+        return {"code": "RUN_INTERRUPTED", "message": "Run was interrupted", "source": "fastsim_run"}
+    if result.get("stop_reason") == "duration":
+        return {"code": "RUN_TIMEOUT", "message": "Run duration ended before completion", "source": "fastsim_run"}
+    failures = result.get("failures") or []
+    if failures:
+        return {
+            "code": "SIMULATION_ERROR",
+            "message": str(failures[0].get("message", "Run failed")),
+            "source": "fastsim_run",
+        }
+    return {
+        "code": "RUN_FAILED_UNATTRIBUTED",
+        "message": "FastSim Run failed; this PDF Core result does not expose a reliable detailed cause",
+        "source": "fastsim_run",
+    }
+
+
+def _finalize_action_report(action_path: Path, run_dir: Path, result: dict) -> dict:
+    report = json.loads(action_path.read_text(encoding="utf-8"))
+    if report.get("run_id") != result.get("run_id"):
+        raise ValueError("Mission Action report Run ID differs from FastSim result")
+    if not result.get("ok"):
+        report["complete"] = False
+        report["total_score"] = None
+        report["failure"] = report.get("failure") or _action_run_failure(run_dir, result)
+    elif not report.get("complete"):
+        report["failure"] = report.get("failure") or {
+            "code": "REQUIRED_ACTIONS_INCOMPLETE",
+            "message": "Run ended before all required Action conditions had physical evidence",
+            "source": "mission_action_observer",
+        }
+    outcome = {
+        "status": "success" if result.get("ok") and report.get("complete") else "failed",
+        "failure": report.get("failure"),
+        "coverage": report.get("coverage"),
+        "total_score": report.get("total_score"),
+    }
+    report["outcome"] = outcome
+    report["run_result"] = result
+    _write_json(run_dir / "evaluation-score-report.json", report)
+    (run_dir / "evaluation-score-report.md").write_text(render_action_report(report), encoding="utf-8")
+    if not result.get("ok"):
+        _write_json(action_path, report)
+        action_path.with_name("action-evaluation-report.md").write_text(render_action_report(report), encoding="utf-8")
+    return outcome
 
 
 def complete_online_run(
@@ -235,7 +329,9 @@ def complete_online_run(
     if result is None or (exit_status != 0 and result["ok"]):
         _preserve_raw(result_path)
         result = _process_failure_result(
-            run_dir, exit_status, startup_error=startup_error,
+            run_dir,
+            exit_status,
+            startup_error=startup_error,
             known_run_id=result.get("run_id") if result is not None else run_id,
             conflicting_success=result is not None and result["ok"],
         )
@@ -246,9 +342,12 @@ def complete_online_run(
         report_run_id = local_report.get("run_id")
         if report_run_id is not None and report_run_id != resolved_run_id:
             raise ValueError("run_id mismatch between explicit Run identity and local Mission report")
+    action_root = mission_root or (run_dir.parent / "action-evaluation-runs")
+    action_path = action_root / resolved_run_id / "action-evaluation.json" if resolved_run_id is not None else None
+    if action_path is not None and action_path.is_file():
+        return _finalize_action_report(action_path, run_dir, result)
     score_path = (
-        find_score_report(result_path, resolved_run_id, mission_root)
-        if resolved_run_id is not None else local_score
+        find_score_report(result_path, resolved_run_id, mission_root) if resolved_run_id is not None else local_score
     )
     outcome = finalize_run(score_path, result_path)
     local_markdown = run_dir / "evaluation-score-report.md"
@@ -267,8 +366,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mission-root", type=Path, help="directory containing Mission execution reports")
     args = parser.parse_args(argv)
     outcome = complete_online_run(
-        args.run_dir, args.exit_status, startup_error=args.startup_error,
-        run_id=args.run_id, mission_root=args.mission_root,
+        args.run_dir,
+        args.exit_status,
+        startup_error=args.startup_error,
+        run_id=args.run_id,
+        mission_root=args.mission_root,
     )
     failure = outcome.get("failure")
     detail = f" ({failure['code']})" if failure else ""

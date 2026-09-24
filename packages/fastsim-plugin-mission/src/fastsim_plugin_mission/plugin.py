@@ -159,6 +159,7 @@ from ._fluid_overlay import (
 )
 from ._fluid_tail import MissionFluidAuthorization, MissionFluidTail, capture_fluid_source_evidence
 from ._thread_runner import run_one_shot_thread
+from .action_bridge import ActionEvaluationPort
 from .behavior import MissionBehaviorError
 from .blueprint.admission import (
     AdmittedBlueprint,
@@ -173,6 +174,7 @@ from .blueprint.runtime import BlueprintExecutionError, BlueprintRuntime
 from .blueprint.settings import BlueprintSettings
 from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
 from .evaluation import EvaluationProgram
+from .evaluation.legacy_blueprint import expand_actors
 from .evaluation_wait import SceneQueryEvaluationPort
 from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_png
 from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
@@ -698,6 +700,7 @@ def _checkpoint_config(value: object) -> _CheckpointConfig | None:
         if set(value) != {"enabled"}:
             raise PluginContractError("disabled checkpoint config may contain only enabled: false")
         return None
+
     def boundary(document: Mapping[str, object], prefix: str) -> _CheckpointBoundary:
         unknown_boundary = sorted(set(document) - {"before_node", "path"})
         if unknown_boundary:
@@ -755,13 +758,9 @@ def _postprocess_config(value: object) -> _PostprocessConfig:
     )
     if unknown:
         raise PluginContractError(f"postprocess contains unknown field {unknown[0]!r}")
-    accept_controller_settle_timeout = value.get(
-        "accept_controller_settle_timeout", False
-    )
+    accept_controller_settle_timeout = value.get("accept_controller_settle_timeout", False)
     if type(accept_controller_settle_timeout) is not bool:
-        raise PluginContractError(
-            "postprocess.accept_controller_settle_timeout must be a boolean"
-        )
+        raise PluginContractError("postprocess.accept_controller_settle_timeout must be a boolean")
     return _PostprocessConfig(
         position_tolerance_m=_number_config(
             value.get("position_tolerance_m", 1.0e-3),
@@ -1118,7 +1117,12 @@ class MissionPlugin:
         if expected_role is None or (binding.plugin_version, binding.role) != (PLUGIN_VERSION, expected_role):
             raise PluginContractError("FastSim Mission binding differs from its component contract")
         self._evaluation_only = binding.plugin_id == EVALUATION_PLUGIN_ID
-        if self._evaluation_only and set(binding.config) - {"blueprint", "stage_recognition", "physical_grasp_assist"}:
+        if self._evaluation_only and set(binding.config) - {
+            "blueprint",
+            "stage_recognition",
+            "physical_grasp_assist",
+            "action_evaluation",
+        }:
             raise PluginContractError("Mission evaluation accepts only blueprint, stage and grasp-assist settings")
         duration_s = _number_config(binding.config.get("motion_duration_s", 0.1), "motion_duration_s", maximum=60.0)
         timeout_s = _number_config(
@@ -1128,7 +1132,8 @@ class MissionPlugin:
         )
         try:
             solver_configuration = decode_solver_configuration(
-                binding.config.get("solvers", {}), robots=binding.config.get("robots", {}),
+                binding.config.get("solvers", {}),
+                robots=binding.config.get("robots", {}),
             )
         except ValueError as error:
             raise PluginContractError(f"invalid Mission solver configuration: {error}") from error
@@ -1146,8 +1151,7 @@ class MissionPlugin:
         postprocess = _postprocess_config(binding.config.get("postprocess"))
         if postprocess.accept_controller_settle_timeout and not world_capture.enabled:
             raise PluginContractError(
-                "postprocess.accept_controller_settle_timeout requires "
-                "world_capture.enabled: true"
+                "postprocess.accept_controller_settle_timeout requires world_capture.enabled: true"
             )
         self._binding = binding
         self._timing_context: PluginRuntimeContext | None = None
@@ -1183,6 +1187,7 @@ class MissionPlugin:
         self._task: AdmittedBlueprint | None = None
         self._blueprint: BlueprintRuntime | None = None
         self._evaluation: SceneQueryEvaluationPort | None = None
+        self._action_evaluation: ActionEvaluationPort | None = None
         self._blueprint_scene_query: SceneQueryService | None = None
         self._blueprint_generation: int | None = None
         self._legacy_evaluation_finished = False
@@ -1221,9 +1226,7 @@ class MissionPlugin:
         self._targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._arm_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         self._curobo_profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
-        self._solver_backends = {
-            solver.key: solver.backend for solver in solver_configuration.solvers
-        }
+        self._solver_backends = {solver.key: solver.backend for solver in solver_configuration.solvers}
         self._embedded_base_contracts: dict[str, _EmbeddedBaseContract] = {}
         self._planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         self._session: ScopedControlSession | None = None
@@ -1242,7 +1245,8 @@ class MissionPlugin:
             None,
         ] = self._publish_curobo_alignment_sample
         self._navigation_world_builder = NavigationWorldBuilder(
-            mesh_cache=self._curobo_resource_mesh_cache, projection_budget=self._navigation_projection,
+            mesh_cache=self._curobo_resource_mesh_cache,
+            projection_budget=self._navigation_projection,
         )
         self._next_navigation_context_revision = 0
         self._worker: asyncio.Task[MissionExecutionSummary] | None = None
@@ -1297,22 +1301,30 @@ class MissionPlugin:
         )
         if set(behavior) != {"task"}:
             raise PluginContractError("Blueprint behavior must contain exactly the task field")
-        descriptors = {} if evaluation_program is None else {
-            key: {
-                "value_type": "boolean" if spec.kind == "attachment" else "number",
-                "has_score": spec.score is not None,
-                "has_pass": spec.kind == "attachment" or spec.tolerance is not None,
+        descriptors = (
+            {}
+            if evaluation_program is None
+            else {
+                key: {
+                    "value_type": "boolean" if spec.kind == "attachment" else "number",
+                    "has_score": spec.score is not None,
+                    "has_pass": spec.kind == "attachment" or spec.tolerance is not None,
+                }
+                for key, spec in evaluation_program.metrics.items()
             }
-            for key, spec in evaluation_program.metrics.items()
-        }
+        )
         stage_document = self._binding.config.get("stage_recognition")
+        action_evaluation_document = self._binding.config.get("action_evaluation")
         grasp_assist_document = self._binding.config.get("physical_grasp_assist")
         grasp_assist_settings = (
-            None if grasp_assist_document is None
+            None
+            if grasp_assist_document is None
             else GraspAssistSettings.from_document(thaw_value(grasp_assist_document))
         )
-        if grasp_assist_settings is not None and (not self._evaluation_only or stage_document is None):
-            raise PluginContractError("physical_grasp_assist requires Mission evaluation with stage_recognition")
+        if grasp_assist_settings is not None and (
+            not self._evaluation_only or (stage_document is None and action_evaluation_document is None)
+        ):
+            raise PluginContractError("physical_grasp_assist requires read-only Mission evaluation")
         if stage_document is not None:
             if evaluation_program is None:
                 raise PluginContractError("stage_recognition requires scenario.evaluation")
@@ -1321,7 +1333,65 @@ class MissionPlugin:
                 if metric_id in descriptors:
                     raise PluginContractError("stage metric collides with authored metric")
                 descriptors[metric_id] = {"value_type": "boolean", "has_score": False, "has_pass": True}
-        compiled = compile_blueprint(thaw_value(behavior["task"]), metric_descriptors=descriptors)
+        task_document = thaw_value(behavior["task"])
+        if action_evaluation_document is not None:
+            task_document = expand_actors(task_document)
+        compiled = compile_blueprint(task_document, metric_descriptors=descriptors)
+        if action_evaluation_document is not None:
+            if not self._evaluation_only or stage_document is not None:
+                raise PluginContractError(
+                    "action_evaluation requires the read-only Mission plugin without stage_recognition"
+                )
+            if evaluation_program is None:
+                raise PluginContractError("action_evaluation requires scenario.evaluation")
+            if compiled.has_checkpoints:
+                raise PluginContractError("read-only action evaluation cannot resume checkpoints")
+            if not compiled.leaves:
+                raise PluginContractError("action_evaluation requires authored Action nodes")
+            scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
+            if not isinstance(scene_query, SceneQueryService) or scene_query.service_id != SCENE_QUERY_SERVICE_ID:
+                raise PluginContractError("scene.query has an incompatible public contract")
+            events = context.services.require("event.publish")
+            if getattr(events, "service_id", None) != EVENT_PUBLISH_SERVICE_ID or not callable(
+                getattr(events, "publish", None)
+            ):
+                raise PluginContractError("event.publish has an incompatible public contract")
+            lifecycle = context.services.require(RUN_LIFECYCLE_SERVICE_KEY)
+            if getattr(lifecycle, "service_id", None) != RUN_LIFECYCLE_SERVICE_ID or not callable(
+                getattr(lifecycle, "request_completion", None)
+            ):
+                raise PluginContractError("run.lifecycle has an incompatible public contract")
+            self._events = cast(_EventPublisher, events)
+            self._lifecycle = cast(_RunLifecycle, lifecycle)
+            self._action_evaluation = ActionEvaluationPort(
+                compiled,
+                thaw_value(scene),
+                scene_query,
+                program=evaluation_program,
+                document=thaw_value(action_evaluation_document),
+                publish=self._publish,
+                run_id=context.run_id,
+            )
+            if grasp_assist_settings is not None:
+                scene_command = context.services.require(SCENE_COMMAND_SERVICE_KEY)
+                if getattr(scene_command, "service_id", None) != SCENE_COMMAND_SERVICE_ID or not callable(
+                    getattr(scene_command, "execute", None)
+                ):
+                    raise PluginContractError("scene.command has an incompatible public contract")
+                self._action_evaluation.assist = PhysicalGraspAssist(
+                    grasp_assist_settings,
+                    scene_query.catalog(),
+                    scene_command,
+                    self._publish,
+                    run_id=context.run_id,
+                )
+            self._action_evaluation.directory = (
+                self._blueprint_settings.artifact_directory or Path(tempfile.gettempdir()) / "fastsim-mission"
+            ) / context.run_id
+            self._blueprint_directory = self._action_evaluation.directory
+            self._state = MissionPluginState.PREPARED
+            self._execution_state = MissionExecutionState.READY
+            return
         if stage_document is not None and (compiled.has_checkpoints or self._checkpoint_config is not None):
             raise PluginContractError("stage orchestration requires a fresh run; checkpoint resume is not supported")
         if self._evaluation_only and (compiled.leaves or compiled.has_checkpoints):
@@ -1333,8 +1403,8 @@ class MissionPlugin:
             scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
             if not isinstance(scene_query, SceneQueryService) or scene_query.service_id != SCENE_QUERY_SERVICE_ID:
                 raise PluginContractError("scene.query has an incompatible public contract")
-            requires_ticks = (
-                isinstance(task, AdmittedBlueprint) and _blueprint_requires_tick_notifications(task.blueprint)
+            requires_ticks = isinstance(task, AdmittedBlueprint) and _blueprint_requires_tick_notifications(
+                task.blueprint
             )
             observations = context.services.require("observations") if requires_ticks else None
             if observations is not None and (
@@ -1344,12 +1414,19 @@ class MissionPlugin:
                 raise PluginContractError("observations has an incompatible public contract")
             if stage_document is None:
                 self._evaluation = SceneQueryEvaluationPort(
-                    evaluation_program, scene_query, observations=observations, expected_run_id=context.run_id,
+                    evaluation_program,
+                    scene_query,
+                    observations=observations,
+                    expected_run_id=context.run_id,
                 )
             else:
                 self._evaluation = StageEvaluationPort(
-                    evaluation_program, scene_query, observations=observations, expected_run_id=context.run_id,
-                    document=thaw_value(stage_document), publish=self._publish,
+                    evaluation_program,
+                    scene_query,
+                    observations=observations,
+                    expected_run_id=context.run_id,
+                    document=thaw_value(stage_document),
+                    publish=self._publish,
                 )
         if isinstance(task, AdmittedBlueprint) and task.units:
             direct_scene_query = context.services.require(SCENE_QUERY_SERVICE_KEY)
@@ -1376,8 +1453,10 @@ class MissionPlugin:
         fluid_source_aliases = self._task_fluid_source_aliases(task)
         fluid_source_entity_ids = self._resolve_fluid_source_entity_ids(scene, fluid_source_aliases)
         fluid_motions = tuple(
-            motion for action in _program_units(task)
-            for motion in action.motion_list if isinstance(motion, FluidMotion)
+            motion
+            for action in _program_units(task)
+            for motion in action.motion_list
+            if isinstance(motion, FluidMotion)
         )
         uses_particle_emitter = any(
             motion.effect.renderer is FluidEffectRenderer.PARTICLE_EMITTER for motion in fluid_motions
@@ -1466,7 +1545,8 @@ class MissionPlugin:
             self._entity_scales = entity_scales
         if navigation_profiles:
             self._navigation_world_builder = NavigationWorldBuilder(
-                entity_scales, mesh_cache=self._curobo_resource_mesh_cache,
+                entity_scales,
+                mesh_cache=self._curobo_resource_mesh_cache,
                 projection_budget=self._navigation_projection,
             )
         capture_enabled = (
@@ -1508,7 +1588,10 @@ class MissionPlugin:
             if not isinstance(self._evaluation, StageEvaluationPort) or scene_command is None:
                 raise PluginContractError("physical_grasp_assist requires the stage observer and scene.command")
             self._evaluation.assist = PhysicalGraspAssist(
-                grasp_assist_settings, scene_query.catalog(), scene_command, self._publish,
+                grasp_assist_settings,
+                scene_query.catalog(),
+                scene_command,
+                self._publish,
                 run_id=context.run_id,
             )
         planning = (
@@ -1566,9 +1649,7 @@ class MissionPlugin:
             raise PluginContractError("checkpoint requires the public restore operation")
         checkpoint_boundaries = self._checkpoint_actions(task)
         resume_checkpoint_id = (
-            None
-            if self._checkpoint_config is None
-            else self._startup_checkpoint_id(cast(_RunLifecycle, lifecycle))
+            None if self._checkpoint_config is None else self._startup_checkpoint_id(cast(_RunLifecycle, lifecycle))
         )
         resume_motion_count = 0
         resumed_curobo_attachments: dict[str, CuroboAttachmentSelection] = {}
@@ -1587,9 +1668,7 @@ class MissionPlugin:
                     resume_boundary = configured_boundary
                     break
             if resume_boundary is None:
-                raise PluginContractError(
-                    "startup checkpoint identity differs from all Mission checkpoint paths"
-                )
+                raise PluginContractError("startup checkpoint identity differs from all Mission checkpoint paths")
             checkpoint_action_ordinal = resume_boundary[1]
             resume_motion_count, resumed_curobo_attachments = self._resume_prefix_state(
                 task,
@@ -1600,7 +1679,9 @@ class MissionPlugin:
             resume_boundary = None
         if targets is not None:
             self._navigation_groups, self._targets = self._preflight_targets(
-                task, targets, scene,
+                task,
+                targets,
+                scene,
                 require_locked_positions=not capture_enabled and not isinstance(task, AdmittedBlueprint),
             )
         solver_session = await self._prepare_solver_session_async(task) if profile_roles else None
@@ -1680,22 +1761,25 @@ class MissionPlugin:
         self._curobo_attachment_selections = resumed_curobo_attachments
         if isinstance(task, AdmittedBlueprint):
             if self._blueprint_settings.require_evaluation_pass and (
-                evaluation_program is None or not evaluation_program.report_enabled
+                evaluation_program is None
+                or not evaluation_program.report_enabled
                 or not evaluation_program.aggregate.require_pass
             ):
                 raise PluginContractError("require_evaluation_pass requires explicit aggregate pass criteria")
             execution_id = uuid4().hex
             self._blueprint_directory = (
-                self._blueprint_settings.artifact_directory
-                or Path(tempfile.gettempdir()) / "fastsim-mission"
+                self._blueprint_settings.artifact_directory or Path(tempfile.gettempdir()) / "fastsim-mission"
             ) / execution_id
             if isinstance(self._evaluation, StageEvaluationPort):
                 self._evaluation.score_report_directory = self._blueprint_directory
             self._blueprint = BlueprintRuntime(
-                task.blueprint, _BlueprintDriver(self, task),
-                ControlIdentity(context.run_id, self._binding.instance, context.plan_digest,
-                                task.blueprint.digest, execution_id),
-                evaluation=self._evaluation, inputs=self._blueprint_settings.inputs,
+                task.blueprint,
+                _BlueprintDriver(self, task),
+                ControlIdentity(
+                    context.run_id, self._binding.instance, context.plan_digest, task.blueprint.digest, execution_id
+                ),
+                evaluation=self._evaluation,
+                inputs=self._blueprint_settings.inputs,
                 require_evaluation_pass=self._blueprint_settings.require_evaluation_pass,
                 on_event=self._publish_blueprint_event,
             )
@@ -1709,8 +1793,16 @@ class MissionPlugin:
         self._execution_state = MissionExecutionState.READY
 
     async def start(self) -> None:
+        if self._action_evaluation is not None:
+            if self._state is not MissionPluginState.PREPARED:
+                raise PluginContractError("Mission action observer requires successful prepare")
+            self._state = MissionPluginState.STARTED
+            self._execution_state = MissionExecutionState.RUNNING
+            self._worker = asyncio.create_task(self._run_action_observer(), name="fastsim-mission:action-observer")
+            return
         if (
-            self._state is not MissionPluginState.PREPARED or self._task is None
+            self._state is not MissionPluginState.PREPARED
+            or self._task is None
             or (not self._evaluation_only and self._control is None)
         ):
             raise PluginContractError("FastSim Mission start requires successful prepare")
@@ -1722,7 +1814,8 @@ class MissionPlugin:
         )
 
     def _checkpoint_actions(
-        self, task: AdmittedBlueprint,
+        self,
+        task: AdmittedBlueprint,
     ) -> tuple[tuple[_CheckpointBoundary, int], ...]:
         config = self._checkpoint_config
         if config is None:
@@ -1736,9 +1829,7 @@ class MissionPlugin:
         resolved: list[tuple[_CheckpointBoundary, int]] = []
         for boundary in config.boundaries:
             matches = tuple(
-                ordinal
-                for ordinal, node_id in enumerate(order, start=1)
-                if node_id == boundary.before_node
+                ordinal for ordinal, node_id in enumerate(order, start=1) if node_id == boundary.before_node
             )
             if len(matches) != 1:
                 raise PluginContractError(
@@ -1861,8 +1952,13 @@ class MissionPlugin:
                 profile = getattr(motion, "solver_profile", None)
                 if profile is None:
                     continue
-                role = (TaskSolverRole.NAVIGATION if isinstance(motion, NavigationMotion)
-                        else TaskSolverRole.WHOLEBODY if isinstance(motion, RevoluteDoorMotion) else TaskSolverRole.ARM)
+                role = (
+                    TaskSolverRole.NAVIGATION
+                    if isinstance(motion, NavigationMotion)
+                    else TaskSolverRole.WHOLEBODY
+                    if isinstance(motion, RevoluteDoorMotion)
+                    else TaskSolverRole.ARM
+                )
                 previous = roles.setdefault(profile, role)
                 if previous is not role:
                     raise PluginContractError(
@@ -1905,11 +2001,7 @@ class MissionPlugin:
                 pose_object = pose_target.pose.object
                 if pose_object is not None:
                     aliases.add(pose_object)
-                aliases.update(
-                    item.from_object
-                    for item in pose_target.trans
-                    if item.from_object is not None
-                )
+                aliases.update(item.from_object for item in pose_target.trans if item.from_object is not None)
         return tuple(sorted(aliases))
 
     def _grasp_collision_entity_id(
@@ -2012,9 +2104,13 @@ class MissionPlugin:
             invocation_id = self._invocation_context.get()
             if invocation_id is not None and overlay_admission is not None:
                 overlay_admission = admit_visualization_overlay_effect(
-                    effect, action_name=action_name, action_ordinal=action_ordinal, motion_name=motion_name,
+                    effect,
+                    action_name=action_name,
+                    action_ordinal=action_ordinal,
+                    motion_name=motion_name,
                     operation_scope=f"{overlay_admission.plan.operation_id}:{invocation_id}",
-                    entity_aliases=self._fluid_source_entity_ids, timeout_s=self._motion_timeout_s,
+                    entity_aliases=self._fluid_source_entity_ids,
+                    timeout_s=self._motion_timeout_s,
                 )
             if (
                 overlay_admission is None
@@ -2441,17 +2537,11 @@ class MissionPlugin:
                 "Mission cuRobo attachment Motion is missing its prepared planning or solver grants"
             )
         solver_backend = next(
-            (
-                item
-                for item in self._solver_configuration.solvers
-                if item.key == motion.solver_profile
-            ),
+            (item for item in self._solver_configuration.solvers if item.key == motion.solver_profile),
             None,
         )
         if solver_backend is None or solver_backend.backend != "curobo":
-            raise PluginContractError(
-                f"cuRobo attachment profile {motion.solver_profile!r} is not a cuRobo solver"
-            )
+            raise PluginContractError(f"cuRobo attachment profile {motion.solver_profile!r} is not a cuRobo solver")
         current = self._curobo_attachment_selections.get(motion.solver_profile)
         if motion.operation is AttachmentOperation.ATTACH:
             if current is not None:
@@ -2875,8 +2965,11 @@ class MissionPlugin:
                     raise PluginContractError("task solvers require a complete robot model and numeric motion profile")
                 if motion.robot != solver.robot_model.alias:
                     raise PluginContractError("Motion robot differs from its solver robot")
-                for ee in (getattr(motion, "ee", None), getattr(motion, "secondary_frame", None),
-                           getattr(getattr(motion, "hold_axis", None), "ee", None)):
+                for ee in (
+                    getattr(motion, "ee", None),
+                    getattr(motion, "secondary_frame", None),
+                    getattr(getattr(motion, "hold_axis", None), "ee", None),
+                ):
                     if ee is not None and ee not in solver.robot_model.tool_frames:
                         raise PluginContractError(f"Motion EE {ee!r} is outside its robot tool_frames")
                 if isinstance(motion, RevoluteDoorMotion):
@@ -2907,8 +3000,11 @@ class MissionPlugin:
                             declared |= motion.goalset.joint_names(solver.robot_model.planar_joints)
                         if declared & set(solver.motion.lock_joints):
                             raise PluginContractError("Motion conflicts with configured locks")
-                if (set(names) != set(solver.robot_model.joint_names) if solver.backend == "wholebody_qp"
-                    else tuple(names) != solver.robot_model.joint_names):
+                if (
+                    set(names) != set(solver.robot_model.joint_names)
+                    if solver.backend == "wholebody_qp"
+                    else tuple(names) != solver.robot_model.joint_names
+                ):
                     raise PluginContractError("solver must preserve the complete ordered robot joint layout")
                 if not set(target.joint_ids) <= set(names):
                     raise PluginContractError("control target contains joints outside the complete model")
@@ -2926,8 +3022,7 @@ class MissionPlugin:
         self._planned_carrier_joints = planned_carrier_joints
         self._arm_profile_targets = profile_targets
         self._curobo_profile_targets = {
-            key: target for key, target in profile_targets.items()
-            if self._solver_backends.get(key[0]) == "curobo"
+            key: target for key, target in profile_targets.items() if self._solver_backends.get(key[0]) == "curobo"
         }
         self._motion_hold_captures: dict[tuple[str, str], dict[str, float]] = {}
 
@@ -2984,6 +3079,14 @@ class MissionPlugin:
         if self._state in {MissionPluginState.STOPPED, MissionPluginState.CLOSED}:
             return
         self._stop_reason = reason
+        if self._action_evaluation is not None and reason is PluginStopReason.FAILED:
+            self._action_evaluation.annotate_run_failure("RUN_FAILED", "Run lifecycle reported failure")
+        if self._action_evaluation is not None and not self._action_evaluation.terminal.is_set():
+            self._action_evaluation.external_failure = {
+                "code": "RUN_STOPPED_BEFORE_ACTIONS_COMPLETE",
+                "message": reason.value,
+                "source": "run_lifecycle",
+            }
         was_running = self._execution_state in {
             MissionExecutionState.RUNNING,
             MissionExecutionState.POSTPROCESSING,
@@ -3003,6 +3106,12 @@ class MissionPlugin:
     async def close(self) -> None:
         if self._state is MissionPluginState.CLOSED:
             return
+        if self._action_evaluation is not None and not self._action_evaluation.terminal.is_set():
+            self._action_evaluation.external_failure = {
+                "code": "RUN_CLOSED_BEFORE_ACTIONS_COMPLETE",
+                "message": "Run closed without action completion",
+                "source": "run_lifecycle",
+            }
         was_running = self._execution_state in {
             MissionExecutionState.RUNNING,
             MissionExecutionState.POSTPROCESSING,
@@ -3018,6 +3127,47 @@ class MissionPlugin:
         elif self._execution_state in {MissionExecutionState.IDLE, MissionExecutionState.READY}:
             self._execution_state = MissionExecutionState.CANCELLED
         self._state = MissionPluginState.CLOSED
+
+    async def _run_action_observer(self) -> None:
+        observer = self._action_evaluation
+        assert observer is not None
+        try:
+            await observer.start()
+            await observer.terminal.wait()
+        except asyncio.CancelledError:
+            observer.external_failure = {
+                "code": "RUN_CANCELLED",
+                "message": "Mission Action observer was cancelled",
+                "source": "run_lifecycle",
+            }
+            raise
+        except Exception as exc:
+            observer.external_failure = {
+                "code": "STATE_EVIDENCE_TIMEOUT" if isinstance(exc, TimeoutError) else "EVALUATION_ERROR",
+                "message": str(exc),
+                "source": "mission_action_observer",
+            }
+            raise
+        finally:
+            await observer.close()
+        if observer.failure is not None:
+            self._execution_state = MissionExecutionState.FAILED
+            raise PluginContractError(f"Mission action observer failed: {observer.failure}")
+        self._execution_state = MissionExecutionState.FINALIZING
+        self._publish(
+            "mission.completed",
+            {
+                "action_count": len(observer.tracker.states),
+                "terminal_status": "succeeded",
+                "evaluation_mode": "action_evaluation",
+            },
+        )
+        self._request_run_completion(
+            outcome=RunCompletionOutcome.SUCCEEDED,
+            reason_code="MISSION_ACTION_EVALUATION_COMPLETED",
+            summary={"action_count": len(observer.tracker.states)},
+        )
+        self._execution_state = MissionExecutionState.SUCCEEDED
 
     async def _run_task(
         self,
@@ -3113,9 +3263,13 @@ class MissionPlugin:
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         destination = directory / "evaluation.json"
         document = {
-            "schema": "mission-execution-evaluation/1", "execution_id": execution_id,
-            "run_id": self._run_id, "plan_digest": self._plan_digest, "plugin_instance": self._binding.instance,
-            "execution_status": execution_status, "evaluation": report.to_document(),
+            "schema": "mission-execution-evaluation/1",
+            "execution_id": execution_id,
+            "run_id": self._run_id,
+            "plan_digest": self._plan_digest,
+            "plugin_instance": self._binding.instance,
+            "execution_status": execution_status,
+            "evaluation": report.to_document(),
             "evaluation_definition": self._evaluation.program.to_document(),
         }
         payload = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -3124,11 +3278,19 @@ class MissionPlugin:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        self._publish("mission.evaluation.report", {
-            "execution_id": execution_id, "execution_status": execution_status,
-            "score": report.score, "passed": report.passed, "validity": report.validity,
-            "path": str(destination), "byte_size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
-        })
+        self._publish(
+            "mission.evaluation.report",
+            {
+                "execution_id": execution_id,
+                "execution_status": execution_status,
+                "score": report.score,
+                "passed": report.passed,
+                "validity": report.validity,
+                "path": str(destination),
+                "byte_size": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            },
+        )
         if self._blueprint_settings.require_evaluation_pass and report.passed is not True:
             raise BlueprintExecutionError(
                 "EVALUATION_NOT_PASSED", "execution did not meet its required evaluation criteria"
@@ -3165,9 +3327,13 @@ class MissionPlugin:
                 endpoint = MissionControlServer(runtime, directory / "control.sock")
                 await endpoint.start()
                 self._blueprint_control = endpoint
-                self._publish("mission.blueprint.control", {
-                    "identity": runtime.identity.to_dict(), "socket_path": str(directory / "control.sock"),
-                })
+                self._publish(
+                    "mission.blueprint.control",
+                    {
+                        "identity": runtime.identity.to_dict(),
+                        "socket_path": str(directory / "control.sock"),
+                    },
+                )
             if isinstance(self._evaluation, StageEvaluationPort):
                 await self._evaluation.start()
             outcome = await runtime.run()
@@ -3192,8 +3358,10 @@ class MissionPlugin:
                     )
             for cleanup in (
                 self._close_stage_observer,
-                self._close_control_session, self._drain_retained_thread_tasks,
-                self._close_plugin_client, self._close_solver_session_async,
+                self._close_control_session,
+                self._drain_retained_thread_tasks,
+                self._close_plugin_client,
+                self._close_solver_session_async,
             ):
                 try:
                     await cleanup()
@@ -3223,26 +3391,38 @@ class MissionPlugin:
                 failure.add_note(note)
             raise failure
         return MissionExecutionSummary(
-            self._blueprint_actions_completed, self._blueprint_motions_completed,
-            len(self._world_capture_evidence), sum(len(item.resources) for item in self._world_capture_evidence),
+            self._blueprint_actions_completed,
+            self._blueprint_motions_completed,
+            len(self._world_capture_evidence),
+            sum(len(item.resources) for item in self._world_capture_evidence),
         )
 
     def _write_blueprint_artifact(
-        self, runtime: BlueprintRuntime, directory: Path, *, finalization_error: BaseException | None = None,
+        self,
+        runtime: BlueprintRuntime,
+        directory: Path,
+        *,
+        finalization_error: BaseException | None = None,
     ) -> None:
         document = runtime.export_execution()
         document["blueprint_definition"] = thaw_value(runtime.blueprint.document)
         document["authored_inputs"] = thaw_value(self._blueprint_settings.inputs)
-        document["evaluation_definition"] = (
-            None if self._evaluation is None else self._evaluation.program.to_document()
-        )
+        document["evaluation_definition"] = None if self._evaluation is None else self._evaluation.program.to_document()
         document["mission_outcome"] = (
-            runtime.state if finalization_error is None
-            else "cancelled" if isinstance(finalization_error, asyncio.CancelledError) else "failed"
+            runtime.state
+            if finalization_error is None
+            else "cancelled"
+            if isinstance(finalization_error, asyncio.CancelledError)
+            else "failed"
         )
-        document["terminal_error"] = None if finalization_error is None else {
-            "type": type(finalization_error).__name__, "message": str(finalization_error)[:1024],
-        }
+        document["terminal_error"] = (
+            None
+            if finalization_error is None
+            else {
+                "type": type(finalization_error).__name__,
+                "message": str(finalization_error)[:1024],
+            }
+        )
         payload = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
         temporary = directory / "execution.json.tmp"
         destination = directory / "execution.json"
@@ -3252,16 +3432,24 @@ class MissionPlugin:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
-        self._publish("mission.blueprint.report", {
-            "identity": runtime.identity.to_dict(), "path": str(destination),
-            "sha256": hashlib.sha256(payload).hexdigest(), "byte_size": len(payload),
-            "execution_status": runtime.state,
-            "mission_outcome": document["mission_outcome"],
-            "evaluation": None if runtime.evaluation_report is None else {
-                "score": runtime.evaluation_report.score, "passed": runtime.evaluation_report.passed,
-                "validity": runtime.evaluation_report.validity,
+        self._publish(
+            "mission.blueprint.report",
+            {
+                "identity": runtime.identity.to_dict(),
+                "path": str(destination),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "byte_size": len(payload),
+                "execution_status": runtime.state,
+                "mission_outcome": document["mission_outcome"],
+                "evaluation": None
+                if runtime.evaluation_report is None
+                else {
+                    "score": runtime.evaluation_report.score,
+                    "passed": runtime.evaluation_report.passed,
+                    "validity": runtime.evaluation_report.validity,
+                },
             },
-        })
+        )
 
     def _publish_blueprint_event(self, event: Mapping[str, object]) -> None:
         self._publish("mission.blueprint", event)
@@ -3501,6 +3689,7 @@ class MissionPlugin:
                     await self._refresh_blueprint_targets((target,))
                 if isinstance(motion, JointMotion):
                     from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
+
                     rows, _policy = resolve_joint_motion(motion, target.joint_ids, target.positions)
                     authored = dict(zip(target.joint_ids, rows[0], strict=True))
                     commanded_positions = tuple(
@@ -3519,9 +3708,12 @@ class MissionPlugin:
                             resolve_joint_policy,
                             validate_held_path,
                         )
-                        policy = resolve_joint_policy(dict(zip(target.joint_ids, target.positions, strict=True)),
-                                                      free_joints=motion.free_joints,
-                                                      unspecified_joints=motion.unspecified_joints)
+
+                        policy = resolve_joint_policy(
+                            dict(zip(target.joint_ids, target.positions, strict=True)),
+                            free_joints=motion.free_joints,
+                            unspecified_joints=motion.unspecified_joints,
+                        )
                         path = (target.positions, commanded_positions)
                         validate_held_path(policy, target.joint_ids, path)
                     else:
@@ -3529,9 +3721,7 @@ class MissionPlugin:
                             "profiled navigation requires a live collision-aware planning capture"
                         )
                 else:
-                    raise PluginContractError(
-                        "profiled PoseMotion requires a live collision-aware planning capture"
-                    )
+                    raise PluginContractError("profiled PoseMotion requires a live collision-aware planning capture")
                 control_result = await self._submit_direct_joint_motion(
                     session,
                     target=target,
@@ -3570,8 +3760,11 @@ class MissionPlugin:
                     commanded_positions=commanded_positions,
                     control_observation=control_observation,
                     motion_name=motion.name,
-                    unchecked_joints=(tuple(motion.joints) if isinstance(motion, JointMotion)
-                                      and motion.completion == "all_frames_applied" else ()),
+                    unchecked_joints=(
+                        tuple(motion.joints)
+                        if isinstance(motion, JointMotion) and motion.completion == "all_frames_applied"
+                        else ()
+                    ),
                 )
                 if solver_postprocess is not None:
                     postprocess_payload = {
@@ -3607,13 +3800,16 @@ class MissionPlugin:
             action_motion_count += 1
             self._execution_state = MissionExecutionState.RUNNING
         final_motion = action.motion_list[-1] if action.motion_list else None
-        command_only_end = (isinstance(final_motion, JointMotion)
-                            and final_motion.completion == "all_frames_applied")
+        command_only_end = isinstance(final_motion, JointMotion) and final_motion.completion == "all_frames_applied"
         if self._settling is not None:
             if command_only_end:
-                self._publish("mission.settling.skipped", {
-                    "action": action.name, "reason": "explicit_all_frames_applied_completion",
-                })
+                self._publish(
+                    "mission.settling.skipped",
+                    {
+                        "action": action.name,
+                        "reason": "explicit_all_frames_applied_completion",
+                    },
+                )
             else:
                 await self._settle_action_boundary(action.name)
         self._publish(
@@ -3636,7 +3832,9 @@ class MissionPlugin:
             self._publish("mission.settling.progress", {"action": action, **payload})
 
         result = await wait_for_settling(
-            self._blueprint_scene_query, self._settling, self._settling_observations,
+            self._blueprint_scene_query,
+            self._settling,
+            self._settling_observations,
             on_progress=publish_progress,
         )
         self._publish("mission.settling.completed", {"action": action, **result})
@@ -3739,7 +3937,10 @@ class MissionPlugin:
         return tuple(sorted(keys))
 
     async def _execute_blueprint_entries(
-        self, node: BlueprintNode, entries: tuple[AdmittedExecutionUnit, ...], invocation_id: str,
+        self,
+        node: BlueprintNode,
+        entries: tuple[AdmittedExecutionUnit, ...],
+        invocation_id: str,
     ) -> Mapping[str, object]:
         token = self._invocation_context.set(invocation_id)
         try:
@@ -3766,13 +3967,15 @@ class MissionPlugin:
             raise BlueprintExecutionError("CONTROL_REJECTED", str(error)) from error
         except FluidEffectExecutionError as error:
             code = (
-                "GENERATION_CHANGED" if error.code.value == "generation_changed"
+                "GENERATION_CHANGED"
+                if error.code.value == "generation_changed"
                 else f"FLUID_{error.code.value.upper()}"
             )
             raise BlueprintExecutionError(code, str(error)) from error
         except VisualizationOverlayExecutionError as error:
             code = (
-                "RESOURCE_SETTLEMENT_UNKNOWN" if error.code.value == "cleanup_failure"
+                "RESOURCE_SETTLEMENT_UNKNOWN"
+                if error.code.value == "cleanup_failure"
                 else f"OVERLAY_{error.code.value.upper()}"
             )
             raise BlueprintExecutionError(code, str(error)) from error
@@ -3856,8 +4059,10 @@ class MissionPlugin:
         if type(receipt) is not RunCompletionReceipt:
             raise PluginContractError("run.lifecycle returned no official RunCompletionReceipt")
         snapshot = lifecycle.snapshot
-        if self._run_id is None or self._plan_digest is None or (
-            snapshot.run_id != self._run_id or snapshot.plan_digest != self._plan_digest
+        if (
+            self._run_id is None
+            or self._plan_digest is None
+            or (snapshot.run_id != self._run_id or snapshot.plan_digest != self._plan_digest)
         ):
             raise PluginContractError("completion lifecycle snapshot has a different Run identity")
         if receipt.request_id != request.request_id or receipt.requester_instance != self._binding.instance:
@@ -3990,7 +4195,7 @@ class MissionPlugin:
         except TimeoutError as error:
             raise _CapturedControlError(
                 "CONTROL_SETTLEMENT_UNKNOWN",
-                f"Mission Motion {motion.name!r} exceeded its end-to-end motion_timeout_s={self._motion_timeout_s:g}"
+                f"Mission Motion {motion.name!r} exceeded its end-to-end motion_timeout_s={self._motion_timeout_s:g}",
             ) from error
 
     async def _submit_captured_motion_bounded(
@@ -4005,14 +4210,19 @@ class MissionPlugin:
         physical_duration_s: float | None = None,
     ) -> _CapturedMotionOutcome:
         if physical_duration_s is not None and (
-            not isinstance(motion, JointMotion) or motion.solver_profile is not None
+            not isinstance(motion, JointMotion)
+            or motion.solver_profile is not None
             or isinstance(physical_duration_s, bool)
-            or not math.isfinite(physical_duration_s) or physical_duration_s <= 0
+            or not math.isfinite(physical_duration_s)
+            or physical_duration_s <= 0
         ):
             raise PluginContractError("physical duration override requires a positive unprofiled joint motion")
         if isinstance(motion, RevoluteDoorMotion):
             return await self._submit_revolute_door_bounded(
-                target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
+                target=target,
+                motion=motion,
+                ordinal=ordinal,
+                pose_candidates=pose_candidates,
             )
         if isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
             if self._solver_backends.get(motion.solver_profile) == "lula":
@@ -4059,6 +4269,7 @@ class MissionPlugin:
                 path: tuple[tuple[float, ...], ...]
                 if isinstance(motion, JointMotion):
                     from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
+
                     rows, _policy = resolve_joint_motion(motion, live.joint_ids, live.positions)
                     authored = dict(zip(live.joint_ids, rows[0], strict=True))
                     positions = tuple(
@@ -4076,30 +4287,45 @@ class MissionPlugin:
                         resolve_joint_policy,
                         validate_held_path,
                     )
-                    policy = resolve_joint_policy(dict(zip(live.joint_ids, live.positions, strict=True)),
-                                                  free_joints=motion.free_joints,
-                                                  unspecified_joints=motion.unspecified_joints)
+
+                    policy = resolve_joint_policy(
+                        dict(zip(live.joint_ids, live.positions, strict=True)),
+                        free_joints=motion.free_joints,
+                        unspecified_joints=motion.unspecified_joints,
+                    )
                     path = (live.positions, positions)
                     validate_held_path(policy, live.joint_ids, path)
                 clock = self._physical_joint_clock()
                 requested_duration = self._motion_duration_s if physical_duration_s is None else physical_duration_s
                 timing = physical_joint_path_timing(
                     source.view.planning.scene_catalog,
-                    entity_id=target.entity_id, axes=live.joint_ids, position_units=live.position_units,
-                    path=path, requested_interval_s=requested_duration / (len(path) - 1),
-                    physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
-                    max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
+                    entity_id=target.entity_id,
+                    axes=live.joint_ids,
+                    position_units=live.position_units,
+                    path=path,
+                    requested_interval_s=requested_duration / (len(path) - 1),
+                    physics_hz=clock.physics_hz,
+                    rate_policy=clock.rate_policy,
+                    max_command_rate_hz=target.descriptor.max_command_rate_hz,
+                    timeout_s=self._motion_timeout_s,
                 )
-                self._publish("mission.motion.time_parameterized", {
-                    "ordinal": ordinal, "motion": motion.name, "entity_id": target.entity_id, "attempt": attempt,
-                    "requested_duration_s": requested_duration,
-                    "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
-                    "scheduled_duration_s": timing.scheduled_duration_s,
-                    "physics_hz": clock.physics_hz, "rate_policy": clock.rate_policy,
-                    "duration_s": timing.interval_s * (len(path) - 1),
-                    "missing_velocity_limits": timing.missing_velocity_limits,
-                    "missing_limit_policy": "authored-duration",
-                })
+                self._publish(
+                    "mission.motion.time_parameterized",
+                    {
+                        "ordinal": ordinal,
+                        "motion": motion.name,
+                        "entity_id": target.entity_id,
+                        "attempt": attempt,
+                        "requested_duration_s": requested_duration,
+                        "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
+                        "scheduled_duration_s": timing.scheduled_duration_s,
+                        "physics_hz": clock.physics_hz,
+                        "rate_policy": clock.rate_policy,
+                        "duration_s": timing.interval_s * (len(path) - 1),
+                        "missing_velocity_limits": timing.missing_velocity_limits,
+                        "missing_limit_policy": "authored-duration",
+                    },
+                )
                 dt = timing.interval_s
                 result = await client.control.joints(
                     path,
@@ -4107,8 +4333,9 @@ class MissionPlugin:
                     dt=dt,
                     motion_contract="physical-joints",
                     expected_motion_entities=(target.entity_id,),
-                    wait_until_settled=not (isinstance(motion, JointMotion)
-                                            and motion.completion == "all_frames_applied"),
+                    wait_until_settled=not (
+                        isinstance(motion, JointMotion) and motion.completion == "all_frames_applied"
+                    ),
                     timeout=self._motion_timeout_s,
                 )
                 if not result.ok:
@@ -4123,8 +4350,9 @@ class MissionPlugin:
                         if attempt < _CAPTURE_STALE_RETRY_LIMIT:
                             continue
                         raise failure
-                    if ((isinstance(motion, JointMotion) and motion.completion == "all_frames_applied")
-                            or not self._accepts_controller_settle_timeout(result.raw.terminal)):
+                    if (
+                        isinstance(motion, JointMotion) and motion.completion == "all_frames_applied"
+                    ) or not self._accepts_controller_settle_timeout(result.raw.terminal):
                         raise failure
                 if isinstance(motion, JointMotion) and motion.completion == "all_frames_applied":
                     terminal = result.raw.terminal
@@ -4135,13 +4363,17 @@ class MissionPlugin:
                         raise PluginContractError("bounded joint command omitted final observation")
                 else:
                     control_observation = self._require_controller_convergence(
-                        result.raw.terminal, motion_name=motion.name,
+                        result.raw.terminal,
+                        motion_name=motion.name,
                     )
                 if self._session is None:
                     raise PluginContractError("physical joint references require the owned control session")
                 self._control_references.record_completed_positions(
-                    control_observation.run_id, control_observation.generation, self._session.session_id,
-                    target.entity_id, dict(zip(live.joint_ids, positions, strict=True)),
+                    control_observation.run_id,
+                    control_observation.generation,
+                    self._session.session_id,
+                    target.entity_id,
+                    dict(zip(live.joint_ids, positions, strict=True)),
                 )
                 self._world_capture_evidence.append(evidence)
                 self._publish(
@@ -4196,9 +4428,7 @@ class MissionPlugin:
                 "Lula task-space trajectories are collision-unaware and cannot be used for collision-filtered grasp"
             )
         goal_candidates = tuple(
-            candidate
-            for candidate in pose_candidates
-            for _ in range(motion.target.variants_per_root)
+            candidate for candidate in pose_candidates for _ in range(motion.target.variants_per_root)
         )
 
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
@@ -4223,7 +4453,10 @@ class MissionPlugin:
                 declaration = self._motion_solver(motion)
                 assert declaration.robot_model is not None and declaration.motion is not None
                 physical_start = self._captured_joint_state(
-                    planning, target, declaration.robot_model.joint_names, frame_id,
+                    planning,
+                    target,
+                    declaration.robot_model.joint_names,
+                    frame_id,
                 )
                 carrier = self._solver_carrier_for(profile, target)
                 start, carrier_anchor = self._rebase_arm_joint_state(physical_start, carrier)
@@ -4235,7 +4468,12 @@ class MissionPlugin:
                     raise PluginContractError(f"Lula motion configuration failed: {applied.error.message}")
                 reference_link = declaration.robot_reference_link or declaration.robot_model.root_link
                 robot_root = self._aligned_lula_robot_root(
-                    solver_session, profile, planning, target, start, reference_link,
+                    solver_session,
+                    profile,
+                    planning,
+                    target,
+                    start,
+                    reference_link,
                 )
                 request = PosePlanRequest(
                     start_state=start,
@@ -4264,9 +4502,7 @@ class MissionPlugin:
                 )
                 context_result = solver_session.apply_arm_context(profile, arm_context)
                 if isinstance(context_result, SolverErr):
-                    raise PluginContractError(
-                        f"Mission Lula context update failed: {context_result.error.message}"
-                    )
+                    raise PluginContractError(f"Mission Lula context update failed: {context_result.error.message}")
                 plan = await self._run_retained_thread(
                     f"lula-plan:{ordinal:08d}:{attempt:04d}",
                     self._plan_profiled_arm,
@@ -4276,9 +4512,7 @@ class MissionPlugin:
                 )
                 trajectory = plan.trajectory
                 if plan.status is not PlanStatus.SUCCESS or trajectory is None:
-                    raise PluginContractError(
-                        f"Mission Lula solver {profile!r} failed with status {plan.status.value}"
-                    )
+                    raise PluginContractError(f"Mission Lula solver {profile!r} failed with status {plan.status.value}")
                 expected_generator = "CapturedKinematics+LulaCSpace"
                 if plan.diagnostics.get("generator") != expected_generator:
                     raise PluginContractError(
@@ -4303,7 +4537,9 @@ class MissionPlugin:
                 if carrier_anchor is not None:
                     trajectory = self._restore_planar_base_trajectory(trajectory, carrier_anchor)
                 trajectory = self._control_trajectory(
-                    trajectory, target, {name: captured[name] for name in declaration.motion.lock_joints},
+                    trajectory,
+                    target,
+                    {name: captured[name] for name in declaration.motion.lock_joints},
                 )
                 trajectory = self._resample_lula_trajectory(
                     trajectory,
@@ -4333,9 +4569,7 @@ class MissionPlugin:
                 common_postprocess = {
                     "verification_mode": "lula_task_space_trajectory",
                     "collision_checked": False,
-                    "control_submission": (
-                        "none_same_state" if same_state else "fastsim_easy_joint_path"
-                    ),
+                    "control_submission": ("none_same_state" if same_state else "fastsim_easy_joint_path"),
                     "solver_profile": profile,
                     "solver_operation": "plan_to_pose",
                     "trajectory_generator": expected_generator,
@@ -4345,8 +4579,7 @@ class MissionPlugin:
                     "trajectory_sha256": _sha256_json(trajectory.position),
                     "solver_trajectory_waypoint_count": len(solver_trajectory.position),
                     "solver_trajectory_dt_s": solver_trajectory_dt,
-                    "solver_trajectory_duration_s": solver_trajectory_dt
-                    * (len(solver_trajectory.position) - 1),
+                    "solver_trajectory_duration_s": solver_trajectory_dt * (len(solver_trajectory.position) - 1),
                     "verified_target_positions_sha256": _sha256_json(trajectory.position[-1]),
                     "selected_pose_candidate": selected_pose_candidate,
                     "capture_id": planning.capture_id,
@@ -4473,12 +4706,19 @@ class MissionPlugin:
         reference_link: str,
     ) -> RobotRootState:
         reference = MissionPlugin._captured_lula_robot_root(
-            planning, target, start.frame_id, robot_root_frame=reference_link,
+            planning,
+            target,
+            start.frame_id,
+            robot_root_frame=reference_link,
         )
-        result = session.solve_fk(profile, FkRequest(
-            start, (reference_link,),
-            RobotRootState.identity(start.robot_id, start.frame_id, revision=start.revision),
-        ))
+        result = session.solve_fk(
+            profile,
+            FkRequest(
+                start,
+                (reference_link,),
+                RobotRootState.identity(start.robot_id, start.frame_id, revision=start.revision),
+            ),
+        )
         if isinstance(result, SolverErr):
             raise PluginContractError(f"Lula reference-link FK failed: {result.error.message}")
         local = result.value.link_poses.get(reference_link)
@@ -4496,9 +4736,7 @@ class MissionPlugin:
     ) -> RobotRootState:
         if robot_root_frame is None:
             entity_states = tuple(
-                item
-                for item in planning.scene_state.entity_states
-                if item.entity_id == target.entity_id
+                item for item in planning.scene_state.entity_states if item.entity_id == target.entity_id
             )
             if len(entity_states) != 1:
                 raise PluginContractError("public planning capture omitted the Lula robot root pose")
@@ -4507,27 +4745,16 @@ class MissionPlugin:
             links = tuple(
                 item
                 for item in planning.scene_catalog.links
-                if item.entity_id == target.entity_id
-                and item.authored_name == robot_root_frame
+                if item.entity_id == target.entity_id and item.authored_name == robot_root_frame
             )
             if len(links) != 1:
-                raise PluginContractError(
-                    f"public planning capture omitted unique Lula root link {robot_root_frame!r}"
-                )
-            link_states = tuple(
-                item
-                for item in planning.scene_state.link_states
-                if item.link_id == links[0].link_id
-            )
+                raise PluginContractError(f"public planning capture omitted unique Lula root link {robot_root_frame!r}")
+            link_states = tuple(item for item in planning.scene_state.link_states if item.link_id == links[0].link_id)
             if len(link_states) != 1:
-                raise PluginContractError(
-                    f"public planning capture omitted live Lula root link {robot_root_frame!r}"
-                )
+                raise PluginContractError(f"public planning capture omitted live Lula root link {robot_root_frame!r}")
             pose = link_states[0].pose
         if pose.frame_id != MissionPlugin._captured_lula_world_frame(planning, target):
-            raise PluginContractError(
-                "public planning Lula root pose differs from the robot world frame"
-            )
+            raise PluginContractError("public planning Lula root pose differs from the robot world frame")
         x, y, z, w = pose.quat_xyzw
         return RobotRootState(
             target.entity_id,
@@ -4580,16 +4807,14 @@ class MissionPlugin:
                 )
                 if len(links) != 1:
                     raise PluginContractError(
-                        f"public planning capture omitted unique link {pose.link!r} for "
-                        f"object {object_alias!r}"
+                        f"public planning capture omitted unique link {pose.link!r} for object {object_alias!r}"
                     )
                 link_states = tuple(
                     item for item in planning.scene_state.link_states if item.link_id == links[0].link_id
                 )
                 if len(link_states) != 1:
                     raise PluginContractError(
-                        f"public planning capture omitted live link pose {pose.link!r} for "
-                        f"object {object_alias!r}"
+                        f"public planning capture omitted live link pose {pose.link!r} for object {object_alias!r}"
                     )
                 base = self._fastsim_pose_transform(
                     link_states[0].pose,
@@ -4607,10 +4832,7 @@ class MissionPlugin:
         elif frame is not PoseFrame.WORLD:
             raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
 
-        goals = tuple(
-            base.compose(Transform(candidate.position, candidate.quaternion))
-            for candidate in candidates
-        )
+        goals = tuple(base.compose(Transform(candidate.position, candidate.quaternion)) for candidate in candidates)
         goals = self._apply_pose_target_trans(planning, target, motion, goals)
         return tuple(
             EndEffectorGoal({motion.ee: SolverPose(frame_id, goal.position, goal.quaternion)}) for goal in goals
@@ -4621,9 +4843,7 @@ class MissionPlugin:
         planning: PlanningCaptureView,
         target: _MissionTargetState,
     ) -> str:
-        states = tuple(
-            item for item in planning.scene_state.entity_states if item.entity_id == target.entity_id
-        )
+        states = tuple(item for item in planning.scene_state.entity_states if item.entity_id == target.entity_id)
         if len(states) != 1:
             raise PluginContractError("public planning capture omitted the Lula robot root pose")
         return states[0].pose.frame_id
@@ -4690,9 +4910,9 @@ class MissionPlugin:
                 self._fastsim_pose_transform(
                     attachment.parent_T_child,
                     attachment.parent_frame_id,
-                ).inverse().compose(
-                    self._captured_target_link_offset(planning, target, item.to_link, link_id)
-                ),
+                )
+                .inverse()
+                .compose(self._captured_target_link_offset(planning, target, item.to_link, link_id)),
             )
 
         pose_target = motion.target if isinstance(motion, PoseMotion) else motion
@@ -4708,28 +4928,32 @@ class MissionPlugin:
     ) -> Transform:
         """Keep a named TCP's offset from the physical attachment parent."""
         if any(
-            item.entity_id == target.entity_id and item.link_id == owner_link_id
-            and item.authored_name == selector
+            item.entity_id == target.entity_id and item.link_id == owner_link_id and item.authored_name == selector
             for item in planning.scene_catalog.links
         ):
             return Transform()
         frames = tuple(
-            item for item in planning.frame_catalog.frames
+            item
+            for item in planning.frame_catalog.frames
             if item.owner_entity_id == target.entity_id
-            and item.owner_link_id == owner_link_id and item.name == selector
+            and item.owner_link_id == owner_link_id
+            and item.name == selector
         )
         owners = tuple(item.pose for item in planning.scene_state.link_states if item.link_id == owner_link_id)
         if len(frames) != 1 or len(owners) != 1:
             raise PluginContractError(f"target link {selector!r} lacks a unique captured frame or owner pose")
         world = owners[0].frame_id
         poses = tuple(
-            item.target_T_source for item in planning.frame_transforms
+            item.target_T_source
+            for item in planning.frame_transforms
             if item.source_frame == frames[0].frame_id and item.target_frame == world
         )
         if len(poses) != 1:
             raise PluginContractError(f"target link {selector!r} lacks a unique captured world transform")
-        return cls._fastsim_pose_transform(owners[0], world).inverse().compose(
-            cls._fastsim_pose_transform(poses[0], world)
+        return (
+            cls._fastsim_pose_transform(owners[0], world)
+            .inverse()
+            .compose(cls._fastsim_pose_transform(poses[0], world))
         )
 
     @staticmethod
@@ -4738,24 +4962,17 @@ class MissionPlugin:
         target: _MissionTargetState,
         selector: str,
     ) -> str:
-        robot_links = tuple(
-            item for item in planning.scene_catalog.links if item.entity_id == target.entity_id
-        )
+        robot_links = tuple(item for item in planning.scene_catalog.links if item.entity_id == target.entity_id)
         links_by_id = {item.link_id: item for item in robot_links}
-        candidate_ids = {
-            item.link_id for item in robot_links if item.authored_name == selector
-        }
+        candidate_ids = {item.link_id for item in robot_links if item.authored_name == selector}
         candidate_ids.update(
             item.owner_link_id
             for item in planning.frame_catalog.frames
-            if item.owner_entity_id == target.entity_id
-            and item.name == selector
-            and item.owner_link_id in links_by_id
+            if item.owner_entity_id == target.entity_id and item.name == selector and item.owner_link_id in links_by_id
         )
         if len(candidate_ids) != 1:
             raise PluginContractError(
-                f"Mission target link {selector!r} does not resolve uniquely as a robot "
-                "semantic frame or authored link"
+                f"Mission target link {selector!r} does not resolve uniquely as a robot semantic frame or authored link"
             )
         return next(iter(candidate_ids))
 
@@ -4823,7 +5040,8 @@ class MissionPlugin:
                 poses = tuple(item.pose for item in planning.scene_state.entity_states if item.entity_id == entity_id)
             else:
                 links = tuple(
-                    item for item in planning.scene_catalog.links
+                    item
+                    for item in planning.scene_catalog.links
                     if item.entity_id == entity_id and item.authored_name == pose.link
                 )
                 if len(links) != 1:
@@ -4840,13 +5058,18 @@ class MissionPlugin:
         return self._apply_pose_target_trans(planning, target, pose_target, roots)
 
     def _captured_door_secondary_anchor(
-        self, planning: PlanningCaptureView, pose_target: PoseTarget,
+        self,
+        planning: PlanningCaptureView,
+        pose_target: PoseTarget,
     ) -> tuple[str, Transform]:
         pose = pose_target.pose
         assert pose.object is not None
         entity = self._pose_entity_ids.get(pose.object)
-        links = tuple(link for link in planning.scene_catalog.links
-                      if link.entity_id == entity and link.authored_name == pose.link)
+        links = tuple(
+            link
+            for link in planning.scene_catalog.links
+            if link.entity_id == entity and link.authored_name == pose.link
+        )
         if len(links) != 1:
             raise PluginContractError("attached target requires one admitted anchor link")
         poses = tuple(item.pose for item in planning.scene_state.link_states if item.link_id == links[0].link_id)
@@ -4870,7 +5093,9 @@ class MissionPlugin:
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             async with AsyncExitStack() as pending:
                 lease = await planning.capture(
-                    session_id=session.session_id, geometry=True, timeout=self._motion_timeout_s,
+                    session_id=session.session_id,
+                    geometry=True,
+                    timeout=self._motion_timeout_s,
                 )
                 heartbeat = asyncio.create_task(self._heartbeat_planning_lease(lease))
                 pending.push_async_callback(self._close_planning_lease, heartbeat, lease)
@@ -4901,8 +5126,11 @@ class MissionPlugin:
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             try:
                 return await self._submit_revolute_door_attempt(
-                    target=target, motion=motion, ordinal=ordinal,
-                    pose_candidates=pose_candidates, attempt=attempt,
+                    target=target,
+                    motion=motion,
+                    ordinal=ordinal,
+                    pose_candidates=pose_candidates,
+                    attempt=attempt,
                 )
             except _WholeBodyStartStale as error:
                 if attempt == _CAPTURE_STALE_RETRY_LIMIT:
@@ -4930,9 +5158,14 @@ class MissionPlugin:
         config = declaration.config
         if not isinstance(config, WholeBodyQPConfig) or declaration.motion is None:
             raise PluginContractError("revolute_door requires a numeric WholeBodyQP profile")
-        config = replace(config, held_joints=declaration.motion.lock_joints,
-                         joint_motion={name: {**dict(config.joint_motion.get(name, {})), "speed_limit": speed}
-                                       for name, speed in declaration.motion.limits["velocity"].items()})
+        config = replace(
+            config,
+            held_joints=declaration.motion.lock_joints,
+            joint_motion={
+                name: {**dict(config.joint_motion.get(name, {})), "speed_limit": speed}
+                for name, speed in declaration.motion.limits["velocity"].items()
+            },
+        )
         if declaration.robot_reference_link is None:
             raise PluginContractError("revolute_door requires robot.reference_link from Mission robot assets")
         door_entity = self._pose_entity_ids[motion.door.object]
@@ -4940,8 +5173,13 @@ class MissionPlugin:
         capture = self._wholebody_captures.get(capture_key)
         if capture is None:
             capture = await self._run_retained_thread(
-                f"wholebody-capture-model:{ordinal}", WholeBodyCapture,
-                config, motion, target.entity_id, door_entity, declaration.robot_reference_link,
+                f"wholebody-capture-model:{ordinal}",
+                WholeBodyCapture,
+                config,
+                motion,
+                target.entity_id,
+                door_entity,
+                declaration.robot_reference_link,
             )
             self._wholebody_captures[capture_key] = capture
         capture.config = config
@@ -4958,8 +5196,10 @@ class MissionPlugin:
             for step in range(step_budget + 1):
                 async with AsyncExitStack() as resources:
                     revalidation = await self._capture_wholebody_step(
-                        capture=capture, target_entity_id=target.entity_id,
-                        door_entity_id=door_entity, resources=resources,
+                        capture=capture,
+                        target_entity_id=target.entity_id,
+                        door_entity_id=door_entity,
+                        resources=resources,
                     )
                     view = revalidation.validated_at
                     if target.descriptor not in view.targets or revalidation.submission is None:
@@ -4970,11 +5210,16 @@ class MissionPlugin:
                     state = await self._run_retained_thread(f"wholebody-state:{ordinal}:{step}", capture.state, view)
                     if step == 0:
                         references = self._control_references.positions(
-                            view.run_id, view.generation, session.session_id, target.entity_id,
+                            view.run_id,
+                            view.generation,
+                            session.session_id,
+                            target.entity_id,
                         )
-                        initial_command = capture.solver_positions(
-                            capture.physical_positions(state.positions) | references
-                        ) if references else None
+                        initial_command = (
+                            capture.solver_positions(capture.physical_positions(state.positions) | references)
+                            if references
+                            else None
+                        )
                         applied = solvers.configure_motion(
                             motion.solver_profile, declaration.motion.capture(state.positions)
                         )
@@ -4983,10 +5228,15 @@ class MissionPlugin:
                         numerical = await self._run_retained_thread(f"wholebody-start:{ordinal}", backend.value.start)
                         try:
                             execution = RevoluteDoorExecution(
-                                config, motion, capture.robot, numerical,
-                                SolverConfig(joint_motion={
-                                    key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
-                                }),
+                                config,
+                                motion,
+                                capture.robot,
+                                numerical,
+                                SolverConfig(
+                                    joint_motion={
+                                        key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
+                                    }
+                                ),
                                 initial_command,
                                 **({"external_release": True} if release_motion is not None else {}),
                             )
@@ -4996,8 +5246,13 @@ class MissionPlugin:
                     if step == 0 and motion.secondary_ee is not None:
                         assert pose_candidates is not None
                         goals = await self._run_retained_thread(
-                            f"wholebody-secondary:{ordinal}", self._captured_door_secondary_goals,
-                            view, target, motion.secondary_ee, pose_candidates, state,
+                            f"wholebody-secondary:{ordinal}",
+                            self._captured_door_secondary_goals,
+                            view,
+                            target,
+                            motion.secondary_ee,
+                            pose_candidates,
+                            state,
                         )
                         state = replace(state, secondary_goals=goals)
                         if motion.handoff is not None:
@@ -5009,14 +5264,18 @@ class MissionPlugin:
                         if anchor_id != secondary_binding[0]:
                             raise PluginContractError("attached secondary target anchor identity changed")
                         state = replace(
-                            state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
+                            state,
+                            secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
                         )
                     assert execution is not None
                     command = await self._run_retained_thread(f"wholebody-step:{ordinal}:{step}", execution.step, state)
                     physical_state = capture.physical_positions(state.positions)
                     physical_command = capture.physical_positions(command.positions)
                     references = self._control_references.positions(
-                        view.run_id, view.generation, session.session_id, target.entity_id,
+                        view.run_id,
+                        view.generation,
+                        session.session_id,
+                        target.entity_id,
                     )
                     self._publish(
                         "mission.revolute_door.progress",
@@ -5073,8 +5332,7 @@ class MissionPlugin:
                                     ControlFrame(
                                         0.0,
                                         target.joint_ids,
-                                        tuple(references.get(name, physical_state[name])
-                                              for name in target.joint_ids),
+                                        tuple(references.get(name, physical_state[name]) for name in target.joint_ids),
                                         target.position_units,
                                     ),
                                     ControlFrame(
@@ -5118,8 +5376,12 @@ class MissionPlugin:
                         result.final_observation, ControlObservationRef
                     ):
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
-                    if (release_motion is not None and command.phase == "release"
-                            and execution.handoff is not None and execution.handoff.release_targets):
+                    if (
+                        release_motion is not None
+                        and command.phase == "release"
+                        and execution.handoff is not None
+                        and execution.handoff.release_targets
+                    ):
                         # End the QP capture before taking a separate physical-joints
                         # transaction. The next iteration must recapture the closure.
                         await resources.aclose()
@@ -5127,13 +5389,21 @@ class MissionPlugin:
                             raise PluginContractError("door release requires the public physical control client")
                         release_increment = replace(release_motion, joints=execution.handoff.release_targets)
                         release_target = self._target_for_motion(release_increment)
-                        self._publish("mission.revolute_door.release", {
-                            "ordinal": ordinal, "motion": motion.name,
-                            "group": release_target.group, "joints": dict(release_increment.joints),
-                            "motion_contract": "physical-joints",
-                        })
+                        self._publish(
+                            "mission.revolute_door.release",
+                            {
+                                "ordinal": ordinal,
+                                "motion": motion.name,
+                                "group": release_target.group,
+                                "joints": dict(release_increment.joints),
+                                "motion_contract": "physical-joints",
+                            },
+                        )
                         await self._submit_captured_motion_bounded(
-                            self._client, target=release_target, motion=release_increment, ordinal=ordinal,
+                            self._client,
+                            target=release_target,
+                            motion=release_increment,
+                            ordinal=ordinal,
                             physical_duration_s=config.dt,
                         )
             raise PluginContractError("revolute_door exhausted its command budget before measured angle completion")
@@ -5172,8 +5442,7 @@ class MissionPlugin:
         solver_backend = self._motion_solver(motion)
         assert solver_backend.motion is not None
         planned_carrier_joint_ids = tuple(
-            name for name in self._solver_carrier_for(profile, target)
-            if name not in solver_backend.motion.lock_joints
+            name for name in self._solver_carrier_for(profile, target) if name not in solver_backend.motion.lock_joints
         )
         solver_carrier_joint_ids = self._solver_carrier_for(profile, target)
         curobo_config = cast(CuroboConfig, solver_backend.config)
@@ -5214,13 +5483,18 @@ class MissionPlugin:
                 # retry budget against the same physics tick.
                 if retry >= _CAPTURE_STALE_RETRY_LIMIT:
                     raise
-                self._publish("mission.curobo.carrier.settling", {
-                    "ordinal": ordinal, "solver_profile": profile,
-                    "attempt": attempt, "message": str(error),
-                    "phase": "C0",
-                    "sim_tick": None if error.observation is None else error.observation.sim_tick,
-                    "sim_time_s": None if error.observation is None else error.observation.sim_time_s,
-                })
+                self._publish(
+                    "mission.curobo.carrier.settling",
+                    {
+                        "ordinal": ordinal,
+                        "solver_profile": profile,
+                        "attempt": attempt,
+                        "message": str(error),
+                        "phase": "C0",
+                        "sim_tick": None if error.observation is None else error.observation.sim_tick,
+                        "sim_time_s": None if error.observation is None else error.observation.sim_time_s,
+                    },
+                )
                 if error.observation is None:
                     raise PluginContractError("cuRobo settling source omitted its observation") from error
                 settle_after = error.observation
@@ -5314,8 +5588,11 @@ class MissionPlugin:
                         revision=start.revision,
                     )
                     from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
+
                     rows, joint_policy = resolve_joint_motion(
-                        motion, physical_start.joint_names, physical_start.position,
+                        motion,
+                        physical_start.joint_names,
+                        physical_start.position,
                         base_mapping=PlanarMapping((*target.spawn_xyz_m[:2], target.spawn_yaw)),
                         base_joints=planned_carrier_joint_ids,
                         configured_locks=solver_backend.motion.lock_joints if solver_backend.motion is not None else (),
@@ -5323,8 +5600,10 @@ class MissionPlugin:
                     if motion.requires_goalset_planning or joint_policy.held_positions or joint_policy.free_joints:
                         from fastsim_plugin_mission.task.motions.joint_policy import solver_joint_masks
                         from fastsim_plugin_mission.task.unisolver.arm.types import PosturePlan
+
                         solver_free, held = solver_joint_masks(
-                            joint_policy, base_joints=planned_carrier_joint_ids,
+                            joint_policy,
+                            base_joints=planned_carrier_joint_ids,
                             base_yaw=carrier_anchor[2] if carrier_anchor is not None else 0.0,
                         )
                         posture_plan = PosturePlan(
@@ -5473,7 +5752,9 @@ class MissionPlugin:
                     else solver_trajectory
                 )
                 control_trajectory = self._control_trajectory(
-                    trajectory, target, dict(zip(locked_evidence.joint_ids, locked_evidence.positions, strict=True)),
+                    trajectory,
+                    target,
+                    dict(zip(locked_evidence.joint_ids, locked_evidence.positions, strict=True)),
                 )
                 if isinstance(motion, JointMotion):
                     for row in trajectory.position:
@@ -5548,7 +5829,8 @@ class MissionPlugin:
                     "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
                     "frozen_carrier_position_units": locked_evidence.carrier_position_units,
                     "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
-                    "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids) and all(
+                    "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids)
+                    and all(
                         locked_evidence.positions[locked_evidence.joint_ids.index(n)] == 0.0
                         for n in locked_evidence.carrier_joint_ids
                     ),
@@ -5561,8 +5843,11 @@ class MissionPlugin:
                     "sim_tick": planning.publication.sim_tick,
                     "solver_profile": profile,
                     "solver_operation": (
-                        "plan_to_joint_goalset" if isinstance(motion, JointMotion) and motion.goalset is not None
-                        else "plan_to_pose" if isinstance(motion, PoseMotion) else "plan_to_joints"
+                        "plan_to_joint_goalset"
+                        if isinstance(motion, JointMotion) and motion.goalset is not None
+                        else "plan_to_pose"
+                        if isinstance(motion, PoseMotion)
+                        else "plan_to_joints"
                     ),
                     "selected_pose_candidate": selected_pose_candidate,
                     "alignment_sample_id": sample.sample_id,
@@ -5687,9 +5972,7 @@ class MissionPlugin:
                     planned_carrier_c1_evidence=planned_carrier_c1_evidence,
                     ordinal=ordinal,
                     attempt=attempt,
-                    completion=(
-                        CompletionPolicy.CONTROLLER_DONE
-                    ),
+                    completion=(CompletionPolicy.CONTROLLER_DONE),
                 )
                 result = await self._submit_sealed_arm_control(
                     control_session,
@@ -5754,11 +6037,18 @@ class MissionPlugin:
                     primary = error
                     raise
                 settle_after = revalidation.validated_at.observation_ref
-                self._publish("mission.curobo.carrier.settling", {
-                    "ordinal": ordinal, "solver_profile": profile,
-                    "attempt": attempt, "phase": "C1", "message": str(error),
-                    "sim_tick": settle_after.sim_tick, "sim_time_s": settle_after.sim_time_s,
-                })
+                self._publish(
+                    "mission.curobo.carrier.settling",
+                    {
+                        "ordinal": ordinal,
+                        "solver_profile": profile,
+                        "attempt": attempt,
+                        "phase": "C1",
+                        "message": str(error),
+                        "sim_tick": settle_after.sim_tick,
+                        "sim_time_s": settle_after.sim_time_s,
+                    },
+                )
                 # finally closes both captures before the next iteration waits.
                 # This trajectory is discarded and never reaches submission.
                 continue
@@ -5890,10 +6180,16 @@ class MissionPlugin:
                 if transforms is None:
                     raise PluginContractError("profiled arm capture omitted collision geometry transforms")
                 captured_start = self._captured_joint_state(
-                    planning, target, target.joint_ids, FrameId(transforms.world_frame_id),
+                    planning,
+                    target,
+                    target.joint_ids,
+                    FrameId(transforms.world_frame_id),
                 )
                 self._planned_carrier_stationary_evidence(
-                    captured_start, target, planned_carrier_joint_ids, phase="C0",
+                    captured_start,
+                    target,
+                    planned_carrier_joint_ids,
+                    phase="C0",
                 )
             locked_evidence = await self._run_retained_thread(
                 f"curobo-bind-locked-state:{planning.capture_id}",
@@ -5958,10 +6254,7 @@ class MissionPlugin:
         carrier_joint_ids = (
             tuple(joint_id for joint_id in embedded.joint_ids if joint_id in locked) if embedded is not None else ()
         )
-        if carrier_joint_ids and (
-            embedded is None
-            or carrier_joint_ids != embedded.joint_ids
-        ):
+        if carrier_joint_ids and (embedded is None or carrier_joint_ids != embedded.joint_ids):
             raise PluginContractError(
                 f"Mission arm solver profile {solver_profile!r} lost its complete frozen-carrier overlay"
             )
@@ -5976,13 +6269,13 @@ class MissionPlugin:
         if len(authored_joints) != len(articulations[0].joints):
             raise PluginContractError("public planning capture locked-joint names are ambiguous")
         coupled_joint_ids = {
-            joint_id for closure in planning.scene_catalog.point_closures
+            joint_id
+            for closure in planning.scene_catalog.point_closures
             if closure.entity_id == target.entity_id
             for joint_id in closure.coupled_joint_ids
         }
         required_locks = {
-            joint.authored_name for joint in articulations[0].joints
-            if joint.joint_id in coupled_joint_ids
+            joint.authored_name for joint in articulations[0].joints if joint.joint_id in coupled_joint_ids
         }
         if not required_locks <= set(locked):
             raise PluginContractError(
@@ -6050,11 +6343,13 @@ class MissionPlugin:
             carrier_joint = joint_id in carrier_joint_ids
             position_abs_tolerance = (
                 _CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI
-                if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
+                if carrier_joint
+                else _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI
             )
             velocity_abs_tolerance = (
                 _CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI
-                if carrier_joint else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
+                if carrier_joint
+                else _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI
             )
             position_abs_delta = abs(observed - expected)
             velocity_abs_delta = abs(velocity)
@@ -6298,7 +6593,8 @@ class MissionPlugin:
 
     @staticmethod
     def _rebase_arm_joint_state(
-        state: JointState, carrier_joint_ids: tuple[str, ...],
+        state: JointState,
+        carrier_joint_ids: tuple[str, ...],
     ) -> tuple[JointState, tuple[float, float, float] | None]:
         if not carrier_joint_ids:
             return state, None
@@ -6307,7 +6603,8 @@ class MissionPlugin:
         anchor = cast(tuple[float, float, float], state.position[:3])
         mapping = PlanarMapping(anchor)
         return replace(
-            state, position=mapping.to_local(state.position),
+            state,
+            position=mapping.to_local(state.position),
             velocity=None if state.velocity is None else mapping.derivative_to_local(state.velocity),
             acceleration=None if state.acceleration is None else mapping.derivative_to_local(state.acceleration),
         ), anchor
@@ -6347,8 +6644,7 @@ class MissionPlugin:
         )
         rebased_world_pose = WorldPose(rebased_pose.position, rebased_pose.quaternion)
         root_fact_count = sum(
-            fact.link_id == source.root_link
-            for fact in projection.simulator_alignment.link_world_poses
+            fact.link_id == source.root_link for fact in projection.simulator_alignment.link_world_poses
         )
         if root_fact_count != 1:
             raise PluginContractError("CuRobo alignment did not publish one exact solver-root link fact")
@@ -6361,9 +6657,7 @@ class MissionPlugin:
             ),
             solver_root_world_pose=rebased_world_pose,
             link_world_poses=tuple(
-                replace(fact, world_pose=rebased_world_pose)
-                if fact.link_id == source.root_link
-                else fact
+                replace(fact, world_pose=rebased_world_pose) if fact.link_id == source.root_link else fact
                 for fact in projection.simulator_alignment.link_world_poses
             ),
         )
@@ -6385,33 +6679,25 @@ class MissionPlugin:
         return JointTrajectory(
             frame_id=trajectory.frame_id,
             joint_names=trajectory.joint_names,
-            position=tuple(
-                cls._curobo_planar_base_to_physical(row, anchor)
-                for row in trajectory.position
-            ),
+            position=tuple(cls._curobo_planar_base_to_physical(row, anchor) for row in trajectory.position),
             velocity=(
                 None
                 if trajectory.velocity is None
                 else tuple(
-                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2])
-                    for row in trajectory.velocity
+                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2]) for row in trajectory.velocity
                 )
             ),
             acceleration=(
                 None
                 if trajectory.acceleration is None
                 else tuple(
-                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2])
-                    for row in trajectory.acceleration
+                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2]) for row in trajectory.acceleration
                 )
             ),
             jerk=(
                 None
                 if trajectory.jerk is None
-                else tuple(
-                    cls._curobo_planar_base_derivative_to_physical(row, anchor[2])
-                    for row in trajectory.jerk
-                )
+                else tuple(cls._curobo_planar_base_derivative_to_physical(row, anchor[2]) for row in trajectory.jerk)
             ),
             dt=trajectory.dt,
         )
@@ -6424,7 +6710,10 @@ class MissionPlugin:
         projection: CuroboCaptureProjection,
     ) -> JointState:
         return MissionPlugin._captured_joint_state(
-            planning, target, source.joint_ids, projection.robot_root.frame_id,
+            planning,
+            target,
+            source.joint_ids,
+            projection.robot_root.frame_id,
         )
 
     @staticmethod
@@ -6434,16 +6723,17 @@ class MissionPlugin:
             raise PluginContractError("tree planning requires one captured robot articulation")
         articulation = articulations[0]
         coupled_joint_ids = {
-            joint_id for closure in planning.scene_catalog.point_closures
+            joint_id
+            for closure in planning.scene_catalog.point_closures
             if closure.entity_id == entity_id
             for joint_id in closure.coupled_joint_ids
         }
-        required = {
-            joint.authored_name for joint in articulation.joints if joint.joint_id in coupled_joint_ids
-        }
+        required = {joint.authored_name for joint in articulation.joints if joint.joint_id in coupled_joint_ids}
         if not required <= set(locks):
-            raise PluginContractError("tree-only planning requires captured locks for all closed-loop joints: "
-                                      + ", ".join(sorted(required - set(locks))))
+            raise PluginContractError(
+                "tree-only planning requires captured locks for all closed-loop joints: "
+                + ", ".join(sorted(required - set(locks)))
+            )
 
     @staticmethod
     def _captured_joint_state(
@@ -6465,8 +6755,11 @@ class MissionPlugin:
             raise PluginContractError("public planning capture arm joint names are ambiguous or incomplete")
         state = states[0]
         if not (
-            len(state.joint_ids) == len(state.positions) == len(state.velocities)
-            == len(state.position_units) == len(set(state.joint_ids))
+            len(state.joint_ids)
+            == len(state.positions)
+            == len(state.velocities)
+            == len(state.position_units)
+            == len(set(state.joint_ids))
         ):
             raise PluginContractError("public planning capture arm joint state is ambiguous or incomplete")
         positions = dict(zip(state.joint_ids, state.positions, strict=True))
@@ -6479,8 +6772,10 @@ class MissionPlugin:
         if captured_units != tuple(joint_by_name[name].position_unit for name in joint_ids):
             raise PluginContractError("public planning capture joint units differ from its catalog")
         admitted_units = dict(zip(target.joint_ids, target.position_units, strict=True))
-        if any(unit not in {"m", "rad"} or (name in admitted_units and admitted_units[name] != unit)
-               for name, unit in zip(joint_ids, captured_units, strict=True)):
+        if any(
+            unit not in {"m", "rad"} or (name in admitted_units and admitted_units[name] != unit)
+            for name, unit in zip(joint_ids, captured_units, strict=True)
+        ):
             raise PluginContractError("public planning capture joint units differ from the control grant")
         return JointState(
             robot_id=target.entity_id,
@@ -6625,9 +6920,7 @@ class MissionPlugin:
                 and item.source_frame == selected[0].frame_id
             )
             if len(transforms) != 1:
-                raise PluginContractError(
-                    f"public planning capture omitted the live EE transform for arm {arm!r}"
-                )
+                raise PluginContractError(f"public planning capture omitted the live EE transform for arm {arm!r}")
             base = self._captured_world_transform(transforms[0].target_T_source, projection)
         elif frame is not PoseFrame.WORLD:
             raise PluginContractError(f"Mission PoseMotion uses unsupported frame {frame.value!r}")
@@ -6645,7 +6938,11 @@ class MissionPlugin:
         if hold is None:
             return None
         reference = self._captured_pose_frame(
-            planning, projection, target, hold.ee, hold.pose_reference(),
+            planning,
+            projection,
+            target,
+            hold.ee,
+            hold.pose_reference(),
         )
         ee_pose = replace(hold.pose_reference(), frame=PoseFrame.EE, object=None, link=None)
         ee = self._captured_pose_frame(planning, projection, target, hold.ee, ee_pose)
@@ -6705,9 +7002,7 @@ class MissionPlugin:
             try:
                 validate_unwound_yaw_path(yaw_values, tolerance=tolerance)
             except ValueError as error:
-                raise PluginContractError(
-                    f"Mission arm solver {solver_profile!r} planned-carrier {error}"
-                ) from error
+                raise PluginContractError(f"Mission arm solver {solver_profile!r} planned-carrier {error}") from error
 
     @staticmethod
     def _planned_carrier_trajectory_sha256(
@@ -6766,8 +7061,11 @@ class MissionPlugin:
 
     @staticmethod
     def _control_trajectory(
-        trajectory: JointTrajectory, target: _MissionTargetState,
-        held_positions: Mapping[str, float], *, tolerance: float = 1.0e-5,
+        trajectory: JointTrajectory,
+        target: _MissionTargetState,
+        held_positions: Mapping[str, float],
+        *,
+        tolerance: float = 1.0e-5,
     ) -> JointTrajectory:
         names = trajectory.joint_names
         if not set(target.joint_ids) <= set(names):
@@ -6783,13 +7081,20 @@ class MissionPlugin:
             if any(abs(values[name] - initial[name]) > tolerance for name in omitted):
                 raise PluginContractError("planned trajectory moved an ungranted joint")
         indices = tuple(names.index(name) for name in target.joint_ids)
+
         def select(rows: tuple[tuple[float, ...], ...] | None) -> tuple[tuple[float, ...], ...] | None:
             return None if rows is None else tuple(tuple(row[i] for i in indices) for row in rows)
+
         positions = select(trajectory.position)
         assert positions is not None
-        return replace(trajectory, joint_names=target.joint_ids, position=positions,
-                       velocity=select(trajectory.velocity), acceleration=select(trajectory.acceleration),
-                       jerk=select(trajectory.jerk))
+        return replace(
+            trajectory,
+            joint_names=target.joint_ids,
+            position=positions,
+            velocity=select(trajectory.velocity),
+            acceleration=select(trajectory.acceleration),
+            jerk=select(trajectory.jerk),
+        )
 
     def _arm_control_chunk(
         self,
@@ -6810,8 +7115,7 @@ class MissionPlugin:
         if trajectory.joint_names != target.joint_ids:
             raise PluginContractError("sealed arm trajectory differs from the granted arm axes")
         planned_carrier_joint_ids = tuple(
-            name for name in self._solver_carrier_for(solver_profile, target)
-            if name not in locked_evidence.joint_ids
+            name for name in self._solver_carrier_for(solver_profile, target) if name not in locked_evidence.joint_ids
         )
         physical_base_control_submission = "atomic_with_arm" if planned_carrier_joint_ids else "none"
         if planned_carrier_joint_ids and (
@@ -6972,10 +7276,7 @@ class MissionPlugin:
         except BaseException:
             await self._cancel_and_drain_submission(session, submission)
             raise
-        if (
-            result.status is not ChunkStatus.SUCCEEDED
-            and not self._accepts_controller_settle_timeout(result)
-        ):
+        if result.status is not ChunkStatus.SUCCEEDED and not self._accepts_controller_settle_timeout(result):
             reason = "" if result.reason_code is None else f" ({result.reason_code})"
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"
@@ -7203,9 +7504,7 @@ class MissionPlugin:
                 "entity_id": target.entity_id,
                 "group": target.group,
                 "locked_joint_source": (
-                    "sim_capture_non_carrier_with_planned_carrier"
-                    if planned_carrier_joint_ids
-                    else "sim_capture"
+                    "sim_capture_non_carrier_with_planned_carrier" if planned_carrier_joint_ids else "sim_capture"
                 ),
                 "locked_joint_ids": evidence.joint_ids,
                 "locked_joint_count": len(evidence.joint_ids),
@@ -7225,10 +7524,8 @@ class MissionPlugin:
                 "frozen_carrier_joint_ids": evidence.carrier_joint_ids,
                 "frozen_carrier_position_units": evidence.carrier_position_units,
                 "frozen_carrier_state_sha256": evidence.carrier_state_sha256,
-                "frozen_carrier_exact_zero": bool(evidence.carrier_joint_ids) and all(
-                        evidence.positions[evidence.joint_ids.index(n)] == 0.0
-                        for n in evidence.carrier_joint_ids
-                    ),
+                "frozen_carrier_exact_zero": bool(evidence.carrier_joint_ids)
+                and all(evidence.positions[evidence.joint_ids.index(n)] == 0.0 for n in evidence.carrier_joint_ids),
                 "planned_carrier_joint_ids": planned_carrier_joint_ids,
                 "planned_carrier_position_units": (target.position_units[: len(planned_carrier_joint_ids)]),
                 "physical_base_control_submission": ("atomic_with_arm" if planned_carrier_joint_ids else "none"),
@@ -7268,19 +7565,27 @@ class MissionPlugin:
             pose_goal_sample_truncated = pose_goal_count > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT
             pose_goals_sha256 = _sha256_json(
                 tuple(
-                    tuple((name, pose.frame_id.value, pose.position, pose.quaternion)
-                          for name, pose in sorted(item.poses.items()))
-                    if isinstance(item, EndEffectorGoal) else (item.frame_id.value, item.position, item.quaternion)
+                    tuple(
+                        (name, pose.frame_id.value, pose.position, pose.quaternion)
+                        for name, pose in sorted(item.poses.items())
+                    )
+                    if isinstance(item, EndEffectorGoal)
+                    else (item.frame_id.value, item.position, item.quaternion)
                     for item in request.goals
                 )
             )
+
             def pose_payload(pose: SolverPose) -> dict[str, object]:
-                return {"frame_id": pose.frame_id.value, "position_m": pose.position,
-                        "quaternion_wxyz": pose.quaternion}
+                return {
+                    "frame_id": pose.frame_id.value,
+                    "position_m": pose.position,
+                    "quaternion_wxyz": pose.quaternion,
+                }
 
             pose_goals = tuple(
                 {"end_effectors": {name: pose_payload(pose) for name, pose in item.poses.items()}}
-                if isinstance(item, EndEffectorGoal) else pose_payload(item)
+                if isinstance(item, EndEffectorGoal)
+                else pose_payload(item)
                 for item in request.goals[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT]
             )
         else:
@@ -7292,20 +7597,22 @@ class MissionPlugin:
             }
             if request.posture is not None:
                 goal_type = "posture"
-                joint_goal.update({
-                    "candidate_count": len(request.posture.goals),
-                    "candidate_positions": tuple(
-                        candidate.position
-                        for candidate in request.posture.goals[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT]
-                    ),
-                    "candidate_positions_sha256": _sha256_json(
-                        tuple(candidate.position for candidate in request.posture.goals)
-                    ),
-                    "candidate_sample_truncated": len(request.posture.goals) > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT,
-                    "free_joints": request.posture.free_joints,
-                    "held_joints": request.posture.held_joints,
-                    "tolerance": request.posture.tolerance,
-                })
+                joint_goal.update(
+                    {
+                        "candidate_count": len(request.posture.goals),
+                        "candidate_positions": tuple(
+                            candidate.position
+                            for candidate in request.posture.goals[:_CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT]
+                        ),
+                        "candidate_positions_sha256": _sha256_json(
+                            tuple(candidate.position for candidate in request.posture.goals)
+                        ),
+                        "candidate_sample_truncated": len(request.posture.goals) > _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT,
+                        "free_joints": request.posture.free_joints,
+                        "held_joints": request.posture.held_joints,
+                        "tolerance": request.posture.tolerance,
+                    }
+                )
         self._publish(
             "mission.curobo.plan.failed",
             {
@@ -7405,8 +7712,9 @@ class MissionPlugin:
         ordinal: int,
         collision_policy: CollisionPolicy,
     ) -> None:
-        planned_carrier_joint_ids = (() if planned_carrier_start_evidence is None
-                                     else planned_carrier_start_evidence.joint_ids)
+        planned_carrier_joint_ids = (
+            () if planned_carrier_start_evidence is None else planned_carrier_start_evidence.joint_ids
+        )
         common = {
             "ordinal": ordinal,
             "capture_id": evidence.capture_id,
@@ -7467,21 +7775,18 @@ class MissionPlugin:
                 "frozen_carrier_joint_ids": locked_evidence.carrier_joint_ids,
                 "frozen_carrier_position_units": locked_evidence.carrier_position_units,
                 "frozen_carrier_state_sha256": locked_evidence.carrier_state_sha256,
-                "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids) and all(
-                        locked_evidence.positions[locked_evidence.joint_ids.index(n)] == 0.0
-                        for n in locked_evidence.carrier_joint_ids
-                    ),
+                "frozen_carrier_exact_zero": bool(locked_evidence.carrier_joint_ids)
+                and all(
+                    locked_evidence.positions[locked_evidence.joint_ids.index(n)] == 0.0
+                    for n in locked_evidence.carrier_joint_ids
+                ),
                 "world_filter_radius_m": 3.0,
                 "world_filter_link": projection.world_filter_link,
                 "world_filter_world_position_m": (
-                    None
-                    if projection.world_filter_root is None
-                    else projection.world_filter_root.pose.position
+                    None if projection.world_filter_root is None else projection.world_filter_root.pose.position
                 ),
                 "world_filter_world_quaternion_wxyz": (
-                    None
-                    if projection.world_filter_root is None
-                    else projection.world_filter_root.pose.quaternion
+                    None if projection.world_filter_root is None else projection.world_filter_root.pose.quaternion
                 ),
                 "collision_object_count": len(projection.collision_world.objects),
                 "captured_geometry_count": len(projection.geometry_evidence),
@@ -7534,9 +7839,12 @@ class MissionPlugin:
                 planned_view = planned_lease.view
                 planned_positions = self._planning_target_positions(planned_view, target)
                 from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_policy, validate_held_path
-                joint_policy = resolve_joint_policy(dict(zip(target.joint_ids, planned_positions, strict=True)),
-                                                    free_joints=motion.free_joints,
-                                                    unspecified_joints=motion.unspecified_joints)
+
+                joint_policy = resolve_joint_policy(
+                    dict(zip(target.joint_ids, planned_positions, strict=True)),
+                    free_joints=motion.free_joints,
+                    unspecified_joints=motion.unspecified_joints,
+                )
                 planned_source = _PublicNavigationSource(planned_view, planned_lease)
                 planned = await self._planned_navigation_positions(
                     target,
@@ -7547,7 +7855,9 @@ class MissionPlugin:
                     attempt=planning_attempt,
                 )
                 _, joint_path = self._navigation_submission_paths(
-                    target, planned.path, planned_positions,
+                    target,
+                    planned.path,
+                    planned_positions,
                     WorldSE2(*self._world_navigation_pose(target, planned_positions)),
                 )
                 try:
@@ -7565,7 +7875,8 @@ class MissionPlugin:
                 trajectory_started_ns = time.monotonic_ns()
                 trajectory, trajectory_error = await self._run_retained_thread(
                     f"navigation-trajectory:{ordinal:08d}:{planning_attempt:04d}",
-                    self._parameterize_navigation_outcome, trajectory_request,
+                    self._parameterize_navigation_outcome,
+                    trajectory_request,
                 )
                 if trajectory_error is not None:
                     raise PluginContractError(
@@ -7577,14 +7888,21 @@ class MissionPlugin:
                 # can be wider than Mission's independently checked tolerance.
                 hold_count = max(1, math.ceil(self._motion_duration_s / trajectory_request.sample_period_s))
                 hold_s = hold_count * trajectory_request.sample_period_s
-                if (trajectory.duration_s + hold_s > trajectory_request.max_duration_s
-                        or len(trajectory.times_s) + hold_count > trajectory_request.max_samples):
+                if (
+                    trajectory.duration_s + hold_s > trajectory_request.max_duration_s
+                    or len(trajectory.times_s) + hold_count > trajectory_request.max_samples
+                ):
                     raise PluginContractError("navigation endpoint hold exceeds the trajectory budget")
                 zero = tuple(0.0 for _ in trajectory.joint_ids)
                 trajectory = replace(
                     trajectory,
-                    times_s=(*trajectory.times_s, *(trajectory.duration_s + index * trajectory_request.sample_period_s
-                                                   for index in range(1, hold_count + 1))),
+                    times_s=(
+                        *trajectory.times_s,
+                        *(
+                            trajectory.duration_s + index * trajectory_request.sample_period_s
+                            for index in range(1, hold_count + 1)
+                        ),
+                    ),
                     positions=(*trajectory.positions, *((trajectory.positions[-1],) * hold_count)),
                     velocities=(*trajectory.velocities, *((zero,) * hold_count)),
                     accelerations=(*trajectory.accelerations, *((zero,) * hold_count)),
@@ -7613,11 +7931,16 @@ class MissionPlugin:
                             strict_cycle_started_ns=strict_cycle_started_ns,
                         )
                     except _NavigationReplanRequired as stale:
-                        self._publish("mission.navigation.replan", {
-                            "ordinal": ordinal, "motion": motion.name,
-                            "solver_profile": motion.solver_profile,
-                            "attempt": planning_attempt, "reason": str(stale),
-                        })
+                        self._publish(
+                            "mission.navigation.replan",
+                            {
+                                "ordinal": ordinal,
+                                "motion": motion.name,
+                                "solver_profile": motion.solver_profile,
+                                "attempt": planning_attempt,
+                                "reason": str(stale),
+                            },
+                        )
                         if replan_count >= _CAPTURE_STALE_RETRY_LIMIT:
                             raise PluginContractError(
                                 f"Mission navigation {motion.name!r} dependencies remained stale "
@@ -7712,7 +8035,6 @@ class MissionPlugin:
                         raise
                     planned_primary.add_note(f"additional C0 planning lease cleanup failure: {cleanup_error}")
 
-
     async def _submit_navigation_control_attempt(
         self,
         submission_source: PlanningCaptureLease,
@@ -7797,15 +8119,20 @@ class MissionPlugin:
             self._validate_navigation_physical_bounds(validated_view, target, submission_path)
             trajectory_profile = planned.trajectory_profile or self._trajectory_profiles[planned.solver_profile]
             limits = trajectory_profile.ordered_limits(
-                target.joint_ids, target.position_units,
+                target.joint_ids,
+                target.position_units,
             )
             for point in submission_path:
                 for position, limit in zip(point, limits, strict=True):
-                    if ((limit.min_position is not None and position < limit.min_position)
-                            or (limit.max_position is not None and position > limit.max_position)):
+                    if (limit.min_position is not None and position < limit.min_position) or (
+                        limit.max_position is not None and position > limit.max_position
+                    ):
                         raise PluginContractError("navigation raw joint winding exceeds configured position limits")
             self._require_stationary_navigation_start(
-                validated_view, target, planned.solver_profile, trajectory_profile,
+                validated_view,
+                target,
+                planned.solver_profile,
+                trajectory_profile,
             )
             submission_timeline_s = trajectory.times_s
             revalidation = NavigationWorldRevalidation(
@@ -7865,10 +8192,7 @@ class MissionPlugin:
                 except BaseException:
                     await self._cancel_and_drain_submission(session, submission)
                     raise
-                if (
-                    result.status is not ChunkStatus.SUCCEEDED
-                    and not self._accepts_controller_settle_timeout(result)
-                ):
+                if result.status is not ChunkStatus.SUCCEEDED and not self._accepts_controller_settle_timeout(result):
                     reason = "" if result.reason_code is None else f" ({result.reason_code})"
                     failure = PluginContractError(
                         f"Mission Motion {planned.motion_name!r} control finished with {result.status.value}{reason}"
@@ -8356,6 +8680,7 @@ class MissionPlugin:
         submission: ControlSubmission,
     ) -> None:
         self._control_references.clear()
+
         async def drain() -> None:
             if not submission.execution.done:
                 with suppress(Exception):
@@ -8455,8 +8780,17 @@ class MissionPlugin:
                 ),
                 "directions": tuple(int(direction) for direction in submission_navigation_path.directions),
                 "segments": tuple(
-                    (segment.start.frame_id.value, segment.start.x, segment.start.y, segment.start.yaw,
-                     segment.length, segment.curvature, segment.rotation, segment.sample_count, segment.control_points)
+                    (
+                        segment.start.frame_id.value,
+                        segment.start.x,
+                        segment.start.y,
+                        segment.start.yaw,
+                        segment.length,
+                        segment.curvature,
+                        segment.rotation,
+                        segment.sample_count,
+                        segment.control_points,
+                    )
                     for segment in submission_navigation_path.segments
                 ),
             }
@@ -8640,7 +8974,8 @@ class MissionPlugin:
             ),
             footprint=world.footprint,
             goals=tuple(NavigationPose2D(world.costmap.frame_id, p.x, p.y, p.yaw) for p in motion.goals)
-            if motion.goalset else (),
+            if motion.goalset
+            else (),
             robot_revision=context_revision,
             goal_revision=ordinal,
         )
@@ -8701,8 +9036,7 @@ class MissionPlugin:
                 )
             except BaseException as debug_error:
                 planning_error.add_note(
-                    "additional Mission navigation failure-debug error: "
-                    f"{type(debug_error).__name__}: {debug_error}"
+                    f"additional Mission navigation failure-debug error: {type(debug_error).__name__}: {debug_error}"
                 )
             raise planning_error
         if path is None:
@@ -8835,21 +9169,26 @@ class MissionPlugin:
         if len(catalogs) != 1:
             raise PluginContractError("navigation limits require one captured articulation")
         for index, (axis, unit) in enumerate(zip(target.joint_ids, target.position_units, strict=True)):
-            matches = tuple(joint for joint in catalogs[0].joints
-                            if joint.joint_id == axis or joint.authored_name == axis)
+            matches = tuple(
+                joint for joint in catalogs[0].joints if joint.joint_id == axis or joint.authored_name == axis
+            )
             if len(matches) != 1 or matches[0].position_unit != unit:
                 raise PluginContractError("navigation limits require exact joint names and units")
             joint = matches[0]
             for point in positions:
-                if ((joint.lower is not None and point[index] < joint.lower - _NAVIGATION_PATH_START_TOLERANCE)
-                        or (joint.upper is not None and point[index] > joint.upper + _NAVIGATION_PATH_START_TOLERANCE)):
+                if (joint.lower is not None and point[index] < joint.lower - _NAVIGATION_PATH_START_TOLERANCE) or (
+                    joint.upper is not None and point[index] > joint.upper + _NAVIGATION_PATH_START_TOLERANCE
+                ):
                     raise PluginContractError(
                         f"navigation raw joint {axis!r} position {point[index]:g} exceeds captured physical "
                         f"bounds [{joint.lower}, {joint.upper}]; a different route or yaw winding is required"
                     )
 
     def _require_stationary_navigation_start(
-        self, view: PlanningCaptureView, target: _MissionTargetState, profile: str,
+        self,
+        view: PlanningCaptureView,
+        target: _MissionTargetState,
+        profile: str,
         trajectory_profile: NavigationTrajectoryProfile | None = None,
     ) -> None:
         states = tuple(state for state in view.scene_state.articulation_states if state.entity_id == target.entity_id)
@@ -9139,8 +9478,7 @@ class MissionPlugin:
         return (
             self._postprocess.accept_controller_settle_timeout
             and getattr(result, "status", None) is ChunkStatus.FAILED
-            and getattr(result, "reason_code", None)
-            == "control.controller_settle_timeout"
+            and getattr(result, "reason_code", None) == "control.controller_settle_timeout"
         )
 
     def _require_controller_convergence(
@@ -9154,10 +9492,9 @@ class MissionPlugin:
             and not self._accepts_controller_settle_timeout(result)
         ):
             raise PluginContractError(f"Mission Motion {motion_name!r} has no successful terminal control result")
-        if (
-            getattr(result, "reason_code", None) != "control.controller_converged"
-            and not self._accepts_controller_settle_timeout(result)
-        ):
+        if getattr(
+            result, "reason_code", None
+        ) != "control.controller_converged" and not self._accepts_controller_settle_timeout(result):
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} did not finish at a controller convergence boundary"
             )
@@ -9231,8 +9568,11 @@ class MissionPlugin:
                     )
             return live.positions, {
                 "verification_mode": "command_frames_applied" if unchecked_joints else "captured_state",
-                **({"contact_verified": False, "unchecked_position_joints": unchecked_joints}
-                   if unchecked_joints else {}),
+                **(
+                    {"contact_verified": False, "unchecked_position_joints": unchecked_joints}
+                    if unchecked_joints
+                    else {}
+                ),
                 "capture_id": planning.capture_id,
                 "generation": planning.generation,
                 "sim_tick": planning.publication.sim_tick,
@@ -9438,21 +9778,33 @@ class MissionPlugin:
             raise PluginContractError("physical joint timing requires scene.query")
         clock = self._physical_joint_clock()
         timing = physical_joint_path_timing(
-            self._blueprint_scene_query.catalog(), entity_id=target.entity_id,
-            axes=axes, position_units=target.position_units, path=path, requested_interval_s=interval,
-            physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
-            max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
+            self._blueprint_scene_query.catalog(),
+            entity_id=target.entity_id,
+            axes=axes,
+            position_units=target.position_units,
+            path=path,
+            requested_interval_s=interval,
+            physics_hz=clock.physics_hz,
+            rate_policy=clock.rate_policy,
+            max_command_rate_hz=target.descriptor.max_command_rate_hz,
+            timeout_s=self._motion_timeout_s,
         )
-        self._publish("mission.motion.time_parameterized", {
-            "ordinal": ordinal, "motion": motion_name, "entity_id": target.entity_id,
-            "requested_duration_s": interval * (len(path) - 1),
-            "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
-            "scheduled_duration_s": timing.scheduled_duration_s,
-            "physics_hz": clock.physics_hz, "rate_policy": clock.rate_policy,
-            "duration_s": timing.interval_s * (len(path) - 1),
-            "missing_velocity_limits": timing.missing_velocity_limits,
-            "missing_limit_policy": "authored-duration",
-        })
+        self._publish(
+            "mission.motion.time_parameterized",
+            {
+                "ordinal": ordinal,
+                "motion": motion_name,
+                "entity_id": target.entity_id,
+                "requested_duration_s": interval * (len(path) - 1),
+                "velocity_limited_duration_s": timing.velocity_limited_interval_s * (len(path) - 1),
+                "scheduled_duration_s": timing.scheduled_duration_s,
+                "physics_hz": clock.physics_hz,
+                "rate_policy": clock.rate_policy,
+                "duration_s": timing.interval_s * (len(path) - 1),
+                "missing_velocity_limits": timing.missing_velocity_limits,
+                "missing_limit_policy": "authored-duration",
+            },
+        )
         interval = timing.interval_s
         track_id = f"mission-track-{ordinal:08d}"
         chunk = ControlChunk(
@@ -9483,10 +9835,7 @@ class MissionPlugin:
             ),
         )
         result = await self._submit_owned_chunk(session, chunk)
-        if (
-            result.status is not ChunkStatus.SUCCEEDED
-            and not self._accepts_controller_settle_timeout(result)
-        ):
+        if result.status is not ChunkStatus.SUCCEEDED and not self._accepts_controller_settle_timeout(result):
             reason = "" if result.reason_code is None else f" ({result.reason_code})"
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"
@@ -9694,6 +10043,8 @@ class MissionPlugin:
             raise primary
 
     async def _close_stage_observer(self) -> None:
+        if self._action_evaluation is not None:
+            await self._action_evaluation.close()
         if isinstance(self._evaluation, StageEvaluationPort):
             await self._evaluation.close()
 
@@ -9720,7 +10071,9 @@ class MissionPlugin:
         return resolve_solver_constraints(solver, getattr(motion, "constraints", None))
 
     def _motion_descriptor(
-        self, motion: MotionConfig, descriptors: tuple[ControlTargetDescriptor, ...],
+        self,
+        motion: MotionConfig,
+        descriptors: tuple[ControlTargetDescriptor, ...],
     ) -> ControlTargetDescriptor:
         candidates = tuple(item for item in descriptors if item.binding_role == motion.robot)
         profile = getattr(motion, "solver_profile", None)
@@ -9774,7 +10127,9 @@ class MissionPlugin:
         if not set(effector.open_joints) <= set(declaration.motion.lock_joints):
             return None
         return JointMotion(
-            name=f"{motion.name}-release", kind=MotionKind.JOINTS, robot=motion.robot,
+            name=f"{motion.name}-release",
+            kind=MotionKind.JOINTS,
+            robot=motion.robot,
             joints=effector.open_joints,
         )
 
@@ -9806,8 +10161,11 @@ class MissionPlugin:
                 if isinstance(motion, JointMotion):
                     declared = set(motion.joints) | set(motion.free_joints)
                     if motion.goalset is not None:
-                        bases = {item.embedded_base_joints.physical_joint_names for item in targets.descriptors
-                                 if item.entity_id == descriptor.entity_id and item.embedded_base_joints is not None}
+                        bases = {
+                            item.embedded_base_joints.physical_joint_names
+                            for item in targets.descriptors
+                            if item.entity_id == descriptor.entity_id and item.embedded_base_joints is not None
+                        }
                         if motion.goalset.base is not None and len(bases) != 1:
                             raise PluginContractError("world base goalset requires one admitted planar layout")
                         declared |= motion.goalset.joint_names(next(iter(bases), ()))
@@ -9831,13 +10189,17 @@ class MissionPlugin:
                     used[motion.robot, release_descriptor.resource_group] = release_descriptor
             if isinstance(action, ActionConfig):
                 try:
-                    validate_action(action, path=f"$.actions.{action.name}",
-                                    context=DefinitionValidationContext(action_joint_names))
+                    validate_action(
+                        action, path=f"$.actions.{action.name}", context=DefinitionValidationContext(action_joint_names)
+                    )
                 except ConfigurationError as error:
                     raise PluginContractError(f"Action {action.name!r} target validation failed: {error}") from error
-        states = {key: self._initial_target_state(scene_entities, descriptor,
-                                                 require_locked_positions=require_locked_positions)
-                  for key, descriptor in used.items()}
+        states = {
+            key: self._initial_target_state(
+                scene_entities, descriptor, require_locked_positions=require_locked_positions
+            )
+            for key, descriptor in used.items()
+        }
         return navigation_groups, states
 
     @staticmethod
@@ -10001,7 +10363,9 @@ class MissionPlugin:
 
     @staticmethod
     def _navigation_trajectory_segments(
-        target: _MissionTargetState, path: NavigationPath, current_positions: tuple[float, ...],
+        target: _MissionTargetState,
+        path: NavigationPath,
+        current_positions: tuple[float, ...],
     ) -> tuple[SE2Segment, ...]:
         segments = []
         mapping = PlanarMapping((*target.spawn_xyz_m[:2], target.spawn_yaw))
@@ -10010,14 +10374,23 @@ class MissionPlugin:
             if segment.start.frame_id != path.poses[0].frame_id:
                 raise TrajectoryError("INVALID_INPUT", "navigation segment frame differs from its path")
             wrapped = MissionPlugin._navigation_joint_positions_for_pose(
-                target, segment.start.x, segment.start.y, segment.start.yaw,
+                target,
+                segment.start.x,
+                segment.start.y,
+                segment.start.yaw,
             )
             start = MissionPlugin._continuous_navigation_joint_positions(previous, (wrapped,))[0]
             curve = SE2Segment(
-                (start[0], start[1], start[2]), segment.length, segment.curvature,
-                segment.rotation, segment.sample_count,
-                tuple((local[0], local[1]) for x, y in segment.control_points
-                      for local in (mapping.to_local((x, y, segment.start.yaw)),)),
+                (start[0], start[1], start[2]),
+                segment.length,
+                segment.curvature,
+                segment.rotation,
+                segment.sample_count,
+                tuple(
+                    (local[0], local[1])
+                    for x, y in segment.control_points
+                    for local in (mapping.to_local((x, y, segment.start.yaw)),)
+                ),
             )
             segments.append(curve)
             previous = curve.position(1.0)
@@ -10036,12 +10409,14 @@ class MissionPlugin:
             raise PluginContractError("Mission navigation submission requires aligned path evidence")
         first = planned_path.poses[0]
         if (
-            math.hypot(first.x - source_base.x_m, first.y - source_base.y_m)
+            math.hypot(first.x - source_base.x_m, first.y - source_base.y_m) > _NAVIGATION_HANDOFF_START_TOLERANCE
+            or abs(
+                math.atan2(
+                    math.sin(first.yaw - source_base.yaw_rad),
+                    math.cos(first.yaw - source_base.yaw_rad),
+                )
+            )
             > _NAVIGATION_HANDOFF_START_TOLERANCE
-            or abs(math.atan2(
-                math.sin(first.yaw - source_base.yaw_rad),
-                math.cos(first.yaw - source_base.yaw_rad),
-            )) > _NAVIGATION_HANDOFF_START_TOLERANCE
         ):
             raise _NavigationReplanRequired(
                 "robot position or heading moved from the planned start: "
@@ -10113,7 +10488,10 @@ class _BlueprintDriver:
         return self._plugin._blueprint_resources(self._program.for_node(node.scope[:1], node.id, config))
 
     async def execute(
-        self, node: BlueprintNode, config: Mapping[str, object], invocation_id: str,
+        self,
+        node: BlueprintNode,
+        config: Mapping[str, object],
+        invocation_id: str,
     ) -> Mapping[str, object]:
         if node.kind == "checkpoint":
             return await execute_checkpoint(self._plugin, node, config)

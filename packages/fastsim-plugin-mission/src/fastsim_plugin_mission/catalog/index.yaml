@@ -98,4 +98,4 @@ components:
         sha256: 0797c4906c090ced098335faff56a657906da38f9da99fb55a5d3de2afe3edd9
       0.1.24:
         manifest: mission-evaluation.yaml
-        sha256: 17c5c5bf3d90dfaa55f63629614cc6f3d03229e6c102dd67c6d2497b40e35ba9
+        sha256: c562b714cf62705a1631b84cf6d77b511e8334d45f94d3f9c9442e016a3c3475
