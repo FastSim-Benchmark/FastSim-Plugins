@@ -6,6 +6,39 @@ FastSim Plugins 是 FastSim 官方运行时插件及其版本化扩展接口的�
 `packages/` 下每个目录都是独立的 Python 发行包。仓库根目录用于开发和发布管理，
 应用只需安装实际使用的发行包。
 
+## 在上游任务 YAML 中启用 Mission 动作评测
+
+这条分支以 PDF 指定的 FastSim-Plugins 提交 `049d0f711f4cec57808a4098039598cbb50b8cfa` 为父基线，评测实现在 `fastsim-plugin-mission` 包内。模型控制与评测是两个插件实例：模型继续使用 `plugins.model`，只读评测使用 `plugins.mission_evaluation`。**不要把 `action_evaluation` 放到控制型 `plugins.mission` 下**，否则会与模型争夺控制权。`mission_evaluation` 虽是独立实例名，代码仍属于 Mission 包。 分支中还保留了 PDF 本地 G2 模型链路所需的 Model Host 适配器；评分与状态判定不在 Model Host 中。
+
+在上游已经生成的 `scenario.behavior.task`（`mission-blueprint/3` Action 图）和场景对象定义上，补充以下字段；其他场景、对象、动作和模型配置原样保留：
+
+```yaml
+scenario:
+  evaluation:
+    schema: mission-evaluation/2
+    metrics: {}
+  behavior:
+    task:  # 保留上游生成的完整 mission-blueprint/3 图
+      schema: mission-blueprint/3
+      # ...原有 entry、Action、对象和目标字段...
+plugins:
+  model:  # 保留原有模型推理配置
+    use: plugin://fastsim/model@0.2.10
+    # ...原有配置...
+  mission_evaluation:
+    use: plugin://fastsim/mission-evaluation@0.1.24
+    config:
+      blueprint:
+        control_enabled: false
+        artifact_directory: /absolute/persistent/path/evaluation-runs
+      action_evaluation:
+        poll_s: 0.02
+```
+
+`scenario.evaluation` 是 PDF 版本的评测程序入口；若上游已有 `metrics`，保留原值，若没有额外手工指标可使用 `metrics: {}`（已通过 PDF Core 的离线配置校验）。每个任务 Action 的 `type`、机器人、操作对象、目标位姿/关节和依赖关系来自上游原有 YAML；评测器不按 `mug`、`apple` 等名字硬编码。上游若把 `objects.mug` 换成另一个对象，只需保持 Action 自己引用该对象，评测器会读取对应实体的实际状态。Mission 默认按场景别名绑定机器人，无需为每个新物体添加 `bindings`；如果上游显式设置机器人 `bindings`，其别名须与场景一致。
+
+每轮结果写到 `<artifact_directory>/<run_id>/`，包括 `action-evaluation.json`、`action-evaluation-report.md` 和同轮状态快照。缺少可读证据时为 `UNKNOWN`，不把规划或控制器完成当作物理成功。正式模型评测不要启用本地参考策略验证用的 `physical_grasp_assist`。`action_evaluation` 与旧的 `stage_recognition` 不能在同一 Mission 评测实例中并用。完整动作边界、评分规则、配置选项和复算命令见 [Mission 动作评测说明](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md)，1e 已验证 YAML 见交付包 `run-model-action-evaluation-click.yaml`。
+
 ## 设计边界
 
 FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期、观测访问、控制权限、
@@ -42,13 +75,13 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-model-adapter-spi` | `0.1.0` | 语义 Adapter 契约：观测/请求编码和响应/intent 解码 |
 | `fastsim-model-transport-spi` | `0.1.0` | 本地或远端模型 Transport 契约 |
 | `fastsim-model-reference-remote` | `0.1.9` | 确定性参考 Adapter、TCP Transport、配置 preset 和独立假远端模型服务 |
-| `fastsim-plugin-model` | `0.2.9` | 支持串行与滚动时域调度的 Model Host |
+| `fastsim-plugin-model` | `0.2.10` | 支持串行与滚动时域调度的 Model Host |
 | `fastsim-teleop-driver-spi` | `0.1.0` | 不可变设备帧和 Driver 契约 |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | 设备帧到控制 intent 的 Mapping 契约 |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
-| `fastsim-plugin-mission` | `0.1.23` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
+| `fastsim-plugin-mission` | `0.1.24` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
 | `fastsim-recording-format` | `0.3.3` | 结构完整性、类型化媒体读取与 checkpoint 分支投影的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.13` | 有序数值、相机、液体、生命周期和 checkpoint 事件采集及异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.17` | 无 SDK 数据读取，以及 checkpoint 重试后的连续最终分支回放 |

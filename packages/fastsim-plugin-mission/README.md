@@ -1,5 +1,9 @@
 # FastSim Mission
 
+## Evaluate generated Action YAMLs
+
+Keep the upstream `scenario.behavior.task` and model configuration, then add a read-only `plugins.mission_evaluation` instance and `scenario.evaluation`. See the [YAML example](../../README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测) and the [full Action evaluation contract](docs/action-evaluation.zh-CN.md). Do not nest `action_evaluation` in a control-producing `plugins.mission` instance while the model is controlling the robot.
+
 Navigation projection supports an explicit work budget through
 `plugins.mission.config.navigation_projection.max_polygons` (default `500000`,
 integer range `1..5000000`). Raising it preserves collision geometry and the

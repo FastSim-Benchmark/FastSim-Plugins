@@ -7,6 +7,10 @@ the small, versioned interfaces used to extend them. Every directory under
 `packages/` is an independent Python distribution. The repository root is a
 development workspace; applications install only the distributions they need.
 
+## Mission Action evaluation in generated task YAMLs
+
+This branch builds on the PDF-pinned FastSim-Plugins commit `049d0f711f4cec57808a4098039598cbb50b8cfa`. Keep the upstream `scenario.behavior.task` Blueprint and model configuration. Add `scenario.evaluation` and a read-only `plugins.mission_evaluation` instance as shown in the [Chinese integration guide](README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测). The evaluator lives in `fastsim-plugin-mission` but cannot be nested under the control-producing `plugins.mission` while the model owns control. It resolves each Action's existing object and target fields, without hard-coded names such as `mug`. The branch also carries the G2 Model Host adapter used for local PDF-baseline validation; all scoring and stage decisions remain in Mission. See the [Action evaluation contract](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md) for score and UNKNOWN semantics.
+
 ## Design boundary
 
 FastSim owns configuration compilation, execution-plan locks, simulator and plugin
@@ -44,13 +48,13 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
 | `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
 | `fastsim-model-reference-remote` | `0.1.9` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
-| `fastsim-plugin-model` | `0.2.9` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-plugin-model` | `0.2.10` | Model Host with sequential and receding-horizon scheduling |
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
 | `fastsim-plugin-teleop` | `0.2.8` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
 | `fastsim-control-source-conformance` | `0.1.8` | Installed-distribution conformance helpers for the current Core contract |
-| `fastsim-plugin-mission` | `0.1.23` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
+| `fastsim-plugin-mission` | `0.1.24` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
 | `fastsim-recording-format` | `0.3.3` | Structural integrity, typed media reads, and checkpoint branch projection for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.13` | Ordered numeric, camera, fluid, lifecycle, and checkpoint-event capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.17` | SDK-free data access and continuous terminal-branch replay after checkpoint retries |

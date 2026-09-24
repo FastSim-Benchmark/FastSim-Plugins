@@ -23,7 +23,6 @@ plugins:
     # 按 PDF 设置模型服务与控制绑定
   mission_evaluation:
     use: plugin://fastsim/mission-evaluation@0.1.24
-    bindings: {g2: g2}
     config:
       blueprint:
         control_enabled: false
@@ -32,7 +31,7 @@ plugins:
         poll_s: 0.02
 ```
 
-上面是字段示意；实际可运行的 1e YAML 在隔离目录 `config/1e/run-model-action-evaluation.yaml`。`physical_grasp_assist` 只用于参考策略链路验证，通用评测不依赖它。
+上面是字段示意；已验证的完整 1e YAML 见交付包 `run-model-action-evaluation-click.yaml`。`physical_grasp_assist` 只用于参考策略链路验证，通用评测不依赖它。
 
 ## 判定与评分
 

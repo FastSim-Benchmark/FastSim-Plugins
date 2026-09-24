@@ -1,5 +1,9 @@
 # FastSim Mission
 
+## 上游 YAML 直接接入动作评测
+
+在原有 `scenario.behavior.task` Action 图与 `plugins.model` 推理配置之外，增加 `scenario.evaluation: {schema: mission-evaluation/2, metrics: {}}`，并在 `plugins` 下增加只读 `mission_evaluation` 实例。具体可复制配置、对象绑定规则和产物路径见[仓库 README](../../README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测)及[完整评测说明](docs/action-evaluation.zh-CN.md)。`plugins.mission` 是控制型实例，模型运行时不在其 `config` 下嵌入 `action_evaluation`。
+
 ## 导航投影预算
 
 `plugins.mission.config.navigation_projection.max_polygons` 限制每次构建导航世界
