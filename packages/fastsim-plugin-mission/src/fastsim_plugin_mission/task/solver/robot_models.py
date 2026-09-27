@@ -112,9 +112,7 @@ class NumericMotionProfile:
         return MotionConfiguration(
             held_positions={name: positions[name] for name in self.lock_joints},
             held_position_tolerances=self.held_position_tolerances,
-            velocity_limits=self.limits["velocity"],
-            acceleration_limits=self.limits["acceleration"],
-            jerk_limits=self.limits["jerk"],
+            **{f"{quantity}_limits": values for quantity, values in self.limits.items()},
         )
 
 
