@@ -21,6 +21,8 @@ def resolve_solver_constraints(
            "limits": {key: dict(value) for key, value in defaults.limits.items()}}
     if solver.backend == "fastsim_navigation":
         raw["stationary_tolerance"] = defaults.stationary_tolerance
+    if defaults.held_position_tolerances:
+        raw["held_position_tolerances"] = dict(defaults.held_position_tolerances)
     motion = decode_numeric_profile(merge_constraints(raw, constraints.to_dict()), solver.robot_model, solver.backend)
     return replace(solver, motion=motion, trajectory_limits=(
         navigation_limits(solver.robot_model, motion) if solver.backend == "fastsim_navigation"

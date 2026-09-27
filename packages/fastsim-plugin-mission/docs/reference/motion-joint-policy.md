@@ -90,6 +90,24 @@ under the shared hold/free policy. Unknown names still fail before execution.
 
 ## Bounded command completion
 
+### Measured locked-joint position tolerance
+
+cuRobo numeric `motion` profiles may declare `held_position_tolerances`, a sparse
+map from locked joint names to finite nonnegative SI distances (metres or radians).
+The default is zero. This admits a captured locked position slightly outside its
+construction interval only within the configured observation tolerance. The
+planner holds the actual captured value and uses its actual collision geometry;
+it does not clamp the measurement or widen the range of any movable coordinate.
+Explicit per-call `position_bounds` remain hard, even for held coordinates.
+Each subsequent motion restores construction bounds before applying fresh holds.
+
+This is not a target tolerance, physical limit change or control-admission bypass.
+Unknown/unlocked joint keys, nonfinite/negative tolerances and unsupported backends
+are rejected. Motion overrides that unlock a joint with a configured tolerance are
+also rejected; use a separate profile without that tolerance for movable joints.
+For example, `held_position_tolerances: {finger_slide: 0.00005}` permits at most
+50 micrometres of measured overshoot for that configured locked slider.
+
 Unprofiled joint motions default to `completion: controller_done`. Explicit
 `completion: all_frames_applied` ends after the velocity-limited command timeline
 has been applied, without requiring the authored joints to reach their targets.

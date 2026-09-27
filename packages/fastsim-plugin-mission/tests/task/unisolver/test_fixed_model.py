@@ -290,5 +290,37 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
             backend.solve_ik(IkRequest((EndEffectorGoal({"missing": pose(0, 0)}),), state))
         backend.configure_motion(MotionConfiguration())
         assert backend.joint_names == names
+        limits = planner.kinematics.get_joint_limits()
+        defaults = limits.position.clone()
+        base_index = names.index("base")
+        backend.configure_motion(MotionConfiguration(position_bounds={"base": (-0.05, 0.05)}))
+        assert planner.kinematics.get_joint_limits().position[:, base_index].tolist() == pytest.approx([-0.05, 0.05])
+        with pytest.raises(ValueError, match="effective position bounds"):
+            backend.configure_motion(MotionConfiguration(
+                position_bounds={"base": (-0.05, 0.05)}, held_positions={"base": 0.1},
+            ))
+        assert planner.kinematics.get_joint_limits().position[:, base_index].tolist() == pytest.approx([-0.05, 0.05])
+        backend.configure_motion(MotionConfiguration())
+        assert planner.kinematics.get_joint_limits().position.tolist() == defaults.tolist()
+        measured = float(np.float32(1.0000093))
+        captured = replace(state, position=(0.0, measured, 0.0))
+        backend.configure_motion(MotionConfiguration(
+            held_positions={"left": measured}, held_position_tolerances={"left": 0.00005},
+        ))
+        assert planner.kinematics.get_joint_limits().position[:, names.index("left")].tolist() == [measured] * 2
+        fk = backend.solve_fk(FkRequest(captured, ("left_ee",)))
+        assert fk.link_poses["left_ee"].position[0] == pytest.approx(measured, abs=1e-8)
+        held_plan = backend.plan_to_pose(PosePlanRequest(
+            captured, (EndEffectorGoal({"right_ee": pose(0.1, -1)}),), MotionPlanOptions(max_attempts=1),
+        ))
+        assert held_plan.status is PlanStatus.SUCCESS
+        np.testing.assert_allclose(np.asarray(held_plan.trajectory.position)[:, names.index("left")],
+                                   measured, atol=1e-8, rtol=0)
+        with pytest.raises(ValueError, match="held position exceeds"):
+            backend.configure_motion(MotionConfiguration(
+                held_positions={"left": 1.01}, held_position_tolerances={"left": 0.00005},
+            ))
+        backend.configure_motion(MotionConfiguration())
+        assert planner.kinematics.get_joint_limits().position.tolist() == defaults.tolist()
     finally:
         backend.close()

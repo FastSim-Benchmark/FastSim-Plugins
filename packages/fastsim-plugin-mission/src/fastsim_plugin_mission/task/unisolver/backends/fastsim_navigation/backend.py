@@ -666,6 +666,10 @@ class FastSimNavigationBackend:
                 raise RuntimeError("navigation GoalSet requires native PlanRequest.goals; rebuild fastsim-navigation")
             native.goals = [bindings.Pose2D(goal.x, goal.y, goal.yaw) for goal in request.goals]
         native.footprint = self._native_footprint(request.footprint)
+        if request.yaw_bounds is not None:
+            if not hasattr(native, "yaw_bounds"):
+                raise RuntimeError("bounded yaw requires native PlanRequest.yaw_bounds; rebuild fastsim-navigation")
+            native.yaw_bounds = request.yaw_bounds
         native.map_revision = costmap.revision
         native.robot_revision = request.robot_revision
         native.goal_revision = request.goal_revision

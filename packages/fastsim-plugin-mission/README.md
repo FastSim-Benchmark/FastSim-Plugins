@@ -660,6 +660,10 @@ rather than truncated.
 Before every planning call, Mission fail-closes on a fixed alignment gate. It
 compares exact model/layout and joint-state digests, native FK link poses, all
 configured collision spheres, and every admitted mesh in world coordinates.
+Quaternion angle comparisons use a stable `atan2` difference/sum formula, so
+identical rotations and their sign-equivalent quaternions have zero error even
+when normalization leaves a rounded norm. The attachment transform identity
+limits remain 1e-9 m and 1e-9 rad; real differences above those limits still fail.
 The non-configurable limits are 1 µm/1 µrad for the root, 2 mm/0.5 degrees for
 links, 2 mm/1 µm for sphere center/radius, and 1 mm for obstacle vertices;
 obstacle IDs and source-asset digests must match exactly, and collision geometry

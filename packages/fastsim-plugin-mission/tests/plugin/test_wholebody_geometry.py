@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,7 @@ from fastsim.plugins import PluginContractError
 from fastsim_plugin_mission._wholebody_fastsim import WholeBodyCapture, _primitive
 from fastsim_plugin_mission.task.motions import decode_motion
 
-from ..task.test_revolute_door_motion import document
+from ..task.test_revolute_door_motion import document, secondary_document
 
 
 @pytest.mark.parametrize("static", [True, False])
@@ -87,6 +88,120 @@ def test_capture_window_keeps_large_crossing_shapes_and_rechecks_base_position()
             entry, invalid_world_pose, pin.SE3.Identity(), np.zeros(3), np.zeros(3),
             frozenset(), np.zeros(3),
         )
+
+
+@pytest.fixture
+def coherent_door_capture(tmp_path):
+    """A real URDF and a coherent public scene view, without a simulator."""
+    pytest.importorskip("fastsim_wholebody_qp")
+    from fastsim.api.frames import FrameKind
+
+    from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
+
+    urdf = tmp_path / "capture-robot.urdf"
+    urdf.write_text("""<robot name="capture-robot">
+      <link name="base"><collision><geometry><box size=".2 .2 .2"/></geometry></collision></link>
+      <link name="right"><collision><geometry><box size=".1 .1 .1"/></geometry></collision></link>
+      <link name="left"><collision><geometry><box size=".1 .1 .1"/></geometry></collision></link>
+      <joint name="right_x" type="prismatic"><parent link="base"/><child link="right"/>
+        <axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="10" velocity="1"/></joint>
+      <joint name="left_fixed" type="fixed"><parent link="base"/><child link="left"/>
+        <origin xyz="0 .3 0"/></joint></robot>""")
+    data = document()
+    data["secondary_ee"] = secondary_document()
+    data["secondary_ee"]["target"]["pose"].update(frame="object_link", object="door", link="panel")
+    data["handoff"] = {"pull_effector": "right_tip", "push_effector": "left_tip", "push_geometry": "panel_surface"}
+    motion = decode_motion(data, "$.motion")
+    config = WholeBodyQPConfig(str(urdf), "right", tool_frames=("right", "left"))
+    capture = WholeBodyCapture(config, motion, "robot", "door", "base")
+
+    def pose(x, y=-2., z=0.):
+        return SimpleNamespace(frame_id="world", xyz_m=(x, y, z), quat_xyzw=(0., 0., 0., 1.))
+
+    def link(name, entity, authored):
+        return SimpleNamespace(link_id=name, entity_id=entity, authored_name=authored, frame_id=f"frame-{name}")
+
+    def geometry(name, entity, link_id, size, *, dynamic=False):
+        return SimpleNamespace(
+            geometry_id=name, entity_id=entity, link_id=link_id, purpose=GeometryPurpose.COLLISION,
+            inline=InlineBox(size), scale_xyz=(1., 1., 1.), representation=GeometryRepresentation.BOX,
+            motion_class=GeometryMotionClass.DYNAMIC if dynamic else GeometryMotionClass.STATIC,
+        )
+
+    links = tuple(link(f"robot-{name}", "robot", name) for name in ("base", "right", "left"))
+    links += (link("door-panel", "door", "panel"),)
+    robot_joint = SimpleNamespace(joint_id="robot-joint", authored_name="right_x", position_unit="m")
+    door_joint = SimpleNamespace(joint_id="door-joint", authored_name="hinge", position_unit="rad",
+                                 joint_type="revolute", lower=-2., upper=2., child_link_id="door-panel",
+                                 axis_frame_id="hinge-axis", axis_xyz=(0., 0., 1.))
+    far_id = "geometry.environment.873a"
+    entries = tuple(geometry(f"robot-geometry-{name}", "robot", f"robot-{name}",
+                             (.2, .2, .2) if name == "base" else (.1, .1, .1), dynamic=True)
+                    for name in ("base", "right", "left"))
+    entries += (geometry(motion.contact.geometry, "door", "door-panel", (.1, .1, .1), dynamic=True),
+                geometry(motion.handoff.push_geometry, "door", "door-panel", (.6, .04, .8), dynamic=True),
+                geometry(far_id, "environment", None, (.2, .2, .2)))
+    twist = SimpleNamespace(frame_id="world", linear_m_s=(0., 0., 0.), angular_rad_s=(0., 0., 0.))
+    link_poses = (pose(10.), pose(10.), pose(10., -1.7), pose(10.7, z=.8))
+    view = SimpleNamespace(
+        run_id="run", generation=1, plan_digest="a" * 64,
+        frame_catalog=SimpleNamespace(frames=(SimpleNamespace(frame_id="world", kind=FrameKind.WORLD),)),
+        frame_transforms=(SimpleNamespace(source_frame="hinge-axis", target_frame="world",
+                                          target_T_source=pose(10.6, z=.8)),),
+        scene_catalog=SimpleNamespace(links=links, articulations=(
+            SimpleNamespace(entity_id="robot", joints=(robot_joint,)),
+            SimpleNamespace(entity_id="door", joints=(door_joint,)),
+        )),
+        scene_state=SimpleNamespace(
+            link_states=tuple(SimpleNamespace(link_id=item.link_id, pose=value, twist=twist)
+                              for item, value in zip(links, link_poses, strict=True)),
+            articulation_states=(
+                SimpleNamespace(entity_id="robot", joint_ids=("robot-joint",), positions=(0.,), position_units=("m",)),
+                SimpleNamespace(entity_id="door", joint_ids=("door-joint",), positions=(0.,), position_units=("rad",)),
+            ), entity_states=(),
+        ),
+        geometry_catalog=SimpleNamespace(entries=entries),
+        geometry_transforms=SimpleNamespace(transforms=tuple(
+            SimpleNamespace(geometry_id=item.geometry_id, world_pose=value)
+            for item, value in zip(entries, (*link_poses[:3], pose(10.7, z=.8), pose(10.7, z=.8), pose(15., z=.5)),
+                                   strict=True)
+        )),
+        observation_ref=SimpleNamespace(sim_time_s=1.),
+    )
+    asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+    return capture, view, far_id
+
+
+def test_serial_state_preserves_ordinary_far_scene_geometry_before_robot_window(coherent_door_capture):
+    import numpy as np
+
+    capture, view, far_id = coherent_door_capture
+    supported = capture.state(view)
+    assert far_id not in {item.name for item in supported.obstacles}
+    assert {item.name for item in supported.obstacles} == {
+        capture.motion.contact.geometry, capture.motion.handoff.push_geometry,
+    }
+    motion = replace(capture.motion, handoff=replace(capture.motion.handoff, order="release_then_enter"))
+    capture.begin_motion(motion, ())
+    serial = capture.state(view)
+    far, = [item for item in serial.obstacles if item.name == far_id]
+    np.testing.assert_allclose(far.pose.translation, [5., 0., .5])
+    np.testing.assert_allclose(serial.world_filter_center, np.zeros(3))
+    assert not far.allowed_frames
+    assert far_id not in {motion.contact.geometry, motion.handoff.push_geometry}
+    assert len(serial.obstacles) == len(supported.obstacles) + 1
+    # Switching only the policy restores the bounded supported-transfer view.
+    capture.begin_motion(replace(motion, handoff=replace(motion.handoff, order="support_then_release")), ())
+    assert far_id not in {item.name for item in capture.state(view).obstacles}
+
+
+def test_single_grasp_preserves_full_scene_but_panel_push_keeps_its_capture_policy(coherent_door_capture):
+    capture, view, far_id = coherent_door_capture
+    motion = replace(capture.motion, handoff=None, secondary_ee=None, secondary_frame=None)
+    capture.begin_motion(motion, ())
+    assert far_id in {item.name for item in capture.state(view).obstacles}
+    capture.begin_motion(replace(motion, contact=replace(motion.contact, mode="push")), ())
+    assert far_id not in {item.name for item in capture.state(view).obstacles}
 
 
 def contact_capture(geometry="recess_lip"):

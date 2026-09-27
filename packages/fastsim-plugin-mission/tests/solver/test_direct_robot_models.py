@@ -78,6 +78,19 @@ def test_backend_aliases_cannot_change_model_construction(config):
         decode(config)
 
 
+def test_captured_hold_tolerance_is_explicit_and_only_for_locked_joints(config):
+    motion = config['solvers']['carry']['motion']
+    motion['held_position_tolerances'] = {'x': 0.00005}
+    solver = decode(config).solvers[0]
+    measured = {'x': 1.0000093, 'y': 0.0, 'yaw': 0.0}
+    capture = solver.motion.capture(measured)
+    assert capture.held_positions['x'] == measured['x']
+    assert capture.held_position_tolerances == {'x': 0.00005}
+    motion['held_position_tolerances'] = {'elbow': 0.001}
+    with pytest.raises(ConfigurationError, match='requires locked joints'):
+        decode(config)
+
+
 def test_qp_uses_full_model_and_accepts_only_supported_numeric_limits(config):
     spec = config["solvers"]["carry"]
     spec["solver"] = {"schema": "fastsim-solver/1", "backend": "wholebody_qp"}

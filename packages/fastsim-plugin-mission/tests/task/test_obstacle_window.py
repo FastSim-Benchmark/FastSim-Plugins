@@ -77,8 +77,12 @@ def test_missing_physical_center_is_not_replaced_by_root(center):
         BaseObstacleWindow().select((sphere("panel", 0.1),), center)
 
 
-def test_mission_dispatches_only_window_obstacles(native_backend):
-    execution = start_door(native_backend, decode_motion(document(), "$"))
+def test_panel_push_dispatches_only_base_window_obstacles(native_backend, monkeypatch):
+    motion = decode_motion(document(), "$")
+    motion = replace(motion, contact=replace(motion.contact, mode="push"))
+    execution = start_door(native_backend, motion)
+    # This fixture has no finger mesh; isolate dispatch from panel-contact sensing.
+    monkeypatch.setattr(execution.push_contact, "observe", lambda *_: (np.zeros(3), np.zeros(3)))
     observed = replace(
         state(),
         world_filter_center=np.array([10.0, 0.0, 0.0]),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import replace
 from hashlib import sha256
@@ -60,6 +61,7 @@ from fastsim_plugin_mission.task.unisolver.core.errors import (
     ConfigurationError,
     UnsupportedCapabilityError,
 )
+from fastsim_plugin_mission.task.unisolver.core.math import multiply_quaternions
 
 _G2_CONFIG_ROOT = Path(
     os.environ.get(
@@ -960,6 +962,34 @@ def test_seeded_public_fit_is_repeatable_and_alignment_requires_mission_fact() -
     assert {issue.code.value for issue in missing.issues} == {"attachment_facts_missing"}
     assert not anchor_mismatch.accepted
     assert {issue.code.value for issue in anchor_mismatch.issues} == {"attachment_anchor_pose_mismatch"}
+
+    relative_pose = WorldPose((0.1, 0.0, 0.0), (1.0, 2.0, 3.0, 4.0))
+    rotated_expected = replace(expected, link_from_object=relative_pose)
+    for angle, sign, should_accept in (
+        (0.0, 1.0, True), (0.0, -1.0, True), (5e-10, 1.0, True), (2e-9, 1.0, False)
+    ):
+        quaternion = relative_pose.quaternion_wxyz
+        if angle:
+            quaternion = multiply_quaternions(
+                quaternion, (math.cos(angle / 2.0), 0.0, 0.0, math.sin(angle / 2.0))
+            )
+        rotated_actual = replace(
+            attached,
+            link_from_object=WorldPose(relative_pose.position_m, tuple(sign * value for value in quaternion)),
+        )
+        report = evaluate_alignment(
+            AlignmentBatch((
+                AlignmentSample(
+                    "attachment-angular-identity",
+                    replace(simulation, expected_attachments=(rotated_expected,)),
+                    replace(curobo, attached_spheres=rotated_actual),
+                ),
+            ))
+        )
+        assert report.accepted is should_accept
+        if not should_accept:
+            assert {issue.code.value for issue in report.issues} == {"attachment_identity_mismatch"}
+            assert report.issues[0].limit == 1.0e-9
 
 
 def test_post_update_fk_failure_rolls_back_every_attached_sphere() -> None:

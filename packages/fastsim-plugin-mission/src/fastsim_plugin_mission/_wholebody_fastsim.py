@@ -452,6 +452,8 @@ class WholeBodyCapture:
         obstacles: list[Any] = []
         model_from_world = root.inverse()
         entity_states = {item.entity_id: item for item in view.scene_state.entity_states}
+        full_scene = ((self.motion.handoff is not None and self.motion.handoff.order == "release_then_enter")
+                      or (self.motion.handoff is None and self.motion.contact.mode == "grasp"))
         for entry in self.entries:
             pose = geometry_poses.get(entry.geometry_id)
             if pose is None or pose.frame_id != world:
@@ -475,7 +477,7 @@ class WholeBodyCapture:
             )
             obstacles.extend(self._obstacle_parts(
                 entry, world_pose, model_from_world, linear, angular, frozenset(allowed),
-                None if entry.geometry_id in {
+                None if full_scene or entry.geometry_id in {
                     self.motion.contact.geometry,
                     None if self.motion.handoff is None else self.motion.handoff.push_geometry,
                 } else filter_center,

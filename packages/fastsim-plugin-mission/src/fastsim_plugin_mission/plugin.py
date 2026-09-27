@@ -268,7 +268,7 @@ from .task.unisolver.backends.curobo.visualization import (
     publish_alignment_transition,
 )
 from .task.unisolver.core.math import rotate_vector
-from .task.unisolver.wholebody import WholeBodyState
+from .task.unisolver.wholebody import WholeBodyCommand, WholeBodyState
 from .trajectory import SE2Segment, SE2TrajectoryRequest, TimedTrajectory, TrajectoryError, parameterize_se2
 from .trajectory.config import NavigationTrajectoryProfile, decode_trajectory_profiles
 
@@ -4791,10 +4791,11 @@ class MissionPlugin:
         capture.begin_motion(motion, self._solver_carrier_for(motion.solver_profile, target))
         from fastsim_wholebody_qp import JointMotion, SolverConfig
 
-        from .task.motions.door_execution import RevoluteDoorExecution
+        from .task.motions.door_execution import DoorRevalidationRequired, RevoluteDoorExecution
 
         execution: RevoluteDoorExecution | None = None
         release_motion = self._external_door_release(motion)
+        release_aperture_held = False
         secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
         try:
@@ -4818,19 +4819,30 @@ class MissionPlugin:
                         initial_command = capture.solver_positions(
                             capture.physical_positions(state.positions) | references
                         ) if references else None
-                        applied = solvers.configure_motion(
-                            motion.solver_profile, declaration.motion.capture(state.positions)
-                        )
+                        motion_configuration = declaration.motion.capture(state.positions)
+                        applied = solvers.configure_motion(motion.solver_profile, motion_configuration)
                         if isinstance(applied, SolverErr):
                             raise PluginContractError(f"QP motion configuration failed: {applied.error.message}")
                         numerical = await self._run_retained_thread(f"wholebody-start:{ordinal}", backend.value.start)
                         try:
+                            transfer_limits = None
+                            if motion.handoff is not None and motion.handoff.order == "release_then_enter":
+                                if declaration.robot_model is None:
+                                    raise PluginContractError("serial door transfer requires robot construction limits")
+                                transfer_limits = {
+                                    **declaration.robot_model.limits,
+                                    "velocity": motion_configuration.velocity_limits,
+                                }
                             execution = RevoluteDoorExecution(
                                 config, motion, capture.robot, numerical,
                                 SolverConfig(joint_motion={
                                     key: JointMotion(**dict(value)) for key, value in config.joint_motion.items()
                                 }),
                                 initial_command,
+                                planning_velocity_limits=motion_configuration.velocity_limits,
+                                revalidate_after_planning=True,
+                                transfer_limits=transfer_limits,
+                                transfer_duration_budget_s=self._motion_timeout_s,
                                 **({"external_release": True} if release_motion is not None else {}),
                             )
                         except BaseException:
@@ -4855,7 +4867,30 @@ class MissionPlugin:
                             state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
                         )
                     assert execution is not None
-                    command = await self._run_retained_thread(f"wholebody-step:{ordinal}:{step}", execution.step, state)
+                    def advance_door(
+                        active_execution: RevoluteDoorExecution, captured_state: WholeBodyState,
+                    ) -> WholeBodyCommand | None:
+                        try:
+                            return active_execution.step(captured_state)
+                        except DoorRevalidationRequired:
+                            # This is a normal planning outcome. It must not
+                            # escape the retained worker as a task failure.
+                            return None
+
+                    command = await self._run_retained_thread(
+                        f"wholebody-step:{ordinal}:{step}", advance_door, execution, state,
+                    )
+                    if command is None:
+                        # A bounded multi-step preflight may outlive this seal.
+                        # Discard the unused submission, recapture, and compute
+                        # the live command from that new observation. Numerical
+                        # control history has not advanced and is not reset.
+                        self._publish("mission.revolute_door.preflight", {
+                            "ordinal": ordinal, "motion": motion.name,
+                            "control_steps": step, "next": "fresh_capture",
+                            "diagnostics": execution.diagnostics,
+                        })
+                        continue
                     physical_state = capture.physical_positions(state.positions)
                     physical_command = capture.physical_positions(command.positions)
                     references = self._control_references.positions(
@@ -4961,14 +4996,25 @@ class MissionPlugin:
                         result.final_observation, ControlObservationRef
                     ):
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
-                    if (release_motion is not None and command.phase == "release"
-                            and execution.handoff is not None and execution.handoff.release_targets):
+                    release_joints = {}
+                    hold_aperture = False
+                    if release_motion is not None and execution.handoff is not None:
+                        hold_aperture = execution.handoff.primary_cleared and not release_aperture_held
+                        if hold_aperture:
+                            # The closure has a separate physical control group.
+                            # Replacing its last opening reference requires an
+                            # actual hold command, not only a zero QP velocity.
+                            release_joints = {name: physical_state[name] for name in release_motion.joints}
+                        elif command.phase == "release":
+                            release_joints = dict(execution.handoff.release_targets)
+                    if release_joints:
                         # End the QP capture before taking a separate physical-joints
                         # transaction. The next iteration must recapture the closure.
                         await resources.aclose()
                         if self._client is None:
                             raise PluginContractError("door release requires the public physical control client")
-                        release_increment = replace(release_motion, joints=execution.handoff.release_targets)
+                        assert release_motion is not None
+                        release_increment = replace(release_motion, joints=release_joints)
                         release_target = self._target_for_motion(release_increment)
                         self._publish("mission.revolute_door.release", {
                             "ordinal": ordinal, "motion": motion.name,
@@ -4979,6 +5025,8 @@ class MissionPlugin:
                             self._client, target=release_target, motion=release_increment, ordinal=ordinal,
                             physical_duration_s=config.dt,
                         )
+                        if hold_aperture:
+                            release_aperture_held = True
             raise PluginContractError("revolute_door exhausted its command budget before measured angle completion")
         finally:
             if execution is not None:
@@ -5123,6 +5171,34 @@ class MissionPlugin:
                     )
                 else:
                     start = physical_start
+                physical_yaw_bounds = None
+                if carrier_anchor is not None:
+                    from .task.planar_bounds import local_yaw_bounds
+
+                    yaw_name = solver_carrier_joint_ids[2]
+                    yaw_joints = tuple(
+                        joint for catalog in planning.scene_catalog.articulations
+                        if catalog.entity_id == target.entity_id for joint in catalog.joints
+                        if joint.joint_id == yaw_name or joint.authored_name == yaw_name
+                    )
+                    if len(yaw_joints) != 1 or yaw_joints[0].position_unit != "rad":
+                        raise PluginContractError("manipulation yaw requires exact captured joint and rad units")
+                    yaw_joint = yaw_joints[0]
+                    if yaw_joint.lower is not None or yaw_joint.upper is not None:
+                        if yaw_joint.lower is None or yaw_joint.upper is None:
+                            raise PluginContractError("one-sided manipulation yaw limits are unsupported")
+                        physical_yaw_bounds = (yaw_joint.lower, yaw_joint.upper)
+                        bounds = local_yaw_bounds(*physical_yaw_bounds, carrier_anchor[2])
+                        numeric = solver_backend.motion.capture(
+                            dict(zip(start.joint_names, start.position, strict=True)),
+                        )
+                        if self._solver_session is None:
+                            raise PluginContractError("Mission arm solver session is unavailable")
+                        applied = self._solver_session.configure_motion(
+                            profile, replace(numeric, position_bounds={yaw_name: bounds}),
+                        )
+                        if isinstance(applied, SolverErr):
+                            raise PluginContractError(f"manipulation yaw limits rejected: {applied.error.message}")
                 selected_candidates: tuple[PoseEntry, ...] = ()
                 goal: JointState | None = None
                 request: JointPlanRequest | PosePlanRequest
@@ -5318,6 +5394,11 @@ class MissionPlugin:
                 control_trajectory = self._control_trajectory(
                     trajectory, target, dict(zip(locked_evidence.joint_ids, locked_evidence.positions, strict=True)),
                 )
+                if physical_yaw_bounds is not None:
+                    from .task.planar_bounds import validate_yaw_path
+
+                    yaw_index = trajectory.joint_names.index(solver_carrier_joint_ids[2])
+                    validate_yaw_path((row[yaw_index] for row in trajectory.position), physical_yaw_bounds)
                 if isinstance(motion, JointMotion):
                     for row in trajectory.position:
                         observed = dict(zip(trajectory.joint_names, row, strict=True))
@@ -8475,6 +8556,7 @@ class MissionPlugin:
         self._next_navigation_context_revision = context_revision + 1
         request = NavigationPlanRequest(
             start=NavigationPose2D(world.costmap.frame_id, start_x, start_y, start_yaw),
+            yaw_bounds=self._navigation_yaw_bounds(source.planning, target, current_positions, start_yaw),
             goal=NavigationPose2D(
                 world.costmap.frame_id,
                 motion.pose.x,
@@ -8669,6 +8751,29 @@ class MissionPlugin:
             return None, error
 
     @staticmethod
+    def _navigation_yaw_bounds(
+        view: PlanningCaptureView,
+        target: _MissionTargetState,
+        current_positions: tuple[float, ...],
+        start_yaw: float,
+    ) -> tuple[float, float] | None:
+        """Map the captured raw yaw interval onto this request's world branch."""
+        catalogs = tuple(item for item in view.scene_catalog.articulations if item.entity_id == target.entity_id)
+        if len(catalogs) != 1 or len(current_positions) != 3 or len(target.joint_ids) != 3:
+            raise PluginContractError("navigation yaw limits require one captured planar articulation")
+        axis = target.joint_ids[2]
+        matches = tuple(joint for joint in catalogs[0].joints
+                        if joint.joint_id == axis or joint.authored_name == axis)
+        if len(matches) != 1 or matches[0].position_unit != target.position_units[2]:
+            raise PluginContractError("navigation yaw limits require exact joint names and units")
+        joint = matches[0]
+        if joint.lower is None and joint.upper is None:
+            return None
+        offset = start_yaw - current_positions[2]
+        return (joint.lower + offset if joint.lower is not None else -math.inf,
+                joint.upper + offset if joint.upper is not None else math.inf)
+
+    @staticmethod
     def _validate_navigation_physical_bounds(
         view: PlanningCaptureView,
         target: _MissionTargetState,
@@ -8796,6 +8901,7 @@ class MissionPlugin:
             metadata={
                 "attached_payload_entity_ids": provenance.attached_payload_entity_ids,
                 "goal_candidates_world_se2": tuple((p.x, p.y, p.yaw) for p in request.candidates),
+                "yaw_bounds_world_rad": request.yaw_bounds,
                 "selected_goal_index": path.goal_index if path.poses else None,
                 "attachment_revision": provenance.attachment_revision,
                 "attempt": attempt,

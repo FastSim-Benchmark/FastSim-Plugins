@@ -721,13 +721,18 @@ def test_release_first_authoring_roundtrip():
         decode_motion(data, "$")
 
 
-def test_release_first_execution_holds_helper_instead_of_advancing_entry(scene):
+def test_release_first_keeps_spatial_waiting_task_and_rejects_unreachable_entry(release_scene):
+    import coal
     import numpy as np
     import pinocchio as pin
+    from fastsim_wholebody_qp import Obstacle
 
-    backend, motion, observed = scene
+    backend, motion, observed = release_scene
     motion = replace(motion, handoff=replace(motion.handoff, order="release_then_enter"))
     panel = replace(observed.obstacles[0], pose=pin.SE3(np.eye(3), np.array([0., .6, -.060])))
+    handle = Obstacle(motion.contact.geometry, coal.Sphere(.001),
+                      pin.SE3(np.eye(3), np.array([.03, 0., -.006])),
+                      allowed_frames=frozenset(motion.contact.robot_frames))
     execution = start_door(backend, motion)
     execution.handoff.approach_complete = True
     session = execution._prepared_solver
@@ -740,11 +745,14 @@ def test_release_first_execution_holds_helper_instead_of_advancing_entry(scene):
 
     session.step = capture
     try:
-        command = execution.step(replace(observed, obstacles=(panel,)))
-        assert command.phase == "wait_still"
-        assert set(problems[0].frame_targets) == {"right"}
-        assert not problems[0].point_tasks
-        assert problems[0].held_positions["left_x"] == observed.positions["left_x"]
+        command = execution.step(replace(observed, obstacles=(panel, handle)))
+        # The geometric gap is open, but this helper has no vertical DOF.
+        # Keep grasping; the final live problem retains a spatial waiting task
+        # instead of freezing its arm coordinates to a moving carrier.
+        assert command.phase == "pull"
+        assert set(problems[-1].frame_targets) == {"right", "left"}
+        assert not problems[-1].point_tasks
+        assert "left_x" not in problems[-1].held_positions
     finally:
         execution.close()
 

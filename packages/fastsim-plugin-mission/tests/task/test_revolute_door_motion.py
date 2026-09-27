@@ -248,7 +248,11 @@ def start_door(backend, motion):
 
     numerical = backend.start()
     try:
-        return RevoluteDoorExecution(backend.config, motion, backend._robot, numerical, backend._solver_config)
+        limits = {"velocity": dict.fromkeys(backend._robot.independent, 1.),
+                  "acceleration": dict.fromkeys(backend._robot.independent, 4.),
+                  "jerk": dict.fromkeys(backend._robot.independent, 60.)}
+        return RevoluteDoorExecution(backend.config, motion, backend._robot, numerical, backend._solver_config,
+                                     transfer_limits=limits)
     except BaseException:
         numerical.close()
         raise
@@ -277,10 +281,13 @@ def test_measured_completion_stops_without_further_commands(native_backend):
     execution = start_door(native_backend, motion)
     command = execution.step(state())
     assert not command.done  # Even though the primary tool has zero error.
-    assert execution.step(state(0.8, 0.1)).done
+    assert not execution.step(state(0.8, 0.1)).done
+    assert not execution.step(state(0.8, 0.2)).done
+    assert not execution.step(state(0.8, 0.3)).done
+    assert execution.step(state(0.8, 0.6)).done
     execution.close()
     with pytest.raises(RuntimeError, match="closed"):
-        execution.step(state(0.8, 0.2))
+        execution.step(state(0.8, 0.7))
 
 
 def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
@@ -291,7 +298,10 @@ def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
     with pytest.raises(RuntimeError, match="already active"):
         start_door(native_backend, motion)
     assert not first.step(state()).done
-    assert first.step(state(0.8, 0.1)).done
+    assert not first.step(state(0.8, 0.1)).done
+    assert not first.step(state(0.8, 0.2)).done
+    assert not first.step(state(0.8, 0.3)).done
+    assert first.step(state(0.8, 0.6)).done
     second = start_door(native_backend, motion)
     assert not second.step(state(timestamp=1.0)).done
     assert second.robot is robot and second.solver.solver is solver
@@ -303,7 +313,7 @@ def test_sequential_executions_reuse_prepared_model_and_osqp(native_backend):
 
 
 @pytest.mark.parametrize("radius,dt,speed,expected_angle", [
-    (0.2, 0.01, 0.7, 0.01),
+    (0.2, 0.01, 0.7, 0.03),
     (1.0, 0.01, 0.7, 0.007),
     (1.0, 0.002, 0.7, 0.0014),
     (1.0, 0.01, 0.1, 0.001),
@@ -322,7 +332,7 @@ def test_reference_advance_uses_radius_period_and_joint_speed(native_backend, ra
     angle = execution._opening_lookahead(observed.hinge_pose, observed.hinge_axis, np.zeros(3), np.zeros(3))
     assert angle == pytest.approx(expected_angle)
     assert radius * angle <= config.dt * min(speed, 1.0) + 1e-12
-    assert angle <= config.alignment_tolerance_rad
+    assert angle <= execution.goal.lookahead
 
 
 def test_small_door_has_smaller_reference_arc(native_backend):
@@ -346,7 +356,11 @@ def test_unresolved_radius_is_rejected_unless_already_complete(native_backend):
     observed = replace(state(), hinge_pose=pin.SE3.Identity())
     with pytest.raises(RuntimeError, match="radius is unresolved"):
         start_door(native_backend, motion).step(observed)
-    assert start_door(native_backend, motion).step(replace(observed, measured_angle=0.8)).done
+    execution = start_door(native_backend, motion)
+    assert not execution.step(replace(observed, measured_angle=0.8)).done
+    assert not execution.step(replace(observed, measured_angle=0.8, timestamp=.1)).done
+    assert not execution.step(replace(observed, measured_angle=0.8, timestamp=.2)).done
+    assert execution.step(replace(observed, measured_angle=0.8, timestamp=.5)).done
 
 
 def test_held_joint_cannot_supply_reference_speed(native_backend):
@@ -376,10 +390,10 @@ def test_retained_opposing_contacts_allow_drift_without_resetting_reference(nati
     command = execution.step(replace(state(timestamp=0.02), positions={"right_x": -0.02, "left_x": 0}))
     assert command.grasp_error_m == pytest.approx(.02)
     np.testing.assert_array_equal(execution.ee_in_door, initial)
-    # A valid rolling contact ahead of its original material reference must
-    # still advance in the opening direction, not reverse toward that reference.
+    # A retained single-hand grasp ahead of its frozen material reference must
+    # correct that drift instead of reanchoring the next target to the slip.
     joint = native_backend._robot.model.joints[native_backend._robot.model.getJointId("right_x")]
-    assert execution.solver.solver.previous[joint.idx_v] < 0
+    assert execution.solver.solver.previous[joint.idx_v] > 0
 
 
 def test_lost_opposing_contacts_reject_even_without_tcp_drift(native_backend, monkeypatch):
@@ -440,7 +454,7 @@ def test_captured_ee_follows_measured_door_arc_in_both_directions(tmp_path, dire
     )
     command = execution.step(initial)
     assert not command.done and command.grasp_error_m < 1e-12
-    assert (command.positions["x"] - 0.2) * direction < 0
+    assert command.positions["x"] == pytest.approx(.2), "The startup ramp begins without an arc jump."
     frozen = execution.ee_in_door.copy()
     initial_ee = pin.SE3(np.eye(3), np.array([0.2, 0.1, 0.]))
     for index, delta in enumerate((0.02, 0.04), start=1):
@@ -457,13 +471,16 @@ def test_captured_ee_follows_measured_door_arc_in_both_directions(tmp_path, dire
         )
         command = execution.step(observed)
         assert command.grasp_error_m < 1e-12
-        assert command.done == (index == 2)
+        assert not command.done
         np.testing.assert_allclose(execution.ee_in_door, frozen)
         np.testing.assert_allclose(
             observed.door_pose.act(frozen),
             RevolutePath(axis_pose.translation, initial.hinge_axis, initial_ee).pose(angle).translation,
             atol=1e-12,
         )
+    assert not execution.step(replace(observed, timestamp=.14)).done
+    assert not execution.step(replace(observed, timestamp=.24)).done
+    assert execution.step(replace(observed, timestamp=.54)).done
 
 
 @pytest.mark.parametrize("change", ["spin", "pitch", "roll"])
@@ -521,7 +538,10 @@ def test_axis_tracking_rejects_unusable_model_precision(native_backend):
 def test_completion_uses_the_native_internal_tolerance(native_backend):
     execution = start_door(native_backend, decode_motion(document(), "$.motion"))
     assert not execution.step(state(angle=0.794)).done
-    assert execution.step(state(angle=0.796, timestamp=0.1)).done
+    assert not execution.step(state(angle=0.796, timestamp=0.1)).done
+    assert not execution.step(state(angle=0.796, timestamp=0.2)).done
+    assert not execution.step(state(angle=0.796, timestamp=0.3)).done
+    assert execution.step(state(angle=0.796, timestamp=0.6)).done
     assert execution.goal.tolerance == 0.005
 
 

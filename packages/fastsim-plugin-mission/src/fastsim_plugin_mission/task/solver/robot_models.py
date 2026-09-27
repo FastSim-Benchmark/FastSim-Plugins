@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -103,6 +103,7 @@ class NumericMotionProfile:
     lock_joints: tuple[str, ...]
     limits: Mapping[str, Mapping[str, float]]
     stationary_tolerance: float = 0.001
+    held_position_tolerances: Mapping[str, float] = field(default_factory=dict)
 
     def capture(self, positions: Mapping[str, float]) -> MotionConfiguration:
         missing = set(self.lock_joints) - set(positions)
@@ -110,13 +111,14 @@ class NumericMotionProfile:
             raise ValueError(f"motion capture omitted locked joints: {sorted(missing)}")
         return MotionConfiguration(
             held_positions={name: positions[name] for name in self.lock_joints},
+            held_position_tolerances=self.held_position_tolerances,
             **{f"{quantity}_limits": values for quantity, values in self.limits.items()},
         )
 
 
 def decode_numeric_profile(value: object, robot: RobotModelDefinition, backend: str) -> NumericMotionProfile:
     raw, _ = _document(value, "motion")
-    raw = _object(raw, "motion", {"lock_joints", "limits", "stationary_tolerance"})
+    raw = _object(raw, "motion", {"lock_joints", "limits", "stationary_tolerance", "held_position_tolerances"})
     declared = raw.get("lock_joints", [])
     if isinstance(declared, Mapping):
         selection = _object(declared, "motion.lock_joints", {"except"})
@@ -145,7 +147,14 @@ def decode_numeric_profile(value: object, robot: RobotModelDefinition, backend: 
         tolerance > expanded["velocity"][name] for name in robot.planar_joints
     ):
         raise ConfigurationError("motion.stationary_tolerance", "cannot exceed planar velocity limits")
-    return NumericMotionProfile(locks, MappingProxyType(expanded), tolerance)
+    hold_tolerances = _object(raw.get("held_position_tolerances", {}), "motion.held_position_tolerances")
+    if hold_tolerances and (backend != "curobo" or set(hold_tolerances) - set(locks)):
+        raise ConfigurationError("motion.held_position_tolerances", "requires locked joints on cuRobo")
+    hold_tolerances = {name: _number(value, f"motion.held_position_tolerances.{name}")
+                       for name, value in hold_tolerances.items()}
+    if any(value < 0 for value in hold_tolerances.values()):
+        raise ConfigurationError("motion.held_position_tolerances", "tolerances must be nonnegative")
+    return NumericMotionProfile(locks, MappingProxyType(expanded), tolerance, MappingProxyType(hold_tolerances))
 
 
 def compile_fixed_model(robot: RobotModelDefinition, solver: object) -> CompiledRobotSolver:

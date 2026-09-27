@@ -223,6 +223,10 @@ class LulaBackend:
             if self._closed or not self._fixed_model:
                 raise RuntimeError("motion configuration requires an open fixed Lula model")
             motion.validate_joints(self.joint_names)
+            if motion.position_bounds:
+                raise ValueError("Lula does not support runtime position bounds")
+            if motion.held_position_tolerances:
+                raise ValueError("Lula does not support held position tolerances")
             values: dict[str, Any] = {}
             for quantity in ("velocity", "acceleration", "jerk"):
                 defaults = getattr(self._model_config, f"cspace_{quantity}_limits")

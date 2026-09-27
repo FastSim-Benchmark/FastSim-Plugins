@@ -11,7 +11,7 @@ from fastsim.plugins import PluginContractError
 from fastsim_plugin_mission import plugin as mission_module
 from fastsim_plugin_mission.task.motions import decode_motion
 from fastsim_plugin_mission.task.solver.models import TaskSolverBackend, TaskSolverConfiguration, TaskSolverRole
-from fastsim_plugin_mission.task.solver.robot_models import NumericMotionProfile
+from fastsim_plugin_mission.task.solver.robot_models import NumericMotionProfile, RobotModelDefinition
 from fastsim_plugin_mission.task.unisolver import Ok
 from fastsim_plugin_mission.task.unisolver.backends.wholebody_qp.config import WholeBodyQPConfig
 from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyCommand, WholeBodyState
@@ -93,7 +93,8 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
 @pytest.mark.parametrize("outcome,mode", [
     (outcome, mode) for outcome in ("complete", "reject", "budget", "stale-start")
     for mode in ("single", "secondary", "handoff")
-] + [("incremental-release", "handoff")])
+] + [("incremental-release", "handoff"), ("release-clear-hold", "handoff"),
+     ("preflight-revalidate", "handoff")])
 @pytest.mark.parametrize("with_reference", [False, True])
 def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     monkeypatch, tmp_path, outcome, mode, with_reference,
@@ -101,9 +102,28 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     secondary, handoff = mode != "single", mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
-        incremental = outcome == "incremental-release"
-        plugin._motion_timeout_s = 0.3 if incremental else 0.1
+        clear_hold = outcome == "release-clear-hold"
+        incremental = outcome == "incremental-release" or clear_hold
+        preflight = outcome == "preflight-revalidate"
+        plugin._motion_timeout_s = 0.6 if clear_hold else 0.3 if incremental or preflight else 0.1
         observed = []
+        preflight_seals = []
+        background_failures = []
+        retained_worker = plugin._run_retained_thread
+
+        async def observe_retained_worker(label, function, *args, **kwargs):
+            def monitored_call():
+                try:
+                    return function(*args)
+                except BaseException as error:
+                    # Retained-task supervision sees failures at this boundary,
+                    # before an outer await/catch can classify them as control flow.
+                    background_failures.append((label, error))
+                    raise
+
+            return await retained_worker(label, monitored_call, **kwargs)
+
+        plugin._run_retained_thread = observe_retained_worker
         lease.revalidation.validated_at.targets = (target.descriptor,)
         initial_reference = dict(zip(target.joint_ids, target.positions, strict=True))
         if with_reference:
@@ -135,6 +155,17 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
 
             async def prepare(self, source):
                 assert source is lease
+                if preflight:
+                    if observed:
+                        assert lease.closed and lease.revalidation.closed
+                    lease.closed = lease.revalidation.closed = False
+                    # Give every refreshed observation a distinct submission
+                    # seal so reuse of the preflight capture is detectable.
+                    seal = SimpleNamespace(**vars(lease.revalidation.submission))
+                    seal.handle_id = f"preflight-seal-{len(preflight_seals)}"
+                    lease.revalidation.submission = seal
+                    lease.revalidation.validated_at.capture_id = f"preflight-capture-{len(preflight_seals)}"
+                    preflight_seals.append(seal)
 
             def state(self, view):
                 assert view is lease.revalidation.validated_at
@@ -146,16 +177,17 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                             xyz_m=(0 if len(observed) == 1 else 2, 0, 0),
                             quat_xyzw=(0, 0, math.sin(angle / 2), math.cos(angle / 2))),
                     ),))
-                return WholeBodyState(
-                    dict(zip(target.joint_ids, target.positions, strict=True)), 0, 0, None, None, None, None, (),
-                )
+                positions = dict(zip(target.joint_ids, target.positions, strict=True))
+                if clear_hold:
+                    positions["grip"] = (0., .0002, .0002, .00055, .0006, .0006)[len(observed)-1]
+                return WholeBodyState(positions, 0, 0, None, None, None, None, ())
 
         class Execution:
             steps = 0
             closed = False
             def __init__(self):
                 self.diagnostics = {}
-                self.handoff = SimpleNamespace(release_targets={})
+                self.handoff = SimpleNamespace(release_targets={}, primary_cleared=False)
 
             def step(self, state):
                 self.steps += 1
@@ -168,11 +200,32 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                     assert not state.secondary_goals  # Resolve once at Motion start.
                 if outcome == "reject":
                     raise RuntimeError("wholebody QP rejected: primal infeasible")
+                if preflight and self.steps == 1:
+                    from fastsim_plugin_mission.task.motions.door_execution import DoorRevalidationRequired
+
+                    assert not plugin._session.submissions
+                    raise DoorRevalidationRequired("preflight finished; capture again")
+                if preflight and self.steps == 2:
+                    assert not self.closed and not plugin._session.submissions
+                    assert len(observed) == len(preflight_seals) == 2
                 if incremental:
+                    if clear_hold:
+                        # A paused short release window keeps its measured
+                        # aperture target; later clearance stops the pending
+                        # .0007 opening reference at the actual .00055 aperture.
+                        values = {1: .0005, 2: .0002, 3: .0007}
+                        self.handoff.release_targets = ({"grip": values[self.steps]}
+                                                        if self.steps in values else {})
+                        self.handoff.primary_cleared = self.steps >= 4
+                        return WholeBodyCommand(state.positions, self.steps == 6, 0.8, 0.05, 0.0, 0.4,
+                                                phase="release" if self.steps <= 3 else "withdraw")
                     self.handoff.release_targets = {"grip": self.steps * .0005} if self.steps <= 2 else {}
                     return WholeBodyCommand(state.positions, self.steps == 4, 0.8, 0.05, 0.0, 0.4,
                                             phase="release" if self.steps <= 2 else "push")
-                return WholeBodyCommand(state.positions, self.steps == 2 and outcome in {"complete", "stale-start"},
+                complete = self.steps == (3 if preflight else 2) and outcome in {
+                    "complete", "stale-start", "preflight-revalidate",
+                }
+                return WholeBodyCommand(state.positions, complete,
                                         0.8 if self.steps == 2 else 0.0, 0.05, 0.0, 0.4)
 
             def close(self):
@@ -193,17 +246,36 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         )
         plugin._validate_tree_holds = lambda *_args: None
         plugin._pose_entity_ids = {"door": "doors.door"}
+        velocity_limits = {name: .25 + .05 * index for index, name in enumerate(target.joint_ids)}
+        construction_limits = {
+            "velocity": dict.fromkeys(target.joint_ids, 1.),
+            "acceleration": dict.fromkeys(target.joint_ids, 4.),
+            "jerk": dict.fromkeys(target.joint_ids, 60.),
+        }
+        robot_model = RobotModelDefinition(
+            "robot", {}, target.joint_ids, ("right", "left"), "base", construction_limits,
+            dict.fromkeys(target.joint_ids, "rad"), {}, (),
+        )
         plugin._solver_configuration = TaskSolverConfiguration((TaskSolverBackend(
             "door_qp", "wholebody_qp", TaskSolverRole.WHOLEBODY,
             WholeBodyQPConfig("robot.urdf", "right", dt=0.1),
             robot_reference_link="base",
-            motion=NumericMotionProfile((), {"velocity": dict.fromkeys(target.joint_ids, 1.0)}),
+            robot_model=robot_model,
+            motion=NumericMotionProfile((), {"velocity": velocity_limits}),
         ),), ())
         monkeypatch.setattr(mission_module, "WholeBodyCapture", Capture)
         from fastsim_plugin_mission.task.motions import door_execution
         def create_execution(*args, **kwargs):
-            assert args[-1] == (initial_reference if with_reference else None)
-            assert kwargs == ({"external_release": True} if incremental else {})
+            expected_reference = {**initial_reference, **({"grip": 0.} if clear_hold else {})}
+            assert args[-1] == (expected_reference if with_reference else None)
+            # Speculative rollout must receive the same per-joint limits that
+            # were admitted to the live solver, including lower nonuniform caps.
+            assert kwargs["planning_velocity_limits"] == configurations[-1][1].velocity_limits == velocity_limits
+            assert kwargs == {"planning_velocity_limits": velocity_limits, "revalidate_after_planning": True,
+                              "transfer_limits": ({**construction_limits, "velocity": velocity_limits}
+                                                  if preflight or clear_hold else None),
+                              "transfer_duration_budget_s": plugin._motion_timeout_s,
+                              **({"external_release": True} if incremental else {})}
             return execution
         monkeypatch.setattr(door_execution, "RevoluteDoorExecution", create_execution)
         data = document()
@@ -211,6 +283,8 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             data["secondary_ee"] = secondary_document()
         if handoff:
             data["handoff"] = {"pull_effector": "right_tip", "push_effector": "left_tip", "push_geometry": "panel"}
+            if preflight or clear_hold:
+                data["handoff"]["order"] = "release_then_enter"
             data["secondary_ee"]["target"]["pose"].update(frame="object_link", object="door", link="panel")
             view = lease.revalidation.validated_at
             view.frame_catalog = SimpleNamespace(frames=(SimpleNamespace(frame_id="world", kind=FrameKind.WORLD),))
@@ -268,21 +342,39 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             )
             assert result.postprocess_payload["verification_mode"] == "measured_door_joint_angle"
             assert result.postprocess_payload["secondary_error_m"] == 0.4  # Never a second completion gate.
-            assert len(plugin._session.submissions) == (3 if incremental else 1)
+            assert len(plugin._session.submissions) == (5 if clear_hold else 3 if incremental else 1)
             chunk, seal = plugin._session.submissions[0]
-            assert seal is lease.revalidation.submission
+            assert seal is (preflight_seals[1] if preflight else lease.revalidation.submission)
             assert chunk.execution.completion is CompletionPolicy.ALL_FRAMES_APPLIED
             assert len(chunk.tracks) == 1
             assert chunk.tracks[0].frames[0].axes == target.joint_ids
             assert chunk.tracks[0].frames[0].values == tuple(initial_reference[name] for name in target.joint_ids)
-            assert len(observed) == (4 if incremental else 3 if outcome == "stale-start" else 2)
-            if incremental:
+            assert len(observed) == (6 if clear_hold else 4 if incremental
+                                     else 3 if outcome == "stale-start" or preflight else 2)
+            if clear_hold:
+                assert release_calls == [{"grip": .0005}, {"grip": .0002}, {"grip": .0007}, {"grip": .00055}]
+            elif incremental:
                 assert release_calls == [{"grip": .0005}, {"grip": .001}]
             if outcome == "stale-start":
                 assert len(attempted_chunks) == 2
                 assert attempted_chunks[0].chunk_id != attempted_chunks[1].chunk_id
+            if preflight:
+                assert len(set(observed)) == len(preflight_seals) == 3
+                assert all(submitted_seal is not preflight_seals[0]
+                           for _chunk, submitted_seal in plugin._session.submissions)
+                planning_events = [payload for topic, payload in plugin._events.events
+                                   if topic == "mission.revolute_door.preflight"]
+                assert len(planning_events) == 1 and planning_events[0]["next"] == "fresh_capture"
         assert len(configurations) == (2 if outcome == "stale-start" else 1)
         assert configurations[0][0] == "door_qp"
+        if outcome == "reject":
+            assert len(background_failures) == 1
+            assert isinstance(background_failures[0][1], RuntimeError)
+            assert "infeasible" in str(background_failures[0][1])
+        else:
+            # In particular, DoorRevalidationRequired must be consumed inside
+            # the worker. An outer catch would still leave this failure recorded.
+            assert not background_failures
         assert execution.closed and lease.closed and lease.revalidation.closed
         assert all(entities == ("doors.door", "robots.arm") for entities, _timeout in lease.revalidation_calls)
 
