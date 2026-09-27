@@ -16,7 +16,7 @@ from fastsim_plugin_server.models import ServerPathLaunchSource
 
 def test_public_version_matches_package_metadata() -> None:
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert __version__ == project["project"]["version"] == "0.8.4"
+    assert __version__ == project["project"]["version"] == "0.8.5"
     assert "fastsim>=0.1.0a19,<0.2" in project["project"]["dependencies"]
 
 
@@ -35,6 +35,7 @@ def test_cli_has_no_workers_reload_or_inline_token_options() -> None:
     assert "--control-timeout" in help_text
     assert "--application-open-timeout" in help_text
     assert "--query-timeout" in help_text
+    assert "--shutdown-timeout" in help_text
     assert "--body-read-timeout" in help_text
     assert "--max-buffered-body-bytes" in help_text
     assert "--max-binary-requests" in help_text
@@ -376,6 +377,8 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
                 "3.5",
                 "--body-read-timeout",
                 "2.5",
+                "--shutdown-timeout",
+                "60",
                 "--max-buffered-body-bytes",
                 str(8 * 1024 * 1024),
                 "--max-binary-requests",
@@ -405,6 +408,7 @@ def test_cli_forwards_planning_reads_and_request_capacity_to_both_layers(
     assert settings.control_timeout_s == 4.5
     assert settings.query_timeout_s == 3.5
     assert settings.body_read_timeout_s == 2.5
+    assert settings.shutdown_timeout_s == 60.0
     assert settings.max_buffered_body_bytes == 8 * 1024 * 1024
     assert settings.max_binary_requests == 3
     assert settings.browser_origins == ("http://127.0.0.1:4173", "https://console.example")
@@ -606,3 +610,69 @@ def test_cli_handles_uvicorn_029_keyboard_interrupt_without_traceback(
     )
 
     assert main([str(config)]) == 130
+
+
+@pytest.mark.parametrize("value", ["0", "0.09", "300.1", "nan", "inf"])
+def test_cli_rejects_invalid_shutdown_deadline(value: str) -> None:
+    with pytest.raises(SystemExit) as failure:
+        main(["--shutdown-timeout", value])
+    assert failure.value.code == 2
+
+
+def test_shutdown_deadline_preserves_default_and_explicit_range() -> None:
+    parser = build_parser()
+    assert parser.parse_args([]).shutdown_timeout == 10.0
+    assert parser.parse_args(["--shutdown-timeout", "60"]).shutdown_timeout == 60.0
+
+
+def test_cli_model_binding_initial_and_dynamic_compiler_paths(monkeypatch, tmp_path) -> None:
+    import fastsim
+    import fastsim.config
+
+    captured = {}
+    compiled = []
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: fastsim/2\n")
+
+    class Compiler:
+        def compile_file(self, path, **kwargs):
+            compiled.append(("file", path, kwargs))
+            return SimpleNamespace(execution_plan="compiled-plan")
+
+        def compile_mapping(self, data, **kwargs):
+            compiled.append(("mapping", data, kwargs))
+            return SimpleNamespace(execution_plan="compiled-plan")
+
+    monkeypatch.setattr(fastsim.config, "load_project", lambda *a, **k: SimpleNamespace(compiler=Compiler))
+    monkeypatch.setattr(fastsim, "application_plan", lambda plan, **kwargs: (plan, kwargs))
+    monkeypatch.setattr(
+        "fastsim_plugin_server.cli.create_http_app",
+        lambda app, **kwargs: captured.update(application=app, **kwargs),
+    )
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *a, **k: None))
+    assert main([
+        str(config), "--launch-root", f"demo={tmp_path}", "--media-mode", "snapshot",
+        "--model-service", "grasp=model.local:9000", "--model-token-env", "grasp=GRASP_TOKEN",
+    ]) == 0
+    expected = {"grasp": {"endpoint": "http://model.local:9000", "token_env": "GRASP_TOKEN"}}
+    assert compiled[0][2]["model_services"] == expected
+    assert captured["model_service_defaults"] == expected
+    factory = captured["application_factory"]
+    override = {"grasp": {"endpoint": "http://new.local:9001"}}
+    factory(LaunchMaterial(config, config_text=config.read_text(), model_services=override))
+    assert compiled[-1][0] == "mapping"
+    assert compiled[-1][2]["model_services"] == override
+    assert config.read_text() == "schema: fastsim/2\n"
+
+
+def test_cli_model_binding_lock_and_invalid_url_fail_before_start(tmp_path, capsys) -> None:
+    config = tmp_path / "run.yaml"
+    config.write_text("schema: fastsim/2\n")
+    with pytest.raises(SystemExit) as error:
+        main([str(config), "--lock", str(tmp_path / "lock.yaml"), "--model-service", "localhost:9000"])
+    assert error.value.code == 2
+    assert "immutable" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        main(["--model-service", "https://user:secret@model.local:9000"])
+    assert error.value.code == 2
+    assert "secret" not in capsys.readouterr().err

@@ -499,8 +499,9 @@ curl -sS "$BASE/api/v1/deformables/deformables.cloth/nodes?timeout_s=5" -o cloth
 
 ## 远程监听安全
 
-默认只监听 loopback。监听非本机地址时，必须同时启用 TLS，并使用一个长度为
-32～4096 的 RFC 6750 `b64token`。token 主体只接受 ASCII 字母、数字和 `-._~+/`，
+默认只监听 loopback。监听非本机地址时，必须启用 TLS，并配置固定公钥的 Studio
+授权信任或个人/CLI bearer。bearer 长度为 32～4096，遵循 RFC 6750 `b64token`。
+token 主体只接受 ASCII 字母、数字和 `-._~+/`，
 可选的 `=` padding 只能位于末尾；Unicode 和控制字符会被拒绝。token 文件必须是仅当前用户可读的普通文件；
 TLS 私钥也必须是非符号链接的普通文件，权限为 `0600` 或更严格：
 
@@ -628,3 +629,101 @@ http_application = create_http_app(
 HTTP 层只支持上文定义的有界单文档启动，不提供任意文件系统访问、多文件资产上传、
 任意 Python 执行、后端原生句柄、pick/place 等语义动作，也不提供无上限的持续订阅。
 这些能力应由可信 Run 目录、FastSim 插件或独立可信控制面负责。
+
+## Studio 短期授权与浏览器直连
+
+安装 `fastsim-plugin-server[studio]`，使用 `--studio-trust-file /绝对路径/studio-trust.json`
+配置本地固定 Ed25519 公钥。信任文件遵循 `fastsim-studio-trust/1`，包含 `issuer`、
+`workspace_id`、`service_id` 和 1～4 个 `{kid, public_key}`；公钥是原始 32 字节的
+无 padding base64url 编码。Python 嵌入使用 `StudioGrantTrust` 和
+`ServerSettings(studio_grant_trust=...)`。完整 JSON 与 CLI 示例见英文 README 对应章节。
+信任文件由服务管理员从注册信息导出并在本地配置，不接受请求附带的公钥或远程 JWKS。
+
+浏览器以 `Authorization: Bearer <grant>`、匹配的 `X-FastSim-Client-Id: <UUID>`、
+允许的精确 Origin 和正常 Fetch Metadata 直连服务。`aud`、工作区和签发者必须匹配本地
+信任配置；固定 header 为 `EdDSA`、`fastsim-studio-access+jwt` 和受信任的 `kid`。
+`service.use` 授予完整运行接口使用权，包括控制和 Run 文件；注册修改与 ACL 管理由
+Studio 执行。个人/CLI bearer 继续可用，普通团队成员不需要管理员 bearer。
+
+grant 最长 120 秒，最多接受 5 秒的未来时钟偏差，到期后没有额外宽限。一次性实时
+ticket 最长 30 秒，其 `client_id` 还须与 grant 匹配。浏览器在到期前取得新 grant，
+再以新凭证直连 `GET /health/live`，即会续期同一签发者/用户/工作区/服务/客户端/Origin
+绑定，既有 WebSocket 和 WebRTC peer 保持不变。旧 grant 无法延长绑定。注册表最多
+4096 条，清理已过期且无活动连接引用的记录。
+
+续期失败后，到期将关闭实时连接和媒体 peer，并停止文件继续发送。已接受的仿真
+operation 保持原有生命周期；中断文件可在重新授权后以 Range 续传。撤权生效受短期
+token 生命周期约束，包含允许的时钟领先时约为最多 125 秒，不提供离线即时撤权。
+
+健康、主机指标、REST、WebSocket、媒体协商、视频和文件均由浏览器与服务直接传输。
+Server 使用空 ICE-server 列表，Studio grant 会话拒绝 SDP 和 trickle 中的 TURN relay
+候选；直接 host 和 server-reflexive 候选允许使用全局地址。传输不包含公网代理、TURN
+或公网回退。部署须具备浏览器认可的本地 HTTPS/WSS、LAN 连通性和精确 CORS 配置。
+
+## OS 可见的主机指标
+
+`GET /api/v1/host/metrics` 返回 `fastsim-host-metrics/1`，遵循相同认证，不要求 Run 已
+prepare。其 `scope: "os_visible"` 与原有 `/api/v1/metrics/process` 不同：CPU/RAM 是
+Linux `/proc` 可见的系统统计，GPU 是 `nvidia-smi` 可见的 NVIDIA 设备。容器中 `/proc`
+可能显示宿主机数据，不能解释为 cgroup 配额；MIG、驱动权限和可见设备也会影响结果。
+
+响应含采样时间、CPU 型号与利用率、RAM 已用/总字节、每张 GPU 的型号与已用/总显存，
+并提供 `availability: {cpu, memory, gpu}` 和 `limitations`。不可用计数返回 null 并给出
+原因，不能用 0 代替。RAM 已用量为 `MemTotal - MemAvailable`，显存由 MiB 换算为字节。
+当前不枚举非 NVIDIA GPU。
+
+采样仅在请求时执行，缓存 1 秒并合并并发请求。CPU 在事件循环之外间隔 100 ms 读取
+两次计数；`nvidia-smi` 最多等待 1 秒、输出最多 64 KiB，超时、超量或取消都会终止并
+回收子进程。未增加仿真 tick hook、常驻采样任务、必需 GPU Python 依赖或云端遥测连接。
+
+## 服务安装信息
+
+`GET /api/v1/service/installation` 返回 `fastsim-service-installation/1`，沿用同一套
+直连 bearer/Studio 认证与 CORS，不依赖 Run 已加载或 prepare。`scope: "python_environment"`
+指当前 Server Python 环境；`components` 给出 FastSim 和 UniRoboSim 版本，`plugins`
+与 `backends` 给出 `{name, distribution, version, discovery}`，另含 `sampled_at`、
+`truncated` 和 `limitations`。
+
+插件读取真实 `fastsim.plugins` entry point，后端读取真实 `unirobosim.backends` group，
+因此支持第三方分发名；绝不调用 entry point 的 `load()` 或导入 provider。没有可用运行
+入口的 `fastsim-plugin-*` 辅助包（例如 Server、MCP、TUI）标记为
+`discovery: "distribution_name"`，真实入口标记为 `entry_point`，相同记录去重。
+资产转换器及无关 Python 包不会误列为后端。安装版本不等于已加载、兼容或可运行。
+
+版本不可得或核心版本冲突时返回 null，单包损坏不影响其他记录。名称和版本限制为
+128 个安全字符；响应不包含路径、环境变量、入口代码路径、token 或完整 pip 清单。
+线程按需扫描，完整清单缓存 300 秒，同一时间最多一个扫描。缓存到期后返回上次完整
+清单并在后台刷新；刷新不完整时保留旧完整清单及原 sampled_at，明确标记
+`freshness.state: "stale"` 并提供刷新诊断，30 秒后可按需重试。
+安装环境更新后调用 `GET /api/v1/service/installation?refresh=true`，会立即失效旧能力
+以及正在扫描的旧快照，再读取新环境。此时可暂时返回不完整清单，但旧扫描不能恢复
+已经失效的能力；成功刷新会反映已删除或新增的入口。重启服务也会清空缓存。
+扫描最多 2048 个分发、每包 256 个
+入口、1.5 秒预算，每类最多保留 128 行；响应超过 2 秒即返回明确的不完整结果。
+Python 无法安全终止阻塞的文件读取，因此该单个扫描会保留到完成，取消或超时不会
+叠加新扫描。没有周期任务、资产目录遍历、仿真 tick hook 或插件/后端初始化。
+
+### 启动时绑定模型服务
+
+Run YAML 保留观测、动作和推理策略，部署地址可以在启动时指定：
+
+```bash
+fastsim-server --launch-root demo=/opt/tasks --media-mode snapshot \
+  --model-service navigation=http://navigation:9000 \
+  --model-service grasp=http://grasp:9000 \
+  --model-token-env grasp=GRASP_MODEL_TOKEN
+```
+
+命名对应 YAML 的 `plugins` 实例名。这些绑定同时用于位置参数指定的初始配置，以及之后动态启动的默认值。令牌只传环境变量名，实际值放在仿真服务进程的环境中。
+
+`POST /api/v1/run/launch` 支持字段：
+
+```json
+"model_services": {
+  "grasp": {"endpoint": "http://alternate-grasp:9000", "token_env": "GRASP_MODEL_TOKEN"}
+}
+```
+
+请求中的同名绑定覆盖服务默认值，其他命名默认值保留；值也可以直接写地址字符串。单个未命名地址只适用于配置中恰好一个启用的官方模型插件，默认值和请求不能混合命名与未命名绑定。
+
+绑定经过共享 Core 编译器，在编译执行计划前覆盖旧的 `transport.config.endpoint`，不修改源配置文件。没有启动绑定时，原 YAML 地址逻辑保持兼容。锁定配置不允许覆盖，错误地址或不存在的模型实例会明确报错。这项能力负责连接模型服务，不等于实现多个模型之间的任务编排。

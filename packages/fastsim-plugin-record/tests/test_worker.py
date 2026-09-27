@@ -660,7 +660,7 @@ def test_structural_readback_receipt_covers_structure_without_file_digest() -> N
     assert receipt is not None
     assert receipt.schema == "fastsim-run-output-validation/2"
     assert receipt.validator_schema == "fastsim-fsr-validation/1"
-    assert receipt.validation_profile == "structural-container"
+    assert receipt.validation_profile == "writer-finalization-footer"
     assert receipt.validated_bytes == len(lease.buffer.getvalue())
     assert receipt.integrity == "structural"
     assert receipt.content_sha256 is None
@@ -882,3 +882,68 @@ def test_reset_generation_is_preserved_and_offline_seek_is_unambiguous() -> None
     by_time = reader.seek("control", generation=2, sim_time_s=1.0 / 60.0, mode="exact")
     assert by_tick is not None and reader.read_payload(by_tick) == b"g2-t0"
     assert by_time is not None and reader.read_payload(by_time) == b"g2-t1"
+
+
+@pytest.mark.parametrize("event_run_id,verified", [("run-evidence", True), ("other-run", False), (None, False)])
+def test_structural_finalization_never_constructs_reader_and_captures_mission(monkeypatch, event_run_id, verified):
+    import json
+
+    def forbidden_reader(*args, **kwargs):
+        raise AssertionError("normal finalization must not scan FSR")
+
+    monkeypatch.setattr(worker_module, "FSRReader", forbidden_reader)
+    critical = make_lane(LaneName.CRITICAL)
+    event = {
+        "event_kind": "completion_requested",
+        "run_id": event_run_id,
+        "details": {"outcome": "succeeded", "reason_code": "MISSION_COMPLETED"},
+    }
+    payload = json.dumps(event).encode()
+    capture = CaptureItem(
+        "run.lifecycle", 1, 1, 1, 1, 0.1, payload, len(payload), {"event_kind": "completion_requested"}
+    )
+    critical.try_publish(capture)
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("run.lifecycle", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-evidence"},
+        batching=batching(),
+    )
+    worker.start()
+    reader = finish(worker, lease, cut=1)
+    evidence = reader.footer.completion["recorder_finalization"]
+    assert evidence["schema"] == "fastsim-recorder-finalization/1"
+    assert evidence["mission_completion"]["reason_code"] == "MISSION_COMPLETED"
+    assert evidence["mission_completion"]["run_id_verified"] is verified
+    assert reader.footer.completion["status"] == "complete"
+
+
+def test_writer_counter_mismatch_fails_finalization(monkeypatch):
+    actual = worker_module.read_finalization
+
+    def wrong_counter(port):
+        result = actual(port)
+        result["footer"]["data_record_count"] += 1
+        return result
+
+    monkeypatch.setattr(worker_module, "read_finalization", wrong_counter)
+    critical = make_lane(LaneName.CRITICAL)
+    critical.try_publish(item("control", 1, 1))
+    lease = FakeWriteLease()
+    worker = RecordWorker(
+        lease=lease,
+        lanes=(critical,),
+        streams=(spec("control", LaneName.CRITICAL, required=True),),
+        manifest={"run_id": "run-counter"},
+        batching=batching(),
+    )
+    worker.start()
+    worker.request_finalize(last_record_sequence=1, completion={"status": "complete"})
+    assert worker.wait_written(2)
+    worker.provide_readback(FakeReadbackLease(lease.buffer.getvalue()))
+    assert worker.wait_validated(2)
+    worker.join(2)
+    assert worker.failure is not None
+    assert "differs from the writer summary" in worker.failure.message

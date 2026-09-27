@@ -20,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastsim.api import (
+    ApplicationControlError,
     FrameKind,
     FrameQuery,
     FrameQueryError,
@@ -96,7 +97,9 @@ from .control_applied import (
     drain_control_applied_batch,
 )
 from .gateway import HttpGateway
-from .launch import LaunchSourceError, LaunchSourceStore
+from .host_metrics import HostMetricsSampler
+from .installation import InstallationSampler
+from .launch import LaunchSourceError, LaunchSourceStore, source_sha256
 from .logs import ServerLogBuffer
 from .media import select_media_transport
 from .media_broker import CameraBrokerPool
@@ -111,6 +114,7 @@ from .models import (
     JointPathRequest,
     KinematicsIkRequest,
     PhysicalTracksRequest,
+    RunInspectRequest,
     RunLaunchRequest,
     SetEntityPoseRequest,
     StepRequest,
@@ -133,6 +137,15 @@ from .operations import (
     RegistryFullError,
     request_fingerprint,
 )
+from .performance import (
+    PERFORMANCE_SCHEMA,
+    PerformanceCollector,
+    current_collector,
+    sampled_at,
+    simulation_document,
+    unavailable_simulation,
+)
+from .performance_observation import PerformanceObservation, PerformanceObservationUnsupported
 from .realtime import CHANNEL_STREAMS, RealtimeHub, Sample
 from .realtime_protocol import REALTIME_SCHEMA, TICKET_SCHEMA, ProtocolError
 from .tickets import TicketPrincipal
@@ -353,12 +366,17 @@ class _ServerController:
         settings: ServerSettings,
         application_factory: RunApplicationFactory | None,
         initial_output_policy: RunOutputPolicy | None,
+        model_service_defaults: dict[str, str | dict[str, str]] | None = None,
     ) -> None:
         if application is None and not settings.manage_application:
             raise ValueError("an externally managed Server requires an initial application")
         if not settings.manage_application and application_factory is not None:
             raise ValueError("an externally managed Server cannot own a replaceable Run factory")
+        from fastsim.config.model_services import normalize_model_services
+
+        self._model_service_defaults = normalize_model_services(model_service_defaults)
         self._application = application
+        self._terminal_snapshot: tuple[int, int, object] | None = None
         self._application_factory = application_factory
         self._active_output_policy = initial_output_policy
         self.settings = settings
@@ -371,11 +389,22 @@ class _ServerController:
         )
         self.logs = ServerLogBuffer(capacity=settings.max_log_entries)
         self.process_metrics = ProcessMetricsSampler()
+        self.performance = PerformanceCollector()
+        self.performance_observation = PerformanceObservation(self.performance, timeout_s=settings.query_timeout_s)
         self.live = False
         self.ready = False
         self.lifecycle_state = "open" if application is not None else "idle"
         self._slot_generation = 1 if application is not None else 0
         self._active_launch_material: LaunchMaterial | None = None
+        self._last_result_upload: object | None = None
+        self._upload_registry = None
+        import os
+        registry_path = os.environ.get("FASTSIM_RESULT_UPLOAD_REGISTRY")
+        if registry_path:
+            from .result_uploads import UploadRegistry
+            from pathlib import Path as FilePath
+            self._upload_registry = UploadRegistry(FilePath(registry_path), int(os.environ.get("FASTSIM_RESULT_UPLOAD_LIMIT", "0")))
+            self._upload_registry.start_recovery()
         # An initial positional Run preserves the established cold-close path:
         # it is entered and stopped before close.  A dynamically attached
         # target_state=open Run is deliberately lazy and must be detachable
@@ -411,6 +440,7 @@ class _ServerController:
             application_getter=lambda: self.application,
             one_shot_reader=self._realtime_camera_read,
             normalizer=_rgb_frame,
+            performance=self.performance,
         )
         self.realtime = RealtimeHub(
             settings=settings,
@@ -420,7 +450,66 @@ class _ServerController:
             broker_pool=self.camera_brokers,
             channel_activate=self._realtime_channel_activate,
             channel_deactivate=self._realtime_channel_deactivate,
+            performance=self.performance,
         )
+
+    async def performance_document(self, *, observe: bool = False) -> dict[str, object]:
+        generation = self._slot_generation
+        observation_serial: int | None = None
+        simulation = unavailable_simulation("run_not_configured", enabled=False)
+        if self._application is not None:
+            try:
+                async with self.data_plane_read():
+                    application = self.application
+                    if observe:
+                        observation_serial = await self.performance_observation.renew(
+                            application,
+                            encoder_enabled=self.media.active_transport == "webrtc",
+                        )
+                    elif not all(
+                        callable(getattr(application, name, None))
+                        for name in (
+                            "observe_performance",
+                            "stop_performance_observation",
+                            "performance",
+                        )
+                    ):
+                        raise PerformanceObservationUnsupported("performance_observation_unsupported")
+                    method = getattr(application, "performance", None)
+                    assert callable(method)
+                    raw = await _call_with_query_timeout(self, method, None)
+                    simulation = simulation_document(raw, run_id=_safe_run_id(application))
+            except PerformanceObservationUnsupported as error:
+                simulation = unavailable_simulation(str(error))
+            except ApiError as error:
+                simulation = unavailable_simulation(error.code)
+            except SimulationQueryError as error:
+                simulation = unavailable_simulation(error.code.value)
+            except TimeoutError:
+                simulation = unavailable_simulation("performance_timeout")
+            except Exception:
+                simulation = unavailable_simulation("performance_unavailable")
+        if generation != self._slot_generation:
+            simulation = unavailable_simulation("stale_slot_generation")
+        if observe and simulation.get("available") is not True:
+            await self.performance_observation.release(expected_serial=observation_serial)
+        if observe:
+            self.performance.fence(
+                (
+                    self._slot_generation,
+                    simulation.get("run_id"),
+                    simulation.get("generation"),
+                    simulation.get("epoch"),
+                )
+            )
+        return {
+            "schema": PERFORMANCE_SCHEMA,
+            "sampled_at": sampled_at(),
+            "server_epoch": self.realtime.server_epoch,
+            "slot_generation": self._slot_generation,
+            "simulation": simulation,
+            "server": self.performance.snapshot(),
+        }
 
     @property
     def planning_reads_mode(self) -> bool | None:
@@ -443,10 +532,7 @@ class _ServerController:
         # facade under one lock.
         self.live = True
         if self.media.fallback_reason is not None:
-            warning = (
-                "FastSim Server is using snapshot compatibility media; "
-                f"{self.media.fallback_reason['message']}"
-            )
+            warning = f"FastSim Server is using snapshot compatibility media; {self.media.fallback_reason['message']}"
             _LOGGER.warning(warning)
             await self.emit_log(
                 level="warning",
@@ -533,11 +619,7 @@ class _ServerController:
     ) -> ScopedControlAuditSubscription | None:
         async with self._control_applied_lock:
             existing = self._control_applied_subscription
-            if (
-                existing is not None
-                and self._control_applied_generation == generation
-                and not existing.closed
-            ):
+            if existing is not None and self._control_applied_generation == generation and not existing.closed:
                 return existing
             if existing is not None:
                 self._control_applied_subscription = None
@@ -578,10 +660,7 @@ class _ServerController:
                     "data_plane_unavailable",
                     "the applied-control stream is temporarily unavailable",
                 ) from None
-            if (
-                not callable(getattr(subscription, "get", None))
-                or not callable(getattr(subscription, "close", None))
-            ):
+            if not callable(getattr(subscription, "get", None)) or not callable(getattr(subscription, "close", None)):
                 close = getattr(subscription, "close", None)
                 if callable(close):
                     await asyncio.to_thread(close)
@@ -687,10 +766,7 @@ class _ServerController:
                 value = {"state": _portable_json(await _invoke_query(self, self.application.state))}
             elif stream == "control_state":
                 await _ensure_query_open(self)
-                method = getattr(self.application.control, "state", None)
-                if not callable(method):
-                    raise ApiError(501, "capability_unavailable", "control state is unavailable in this Run")
-                value = {"state": _portable_json(await _call_with_query_timeout(self, method, None))}
+                value = {"state": _portable_json(await _read_control_state(self, None))}
             elif stream == "scene/catalog":
                 entity_ids = options.get("entity_ids")
                 query = _scene_query(
@@ -737,10 +813,17 @@ class _ServerController:
             slot_state = "idle"
         roots = self._launch_sources.root_aliases
         enabled = self._application_factory is not None
+        upload = self._last_result_upload
+        upload_status = None
+        if upload is not None:
+            upload_status = self._upload_registry.get(upload.run_id) if self._upload_registry is not None else {key: value for key, value in upload.status().items() if key != "journal"}
         return {
             "schema": "fastsim-launch-status/1",
+            "inspection": {"enabled": enabled},
             "slot_state": slot_state,
+            **({"upload_backlog": self._upload_registry.backlog()} if self._upload_registry is not None else {}),
             "generation": self._slot_generation,
+            **({"result_upload": upload_status} if upload_status is not None else {}),
             "sources": {
                 "server_path": {"enabled": enabled and bool(roots), "roots": list(roots)},
                 "upload": {
@@ -840,12 +923,12 @@ class _ServerController:
         await self._publish_plugin_status(status)
 
     async def refresh_application_terminal_state(self) -> object | None:
-        """Reconcile an asynchronously failed Application on explicit demand.
+        """Reconcile an asynchronously terminated Application on explicit demand.
 
         The simulation hot path never polls Application state.  Run-document
         readers call this method, which obtains one public immutable snapshot
         under the ordinary data-plane read lease and then coordinates only a
-        newly observed terminal failure into the Server slot.
+        newly observed terminal state into the Server slot.
         """
 
         application = self._application
@@ -884,7 +967,8 @@ class _ServerController:
     ) -> None:
         """Coordinate one already-read public snapshot into slot metadata."""
 
-        if _application_snapshot_state(snapshot) != "failed":
+        terminal_state = _application_snapshot_state(snapshot)
+        if terminal_state not in {"failed", "stopped"}:
             return
         transitioned = False
         async with self._mutation_lock:
@@ -895,19 +979,28 @@ class _ServerController:
                 and self._lifecycle_transition is None
                 and not self._application_closed
             ):
-                self.lifecycle_state = "failed"
+                self._terminal_snapshot = (id(application), generation, snapshot)
+                self.lifecycle_state = terminal_state
                 self.ready = False
                 self._draining = True
                 transitioned = True
         if not transitioned:
             return
 
-        await self.realtime.end_run_scoped(reason="run_failed")
+        await self.realtime.end_run_scoped(reason="run_" + terminal_state)
+        if terminal_state == "stopped":
+            await self.emit_log(
+                level="info",
+                source="fastsim.application",
+                event="application.stopped",
+                message="FastSim application stopped.",
+                run_id=_safe_run_id(application),
+                generation=generation,
+            )
+            return
         operation, error_type = _application_failure_identity(snapshot)
         source = (
-            "fastsim.runtime"
-            if operation is not None and operation.startswith("runtime.")
-            else "fastsim.application"
+            "fastsim.runtime" if operation is not None and operation.startswith("runtime.") else "fastsim.application"
         )
         event = "runtime.failed" if source == "fastsim.runtime" else "application.failed"
         if operation is not None and error_type is not None:
@@ -1143,6 +1236,7 @@ class _ServerController:
             if not self.live:
                 return
             await self.realtime.close()
+            await self.performance_observation.close()
             await self.process_metrics.close()
             await self.begin_read_barrier()
             async with self._mutation_lock:
@@ -1185,6 +1279,7 @@ class _ServerController:
     async def _close_application(self) -> BaseException | None:
         """Stop and close the one public application without closing HTTP history."""
 
+        await self.performance_observation.release()
         if self._application_closed:
             self.lifecycle_state = "closed"
             return None
@@ -1210,6 +1305,11 @@ class _ServerController:
         # FastSimApplication.close is terminal even when cleanup reports a
         # failure. Never attempt to reopen or double-own the same Run.
         self._application_closed = True
+        material = self._active_launch_material
+        if material is not None and material.model_credentials is not None:
+            material.model_credentials.close()
+        if material is not None and material.result_upload is not None:
+            material.result_upload.finish()
         output_policy = self._active_output_policy
         self._active_output_policy = None
         if output_policy is not None:
@@ -1267,7 +1367,25 @@ class _ServerController:
         payload: RunLaunchRequest,
         idempotency_key: str,
     ) -> tuple[dict[str, object], bool]:
+        from fastsim.config.model_services import normalize_model_services
+
+        defaults = self._model_service_defaults
+        requested = normalize_model_services(payload.model_services)
+        if defaults and requested and ("*" in defaults or "*" in requested) and set(defaults) != set(requested):
+            raise ApiError(422, "model_bindings_ambiguous", "use named model bindings when overriding server defaults")
+        model_services = {**defaults, **requested}
         body = payload.model_dump(mode="json", by_alias=True, exclude_none=True)
+        body["model_services"] = model_services
+        if set(payload.model_credentials) - set(model_services):
+            raise ApiError(422, "model_credentials_unbound", "model credentials require a matching model service binding")
+        body["model_credentials_fingerprint"] = request_fingerprint(
+            "launch.model.credentials",
+            {name: value.get_secret_value() for name, value in payload.model_credentials.items()},
+        )
+        for identifier, item in payload.input_artifacts.items():
+            body["input_artifacts"][identifier]["transfer_fingerprint"] = request_fingerprint(
+                "launch.input.transfer", {"url": item.url, "headers": item.headers}
+            )
         fingerprint = request_fingerprint("lifecycle.launch", body)
         async with self._mutation_lock:
             replay = await self.operations.replay_idempotent(
@@ -1288,6 +1406,9 @@ class _ServerController:
                 )
             if self._application is not None:
                 raise ApiError(409, "run_slot_occupied", "terminally close the current Run before launching another")
+            if self._upload_registry is not None and not self._upload_registry.backlog()["available"]:
+                raise ApiError(409, "result_upload_backlog", "Result upload capacity is full; wait for pending uploads")
+            await self.performance_observation.release()
             slot_generation = self._slot_generation + 1
             output_root = None
             if self.artifacts.enabled:
@@ -1349,6 +1470,22 @@ class _ServerController:
                         if source_task.done() and not ownership_abandoned:
                             self._pending_compile_tasks.discard(source_task)
                     material = prepared.material
+                    if payload.source_sha256 is not None and source_sha256(material) != payload.source_sha256:
+                        raise LaunchSourceError(
+                            "source_changed",
+                            "configuration changed since inspection; check it again",
+                            status_code=409,
+                        )
+                    material = replace(
+                        material, launch_profile=payload.launch_profile, model_services=model_services
+                    )
+                    from .model_credentials import bind_model_credentials
+                    material = bind_model_credentials(material, payload.model_credentials)
+                    if payload.data_binding is not None:
+                        from .assets import bind_launch_assets
+                        material = await asyncio.to_thread(bind_launch_assets, material, payload.data_binding)
+                    from .inputs import bind_launch_inputs
+                    material = await bind_launch_inputs(material, payload.input_artifacts)
                     material = replace(
                         material,
                         planning_reads_enabled=(
@@ -1365,18 +1502,26 @@ class _ServerController:
                         generation=slot_generation,
                     )
                     if output_root is not None:
+                        if payload.data_binding is None and payload.results_prefix:
+                            output_root_for_run = output_root / payload.results_prefix
+                            output_root_for_run.mkdir(parents=True, exist_ok=True)
+                        else:
+                            output_root_for_run = output_root
                         artifact_limit = self.settings.max_run_artifact_bytes
                         output_policy = RunOutputPolicy(
-                            output_root,
+                            output_root_for_run,
                             max_primary_bytes=artifact_limit,
                             max_derived_bytes=artifact_limit,
                             max_total_bytes=artifact_limit,
                         )
                         material = replace(
                             material,
-                            run_output_root=output_root,
+                            run_output_root=output_root_for_run,
                             output_policy=output_policy,
                         )
+                    if material.result_library is not None:
+                        from .assets import start_result_upload
+                        material = await asyncio.to_thread(start_result_upload, material, self._upload_registry, slot_generation)
                     phase = "compile"
                     await self.emit_log(
                         level="info",
@@ -1447,6 +1592,7 @@ class _ServerController:
                     )
                     self._application = application
                     self._active_launch_material = material
+                    self._last_result_upload = material.result_upload
                     self._active_output_policy = (
                         material.output_policy if isinstance(material.output_policy, RunOutputPolicy) else None
                     )
@@ -1463,6 +1609,8 @@ class _ServerController:
                             generation=slot_generation,
                         )
                         await self.ensure_application_open()
+                        if material.result_upload is not None:
+                            material.result_upload.associate_run(application.run_id, plan_digest=_safe_plan_digest(application))
                         await self._emit_run_identity(application, slot_generation)
                         await self.emit_log(
                             level="info",
@@ -1526,6 +1674,10 @@ class _ServerController:
                     }
                     if type(run_id) is str and 1 <= len(run_id) <= 256:
                         result["run_id"] = run_id
+                    if material.assets_report is not None:
+                        result["assets"] = material.assets_report
+                    if material.result_upload is not None:
+                        result["result_upload"] = self._upload_registry.get(material.result_upload.run_id) if self._upload_registry is not None else {key: value for key, value in material.result_upload.status().items() if key != "journal"}
                     return result
                 except BaseException as error:
                     if ownership_abandoned:
@@ -1761,6 +1913,8 @@ class _ServerController:
                         timeout_s=self.settings.shutdown_timeout_s,
                     )
                 await self.wait_for_application_reads()
+                if quiescing_action:
+                    await self.performance_observation.release()
                 async with self._lifecycle_lock:
                     if action not in {"stop", "close"}:
                         self.require_ready()
@@ -1776,7 +1930,10 @@ class _ServerController:
                             event="lifecycle.close.completed",
                             message="FastSim Run closed successfully.",
                         )
-                        return {"action": action, "count": 1}
+                        result = {"action": action, "count": 1}
+                        if self._upload_registry is not None and self._last_result_upload is not None:
+                            result["result_upload"] = self._upload_registry.get(self._last_result_upload.run_id)
+                        return result
                     method_name = "single_step" if action == "step" else action
                     method = getattr(self.application, method_name, None)
                     if method is None or not callable(method):
@@ -1978,11 +2135,16 @@ def create_http_app(
     settings: ServerSettings | None = None,
     application_factory: RunApplicationFactory | None = None,
     initial_output_policy: RunOutputPolicy | None = None,
+    model_service_defaults: dict[str, str | dict[str, str]] | None = None,
 ) -> FastAPI:
     """Create a persistent HTTP v1 Server with one replaceable Run slot."""
 
     actual_settings = settings or ServerSettings()
-    controller = _ServerController(application, actual_settings, application_factory, initial_output_policy)
+    controller = _ServerController(
+        application, actual_settings, application_factory, initial_output_policy, model_service_defaults
+    )
+    host_metrics_sampler = HostMetricsSampler()
+    installation_sampler = InstallationSampler()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -2003,7 +2165,12 @@ def create_http_app(
         responses=_COMMON_ERROR_RESPONSES,
     )
     api.state.fastsim_controller = controller
-    api.add_middleware(HttpGateway, settings=actual_settings, realtime=controller.realtime)
+    api.add_middleware(
+        HttpGateway,
+        settings=actual_settings,
+        realtime=controller.realtime,
+        performance=controller.performance,
+    )
 
     async def data_plane_read_lease() -> AsyncIterator[None]:
         async with controller.data_plane_read():
@@ -2139,6 +2306,9 @@ def create_http_app(
                 "docs": "/api/v1/docs",
                 "capabilities": "/api/v1/capabilities",
                 "process_metrics": "/api/v1/metrics/process",
+                "host_metrics": "/api/v1/host/metrics",
+                "installation": "/api/v1/service/installation",
+                "performance_metrics": "/api/v1/metrics/performance",
                 "realtime_ticket": "/api/v1/realtime/tickets",
                 "realtime_websocket": "/api/v1/realtime",
                 "launch": "/api/v1/launch",
@@ -2188,7 +2358,25 @@ def create_http_app(
         response_model=dict[str, object],
     )
     async def capabilities() -> JSONResponse:
-        return _json_response(_capability_document(controller))
+        from .models import MAX_INPUT_ARTIFACTS, MAX_INPUT_ARTIFACT_BYTES, MAX_INPUT_TOTAL_BYTES
+        document = _capability_document(controller)
+        if controller._upload_registry is not None:
+            document["result_uploads"] = controller._upload_registry.capability()
+        if controller._application_factory is not None:
+            document["launch_model_services"] = {
+                "schema": "fastsim-launch-model-services/1",
+                "named_bindings": True,
+                "runtime_credentials": True,
+                "max_bindings": 64,
+            }
+            document["launch_input_artifacts"] = {
+                "schema": "fastsim-launch-input-artifacts/1",
+                "uri_scheme": "input",
+                "max_items": MAX_INPUT_ARTIFACTS,
+                "max_artifact_bytes": MAX_INPUT_ARTIFACT_BYTES,
+                "max_total_bytes": MAX_INPUT_TOTAL_BYTES,
+            }
+        return _json_response(document)
 
     @api.get(
         "/api/v1/metrics/process",
@@ -2196,6 +2384,18 @@ def create_http_app(
     )
     async def process_metrics() -> JSONResponse:
         return _json_response(await controller.process_metrics.sample())
+
+    @api.get("/api/v1/metrics/performance", response_model=dict[str, object])
+    async def performance_metrics(observe: bool = Query(default=False)) -> JSONResponse:
+        return _json_response(await controller.performance_document(observe=observe))
+
+    @api.get("/api/v1/host/metrics", response_model=dict[str, object])
+    async def host_metrics() -> JSONResponse:
+        return _json_response(await host_metrics_sampler.sample())
+
+    @api.get("/api/v1/service/installation", response_model=dict[str, object])
+    async def installation(refresh: bool = False) -> JSONResponse:
+        return _json_response(await installation_sampler.sample(refresh=refresh))
 
     @api.post("/api/v1/realtime/tickets", status_code=201, response_model=dict[str, object])
     async def realtime_ticket(
@@ -2219,12 +2419,16 @@ def create_http_app(
         if type(client_id) is not str or not 1 <= len(client_id.encode("utf-8")) <= 256:
             raise ApiError(422, "invalid_request", "client_id must contain 1 to 256 UTF-8 bytes")
         principal = getattr(request.state, "auth_principal", "loopback")
+        studio_binding = getattr(request.state, "studio_grant_binding", None)
+        if studio_binding is not None and client_id != studio_binding.identity[4]:
+            raise ApiError(403, "client_binding_mismatch", "ticket client_id must match the Studio grant")
         ticket = await controller.realtime.tickets.mint(
             TicketPrincipal(
                 client_id=client_id,
                 origin=normalized_origin,
                 protocol=REALTIME_SCHEMA,
                 principal=principal,
+                studio_binding=studio_binding,
             )
         )
         return _json_response(
@@ -2244,6 +2448,24 @@ def create_http_app(
             await websocket.close(code=4403, reason="forbidden Origin")
             return
         await controller.realtime.serve(websocket, origin=origin)
+
+    @api.get("/api/v1/result-uploads", response_model=dict[str, object])
+    async def result_upload_backlog() -> JSONResponse:
+        if controller._upload_registry is None:
+            raise ApiError(503, "result_upload_registry_unavailable", "Durable result uploads are not configured")
+        return _json_response(await asyncio.to_thread(controller._upload_registry.backlog))
+
+    @api.get("/api/v1/result-uploads/{job_id}", response_model=dict[str, object])
+    async def result_upload_status(job_id: str, simulation_run_id: str | None = None) -> JSONResponse:
+        if controller._upload_registry is None:
+            raise ApiError(503, "result_upload_registry_unavailable", "Durable result uploads are not configured")
+        try:
+            result = await asyncio.to_thread(controller._upload_registry.get, job_id)
+        except KeyError:
+            raise ApiError(404, "upload_job_unknown", "Upload job is not registered on this service") from None
+        if simulation_run_id is not None and result["simulation_run_id"] != simulation_run_id:
+            raise ApiError(409, "upload_run_mismatch", "Upload job belongs to a different simulation Run")
+        return _json_response(result)
 
     @api.get(
         "/api/v1/launch",
@@ -2368,12 +2590,25 @@ def create_http_app(
     @api.get(
         "/api/v1/run/snapshot",
         response_model=dict[str, object],
-        dependencies=[Depends(data_plane_read_lease)],
     )
     async def run_snapshot() -> JSONResponse:
-        application = controller.application
-        generation = controller._slot_generation
-        value = await _application_snapshot(controller)
+        # Terminal diagnostics are immutable control-plane data. Never refresh
+        # a failed provider or reopen a closed Run to obtain its failure cause.
+        async with controller.application_read():
+            cached = controller._terminal_snapshot
+            if (
+                cached is not None
+                and cached[0] == id(controller._application)
+                and cached[1] == controller._slot_generation
+                and controller.lifecycle_state in {"failed", "stopped"}
+                and controller._lifecycle_transition is None
+                and not controller._application_closed
+            ):
+                return _json_response({"snapshot": _portable_json(cached[2])})
+        async with controller.data_plane_read():
+            application = controller.application
+            generation = controller._slot_generation
+            value = await _application_snapshot(controller)
         await controller.reconcile_application_snapshot(
             value,
             application=application,
@@ -2513,6 +2748,16 @@ def create_http_app(
         )
         return _json_response(value)
 
+    @api.post("/api/v1/run/inspect", response_model=dict[str, object])
+    async def run_inspect(payload: RunInspectRequest) -> JSONResponse:
+        if controller._application_factory is None:
+            raise ApiError(501, "dynamic_launch_unavailable", "dynamic Run launch is unavailable")
+        try:
+            inspected = await asyncio.to_thread(controller._launch_sources.inspect, payload.source)
+        except LaunchSourceError as exc:
+            raise ApiError(exc.status_code, exc.code, exc.message) from None
+        return _json_response(inspected)
+
     @api.post("/api/v1/run/launch", status_code=202, response_model=dict[str, object])
     async def run_launch(
         payload: RunLaunchRequest,
@@ -2624,10 +2869,7 @@ def create_http_app(
         timeout_s: _QueryTimeout = None,
     ) -> JSONResponse:
         await _ensure_query_open(controller)
-        method = getattr(controller.application.control, "state", None)
-        if not callable(method):
-            raise ApiError(501, "capability_unavailable", "control state is unavailable in this Run")
-        value = await _call_with_query_timeout(controller, method, timeout_s)
+        value = await _read_control_state(controller, timeout_s)
         return _json_response({"state": _portable_json(value)})
 
     @api.get(
@@ -3493,6 +3735,24 @@ async def _lifecycle_response(
     return _operation_response(view, duplicate=duplicate)
 
 
+def _control_state_available(application: object) -> bool:
+    # Core's control context needs an actuator session, absent in read-only authority.
+    return getattr(application, "authority", None) != "read_only" and callable(
+        getattr(getattr(application, "control", None), "state", None)
+    )
+
+
+async def _read_control_state(controller: _ServerController, timeout_s: float | None) -> object:
+    if not _control_state_available(controller.application):
+        raise ApiError(501, "capability_unavailable", "control state is unavailable in this Run")
+    try:
+        return await _call_with_query_timeout(controller, controller.application.control.state, timeout_s)
+    except ApplicationControlError as error:
+        if error.code != "NO_CONTROL_TARGETS":
+            raise
+        raise ApiError(501, "capability_unavailable", "control state is unavailable in this Run") from None
+
+
 def _capability_document(controller: _ServerController) -> dict[str, object]:
     """Return a side-effect-free, fail-closed feature declaration."""
 
@@ -3504,8 +3764,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
     scene = getattr(application, "scene", None)
     pose_writable = control_writable and callable(getattr(scene, "set_pose", None))
     drag_writable = control_writable and all(
-        callable(getattr(scene, method, None))
-        for method in ("begin_drag", "update_drag", "end_drag", "cancel_drag")
+        callable(getattr(scene, method, None)) for method in ("begin_drag", "update_drag", "end_drag", "cancel_drag")
     )
     attachment_writable = control_writable and all(
         callable(getattr(scene, method, None)) for method in ("attach", "detach")
@@ -3538,7 +3797,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "logs": True,
             "run_artifacts": controller.artifacts.enabled,
             "state": callable(getattr(application, "state", None)),
-            "control_state": callable(getattr(getattr(application, "control", None), "state", None)),
+            "control_state": _control_state_available(application),
             "control_applied": callable(
                 getattr(getattr(application, "control", None), "subscribe_applied_frames", None)
             ),
@@ -3553,6 +3812,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "particle_fluid": callable(getattr(application, "particle_fluid", None)),
             "deformable": callable(getattr(application, "deformable", None)),
             "process_metrics": True,
+            "performance_metrics": True,
             "visualization": visualization_available,
         },
         "writes": {
@@ -3569,6 +3829,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
             "kinematics_ik": kinematics_solve,
         },
         "features": {
+            "performance_metrics": True,
             "planning_reads_enabled": controller.planning_reads_mode,
             "application_open_timeout_s": controller.settings.application_open_timeout_s,
             "camera_depth": False,
@@ -3603,9 +3864,7 @@ def _capability_document(controller: _ServerController) -> dict[str, object]:
                 "gpu_memory_provider": "optional_nvml",
             },
             "control_applied": {
-                "enabled": callable(
-                    getattr(getattr(application, "control", None), "subscribe_applied_frames", None)
-                ),
+                "enabled": callable(getattr(getattr(application, "control", None), "subscribe_applied_frames", None)),
                 "schema": CONTROL_APPLIED_BATCH_SCHEMA,
                 "realtime_channel": "control_applied",
                 "default_hz": 30.0,
@@ -3691,6 +3950,8 @@ def _realtime_metadata(value: object, generation: int, run_id: str | None) -> di
 
 
 def _close_material_output_policy(material: LaunchMaterial) -> None:
+    if material.model_credentials is not None:
+        material.model_credentials.close()
     policy = material.output_policy
     if isinstance(policy, RunOutputPolicy):
         with suppress(Exception):
@@ -3861,8 +4122,10 @@ def _safe_launch_identifier(value: object, *, maximum: int, allow_colon: bool = 
 
 
 def _safe_log_name(value: str) -> bool:
-    return 1 <= len(value) <= 96 and value[0].isalnum() and all(
-        character.isalnum() or character in "_.:-" for character in value
+    return (
+        1 <= len(value) <= 96
+        and value[0].isalnum()
+        and all(character.isalnum() or character in "_.:-" for character in value)
     )
 
 
@@ -3874,6 +4137,8 @@ def _diagnostic_value(value: object, field: str) -> object:
 
 def _scrub_launch_path(value: str, material: LaunchMaterial | None, *, generic: bool = True) -> str:
     replacements: tuple[tuple[str, str], ...] = ()
+    if material is not None and material.model_credentials is not None:
+        value = material.model_credentials.redact(value)
     if material is not None:
         replacements = ((str(material.config_path), "<configuration>"),)
     if material is not None and material.staging_dir is not None:
@@ -5141,7 +5406,12 @@ def _json_response(
     response_headers = {"Cache-Control": "no-store"}
     if headers:
         response_headers.update(headers)
-    response = JSONResponse(content=dict(payload), status_code=status, headers=response_headers)
+    performance = current_collector()
+    if performance is not None and performance.active:
+        with performance.measure("http_serialize"):
+            response = JSONResponse(content=dict(payload), status_code=status, headers=response_headers)
+    else:
+        response = JSONResponse(content=dict(payload), status_code=status, headers=response_headers)
     if len(response.body) > MAX_PORTABLE_JSON_BYTES:
         raise ApiError(413, "payload_too_large", "the JSON response exceeds the hard byte limit")
     return response

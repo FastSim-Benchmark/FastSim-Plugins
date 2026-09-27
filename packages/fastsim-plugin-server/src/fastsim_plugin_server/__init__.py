@@ -1,6 +1,6 @@
 """Optional HTTP v1 transport for :class:`fastsim.FastSimApplication`."""
 
-__version__ = "0.8.4"
+__version__ = "0.8.5"
 
 from .application import create_http_app
 from .contract import (
@@ -17,6 +17,7 @@ from .contract import (
     normalize_browser_origin,
     normalize_trusted_host,
 )
+from .studio_auth import StudioGrantTrust
 
 __all__ = (
     "__version__",
@@ -30,6 +31,7 @@ __all__ = (
     "ParticleFluidFrame",
     "RgbFrame",
     "ServerSettings",
+    "StudioGrantTrust",
     "create_http_app",
     "normalize_browser_origin",
     "normalize_trusted_host",

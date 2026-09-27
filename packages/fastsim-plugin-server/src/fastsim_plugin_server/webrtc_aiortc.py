@@ -24,6 +24,7 @@ from aiortc.sdp import candidate_from_sdp, candidate_to_sdp
 from av import VideoFrame
 
 from .media_broker import BrokerFrame, CameraBrokerPool, CameraConsumer
+from .performance import PerformanceCollector
 from .realtime_protocol import MEDIA_SCHEMA
 from .webrtc_provider import CameraTrackRequest, IceServer, SignalSink
 
@@ -36,6 +37,7 @@ class _CameraVideoTrack(VideoStreamTrack):
         consumer: CameraConsumer,
         generation: int,
         metadata_channel: Any,
+        performance: PerformanceCollector | None = None,
     ) -> None:
         super().__init__()
         self.request = request
@@ -43,10 +45,15 @@ class _CameraVideoTrack(VideoStreamTrack):
         self._generation = generation
         self._metadata_channel = metadata_channel
         self._closed = False
+        self._performance = performance
 
     async def recv(self) -> VideoFrame:
         received = await self._consumer.receive(timeout=None)
-        frame = _video_frame(received, self.request)
+        if self._performance is not None and self._performance.active:
+            with self._performance.measure("video_frame_prepare"):
+                frame = _video_frame(received, self.request)
+        else:
+            frame = _video_frame(received, self.request)
         self._send_metadata(received, frame.width, frame.height)
         return frame
 
@@ -74,7 +81,13 @@ class _CameraVideoTrack(VideoStreamTrack):
         if source.sim_time_s is not None:
             value["sim_time_s"] = source.sim_time_s
         with suppress(Exception):
-            channel.send(json.dumps(value, allow_nan=False, separators=(",", ":")))
+            if self._performance is not None and self._performance.active:
+                with self._performance.measure("camera_metadata_serialize"):
+                    encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
+                with self._performance.measure("camera_metadata_send"):
+                    channel.send(encoded)
+            else:
+                channel.send(json.dumps(value, allow_nan=False, separators=(",", ":")))
 
 
 class AiortcPeer:
@@ -175,6 +188,7 @@ class AiortcPeer:
                     consumer=consumer,
                     generation=self._generation,
                     metadata_channel=metadata,
+                    performance=self._brokers.performance,
                 )
                 self._tracks.append(track)
                 sender = connection.addTrack(track)

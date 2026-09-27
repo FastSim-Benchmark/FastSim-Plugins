@@ -79,12 +79,15 @@ def _kinematic_frame(index: int) -> object:
 
 class FakeRenderStateApply:
     service_id = "fastsim.render-state.apply@1"
+    supports_render_quality = True
 
     def __init__(self) -> None:
         self.loads: list[tuple[object, float | None]] = []
+        self.quality_requests: list[dict] = []
 
-    async def load_async(self, frame: object, timeout: float | None = None) -> RenderStateApplyResult:
+    async def load_async(self, frame: object, timeout: float | None = None, **quality) -> RenderStateApplyResult:
         self.loads.append((frame, timeout))
+        self.quality_requests.append(quality)
         return RenderStateApplyResult(
             status=RenderStateApplyStatus.APPLIED,
             source_run_id=frame.run_id,
@@ -259,6 +262,12 @@ async def test_render_plugin_applies_states_as_fast_without_control(tmp_path: Pa
             "mode": "render",
             "source_fsr_sha256": binding.config["source"]["sha256"],
             "render_state_frames": 2,
+            "render_quality_requested": {"enable_global_illumination": True, "enable_ambient_occlusion": True},
+            "control_only": False,
+            "source_render_state_frames": 2,
+            "control_filtered_frames": 0,
+            "geometry_only_frames": 0,
+            "kept_render_state_frames": 2,
         },
     )
 

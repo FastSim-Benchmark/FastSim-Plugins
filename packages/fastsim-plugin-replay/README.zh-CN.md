@@ -154,6 +154,22 @@ session ID、generation、world dependency、observation reference、目标 enti
 其滚动活动窗口受 `execution.max_in_flight` 限制；窗口满时会先等待最旧命令终态。
 `timing.mode: as_fast_as_valid` 不等待源时间，但仍保留接受顺序。
 
+这个 `valid` 不代表筛掉无控制帧。0.2.19 新增可选
+`render.control_only: true`，默认 false 保持全部状态帧回放。开启后按
+generation/session/chunk 配对 `control.authored` 和 `control.results`，只保留
+真实 started_tick 到 finished_tick 闭区间内的源帧，含控制器自身收敛，剔除规划等待、
+控制完成后的目标保持和 Mission 场景稳定等待。先筛索引再解码，保留原始 tick、时间、
+记录标识；prepared/completed 事件报告源帧数、过滤帧数、纯几何帧数、保留帧数。
+
+为机器人添加相机挂载所需公开 link 时，可显式配置
+`render.component_overrides: [{source_sha256: <旧清单哈希>, target_sha256: <新清单哈希>}]`。
+这两个值必须取源 FSR run manifest 和目标编译 Plan/run manifest 中的
+`components[].manifest_sha256`（Core 规范化内容哈希），不能填 registry index
+使用的 YAML 文件字节 SHA-256。
+默认空，最多一对，只适用于 render。机器人资源、其他物理组件、后端、seed、物理/控制
+频率及控制目标仍需一致。调用方另外审计机器人只新增公开 link：旧录制清单不含完整实体
+params/scale/semantics，因此此受限例外不声称完整仿真等价，也不能用于 resimulate。
+
 取消请求、逐 chunk cancel ticket、心跳停止和 session close 共享同一个
 `execution.chunk_timeout_s` 绝对 teardown deadline。close 或 completion 失败时不会提前置成功 flag，
 对应句柄会保留，使幂等 `stop`/`close` 重试可以完成清理。
@@ -209,3 +225,18 @@ Python 3.11/3.12 Wheel 内容与无仿真 SDK 的隔离安装、
 作者：Hofee <lexhofee@gmail.com>
 
 仓库许可证确定前，本包暂用 `LicenseRef-Pending`。
+
+
+## 回放时合入保留区间的源数据
+
+正式配置同时设置 Replay `render.source_data: retained_frames` 和 Record
+`replay_source_data: true`（Replay >=0.2.21，Record >=0.3.15）。与
+`render.control_only: true` 配合，只合入被选中源帧单元
+`[该帧tick, 下一源render帧tick)` 内真实记录；被过滤区间不回填。
+相邻单元在 `manifest.source_data.segments` 中合为连续区间，导出必须在每个
+区间边界拆episode，不跨空洞延用动作、状态或相机。保留原stream名称、schema、
+payload及其中run/plan身份；容器序号重新连续编号，原身份写入
+`attributes.replay_source`。相机使用成功apply回执对齐源generation/tick/time。
+缺失EE或action不会被合成；跨边界控制证据仅作为明确非时序context资产保存。
+源及目标manifest/footer与frame_map均保存在资产中。Record只上传最终合并FSR。
+完整字段、边界与限制见英文README对应章节。

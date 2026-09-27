@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from .studio_auth import StudioGrantTrust
+
 JsonScalar = str | int | float | bool | None
 JsonValue = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 _BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/\-]+={0,}\Z", flags=re.ASCII)
@@ -224,6 +226,18 @@ class LaunchMaterial:
     run_output_root: Path | None = field(default=None, repr=False)
     output_policy: object | None = field(default=None, repr=False)
     planning_reads_enabled: bool | None = None
+    launch_profile: str | None = None
+    asset_project_path: Path | None = None
+    assets_report: dict[str, object] | None = None
+    result_service_url: str | None = None
+    result_library: str | None = None
+    results_prefix: str = ""
+    data_job_id: str | None = None
+    data_job_token: str | None = field(default=None, repr=False)
+    result_upload: object | None = field(default=None, repr=False)
+    bound_config_path: Path | None = field(default=None, repr=False)
+    model_services: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+    model_credentials: object | None = field(default=None, repr=False)
 
 
 RunApplicationFactory = Callable[[LaunchMaterial], FastSimApplicationProtocol]
@@ -276,6 +290,7 @@ class ServerSettings:
     host: str = "127.0.0.1"
     port: int = 8000
     bearer_token: str | None = None
+    allow_private_http: bool = False
     browser_origins: tuple[str, ...] = ()
     max_body_bytes: int = 4 * 1024 * 1024
     max_buffered_body_bytes: int = 32 * 1024 * 1024
@@ -306,6 +321,7 @@ class ServerSettings:
     realtime_heartbeat_ack_timeout_s: float = 10.0
     realtime_heartbeat_miss_limit: int = 2
     trusted_hosts: tuple[str, ...] = ()
+    studio_grant_trust: StudioGrantTrust | None = None
     run_output_session: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -341,8 +357,14 @@ class ServerSettings:
             raise TypeError("manage_application must be boolean")
         if self.planning_reads_enabled is not None and type(self.planning_reads_enabled) is not bool:
             raise TypeError("planning_reads_enabled must be boolean or None")
+        if type(self.allow_private_http) is not bool:
+            raise TypeError("allow_private_http must be boolean")
+        if self.allow_private_http and not is_private_http_host(self.host):
+            raise ValueError("allow_private_http requires a concrete loopback or private IP bind")
         if self.bearer_token is not None:
             _validate_bearer_token(self.bearer_token)
+        if self.studio_grant_trust is not None and type(self.studio_grant_trust) is not StudioGrantTrust:
+            raise TypeError("studio_grant_trust must be a StudioGrantTrust or None")
         if type(self.browser_origins) is not tuple:
             raise TypeError("browser_origins must be a tuple")
         if len(self.browser_origins) > 64:
@@ -425,8 +447,8 @@ class ServerSettings:
             or not 1 <= self.realtime_heartbeat_miss_limit <= 10
         ):
             raise ValueError("realtime_heartbeat_miss_limit must be between 1 and 10")
-        if not is_loopback_host(self.host) and self.bearer_token is None:
-            raise ValueError("a non-loopback bind requires a bearer token")
+        if not is_loopback_host(self.host) and self.bearer_token is None and self.studio_grant_trust is None:
+            raise ValueError("a non-loopback bind requires a bearer token or pinned Studio grant trust")
 
 
 def is_loopback_host(host: str) -> bool:
@@ -437,6 +459,24 @@ def is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def is_private_http_host(host: str) -> bool:
+    """Allow only literal loopback, RFC 1918 or IPv6 ULA addresses for HTTP.
+
+    Do not resolve hostnames or use is_private (which includes reserved ranges).
+    This is a transport policy, not an authentication exemption.
+    """
+    if is_loopback_host(host):
+        return True
+    try:
+        address = ipaddress.ip_address(host.strip().strip("[]"))
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv4Address):
+        return any(address in ipaddress.ip_network(network) for network in
+                   ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    return address in ipaddress.ip_network("fc00::/7")
 
 
 def normalize_browser_origin(value: str) -> str:
@@ -469,8 +509,8 @@ def normalize_browser_origin(value: str) -> str:
     if parsed.path or parsed.query or parsed.fragment:
         raise ValueError("browser origin must not contain a path, query, or fragment")
     host = _normalize_origin_host(parsed.hostname)
-    if scheme == "http" and not is_loopback_host(host):
-        raise ValueError("non-loopback browser origins must use https")
+    if scheme == "http" and not is_private_http_host(host):
+        raise ValueError("public browser origins must use https")
     effective_port = port if port is not None else (443 if scheme == "https" else 80)
     if not 1 <= effective_port <= 65535:
         raise ValueError("browser origin port must be between 1 and 65535")

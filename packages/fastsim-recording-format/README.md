@@ -147,3 +147,24 @@ Author: Hofee <lexhofee@gmail.com>
 
 The package currently uses `LicenseRef-Pending` until the repository license is
 finalized.
+
+### Bounded recorder finalization evidence
+
+`fastsim_recording_format.finalization.read_finalization(port)` returns `file_size`,
+`footer`, and `footer_identity` (SHA-256 of the footer frame). It reads only the header,
+fixed trailer, and footer bounded by `FSRLimits.max_footer_bytes`; it never reads
+the index or records. It checks footer schema, ranges, and trailer digest. This is
+writer finalization evidence, not independent validation of recording contents.
+Use `FSRReader` when full inspection is explicitly required.
+
+### Fast opening of admitted finalized recordings
+
+`FSRReader(port, validation="finalized")` reads bounded footer/index evidence and
+stream/schema/asset declarations without scanning record metadata or payloads.
+Use it for immutable recordings already admitted by the hosting service. Its
+`validation_scope` is `"finalized"`; it does not certify full content integrity.
+Index/frame allocation bounds and the index digest are checked. Record and asset
+reads retain the existing on-demand checks and integrity-profile behavior. Seek,
+stream inventories and typed readers retain the same API. `file_sha256` still
+explicitly requests a full-file hash and should not be used to open a preview.
+The default `validation="full"` preserves independent full-container validation.

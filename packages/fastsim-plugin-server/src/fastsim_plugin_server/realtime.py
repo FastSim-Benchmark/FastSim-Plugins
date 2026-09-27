@@ -19,6 +19,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from .contract import ServerSettings
 from .media import MediaSelection
 from .media_broker import CameraBrokerPool
+from .performance import PerformanceCollector
 from .realtime_protocol import (
     MEDIA_SCHEMA,
     REALTIME_SCHEMA,
@@ -30,6 +31,7 @@ from .realtime_protocol import (
     json_patch,
     request_id,
 )
+from .studio_auth import StudioGrantBinding, reject_relay_candidate, reject_relay_sdp
 from .tickets import RealtimeTicketStore, TicketError
 from .webrtc_provider import CameraTrackRequest, WebRtcPeer, portable_aiortc_provider
 
@@ -123,7 +125,8 @@ class _SlowClient(RuntimeError):
 
 
 class _SessionQueue:
-    def __init__(self) -> None:
+    def __init__(self, performance: PerformanceCollector | None = None) -> None:
+        self.performance = performance
         self._reliable: deque[tuple[str, int]] = deque()
         self._latest: dict[str, tuple[str, int]] = {}
         self._bytes = 0
@@ -134,7 +137,11 @@ class _SessionQueue:
         self.coalesced = 0
 
     async def put(self, message: Mapping[str, object], *, reliable: bool, key: str | None = None) -> None:
-        encoded = encode_message(message)
+        if self.performance is not None and self.performance.active:
+            with self.performance.measure("realtime_serialize"):
+                encoded = encode_message(message)
+        else:
+            encoded = encode_message(message)
         size = len(encoded.encode("utf-8"))
         async with self._condition:
             if self._closed:
@@ -194,7 +201,9 @@ class RealtimeHub:
         broker_pool: CameraBrokerPool,
         channel_activate: ChannelDemandSource | None = None,
         channel_deactivate: ChannelDemandSource | None = None,
+        performance: PerformanceCollector | None = None,
     ) -> None:
+        self.performance = performance
         self.settings = settings
         self.media = media
         self.tickets = RealtimeTicketStore(capacity=settings.max_realtime_tickets)
@@ -545,7 +554,15 @@ class RealtimeHub:
         return published
 
     async def _publish_sample_value(self, stream: str, sample: Sample) -> bool:
-        canonical = json.dumps(sample.value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+        if self.performance is not None and self.performance.active:
+            with self.performance.measure("realtime_serialize"):
+                canonical = json.dumps(
+                    sample.value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"),
+                )
+        else:
+            canonical = json.dumps(
+                sample.value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"),
+            )
         state = self._stream_states[stream]
         if (
             canonical == state.canonical
@@ -682,7 +699,11 @@ class RealtimeHub:
     def _retain(self, stream: str, message: dict[str, object]) -> None:
         if stream in HISTORY_FREE_STREAMS:
             return
-        encoded = encode_message(message)
+        if self.performance is not None and self.performance.active:
+            with self.performance.measure("realtime_serialize"):
+                encoded = encode_message(message)
+        else:
+            encoded = encode_message(message)
         size = len(encoded.encode("utf-8"))
         sequence = message["sequence"]
         if type(sequence) is not int:
@@ -779,7 +800,7 @@ class _RealtimeSession:
         self.websocket = websocket
         self.origin = origin
         self.session_id = uuid.uuid4().hex
-        self.queue = _SessionQueue()
+        self.queue = _SessionQueue(hub.performance)
         self.subscriptions: dict[str, _Subscription] = {}
         self.resume_cursors: dict[str, int] = {}
         self._open_requests: dict[str, tuple[str, dict[str, object]]] = {}
@@ -790,6 +811,7 @@ class _RealtimeSession:
         self._media_peer: WebRtcPeer | None = None
         self._media_generation = 0
         self._media_codecs: tuple[str, ...] = ()
+        self._studio_binding: StudioGrantBinding | None = None
 
     async def run(self) -> None:
         await self.websocket.accept(subprotocol=WEBSOCKET_SUBPROTOCOL)
@@ -824,6 +846,9 @@ class _RealtimeSession:
         except ProtocolError:
             await self.websocket.close(code=4400, reason="malformed session.open")
             return
+        self._studio_binding = principal.studio_binding
+        if self._studio_binding is not None:
+            self._studio_binding.references += 1
         generation, _ = self.hub._generation_source()
         changed_epoch = self._resume_epoch(message.get("resume")) not in {None, self.hub.server_epoch}
         if self.resume_cursors:
@@ -860,11 +885,27 @@ class _RealtimeSession:
         sender = asyncio.create_task(self._sender(), name=f"fastsim-realtime:sender:{self.session_id}")
         heartbeat = asyncio.create_task(self._heartbeat(), name=f"fastsim-realtime:heartbeat:{self.session_id}")
         self._tasks.update((sender, heartbeat))
+        expiry = None
+        if self._studio_binding is not None:
+            expiry = asyncio.create_task(self._authorization_expiry(), name=f"fastsim-realtime:auth:{self.session_id}")
+            self._tasks.add(expiry)
         try:
             await self._receiver()
         finally:
             sender.cancel()
             heartbeat.cancel()
+            if expiry is not None:
+                expiry.cancel()
+
+    async def _authorization_expiry(self) -> None:
+        binding = self._studio_binding
+        if binding is None:
+            return
+        await binding.wait_expired()
+        # Stop video before waiting on a possibly backpressured socket close.
+        await self.close_media()
+        await self.websocket.close(code=4401, reason="Studio authorization expired")
+        await self.close()
 
     async def enqueue(
         self,
@@ -873,6 +914,9 @@ class _RealtimeSession:
         reliable: bool,
         key: str | None = None,
     ) -> None:
+        if self._studio_binding is not None and self._studio_binding.expired:
+            await self.close()
+            return
         try:
             await self.queue.put(message, reliable=reliable, key=key)
         except _SlowClient:
@@ -894,6 +938,9 @@ class _RealtimeSession:
         for subscription_id in tuple(self.subscriptions):
             await self.hub.close_subscription(self, subscription_id)
         await self.close_media()
+        if self._studio_binding is not None:
+            self._studio_binding.references -= 1
+            self._studio_binding = None
         for task in tuple(self._tasks):
             if task is not asyncio.current_task():
                 task.cancel()
@@ -925,6 +972,9 @@ class _RealtimeSession:
                 )
 
     async def _dispatch(self, message: Mapping[str, object]) -> None:
+        if self._studio_binding is not None and self._studio_binding.expired:
+            await self.close()
+            return
         schema = message.get("schema")
         message_type = message.get("type")
         if schema == MEDIA_SCHEMA:
@@ -1048,6 +1098,8 @@ class _RealtimeSession:
             if type(revision) is not int:
                 raise ProtocolError("media_negotiation_failed", "answer revision is required")
             try:
+                if self._studio_binding is not None:
+                    reject_relay_sdp(sdp)
                 await peer.answer(
                     peer_id=str(message.get("peer_id")),
                     revision=revision,
@@ -1061,6 +1113,11 @@ class _RealtimeSession:
             if type(revision) is not int:
                 return
             try:
+                candidate = message.get("candidate")
+                if self._studio_binding is not None and type(candidate) is dict:
+                    raw_candidate = candidate.get("candidate")
+                    if type(raw_candidate) is str:
+                        reject_relay_candidate(raw_candidate)
                 await peer.ice(
                     peer_id=str(message.get("peer_id")),
                     revision=revision,
@@ -1089,7 +1146,16 @@ class _RealtimeSession:
     async def _sender(self) -> None:
         while not self._closed:
             encoded = await self.queue.get()
-            await self.websocket.send_text(encoded)
+            if self._closed:
+                return
+            if self._studio_binding is not None and self._studio_binding.expired:
+                await self.close()
+                return
+            if self.hub.performance is not None and self.hub.performance.active:
+                with self.hub.performance.measure("realtime_send"):
+                    await self.websocket.send_text(encoded)
+            else:
+                await self.websocket.send_text(encoded)
             self.hub.messages += 1
             self.hub.bytes += len(encoded.encode("utf-8"))
 

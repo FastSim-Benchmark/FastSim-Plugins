@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import sys
 import time
 import tomllib
@@ -43,10 +44,16 @@ def test_missing_extra_fails_webrtc_with_exact_hint_and_auto_explains(monkeypatc
 
 
 def test_base_package_import_does_not_eagerly_import_aiortc_or_av() -> None:
-    # This test is meaningful at collection time: the public base package and
-    # contract modules do not load optional codec modules. The installed
-    # WebRTC tests below import them only on explicit media use.
-    assert "fastsim_plugin_server.webrtc_aiortc" not in sys.modules
+    # Isolate the cold import from other tests' intentional media/observer use.
+    result = subprocess.run(
+        [sys.executable, "-c", (
+            "import sys; import fastsim_plugin_server; "
+            "assert 'fastsim_plugin_server.webrtc_aiortc' not in sys.modules; "
+            "assert 'fastsim_plugin_server.encode_observer' not in sys.modules"
+        )],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_aiortc_offer_has_multiple_tracks_strict_fields_and_software_capability() -> None:
@@ -216,6 +223,7 @@ def test_unexpected_media_provider_failure_is_a_safe_protocol_error(
 class _SyntheticSubscription:
     def __init__(self, *, rate: float, generation: int, entity_id: str) -> None:
         self.rate = rate
+        self.run_id = "demo"
         self.generation = generation
         self.entity_id = entity_id
         self.tick = 0
@@ -231,6 +239,7 @@ class _SyntheticSubscription:
             height=1,
             generation=self.generation,
             tick=self.tick,
+            run_id=self.run_id,
             entity_id=self.entity_id,
         )
 
@@ -300,3 +309,52 @@ async def test_broker_renegotiates_10hz_and_30hz_and_gates_slow_consumer() -> No
     await slow.close()
     await pool.close()
     assert all(subscription.closed for subscription in application.subscriptions)
+
+
+@pytest.mark.asyncio
+async def test_real_aiortc_reconfigures_two_one_two_cameras_during_source_cleanup() -> None:
+    pytest.importorskip("aiortc")
+    pytest.importorskip("av")
+    from fastsim_plugin_server.webrtc_aiortc import AiortcSoftwareProvider
+    from fastsim_plugin_server.webrtc_provider import CameraTrackRequest
+
+    cleanup_allowed = asyncio.Event()
+
+    class ClosingSubscription(_SyntheticSubscription):
+        async def close(self) -> None:
+            await cleanup_allowed.wait()
+            await super().close()
+
+    class Application(_SyntheticApplication):
+        async def subscribe_camera_rgb(self, entity_id: str, **options: object) -> ClosingSubscription:
+            source = ClosingSubscription(rate=30, generation=1, entity_id=entity_id)
+            self.subscriptions.append(source)
+            return source
+
+    application = Application()
+
+    async def unused(entity_id: str, timeout: float | None) -> RgbFrame:
+        raise AssertionError((entity_id, timeout))
+
+    async def signal(value: object) -> None:
+        return None
+
+    pool = CameraBrokerPool(
+        application_getter=lambda: application, one_shot_reader=unused, normalizer=lambda value: value,
+    )
+    peer = AiortcSoftwareProvider().create_peer(generation=3, brokers=pool, signal_sink=signal)
+    cameras = [CameraTrackRequest(entity, 30, 640, 480, 1000) for entity in ("sensors.front", "sensors.overview")]
+    try:
+        for revision, selected in enumerate((cameras, cameras[:1], cameras), start=1):
+            offer = await asyncio.wait_for(
+                peer.offer(request_id=f"selection-{revision}", cameras=selected, preferred_codecs=()), timeout=3,
+            )
+            assert offer["revision"] == revision
+            assert len(offer["tracks"]) == len(selected)
+            for track in peer._tracks:
+                frame = await asyncio.wait_for(track.recv(), timeout=1)
+                assert frame.width > 0 and frame.height > 0
+    finally:
+        cleanup_allowed.set()
+        await peer.close()
+        await pool.close()

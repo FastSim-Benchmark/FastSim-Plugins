@@ -15,7 +15,7 @@ recording cost only when `plugin://fastsim/record` is selected.
 
 ## Status
 
-Version `0.3.13` aligns Record with FastSim Core `>=0.1.0a36,<0.2` and
+Version `0.3.13` aligns Record with FastSim Core `>=0.1.0a43,<0.2` and
 `fastsim-recording-format[images]==0.3.3`. It adds optional scene-geometry capture while
 keeping that path disabled by default. Its component schema matches the current
 prepare contract: mandatory global sources, incomplete preservation, and the empty
@@ -85,7 +85,7 @@ Python 3.11 and 3.12 are supported. Install the matching Core and format package
 before the plugin:
 
 ```bash
-python -m pip install "fastsim>=0.1.0a36,<0.2" \
+python -m pip install "fastsim>=0.1.0a43,<0.2" \
   "fastsim-recording-format[images]==0.3.3" \
   "fastsim-plugin-record==0.3.13"
 ```
@@ -184,9 +184,9 @@ plugins:
         geometry: {enabled: true, rate_hz: 30}
 ```
 
-Record reads the initial catalog, resources and poses through `scene.geometry@2`.
-In the development shared-capture path, it supplies the dynamic geometry IDs and
-rate to `render.state.capture`; the writer never queries live planning state.
+Record reads the initial geometry catalog, resources and poses through `scene.geometry@2`.
+Dynamic geometry IDs and their sampling rate are passed to Core `render.state.capture`.
+The recording worker consumes those immutable same-commit poses without querying live planning state.
 Visual geometry is preferred;
 collision or planning geometry is used only when the backend exposes no visual
 catalog. Mesh resources are deduplicated, split into bounded chunks and stored once.
@@ -209,12 +209,9 @@ Valid recorded resets must still satisfy the existing FSR generation/clock contr
 
 The existing `render.state` payload carries only freshly selected portions:
 geometry-only records have empty render entity lists, and render-only records omit
-geometry transforms. Geometry uses the same committed tick, timestamp and generation
-as the source render frame. Its FSR `transform_revision` is the source capture
-sequence, independent of planning-publication revisions. Missing due geometry fails
-recording rather than substituting a later scene query. This unpublished path requires
-the corresponding Core shared-capture API; coordinate its minimum Core release version
-before distributing the plugin. If neither channel is due, the required `render.state.cadence` stream
+geometry transforms. Geometry shares the source render frame’s tick, time and generation;
+its transform revision is the capture sequence, independent of planning revisions.
+Missing due geometry fails the recording; it never substitutes a later scene query. If neither channel is due, the required `render.state.cadence` stream
 records a small `fastsim-render-state-cadence/1` portable JSON item with
 `reason: not_due` and the original callback identity/time. This preserves global
 sequence and terminal-cut accounting without claiming a new sample or data loss.
@@ -372,7 +369,7 @@ The intended output transaction is:
 ```text
 open write lease -> write/flush/close -> seal
   -> open exact opaque readback lease
-  -> structural FSRReader validation; payload bytes are seek-skipped
+  -> bounded header/trailer/footer readback, compared with writer counters (structural default)
   -> close readback lease
   -> confirm_validation(exact_lease, immutable_receipt)
   -> commit
@@ -380,7 +377,11 @@ open write lease -> write/flush/close -> seal
 
 The validation receipt identifies the validator schema/profile, validated byte count,
 policy integrity, optional content SHA-256, FSR footer identity, and completion identity.
-The default structural receipt has no content digest. Explicit fast/strong modes compute
+The default `writer-finalization-footer` structural receipt has no content digest and does not
+rescan the index or records. The writer checks sequences and updates counts while writing;
+a bounded readback verifies the finalized footer and its digest against those counts.
+`completion.recorder_finalization` carries the writer evidence and the Mission completion
+receipt captured from the lifecycle stream. This is not an independent content integrity scan. Explicit fast/strong modes compute
 one lazy full-file digest after sealing and can commit only under Core's SHA-256 output
 policy. Commit is never
 attempted after corruption, an unexplained global sequence hole, a missing terminal
@@ -457,3 +458,106 @@ Author: Hofee <lexhofee@gmail.com>
 
 The package currently uses `LicenseRef-Pending` until the repository license is
 finalized.
+
+
+## Retained source data in rendered recordings
+
+Enable this pair explicitly in the Run configuration:
+
+```yaml
+plugins:
+  replay:
+    use: plugin://fastsim/replay@0.2.21
+    config:
+      mode: render
+      render:
+        control_only: true
+        source_data: retained_frames
+  record:
+    use: plugin://fastsim/record@0.3.16
+    config:
+      replay_source_data: true
+```
+
+These are overrides on component defaults; retain the source URI/SHA, camera
+selection, and other required Run settings. `source_data: none` and
+`replay_source_data: false` preserve the previous behavior. Record requires camera
+and event capture. Configuration mismatches fail before producers start.
+
+`control_only` selects rendered frames. `source_data: retained_frames` copies
+original data only within their source frame cells: `[source frame tick, next
+source render-frame tick)`, separately for each original generation. Adjacent
+selected cells become one half-open `manifest.source_data.segments` interval.
+Records of faster or slower streams retain their actual ticks and payloads; there
+is no interpolation, EE synthesis, action reconstruction, or nearest-neighbor
+backfill. Unselected cells remain deleted. Consumers must split episodes at every
+segment boundary and must not carry camera/action/state values across a gap.
+
+The original canonical stream IDs, schema definitions, payload bytes, native
+payload run/plan identities, and record attributes are retained. The derived FSR
+has new contiguous global and per-stream container sequences; each copied
+record's `attributes.replay_source` preserves its original envelope identity.
+New camera records use the successful apply receipt's source generation/tick/time,
+not the replay wall-clock or dense target tick. Every required RGB stream must contain exactly one image per applied frame.
+Intrinsics are static/change-driven calibration declarations: their actual payload
+and digest are preserved at the first selected reference, with original declaration
+clock in provenance. Other camera metadata is not assumed to be emitted each tick. Name collisions fail explicitly.
+
+The manifest keeps source observation/control-target semantics and appends new
+camera observations. Its run ID identifies the derived output transaction.
+`replay.source_manifest`, `replay.source_footer`, `replay.target_manifest`,
+`replay.target_footer`, and `replay.frame_map` assets preserve both provenance
+chains and the exact source-to-target frame mappings. Cross-boundary control
+chunk evidence may be retained in `replay.control_context.*` assets marked
+`temporal: false`; it is not reinserted as training records. Missing source fields
+remain missing. A retained original gap without per-item clocks fails explicitly.
+The filtered artifact is not declared command-replayable.
+
+Record performs the merge inside its existing output transaction on the writer
+thread: camera output is temporarily spooled, source indices select retained
+records, selected payloads are copied unchanged, and only the final derived FSR
+is committed/uploaded. Ordinary Record jobs keep the direct streaming path.
+
+Record 0.3.16 reads only bounded footer/index/declarations for already admitted
+source and writer-owned spool inputs, then copies selected payloads once. It does
+not rerun full FSRReader validation during merge. Finalization failures are logged
+with exception type, message, stop stage and worker failure stage.
+
+
+### Compact retained-frame timeline
+
+Use Replay `plugin://fastsim/replay@0.2.22` and Record
+`plugin://fastsim/record@0.3.17`, with the existing camera/source configuration:
+
+```yaml
+# Replay config
+mode: render
+render:
+  control_only: true
+  source_data: retained_frames
+  timeline: compact
+# Record config separately: replay_source_data: true
+```
+
+`render.timeline` defaults to `source`. `compact` requires `retained_frames` and a
+finite positive source physics rate. All output record envelopes share generation
+1 and a zero-based tick/time axis. Each retained source cell keeps its internal
+tick offsets; removed cells consume no output time. Original payload bytes,
+including embedded clocks and command evidence, are unchanged and remain source
+clock data, never newly executed commands. Original envelope identities remain in
+`attributes.replay_source`.
+
+`manifest.source_data.source_segments` describes source intervals; `segments`
+describes output intervals, preserving separate episode boundaries even when
+intervals touch. `timeline: compact` and `payload_clock: source` declare the two
+clock domains. `replay.frame_map` includes output_generation/output_tick/
+output_sim_time_s alongside the original receipt fields. Consumers must join
+observations, actions and cameras using output record envelopes, not payload
+clocks, and must not create transitions across segment boundaries. The exclusive
+duration is the total retained ticks divided by physics_hz; the last sampled
+record timestamp can be one physics tick earlier.
+
+The derived FSR remains non-command-replayable. Re-render it with
+`control_only: false`; re-filtering compact data using unchanged source result
+clocks is explicitly rejected. Static calibration declarations remain tied to the
+first retained output RGB frame referencing their real digest.

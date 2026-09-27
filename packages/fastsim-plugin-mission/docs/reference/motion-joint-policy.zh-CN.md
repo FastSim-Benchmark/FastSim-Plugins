@@ -102,3 +102,23 @@ cuRobo 的数值 `motion` profile 可声明 `held_position_tolerances`，以稀�
 被拒绝；需要运动时应使用没有该容差的独立 profile。例如
 `held_position_tolerances: {finger_slide: 0.00005}` 仅允许该已锁定滑块最多
 50 微米的实测限位超出量。
+
+
+### 导航与移动操作的 yaw 硬限位
+
+导航请求将采集到的底盘 yaw 物理限位平移到世界朝向分支，平移量为
+`world_start_yaw - current_raw_yaw`，经 `NavigationPlanRequest.yaw_bounds`
+传给原生 `PlanRequest.yaw_bounds`。目标朝向仍允许整圈等价；单侧限位用无穷端点，
+无限位时省略区间。连续轨迹必须从实测原始关节值开始并始终位于物理区间内，
+不能通过逐点取模制造不连续指令。提交前仍保留独立的物理限位检查。
+
+该能力需要重新构建支持 `yaw_bounds` 的 FastSim-Navigation 绑定；旧绑定明确拒绝
+有界请求，不做静默降级。无需新增动作配置，不修改机器人构造限位或碰撞检查。
+有界路线保留解析直线、圆弧和旋转段，暂不使用尚未证明内部 yaw 极值安全的
+可选 Bezier 平滑。
+
+移动操作将物理 yaw 上下限减去实测底盘朝向锚点，通过
+`MotionConfiguration.position_bounds` 传入局部求解坐标系。这些可选 SI 区间
+只能收窄构造限位，空映射恢复默认范围；显式区间也约束实测保持值。
+cuRobo 更新已有规划器，不支持此能力的适配器拒绝非空区间。Mission 在提交前
+检查映射回物理坐标的每个轨迹点，不逐点环绕角度。

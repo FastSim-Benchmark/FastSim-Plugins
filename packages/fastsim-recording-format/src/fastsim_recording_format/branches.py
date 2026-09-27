@@ -114,6 +114,13 @@ def resolve_terminal_branch(reader: FSRReader) -> FSRTerminalBranch:
     typed = FSRTypedReader.from_validated_reader(reader)
     lifecycle = []
     for ref in reader.iter_records(_LIFECYCLE_STREAM_ID):
+        if reader.validation_scope == "finalized":
+            # Record publishes the exact lifecycle kind in the envelope. Read
+            # payloads only for checkpoint events; legacy missing tags fall back.
+            attributes = reader.read_metadata(ref).get("attributes", {})
+            event_kind = attributes.get("event_kind")
+            if isinstance(event_kind, str) and event_kind not in {_CREATED, _RESTORED}:
+                continue
         decoded = typed.read(ref).decoded
         if not isinstance(decoded, Mapping) or decoded.get("event_kind") not in {_CREATED, _RESTORED}:
             continue

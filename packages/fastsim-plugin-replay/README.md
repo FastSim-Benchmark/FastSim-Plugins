@@ -231,6 +231,31 @@ earlier one. Its rolling active window is bounded by `execution.max_in_flight`; 
 window waits for its oldest terminal result before admitting another command.
 `timing.mode: as_fast_as_valid` removes source-time waiting while retaining admission order.
 
+In render mode this timing setting does **not** select control-active frames.
+Replay 0.2.19 adds opt-in `render.control_only: true` (default `false`). It pairs
+`control.authored` with `control.results` by generation/session/chunk and keeps
+source render-state ticks within actual started/finished execution intervals,
+including controller convergence. It drops planning waits, post-result target
+holding, and Mission settling. Render indexes are filtered before payload decode;
+original ticks, simulation times and record identities remain unchanged. Missing
+terminal results are reported explicitly rather than guessed. Prepared/completed
+events report `source_render_state_frames`, `control_filtered_frames`,
+`geometry_only_frames`, and `kept_render_state_frames`.
+
+For an audited camera-only robot manifest change, render mode also accepts
+`render.component_overrides: [{source_sha256: <old-manifest>, target_sha256:
+<new-manifest>}]` (default empty; maximum one pair).
+These are the normalized `components[].manifest_sha256` values from the source
+FSR run manifest and target compiled plan/run manifest. They are **not** SHA-256
+hashes of the YAML file bytes used in registry indexes.
+Physics/control rates, seed, backend, control targets, physical component identities and robot resource fields
+must match. Sensors and plugin selections may differ; the approved robot's manifest
+hash/version may change. Operators must separately audit that only public link
+aliases were added: old FSR manifests do not contain all entity params/scale/semantics.
+This explicit render exception is not a claim of full simulation equivalence and
+is forbidden in resimulate mode. `render.state.apply` still enforces entity/joint
+topology during playback.
+
 Cancellation, per-chunk cancellation tickets, heartbeat shutdown, and session close
 share one absolute `execution.chunk_timeout_s` teardown deadline. A failed close or
 completion request keeps its handle and success flag unset so an idempotent `stop` or
@@ -299,3 +324,130 @@ Author: Hofee <lexhofee@gmail.com>
 
 The package currently uses `LicenseRef-Pending` until the repository license is
 finalized.
+
+
+## Retained source data in rendered recordings
+
+Enable this pair explicitly in the Run configuration:
+
+```yaml
+plugins:
+  replay:
+    use: plugin://fastsim/replay@0.2.21
+    config:
+      mode: render
+      render:
+        control_only: true
+        source_data: retained_frames
+  record:
+    use: plugin://fastsim/record@0.3.15
+    config:
+      replay_source_data: true
+```
+
+These are overrides on component defaults; retain the source URI/SHA, camera
+selection, and other required Run settings. `source_data: none` and
+`replay_source_data: false` preserve the previous behavior. Record requires camera
+and event capture. Configuration mismatches fail before producers start.
+
+`control_only` selects rendered frames. `source_data: retained_frames` copies
+original data only within their source frame cells: `[source frame tick, next
+source render-frame tick)`, separately for each original generation. Adjacent
+selected cells become one half-open `manifest.source_data.segments` interval.
+Records of faster or slower streams retain their actual ticks and payloads; there
+is no interpolation, EE synthesis, action reconstruction, or nearest-neighbor
+backfill. Unselected cells remain deleted. Consumers must split episodes at every
+segment boundary and must not carry camera/action/state values across a gap.
+
+The original canonical stream IDs, schema definitions, payload bytes, native
+payload run/plan identities, and record attributes are retained. The derived FSR
+has new contiguous global and per-stream container sequences; each copied
+record's `attributes.replay_source` preserves its original envelope identity.
+New camera records use the successful apply receipt's source generation/tick/time,
+not the replay wall-clock or dense target tick. Every required camera stream must
+contain exactly one record per applied frame. Name collisions fail explicitly.
+
+The manifest keeps source observation/control-target semantics and appends new
+camera observations. Its run ID identifies the derived output transaction.
+`replay.source_manifest`, `replay.source_footer`, `replay.target_manifest`,
+`replay.target_footer`, and `replay.frame_map` assets preserve both provenance
+chains and the exact source-to-target frame mappings. Cross-boundary control
+chunk evidence may be retained in `replay.control_context.*` assets marked
+`temporal: false`; it is not reinserted as training records. Missing source fields
+remain missing. A retained original gap without per-item clocks fails explicitly.
+The filtered artifact is not declared command-replayable.
+
+Record performs the merge inside its existing output transaction on the writer
+thread: camera output is temporarily spooled, source indices select retained
+records, selected payloads are copied unchanged, and only the final derived FSR
+is committed/uploaded. Ordinary Record jobs keep the direct streaming path.
+
+
+### Compact retained-frame timeline
+
+Use Replay `plugin://fastsim/replay@0.2.22` and Record
+`plugin://fastsim/record@0.3.17`, with the existing camera/source configuration:
+
+```yaml
+# Replay config
+mode: render
+render:
+  control_only: true
+  source_data: retained_frames
+  timeline: compact
+# Record config separately: replay_source_data: true
+```
+
+`render.timeline` defaults to `source`. `compact` requires `retained_frames` and a
+finite positive source physics rate. All output record envelopes share generation
+1 and a zero-based tick/time axis. Each retained source cell keeps its internal
+tick offsets; removed cells consume no output time. Original payload bytes,
+including embedded clocks and command evidence, are unchanged and remain source
+clock data, never newly executed commands. Original envelope identities remain in
+`attributes.replay_source`.
+
+`manifest.source_data.source_segments` describes source intervals; `segments`
+describes output intervals, preserving separate episode boundaries even when
+intervals touch. `timeline: compact` and `payload_clock: source` declare the two
+clock domains. `replay.frame_map` includes output_generation/output_tick/
+output_sim_time_s alongside the original receipt fields. Consumers must join
+observations, actions and cameras using output record envelopes, not payload
+clocks, and must not create transitions across segment boundaries. The exclusive
+duration is the total retained ticks divided by physics_hz; the last sampled
+record timestamp can be one physics tick earlier.
+
+The derived FSR remains non-command-replayable. Re-render it with
+`control_only: false`; re-filtering compact data using unchanged source result
+clocks is explicitly rejected. Static calibration declarations remain tied to the
+first retained output RGB frame referencing their real digest.
+
+### Replay render quality (0.2.23)
+
+The two quality flags are independent booleans and default to `true`, including
+when omitted from the Run configuration:
+
+```yaml
+plugins:
+  replay:
+    use: plugin://fastsim/replay@0.2.23
+    config:
+      mode: render
+      render:
+        enable_global_illumination: true
+        enable_ambient_occlusion: true
+```
+
+Set either flag to `false` to disable that effect. These settings do not change
+control-only selection, retained-source composition, or compact timing. Replay
+checks the public render-state service's quality capability during preparation.
+It submits both values with the first render frame of **each Run**, so a reused
+worker cannot inherit the previous Run's values. The backend applies and reads
+back the requested settings in the frame command before capture. Later frames do
+not repeat settings writes. A prepared event reports the **requested** settings;
+preparation alone is not evidence that a frame was captured using them.
+
+Replay 0.2.23 also packages the admitted-artifact finalized-reader optimization:
+production preparation reuses the artifact service's verified identity instead of
+repeating the full content scan/hash; checkpoint branch resolution and selected
+frame semantics remain intact. Independent offline opening retains its strict
+validation defaults.

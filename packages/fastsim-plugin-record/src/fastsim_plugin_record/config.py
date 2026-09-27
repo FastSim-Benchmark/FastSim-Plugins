@@ -91,6 +91,7 @@ class RecordConfig:
     queues: Mapping[LaneName, QueueConfig]
     batching: BatchingConfig
     finalize: FinalizeConfig
+    replay_source_data: bool = False
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RecordConfig:
@@ -98,7 +99,7 @@ class RecordConfig:
         _required_and_optional(
             root,
             {"output", "streams", "queues", "batching", "finalize"},
-            {"integrity"},
+            {"integrity", "replay_source_data"},
             "config",
         )
         output = _mapping(root["output"], "config.output")
@@ -261,7 +262,10 @@ class RecordConfig:
             preserve_incomplete=_bool(finalize_value["preserve_incomplete"], "config.finalize.preserve_incomplete"),
             postprocessors=MappingProxyType(postprocessors),
         )
-        result = cls(output_name, integrity, streams, MappingProxyType(queues), batching, finalize)
+        result = cls(output_name, integrity, streams, MappingProxyType(queues), batching, finalize,
+                     _bool(root.get("replay_source_data", False), "config.replay_source_data"))
+        if result.replay_source_data and (not streams.events or not streams.cameras):
+            raise RecordConfigurationError("replay_source_data requires events and camera streams")
         result.validate_loss_policy()
         return result
 

@@ -355,6 +355,9 @@ timeout override. See [bounded command completion](motion-joint-policy.md#bounde
 
 ## Physical navigation yaw bounds
 
+
+See also the [Chinese motion-bound reference](motion-joint-policy.zh-CN.md#导航与移动操作的-yaw-硬限位).
+
 For profiled navigation, Mission maps the captured raw planar yaw joint limits
 onto the request's world-heading branch and sends `NavigationPlanRequest.yaw_bounds`
 to native `PlanRequest.yaw_bounds`. The interval is shifted by

@@ -10,7 +10,10 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
+from fastsim.runtime import SimulationQueryError, SimulationQueryErrorCode
+
 from .contract import RgbFrame
+from .performance import PerformanceCollector
 
 FrameNormalizer = Callable[[object], RgbFrame]
 ApplicationGetter = Callable[[], object]
@@ -26,6 +29,20 @@ class BrokerFrame:
     frame: RgbFrame
     capture_sequence: int
     dropped_since_last: int
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceIdentity:
+    run_id: str | None
+    generation: int
+    entity_id: str
+
+    def matches(self, frame: RgbFrame) -> bool:
+        return (
+            frame.run_id == self.run_id
+            and frame.generation == self.generation
+            and frame.entity_id == self.entity_id
+        )
 
 
 class CameraConsumer:
@@ -73,9 +90,10 @@ class _CameraBroker:
         application_getter: ApplicationGetter,
         one_shot_reader: OneShotReader,
         normalizer: FrameNormalizer,
-        on_empty: Callable[[tuple[int, str]], None],
+        on_empty: Callable[[_CameraBroker], None],
     ) -> None:
         self.entity_id = entity_id
+        # This is the Server Run-slot fence, not the native Runtime generation.
         self.generation = generation
         self._application_getter = application_getter
         self._one_shot_reader = one_shot_reader
@@ -87,11 +105,18 @@ class _CameraBroker:
         self._sequence = 0
         self._task: asyncio.Task[None] | None = None
         self._closed = False
+        self._failed = False
         self._source_subscription: object | None = None
+        self._source_identity: _SourceIdentity | None = None
+        self._source_run_id: str | None = None
         self._rate_changed = asyncio.Event()
         self.capture_source = "pending"
         self.native_reads = 0
         self.overwritten_frames = 0
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     async def acquire(self, max_fps: float) -> CameraConsumer:
         consumer = CameraConsumer(self, max_fps=max_fps)
@@ -112,9 +137,11 @@ class _CameraBroker:
     async def receive_after(self, sequence: int, timeout: float | None) -> tuple[int, RgbFrame]:
         async def wait() -> tuple[int, RgbFrame]:
             async with self._condition:
-                await self._condition.wait_for(lambda: self._closed or self._sequence > sequence)
+                await self._condition.wait_for(
+                    lambda: self._closed or self._latest is not None and self._sequence > sequence
+                )
                 if self._closed:
-                    raise CameraBrokerClosed("camera broker is closed")
+                    raise CameraBrokerClosed("camera source stopped" if self._failed else "camera broker is closed")
                 assert self._latest is not None
                 return self._sequence, self._latest
 
@@ -140,7 +167,7 @@ class _CameraBroker:
             with suppress(BaseException):
                 await task
             await self._close_source()
-            self._on_empty((self.generation, self.entity_id))
+            self._on_empty(self)
 
     async def close(self) -> None:
         task: asyncio.Task[None] | None
@@ -159,10 +186,30 @@ class _CameraBroker:
         await self._close_source()
 
     async def _run(self) -> None:
+        try:
+            await self._produce()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Do not leave consumers waiting forever after admission, capture,
+            # normalization, or a generation-pinned source fails. The public
+            # failure is deliberately generic, without provider internals.
+            self._failed = True
+        finally:
+            async with self._condition:
+                self._closed = True
+                self._latest = None
+                self._condition.notify_all()
+            await self._close_source()
+            self._on_empty(self)
+
+    async def _produce(self) -> None:
         application = self._application_getter()
+        self._source_run_id = getattr(application, "run_id", None)
         subscribe = getattr(application, "subscribe_camera_rgb", None)
         if callable(subscribe):
             self.capture_source = "application.subscribe_camera_rgb"
+            advance_generation = False
             while True:
                 self._rate_changed.clear()
                 maximum = self._maximum_fps()
@@ -175,6 +222,8 @@ class _CameraBroker:
                     )
                 )
                 self._source_subscription = subscription
+                self._bind_subscription(subscription, advance_generation=advance_generation)
+                advance_generation = False
                 receive = getattr(subscription, "receive", None)
                 if not callable(receive):
                     raise CameraBrokerClosed("camera subscription has no receive method")
@@ -195,11 +244,23 @@ class _CameraBroker:
                         for task in pending:
                             task.cancel()
                         await asyncio.gather(*pending, return_exceptions=True)
-                        if rate_task in done:
-                            with suppress(BaseException):
-                                await receive_task
+                        if receive_task not in done:
                             break
-                        await self._publish(self._normalizer(receive_task.result()))
+                        try:
+                            value = receive_task.result()
+                        except SimulationQueryError as error:
+                            if not self._is_native_reset(error):
+                                raise
+                            # A reset ends the native subscription without
+                            # changing the Server slot or WebRTC track. Admit a
+                            # new source only for this Run's later generation.
+                            advance_generation = True
+                            async with self._condition:
+                                self._latest = None
+                            break
+                        if rate_task in done:
+                            break
+                        await self._publish(self._normalizer(value))
                 finally:
                     await self._close_source()
         else:
@@ -219,14 +280,60 @@ class _CameraBroker:
                 next_due = max(next_due + interval, time.monotonic())
 
     async def _publish(self, frame: RgbFrame) -> None:
-        if frame.generation != self.generation:
-            return
         async with self._condition:
+            if self._closed:
+                return
+            identity = self._source_identity
+            if identity is None:
+                # The development-only one-shot source has no subscription
+                # descriptor. Pin its first valid native identity; subsequent
+                # frames cannot silently cross Run or Runtime generations.
+                if frame.entity_id != self.entity_id or (
+                    self._source_run_id is not None and frame.run_id != self._source_run_id
+                ):
+                    return
+                identity = _SourceIdentity(frame.run_id, frame.generation, self.entity_id)
+                self._source_identity = identity
+            if not identity.matches(frame):
+                return
             if self._latest is not None:
                 self.overwritten_frames += 1
             self._sequence += 1
             self._latest = frame
             self._condition.notify_all()
+
+    def _bind_subscription(self, subscription: object, *, advance_generation: bool = False) -> None:
+        run_id = getattr(subscription, "run_id", None)
+        generation = getattr(subscription, "generation", None)
+        entity_id = getattr(subscription, "entity_id", None)
+        if (
+            type(run_id) is not str
+            or not run_id
+            or type(generation) is not int
+            or generation <= 0
+            or entity_id != self.entity_id
+            or self._source_run_id is not None and run_id != self._source_run_id
+        ):
+            raise CameraBrokerClosed("camera subscription identity is invalid")
+        identity = _SourceIdentity(run_id, generation, self.entity_id)
+        previous = self._source_identity
+        if previous is not None:
+            if advance_generation:
+                if identity.run_id != previous.run_id or identity.generation <= previous.generation:
+                    raise CameraBrokerClosed("camera reset did not advance its native identity")
+            elif previous != identity:
+                raise CameraBrokerClosed("camera subscription identity changed")
+        self._source_identity = identity
+
+    def _is_native_reset(self, error: SimulationQueryError) -> bool:
+        identity = self._source_identity
+        return (
+            error.code is SimulationQueryErrorCode.STALE_GENERATION
+            and identity is not None
+            and error.run_id == identity.run_id
+            and error.generation == identity.generation
+            and error.entity_id == identity.entity_id
+        )
 
     def _maximum_fps(self) -> float:
         return max((consumer.max_fps for consumer in self._consumers), default=1.0)
@@ -241,7 +348,7 @@ class _CameraBroker:
 
 
 class CameraBrokerPool:
-    """Own exactly one broker per ``(generation, entity_id)``."""
+    """Own exactly one broker per ``(slot_generation, entity_id)``."""
 
     def __init__(
         self,
@@ -249,7 +356,9 @@ class CameraBrokerPool:
         application_getter: ApplicationGetter,
         one_shot_reader: OneShotReader,
         normalizer: FrameNormalizer,
+        performance: PerformanceCollector | None = None,
     ) -> None:
+        self.performance = performance
         self._application_getter = application_getter
         self._one_shot_reader = one_shot_reader
         self._normalizer = normalizer
@@ -264,7 +373,10 @@ class CameraBrokerPool:
         key = (generation, entity_id)
         async with self._lock:
             broker = self._brokers.get(key)
-            if broker is None:
+            if broker is None or broker.closed:
+                # Peer reconfiguration can acquire the same camera while the
+                # previous consumer's asynchronous source cleanup is pending.
+                # Never hand a new track a broker that already stopped.
                 broker = _CameraBroker(
                     entity_id=entity_id,
                     generation=generation,
@@ -276,8 +388,11 @@ class CameraBrokerPool:
                 self._brokers[key] = broker
             return await broker.acquire(max_fps)
 
-    def _remove_broker(self, key: tuple[int, str]) -> None:
-        self._brokers.pop(key, None)
+    def _remove_broker(self, broker: _CameraBroker) -> None:
+        key = (broker.generation, broker.entity_id)
+        # A late consumer close must not remove a replacement for the same key.
+        if self._brokers.get(key) is broker:
+            self._brokers.pop(key, None)
 
     async def fence_generation(self, generation: int) -> None:
         async with self._lock:

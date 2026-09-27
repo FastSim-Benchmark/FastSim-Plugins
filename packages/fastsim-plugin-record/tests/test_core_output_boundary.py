@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
+import pytest
 from fastsim.api.output import RunOutputPolicy, RunOutputValidationReceipt
 from fastsim.application.output import RunOutputManager
 from fastsim_recording_format import FSRReader
@@ -25,12 +27,13 @@ class _Token:
         return RuntimeError(f"revoked service: {service_id}")
 
 
-def test_record_worker_commits_through_real_core_opaque_readback_boundary(tmp_path: Path) -> None:
+@pytest.mark.parametrize("output_name", ["boundary.fsr", "auto"])
+def test_record_worker_commits_through_real_core_opaque_readback_boundary(tmp_path: Path, output_name: str) -> None:
     policy = RunOutputPolicy(tmp_path)
     manager = RunOutputManager(policy, run_id="record-output-boundary", run_name="record")
     token = _Token()
     transaction = manager.scoped_grant("record", token).begin_primary(
-        "boundary.fsr",
+        output_name,
         "fastsim-recording/1",
         "record-boundary-primary",
     )
@@ -59,9 +62,10 @@ def test_record_worker_commits_through_real_core_opaque_readback_boundary(tmp_pa
     try:
         worker.start()
         assert worker.wait_ready(2.0)
-        assert lane.try_publish(
-            CaptureItem("boundary.control", 1, 1, 1, 0, 0.0, b"joint-target", 12)
-        ) is PublishStatus.ACCEPTED
+        assert (
+            lane.try_publish(CaptureItem("boundary.control", 1, 1, 1, 0, 0.0, b"joint-target", 12))
+            is PublishStatus.ACCEPTED
+        )
         worker.notify()
         worker.request_finalize(last_record_sequence=1, completion={"status": "complete"})
         assert worker.wait_written(2.0)
@@ -78,7 +82,13 @@ def test_record_worker_commits_through_real_core_opaque_readback_boundary(tmp_pa
         transaction.confirm_validation(readback, validation)
         commit = transaction.commit()
 
-        payload = (tmp_path / "boundary.fsr").read_bytes()
+        if output_name == "auto":
+            assert re.fullmatch(r"\d{8}_\d{6}_\d{3}\.fsr", commit.logical_name)
+        else:
+            assert commit.logical_name == output_name
+        assert commit.logical_name == transaction.logical_name
+        assert sorted(path.name for path in tmp_path.iterdir()) == [commit.logical_name]
+        payload = (tmp_path / commit.logical_name).read_bytes()
         reader = FSRReader(io.BytesIO(payload))
         assert reader.read_payload(reader.records()[0]) == b"joint-target"
         assert commit.bytes_written == len(payload)

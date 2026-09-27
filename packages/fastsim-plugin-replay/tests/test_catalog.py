@@ -50,7 +50,7 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
     older_digest = hashlib.sha256(older_manifest.read_bytes()).hexdigest()
     first_managed_digest = hashlib.sha256(first_managed_manifest.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest.read_bytes()).hexdigest()
-    assert digest == "8b78096a6ca2c7b6e53434e97902552da23c485eadf7606b41beeeffe09c7a9f"
+    assert digest == "3f56000f51f77af2cefb4c529bc4bee007dd829b25fc8d8475e0e95d120ed1fd"
     assert previous_release_digest == "86426858cb95369b82e6e5018319343a162bef7c3bf4fa5f365b566fd06f13a5"
     assert previous_candidate_digest == "ede4e24ca3028a97ede16804db134f7b2cd7e2af88a38f3207d576cd25e5c9eb"
     assert current_manifest_archive_digest == "ac3f70dedbdf0a270bb5347edb3fed3c6fef60e2c2f4618fdfe658164dffde3d"
@@ -90,7 +90,7 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
     assert older_digest in index_text
     assert first_managed_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.2.17" in index_text
+    assert "stable: 0.2.23" in index_text
     assert "replay-0.1.0.yaml" in index_text
     assert "replay-0.2.0.yaml" in index_text
     assert "replay-0.2.1.yaml" in index_text
@@ -123,7 +123,7 @@ def test_catalog_digest_and_frozen_runtime_contract() -> None:
         assert service in manifest_text
     assert "service: fluid.replay" in manifest_text
     assert "service: render.state.apply" in manifest_text
-    assert "when: {path: mode, equals: render}" in manifest_text
+    assert "equals: render" in manifest_text
 
     parsed = load_config_file(manifest)
     component = ComponentManifest.from_mapping(
@@ -143,5 +143,19 @@ def test_factory_descriptor_is_the_exact_core_spi_value() -> None:
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/replay"
-    assert descriptor.plugin_version == "0.2.17"
+    assert descriptor.plugin_version == "0.2.23"
     assert descriptor.api_version == "fastsim-plugin-runtime/1"
+
+
+def test_complete_config_schema_uses_core_compiler_dialect() -> None:
+    from fastsim.config.compiler import _validate_config_schema
+
+    manifest = load_config_file(component_index().with_name("replay.yaml")).data
+    config = dict(manifest["defaults"])
+    config["source"] = {"uri": "artifact://recording", "sha256": "a" * 64}
+    config["render"] = dict(config["render"], component_overrides=[
+        {"source_sha256": "b" * 64, "target_sha256": "c" * 64}])
+    diagnostics = []
+    _validate_config_schema(config, manifest["config_schema"], "replay.config", diagnostics,
+                            component="plugin://fastsim/replay")
+    assert diagnostics == []

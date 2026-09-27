@@ -1,0 +1,20 @@
+{
+  "synthetic_test_only": true,
+  "private_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "header": {"alg": "EdDSA", "typ": "fastsim-studio-access+jwt", "kid": "synthetic-test-key"},
+  "claims": {
+    "iss": "https://studio.example",
+    "aud": "service-test",
+    "workspace_id": "workspace-test",
+    "sub": "user-test",
+    "client_id": "00000000-0000-4000-8000-000000000001",
+    "scope": "service.use",
+    "iat": 1800000000,
+    "nbf": 1800000000,
+    "exp": 1800000120,
+    "jti": "synthetic-grant-1"
+  },
+  "verified_at": 1800000030,
+  "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImZhc3RzaW0tc3R1ZGlvLWFjY2Vzcytqd3QiLCJraWQiOiJzeW50aGV0aWMtdGVzdC1rZXkifQ.eyJpc3MiOiJodHRwczovL3N0dWRpby5leGFtcGxlIiwiYXVkIjoic2VydmljZS10ZXN0Iiwid29ya3NwYWNlX2lkIjoid29ya3NwYWNlLXRlc3QiLCJzdWIiOiJ1c2VyLXRlc3QiLCJjbGllbnRfaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJzY29wZSI6InNlcnZpY2UudXNlIiwiaWF0IjoxODAwMDAwMDAwLCJuYmYiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDEyMCwianRpIjoic3ludGhldGljLWdyYW50LTEifQ.JXv15JhxHp7bFeHnOOgKBGrm1_lvykmC5QJ5lmI9KQH1PJsCjI6CR14rUPxCxFSLfMHRzYk1nFQ60_gHG9--Dw"
+}

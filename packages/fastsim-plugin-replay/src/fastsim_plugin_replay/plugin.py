@@ -35,6 +35,7 @@ from .errors import ReplayCancelled, ReplayCompatibilityError
 from .fluid import load_fluid_schedule
 from .model import RecordedRenderStateFrame, ReplayCompletionRequest
 from .offline import ReplayReader
+from .render_contract import verify_render_contract
 from .render_state import load_render_state_schedule, to_core_render_state_envelope
 
 CompletionOutcome = Literal["succeeded", "failed", "cancelled"]
@@ -95,7 +96,13 @@ class FluidReplayPort(Protocol):
 class RenderStateApplyPort(Protocol):
     service_id: str
 
-    async def load_async(self, frame: object, timeout: float | None = None) -> object: ...
+    supports_render_quality: bool
+
+    async def load_async(
+        self, frame: object, timeout: float | None = None, *,
+        enable_global_illumination: bool | None = None,
+        enable_ambient_occlusion: bool | None = None,
+    ) -> object: ...
 
 
 class ReplayPlugin:
@@ -113,6 +120,7 @@ class ReplayPlugin:
         self._render_apply: RenderStateApplyPort | None = None
         self._render_schedule: tuple[RecordedRenderStateFrame, ...] | None = None
         self._render_config: RenderExecutionConfig | None = None
+        self._render_selection: Mapping[str, object] = {}
         self._mode: str | None = None
         self._source_sha256: str | None = None
         self._loader: _ReplaySourceLoader | None = None
@@ -147,14 +155,15 @@ class ReplayPlugin:
         resolved = await artifact_service.resolve(ARTIFACT_ID)
         _validate_resolved_artifact(resolved, config)
 
-        # The full FSR inventory, footer, every authored payload and compatibility
-        # check complete before open_session() can be reached.
+        # The artifact service has admitted the pinned bytes. Read finalized
+        # index evidence and selected commands/frames before opening a session.
         loader = _ReplaySourceLoader(
             resolved.local_path,
             config.input_max_bytes,
             config.source_sha256,
             mode=config.mode,
             render=config.render,
+            artifact_verified=True,
         )
         self._loader = loader
         try:
@@ -163,7 +172,12 @@ class ReplayPlugin:
             if not loader.worker_alive:
                 self._loader = None
         target_manifest = manifest_service.get()
-        verify_simulation_contract(loaded.source_manifest, target_manifest)
+        if config.render.source_data != "none":
+            _require_source_merge_consumer(target_manifest, compact=config.render.timeline == "compact")
+        if config.mode == "render":
+            verify_render_contract(loaded.source_manifest, target_manifest, config.render.component_overrides)
+        else:
+            verify_simulation_contract(loaded.source_manifest, target_manifest)
         self._lifecycle = lifecycle
         self._events = events
         self._mode = config.mode
@@ -172,16 +186,23 @@ class ReplayPlugin:
             assert loaded.render_state_schedule is not None
             render_apply = cast(RenderStateApplyPort, service_catalog.require("render.state.apply"))
             if getattr(render_apply, "service_id", None) != RENDER_STATE_APPLY_SERVICE_ID:
-                raise ReplayCompatibilityError(
-                    "target render.state.apply service has an incompatible service_id"
-                )
+                raise ReplayCompatibilityError("target render.state.apply service has an incompatible service_id")
             if not callable(getattr(render_apply, "load_async", None)):
-                raise ReplayCompatibilityError(
-                    "target render.state.apply service has no asynchronous load port"
-                )
+                raise ReplayCompatibilityError("target render.state.apply service has no asynchronous load port")
+            if getattr(render_apply, "supports_render_quality", False) is not True:
+                raise ReplayCompatibilityError("target render.state.apply service does not support explicit GI/AO render quality")
             self._render_apply = render_apply
             self._render_schedule = cast(tuple[RecordedRenderStateFrame, ...], loaded.render_state_schedule)
             self._render_config = config.render
+            self._render_selection = loaded.render_selection or {}
+            if config.render.component_overrides:
+                self._render_selection = {
+                    **self._render_selection,
+                    "component_overrides": [
+                        {"source_sha256": source, "target_sha256": target}
+                        for source, target in config.render.component_overrides
+                    ],
+                }
             self._prepared = True
             self._publish(
                 "prepared",
@@ -190,6 +211,12 @@ class ReplayPlugin:
                     "mode": "render",
                     "source_fsr_sha256": config.source_sha256,
                     "render_state_frames": len(self._render_schedule),
+                    "render_quality_requested": {
+                        "enable_global_illumination": config.render.enable_global_illumination,
+                        "enable_ambient_occlusion": config.render.enable_ambient_occlusion,
+                    },
+                    **({"source_data": config.render.source_data, "source_local_path": resolved.local_path, "timeline": config.render.timeline} if config.render.source_data != "none" else {}),
+                    **self._render_selection,
                 },
             )
             return
@@ -343,7 +370,12 @@ class ReplayPlugin:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     raise TimeoutError("Replay render trajectory exceeded render.completion_timeout_s")
-                result = await service.load_async(to_core_render_state_envelope(frame), remaining)
+                quality = (
+                    {"enable_global_illumination": config.enable_global_illumination,
+                     "enable_ambient_occlusion": config.enable_ambient_occlusion}
+                    if applied == 0 else {}
+                )
+                result = await service.load_async(to_core_render_state_envelope(frame), remaining, **quality)
                 status = getattr(result, "status", None)
                 status_value = getattr(status, "value", status)
                 if status_value != "applied":
@@ -354,6 +386,16 @@ class ReplayPlugin:
                         detail = f"{detail}: {message}"
                     raise ReplayCompatibilityError(f"target rejected render-state frame: {detail}")
                 applied += 1
+                if config.source_data == "retained_frames":
+                    self._publish("frame_applied", {
+                        "schema": "fastsim-replay-frame-map/1",
+                        "source_record_sequence": frame.record_sequence,
+                        "source_generation": frame.generation,
+                        "source_tick": frame.sim_tick,
+                        "source_sim_time_s": frame.sim_time_s,
+                        "target_generation": getattr(result, "target_generation"),
+                        "target_tick": getattr(result, "target_sim_tick"),
+                    })
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -366,6 +408,7 @@ class ReplayPlugin:
                     "error_type": type(error).__name__,
                     "mode": "render",
                     "render_state_frames_applied": applied,
+                    **self._render_selection,
                     "source_fsr_sha256": source_sha256,
                 },
             )
@@ -378,6 +421,7 @@ class ReplayPlugin:
                 "source_first_sim_time_s": schedule[0].sim_time_s,
                 "source_last_sim_time_s": schedule[-1].sim_time_s,
                 "render_state_frames_applied": applied,
+                **self._render_selection,
             }
             try:
                 self._publish("completed", values)
@@ -436,20 +480,27 @@ def _load_verified_source(
     cancel_event: threading.Event,
     mode: str,
     render: RenderExecutionConfig,
+    *,
+    artifact_verified: bool = False,
 ) -> _LoadedReplaySource:
     with ReplayReader.open(
         local_path,
         max_bytes=max_bytes,
         expected_sha256=expected_sha256,
         _cancel_event=cancel_event,
+        validation="finalized",
+        _artifact_verified=artifact_verified,
     ) as reader:
         if mode == "render":
+            selection: dict[str, object] = {}
+            schedule = load_render_state_schedule(reader, render, selection_summary=selection)
             return _LoadedReplaySource(
                 commands=None,
                 source_manifest=reader.manifest,
                 source_terminal_sim_time_s=None,
                 fluid_schedule=None,
-                render_state_schedule=load_render_state_schedule(reader, render),
+                render_state_schedule=schedule,
+                render_selection=selection,
             )
         commands = load_authored_commands(reader)
         return _LoadedReplaySource(
@@ -468,6 +519,7 @@ class _LoadedReplaySource:
     source_terminal_sim_time_s: float | None
     fluid_schedule: tuple[object, ...] | None
     render_state_schedule: tuple[object, ...] | None
+    render_selection: Mapping[str, object] | None = None
 
 
 class _ReplaySourceLoader:
@@ -484,12 +536,14 @@ class _ReplaySourceLoader:
         *,
         mode: str,
         render: RenderExecutionConfig,
+        artifact_verified: bool = False,
     ) -> None:
         self._local_path = local_path
         self._max_bytes = max_bytes
         self._expected_sha256 = expected_sha256
         self._mode = mode
         self._render = render
+        self._artifact_verified = artifact_verified
         self._cancel_event = threading.Event()
         self._done_event = threading.Event()
         self._result: _LoadedReplaySource | None = None
@@ -555,6 +609,7 @@ class _ReplaySourceLoader:
                 self._cancel_event,
                 self._mode,
                 self._render,
+                artifact_verified=self._artifact_verified,
             )
         except BaseException as error:
             self._error = error
@@ -611,3 +666,21 @@ def _completion_request(
 
 
 __all__ = ("ReplayPlugin",)
+
+
+def _require_source_merge_consumer(manifest: object, *, compact: bool = False) -> None:
+    def field(item: object, name: str) -> object:
+        return item.get(name) if isinstance(item, Mapping) else getattr(item, name, None)
+
+    plugins = field(manifest, "plugins") or ()
+    minimum = (0, 3, 17) if compact else (0, 3, 15)
+    compatible = []
+    for item in plugins:
+        if field(item, "identity") != "plugin://fastsim/record":
+            continue
+        version = str(field(item, "version"))
+        parts = version.split(".")
+        if len(parts) == 3 and all(part.isdigit() for part in parts) and tuple(map(int, parts)) >= minimum:
+            compatible.append(item)
+    if len(compatible) != 1:
+        raise ReplayCompatibilityError(f"retained_frames requires exactly one Record >={'.'.join(map(str, minimum))} consumer")

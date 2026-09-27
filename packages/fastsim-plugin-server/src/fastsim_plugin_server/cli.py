@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
+from fastsim.config.model_services import parse_model_service_arguments
 from fastsim.plan import ExecutionPlan
 
 from .application import create_http_app
@@ -17,9 +18,11 @@ from .contract import (
     LaunchRoot,
     ServerSettings,
     is_loopback_host,
+    is_private_http_host,
     read_token_file,
     validate_private_key_file,
 )
+from .studio_auth import StudioGrantVerifier, read_studio_trust_file
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -29,6 +32,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("config", nargs="?", type=Path, help="optional initial FastSim Run YAML, JSON, or TOML path")
     parser.add_argument("--lock", type=Path, default=None, help="optional immutable Run lock path")
+    parser.add_argument(
+        "--model-service", action="append", default=[], metavar="[NAME=]URL",
+        help="model endpoint binding for initial and later Runs; repeat for multiple model plugin instances",
+    )
+    parser.add_argument(
+        "--model-token-env", action="append", default=[], metavar="[NAME=]ENV",
+        help="environment variable name containing the corresponding model service token",
+    )
     parser.add_argument(
         "--launch-root",
         action="append",
@@ -68,7 +79,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--token-file",
         type=Path,
         default=None,
-        help="private RFC 6750 b64token file; required for a non-loopback listener",
+        help="private RFC 6750 b64token file; non-loopback requires this or --studio-trust-file",
+    )
+    parser.add_argument(
+        "--studio-trust-file", type=Path, default=None,
+        help="absolute local fastsim-studio-trust/1 JSON with pinned Studio Ed25519 public keys",
+    )
+    parser.add_argument(
+        "--allow-private-http", action="store_true",
+        help="allow HTTP/WS on an explicit private IP bind; authentication remains required",
     )
     parser.add_argument(
         "--tls-cert-file",
@@ -124,6 +143,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="HTTP read/query deadline; defaults to --timeout or 30 seconds",
     )
     parser.add_argument(
+        "--shutdown-timeout",
+        type=float,
+        default=10.0,
+        help="deadline for draining and closing a Run, including native planning (default: 10 seconds)",
+    )
+    parser.add_argument(
         "--body-read-timeout",
         type=float,
         default=10.0,
@@ -158,6 +183,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        model_services = parse_model_service_arguments(args.model_service, args.model_token_env)
+    except (TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    if args.lock is not None and model_services:
+        parser.error("model service overrides cannot be used with an immutable Run lock")
     if args.lock is not None and args.config is None:
         parser.error("--lock requires the positional Run configuration")
     try:
@@ -165,6 +196,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, TypeError, ValueError) as exc:
         parser.error(f"cannot use launch root: {exc}")
     token: str | None = None
+    studio_trust = None
+    if args.studio_trust_file is not None:
+        try:
+            studio_trust = read_studio_trust_file(args.studio_trust_file)
+            StudioGrantVerifier(studio_trust)
+        except (OSError, TypeError, ValueError) as exc:
+            parser.error(f"cannot use Studio trust file: {exc}")
     if args.token_file is not None:
         try:
             token = read_token_file(args.token_file)
@@ -172,8 +210,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"cannot use token file: {exc}")
     if (args.tls_cert_file is None) != (args.tls_key_file is None):
         parser.error("--tls-cert-file and --tls-key-file must be provided together")
-    if not is_loopback_host(args.host) and args.tls_cert_file is None:
-        parser.error("a non-loopback bind requires TLS certificate and key files")
+    private_http = args.allow_private_http and is_private_http_host(args.host)
+    if not is_loopback_host(args.host) and args.tls_cert_file is None and not private_http:
+        parser.error("a non-loopback bind requires TLS or --allow-private-http with a concrete private IP")
     if args.tls_key_file is not None:
         try:
             validate_private_key_file(args.tls_key_file)
@@ -209,6 +248,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             host=args.host,
             port=args.port,
             bearer_token=token,
+            allow_private_http=args.allow_private_http,
+            studio_grant_trust=studio_trust,
             browser_origins=tuple(args.browser_origin),
             trusted_hosts=tuple(args.trusted_host),
             max_in_flight_requests=args.max_in_flight_requests,
@@ -218,6 +259,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             control_timeout_s=control_timeout,
             query_timeout_s=query_timeout,
             body_read_timeout_s=args.body_read_timeout,
+            shutdown_timeout_s=args.shutdown_timeout,
             planning_reads_enabled=args.planning_reads,
             launch_roots=launch_roots,
             run_output_root=args.output_root,
@@ -280,6 +322,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
             )
 
+        compile_options: dict[str, object] = (
+            {"launch_profile_override": material.launch_profile} if material.launch_profile is not None else {}
+        )
+        if material.model_services:
+            if material.lock_path is not None:
+                raise ValueError("model service overrides cannot be used with an immutable Run lock")
+            compile_options["model_services"] = material.model_services
+        if material.asset_project_path is not None:
+            from fastsim.config import load_project
+
+            context = load_project(material.config_path, project_file=material.asset_project_path)
+            return from_plan(context.compiler().compile_file(material.config_path, **compile_options).execution_plan)
         if material.isolated_upload:
             from fastsim.assets import ResourceResolver
             from fastsim.config import ComponentRegistry, ConfigCompiler
@@ -291,7 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             registry = ComponentRegistry()
             registry.load_installed_packages(resolver=resolver)
-            compiled = ConfigCompiler(registry, resolver).compile_file(material.config_path)
+            compiled = ConfigCompiler(registry, resolver).compile_file(material.config_path, **compile_options)
             return from_plan(compiled.execution_plan)
         if material.config_text is not None and material.lock_path is None:
             from fastsim.config import infer_config_format, load_config_text, load_project
@@ -307,17 +361,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 parsed.data,
                 source=str(material.config_path),
                 source_base=source_base,
+                **compile_options,
             )
             return from_plan(compiled.execution_plan)
-        if material.output_policy is not None:
+        if material.output_policy is not None or material.model_services:
             from fastsim.config import load_project
 
             context = load_project(material.config_path)
             compiler = context.compiler()
             compiled = (
-                compiler.compile_file(material.config_path)
+                compiler.compile_file(material.config_path, **compile_options)
                 if material.lock_path is None
-                else compiler.compile_locked(material.config_path, material.lock_path)
+                else compiler.compile_locked(material.config_path, material.lock_path, **compile_options)
             )
             return from_plan(compiled.execution_plan)
         return cast(
@@ -328,13 +383,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 timeout=facade_timeout,
                 authority=args.authority,
                 planning_reads=planning_reads,
+                **({"launch_profile": material.launch_profile} if material.launch_profile is not None else {}),
             ),
         )
 
     application = None
     initial_output_policy = None
     if args.config is not None:
-        material = LaunchMaterial(args.config, lock_path=args.lock)
+        material = LaunchMaterial(args.config, lock_path=args.lock, model_services=model_services)
         if settings.run_output_root is not None:
             output_directory = prepare_generation_directory(settings, 1)
             assert output_directory is not None
@@ -352,6 +408,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 lock_path=args.lock,
                 run_output_root=output_directory,
                 output_policy=initial_output_policy,
+                model_services=model_services,
             )
         try:
             application = build_application(material)
@@ -365,6 +422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings=settings,
         application_factory=replaceable_factory,
         initial_output_policy=initial_output_policy,
+        **({"model_service_defaults": model_services} if model_services else {}),
     )
     try:
         uvicorn.run(

@@ -37,7 +37,7 @@ class MotionConfiguration:
                            or not math.isfinite(v) for v in interval)
                     or interval[0] > interval[1]):
                 raise ValueError("position_bounds requires exact joint names and ordered finite SI bounds")
-            bounds[name] = tuple(float(v) for v in interval)
+            bounds[name] = (float(interval[0]), float(interval[1]))
         object.__setattr__(self, "position_bounds", MappingProxyType(bounds))
         tolerances = dict(self.held_position_tolerances)
         for name, value in tolerances.items():
