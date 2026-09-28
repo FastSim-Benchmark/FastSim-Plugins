@@ -38,6 +38,7 @@ class CuroboConfig:
     mpc_step_max_attempts: int = 2
     publish_model_descriptor: bool = False
     physical_hold_positions: Mapping[str, float] = field(default_factory=dict)
+    attached_object_max_bottom_protrusion_m: float = 0.002
 
     def __post_init__(self) -> None:
         if not isinstance(self.robot_config, (str, Path, Mapping)):
@@ -88,6 +89,11 @@ class CuroboConfig:
             raise TypeError("attached_object_sphere_budget must be an int")
         if self.attached_object_sphere_budget < 1:
             raise ValueError("attached_object_sphere_budget must be positive")
+        bottom = self.attached_object_max_bottom_protrusion_m
+        if (type(bottom) not in (int, float) or not math.isfinite(bottom)
+                or not 0.0 <= bottom <= 0.002):
+            raise ValueError("attached_object_max_bottom_protrusion_m must be a finite number in [0, 0.002]")
+        object.__setattr__(self, "attached_object_max_bottom_protrusion_m", float(bottom))
         if not isinstance(self.attached_object_sphere_clip_planes, Mapping):
             raise TypeError("attached_object_sphere_clip_planes must map object IDs to native clip planes")
         planes = {}

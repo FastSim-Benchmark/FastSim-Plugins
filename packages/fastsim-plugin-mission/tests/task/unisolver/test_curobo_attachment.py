@@ -1217,3 +1217,62 @@ def test_attachment_rejects_spheres_crossing_bottom_bound() -> None:
     _, payload, attachment = _context(1, attached=True)
     with pytest.raises(ConfigurationError, match="invalid centers or radii"):
         backend._fit_attachment_spheres(_bindings(fit_spheres=bad_fit), payload, attachment, 16)
+
+
+@pytest.mark.parametrize('bound', [0.0, 0.001, 0.002])
+def test_attachment_bottom_budget_is_forwarded_and_checked(bound):
+    def bounded_fit(mesh, **kwargs):
+        assert kwargs['max_bottom_protrusion_m'] == bound
+        result = _fit_spheres(mesh, **{**kwargs, 'max_bottom_protrusion_m': .002})
+        result.centers[:, 2] = float(np.asarray(mesh.vertices)[:, 2].min()) + .04 - bound + 1e-5
+        return result
+
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=16), device='cpu',
+        attached_object_max_bottom_protrusion_m=bound,
+    ))
+    _, payload, attachment = _context(1, attached=True)
+    backend._fit_attachment_spheres(_bindings(fit_spheres=bounded_fit), payload, attachment, 16)
+
+
+def test_zero_bottom_budget_rejects_formerly_admitted_extra_protrusion():
+    def protruding_fit(mesh, **kwargs):
+        result = _fit_spheres(mesh, **{**kwargs, 'max_bottom_protrusion_m': .002})
+        result.centers[:, 2] = float(np.asarray(mesh.vertices)[:, 2].min()) + .04 - .001
+        return result
+
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=16), device='cpu',
+        attached_object_max_bottom_protrusion_m=0.,
+    ))
+    _, payload, attachment = _context(1, attached=True)
+    with pytest.raises(ConfigurationError, match='invalid centers or radii'):
+        backend._fit_attachment_spheres(_bindings(fit_spheres=protruding_fit), payload, attachment, 16)
+
+
+@pytest.mark.parametrize('bound', [-.001, .002001, float('inf'), float('nan'), True, '0'])
+def test_attachment_bottom_budget_cannot_expand_or_be_non_numeric(bound):
+    with pytest.raises(ValueError, match='attached_object_max_bottom_protrusion_m'):
+        CuroboConfig(robot_config=_robot_config(slots=16), attached_object_max_bottom_protrusion_m=bound)
+
+
+def test_native_bottom_budget_preserves_room_for_small_physical_support_contact():
+    from dataclasses import replace
+
+    sphere_fit = pytest.importorskip('curobo.sphere_fit')
+    types = pytest.importorskip('curobo.types')
+    bindings = replace(_bindings(), fit_spheres_to_mesh=sphere_fit.fit_spheres_to_mesh,
+                       sphere_fit_type_cls=sphere_fit.SphereFitType, device_config_cls=types.DeviceCfg)
+    _, payload, attachment = _context(1, attached=True)
+    gaps = {}
+    for bound in (.002, 0.):
+        backend = CuroboBackend(CuroboConfig(
+            robot_config=_robot_config(slots=32), device='cpu', seed=5,
+            attached_object_sphere_budget=32, attached_object_max_bottom_protrusion_m=bound))
+        fit = backend._fit_attachment_spheres(bindings, payload, attachment, 32)
+        # The cube bottom physically overlaps the support by only 18 micrometres.
+        # The same 2 mm + 10 micrometre admission threshold is used for both fits.
+        gaps[bound] = min(s[2] - s[3] + .05 - .000018 for s in fit.spheres_link)
+    assert gaps[.002] < -.002010
+    assert gaps[0.] >= -.002010
+    assert gaps[0.] == pytest.approx(-.000018, abs=1e-6)

@@ -161,7 +161,6 @@ _LOADED_POSE_FLOAT32_ULP_MULTIPLIER = 32
 _ATTACHED_SPHERE_LINK = "attached_object"
 _ATTACHED_FK_CENTER_TOLERANCE_M = 1.0e-5
 _ATTACHED_RADIUS_TOLERANCE_M = 1.0e-6
-_ATTACHED_BOTTOM_PROTRUSION_M = 0.002
 _ATTACHED_ANCHOR_ANGLE_TOLERANCE_RAD = 1.0e-6
 _NATIVE_TRAJECTORY_PROJECTION_TOLERANCE = 1.0e-6
 _ATTACHED_FIT_LOCK = RLock()
@@ -2552,7 +2551,7 @@ class CuroboBackend:
             "num_spheres": requested_budget,
             "fit_type": native_fit_type,
             "compute_metrics": True,
-            "max_bottom_protrusion_m": _ATTACHED_BOTTOM_PROTRUSION_M,
+            "max_bottom_protrusion_m": self.config.attached_object_max_bottom_protrusion_m,
             "device_cfg": device_config_cls(device=_native_device_name(self.config.device)),
         }
         clip_plane = self.config.attached_object_sphere_clip_planes.get(attachment.object_id)
@@ -2623,7 +2622,10 @@ class CuroboBackend:
                 "CuroboConfig.attached_object_sphere_budget to "
                 f"at least {actual_count} for this payload and seed"
             )
-        minimum_z = float(numpy.asarray(mesh.vertices)[:, 2].min()) - _ATTACHED_BOTTOM_PROTRUSION_M
+        minimum_z = (
+            float(numpy.asarray(mesh.vertices)[:, 2].min())
+            - self.config.attached_object_max_bottom_protrusion_m
+        )
         spheres: list[tuple[float, float, float, float]] = []
         try:
             for center, radius_value in zip(centers, radii, strict=True):

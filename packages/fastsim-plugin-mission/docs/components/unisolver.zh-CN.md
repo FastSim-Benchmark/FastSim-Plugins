@@ -143,7 +143,10 @@ robot config 声明 fixed `attached_object` extra link 时，
 显式预算只调用本 fork 的 FAST。MORPHIT/SURFACE 选择及
 `attached_object_sphere_radius` 入口已删除；缺少 FAST、返回其他算法或回退到旧算法
 均拒绝。拟合后及精度转换后硬性限制每个球最低局部 Z 不低于原 mesh 最低局部 Z
-减 0.002 m。这是物体局部底面约束，不保证任意旋转后的世界坐标间隙。
+减 `attached_object_max_bottom_protrusion_m`（默认 0.002 m）。该参数只能是
+[0, 0.002] m 内的有限数值，因此 profile 只能收紧原来的界限。设为零可避免主动
+增加的拟合突出量耗尽支撑接触的穿透余量，不改变接触容差。应检查生成结果的覆盖率
+和表面间隙指标，必要时增加显式球预算。这是物体局部底面约束，不保证任意旋转后的世界坐标间隙。
 实际球数可少于预算，裁剪后重新计算指标，并通过 link-local readback、公共 FK 与
 digest 校验有限正球集合。coverage、surface gap、
 protrusion 与 volume metric 只作为证据，不构成全覆盖 acceptance gate。实际数量超过

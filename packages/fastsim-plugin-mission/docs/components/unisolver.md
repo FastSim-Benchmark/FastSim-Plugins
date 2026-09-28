@@ -184,7 +184,13 @@ If the robot config declares the fixed `attached_object` extra link,
 to 16. Mission exclusively calls this fork's FAST fitter with that explicit
 budget. MORPHIT/SURFACE selection and `attached_object_sphere_radius` are removed.
 Missing FAST, a non-FAST result, or legacy fallback fails closed. Every sphere's
-lowest local Z must be at least the source mesh minimum local Z minus 0.002 m,
+lowest local Z must be at least the source mesh minimum local Z minus
+`attached_object_max_bottom_protrusion_m` (default 0.002 m). This finite numeric
+setting is restricted to [0, 0.002] m, so profiles can only tighten the previous
+bound. A zero value avoids spending the support-contact penetration allowance
+on deliberate fitting protrusion; it does not change contact tolerances.
+Check the resulting coverage and surface-gap metrics and increase the explicit
+sphere budget when necessary. The selected bound is
 enforced after fitting and dtype conversion. This is not a world-gravity bound
 for arbitrary rotations. Metrics describe the clipped spheres; active count may
 be below budget. The exact finite positive set is verified through link-local
