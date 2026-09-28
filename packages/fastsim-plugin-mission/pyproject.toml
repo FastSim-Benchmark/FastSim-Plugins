@@ -19,7 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 curobo = ["nvidia-curobo>=0.8.0.post1.dev58"]
-kinematics = ["fastsim-kinematics>=0.1.1"]
+kinematics = ["fastsim-kinematics>=0.1.2"]
 wholebody = ["fastsim-wholebody-qp>=0.2.1"]
 wholebody-gpu = ["fastsim-wholebody-qp[gpu]>=0.2.1"]
 navigation = ["fastsim-navigation>=0.1.7", "ruckig>=0.15.3,<0.16"]

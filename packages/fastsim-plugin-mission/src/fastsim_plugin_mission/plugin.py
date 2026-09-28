@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import tempfile
@@ -163,6 +164,7 @@ from .blueprint.control import ControlIdentity, MissionControlServer
 from .blueprint.model import BlueprintNode, CompiledBlueprint, thaw_value
 from .blueprint.runtime import BlueprintExecutionError, BlueprintRuntime
 from .blueprint.settings import BlueprintSettings
+from .captured_limits import admit_lula_start_recovery, captured_lula_limits
 from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
 from .evaluation import EvaluationProgram
 from .evaluation_wait import SceneQueryEvaluationPort
@@ -2459,6 +2461,12 @@ class MissionPlugin:
                 source,
                 projection,
             )
+            carrier_joint_ids = self._solver_carrier_for(motion.solver_profile, target)
+            if carrier_joint_ids:
+                # Attachment synchronization uses the same local model frame as arm planning.
+                projection, start, _ = self._rebase_curobo_planar_base(
+                    projection, start, source, carrier_joint_ids,
+                )
             await self._run_retained_thread(
                 f"curobo-attachment-apply-align:{ordinal:08d}",
                 self._apply_arm_context_and_capture_alignment,
@@ -4073,6 +4081,7 @@ class MissionPlugin:
                 captured = dict(zip(physical_start.joint_names, physical_start.position, strict=True))
                 self._validate_tree_holds(planning, target.entity_id, declaration.motion.lock_joints)
                 numeric = declaration.motion.capture(dict(zip(start.joint_names, start.position, strict=True)))
+                numeric = captured_lula_limits(numeric, live, declaration.robot_model.joint_units, carrier)
                 applied = solver_session.configure_motion(profile, numeric)
                 if isinstance(applied, SolverErr):
                     raise PluginContractError(f"Lula motion configuration failed: {applied.error.message}")
@@ -4155,6 +4164,15 @@ class MissionPlugin:
                 if trajectory.dt is None:
                     raise AssertionError("resampled Mission Lula trajectory omitted dt")
                 trajectory_dt = trajectory.dt
+                recovery_intervals = plan.diagnostics.get("captured_start_recovery_intervals", 0)
+                if recovery_intervals:
+                    if type(recovery_intervals) is not int or recovery_intervals != 1:
+                        raise PluginContractError("Lula reported an invalid captured-start recovery interval count")
+                    clock = self._physical_joint_clock()
+                    trajectory = admit_lula_start_recovery(
+                        trajectory, live, solver_dt=solver_trajectory_dt,
+                        physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+                    )
                 selected_goal_index = plan.selected_goal_index
                 if selected_goal_index is None and len(goal_candidates) == 1:
                     selected_goal_index = 0
@@ -4168,7 +4186,7 @@ class MissionPlugin:
                     )
                 selected_pose_candidate = goal_candidates[selected_goal_index].name
                 evidence = self._capture_evidence_from_view(planning, target, live.positions)
-                same_state = all(
+                same_state = not recovery_intervals and all(
                     abs(value - expected) <= 1.0e-5
                     for waypoint in trajectory.position
                     for value, expected in zip(waypoint, live.positions, strict=True)
@@ -4182,6 +4200,7 @@ class MissionPlugin:
                     "solver_profile": profile,
                     "solver_operation": "plan_to_pose",
                     "trajectory_generator": expected_generator,
+                    "captured_start_recovery_intervals": recovery_intervals,
                     "trajectory_waypoint_count": len(trajectory.position),
                     "trajectory_dt_s": trajectory_dt,
                     "trajectory_duration_s": trajectory_dt * (len(trajectory.position) - 1),
@@ -5520,6 +5539,7 @@ class MissionPlugin:
                         selected_pose_candidate=selected_pose_candidate,
                     )
 
+                revalidation_started_ns = time.monotonic_ns()
                 try:
                     revalidation = await lease.revalidate(
                         expected_motion_entities=(target.entity_id,),
@@ -5527,6 +5547,11 @@ class MissionPlugin:
                     )
                 except PlanningCaptureError:
                     raise
+                finally:
+                    logging.getLogger(__name__).info(
+                        "cuRobo stage label=revalidate:%08d:%04d elapsed_s=%.6f",
+                        ordinal, attempt, (time.monotonic_ns() - revalidation_started_ns) / 1e9,
+                    )
                 if not isinstance(revalidation, PlanningRevalidationLease):
                     raise PluginContractError("profiled arm planning requires a public planning revalidation lease")
                 revalidation_heartbeat = asyncio.create_task(self._heartbeat_planning_lease(revalidation))
@@ -5688,6 +5713,10 @@ class MissionPlugin:
                 continue
             except PlanningCaptureError as error:
                 if error.code == "CAPTURE_STALE" and retry < _CAPTURE_STALE_RETRY_LIMIT:
+                    logging.getLogger(__name__).warning(
+                        "cuRobo arm capture retry ordinal=%s profile=%s attempt=%s capture=%s code=%s reason=%s",
+                        ordinal, profile, attempt, planning.capture_id, error.code, error.message,
+                    )
                     continue
                 wrapped = PluginContractError(f"Mission arm sealed handoff failed ({error.code}): {error.message}")
                 primary = wrapped
@@ -7507,7 +7536,10 @@ class MissionPlugin:
                 zero = tuple(0.0 for _ in trajectory.joint_ids)
                 trajectory = replace(
                     trajectory,
-                    times_s=(*trajectory.times_s, *(trajectory.duration_s + index * trajectory_request.sample_period_s
+                    # Preserve the original integer sample grid: adding two
+                    # rounded durations can create a sub-tick hold interval.
+                    times_s=(*trajectory.times_s, *((len(trajectory.times_s) - 1 + index)
+                                                   * trajectory_request.sample_period_s
                                                    for index in range(1, hold_count + 1))),
                     positions=(*trajectory.positions, *((trajectory.positions[-1],) * hold_count)),
                     velocities=(*trajectory.velocities, *((zero,) * hold_count)),
@@ -8425,6 +8457,10 @@ class MissionPlugin:
         on_cancel: Callable[[], None] | None = None,
         on_cancel_result: Callable[[_ThreadResultT], None] | None = None,
     ) -> _ThreadResultT:
+        logger = logging.getLogger(__name__)
+        timing_started_ns = (
+            time.monotonic_ns() if label.startswith("curobo-") and logger.isEnabledFor(logging.INFO) else None
+        )
         task = asyncio.create_task(
             run_one_shot_thread(
                 f"fastsim-mission:{self._binding.instance}:{label}",
@@ -8464,6 +8500,11 @@ class MissionPlugin:
         finally:
             if task.done():
                 self._retained_thread_tasks.discard(retained)
+            if timing_started_ns is not None:
+                logger.info(
+                    "cuRobo stage label=%s elapsed_s=%.6f",
+                    label, (time.monotonic_ns() - timing_started_ns) / 1e9,
+                )
 
     @staticmethod
     async def _drain_thread_task(

@@ -166,6 +166,11 @@ class _NativeLulaTrajectory:
             self._trajectory.eval(sample_time, 1),
         )
 
+    def get_joint_accelerations(self, sample_time: float) -> Any:
+        if sample_time < self.start_time or sample_time > self.end_time:
+            raise ValueError("acceleration sample is outside the native trajectory")
+        return self._trajectory.eval(sample_time, 2)
+
 
 class _NativeLulaTaskSpaceTrajectoryGenerator:
     """Task-space conversion and time parameterization using native Lula."""
@@ -198,6 +203,12 @@ class _NativeLulaTaskSpaceTrajectoryGenerator:
 
     def set_c_space_velocity_limits(self, values: Any) -> None:
         self._trajectory_generator.set_velocity_limits(self._np.asarray(values, dtype=self._np.float64))
+
+    def set_c_space_position_limits(self, lower: Any, upper: Any) -> None:
+        self._trajectory_generator.set_position_limits(
+            self._np.asarray(lower, dtype=self._np.float64),
+            self._np.asarray(upper, dtype=self._np.float64),
+        )
 
     def compute_c_space_trajectory(self, waypoints: Any) -> _NativeLulaTrajectory | None:
         trajectory = self._trajectory_generator.generate_trajectory(self._np.asarray(waypoints, dtype=float))

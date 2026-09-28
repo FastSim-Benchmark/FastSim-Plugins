@@ -76,8 +76,9 @@ def _action(role="arm", group="arm", *, value=0.0):
 class _FailedCapturedControl:
     """Public easy-control failures with explicit admission/terminal evidence."""
 
-    def __init__(self, status, *, chunk_id=None, error=None):
+    def __init__(self, status, *, chunk_id=None, error=None, max_command_rate_hz=None):
         self.status, self.chunk_id, self.error = status, chunk_id, error
+        self.max_command_rate_hz = max_command_rate_hz
         self.control = self
         self.captures = []
         self.control_calls = 0
@@ -89,6 +90,12 @@ class _FailedCapturedControl:
         assert (actor, group) == ("arm", "arm")
         capture = _Capture(_planning(f"capture-{len(self.captures)}", (0.4, 0.4), geometry=False), (0.4, 0.4))
         capture.view._target.descriptor = _Targets().descriptors[0]
+        if self.max_command_rate_hz is not None:
+            capture.view._target.descriptor = replace(
+                capture.view._target.descriptor, max_command_rate_hz=self.max_command_rate_hz,
+            )
+        capture.view._target.lower_limits = (-1., -1.)
+        capture.view._target.upper_limits = (1., 1.)
         capture.close_calls = 0
         close = capture.close
 
@@ -209,11 +216,13 @@ def test_unsettled_or_reset_public_control_is_fatal_even_with_a_failure_back_edg
         (PluginControlStatus.CONTROL_TIMEOUT, "submitted-chunk", "CONTROL_SETTLEMENT_UNKNOWN", 1),
     ],
 )
+@pytest.mark.parametrize("recover_start", [False, True])
 def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
-    tmp_path, status, chunk_id, code, control_calls,
+    tmp_path, status, chunk_id, code, control_calls, recover_start,
 ):
     class Solver:
         def configure_motion(self, profile, configuration):
+            assert configuration.position_bounds == {"joint1": (-1., 1.), "joint2": (-1., 1.)}
             return SolverOk(None)
 
         def __init__(self):
@@ -230,8 +239,11 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
             return SolverOk(MotionPlanResult(
                 PlanStatus.SUCCESS,
                 JointTrajectory(request.start_state.frame_id, request.start_state.joint_names,
-                                (request.start_state.position, (0.2, 0.2)), dt=0.1),
-                diagnostics={"generator": "CapturedKinematics+LulaCSpace", "collision_checked": False},
+                                (request.start_state.position,
+                                 (.400001, .400001) if recover_start else (.2, .2)),
+                                dt=1/60 if recover_start else .1),
+                diagnostics={"generator": "CapturedKinematics+LulaCSpace", "collision_checked": False,
+                             "captured_start_recovery_intervals": 1 if recover_start else 0},
             ))
 
         def close(self):
@@ -253,13 +265,13 @@ def test_lula_public_control_failure_keeps_code_and_closes_every_capture(
         )
         # This test isolates control settlement; full capture validation is exercised separately.
         harness.plugin._captured_joint_state = lambda _capture, target, names, frame: JointState(
-            target.entity_id, frame, names, (0., 0.), revision=1)
+            target.entity_id, frame, names, (.4, .4) if recover_start else (0., 0.), revision=1)
         harness.plugin._validate_tree_holds = lambda *_args: None
         harness.plugin._aligned_lula_robot_root = lambda _session, _profile, planning, target, start, _link: (
             harness.plugin._captured_lula_robot_root(planning, target, start.frame_id, robot_root_frame=None)
         )
         motion = decode_motion_slot("move", {**_pose(), "solver_profile": "lula"}, "$.motion")
-        client = _FailedCapturedControl(status, chunk_id=chunk_id)
+        client = _FailedCapturedControl(status, chunk_id=chunk_id, max_command_rate_hz=60. if recover_start else None)
         with pytest.raises(PluginContractError) as caught:
             await harness.plugin._submit_lula_arm_bounded(
                 client=client, target=harness.plugin._targets["arm", "arm"], motion=motion,

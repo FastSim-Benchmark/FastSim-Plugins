@@ -94,6 +94,12 @@ The first sample is at zero; intervals equal `sample_period_s`. Stop indices
 include endpoints and corners, with zero reference velocity and acceleration.
 A stationary path still emits at least one sample interval of hold.
 
+Mission appends its stopped endpoint hold on the same integer sample grid as
+the moving trajectory. Each hold timestamp is computed from its full sample
+index and the original period, avoiding extra floating-point rounding from
+adding a duration to an offset. Path samples, cadence, motion limits, hold
+length, and Core's strict clock admission remain unchanged.
+
 For each straight segment, `q = start + delta * s`. Each scalar derivative
 bound is the minimum of the corresponding joint bound divided by
 `abs(delta)` over moving axes. Ruckig locally computes only the 1-DOF `s: 0 → 1`
@@ -217,3 +223,12 @@ Path diagnostics retain `continuity_blends`, `continuity_stops`, collision and
 geometry rejection counts, and `continuity_budget_exhausted`. Retained stops are
 not a proof that no smooth route exists. Position-only playback still approximates
 the continuous reference; physical tracking error needs its own margin.
+
+## Arm capture retry diagnostics
+
+Before retrying a cuRobo arm capture rejected as `CAPTURE_STALE`, Mission logs
+`cuRobo arm capture retry` with the motion ordinal, solver profile, attempt,
+capture ID, error code and original reason. This preserves the rejection cause
+when repeated replanning later reaches the end-to-end motion timeout. The log
+does not change capture tolerances, collision checks, retry limits or submission
+policy, and is not evidence that the attempted motion executed.

@@ -28,7 +28,7 @@ Mission 0.1.23 要求以下已安装 distribution 最低版本（`>=`）：
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
 | Navigation | `fastsim-navigation` | `0.1.7` |
-| Captured Lula 运动学 | `fastsim-kinematics` | `0.1.1` |
+| Captured Lula 运动学 | `fastsim-kinematics` | `0.1.2` |
 | Whole-body QP（CPU/GPU） | `fastsim-wholebody-qp` | `0.2.1` |
 | cuRobo 项目 fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
 | 原生 Lula 宿主 | `isaacsim` | `6.0.1.0` |
@@ -91,6 +91,10 @@ Mission 0.1.22 要求 FastSim >=0.1.0a44。无求解器的关节及导航目标�
 收敛和执行后检查继续启用；物理执行不代表已经过碰撞规划。
 
 所有 Motion 的关节自由度和当前值保持遵循[统一规则](docs/reference/motion-joint-policy.zh-CN.md)。
+
+cuRobo 附着物 attach/detach 同步与手臂规划使用相同的平面底盘坐标转换：数值底盘从零位
+开始，采集到的平移和 yaw 保留在求解器根位姿中，固定底盘的 profile 也遵循这一规则。
+碰撞几何和严格 FK 对齐检查保持不变；坐标顺序错误或缺少根连杆事实时明确拒绝。
 
 物理关节保持状态与裁剪后的数值坐标分离，见[通用关节保持接口](docs/interfaces/joint-holds.zh-CN.md)。
 

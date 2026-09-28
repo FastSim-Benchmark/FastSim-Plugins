@@ -2909,7 +2909,7 @@ def test_profiled_arm_moving_trajectory_rejects_projected_locked_position_escape
 
 
 @pytest.mark.parametrize("settles", [True, False])
-def test_profiled_arm_replans_changed_locked_position_before_submission(monkeypatch, tmp_path, settles):
+def test_profiled_arm_replans_changed_locked_position_before_submission(monkeypatch, tmp_path, caplog, settles):
     async def scenario():
         plugin, target, lease, service, solver = await _configured_plugin(
             monkeypatch, tmp_path, locked_joints={"gripper_leader": -0.7},
@@ -2947,6 +2947,13 @@ def test_profiled_arm_replans_changed_locked_position_before_submission(monkeypa
             assert plugin._session.submissions == []
         assert len(service.calls) == 2
         assert lease.closed and lease.revalidation.closed
+        retries = [record.getMessage() for record in caplog.records
+                   if "cuRobo arm capture retry" in record.getMessage()]
+        assert len(retries) == 1
+        assert "ordinal=1" in retries[0]
+        assert "profile=left_curobo" in retries[0]
+        assert "CAPTURE_STALE" in retries[0]
+        assert "gripper_leader" in retries[0]
 
     asyncio.run(scenario())
 

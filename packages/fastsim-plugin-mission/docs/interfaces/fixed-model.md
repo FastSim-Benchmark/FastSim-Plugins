@@ -51,6 +51,33 @@ IK uses FastSim Kinematics; one native Lula generator owns time parameterization
 For QP, supply `tool_frames` including the default `tool_frame`; capture holds
 through the motion API instead of construction `held_joints`.
 
+Captured Lula stops at an interior Cartesian waypoint when a moving coordinate
+touches its effective position bound. A single cubic spline can otherwise overshoot
+when that coordinate reaches its bound and then remains there. Each section uses
+the same resident native Lula generator and unchanged position, velocity,
+acceleration and jerk limits. Joins must preserve position and have zero velocity
+and acceleration. If native timing fails, the section is bisected at an existing
+waypoint and both halves are timed with stationary joins. This also handles
+overshoot before arrival at a bound. Two-point failures and nonstationary joins
+remain failures. For N consecutive distinct waypoints there are at most 2N-3
+native calls; waypoints and limits are unchanged. An originally successful
+unsplit trajectory is returned unchanged. Section durations are rounded
+up to whole command intervals by slowing native time, so every join is retained
+in the sampled controls. `boundary_stop_count` reports all stops, including subdivision joins; time optimality
+is per section. No alternate interpolator, joint clipping or relaxed limit is used.
+Coordinates held throughout the path do not introduce stops. Sampled positions
+are also checked strictly against the effective bounds.
+
+Fixed Lula supports `MotionConfiguration.position_bounds`: each interval is
+intersected with the construction bounds and applied to both captured IK and
+native Lula timing. Empty bounds restore construction limits. Mission supplies
+the public capture's physical SI limits, avoiding URDF-radian versus USD-float32-
+degree rounding mismatches. Invalid intervals or incompatible holds are rejected
+atomically. Planning never clips measured starts or output waypoints.
+Rebased planar carriers must be held at local zero; their observed physical
+positions are checked in the physical frame. A moving rebased carrier is rejected
+because a rotated world X/Y box needs coupled constraints, not local scalar bounds.
+
 Lula world alignment uses the observed physical `reference_link` and FK of that
 link at the complete captured joint state. The model root is
 `world_T_reference * inverse(model_T_reference(q))`; base coordinates are never
@@ -158,3 +185,21 @@ native cuRobo goalset. `CuroboConfig.max_goalset` reserves 256 candidates by
 default (valid range 1–256). Standalone multi-EE alternative bundles retain
 ordered bundle attempts because native cuRobo chooses candidates independently
 per tool; mixing targets from different bundles would change that API contract.
+
+Captured Lula distinguishes a measured start from future command targets. A movable
+coordinate at most `1e-5` SI units outside its effective interval may recover to
+an in-range solution of the same tool poses (10 micrometres / 0.1 milliradians
+IK tolerance). The measured first state is preserved exactly. A separate native
+Lula connector must fit one command interval, with stationary endpoints and the
+unchanged velocity, acceleration and jerk limits. Only that connector's native
+endpoint range includes the measurement; normal bounds are restored immediately.
+Its internal minimum knot span may decrease to one quarter of the command period;
+the configured knot floor is restored for the remaining path. No trajectory is
+clipped. Larger errors, held-coordinate violations or slower recovery fail.
+
+Mission admits this connector only when both solver and submitted periods equal
+one physics tick under the `exact` clock policy. Every subsequent physical command
+must satisfy the original physical limits. Recovery is never skipped as an
+approximately unchanged pose, and postprocessing reports
+`captured_start_recovery_intervals`. The connector remains collision-unaware,
+like the normal Lula path; it does not certify contact or task success.

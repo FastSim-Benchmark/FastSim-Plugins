@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fastsim_plugin_mission.task.solver import decode_solver_configuration
+from fastsim_plugin_mission.robot_configuration import compile_solver_assets
 from fastsim_plugin_mission.task.unisolver import (
     ArmPlanningContext,
     CollisionWorld,
@@ -29,17 +29,17 @@ from fastsim_plugin_mission.task.unisolver.core.models import JointState
 @pytest.mark.skipif(not os.environ.get("FASTSIM_G2_CONFIG_ROOT"), reason="requires G2 assets and native Lula")
 def test_g2_captured_locks_reuse_model_and_match_native_fk():
     root = Path(os.environ["FASTSIM_G2_CONFIG_ROOT"])
-    solver = decode_solver_configuration({"arm": {
+    config = LulaConfig(**compile_solver_assets({
         "robot": str(root / "robot.yaml"), "solver": str(root / "solvers/lula.yaml"),
         "profile": f"{root / 'profiles.yaml'}#right_arm",
-    }}).solvers[0]
-    backend = LulaBackend(solver.config)
+    }).config)
+    backend = LulaBackend(config)
     session = UniSolverSession(
-        (SolverSpec(solver.key, "lula", SolverRole.ARM, solver.config),), {solver.key: backend},
+        (SolverSpec("arm", "lula", SolverRole.ARM, config),), {"arm": backend},
     )
     assert session.prepare() == Ok(None)
     identity = id(backend._solver), id(backend._trajectory_generator)
-    q = tuple(solver.config.robot_description["default_q"])
+    q = tuple(config.robot_description["default_q"])
     state = JointState("g2", FrameId.world(), backend.joint_names, q)
     with pytest.raises(ValueError, match="bound before FK"):
         backend.solve_fk(FkRequest(state))
@@ -53,15 +53,15 @@ def test_g2_captured_locks_reuse_model_and_match_native_fk():
             locks = dict(backend.locked_joint_positions)
             locks["idx01_body_joint1"] = body
             locks["joint_mobile_side"] = -3.2
-            assert session.apply_arm_context(solver.key, context) == Ok(None)
-            assert session.apply_arm_locked_joint_positions(solver.key, tuple(sorted(locks.items()))) == Ok(True)
+            assert session.apply_arm_context("arm", context) == Ok(None)
+            assert session.apply_arm_locked_joint_positions("arm", tuple(sorted(locks.items()))) == Ok(True)
             assert not backend.apply_locked_joint_positions(tuple(sorted(locks.items())))
-            description = copy.deepcopy(solver.config.robot_description)
+            description = copy.deepcopy(config.robot_description)
             for rule in description["cspace_to_urdf_rules"]:
                 if rule["name"] in locks:
                     rule["value"] = locks[rule["name"]]
             reference = LulaBackend(replace(
-                solver.config, capture_lock_joints=(), joint_weights=None, robot_description=description,
+                config, capture_lock_joints=(), joint_weights=None, robot_description=description,
             ))
             try:
                 actual = backend.solve_fk(FkRequest(state)).end_effector_pose
@@ -71,9 +71,9 @@ def test_g2_captured_locks_reuse_model_and_match_native_fk():
                 goal_q = (q[0] + .03, *q[1:])
                 goal = reference.solve_fk(FkRequest(replace(state, position=goal_q))).end_effector_pose
                 request = PosePlanRequest(state, (goal,))
-                assert isinstance(session.plan_to_pose(solver.key, request), Err)
-                assert session.apply_arm_context(solver.key, context) == Ok(None)
-                outcome = session.plan_to_pose(solver.key, request)
+                assert isinstance(session.plan_to_pose("arm", request), Err)
+                assert session.apply_arm_context("arm", context) == Ok(None)
+                outcome = session.plan_to_pose("arm", request)
                 assert isinstance(outcome, Ok)
                 result = outcome.value
                 assert result.status.value == "success"
@@ -88,11 +88,11 @@ def test_g2_captured_locks_reuse_model_and_match_native_fk():
 @pytest.mark.skipif(not os.environ.get("FASTSIM_G2_CONFIG_ROOT"), reason="requires G2 assets and native Lula")
 def test_g2_layout_and_speed_switch_keep_one_lula_generator():
     root = Path(os.environ["FASTSIM_G2_CONFIG_ROOT"])
-    declarations = decode_solver_configuration({name: {
+    declarations = tuple(LulaConfig(**compile_solver_assets({
         "robot": str(root / "robot.yaml"), "solver": str(root / "solvers/lula.yaml"),
         "profile": f"{root / 'profiles-fast.yaml'}#{name}",
-    } for name in ("mobile_manipulation_right", "right_arm")}).solvers
-    mobile, arm = (spec.config for spec in declarations)
+    }).config) for name in ("mobile_manipulation_right", "right_arm"))
+    mobile, arm = declarations
     slow = replace(arm, cspace_velocity_limits=tuple(v * 0.5 for v in arm.cspace_velocity_limits))
     backend = LulaBackend.from_profiles((mobile, arm, slow))
     identities = backend._solver, backend._trajectory_generator

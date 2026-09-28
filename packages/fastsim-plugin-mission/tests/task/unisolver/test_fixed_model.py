@@ -129,6 +129,24 @@ def test_lula_fixed_model_joint_ee_planning_and_speed_updates(dual):
         assert backend._solver.held_positions == {"base": 0.1}
         backend.configure_motion(MotionConfiguration())
         assert not backend._solver.held_positions
+        bounds = {"right": (-.02, .02)}
+        holds = {"base": .1, "left": 0.}
+        backend.configure_motion(MotionConfiguration(position_bounds=bounds, held_positions=holds))
+        unreachable = PosePlanRequest(state, (EndEffectorGoal({"right_ee": pose(.15, -1)}),))
+        assert backend.plan_to_pose(unreachable).status is not PlanStatus.SUCCESS
+        reachable = PosePlanRequest(state, (EndEffectorGoal({"right_ee": pose(.115, -1)}),))
+        bounded = backend.plan_to_pose(reachable)
+        assert bounded.status is PlanStatus.SUCCESS
+        assert all(-.02 <= row[2] <= .02 for row in bounded.trajectory.position)
+        with pytest.raises(ValueError, match="held"):
+            backend.configure_motion(MotionConfiguration(position_bounds={"base": (-.01, .01)},
+                                                         held_positions=holds))
+        assert backend._solver.effective_bounds["right"] == (-.02, .02)
+        assert backend._solver.held_positions == holds
+        backend.configure_motion(MotionConfiguration(held_positions=holds))
+        assert backend.plan_to_pose(unreachable).status is PlanStatus.SUCCESS
+        assert all(a is b for a, b in zip(identities, (backend._solver, backend._solver.paths,
+                                                     backend._trajectory_generator), strict=True))
         with pytest.raises(RuntimeError, match="structural"):
             backend.activate_profile(config)
         with pytest.raises(ValueError, match="root must precede"):

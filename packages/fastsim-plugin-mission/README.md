@@ -13,7 +13,7 @@ Mission 0.1.23 requires these minimum installed distribution versions (`>=`):
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
 | Navigation | `fastsim-navigation` | `0.1.7` |
-| Captured Lula kinematics | `fastsim-kinematics` | `0.1.1` |
+| Captured Lula kinematics | `fastsim-kinematics` | `0.1.2` |
 | Whole-body QP (CPU/GPU) | `fastsim-wholebody-qp` | `0.2.1` |
 | cuRobo project fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
 | Native Lula host | `isaacsim` | `6.0.1.0` |
@@ -97,6 +97,12 @@ robot types. Revalidation, limits, cancellation, convergence and postprocessing
 remain active; physical execution does not imply collision planning.
 
 Motion joint freedom and captured holds follow the [shared policy](docs/reference/motion-joint-policy.md).
+
+cuRobo payload attach/detach synchronization uses the same captured planar-base
+coordinate conversion as arm planning. The numerical carrier starts at zero while
+its captured translation and yaw remain in the solver root pose, including for
+profiles that hold the base. Collision geometry and strict FK alignment checks
+are preserved; invalid coordinate ordering or a missing root fact is rejected.
 
 Physical joint holds are independent of reduced numerical coordinates; see the [joint hold interface](docs/interfaces/joint-holds.md).
 
