@@ -8798,7 +8798,7 @@ class MissionPlugin:
         current_positions: tuple[float, ...],
         start_yaw: float,
     ) -> tuple[float, float] | None:
-        """Map the captured raw yaw interval onto this request's world branch."""
+        """Map yaw bounds using the existing physical path admission precision."""
         catalogs = tuple(item for item in view.scene_catalog.articulations if item.entity_id == target.entity_id)
         if len(catalogs) != 1 or len(current_positions) != 3 or len(target.joint_ids) != 3:
             raise PluginContractError("navigation yaw limits require one captured planar articulation")
@@ -8810,9 +8810,20 @@ class MissionPlugin:
         joint = matches[0]
         if joint.lower is None and joint.upper is None:
             return None
-        offset = start_yaw - current_positions[2]
-        return (joint.lower + offset if joint.lower is not None else -math.inf,
-                joint.upper + offset if joint.upper is not None else math.inf)
+        raw = current_positions[2]
+        if ((joint.lower is not None and raw < joint.lower - _NAVIGATION_PATH_START_TOLERANCE)
+                or (joint.upper is not None and raw > joint.upper + _NAVIGATION_PATH_START_TOLERANCE)):
+            raise PluginContractError(
+                f"navigation raw joint {axis!r} position {raw:g} exceeds captured physical "
+                f"bounds [{joint.lower}, {joint.upper}]"
+            )
+        # The physical path check already admits this measured start precision.
+        # Include only an admitted actual start, not an arbitrary global margin;
+        # leave the catalog and subsequent physical path validation unchanged.
+        # Subtract raw first so an exact endpoint maps to start_yaw without
+        # cancelling a large winding offset and losing an otherwise legal start.
+        return (start_yaw + min(joint.lower - raw, 0.0) if joint.lower is not None else -math.inf,
+                start_yaw + max(joint.upper - raw, 0.0) if joint.upper is not None else math.inf)
 
     @staticmethod
     def _validate_navigation_physical_bounds(

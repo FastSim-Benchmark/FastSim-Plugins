@@ -1,5 +1,10 @@
 # FastSim Mission
 
+导航 yaw 请求使用物理路径检查中已有的 `1e-6` SI 数值精度规则。在此规则内的实测
+起点保持原值，只调整为包含它而必需的请求区间端点；更大的起点越界在规划前拒绝。
+区间相对实测原始 yaw 映射，避免整圈边界处的大数相消。物理目录限位、后续路径校验
+及任务验收规则不变。
+
 ## 导航投影预算
 
 `plugins.mission.config.navigation_projection.max_polygons` 限制每次构建导航世界

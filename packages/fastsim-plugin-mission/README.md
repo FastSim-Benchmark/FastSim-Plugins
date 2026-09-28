@@ -106,6 +106,13 @@ are preserved; invalid coordinate ordering or a missing root fact is rejected.
 
 Physical joint holds are independent of reduced numerical coordinates; see the [joint hold interface](docs/interfaces/joint-holds.md).
 
+Navigation yaw requests use the same existing `1e-6` SI precision rule as the
+physical path check. A captured start within that rule remains the exact measured
+state; only the request endpoint needed to include it is adjusted. Larger start
+violations fail before planning. Bounds are mapped relative to the measured raw
+yaw to avoid cancellation at an exact winding boundary. Physical catalog limits,
+subsequent path validation and task acceptance remain unchanged.
+
 The [fixed-model numerical API](docs/interfaces/fixed-model.md) supports named
 single/dual EE goals, full-coordinate joint holds and speed updates on one solver
 instance. Task authoring and profile assets retain their existing contract.
