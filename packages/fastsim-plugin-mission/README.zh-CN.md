@@ -4,6 +4,14 @@
 
 在原有 `scenario.behavior.task` Action 图与 `plugins.model` 推理配置之外，增加 `scenario.evaluation: {schema: mission-evaluation/2, metrics: {}}`，并在 `plugins` 下增加只读 `mission_evaluation` 实例。具体可复制配置、对象绑定规则和产物路径见[仓库 README](../../README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测)及[完整评测说明](docs/action-evaluation.zh-CN.md)。`plugins.mission` 是控制型实例，模型运行时不在其 `config` 下嵌入 `action_evaluation`。
 
+### 从任务 YAML 接入模型评测
+
+若原任务 YAML 启用了控制型 `plugins.mission`，模型评测时移除该执行实例，
+接入 `plugins.model` 并设置 `control.precedence: [model]`。
+保留测试集定义的场景、起点、物体布局和完整 Action 图，加入只读评测字段。
+完整环境要求、模型接口配置、YAML 合并示例、启动命令、产物读取和常见问题见
+[模型动作评测接入教程](../../README.zh-CN.md#模型动作评测接入教程)。
+
 ## 导航投影预算
 
 `plugins.mission.config.navigation_projection.max_polygons` 限制每次构建导航世界

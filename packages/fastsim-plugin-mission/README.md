@@ -4,6 +4,13 @@
 
 Keep the upstream `scenario.behavior.task` and model configuration, then add a read-only `plugins.mission_evaluation` instance and `scenario.evaluation`. See the [YAML example](../../README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测) and the [full Action evaluation contract](docs/action-evaluation.zh-CN.md). Do not nest `action_evaluation` in a control-producing `plugins.mission` instance while the model is controlling the robot.
 
+When the input task YAML enables a task-executing `plugins.mission`, remove it
+for model evaluation, configure the actual model connection and set
+`control.precedence: [model]`. Retain the defined scene, initial poses and full
+Action graph. The [integration tutorial](../../README.zh-CN.md#模型动作评测接入教程)
+covers prerequisites, model interfaces, YAML merging, startup, reports and
+troubleshooting.
+
 Navigation projection supports an explicit work budget through
 `plugins.mission.config.navigation_projection.max_polygons` (default `500000`,
 integer range `1..5000000`). Raising it preserves collision geometry and the

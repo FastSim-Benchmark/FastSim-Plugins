@@ -9,7 +9,38 @@ development workspace; applications install only the distributions they need.
 
 ## Mission Action evaluation in generated task YAMLs
 
-This branch builds on the PDF-pinned FastSim-Plugins commit `049d0f711f4cec57808a4098039598cbb50b8cfa`. Keep the upstream `scenario.behavior.task` Blueprint and model configuration. Add `scenario.evaluation` and a read-only `plugins.mission_evaluation` instance as shown in the [Chinese integration guide](README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测). The evaluator lives in `fastsim-plugin-mission` but cannot be nested under the control-producing `plugins.mission` while the model owns control. It resolves each Action's existing object and target fields, without hard-coded names such as `mug`. The branch also carries the G2 Model Host adapter used for local PDF-baseline validation; all scoring and stage decisions remain in Mission. See the [Action evaluation contract](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md) for score and UNKNOWN semantics.
+The Mission package provides a read-only Action evaluator alongside model control.
+The model submits control through `plugins.model`; `plugins.mission_evaluation`
+reads public simulation state and evaluates the authored `scenario.behavior.task`
+Action graph. Scoring runs on the simulation side, so the model service does not
+need scoring code and may run on another machine.
+
+For the Core `0.1.0a44`, Mission `0.1.24` and Model Host `0.2.10` configuration
+contract, copy the task Run YAML and retain its scene and full
+`mission-blueprint/3` graph. Remove any production task-executing `plugins.mission`,
+configure the actual model Adapter, Transport, observations and control targets,
+and set `control.precedence: [model]`.
+
+Add `scenario.evaluation: {schema: mission-evaluation/2, metrics: {}}` and
+`plugins.mission_evaluation` with `use: plugin://fastsim/mission-evaluation@0.1.24`,
+`config.blueprint.control_enabled: false`, and
+`config.action_evaluation: {poll_s: 0.02}`. Use a persistent absolute
+`config.blueprint.artifact_directory` admitted by the project's trusted roots.
+Preserve existing metrics. Empty metrics still allow Action scoring.
+Merge these fields into the existing mappings without duplicate top-level keys.
+
+Follow the [complete integration tutorial](README.zh-CN.md#模型动作评测接入教程)
+for prerequisites, model connection fields, a YAML merge example, configuration
+validation, simulation startup, report interpretation, offline recalculation and
+troubleshooting. See the [Action evaluation contract](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md)
+for scoring rules and observable-state limits.
+
+A scene without an authored Action graph cannot provide per-action scoring.
+Replaying an existing `episode.fsr` does not measure a new model. Keep the defined
+test initial states and disable `physical_grasp_assist` for model evaluation.
+Check node status, score, evidence and coverage before using the formal total;
+interrupted or unobserved actions may leave it null/UNKNOWN. Video, controller
+completion and successful simulator shutdown are not physical success evidence.
 
 ## Design boundary
 
@@ -170,9 +201,9 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a20` for this validated release workspace.
-The declared compatibility ranges also accept supported earlier alpha releases where
-the required public contract exists. `doctor` is an installation diagnostic; it is not evidence that a simulator,
+Choose a Core version satisfying the selected plugins' compatibility ranges and
+required public contracts. The Action evaluation tutorial above uses Core `0.1.0a44`.
+`doctor` is an installation diagnostic; it is not evidence that a simulator,
 physical device, or real learned model has passed an integration gate.
 
 Install the portable kinematics provider when an application needs simulator-independent
