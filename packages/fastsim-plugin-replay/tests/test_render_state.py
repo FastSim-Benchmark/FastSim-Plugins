@@ -324,3 +324,17 @@ def test_loader_rejects_stream_contract_drift(tmp_path: Path) -> None:
         reader._typed_reader._streams["render.state"] = replace(stream, required=False)  # type: ignore[attr-defined]
         with pytest.raises(ReplayInputError, match="stream definition"):
             load_render_state_schedule(reader, _limits())
+
+def test_particle_colors_survive_replay_rehydration_per_frame(tmp_path):
+    originals=[]
+    frames=[]
+    for index in (1,2):
+        colors=struct.pack('<8f',1.,0.,0.,index/4,0.,1.,0.,1-index/4)
+        originals.append(colors)
+        frames.append(SimpleNamespace(articulations=(),rigids=(),particle_fluids=(SimpleNamespace(
+            entity_id='fluids.water',particle_count=2,positions_f32le=struct.pack('<6f',*range(6)),colors_rgba_f32le=colors),)))
+    path=write_recording(tmp_path/'colors.fsr',render_state_frames=tuple(frames))
+    with ReplayReader.open(path) as reader:
+        schedule=load_render_state_schedule(reader,_limits())
+        actual=[to_core_render_state_envelope(frame).particle_fluids[0].colors_rgba_f32le for frame in schedule]
+    assert actual==originals

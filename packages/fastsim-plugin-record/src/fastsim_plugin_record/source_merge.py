@@ -31,8 +31,10 @@ def merge_retained_source(
     source_sha256: str,
     frames: list[dict[str, Any]],
     integrity: str = "structural",
+    compression: str = "auto",
     timeline: str = "source",
     cancelled=None,
+    observation_overrides: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Write one derived FSR; retain all real source records in selected frame cells.
 
@@ -156,6 +158,10 @@ def merge_retained_source(
         # A gap does not contain individual clocks; slicing one would invent
         # membership. Fail explicitly rather than claim a complete merged stream.
         raise ValueError("retained source cell contains an original gap with no per-item clocks")
+    replacement = None
+    if observation_overrides:
+        from .replay_observations import prepare_overrides
+        replacement = prepare_overrides(source, replay, selected_refs, target_map, observation_overrides)
     camera_streams = {
         k: v for k, v in replay.streams.items() if v.attributes.get("camera") is not None or k.startswith("cameras.")
     }
@@ -248,8 +254,21 @@ def merge_retained_source(
         "static_calibration_declarations": len(calibrations),
         "camera_records_dropped": discarded_camera_records,
     }
+    if replacement is not None:
+        metadata["observation_overrides"] = list(observation_overrides)
+        metadata["observation_override_policy"] = "fresh_replay_replaces_source"
+        metadata["observation_override_frames"] = len(target_map)
+        # The target descriptor owns every explicitly replaced observation.
+        if isinstance(manifest.get("observations"), list):
+            overridden = set(observation_overrides)
+            def key(d):
+                value = d.get("key", "")
+                return value.get("value") if isinstance(value, dict) else value
+            manifest["observations"] = [d for d in manifest["observations"] if key(d) not in overridden]
+            manifest["observations"].extend(d for d in target_observations if key(d) in overridden)
     manifest["source_data"] = metadata
-    writer = FSRWriter(output, integrity=integrity)
+    from .compression import resolve_compression
+    writer = FSRWriter(output, integrity=integrity, compression=resolve_compression(compression, integrity), compression_level=6)
     try:
         writer.write_manifest(manifest)
         schemas = source.schemas
@@ -347,6 +366,9 @@ def merge_retained_source(
             entries.append(
                 (frame["source_generation"], frame["source_tick"], 1, ref.record_sequence, replay, ref, frame)
             )
+        if replacement is not None:
+            for ref, frame in replacement.target_records:
+                entries.append((frame["source_generation"], frame["source_tick"], 2, ref.record_sequence, replay, ref, frame))
         entries.sort(key=lambda e: e[:4])
         counts: Counter[str] = Counter()
         payload_bytes = 0
@@ -354,6 +376,19 @@ def merge_retained_source(
             check_cancelled()
             envelope, payload = reader.read_record(ref)
             attrs = dict(envelope["attributes"])
+            if replacement is not None and ref.stream_id == "observations.numeric":
+                changed = replacement.source_payloads if frame is None else replacement.target_payloads
+                if ref.record_sequence in changed:
+                    payload = changed[ref.record_sequence]
+                    if payload is None:
+                        continue
+                    if frame is not None:
+                        for name in ("channel", "channel_sequence", "capture_sequence", "observation_sequence"):
+                            attrs.pop(name, None)
+                    attrs["replay_observation_override"] = {
+                        "policy": "fresh_replay_replaces_source",
+                        "role": "preserved_source_channels" if frame is None else "fresh_replay_channels",
+                    }
             if PROVENANCE in attrs:
                 raise ValueError("original record uses reserved replay_source attribute")
             identity = {

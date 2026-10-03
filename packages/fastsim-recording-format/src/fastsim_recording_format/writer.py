@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
 import tempfile
+import zlib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, BinaryIO
 
 from ._binary import (
+    COMPRESSED_HEADER_BYTES,
     FAST_HEADER_BYTES,
     FRAME_STRUCT,
     HEADER_BYTES,
@@ -92,9 +95,25 @@ class FSRWriter:
         *,
         limits: FSRLimits | None = None,
         integrity: str = "structural",
+        compression: str | None = None,
+        compression_level: int = 6,
+        compress_streams: set[str] | None = None,
     ) -> None:
         if integrity not in {"structural", "fast", "strong"}:
             raise ValueError("integrity must be 'structural', 'fast', or 'strong'")
+        if compression not in {None, "zlib"}:
+            raise ValueError("compression must be None or 'zlib'")
+        if compression is not None and integrity != "structural":
+            raise ValueError("compressed 1.3 currently supports structural integrity only")
+        if (
+            isinstance(compression_level, bool)
+            or not isinstance(compression_level, int)
+            or not 0 <= compression_level <= 9
+        ):
+            raise ValueError("compression_level must be an integer 0..9")
+        self._compression = compression
+        self._compression_level = compression_level
+        self._compress_streams = None if compress_streams is None else frozenset(compress_streams)
         self._port = port
         self._limits = limits or FSRLimits()
         self._index_entry_limits = replace(
@@ -139,7 +158,7 @@ class FSRWriter:
                 "fast": FAST_HEADER_BYTES,
                 "strong": LEGACY_HEADER_BYTES,
             }[integrity]
-            self._write_content(header)
+            self._write_content(COMPRESSED_HEADER_BYTES if compression else header)
         except BaseException:
             self._close_inventory_spool()
             raise
@@ -578,7 +597,19 @@ class FSRWriter:
         payload_view = _as_byte_view(payload)
         if payload_view.nbytes > self._limits.max_payload_bytes:
             raise FSRLimitError(f"payload exceeds {self._limits.max_payload_bytes} bytes")
-        prefix = encode_frame_prefix(kind, len(metadata_bytes), payload_view.nbytes)
+        flags = 0
+        if self._compression and kind is FrameKind.RECORD:
+            stream_id = str(metadata["stream_id"])
+            definition = self._streams[stream_id].definition
+            # Never recompress any image stream; compressed video codecs also remain untouched.
+            media = str(definition["media_type"])
+            selected = self._compress_streams is None or stream_id in self._compress_streams
+            if selected and not media.startswith(("image/", "video/")) and payload_view.nbytes >= 128:
+                packed = struct.pack("<Q", payload_view.nbytes) + zlib.compress(payload_view, self._compression_level)
+                if len(packed) < payload_view.nbytes:
+                    payload_view = memoryview(packed)
+                    flags = 1
+        prefix = encode_frame_prefix(kind, len(metadata_bytes), payload_view.nbytes, flags=flags)
         offset = self._tell()
         self._ensure_capacity(FRAME_STRUCT.size + len(metadata_bytes) + payload_view.nbytes)
         frame_sha256: str | None = None

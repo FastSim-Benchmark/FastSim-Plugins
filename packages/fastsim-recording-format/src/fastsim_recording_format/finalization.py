@@ -12,6 +12,7 @@ import io
 from typing import Any
 
 from ._binary import (
+    COMPRESSED_HEADER_MINOR,
     FAST_HEADER_MINOR,
     FRAME_STRUCT,
     HEADER_MAJOR,
@@ -54,6 +55,7 @@ def read_finalization(port: BinaryReadPort, *, limits: FSRLimits | None = None) 
         (HEADER_MAJOR, LEGACY_HEADER_MINOR): STRONG_INTEGRITY_PROFILE,
         (HEADER_MAJOR, FAST_HEADER_MINOR): FAST_INTEGRITY_PROFILE,
         (HEADER_MAJOR, HEADER_MINOR): STRUCTURAL_INTEGRITY_PROFILE,
+        (HEADER_MAJOR, COMPRESSED_HEADER_MINOR): STRUCTURAL_INTEGRITY_PROFILE,
     }[version]
     trailer_offset = size - TRAILER_STRUCT.size
     port.seek(trailer_offset, io.SEEK_SET)

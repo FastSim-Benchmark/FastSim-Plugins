@@ -13,10 +13,13 @@ from typing import Any, Protocol, cast
 
 from .errors import FSRCodecError, FSRLimitError
 
-RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v1"
+RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v3"
+LEGACY_RENDER_STATE_PAYLOAD_CODEC = "fastsim-render-state-zlib-f32-v1"
 MAX_RENDER_STATE_BYTES = 64 << 20
 MAX_RENDER_STATE_METADATA_BYTES = 1 << 20
 _MAGIC = b"FSRRS1\x00\x00"
+_MAGIC_V2 = b"FSRRS2\x00\x00"
+_MAGIC_V3 = b"FSRRS3\x00\x00"
 _HEADER = struct.Struct("<8sI")
 
 
@@ -107,6 +110,14 @@ class FSRParticleFluidRenderState:
     entity_id: str
     particle_count: int
     positions_f32le: bytes
+    colors_rgba_f32le: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FSRDeformableRenderState:
+    entity_id: str
+    node_count: int
+    positions_f32le: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,15 +145,20 @@ class FSRRenderStateFrame:
     rigids: tuple[FSRRigidRenderState, ...]
     particle_fluids: tuple[FSRParticleFluidRenderState, ...]
     geometry_transforms: FSRGeometryTransformSnapshot | None = None
+    deformables: tuple[FSRDeformableRenderState, ...] = ()
+    deformable_topologies: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
-        if not (self.articulations or self.rigids or self.particle_fluids or self.geometry_transforms):
+        if not (self.articulations or self.rigids or self.particle_fluids or self.geometry_transforms or self.deformables):
             raise ValueError("render-state frame must contain at least one entity")
         entity_ids = tuple(
             state.entity_id
-            for states in (self.articulations, self.rigids, self.particle_fluids)
+            for states in (self.articulations, self.rigids, self.particle_fluids, self.deformables)
             for state in states
         )
+        topology_ids = tuple(item["entity_id"] for item in self.deformable_topologies)
+        if len(topology_ids) != len(set(topology_ids)):
+            raise ValueError("deformable topology identities must be unique")
         if len(entity_ids) != len(set(entity_ids)):
             raise ValueError("render-state entity identities must be unique")
 
@@ -168,7 +184,7 @@ def encode_render_state_payload(value: object) -> bytes:
             for item in frame.articulations
         ],
         "particle_fluids": [
-            {"entity_id": item.entity_id, "particle_count": item.particle_count}
+            {"entity_id": item.entity_id, "particle_count": item.particle_count, "has_colors_rgba": item.colors_rgba_f32le is not None}
             for item in frame.particle_fluids
         ],
         "rigids": [
@@ -181,8 +197,11 @@ def encode_render_state_payload(value: object) -> bytes:
             }
             for item in frame.rigids
         ],
-        "schema": "fastsim-render-state-frame/1",
+        "schema": "fastsim-render-state-frame/3",
+        "deformables": [{"entity_id": item.entity_id, "node_count": item.node_count} for item in frame.deformables],
     }
+    if frame.deformable_topologies:
+        metadata["deformable_topologies"] = [dict(item) for item in frame.deformable_topologies]
     if frame.geometry_transforms is not None:
         geometry = frame.geometry_transforms
         metadata["geometry_transforms"] = {
@@ -215,15 +234,17 @@ def encode_render_state_payload(value: object) -> bytes:
     if len(metadata_bytes) > MAX_RENDER_STATE_METADATA_BYTES:
         raise FSRLimitError("render-state metadata exceeds the 1 MiB limit")
     raw_size = _HEADER.size + len(metadata_bytes) + sum(
-        len(item.positions_f32le) for item in frame.particle_fluids
+        len(item.positions_f32le) for item in (*frame.particle_fluids, *frame.deformables)
     )
+    raw_size += sum(len(item.colors_rgba_f32le or b"") for item in frame.particle_fluids)
     if raw_size > MAX_RENDER_STATE_BYTES:
         raise FSRLimitError("uncompressed render-state payload exceeds the 64 MiB limit")
     raw = b"".join(
         (
-            _HEADER.pack(_MAGIC, len(metadata_bytes)),
+            _HEADER.pack(_MAGIC_V3, len(metadata_bytes)),
             metadata_bytes,
-            *(item.positions_f32le for item in frame.particle_fluids),
+            *(part for item in frame.particle_fluids for part in (item.positions_f32le, item.colors_rgba_f32le or b"")),
+            *(item.positions_f32le for item in frame.deformables),
         )
     )
     encoded = zlib.compress(raw, level=1)
@@ -239,7 +260,7 @@ def decode_render_state_payload(payload: bytes) -> FSRRenderStateFrame:
     if len(raw) < _HEADER.size:
         raise FSRCodecError("render-state payload header is truncated")
     magic, metadata_size = _HEADER.unpack_from(raw)
-    if magic != _MAGIC:
+    if magic not in {_MAGIC, _MAGIC_V2, _MAGIC_V3}:
         raise FSRCodecError("render-state payload magic is invalid")
     if metadata_size > MAX_RENDER_STATE_METADATA_BYTES:
         raise FSRLimitError("render-state metadata exceeds the 1 MiB limit")
@@ -247,12 +268,17 @@ def decode_render_state_payload(payload: bytes) -> FSRRenderStateFrame:
     if metadata_end > len(raw):
         raise FSRCodecError("render-state metadata is truncated")
     metadata = _metadata(raw[_HEADER.size:metadata_end])
+    if {_MAGIC: "fastsim-render-state-frame/1", _MAGIC_V2: "fastsim-render-state-frame/2", _MAGIC_V3: "fastsim-render-state-frame/3"}[magic] != metadata["schema"]:
+        raise FSRCodecError("render-state magic and schema disagree")
     articulations = tuple(_decode_articulation(item) for item in _array(metadata, "articulations"))
     rigids = tuple(_decode_rigid(item) for item in _array(metadata, "rigids"))
     fluids: list[FSRParticleFluidRenderState] = []
     offset = metadata_end
     for item in _array(metadata, "particle_fluids"):
-        selected = _exact_mapping(item, {"entity_id", "particle_count"}, "particle-fluid")
+        fields = {"entity_id", "particle_count"}
+        if magic == _MAGIC_V3:
+            fields.add("has_colors_rgba")
+        selected = _exact_mapping(item, fields, "particle-fluid")
         entity_id = _text(selected["entity_id"], "particle-fluid entity_id")
         count = _positive_int(selected["particle_count"], "particle-fluid particle_count")
         byte_count = count * 3 * 4
@@ -261,13 +287,34 @@ def decode_render_state_payload(payload: bytes) -> FSRRenderStateFrame:
             raise FSRCodecError("particle-fluid f32 buffer is truncated")
         positions = raw[offset:end]
         _finite_f32(positions)
-        fluids.append(FSRParticleFluidRenderState(entity_id, count, positions))
+        offset = end
+        colors = None
+        if magic == _MAGIC_V3:
+            if type(selected["has_colors_rgba"]) is not bool:
+                raise FSRCodecError("particle color presence must be boolean")
+            if selected["has_colors_rgba"]:
+                end = offset + count * 16
+                colors = raw[offset:end]
+                _validate_colors(colors, count)
+                offset = end
+        fluids.append(FSRParticleFluidRenderState(entity_id, count, positions, colors))
+    deformables = []
+    for item in metadata.get("deformables", []):
+        selected = _exact_mapping(item, {"entity_id", "node_count"}, "deformable")
+        entity_id = _text(selected["entity_id"], "deformable entity_id")
+        count = _positive_int(selected["node_count"], "deformable node_count")
+        end = offset + count * 12
+        if end > len(raw):
+            raise FSRCodecError("deformable f32 buffer is truncated")
+        positions = raw[offset:end]
+        _finite_f32(positions)
+        deformables.append(FSRDeformableRenderState(entity_id, count, positions))
         offset = end
     if offset != len(raw):
         raise FSRCodecError("render-state payload has trailing binary data")
     try:
         geometry = _decode_geometry_transforms(metadata.get("geometry_transforms"))
-        return FSRRenderStateFrame(articulations, rigids, tuple(fluids), geometry)
+        return FSRRenderStateFrame(articulations, rigids, tuple(fluids), geometry, tuple(deformables), tuple(_validate_topology(item) for item in metadata.get("deformable_topologies", [])))
     except (TypeError, ValueError) as error:
         raise FSRCodecError("render-state frame identity contract is invalid") from error
 
@@ -301,7 +348,19 @@ def _project_frame(value: object) -> FSRRenderStateFrame:
         fluids = tuple(_project_fluid(item) for item in frame.particle_fluids)
         geometry_value = getattr(value, "geometry_transforms", None)
         geometry = None if geometry_value is None else _project_geometry_transforms(geometry_value)
-        return FSRRenderStateFrame(articulations, rigids, fluids, geometry)
+        deformables = []
+        for item in getattr(frame, "deformables", ()):
+            count = _positive_int(item.node_count, "deformable node_count")
+            positions = item.positions_f32le
+            if type(positions) is not bytes or len(positions) != count * 12:
+                raise ValueError("deformable positions differ from shape")
+            _finite_f32(positions)
+            deformables.append(FSRDeformableRenderState(_text(item.entity_id, "entity_id"), count, positions))
+        topologies = []
+        for item in getattr(frame, "deformable_topologies", ()):
+            value = dict(item) if isinstance(item, Mapping) else {key: getattr(item, key) for key in ("entity_id", "topology", "rest_positions_m", "surface_triangles", "tetrahedra")}
+            topologies.append(_validate_topology(value))
+        return FSRRenderStateFrame(articulations, rigids, fluids, geometry, tuple(deformables), tuple(topologies))
     except (AttributeError, TypeError, ValueError) as error:
         raise FSRCodecError("render-state encoder requires a valid immutable Core-shaped frame") from error
 
@@ -354,7 +413,18 @@ def _project_fluid(value: object) -> FSRParticleFluidRenderState:
     if type(positions) is not bytes or len(positions) != count * 3 * 4:
         raise ValueError("particle-fluid positions_f32le differs from its shape")
     _finite_f32(positions)
-    return FSRParticleFluidRenderState(_text(item.entity_id, "entity_id"), count, positions)
+    colors = getattr(item, "colors_rgba_f32le", None)
+    if colors is not None:
+        _validate_colors(colors, count)
+    return FSRParticleFluidRenderState(_text(item.entity_id, "entity_id"), count, positions, colors)
+
+
+def _validate_colors(value: bytes, count: int) -> None:
+    if type(value) is not bytes or len(value) != count * 16:
+        raise FSRCodecError("particle RGBA buffer differs from its shape")
+    for (channel,) in struct.iter_unpack("<f", value):
+        if not math.isfinite(channel) or not 0.0 <= channel <= 1.0:
+            raise FSRCodecError("particle RGBA must be finite normalized values")
 
 
 def _project_geometry_transforms(value: object) -> FSRGeometryTransformSnapshot:
@@ -391,6 +461,28 @@ def _project_geometry_transform(value: object) -> FSRGeometryTransform:
     )
 
 
+def _validate_topology(value):
+    item = _exact_mapping(value, {"entity_id", "topology", "rest_positions_m", "surface_triangles", "tetrahedra"}, "deformable topology")
+    _text(item["entity_id"], "topology entity_id")
+    if item["topology"] not in {"surface", "volume"}:
+        raise FSRCodecError("unknown deformable topology")
+    points = item["rest_positions_m"]
+    if not isinstance(points, (list, tuple)) or not points:
+        raise FSRCodecError("empty deformable rest positions")
+    for point in points:
+        _float_tuple(point, 3, "rest position", list_ok=True)
+    for key, width in (("surface_triangles", 3), ("tetrahedra", 4)):
+        if not isinstance(item[key], (list, tuple)):
+            raise FSRCodecError("invalid topology array")
+        for face in item[key]:
+            if not isinstance(face, (list, tuple)) or len(face) != width or len(set(face)) != width or any(type(i) is not int or not 0 <= i < len(points) for i in face):
+                raise FSRCodecError("topology index out of range")
+    frozen = dict(item)
+    for key in ("rest_positions_m", "surface_triangles", "tetrahedra"):
+        frozen[key] = tuple(tuple(row) for row in item[key])
+    return MappingProxyType(frozen)
+
+
 def _metadata(value: bytes) -> Mapping[str, Any]:
     if not value:
         raise FSRCodecError("render-state metadata must not be empty")
@@ -409,16 +501,20 @@ def _metadata(value: bytes) -> Mapping[str, Any]:
             object_pairs_hook=exact_object,
             parse_constant=lambda constant: (_ for _ in ()).throw(ValueError(constant)),
         )
-    except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError, RecursionError) as error:
         raise FSRCodecError("render-state metadata is invalid JSON") from error
     if not isinstance(decoded, Mapping):
         raise FSRCodecError("render-state metadata must be an object")
     expected = {"articulations", "particle_fluids", "rigids", "schema"}
+    if decoded.get("schema") in {"fastsim-render-state-frame/2", "fastsim-render-state-frame/3"}:
+        expected.add("deformables")
+        if type(decoded.get("deformables")) is not list:
+            raise FSRCodecError("deformables must be an array")
     actual = frozenset(decoded)
-    if actual not in {frozenset(expected), frozenset((*expected, "geometry_transforms"))}:
+    if actual not in {frozenset(expected), frozenset((*expected, "geometry_transforms")), frozenset((*expected, "deformable_topologies")), frozenset((*expected, "geometry_transforms", "deformable_topologies"))}:
         raise FSRCodecError("render-state metadata fields differ from the codec contract")
     result = decoded
-    if result["schema"] != "fastsim-render-state-frame/1":
+    if result["schema"] not in {"fastsim-render-state-frame/1", "fastsim-render-state-frame/2", "fastsim-render-state-frame/3"}:
         raise FSRCodecError("render-state payload schema is incompatible")
     return MappingProxyType(dict(result))
 
@@ -644,6 +740,7 @@ __all__ = (
     "MAX_RENDER_STATE_BYTES",
     "MAX_RENDER_STATE_METADATA_BYTES",
     "RENDER_STATE_PAYLOAD_CODEC",
+    "FSRDeformableRenderState",
     "FSRArticulationRenderState",
     "FSRGeometryTransform",
     "FSRGeometryTransformSnapshot",

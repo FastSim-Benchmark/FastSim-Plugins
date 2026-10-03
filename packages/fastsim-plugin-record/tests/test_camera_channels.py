@@ -1008,3 +1008,113 @@ def test_two_cameras_resolve_same_tick_dynamic_digests_independently() -> None:
         )
     )
     translator.validate_terminal()
+
+
+def _opencv_calibration() -> dict[str, object]:
+    return {
+        **_calibration(),
+        "projection_model": "opencv_pinhole",
+        "distortion_model": "rational8",
+        "distortion_parameters": [0.1, -0.2, 0.003, -0.004, 0.05, -0.06, 0.07, -0.08],
+        "intrinsics": [2.0, 0.0, 1.2, 0.0, 2.3, 0.8, 0.0, 0.0, 1.0],
+    }
+
+
+def _opencv_descriptors():
+    return tuple({**d, "provenance": _opencv_calibration()} for d in _camera_descriptors())
+
+
+def test_opencv_rational8_records_full_calibration_without_reordering():
+    from io import BytesIO
+
+    from fastsim_recording_format import FSRReader, FSRWriter
+
+    from fastsim_plugin_record.worker import _thaw_portable
+
+    plan = build_observation_capture_plan(_config(cameras=_camera_selection()), _manifest(_opencv_descriptors()))
+    translator = ObservationChannelTranslator(plan)
+    calibration = _opencv_calibration()
+    sample = _intrinsics_sample(
+        values=((2.0, 0.0, 1.2), (0.0, 2.3, 0.8), (0.0, 0.0, 1.0)), calibration_change=calibration
+    )
+    emission = translator(_envelope(sample, record_sequence=1, channel_sequence=1))
+    attrs = emission.capture.attributes
+    assert attrs["calibration"]["distortion_parameters"] == tuple(calibration["distortion_parameters"])
+    assert attrs["calibration"]["intrinsics"] == tuple(calibration["intrinsics"])
+    # The existing format stores these facts verbatim; no container/schema revision is needed.
+    port = BytesIO()
+    writer = FSRWriter(port)
+    writer.write_manifest({"run_id": "opencv-test", "backend": "isaaclab", "simulation_contract_sha256": "0" * 64})
+    writer.define_schema("calibration/1", {"type": "object"})
+    writer.define_stream(
+        "camera.intrinsics",
+        "calibration/1",
+        required=True,
+        media_type="application/octet-stream",
+        payload_codec="float64-le",
+    )
+    writer.write_record(
+        "camera.intrinsics",
+        record_sequence=1,
+        source_sequence=1,
+        generation=1,
+        tick=0,
+        sim_time_s=0.0,
+        attributes=_thaw_portable(attrs),
+        payload=struct.pack("<9d", *calibration["intrinsics"]),
+    )
+    writer.finalize(completion={"requested_outcome": "succeeded", "status": "succeeded"}, last_record_sequence=1)
+    reader = FSRReader(BytesIO(port.getvalue()))
+    metadata, payload = reader.read_record(reader.records()[0])
+    assert metadata["attributes"]["calibration"]["distortion_parameters"] == calibration["distortion_parameters"]
+    assert struct.unpack("<9d", payload) == tuple(calibration["intrinsics"])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"projection_model": "fisheye"},
+        {"distortion_model": "none"},
+        {"distortion_parameters": [0.0] * 5},
+        {"distortion_parameters": [0.0] * 7 + [float("nan")]},
+        {"distortion_parameters": [False] * 8},
+        {"intrinsics": [0.0] * 9},
+        {"intrinsics": [2.0, 0.1, 1.0, 0.0, 2.0, 1.0, 0.0, 0.0, 1.0]},
+    ],
+)
+def test_opencv_calibration_rejects_unsupported_or_malformed_facts(change):
+    values = tuple({**d, "provenance": {**_opencv_calibration(), **change}} for d in _camera_descriptors())
+    with pytest.raises(ObservationChannelConfigurationError):
+        build_observation_capture_plan(_config(cameras=_camera_selection()), _manifest(values))
+
+
+def test_opencv_full_intrinsics_participates_in_cross_channel_identity():
+    values = list(_opencv_descriptors())
+    values[1]["provenance"] = {**_opencv_calibration(), "intrinsics": [3.0, 0.0, 1.2, 0.0, 2.3, 0.8, 0.0, 0.0, 1.0]}
+    with pytest.raises(ObservationChannelConfigurationError, match="disagree on calibration fields"):
+        build_observation_capture_plan(_config(cameras=_camera_selection()), _manifest(tuple(values)))
+
+
+def test_opencv_intrinsics_payload_must_match_full_calibration():
+    plan = build_observation_capture_plan(_config(cameras=_camera_selection()), _manifest(_opencv_descriptors()))
+    sample = _intrinsics_sample(calibration_change=_opencv_calibration())
+    with pytest.raises(RuntimeError, match="payload differs from calibration provenance"):
+        ObservationChannelTranslator(plan)(_envelope(sample, record_sequence=1, channel_sequence=1))
+
+
+def test_opencv_same_digest_cannot_silently_change_full_intrinsics():
+    plan = build_observation_capture_plan(_config(cameras=_camera_selection()), _manifest(_opencv_descriptors()))
+    translator = ObservationChannelTranslator(plan)
+    sample = _intrinsics_sample(
+        values=((2.0, 0.0, 1.2), (0.0, 2.3, 0.8), (0.0, 0.0, 1.0)), calibration_change=_opencv_calibration()
+    )
+    translator(_envelope(sample, record_sequence=1, channel_sequence=1))
+    calibration = {**_opencv_calibration(), "intrinsics": [3.0, 0.0, 1.2, 0.0, 2.3, 0.8, 0.0, 0.0, 1.0]}
+    changed = _intrinsics_sample(
+        values=((3.0, 0.0, 1.2), (0.0, 2.3, 0.8), (0.0, 0.0, 1.0)),
+        calibration_change=calibration,
+        sim_tick=2,
+        sequence=2,
+    )
+    with pytest.raises(RuntimeError, match="identifies different calibration facts"):
+        translator(_envelope(changed, record_sequence=2, channel_sequence=2))

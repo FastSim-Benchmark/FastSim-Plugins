@@ -233,7 +233,7 @@ def _camera_capture(
         raise ObservationChannelConfigurationError(
             f"camera selection {camera_name!r} descriptors disagree on calibration_digest"
         )
-    calibration_profiles = [{field: value[field] for field in _CALIBRATION_FIELDS} for value in calibrations]
+    calibration_profiles = [calibration_profile(value) for value in calibrations]
     if any(value != calibration_profiles[0] for value in calibration_profiles[1:]):
         raise ObservationChannelConfigurationError(
             f"camera selection {camera_name!r} descriptors disagree on calibration fields"
@@ -481,19 +481,52 @@ def _calibration(
         raise ObservationChannelConfigurationError("camera calibration near/far planes are invalid")
     if not 0.0 < float(value["horizontal_fov_degrees"]) < 180.0:
         raise ObservationChannelConfigurationError("camera horizontal_fov_degrees must be in (0,180)")
-    expected = {
-        "projection_model": "pinhole",
-        "distortion_model": "none",
-        "pixel_convention": "center",
-        "optical_frame_convention": "opencv",
-    }
-    for field, required in expected.items():
+    _validate_projection_calibration(value)
+    return MappingProxyType(dict(value))
+
+
+def _validate_projection_calibration(value: Mapping[str, Any]) -> None:
+    for field, required in (("pixel_convention", "center"), ("optical_frame_convention", "opencv")):
         if value.get(field) != required:
             raise ObservationChannelConfigurationError(f"camera calibration {field} must be {required!r}")
+    projection = value.get("projection_model")
     distortion = value.get("distortion_parameters")
-    if distortion not in ((), []):
-        raise ObservationChannelConfigurationError("pinhole calibration distortion_parameters must be empty")
-    return MappingProxyType(dict(value))
+    if projection == "pinhole":
+        if value.get("distortion_model") != "none" or distortion not in ((), []):
+            raise ObservationChannelConfigurationError("pinhole calibration requires none/empty distortion_parameters")
+    elif projection == "opencv_pinhole":
+        if value.get("distortion_model") != "rational8":
+            raise ObservationChannelConfigurationError("opencv_pinhole calibration requires rational8 distortion_model")
+        _finite_calibration_vector(distortion, 8, "distortion_parameters")
+        if "intrinsics" not in value:
+            raise ObservationChannelConfigurationError("opencv_pinhole calibration requires full intrinsics")
+    else:
+        raise ObservationChannelConfigurationError("camera calibration projection_model is unsupported")
+    if "intrinsics" in value:
+        intrinsics = _finite_calibration_vector(value["intrinsics"], 9, "intrinsics")
+        if (
+            intrinsics[0] <= 0.0
+            or intrinsics[4] <= 0.0
+            or intrinsics[1] != 0.0
+            or intrinsics[3] != 0.0
+            or intrinsics[6:] != (0.0, 0.0, 1.0)
+        ):
+            raise ObservationChannelConfigurationError(
+                "camera calibration intrinsics must have positive focal lengths, zero skew and [0,0,1] last row"
+            )
+
+
+def _finite_calibration_vector(value: object, size: int, field: str) -> tuple[float, ...]:
+    if (
+        not isinstance(value, tuple | list)
+        or len(value) != size
+        or any(
+            isinstance(item, bool) or not isinstance(item, int | float) or not math.isfinite(float(item))
+            for item in value
+        )
+    ):
+        raise ObservationChannelConfigurationError(f"camera calibration {field} must contain {size} finite numbers")
+    return tuple(float(item) for item in value)
 
 
 def calibration_profile(calibration: Mapping[str, Any]) -> CalibrationProfile:
@@ -501,7 +534,9 @@ def calibration_profile(calibration: Mapping[str, Any]) -> CalibrationProfile:
 
     if not _CALIBRATION_FIELDS.issubset(calibration):
         raise ObservationChannelConfigurationError("camera calibration provenance is incomplete")
-    return tuple((field, _freeze_calibration_value(calibration[field])) for field in sorted(_CALIBRATION_FIELDS))
+    _validate_projection_calibration(calibration)
+    fields = _CALIBRATION_FIELDS | ({"intrinsics"} if "intrinsics" in calibration else set())
+    return tuple((field, _freeze_calibration_value(calibration[field])) for field in sorted(fields))
 
 
 def _freeze_calibration_value(value: object) -> object:

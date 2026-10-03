@@ -70,3 +70,20 @@ def test_actual_hub_geometry_cadence_survives_generation_and_disjoint_subscriber
     subscription.close()
     other.close()
     hub.close()
+
+def test_deformable_topology_written_once_without_dropping_dynamic_frames():
+    import struct
+    from fastsim.runtime import RecordedRenderStateEnvelope, DeformableRenderState, DeformableRenderTopology
+    topology=DeformableRenderTopology('deformables.cloth','surface',((0.,0.,0.),(1.,0.,0.),(0.,1.,0.)),((0,1,2),))
+    translator=RenderStateTranslator(render_state_enabled=True,render_state_rate_hz=30.,geometry_enabled=False,geometry_rate_hz=30.)
+    frames=[]
+    for i in (1,2):
+        value=RecordedRenderStateEnvelope(sequence=i,record_sequence=i,run_id='soft',generation=1,
+            sim_tick=i,sim_time_s=i/30.,articulations=(),rigids=(),particle_fluids=(),estimated_size_bytes=1024,
+            deformables=(DeformableRenderState('deformables.cloth',3,struct.pack('<9f',*range(9))),),
+            deformable_topologies=(topology,))
+        emission=translator(value)
+        frames.append(decode_render_state_payload(render_state_stream().encoder(emission.capture.payload.value)))
+    assert len(frames[0].deformable_topologies)==1
+    assert frames[1].deformable_topologies==()
+    assert frames[0].deformables==frames[1].deformables

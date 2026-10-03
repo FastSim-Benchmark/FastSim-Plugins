@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, Protocol, cast
+
+from fastsim_recording_format.appearance import read_appearance_assets, restore_appearance
 
 from ._contract import (
     ARTIFACT_FORMAT,
@@ -35,7 +39,7 @@ from .errors import ReplayCancelled, ReplayCompatibilityError
 from .fluid import load_fluid_schedule
 from .model import RecordedRenderStateFrame, ReplayCompletionRequest
 from .offline import ReplayReader
-from .render_contract import verify_render_contract
+from .render_contract import verify_render_contract, verify_structural_render_contract
 from .render_state import load_render_state_schedule, to_core_render_state_envelope
 
 CompletionOutcome = Literal["succeeded", "failed", "cancelled"]
@@ -118,6 +122,8 @@ class ReplayPlugin:
         self._binding = cast(BindingPort, binding)
         self._runner: CommandReplayRunner | None = None
         self._render_apply: RenderStateApplyPort | None = None
+        self._appearance = None
+        self._appearance_directory = None
         self._render_schedule: tuple[RecordedRenderStateFrame, ...] | None = None
         self._render_config: RenderExecutionConfig | None = None
         self._render_selection: Mapping[str, object] = {}
@@ -175,7 +181,12 @@ class ReplayPlugin:
         if config.render.source_data != "none":
             _require_source_merge_consumer(target_manifest, compact=config.render.timeline == "compact")
         if config.mode == "render":
-            verify_render_contract(loaded.source_manifest, target_manifest, config.render.component_overrides)
+            if config.render.compatibility == "structural":
+                if loaded.appearance_assets is None:
+                    raise ReplayCompatibilityError("structural render requires recorded native appearance geometry evidence")
+                verify_structural_render_contract(loaded.source_manifest, target_manifest)
+            else:
+                verify_render_contract(loaded.source_manifest, target_manifest, config.render.component_overrides)
         else:
             verify_simulation_contract(loaded.source_manifest, target_manifest)
         self._lifecycle = lifecycle
@@ -191,6 +202,10 @@ class ReplayPlugin:
                 raise ReplayCompatibilityError("target render.state.apply service has no asynchronous load port")
             if getattr(render_apply, "supports_render_quality", False) is not True:
                 raise ReplayCompatibilityError("target render.state.apply service does not support explicit GI/AO render quality")
+            if loaded.appearance_assets is not None:
+                self._appearance_directory = tempfile.TemporaryDirectory(prefix="fastsim-replay-appearance-")
+                index, resources = loaded.appearance_assets
+                self._appearance = restore_appearance(index, resources, Path(self._appearance_directory.name))
             self._render_apply = render_apply
             self._render_schedule = cast(tuple[RecordedRenderStateFrame, ...], loaded.render_state_schedule)
             self._render_config = config.render
@@ -301,6 +316,9 @@ class ReplayPlugin:
                 await self.stop("runtime_stopped")
             self._runner = None
             self._render_apply = None
+            if self._appearance_directory is not None:
+                self._appearance_directory.cleanup()
+                self._appearance_directory = None
             self._render_schedule = None
             self._render_config = None
             self._mode = None
@@ -375,6 +393,10 @@ class ReplayPlugin:
                      "enable_ambient_occlusion": config.enable_ambient_occlusion}
                     if applied == 0 else {}
                 )
+                if applied == 0 and self._appearance is not None:
+                    quality["appearance"] = self._appearance
+                    if config.compatibility == "structural":
+                        quality["structural_compatibility"] = True
                 result = await service.load_async(to_core_render_state_envelope(frame), remaining, **quality)
                 status = getattr(result, "status", None)
                 status_value = getattr(status, "value", status)
@@ -385,6 +407,14 @@ class ReplayPlugin:
                     if type(message) is str and message:
                         detail = f"{detail}: {message}"
                     raise ReplayCompatibilityError(f"target rejected render-state frame: {detail}")
+                if applied == 0 and self._appearance is not None:
+                    self._publish("appearance_restored", {
+                        "source_fsr_sha256": source_sha256,
+                        "conversion_notes": list(getattr(result, "appearance_conversion_notes", ())),
+                        "material_count": len(self._appearance["materials"]),
+                        "binding_count": len(self._appearance["bindings"]),
+                        "light_count": len(self._appearance["lights"]),
+                    })
                 applied += 1
                 if config.source_data == "retained_frames":
                     self._publish("frame_applied", {
@@ -501,6 +531,7 @@ def _load_verified_source(
                 fluid_schedule=None,
                 render_state_schedule=schedule,
                 render_selection=selection,
+                appearance_assets=read_appearance_assets(reader),
             )
         commands = load_authored_commands(reader)
         return _LoadedReplaySource(
@@ -520,6 +551,7 @@ class _LoadedReplaySource:
     fluid_schedule: tuple[object, ...] | None
     render_state_schedule: tuple[object, ...] | None
     render_selection: Mapping[str, object] | None = None
+    appearance_assets: tuple[bytes, dict[str, bytes]] | None = None
 
 
 class _ReplaySourceLoader:

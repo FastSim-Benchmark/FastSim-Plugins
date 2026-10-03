@@ -53,18 +53,18 @@ def test_wheel_offline_reader_installs_without_fastsim_or_backend_sdk(tmp_path: 
         assert "fastsim_plugin_replay/catalog/replay-0.2.16.yaml" in names
         assert "fastsim_plugin_replay/catalog/index.yaml" in names
         assert "fastsim_plugin_replay/py.typed" in names
-        assert "Version: 0.2.23" in metadata
+        assert "Version: 0.2.25" in metadata
     runtime_requirements = [line for line in metadata.splitlines() if line.startswith("Requires-Dist:")]
-    assert "Requires-Dist: fastsim-recording-format[images]==0.3.4" in runtime_requirements
+    assert "Requires-Dist: fastsim-recording-format[images]==0.3.6" in runtime_requirements
     assert any(
-        "fastsim<0.2,>=0.1.0a21" in line.replace(" ", "") and "managed" in line
+        "fastsim<0.2,>=0.1.0a50" in line.replace(" ", "") and "managed" in line
         for line in runtime_requirements
     )
 
     with zipfile.ZipFile(format_wheel) as archive:
         format_metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         format_metadata = archive.read(format_metadata_name).decode()
-    assert "Version: 0.3.4" in format_metadata
+    assert "Version: 0.3.6" in format_metadata
     format_requirements = [line for line in format_metadata.splitlines() if line.startswith("Requires-Dist:")]
     assert any(line.lower().startswith("requires-dist: pillow") and "images" in line for line in format_requirements)
 
@@ -85,7 +85,7 @@ from fastsim_plugin_replay import ReplayReader, __version__
 
 assert "fastsim" not in sys.modules
 assert "unirobosim" not in sys.modules
-assert __version__ == "0.2.23"
+assert __version__ == "0.2.25"
 path = Path("recording.fsr")
 with path.open("w+b") as port:
     writer = FSRWriter(port)

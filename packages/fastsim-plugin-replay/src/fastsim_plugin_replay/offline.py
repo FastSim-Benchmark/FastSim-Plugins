@@ -53,6 +53,13 @@ class ReplayReader:
                 port.close()
             raise
 
+    @property
+    def assets(self):
+        return self._reader.assets
+
+    def read_asset(self, asset_id):
+        return self._reader.read_asset(asset_id)
+
     @classmethod
     def open(
         cls,

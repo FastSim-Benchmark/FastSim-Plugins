@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Protocol, cast
 
@@ -465,6 +465,7 @@ class CapturePump:
 class ControlTranslator:
     def __init__(self) -> None:
         self._stream_sequences: dict[str, int] = {}
+        self._written_deformable_topologies: dict[str, object] = {}
 
     def __call__(self, value: object) -> PumpEmission:
         if isinstance(value, PumpEmission):
@@ -488,6 +489,30 @@ class ControlTranslator:
         generation = _nonnegative(getattr(value, "generation", None), "control generation")
         tick = _optional_nonnegative(getattr(value, "sim_tick", None))
         sim_time = _optional_nonnegative_float(getattr(value, "sim_time_s", None))
+        publication = tuple(
+            getattr(value, name, None)
+            for name in ("publication_generation", "publication_sim_tick", "publication_sim_time_s")
+        )
+        has_publication = any(item is not None for item in publication)
+        if has_publication:
+            if any(item is None for item in publication):
+                raise RuntimeError("control audit publication clock must contain all three fields")
+            publication_generation = _positive(publication[0], "control publication generation")
+            publication_tick = _nonnegative(publication[1], "control publication tick")
+            publication_time = _optional_nonnegative_float(publication[2])
+        # Command Replay schedules authored controls using the outer source clock.
+        # Results and rejections use publication clocks consistently per stream.
+        if has_publication and kind in {"chunk_result", "submission_rejected"}:
+            record_generation = publication_generation
+            record_tick = publication_tick
+            record_time = publication_time
+            clock_source = "publication"
+        else:
+            if tick is None or sim_time is None:
+                raise RuntimeError("control audit requires a publication clock when its source clock is absent")
+            record_generation, record_tick, record_time = generation, tick, sim_time
+            clock_source = "legacy_source"
+        assert record_time is not None
         estimated = _positive(getattr(value, "estimated_size_bytes", None), "control estimated_size_bytes")
         source_sequence = self._stream_sequences.get(stream_id, 0) + 1
         self._stream_sequences[stream_id] = source_sequence
@@ -495,15 +520,19 @@ class ControlTranslator:
             stream_id=stream_id,
             record_sequence=record_sequence,
             source_sequence=source_sequence,
-            generation=generation,
-            tick=0 if tick is None else tick,
-            sim_time_s=0.0 if sim_time is None else sim_time,
+            generation=record_generation,
+            tick=record_tick,
+            sim_time_s=record_time,
             payload=ImmutableEnvelope(cast(Any, value).payload),
             estimated_size_bytes=estimated,
             attributes={
                 "audit_kind": str(kind),
                 "audit_schema_version": str(getattr(value, "schema_version", "fastsim-control-audit/1")),
                 "audit_sequence": audit_sequence,
+                "record_clock_source": clock_source,
+                "audit_source_generation": generation,
+                "audit_source_sim_tick": tick,
+                "audit_source_sim_time_s": sim_time,
             },
         )
         return PumpEmission(capture, SOURCE_CONTROL, audit_sequence)
@@ -615,6 +644,7 @@ class RenderStateTranslator:
         self._render_schedule = _SimulationTimeSchedule(enabled=render_state_enabled, rate_hz=render_state_rate_hz)
         self._geometry_schedule = _SimulationTimeSchedule(enabled=geometry_enabled, rate_hz=geometry_rate_hz)
         self._stream_sequences: dict[str, int] = {}
+        self._written_deformable_topologies: dict[str, object] = {}
 
     def __call__(self, value: object) -> PumpEmission:
         if isinstance(value, PumpEmission):
@@ -658,6 +688,16 @@ class RenderStateTranslator:
             )
             estimated += len(geometry_transforms.transforms) * 96
         stream_id = RENDER_STATE_STREAM_ID
+        if render_due and getattr(value, "deformable_topologies", ()):
+            fresh = []
+            for topology in value.deformable_topologies:
+                previous = self._written_deformable_topologies.get(topology.entity_id)
+                if previous is not None and previous != topology:
+                    raise RuntimeError("deformable topology changed during recording")
+                if previous is None:
+                    fresh.append(topology)
+                    self._written_deformable_topologies[topology.entity_id] = topology
+            value = replace(value, deformable_topologies=tuple(fresh))
         if render_due or geometry_due:
             payload = ImmutableEnvelope(
                 RenderStateCapture(value if render_due else _EmptyRenderStateFrame(), geometry_transforms)
@@ -781,6 +821,7 @@ class ObservationChannelTranslator:
             raise ValueError("ObservationChannelTranslator requires a non-empty capture plan")
         self._routes = plan.routes
         self._stream_sequences: dict[str, int] = {}
+        self._written_deformable_topologies: dict[str, object] = {}
         self._generation: int | None = None
         self._last_tick: int | None = None
         self._generation_requires_manifest_calibration = True
@@ -1016,6 +1057,9 @@ class ObservationChannelTranslator:
         camera = _camera_name(route)
         profile = _sample_calibration_profile(sample, route)
         intrinsics = _intrinsics_values(sample)
+        declared_intrinsics = dict(profile).get("intrinsics")
+        if declared_intrinsics is not None and declared_intrinsics != intrinsics:
+            raise RuntimeError("camera intrinsics payload differs from calibration provenance")
         pending = self._pending_camera_digests.get(camera)
         if pending is not None and pending != (tick, digest):
             raise RuntimeError(
@@ -1084,6 +1128,7 @@ class MediaTranslator:
         if frozenset(self._descriptors) != plan.encoded_media_channels:
             raise RuntimeError("media grant does not cover the exact encoded capture plan")
         self._stream_sequences: dict[str, int] = {}
+        self._written_deformable_topologies: dict[str, object] = {}
 
     def __call__(self, value: object) -> PumpEmission:
         channel_descriptor = getattr(value, "descriptor", None)
@@ -1410,16 +1455,7 @@ def _sample_calibration_profile(sample: object, route: ObservationChannelRoute) 
         raise RuntimeError("camera runtime calibration near/far planes are invalid")
     if not _finite_number(fov) or not 0.0 < float(cast(Any, fov)) < 180.0:
         raise RuntimeError("camera runtime calibration horizontal_fov_degrees is invalid")
-    expected = {
-        "distortion_model": "none",
-        "optical_frame_convention": "opencv",
-        "pixel_convention": "center",
-        "projection_model": "pinhole",
-    }
-    if any(provenance.get(field) != value for field, value in expected.items()):
-        raise RuntimeError("camera runtime calibration conventions differ from the portable camera contract")
-    if provenance.get("distortion_parameters") not in ((), []):
-        raise RuntimeError("camera runtime pinhole calibration distortion_parameters must be empty")
+    # calibration_profile validates the supported projection/distortion pair and full K.
     return profile
 
 

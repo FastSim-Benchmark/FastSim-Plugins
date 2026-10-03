@@ -160,9 +160,9 @@ def test_fluid_emission_stream_contract_is_frozen_for_replay() -> None:
 def test_render_state_stream_is_required_opaque_and_bounded() -> None:
     stream = render_state_stream()
     assert stream.stream_id == "render.state"
-    assert stream.schema_id == "fastsim-render-state-frame/1"
+    assert stream.schema_id == "fastsim-render-state-frame/3"
     assert stream.media_type == "application/vnd.fastsim.render-state"
-    assert stream.payload_codec == "fastsim-render-state-zlib-f32-v1"
+    assert stream.payload_codec == "fastsim-render-state-zlib-f32-v3"
     assert stream.attributes == {"kind": "render.state"}
     assert stream.lane.value == "critical"
     assert stream.required is True

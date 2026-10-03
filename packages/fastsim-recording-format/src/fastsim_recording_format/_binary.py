@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import struct
+import zlib
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -14,10 +15,14 @@ from .model import BinaryReadPort, BinaryWritePort, FSRLimits
 HEADER_MAGIC = b"FSIMFSR\x00"
 HEADER_MAJOR = 1
 HEADER_MINOR = 2
+COMPRESSED_HEADER_MINOR = 3
 FAST_HEADER_MINOR = 1
 LEGACY_HEADER_MINOR = 0
 HEADER_STRUCT = struct.Struct("<8sHHI16s")
 HEADER_BYTES = HEADER_STRUCT.pack(HEADER_MAGIC, HEADER_MAJOR, HEADER_MINOR, HEADER_STRUCT.size, bytes(16))
+COMPRESSED_HEADER_BYTES = HEADER_STRUCT.pack(
+    HEADER_MAGIC, HEADER_MAJOR, COMPRESSED_HEADER_MINOR, HEADER_STRUCT.size, bytes(16)
+)
 FAST_HEADER_BYTES = HEADER_STRUCT.pack(
     HEADER_MAGIC,
     HEADER_MAJOR,
@@ -69,6 +74,7 @@ FRAME_NAMES = {
 @dataclass(frozen=True, slots=True)
 class FrameHeader:
     kind: FrameKind
+    flags: int
     metadata_length: int
     payload_length: int
 
@@ -88,27 +94,29 @@ def checked_add(*values: int) -> int:
     return total
 
 
-def encode_frame_prefix(kind: FrameKind, metadata_length: int, payload_length: int) -> bytes:
+def encode_frame_prefix(kind: FrameKind, metadata_length: int, payload_length: int, *, flags: int = 0) -> bytes:
     if metadata_length < 0 or metadata_length > (1 << 32) - 1:
         raise FSRLimitError("metadata length does not fit uint32")
     if payload_length < 0 or payload_length > U64_MAX:
         raise FSRLimitError("payload length does not fit uint64")
-    return FRAME_STRUCT.pack(FRAME_MAGIC, int(kind), 0, 0, metadata_length, payload_length)
+    return FRAME_STRUCT.pack(FRAME_MAGIC, int(kind), flags, 0, metadata_length, payload_length)
 
 
-def decode_frame_prefix(data: bytes) -> FrameHeader:
+def decode_frame_prefix(data: bytes, *, allow_compression: bool = False) -> FrameHeader:
     if len(data) != FRAME_STRUCT.size:
         raise FSRFormatError("truncated frame prefix")
     magic, raw_kind, flags, reserved, metadata_length, payload_length = FRAME_STRUCT.unpack(data)
     if magic != FRAME_MAGIC:
         raise FSRFormatError("invalid frame magic")
-    if flags != 0 or reserved != 0:
+    if reserved != 0 or flags not in ({0, 1} if allow_compression else {0}):
         raise FSRFormatError("unsupported frame flags or non-zero reserved field")
     try:
         kind = FrameKind(raw_kind)
     except ValueError as exc:
         raise FSRFormatError(f"unknown frame kind: {raw_kind}") from exc
-    return FrameHeader(kind=kind, metadata_length=metadata_length, payload_length=payload_length)
+    if flags and kind is not FrameKind.RECORD:
+        raise FSRFormatError("compression is allowed only on record frames")
+    return FrameHeader(kind=kind, flags=flags, metadata_length=metadata_length, payload_length=payload_length)
 
 
 def validate_header(data: bytes) -> tuple[int, int]:
@@ -117,7 +125,8 @@ def validate_header(data: bytes) -> tuple[int, int]:
     magic, major, minor, header_size, reserved = HEADER_STRUCT.unpack(data)
     if magic != HEADER_MAGIC:
         raise FSRFormatError("invalid FSR magic")
-    if major != HEADER_MAJOR or minor not in {LEGACY_HEADER_MINOR, FAST_HEADER_MINOR, HEADER_MINOR}:
+    supported_minors = {LEGACY_HEADER_MINOR, FAST_HEADER_MINOR, HEADER_MINOR, COMPRESSED_HEADER_MINOR}
+    if major != HEADER_MAJOR or minor not in supported_minors:
         raise FSRFormatError(f"unsupported FSR binary version {major}.{minor}")
     if header_size != HEADER_STRUCT.size or reserved != bytes(16):
         raise FSRFormatError("invalid FSR header size or reserved bytes")
@@ -202,3 +211,22 @@ def require_range(offset: int, length: int, *, lower: int, upper: int, label: st
     end = checked_add(offset, length)
     if offset < lower or end > upper:
         raise FSRIntegrityError(f"{label} range [{offset}, {end}) is outside [{lower}, {upper})")
+
+
+def decode_record_payload(payload: bytes, *, flags: int, limits: FSRLimits) -> bytes:
+    """Decode the 1.3 physical payload, keeping application bytes unchanged."""
+    if not flags:
+        return payload
+    if len(payload) < 8:
+        raise FSRFormatError("truncated compressed record length")
+    raw_length = struct.unpack("<Q", payload[:8])[0]
+    if raw_length > limits.max_payload_bytes:
+        raise FSRLimitError("decompressed record exceeds configured payload limit")
+    decoder = zlib.decompressobj()
+    try:
+        raw = decoder.decompress(payload[8:], raw_length + 1)
+    except zlib.error as exc:
+        raise FSRIntegrityError("invalid compressed record") from exc
+    if len(raw) != raw_length or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise FSRIntegrityError("compressed record length, termination or trailing bytes mismatch")
+    return raw

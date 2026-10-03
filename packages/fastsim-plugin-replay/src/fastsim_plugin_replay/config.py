@@ -26,6 +26,7 @@ class RenderExecutionConfig:
     timeline: str = "source"
     enable_global_illumination: bool = True
     enable_ambient_occlusion: bool = True
+    compatibility: str = "strict"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,11 +56,15 @@ class ReplayConfig:
             "control_only",
             "component_overrides",
             "source_data",
+            "compatibility",
             "timeline",
             "enable_global_illumination",
             "enable_ambient_occlusion",
         }:
             raise ValueError("Replay config.render has invalid fields")
+        compatibility = render.get("compatibility", "strict")
+        if compatibility not in {"strict", "structural"} or (compatibility != "strict" and mode != "render"):
+            raise ValueError("Replay structural compatibility is only valid in render mode")
         source_data = render.get("source_data", "none")
         if source_data not in {"none", "retained_frames"} or (source_data != "none" and mode != "render"):
             raise ValueError("Replay render.source_data must be none or retained_frames in render mode")
@@ -121,6 +126,7 @@ class ReplayConfig:
             control_only=control_only,
             component_overrides=tuple(pairs),
             source_data=source_data,
+            compatibility=compatibility,
             timeline=timeline,
             enable_global_illumination=quality["enable_global_illumination"],
             enable_ambient_occlusion=quality["enable_ambient_occlusion"],

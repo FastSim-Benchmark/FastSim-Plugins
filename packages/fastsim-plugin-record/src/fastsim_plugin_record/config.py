@@ -92,6 +92,9 @@ class RecordConfig:
     batching: BatchingConfig
     finalize: FinalizeConfig
     replay_source_data: bool = False
+    replay_observation_overrides: tuple[str, ...] = ()
+    compression: str = "auto"
+    appearance: str = "auto"
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RecordConfig:
@@ -99,7 +102,7 @@ class RecordConfig:
         _required_and_optional(
             root,
             {"output", "streams", "queues", "batching", "finalize"},
-            {"integrity", "replay_source_data"},
+            {"integrity", "replay_source_data", "replay_observation_overrides", "compression", "appearance"},
             "config",
         )
         output = _mapping(root["output"], "config.output")
@@ -108,6 +111,16 @@ class RecordConfig:
         integrity = _string(root.get("integrity", "structural"), "config.integrity")
         if integrity not in {"structural", "fast", "strong"}:
             raise RecordConfigurationError("config.integrity must be structural, fast, or strong")
+
+        appearance = _string(root.get("appearance", "auto"), "config.appearance")
+        if appearance not in {"auto", "required", "off"}:
+            raise RecordConfigurationError("config.appearance must be auto, required, or off")
+        compression = _string(root.get("compression", "auto"), "config.compression")
+        from .compression import resolve_compression
+        try:
+            resolve_compression(compression, integrity)
+        except ValueError as exc:
+            raise RecordConfigurationError(f"config.compression: {exc}") from exc
 
         stream_value = _mapping(root["streams"], "config.streams")
         _required_and_optional(
@@ -262,10 +275,21 @@ class RecordConfig:
             preserve_incomplete=_bool(finalize_value["preserve_incomplete"], "config.finalize.preserve_incomplete"),
             postprocessors=MappingProxyType(postprocessors),
         )
+        overrides = root.get("replay_observation_overrides", ())
+        if not isinstance(overrides, (list, tuple)) or any(type(k) is not str or not k for k in overrides):
+            raise RecordConfigurationError("replay_observation_overrides must be a list of channel names")
+        if len(set(overrides)) != len(overrides):
+            raise RecordConfigurationError("replay_observation_overrides must be unique")
         result = cls(output_name, integrity, streams, MappingProxyType(queues), batching, finalize,
-                     _bool(root.get("replay_source_data", False), "config.replay_source_data"))
+                     _bool(root.get("replay_source_data", False), "config.replay_source_data"), tuple(overrides), compression, appearance)
         if result.replay_source_data and (not streams.events or not streams.cameras):
             raise RecordConfigurationError("replay_source_data requires events and camera streams")
+        if overrides:
+            if not result.replay_source_data or streams.observation_mode == "none":
+                raise RecordConfigurationError("replay_observation_overrides requires source merge and numeric recording")
+            selected = {v.channel for v in streams.observations.values() if v.required}
+            if streams.observation_mode == "explicit" and not set(overrides) <= selected:
+                raise RecordConfigurationError("all replay observation overrides must be explicitly required")
         result.validate_loss_policy()
         return result
 

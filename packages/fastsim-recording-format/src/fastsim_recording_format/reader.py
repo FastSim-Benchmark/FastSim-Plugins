@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from ._binary import (
+    COMPRESSED_HEADER_MINOR,
     FAST_HEADER_MINOR,
     FRAME_NAMES,
     FRAME_STRUCT,
@@ -26,6 +27,7 @@ from ._binary import (
     FrameKind,
     checked_add,
     decode_frame_prefix,
+    decode_record_payload,
     hash_range,
     port_size,
     read_exact,
@@ -384,7 +386,9 @@ class FSRReader:
             raise FSRStateError("asset reference belongs to a different reader")
         self._port.seek(ref.offset, io.SEEK_SET)
         prefix = read_exact(self._port, FRAME_STRUCT.size)
-        header = decode_frame_prefix(prefix)
+        header = decode_frame_prefix(
+            prefix, allow_compression=self._binary_version == (HEADER_MAJOR, COMPRESSED_HEADER_MINOR)
+        )
         if (
             header.kind is not FrameKind.ASSET
             or header.metadata_length != ref.metadata_length
@@ -598,7 +602,7 @@ class FSRReader:
             self._integrity_profile = STRONG_INTEGRITY_PROFILE
         elif self._binary_version == (HEADER_MAJOR, FAST_HEADER_MINOR):
             self._integrity_profile = FAST_INTEGRITY_PROFILE
-        elif self._binary_version == (HEADER_MAJOR, HEADER_MINOR):
+        elif self._binary_version in {(HEADER_MAJOR, HEADER_MINOR), (HEADER_MAJOR, COMPRESSED_HEADER_MINOR)}:
             self._integrity_profile = STRUCTURAL_INTEGRITY_PROFILE
         else:  # validate_header is the single source of supported binary versions.
             raise FSRFormatError(f"unsupported FSR binary version {self._binary_version}")
@@ -1066,7 +1070,9 @@ class FSRReader:
     ) -> tuple[dict[str, Any], dict[str, str]]:
         self._port.seek(offset, io.SEEK_SET)
         prefix = read_exact(self._port, FRAME_STRUCT.size)
-        header = decode_frame_prefix(prefix)
+        header = decode_frame_prefix(
+            prefix, allow_compression=self._binary_version == (HEADER_MAJOR, COMPRESSED_HEADER_MINOR)
+        )
         if header.kind is not expected_kind:
             raise FSRIntegrityError("frame kind disagrees with the index")
         if header.metadata_length != expected_metadata_length or header.payload_length != expected_payload_length:
@@ -1207,7 +1213,9 @@ class FSRReader:
     def _open_index_cursor(self, offset: int, size_bytes: int, *, expected_sha256: str) -> _IndexCursor:
         self._port.seek(offset, io.SEEK_SET)
         prefix = read_exact(self._port, FRAME_STRUCT.size)
-        header = decode_frame_prefix(prefix)
+        header = decode_frame_prefix(
+            prefix, allow_compression=self._binary_version == (HEADER_MAJOR, COMPRESSED_HEADER_MINOR)
+        )
         if header.kind is not FrameKind.INDEX:
             raise FSRFormatError("expected index frame")
         if header.payload_length != 0:
@@ -1326,7 +1334,9 @@ class FSRReader:
             raise FSRIntegrityError("recording size changed after validation")
         self._port.seek(record.offset, io.SEEK_SET)
         prefix = read_exact(self._port, FRAME_STRUCT.size)
-        header = decode_frame_prefix(prefix)
+        header = decode_frame_prefix(
+            prefix, allow_compression=self._binary_version == (HEADER_MAJOR, COMPRESSED_HEADER_MINOR)
+        )
         expected_kind = FrameKind.RECORD if record.kind == "record" else FrameKind.GAP
         if (
             header.kind is not expected_kind
@@ -1363,7 +1373,9 @@ class FSRReader:
                 raise FSRIntegrityError("record metadata changed after structural validation")
             if not include_payload:
                 return metadata, b""
-            return metadata, read_exact(self._port, header.payload_length)
+            return metadata, decode_record_payload(
+                read_exact(self._port, header.payload_length), flags=header.flags, limits=self._limits
+            )
         frame_digest = hashlib.sha256(prefix)
         frame_digest.update(metadata_bytes)
         payload_digest = hashlib.sha256() if record.payload_sha256 is not None else None

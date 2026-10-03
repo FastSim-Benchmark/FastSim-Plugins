@@ -34,6 +34,7 @@ from .render_state import (
     FSRGeometryTransform,
     FSRGeometryTransformSnapshot,
     FSRParticleFluidRenderState,
+    FSRDeformableRenderState,
     FSRRenderStateFrame,
     FSRRigidRenderState,
     decode_render_state_payload,
@@ -64,6 +65,7 @@ __all__ = [
     "FSRLimitError",
     "FSRReader",
     "FSRParticleFluidRenderState",
+    "FSRDeformableRenderState",
     "FSRRenderStateFrame",
     "FSRRigidRenderState",
     "FSRTypedReader",
@@ -89,4 +91,4 @@ __all__ = [
     "resolve_terminal_branch",
 ]
 
-__version__ = "0.3.4"
+__version__ = "0.3.6"

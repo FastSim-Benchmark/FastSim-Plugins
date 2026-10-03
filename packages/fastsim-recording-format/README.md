@@ -168,3 +168,24 @@ reads retain the existing on-demand checks and integrity-profile behavior. Seek,
 stream inventories and typed readers retain the same API. `file_sha256` still
 explicitly requests a full-file hash and should not be used to open a preview.
 The default `validation="full"` preserves independent full-container validation.
+
+## Optional lossless record compression (0.3.5)
+
+`FSRWriter(port, compression="zlib", compression_level=6)` writes binary **1.3**
+using structural integrity. `compress_streams={"observations.numeric"}` optionally
+limits compression to selected stream IDs; otherwise all non-image/video records
+are eligible. Images and embedded assets remain unchanged. Compression is retained
+only when it saves space. The writer default is still `compression=None`, preserving
+legacy output bytes. Explicit compression with fast/strong integrity is rejected.
+
+Frame flag `1` is valid only on record frames in binary 1.3. The stored payload is
+`uint64_le(original_byte_count) + zlib(original_payload)`; flag `0` is unchanged raw
+payload. Index sizes and offsets refer to stored bytes. Reader APIs transparently
+return original payload bytes and preserve typed decoding and random access.
+The original byte count is checked against `max_payload_bytes` before bounded
+inflation; exact decoded length, checksum, termination and absence of trailing data
+are required. Structural open still does not read/verify every payload.
+
+Readers before 0.3.5 explicitly reject binary 1.3. Upgrade consumers before enabling
+compressed producers. `read_finalization` and both full/finalized reader modes
+support 1.3 as well as previous versions; index/footer checks remain unchanged.

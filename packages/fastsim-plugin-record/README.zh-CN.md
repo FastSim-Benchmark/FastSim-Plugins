@@ -380,3 +380,11 @@ Record 0.3.16 reads only bounded footer/index/declarations for already admitted
 source and writer-owned spool inputs, then copies selected payloads once. It does
 not rerun full FSRReader validation during merge. Finalization failures are logged
 with exception type, message, stop stage and worker failure stage.
+
+## 0.3.20 默认无损压缩
+
+默认 `compression: auto` 对 structural 录制及最终源数据合并输出使用 FSR1.3、
+zlib level6；JPEG、资产及所有数值精度保持不变。`compression: none` 导出旧格式。
+auto 配合 fast/strong 时保留原完整性并禁用压缩；显式 zlib 与其冲突时拒绝。
+读取环境需升级 recording-format0.3.5，运行配置显式 pin 需迁移到 Record0.3.20，
+历史manifest保留，不冒充当前运行版本。

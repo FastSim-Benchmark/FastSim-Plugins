@@ -26,6 +26,7 @@ from .channels import (
 from .config import RecordConfig, RecordConfigurationError
 from .diagnostics import exception_mapping, portable_diagnostic
 from .geometry import capture_geometry_assets
+from .appearance import capture_appearance_assets
 from .lanes import BoundedLane
 from .lifecycle import FinalizerRegistrationRequest, FinalizerResult
 from .model import LaneName, StreamSpec, WorkerFailure
@@ -154,6 +155,13 @@ class RecordPlugin:
             )
             manifest_value = manifest_service.get()
             manifest = _manifest_mapping(manifest_value)
+            if config.replay_source_data:
+                # The finalized source merge preserves the source appearance and texture
+                # assets. Capturing the target's pre-Replay defaults would be incorrect.
+                appearance_assets, appearance_status = (), {"status": "source_recording"}
+            else:
+                appearance_assets, appearance_status = await capture_appearance_assets(render_state, config.appearance)
+            manifest = {**manifest, "appearance_capture": appearance_status}
             if config.replay_source_data and not any(
                 item.get("identity") == "plugin://fastsim/replay" for item in manifest.get("plugins", ())
             ):
@@ -271,9 +279,11 @@ class RecordPlugin:
                 streams=streams,
                 manifest=manifest,
                 batching=config.batching,
-                assets=() if geometry_bundle is None else geometry_bundle.assets,
+                assets=appearance_assets + (() if geometry_bundle is None else geometry_bundle.assets),
                 integrity=config.integrity,
+                compression=config.compression,
                 replay_source_data=replay_provenance.merge_request if config.replay_source_data else None,
+                replay_observation_overrides=config.replay_observation_overrides,
                 name=f"fastsim-record-writer-{self._binding.instance}",
             )
             self._config = config

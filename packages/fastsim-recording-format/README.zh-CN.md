@@ -133,3 +133,11 @@ python -m build
 作者：Hofee <lexhofee@gmail.com>
 
 仓库许可证确定前，本包暂用 `LicenseRef-Pending`。
+
+## 0.3.5 无损记录压缩
+
+`FSRWriter(..., compression="zlib", compression_level=6)` 使用 FSR 二进制1.3，
+逐记录压缩非图像数据，图像及内嵌资产原样保留；默认 `None` 保持旧格式。
+读取接口透明解压，保留随机访问、原始字节和 typed 解码。压缩仅支持 structural，
+不降低 fast/strong 的完整性；旧 reader 明确拒绝1.3，启用生产者前须升级消费者。
+解压检查原始长度上限、完整终止、校验和及尾随字节。详见英文格式契约。

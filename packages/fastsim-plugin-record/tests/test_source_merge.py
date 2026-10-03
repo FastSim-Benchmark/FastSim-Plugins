@@ -6,9 +6,9 @@ from fastsim_recording_format import FSRReader, FSRWriter
 from fastsim_plugin_record.source_merge import merge_retained_source
 
 
-def build_source():
+def build_source(*, compression=None, payload_padding="", assets=()):
     port = io.BytesIO()
-    w = FSRWriter(port)
+    w = FSRWriter(port, compression=compression)
     w.write_manifest(
         {"run_id": "original", "observations": [{"entity_id": "robot", "key": "joint"}], "rates": {"physics_hz": 60}}
     )
@@ -16,6 +16,8 @@ def build_source():
     for stream in ["render.state", "observations.numeric", "control.applied", "control.authored", "control.results"]:
         w.define_stream(stream, "opaque", required=True)
     w.write_asset("geometry.1", payload=b"original-asset")
+    for name, codec, data in assets:
+        w.write_asset(name, payload_codec=codec, payload=data)
     counts = {}
     selected = []
     for tick in range(8):
@@ -31,7 +33,7 @@ def build_source():
             seq = w.next_record_sequence
             if stream == "render.state" and tick in (0, 4):
                 selected.append((seq, tick))
-            payload = json.dumps({"tick": tick, "session_id": "s", "chunk_id": "c", "native_field": "keep"}).encode()
+            payload = json.dumps({"tick": tick, "session_id": "s", "chunk_id": "c", "native_field": "keep" + payload_padding}).encode()
             w.write_record(
                 stream,
                 record_sequence=seq,
@@ -393,3 +395,42 @@ def test_compact_rejects_invalid_physics_rate_before_writing(rate):
             return getattr(source, name)
     with pytest.raises(ValueError, match='physics_hz'):
         merge_retained_source(SourceProxy(), replay, io.BytesIO(), source_sha256='a' * 64, frames=frames, timeline='compact')
+
+
+@pytest.mark.parametrize("source_compression",[None,"zlib"])
+@pytest.mark.parametrize("output_compression",["auto","none"])
+def test_merge_compressed_source_and_default_final_output(source_compression,output_compression):
+    from fastsim_plugin_record.merge_index import MergeIndexReader
+    from fastsim_recording_format._binary import FRAME_STRUCT,decode_frame_prefix
+    source,selected=build_source(compression=source_compression,payload_padding="repeat"*1000)
+    # Exercise the actual indexed merge reader, including compressed selected records.
+    source=MergeIndexReader(source._port)
+    replay,frames=build_replay(selected)
+    out=io.BytesIO()
+    merge_retained_source(source,replay,out,source_sha256="a"*64,frames=frames,compression=output_compression)
+    merged=FSRReader(out)
+    assert merged.footer.binary_version==((1,3) if output_compression=="auto" else (1,2))
+    source_refs={r.record_sequence:r for r in source.records()}
+    for ref in merged.records("observations.numeric"):
+        meta,payload=merged.read_record(ref)
+        assert payload==source.read_payload(source_refs[meta["attributes"]["replay_source"]["record_sequence"]])
+        header=decode_frame_prefix(out.getvalue()[ref.offset:ref.offset+FRAME_STRUCT.size],allow_compression=True)
+        assert header.flags==(1 if output_compression=="auto" else 0)
+
+
+def test_filtered_merge_preserves_appearance_and_texture_bytes(tmp_path):
+    from fastsim_recording_format.appearance import embed_appearance, read_appearance_assets, restore_appearance, APPEARANCE_ASSET_ID, APPEARANCE_CODEC
+    image = tmp_path / "source.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nportable-texture")
+    index, textures = embed_appearance({"schema":"unirobosim.appearance/1", "materials":[{"textures":[{"uri":str(image)}]}]})
+    source, selected = build_source(assets=[(APPEARANCE_ASSET_ID, APPEARANCE_CODEC, index), *((name, "raw", data) for name, data in textures.items())])
+    replay, frames = build_replay(selected)
+    out = io.BytesIO()
+    merge_retained_source(source, replay, out, source_sha256="a"*64, frames=frames)
+    merged = FSRReader(out)
+    bundle = read_appearance_assets(merged)
+    assert bundle == (index, textures)
+    image.unlink()
+    restored = restore_appearance(*bundle, tmp_path / "restored")
+    from pathlib import Path
+    assert Path(restored["materials"][0]["textures"][0]["uri"]).read_bytes() == next(iter(textures.values()))

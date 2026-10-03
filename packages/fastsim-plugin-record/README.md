@@ -561,3 +561,18 @@ The derived FSR remains non-command-replayable. Re-render it with
 `control_only: false`; re-filtering compact data using unchanged source result
 clocks is explicitly rejected. Static calibration declarations remain tied to the
 first retained output RGB frame referencing their real digest.
+
+## Lossless compression (0.3.20)
+
+Record now defaults to `compression: auto`: structural recordings use binary FSR
+1.3 with zlib level 6 on all compressible non-image records. This applies both to
+the worker's output and to the final `replay_source_data` merged output. JPEG bytes,
+embedded assets, numeric precision, retained source payloads and record semantics
+are preserved. Requires `fastsim-recording-format==0.3.5` in readers.
+
+`compression: none` produces the previous uncompressed container for compatibility.
+For existing `integrity: fast` or `strong`, `auto` preserves that integrity mode and
+leaves compression disabled. Explicit `compression: zlib` conflicts with fast/strong
+and is rejected; integrity is never silently downgraded. Historical exact component
+pins remain archived, not relabelled as the current release; migrate runnable
+configuration pins to Record 0.3.20 when upgrading the runtime.

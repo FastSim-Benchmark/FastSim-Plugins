@@ -1,10 +1,11 @@
 schema: fastsim-component/2
 id: plugin://fastsim/record
-version: 0.3.17
+version: 0.3.22
 kind: plugin
 capabilities: []
 defaults:
   integrity: structural
+  compression: auto
   output:
     name: auto
   streams:
@@ -43,6 +44,7 @@ defaults:
     preserve_incomplete: true
     postprocessors: {}
   replay_source_data: false
+  replay_observation_overrides: []
 semantics:
   plugin:
     role: data_consumer
@@ -55,7 +57,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-record
-      distribution_version: 0.3.17
+      distribution_version: 0.3.22
       entry_point: fastsim.record
       value: fastsim_plugin_record.factory:plugin_factory
     observation_demand:
@@ -118,6 +120,15 @@ semantics:
 config_schema:
   type: object
   properties:
+    appearance:
+      type: string
+      enum:
+      - auto
+      - required
+      - "off"
+    compression:
+      type: string
+      enum: [auto, none, zlib]
     integrity:
       type: string
       enum:
@@ -364,6 +375,10 @@ config_schema:
       additionalProperties: false
     replay_source_data:
       type: boolean
+    replay_observation_overrides:
+      type: array
+      items:
+        type: string
   required:
   - integrity
   - output

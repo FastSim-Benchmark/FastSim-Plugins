@@ -11,6 +11,7 @@ from .errors import (
 )
 from .model import NumericFrame, OfflineRecord, RGBFrame
 from .offline import ReplayReader, classify_stream
+from .deformable_topology import load_deformable_topologies, restore_deformable_world_spec
 
 __all__ = (
     "NumericFrame",
@@ -26,6 +27,8 @@ __all__ = (
     "ReplayInputError",
     "ReplayReader",
     "classify_stream",
+    "load_deformable_topologies",
+    "restore_deformable_world_spec",
 )
 
 __version__ = PLUGIN_VERSION

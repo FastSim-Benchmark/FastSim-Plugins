@@ -202,7 +202,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     previous_digest = hashlib.sha256(previous_manifest_path.read_bytes()).hexdigest()
     earlier_digest = hashlib.sha256(earlier_manifest_path.read_bytes()).hexdigest()
     legacy_digest = hashlib.sha256(legacy_manifest_path.read_bytes()).hexdigest()
-    assert digest == "ad09e876bb8b90e770054e682c85c96d6849fad957ccecf7287af4ab6ceee1b5"
+    assert digest == "75c18f0ec8523fd66b022a2a250d9268d1f41fcae9f41bb05f2f0ac372fda359"
     archived_0312 = manifest_path.with_name("record-0.3.12.yaml")
     assert hashlib.sha256(archived_0312.read_bytes()).hexdigest() == "f4f478e2e9955c9aa310f058719ec711c4c5ca0a591c8aae2cb58156c2478b45"
     assert previous_digest_0311 == "1528a52ea7d00af88cbb65c147ccb8e4253ef3637241035365c507e35e1ad7cc"
@@ -238,7 +238,7 @@ def test_catalog_index_digest_matches_record_manifest() -> None:
     assert previous_digest in index_text
     assert earlier_digest in index_text
     assert legacy_digest in index_text
-    assert "stable: 0.3.17" in index_text
+    assert "stable: 0.3.22" in index_text
     assert "record-0.1.0.yaml" in index_text
     assert "record-0.2.0.yaml" in index_text
     assert "record-0.2.1.yaml" in index_text

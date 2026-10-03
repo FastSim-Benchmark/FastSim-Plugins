@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import math
+from dataclasses import replace
 from collections.abc import Mapping
 
 from fastsim_recording_format import FSRRenderStateFrame, RecordRef
@@ -51,13 +52,27 @@ def load_render_state_schedule(
         RENDER_STATE_KIND,
         True,
     )
-    if contract != expected:
+    v2 = ("fastsim-render-state-frame/2", RENDER_STATE_MEDIA_TYPE,
+          "fastsim-render-state-zlib-f32-v2", RENDER_STATE_KIND, True)
+    v3 = ("fastsim-render-state-frame/3", RENDER_STATE_MEDIA_TYPE,
+          "fastsim-render-state-zlib-f32-v3", RENDER_STATE_KIND, True)
+    if contract not in (expected, v2, v3):
         raise ReplayInputError("render.state stream definition differs from the frozen Replay v1 contract")
 
     run_id = reader.manifest.get("run_id")
     if type(run_id) is not str or not run_id:
         raise ReplayInputError("render-state recording manifest has no valid run_id")
 
+    topology_table = {}
+    if stream.record_schema_id in {"fastsim-render-state-frame/2", "fastsim-render-state-frame/3"}:
+        # Static native topology is emitted with the first render frame. Read
+        # that frame even when filtering excludes it, without decoding idle history.
+        first_record = next(iter(reader.iter_records(RENDER_STATE_STREAM_ID)), None)
+        if first_record is not None:
+            for topology in first_record.decoded.deformable_topologies:
+                if topology["entity_id"] in topology_table:
+                    raise ReplayInputError("duplicate deformable topology")
+                topology_table[topology["entity_id"]] = topology
     frames: list[RecordedRenderStateFrame] = []
     intervals = load_control_intervals(reader) if limits.control_only else None
     source_count = dropped_count = geometry_count = 0
@@ -116,9 +131,16 @@ def load_render_state_schedule(
         # They consume source sequence and validation budget, but cannot be applied
         # as an empty Core render frame. Original global provenance stays on each
         # selected frame while executable schedule positions remain contiguous.
-        if not (state.articulations or state.rigids or state.particle_fluids):
+        if not (state.articulations or state.rigids or state.particle_fluids or state.deformables):
             geometry_count += 1
             continue
+        if ref.source_sequence != 1 and state.deformable_topologies:
+            raise ReplayInputError("deformable topology must only appear in the first render frame")
+        for item in state.deformables:
+            topology = topology_table.get(item.entity_id)
+            if topology is None or len(topology["rest_positions_m"]) != item.node_count:
+                raise ReplayInputError("deformable frame does not close recorded native topology")
+        state = replace(state, deformable_topologies=tuple(topology_table.values()))
         frames.append(
             RecordedRenderStateFrame(
                 sequence=len(frames) + 1,
@@ -193,9 +215,18 @@ def to_core_render_state_envelope(frame: RecordedRenderStateFrame) -> object:
                     entity_id=item.entity_id,
                     particle_count=item.particle_count,
                     positions_f32le=item.positions_f32le,
+                    colors_rgba_f32le=item.colors_rgba_f32le,
                 )
                 for item in state.particle_fluids
             ),
+            deformables=tuple(runtime.DeformableRenderState(
+                entity_id=item.entity_id, node_count=item.node_count,
+                positions_f32le=item.positions_f32le) for item in state.deformables),
+            deformable_topologies=tuple(runtime.DeformableRenderTopology(
+                entity_id=item["entity_id"], topology=item["topology"],
+                rest_positions_m=tuple(tuple(p) for p in item["rest_positions_m"]),
+                surface_triangles=tuple(tuple(p) for p in item["surface_triangles"]),
+                tetrahedra=tuple(tuple(p) for p in item["tetrahedra"])) for item in state.deformable_topologies),
             estimated_size_bytes=frame.estimated_size_bytes,
         )
     except (ImportError, AttributeError, TypeError, ValueError) as error:

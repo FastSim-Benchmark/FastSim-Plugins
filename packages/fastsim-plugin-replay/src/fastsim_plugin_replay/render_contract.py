@@ -80,3 +80,37 @@ def verify_render_contract(source, target, overrides):
         used.add(pair)
     if used != set(overrides):
         raise ReplayCompatibilityError("render component override pair does not match the actual manifests")
+
+
+def verify_structural_render_contract(source, target):
+    """Admit explicit render conversion only; native geometry gate still required."""
+    def field(value, name):
+        return value.get(name) if isinstance(value, Mapping) else getattr(value, name, None)
+    def physical(value):
+        components = field(value, 'components')
+        if not isinstance(components, (list, tuple)):
+            raise ReplayCompatibilityError('structural render requires component provenance')
+        result = {}
+        for item in components:
+            if item.get('kind') in ('plugin', 'sensor'):
+                continue
+            key = item.get('identity')
+            if not isinstance(key, str) or key in result:
+                raise ReplayCompatibilityError('ambiguous structural component identity')
+            result[key] = item
+        return result
+    a, b = physical(source), physical(target)
+    if a.keys() != b.keys():
+        raise ReplayCompatibilityError('structural render physical identities differ')
+    for key, original in a.items():
+        replacement = b[key]
+        if original.get('kind') != replacement.get('kind'):
+            raise ReplayCompatibilityError('structural render component kinds differ')
+        if original.get('kind') in ('fluid', 'deformable') and original != replacement:
+            raise ReplayCompatibilityError('structural render procedural component provenance differs')
+    source_rates, target_rates = field(source, 'rates'), field(target, 'rates')
+    if not isinstance(source_rates, Mapping) or not isinstance(target_rates, Mapping):
+        raise ReplayCompatibilityError('structural render requires clock rates')
+    for name in ('physics_hz', 'control_hz', 'rate_policy'):
+        if name not in source_rates or name not in target_rates or source_rates[name] != target_rates[name]:
+            raise ReplayCompatibilityError('structural render clock rates differ')

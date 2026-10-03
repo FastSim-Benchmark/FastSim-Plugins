@@ -75,8 +75,10 @@ class RecordWorker:
         batching: BatchingConfig,
         assets: Sequence[EmbeddedAsset] = (),
         integrity: str = "structural",
+        compression: str = "auto",
         name: str = "fastsim-record-writer",
         replay_source_data: Any = None,
+        replay_observation_overrides: tuple[str, ...] = (),
     ) -> None:
         if not lanes:
             raise ValueError("RecordWorker requires at least one lane")
@@ -92,12 +94,16 @@ class RecordWorker:
                 raise ValueError(f"duplicate Record stream {stream.stream_id!r}")
             stream_map[stream.stream_id] = stream
         self._replay_source_data = replay_source_data
+        self._replay_observation_overrides = replay_observation_overrides
         self._lease = lease
         self._lanes = tuple(lanes)
         self._streams = MappingProxyType(stream_map)
         self._manifest = _freeze_manifest(manifest)
         self._assets = tuple(assets)
         self._batching = batching
+        from .compression import resolve_compression
+        self._compression = resolve_compression(compression, integrity)
+        self._compression_policy = compression
         self._integrity = integrity
         self._integrity_profile = {
             "structural": STRUCTURAL_INTEGRITY_PROFILE,
@@ -229,7 +235,7 @@ class RecordWorker:
             if self._replay_source_data is not None:
                 replay_spool = tempfile.TemporaryFile(mode="w+b")
             port = output_port if replay_spool is None else replay_spool
-            writer = FSRWriter(port, integrity=self._integrity)
+            writer = FSRWriter(port, integrity=self._integrity, compression=self._compression, compression_level=6)
             self._set_stage("writer_initialize")
             self._initialize_writer(writer)
             self._ready.set()
@@ -267,8 +273,9 @@ class RecordWorker:
                     merged = merge_retained_source(
                         source_reader, replay_reader, output_port,
                         source_sha256=request["source_fsr_sha256"], frames=frames,
-                        integrity=self._integrity, cancelled=lambda: self._cancelled,
+                        integrity=self._integrity, compression=self._compression_policy, cancelled=lambda: self._cancelled,
                         timeline=request.get("timeline", "source"),
+                        observation_overrides=self._replay_observation_overrides,
                     )
                 self._manifest = _freeze_manifest(merged["manifest"])
                 self._final_completion = merged["completion"]

@@ -232,7 +232,7 @@ def decode_payload(
         return _decode_compressed_rgb(stream, payload, image_format=_COMPRESSED_RGB_CODECS[codec])
     if codec in _CALIBRATION_CODECS:
         return _decode_float64(stream, payload)
-    if codec == RENDER_STATE_PAYLOAD_CODEC:
+    if codec in {RENDER_STATE_PAYLOAD_CODEC, "fastsim-render-state-zlib-f32-v1", "fastsim-render-state-zlib-f32-v2"}:
         return decode_render_state_payload(payload)
     if codec in _OPAQUE_CODECS:
         if _is_rgb_or_calibration(kind, stream):
