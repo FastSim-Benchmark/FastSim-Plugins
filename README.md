@@ -15,7 +15,7 @@ reads public simulation state and evaluates the authored `scenario.behavior.task
 Action graph. Scoring runs on the simulation side, so the model service does not
 need scoring code and may run on another machine.
 
-For the Core `0.1.0a44`, Mission `0.1.24` and Model Host `0.2.10` configuration
+For the Core `0.1.0a45`, Mission `0.1.24` and Model Host `0.2.11` configuration
 contract, copy the task Run YAML and retain its scene and full
 `mission-blueprint/3` graph. Remove any production task-executing `plugins.mission`,
 configure the actual model Adapter, Transport, observations and control targets,
@@ -28,6 +28,8 @@ Add `scenario.evaluation: {schema: mission-evaluation/2, metrics: {}}` and
 `config.blueprint.artifact_directory` admitted by the project's trusted roots.
 Preserve existing metrics. Empty metrics still allow Action scoring.
 Merge these fields into the existing mappings without duplicate top-level keys.
+
+For physics aligned sequential inference, enable `plugins.model.config.scheduling.pause_simulation_during_inference: true` with Core `0.1.0a45` and Model Host `0.2.11`. See the [freeze configuration and timing contract](packages/fastsim-plugin-model/README.md#freeze-physics-during-sequential-inference).
 
 Follow the [complete integration tutorial](README.zh-CN.md#模型动作评测接入教程)
 for prerequisites, model connection fields, a YAML merge example, configuration
@@ -79,7 +81,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
 | `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
 | `fastsim-model-reference-remote` | `0.1.9` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
-| `fastsim-plugin-model` | `0.2.10` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-plugin-model` | `0.2.11` | Model Host with sequential and receding-horizon scheduling |
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
@@ -202,7 +204,7 @@ fastsim doctor --json
 ```
 
 Choose a Core version satisfying the selected plugins' compatibility ranges and
-required public contracts. The Action evaluation tutorial above uses Core `0.1.0a44`.
+required public contracts. The Action evaluation tutorial above uses Core `0.1.0a45`.
 `doctor` is an installation diagnostic; it is not evidence that a simulator,
 physical device, or real learned model has passed an integration gate.
 

@@ -1,6 +1,6 @@
 schema: fastsim-component/1
 id: model-adapter://fastsim/g2-sdk
-version: 0.1.0
+version: 0.1.1
 kind: config_component
 capabilities: []
 defaults: {}
@@ -8,10 +8,10 @@ semantics:
   config_component:
     schema: fastsim-config-component/1
     api_version: fastsim-model-adapter/1
-    capability_digest: sha256:45e7afb14c9770b6c6427cc80309fb6b7699abc703196b0a37378a660c03f8ce
+    capability_digest: sha256:1e9f940bf601915d05ec6d90172ed8044152af5823aa9616b9e67b68969afb98
     runtime:
       distribution: fastsim-plugin-model
-      distribution_version: 0.2.10
+      distribution_version: 0.2.11
       entry_point_group: fastsim.model_adapters
       entry_point_name: model-adapter://fastsim/g2-sdk
       entry_point_value: fastsim_plugin_model.g2_sdk_adapter:adapter_factory

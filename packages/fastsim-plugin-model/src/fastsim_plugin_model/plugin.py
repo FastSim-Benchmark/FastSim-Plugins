@@ -177,6 +177,9 @@ class ModelPlugin:
         "_optional_observation_channels",
         "_orphaned_tasks",
         "_owned_tasks",
+        "_physics",
+        "_physics_hold",
+        "_publish",
         "_request_codec",
         "_response_codec",
         "_status",
@@ -199,6 +202,9 @@ class ModelPlugin:
             config = ModelHostConfig.from_mapping(binding.config)
         except ValueError as error:
             raise PluginContractError(f"invalid Model Host config: {error}") from error
+        self._physics = None
+        self._physics_hold = None
+        self._publish = None
         self._binding = binding
         self._config = config
         self._loader = InstalledModelComponentLoader() if loader is None else loader
@@ -279,6 +285,12 @@ class ModelPlugin:
             self._legacy_lifecycle.prepared()
             return
         config = self._config
+        if config.scheduling.pause_simulation_during_inference:
+            physics = context.services.require("physics.hold")
+            if getattr(physics, "service_id", None) != "fastsim.physics.hold@1":
+                raise PluginContractError("inference freeze requires Core physics.hold@1 (Core >=0.1.0a45)")
+            self._physics = physics
+            self._publish = context.services.require("event.publish").publish
         adapter_factory = self._loader.load_adapter(config.policy)
         transport_factory = self._loader.load_transport(config.transport)
         verify_adapter_lock(config.policy, adapter_factory.descriptor)
@@ -417,6 +429,10 @@ class ModelPlugin:
                 await kernel.stop()
             except BaseException as error:
                 failures.append(f"kernel_stop:{type(error).__name__}")
+        try:
+            await self._abort_physics_hold()
+        except Exception as error:
+            failures.append(f"physics_hold_abort:{type(error).__name__}")
         self._record_cleanup_failures(failures)
         if failures:
             raise RuntimeError(f"Model Host stop cleanup failed: {', '.join(failures)}") from None
@@ -468,6 +484,9 @@ class ModelPlugin:
     async def _run(self) -> None:
         try:
             context, update = await self._required_kernel().observe()
+            if self._required_config().scheduling.pause_simulation_during_inference:
+                await self._run_frozen(context, update.token)
+                return
             await self._reset_adapter(context)
             if self._required_config().scheduling.mode == "sequential":
                 await self._run_sequential(context, update.token)
@@ -480,8 +499,11 @@ class ModelPlugin:
                 self._status.last_error_code = f"worker_cancelled;cancel_failed:{cancellation_error}"
                 if stop_error is not None:
                     self._status.last_error_code += f";kernel_stop_failed:{stop_error}"
+            await self._abort_physics_hold()
             raise
         except BaseException as error:
+            if self._publish is not None:
+                self._freeze_event("failed", error_type=type(error).__name__, message=str(error)[:2048])
             cancellation_error = await self._cancel_owned_after_worker_exit()
             self._status.last_error_code = type(error).__name__
             if cancellation_error is not None:
@@ -489,7 +511,119 @@ class ModelPlugin:
                 stop_error = await self._stop_kernel_after_cancel_failure()
                 if stop_error is not None:
                     self._status.last_error_code += f";kernel_stop_failed:{stop_error}"
+            await self._abort_physics_hold()
             raise
+
+    async def _abort_physics_hold(self):
+        hold, self._physics_hold = self._physics_hold, None
+        if hold is not None:
+            await self._physics.abort(hold)
+
+    def _freeze_event(self, phase, **details):
+        self._publish(
+            "model.inference_freeze." + phase,
+            {
+                "phase": phase,
+                "monotonic_ns": time.monotonic_ns(),
+                **details,
+            },
+        )
+
+    async def _run_frozen(self, context, generation_token):
+        # Warmup only: required sensors may need physics ticks to publish.
+        while True:
+            ready = await self._wait_for_observation(context, generation_token)
+            if isinstance(ready, _GenerationReset):
+                context, generation_token = ready.context, ready.generation_token
+                continue
+            context, generation_token = ready
+            break
+        self._freeze_event(
+            "warmup",
+            channels=list(context.observation.values),
+            tick=context.observation.sim_tick,
+            selected=list(self._required_config().policy.config.get("required_channels", ())),
+        )
+        self._physics_hold = await self._physics.acquire(self._required_config().observation_channels)
+        context, update = await self._required_kernel().observe()
+        await self._reset_adapter(context)
+        while not self._stop_requested.is_set():
+            hold = await self._physics.snapshot(self._physics_hold)
+            context, update = await self._required_kernel().observe()
+            if context.generation != hold.generation or context.observation.sim_tick != hold.tick:
+                raise PluginContractError("frozen observation does not match the physics boundary")
+            request_id = f"{self._binding.instance}-g{context.generation}-r{self._status.requests + 1}"
+            started = time.monotonic_ns()
+            common = dict(
+                run_id=hold.run_id,
+                generation=hold.generation,
+                request_id=request_id,
+                physics_tick=hold.tick,
+                sim_time_s=hold.sim_time_s,
+            )
+            self._freeze_event(
+                "begin",
+                **common,
+                channels={
+                    key: {
+                        "sim_tick": sample.sim_tick,
+                        "sim_time_s": sample.sim_time_s,
+                        "age_sim_s": hold.sim_time_s - sample.sim_time_s,
+                    }
+                    for key, sample in context.observation.values.items()
+                    if key in self._required_config().observation_channels
+                },
+            )
+            selected = tuple(self._required_config().policy.config.get("required_channels", ()))
+            selected += self._required_adapter().descriptor.required_observation_channels
+            if any(key not in context.observation.values for key in selected):
+                raise PluginContractError(
+                    "freeze mode requires model sensors sampled every physics tick; set runtime.sensor_hz to physics_hz"
+                )
+            cycle = await self._infer(context, update.token)
+            if isinstance(cycle, _GenerationReset):
+                raise PluginContractError("generation changed during frozen inference; response discarded")
+            handle = await self._submit_cycle(cycle, replaced=None)
+            end = await self._physics.snapshot(self._physics_hold)
+            if (end.tick, end.sim_time_s) != (hold.tick, hold.sim_time_s):
+                raise PluginContractError("physics advanced during frozen inference")
+            self._freeze_event(
+                "admitted",
+                **common,
+                chunk_id=handle.chunk_id,
+                observation_id=self._status.last_observation_id,
+                freeze_wall_s=(time.monotonic_ns() - started) / 1e9,
+                inference_latency_ms=self._status.last_inference_latency_ms,
+                tick_delta=end.tick - hold.tick,
+                sim_time_delta_s=end.sim_time_s - hold.sim_time_s,
+            )
+            # Authority executes only this owned, admitted chunk. The hold becomes
+            # frozen again at its terminal commit, before another physics tick.
+            await self._physics.execute(self._physics_hold, handle.session_id, handle.chunk_id)
+            self._freeze_event("execute", **common, chunk_id=handle.chunk_id)
+            result = await self._required_kernel().wait_terminal(handle)
+            self._record_terminal(result)
+            self._active = None
+            boundary = await self._physics.snapshot(self._physics_hold)
+            self._freeze_event(
+                "terminal",
+                run_id=boundary.run_id,
+                generation=boundary.generation,
+                request_id=request_id,
+                chunk_id=handle.chunk_id,
+                physics_tick=boundary.tick,
+                sim_time_s=boundary.sim_time_s,
+                applied_frames=result.applied_frames,
+                planned_frames=result.planned_frames,
+                status=result.status.value,
+                finished_tick=result.finished_tick,
+            )
+            if boundary.tick != result.finished_tick:
+                raise PluginContractError("physics advanced beyond the chunk terminal boundary")
+            if result.status is not ChunkStatus.SUCCEEDED:
+                raise ModelSequentialChunkFailed(f"frozen chunk ended {result.status.value}")
+            if self._limit_reached():
+                return  # retain hold until stop; no idle physics after final chunk
 
     async def _run_sequential(self, context: ControlContext, generation_token: GenerationToken) -> None:
         handle: ExecutionHandle | None = None

@@ -1,13 +1,16 @@
 schema: fastsim-registry-index/1
 components:
   model-adapter://fastsim/g2-sdk:
-    stable: 0.1.0
+    stable: 0.1.1
     releases:
       0.1.0:
-        manifest: g2-sdk-adapter.yaml
+        manifest: g2-sdk-adapter-0.1.0.yaml
         sha256: 4d1e1ca1d2cd20d33b3696130c5ed41ae8d8c78a79b5c723cd56c050cedd2f85
+      0.1.1:
+        manifest: g2-sdk-adapter.yaml
+        sha256: b20e27fcf970e328397718d26da5676ab10703ac9264197b7499010d83e206ec
   plugin://fastsim/model:
-    stable: 0.2.10
+    stable: 0.2.11
     releases:
       0.1.0:
         manifest: model-0.1.0.yaml
@@ -43,5 +46,8 @@ components:
         manifest: model-0.2.9.yaml
         sha256: c00ba56212fced0b6377bb45c452bd51251912dff7dcc178bfc87be489c7f5a3
       0.2.10:
-        manifest: model.yaml
+        manifest: model-0.2.10.yaml
         sha256: d142f136b23091701cedd0c08f6de1904f1ffa2c06f8c0a43bb93a1983edab94
+      0.2.11:
+        manifest: model.yaml
+        sha256: 24dcf8e95c88e0f4c92e731e584c2ac3fd8b3c4c03240b975886b7b0f5af66cc

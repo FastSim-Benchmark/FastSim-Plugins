@@ -1630,3 +1630,173 @@ def test_sequential_host_stops_after_expired_chunk_without_next_infer(monkeypatc
         assert plugin.status.last_terminal_applied_frames == 60
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["success", "timeout", "cancel", "reset", "invalid_response", "manual_pause"])
+def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkeypatch, case):
+    """No fixture pause/single-step: the product Host owns every frozen interval."""
+    from dataclasses import replace
+
+    from fastsim.application.physics_hold import PhysicsHoldGrant
+    from fastsim.runtime import RuntimeOptions, RuntimeService, RuntimeState
+
+    class Token:
+        def require_active(self, service_id):
+            pass
+
+    class OwnedSession(_AsyncSession):
+        def __init__(self, root):
+            super().__init__(root)
+            self._executions = {}
+
+        async def submit(self, chunk, **kwargs):
+            submission = await super().submit(chunk, **kwargs)
+            self._executions[chunk.chunk_id] = submission
+            return submission
+
+    class Events:
+        service_id = "fastsim.event.publish@1"
+
+        def __init__(self):
+            self.rows = []
+
+        def publish(self, topic, payload):
+            self.rows.append(dict(payload))
+
+    async def scenario():
+        process, endpoint = await _start_service(tmp_path, delay_first_s=0.2)
+        backend = _Backend()
+        actuation = _Actuation(backend)
+        holder = {}
+        executor = ControlChunkExecutor(
+            "run-model",
+            controller_registry=default_passthrough_registry(),
+            dependency_provider=_DependencyProvider(),
+            authority_submitter=lambda command, **kw: holder["runtime"].submit_authority(command, **kw),
+        )
+        runtime = RuntimeKernel(
+            SimpleNamespace(runtime={"seed": 7, "physics_hz": 60.0}),
+            backend,
+            run_id="run-model",
+            options=RuntimeOptions(step_pacing_seconds=0.001),
+            authority_participants=(ControlAuthorityDriver(executor, actuation).participant_spec(),),
+        )
+        holder["runtime"] = runtime
+        runtime.observations.register(
+            BackendObservationProvider(
+                ObservationDescriptor(
+                    key=ObservationKey(_CHANNEL),
+                    entity_id=EntityId("robots.droid"),
+                    schema="joint.position@1",
+                    shape=(13,),
+                    dtype="float64",
+                    frame="none",
+                    unit="rad",
+                    provider="unirobosim.joint-state",
+                    provider_version="1",
+                )
+            )
+        )
+        executor.request_start().result(1)
+        runtime.prepare(1)
+        runtime.start(1)
+        session = OwnedSession(
+            ControlService(executor)
+            .bind_session_factory(
+                SessionPolicy(
+                    principal_id="plugin:model",
+                    source_id="model",
+                    allowed_resources=ResourceSet((_ARM,)),
+                    observation_channels=(_CHANNEL,),
+                    precedence_tier=0,
+                    may_preempt=True,
+                    max_observation_age_sim_s=0.25,
+                )
+            )
+            .open_session()
+        )
+        binding = _binding(
+            endpoint, mode="sequential", max_requests=3, inference_timeout_s=0.01 if case == "timeout" else 2
+        )
+        config = dict(binding.config)
+        config["scheduling"] = dict(config["scheduling"], pause_simulation_during_inference=True)
+        binding = replace(binding, config=freeze(config))
+        physics = PhysicsHoldGrant(RuntimeService(runtime), Token(), SimpleNamespace(_sessions=[session]), (_CHANNEL,))
+        events = Events()
+        if case == "invalid_response":
+
+            def reject_response(*args, **kwargs):
+                raise ValueError("invalid response basis")
+
+            monkeypatch.setattr(model_plugin_module, "validate_response_basis", reject_response)
+        plugin = ModelPlugin(binding, loader=_DirectLoader())
+        context = PluginRuntimeContext(
+            "run-model",
+            "b" * 64,
+            binding,
+            PluginServices(
+                {
+                    "control": _ControlService(session),
+                    "control.targets": _Targets(),
+                    "physics.hold": physics,
+                    "event.publish": events,
+                }
+            ),
+        )
+        try:
+            await plugin.prepare(context)
+            await plugin.start()
+            if case in ("cancel", "reset", "manual_pause"):
+                await _until(lambda: plugin.status.inflight_requests == 1, timeout_s=1)
+                frozen = runtime.snapshot
+                if case == "reset":
+                    runtime.reset(2)
+                    with pytest.raises(model_plugin_module.PluginContractError, match="generation changed"):
+                        await plugin.wait_finished(5)
+                    assert runtime.snapshot.generation != frozen.generation
+                    assert not physics.holds and plugin.status.admitted_chunks == 0
+                    assert not actuation.applied
+                elif case == "manual_pause":
+                    runtime.pause(2)
+                    await _until(lambda: plugin.status.admitted_chunks == 1, timeout_s=2)
+                    await asyncio.sleep(0.02)
+                    assert runtime.snapshot.tick == frozen.tick
+                    assert runtime.state is RuntimeState.PAUSED and not actuation.applied
+                    await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
+                    assert runtime.state is RuntimeState.PAUSED and not physics.holds
+                else:
+                    await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
+                    await asyncio.sleep(0.02)
+                    assert runtime.snapshot.tick == frozen.tick
+                    assert runtime.state is RuntimeState.PAUSED and not physics.holds
+                    assert plugin.status.admitted_chunks == 0 and not actuation.applied
+            elif case in ("timeout", "invalid_response"):
+                with pytest.raises(TimeoutError if case == "timeout" else ValueError):
+                    await plugin.wait_finished(5)
+                assert runtime.state is RuntimeState.PAUSED
+                assert not physics.holds
+                assert plugin.status.admitted_chunks == 0
+            else:
+                await plugin.wait_finished(5)
+                rows = [r for r in events.rows if r["phase"] == "admitted"]
+                assert len(rows) == 3
+                assert all(r["tick_delta"] == 0 and r["sim_time_delta_s"] == 0 for r in rows)
+                assert rows[0]["freeze_wall_s"] >= 0.2
+                terminal = [r for r in events.rows if r["phase"] == "terminal"]
+                assert len(terminal) == 3 and all(r["physics_tick"] == r["finished_tick"] for r in terminal)
+                begins = [r for r in events.rows if r["phase"] == "begin"]
+                assert all(begins[i + 1]["physics_tick"] == terminal[i]["physics_tick"] for i in range(2))
+                final = runtime.snapshot.tick
+                await asyncio.sleep(0.02)
+                assert runtime.snapshot.tick == final
+                with pytest.raises(ValueError):
+                    await physics.execute(plugin._physics_hold, "not-owned", "not-owned")
+        finally:
+            await plugin.stop(PluginStopReason.RUNTIME_STOPPED)
+            await plugin.close()
+            runtime.close(2)
+            executor.request_close().result(2)
+            process.terminate()
+            await process.wait()
+
+    asyncio.run(scenario())

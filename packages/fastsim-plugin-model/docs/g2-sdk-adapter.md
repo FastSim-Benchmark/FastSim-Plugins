@@ -1,6 +1,6 @@
 # G2 SDK adapter for the isolated 1e model evaluation
 
-`model-adapter://fastsim/g2-sdk@0.1.0` keeps the tutorial-pinned
+`model-adapter://fastsim/g2-sdk@0.1.1` keeps the tutorial-pinned
 FastSim-Model MessagePack request and response format, but authorizes the
 channels published by the G2 1e Run. It is shipped only with this isolated
 `fastsim-plugin-model` distribution. The default SDK bridge remains unchanged.

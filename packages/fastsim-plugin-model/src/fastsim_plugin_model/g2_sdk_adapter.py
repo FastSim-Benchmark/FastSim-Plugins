@@ -18,7 +18,7 @@ from fastsim_model_adapter_spi import ModelAdapterDescriptor, model_adapter_capa
 from fastsim_model_transport_spi import InferenceRequest, InferenceResponse
 
 ADAPTER_ID = "model-adapter://fastsim/g2-sdk"
-ADAPTER_VERSION = "0.1.0"
+ADAPTER_VERSION = "0.1.1"
 CODEC = "fastsim-model-msgpack/1"
 G2_CHANNELS = (
     "sensors.camera.camera.rgb",
@@ -68,7 +68,7 @@ _DESCRIPTOR = ModelAdapterDescriptor(
     output_capabilities=("configured.control-intent@1",),
     config_schema=ADAPTER_SCHEMA,
     distribution="fastsim-plugin-model",
-    distribution_version="0.2.10",
+    distribution_version="0.2.11",
     entry_point_name=ADAPTER_ID,
     entry_point_value="fastsim_plugin_model.g2_sdk_adapter:adapter_factory",
 )

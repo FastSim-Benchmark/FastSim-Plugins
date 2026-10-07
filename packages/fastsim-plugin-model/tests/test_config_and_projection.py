@@ -182,3 +182,40 @@ def test_locked_adapter_rejects_runtime_capability_drift() -> None:
     drifted = replace(descriptor, output_capabilities=("joint.velocity@1",))
     with pytest.raises(ModelComponentDiscoveryError, match="provenance/capabilities"):
         verify_adapter_lock(reference, drifted)
+
+
+@pytest.mark.parametrize(
+    "value,mode,accepted",
+    [
+        (True, "sequential", True),
+        (False, "receding_horizon", True),
+        ("true", "sequential", False),
+        (1, "sequential", False),
+        (True, "receding_horizon", False),
+    ],
+)
+def test_physics_freeze_config_is_explicit_boolean_and_sequential(value, mode, accepted):
+    raw = {
+        "policy": _lock(
+            adapter_factory().descriptor, {"joint_indices": list(range(7))}, group="fastsim.model_adapters"
+        ),
+        "transport": _lock(
+            transport_factory().descriptor, {"endpoint": "tcp://127.0.0.1:9000"}, group="fastsim.model_transports"
+        ),
+        "observations": {"mode": "explicit", "channels": {"joint": "robot.joint_position"}},
+        "scheduling": {
+            "mode": mode,
+            "inference_timeout_s": 2.0,
+            "execution_timeout_s": None,
+            "poll_interval_s": 0.001,
+            "trigger_after_applied_frames": 20,
+            "horizon_frames": 40,
+            "max_requests": 3,
+        },
+    }
+    raw["scheduling"]["pause_simulation_during_inference"] = value
+    if accepted:
+        assert ModelHostConfig.from_mapping(raw).scheduling.pause_simulation_during_inference is value
+    else:
+        with pytest.raises(ModelConfigurationError):
+            ModelHostConfig.from_mapping(raw)

@@ -90,7 +90,7 @@ def test_catalog_preserves_released_hosts_and_publishes_compatible_host() -> Non
         "3c6f335a1165a660cd27c50b4de39a40b6e66d2465f9877d1998b591f3f18f4f"
     )
     text = index.read_text(encoding="utf-8")
-    assert "stable: 0.2.10" in text
+    assert "stable: 0.2.11" in text
     assert all(
         digest in text
         for digest in (
@@ -113,7 +113,7 @@ def test_factory_and_manifest_publish_the_same_compatible_host_release() -> None
     descriptor = plugin_factory().descriptor
     assert type(descriptor) is PluginFactoryDescriptor
     assert descriptor.plugin_id == "plugin://fastsim/model"
-    assert descriptor.plugin_version == "0.2.10"
+    assert descriptor.plugin_version == "0.2.11"
     path = component_index().with_name("model.yaml").resolve()
     parsed = load_config_file(path)
     manifest = ComponentManifest.from_mapping(
@@ -122,7 +122,7 @@ def test_factory_and_manifest_publish_the_same_compatible_host_release() -> None
         provider="fastsim-plugin-model",
     )
     assert manifest.identity == "plugin://fastsim/model"
-    assert str(manifest.version) == "0.2.10"
+    assert str(manifest.version) == "0.2.11"
 
 
 def test_current_manifest_compiles_with_the_real_core_config_compiler(tmp_path: Path) -> None:

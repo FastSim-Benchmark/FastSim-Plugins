@@ -12,7 +12,7 @@ FastSim Plugins 是 FastSim 官方运行时插件及其版本化扩展接口的�
 评测器通过只读 `plugins.mission_evaluation` 读取仿真物理状态，依据任务 YAML 中的
 Action 图判定动作是否完成并记录分数。评测器不发送控制命令，也不执行参考任务。
 
-本教程使用 FastSim Core `0.1.0a44`、Mission `0.1.24` 和 Model Host `0.2.10`
+本教程使用 FastSim Core `0.1.0a45`、Mission `0.1.24` 和 Model Host `0.2.11`
 对应的配置契约。模型推理服务和仿真可以在不同进程或不同机器运行；
 评测插件部署在仿真端，不需要在模型服务中添加评分代码。
 
@@ -69,6 +69,69 @@ Adapter、Transport 及资源索引须与所用机器人和模型匹配。
 模型输出的关节顺序、单位、坐标系、绝对值/增量语义和动作时间必须与 Adapter 匹配。
 评测字段不会自动完成模型协议转换。G2 SDK Adapter 的通道与动作协议见
 [Adapter 说明](packages/fastsim-plugin-model/docs/g2-sdk-adapter.md)；其他机器人应使用匹配的 Adapter。
+
+### 在推理期间冻结物理仿真
+
+串行模型评测可将观测、推理与动作执行对齐到同一物理时钟。将以下字段合并到
+已经配置的模型实例中；保留 Adapter、Transport、bindings、session 和控制目标：
+
+```yaml
+plugins:
+  model:
+    use: plugin://fastsim/model@0.2.11
+    config:
+      scheduling:
+        mode: sequential
+        pause_simulation_during_inference: true
+```
+
+需要 FastSim Core `>=0.1.0a45,<0.2` 提供公开 `physics.hold@1` 服务。
+Core 配套源码变更及安装说明见
+[Core 集成说明](integrations/core-physics-hold/README.md)。使用 G2 SDK 时选择
+`model-adapter://fastsim/g2-sdk@0.1.1`，与 Model Host `0.2.11` 的运行时描述匹配。
+其他 Adapter 按其自身版本契约选择。
+
+执行顺序为：等待完整观测 → 在物理 tick 边界冻结 → 获取该边界的观测 →
+编码与远程推理 → 校验、解码与 IK → 控制准入 → 执行该动作段 →
+在动作段终止 tick 再次冻结。冻结期间后端不调用下一次物理 `step`，
+机器人、动态物体、重力和接触都不推进。网络、控制准入、只读评测及停止仍能处理。
+动作段之间没有为等待下一次推理而插入的空闲物理 tick。
+
+必须将**所有模型所选观测通道**的 `runtime.sensor_hz` 配为
+`runtime.physics_hz`：例如物理频率为 60 Hz，模型使用的关节和相机通道也配置为
+60 Hz。沿用项目已经可校验的 `sensor_hz` 通道映射，修改对应频率；不要增加
+不存在的通道。否则某段终止 tick 可能没有新鲜图像，Host 会明确报错，不能通过
+继续推进物理来偷偷补齐本轮观测。场景加载和首次观测就绪前允许必要的初始化 tick。
+
+该字段默认 `false`，关闭时沿用原调度行为。开启仅支持 `mode: sequential`；
+与 `receding_horizon` 同用会在配置阶段拒绝。滚动时域继续执行旧段与整段冻结的
+时间语义不同，应先完成当前段再开启下一轮串行推理。正常冻结不改变 Run 的
+生命周期状态；状态显示 `running` 时物理也可能处于 hold 中，应检查实际 tick。
+
+网络和推理超时、连接、心跳与控制租约使用墙钟；动作时间、观测年龄和物理任务判定
+使用仿真时钟。相同配置比较模型时需固定物理频率、动作时长和评测阈值，并按实际
+推理/IK 耗时设置墙钟预算。CLI `--duration` 也是墙钟，长推理会减少该窗口内执行的
+物理 tick，不能将相同墙钟时长解释为相同仿真任务预算。
+
+推理失败、超时、无效响应、取消或动作段非成功终止时，Host 取消自己的控制，
+撤销 hold 并让当前 Run 保持暂停，避免旧动作继续推进。停止和关闭仍能结束运行。
+重置会切换 generation 并清除旧 hold；旧响应被丢弃，旧 hold 不能暂停或恢复新
+generation。人工暂停和其他持有者的 hold 不会被模型恢复执行的请求覆盖。
+若设置有限 `max_requests`，最后一段完成后保持冻结直到停止；未设置时继续下一轮。
+
+原有 `plugins.mission_evaluation` 和 `scenario.evaluation` 配置仍需保留。
+冻结字段不启用评分，也不替代任务图。评测器可继续墙钟轮询，但重复的冻结物理
+状态不会成为新的物理进展；同一仿真状态的 Action 判定不因网络推理时间变长而变化。
+
+启用 `plugins.record` 并允许记录插件事件后，可以检查
+`model.inference_freeze.begin/admitted/execute/terminal/failed`：
+
+- `begin` 记录 Run、generation、请求 ID、物理 tick、仿真时间及通道采样时间。
+- `admitted` 记录 chunk ID、观测 ID、墙钟等待、`tick_delta` 和
+  `sim_time_delta_s`；冻结的两个增量必须均为 0。
+- `terminal.physics_tick` 必须等于同事件的 `finished_tick`；下一轮 `begin`
+  必须等于上一段终止 tick。`applied_frames` 证明动作被应用。
+- 最终仍检查同 Run 的 `action-evaluation.json`；成功推理或冻结并不表示任务完成。
 
 ### 3. 合入评测字段
 
@@ -242,7 +305,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-model-adapter-spi` | `0.1.0` | 语义 Adapter 契约：观测/请求编码和响应/intent 解码 |
 | `fastsim-model-transport-spi` | `0.1.0` | 本地或远端模型 Transport 契约 |
 | `fastsim-model-reference-remote` | `0.1.9` | 确定性参考 Adapter、TCP Transport、配置 preset 和独立假远端模型服务 |
-| `fastsim-plugin-model` | `0.2.10` | 支持串行与滚动时域调度的 Model Host |
+| `fastsim-plugin-model` | `0.2.11` | 支持串行与滚动时域调度的 Model Host |
 | `fastsim-teleop-driver-spi` | `0.1.0` | 不可变设备帧和 Driver 契约 |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | 设备帧到控制 intent 的 Mapping 契约 |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
@@ -361,7 +424,7 @@ fastsim --version
 fastsim doctor --json
 ```
 
-根据所用插件选择满足其兼容范围与公开契约的 Core 版本；上述模型动作评测教程采用 Core `0.1.0a44`。
+根据所用插件选择满足其兼容范围与公开契约的 Core 版本；上述模型动作评测教程采用 Core `0.1.0a45`。
 `doctor` 只用于安装诊断，不能证明某仿真器、物理设备或真实学习模型已经通过验收。
 
 需要与仿真器无关的 URDF FK 或局部 IK 时，安装 Portable Kinematics Provider：
