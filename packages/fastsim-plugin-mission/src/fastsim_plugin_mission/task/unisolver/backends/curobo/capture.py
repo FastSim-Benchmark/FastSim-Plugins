@@ -961,6 +961,8 @@ async def _resource_meshes(
         )
     except CuroboCaptureError:
         raise
+    except SceneGeometryError as error:
+        raise _fail(f"geometry resource batch failed: {error.code}: {error.message}") from error
     except Exception as error:
         raise _fail(f"geometry resource batch failed: {type(error).__name__}") from error
     finally:

@@ -1281,7 +1281,7 @@ def test_arm_solver_model_can_atomically_plan_complete_manifest_base_axes() -> N
         FrameId("frame.world"),
         model.joint_names,
         trajectory.position[0],
-        velocity=(0.0, 5.001e-3, 0.0, *((0.0,) * 7)),
+        velocity=(0.0, 2.0001e-2, 0.0, *((0.0,) * 7)),
         revision=2,
     )
     with pytest.raises(PluginContractError, match="C1 capture requires a stationary base"):

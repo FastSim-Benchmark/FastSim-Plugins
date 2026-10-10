@@ -7,11 +7,12 @@ from fastsim.control.scheduling import compile_track_schedule
 from fastsim.plugins import PluginRuntimeContext
 from fastsim.plugins.easy import PluginControlStatus
 
+from fastsim_plugin_mission import navigation_timing
 from tests.plugin import test_navigation_runtime as runtime
 
 
-@pytest.mark.parametrize("minimum_duration", [63.7, 63.95])
-def test_long_navigation_hold_is_admitted_on_original_tick_grid(monkeypatch, tmp_path, minimum_duration):
+@pytest.mark.parametrize("minimum_duration,divisor", [(63.7, 1), (63.95, 1), (70., 2)])
+def test_long_navigation_hold_is_admitted_on_original_tick_grid(monkeypatch, tmp_path, minimum_duration, divisor):
     async def scenario():
         descriptors = tuple(replace(d, max_command_rate_hz=60.) for d in runtime._NavigationTargets.descriptors)
         monkeypatch.setattr(runtime._NavigationTargets, "descriptors", descriptors)
@@ -23,7 +24,7 @@ def test_long_navigation_hold_is_admitted_on_original_tick_grid(monkeypatch, tmp
         runtime._install_runtime(monkeypatch, builder=runtime._WorldBuilder(),
                                  solver=runtime._SolverSession(runtime._path), client=client)
         monkeypatch.setattr(runtime.mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
-        parameterize = runtime.mission_module.parameterize_se2
+        parameterize = navigation_timing.parameterize_se2
         generated = []
 
         def long_trajectory(request):
@@ -31,14 +32,14 @@ def test_long_navigation_hold_is_admitted_on_original_tick_grid(monkeypatch, tmp
             generated.append(result)
             return result
 
-        monkeypatch.setattr(runtime.mission_module, "parameterize_se2", long_trajectory)
+        monkeypatch.setattr(navigation_timing, "parameterize_se2", long_trajectory)
         original_admit = runtime._PublicSubmission.wait_admitted_async
         admitted = []
 
         async def admit_on_real_clock(submission, timeout=None):
             track = submission._chunk.tracks[0]
             schedule = compile_track_schedule(track, physics_dt_seconds=1/60, rate_policy="exact")
-            assert schedule.due_tick_offsets == tuple(range(len(track.frames)))
+            assert schedule.due_tick_offsets == tuple(i * divisor for i in range(len(track.frames)))
             admitted.append(schedule)
             return await original_admit(submission, timeout)
 
@@ -54,8 +55,8 @@ def test_long_navigation_hold_is_admitted_on_original_tick_grid(monkeypatch, tmp
             base = generated[0]
             path = client.submitted_paths[0]
             assert path[:len(base.positions)] == base.positions
-            assert path[len(base.positions):] == (base.positions[-1],) * 30
-            assert all(abs(t-i/60) < 1e-12 for i, t in enumerate(client.timelines[0]))
+            assert path[len(base.positions):] == (base.positions[-1],) * (30 // divisor)
+            assert all(abs(t-i*divisor/60) < 1e-12 for i, t in enumerate(client.timelines[0]))
         finally:
             await plugin.close()
 

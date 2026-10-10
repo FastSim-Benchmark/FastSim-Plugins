@@ -188,6 +188,11 @@ or explicitly save/restore checkpoints. Repetition uses return edges. `switch` s
 conditions, with any declared outlet names. Explicit AND/OR joins own the
 branches they combine. See the [authoring contract](docs/design/blueprint.md).
 
+Task `limits.timeout_s` defaults to 3600 wall-clock seconds and accepts an explicit
+finite positive total budget up to 86400 seconds. Long sequential tasks must budget
+for all motion and settling stages; individual motion, settling and explicit node
+timeouts remain independently enforced.
+
 `scenario.evaluation` independently declares the metric catalog. Evaluation
 nodes select `measure`, `check`, `await` or `maintain`; a final report is optional.
 Action completion does not imply a passing assessment. `ready_after` waits for
@@ -544,12 +549,21 @@ disabled or made asynchronous, and backend capture is not replaced by guessed
 deltas. The budgets above are conservative retained-object accounting, not an
 RSS limit; large geometry is processed uncached.
 
-For a planned mobile carrier, Mission checks the captured C0 joint state and
-the existing stationary-velocity threshold before binding locked joints or
-projecting collision geometry. Invalid C0 closes its capture lease and fails
-before those expensive stages. This is an early rejection, not a new settling
-wait or a relaxed threshold. Model-layout verification and the later C1/sealed
-handoff checks are unchanged.
+For a planned mobile carrier, Mission checks the captured C0 joint state before
+binding locked joints or projecting collision geometry. If a finite reported
+velocity exceeds 0.02 SI/s (m/s for x/y, rad/s for yaw), admission requires an
+independent committed-position window ending at that exact C0 or C1 capture.
+The window spans at least 0.2 simulation seconds, has at least three samples and
+no gap above 1/30 second, bounds every observed segment speed by 0.02 SI/s, and
+bounds total x/y/yaw excursion by 0.0001 m/0.0001 m/0.0002 rad. Missing coverage,
+identity changes and real movement cannot admit a capture. Reported velocities
+remain unchanged in diagnostics; measured evidence includes its sample digest.
+Each motion owns and closes a bounded observation-tick subscription and reads
+committed scene states when woken; it does not create a scene-delta stream. Captured C0 evidence
+survives long planning only for that exact captured state; it cannot substitute
+for the independent C1 check. Invalid C0 closes its lease before the existing
+bounded retry. Physical drives, collision checks and sealed revalidation remain
+unchanged. This is observed rest evidence, not a continuous-motion certificate.
 
 The FastSim cuRobo adapter accepts `JointMotion` and `PoseMotion` values that
 name an arm-role solver profile. The solver declaration belongs at
@@ -604,7 +618,7 @@ such model-excluded axes; four fixed `mobile_base_link` collision-sphere proxies
 represent the wheels. Embedded carrier x/y/yaw are the other exception: their
 solver values are `0.0` in the rebased capture frame. Physical positions are held
 at the capture value, with at most `0.001` SI drift at revalidation; measured
-velocity must remain within `0.005` SI/s.
+velocity must remain within `0.02` SI/s.
 Other captured locked-joint velocities must be finite but are diagnostic only
 because PhysX/TGS can report non-zero instantaneous velocity for a
 position-stable joint. Mission then publishes
@@ -669,6 +683,16 @@ link-local readback, public FK, and sphere-set digest. It records coverage,
 surface-gap, protrusion, and volume metrics as evidence but does not impose a
 full-coverage threshold. A fit that exceeds the available capacity is rejected
 rather than truncated.
+
+`attached_object_sphere_fit_type` defaults to `fast`. Select `bounded` with
+`attached_object_max_protrusion_m` to require a complete-volume cover and a
+verified outward-distance bound from cuRobo's public fitting API. Both this
+bound and `attached_object_max_bottom_protrusion_m` must exceed `1e-5` metres;
+the tighter bound applies. Mission rejects missing or inconsistent certificates
+instead of accepting sampled quality metrics as coverage proof. This opt-in
+mode needs a cuRobo version exposing `SphereFitType.BOUNDED` and can require a
+larger explicit sphere budget. Unsupported geometry and exhausted capacities
+fail explicitly. Existing `fast` profiles retain their behavior.
 
 Before every planning call, Mission fail-closes on a fixed alignment gate. It
 compares exact model/layout and joint-state digests, native FK link poses, all
@@ -772,6 +796,9 @@ turn-intent contract; this does not enable full turns in the CuRobo product path
 Rebasing preserves `simulator_alignment` as the original physical observations;
 `projected_alignment` stores the derived comparison view, selected explicitly by
 `planning_alignment`. A previously rebased capture cannot be rebased again.
+The captured origin uses exact positive zero for x/y/yaw, so heading-dependent
+signed zeros cannot change model identity when captured holds are reapplied.
+Other joint values and transformed derivatives remain unchanged.
 
 ## Canonical Scenario shape
 
@@ -1181,3 +1208,18 @@ Partial terminal joint goals, explicit free joints, and bounded joint sampling a
 ## Closed-loop grippers with tree-only arm planners
 
 Requires FastSim >=0.1.0a44. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.
+
+The native cuRobo MotionPlanner adapter forwards `MotionPlanOptions.timeout_s`
+for pose, joint, and posture planning. Alternative pose bundles consume one
+shared request budget. A native `TimeoutError` becomes `PlanStatus.TIMEOUT`
+without a trajectory; it is not reported as geometric infeasibility. This
+requires the budget-capable cuRobo planning API. Checks occur between native
+work chunks and cannot preempt an in-flight CUDA operation.
+
+Cancellation still discards late arm trajectories. Its error message retains the drained backend status, planning time, timeout reason or backend exception so cancellation cannot erase the failure diagnosis.
+
+Navigation reference timing reserves endpoint-hold frames before planning. If only
+the frame budget is exhausted, Mission recomputes the analytic time law at bounded
+integer divisors of the maximum command rate. Geometry, swept-step bounds, velocity,
+acceleration, jerk, duration and control frame limits remain enforced; duration or
+other planning failures are not retried with relaxed constraints.

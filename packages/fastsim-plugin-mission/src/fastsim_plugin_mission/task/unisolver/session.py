@@ -832,7 +832,7 @@ class UniSolverSession:
                 )
             self._active_arm_plans.add(key)
 
-        outcome: Result[MotionPlanResult, SolverSessionError]
+        outcome: Result[MotionPlanResult, SolverSessionError] | None = None
         try:
             try:
                 result = (
@@ -862,7 +862,8 @@ class UniSolverSession:
                 if self._state is SolverSessionState.CLOSED:
                     outcome = Err(_closed_error())
                 elif cancelled:
-                    outcome = Err(_arm_cancelled_after_drain_error(key))
+                    outcome = Err(_arm_cancelled_after_drain_error(key, outcome))
+        assert outcome is not None
         return outcome
 
     def apply_navigation_context(
@@ -1452,11 +1453,23 @@ def _arm_cancellation_unavailable_error(
     )
 
 
-def _arm_cancelled_after_drain_error(solver_key: str) -> SolverSessionError:
+def _arm_cancelled_after_drain_error(
+    solver_key: str,
+    drained: Result[MotionPlanResult, SolverSessionError] | None = None,
+) -> SolverSessionError:
+    detail = ""
+    if isinstance(drained, Ok):
+        result = drained.value
+        detail = f"; drained backend status={result.status.value}, planning_time_s={result.planning_time_s}"
+        for field in ("backend_status", "reason"):
+            if field in result.diagnostics:
+                detail += f"; {field}={result.diagnostics[field]}"
+    elif isinstance(drained, Err):
+        detail = f"; drained backend error={drained.error.backend_code}: {drained.error.message}"
     return SolverSessionError(
         SolverSessionErrorCode.BACKEND_FAILURE,
         "arm planning cancellation was requested; the non-interruptible cuRobo v2 call "
-        "drained and its late result was discarded",
+        "drained and its late result was discarded" + detail,
         solver_key=solver_key,
         backend_code="cancelled_after_drain",
     )

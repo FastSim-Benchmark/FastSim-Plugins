@@ -35,8 +35,8 @@ collision world 之前，会把该 capture 中每个非 carrier locked-joint pos
 fixed transform 并重建原生 model；同一 `C1` 的 active axis 构成 planning start state，
 frozen carrier x/y/yaw 也使用实际采集的位置。当 backend 的 effective model 含有完整、有序的
 x/y/yaw 前缀时，该前缀无需额外配置开关即为 active。Mission 将 captured 位置重锚成
-cuRobo 中的 `(0, 0, 0)`，再把 solver trajectory 恢复为物理关节坐标；同时要求初始 capture 与 sealed revalidation 中的物理速度均不超过
-1e-3 SI unit/s，并把 carrier 与 arm 作为一个 resource、一个 `ControlTrack` 原子提交。
+cuRobo 中的 `(0, 0, 0)`，再把 solver trajectory 恢复为物理关节坐标；同时以
+0.02 SI unit/s 静止门限检查初始 capture 与 sealed revalidation 中的物理速度，并把 carrier 与 arm 作为一个 resource、一个 `ControlTrack` 原子提交。
 随后 Mission 针对这份 `C1` 绑定的有效 lock state
 发布 `mission.curobo.locked_state.verified`。schema
 `fastsim-mission-curobo-locked-state/4` 包含 `ordinal`、`attempt`、`solver_profile`、`capture_id`、
@@ -92,8 +92,13 @@ payload exclusion、request collision-policy evidence，以及 attachment revisi
 
 存在物理 attached payload 时，alignment event 的 `attached_sphere_fits` 会记录请求预算
 （默认 16）、实际 active 数量、配置容量、sphere-set digest、公共 fitter mode/seed，以及
-coverage/gap/protrusion/volume metric。实际数量可以少于预算，且不要求全覆盖；缺失、无效或
-超容量的 sphere fact 会 fail closed。
+coverage/gap/protrusion/volume metric。`fast` 的实际数量可以少于预算，不要求全覆盖。
+`bounded` 必须证明 `full_volume_covered` 并提供经验证的外扩上界。
+`rim` 报告 `rim_contour_covered: true`、经过坐标转换及 native 回读见证验证的正数
+`rim_verified_margin_m`，以及 `full_volume_covered: false`。它证明外凸轮廓高度带被覆盖，
+不证明盘子中心或体积覆盖。缺失、无效或超容量的 sphere fact 均 fail closed。
+`attached_object_sphere_fit_overrides` 按精确 object ID 选择实际模式；未命中的 ID 使用
+已配置的默认策略，算法失败不会回退到另一拟合器。
 
 ## 独立 attachment settlement
 

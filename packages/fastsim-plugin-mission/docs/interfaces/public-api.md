@@ -45,7 +45,7 @@ start state; frozen carrier x/y/yaw also use captured positions. When the backen
 effective model contains the complete ordered x/y/yaw prefix, that prefix is
 active without an additional configuration switch. Mission rebases its captured
 position to `(0, 0, 0)` for cuRobo, restores the solver trajectory to physical
-joint coordinates, and requires physical velocity to be within 1e-3 SI units/s at both
+joint coordinates, and checks physical velocity against the 0.02 SI units/s stationary gate at both
 capture and sealed revalidation, and submits carrier plus arm as one resource
 and one `ControlTrack`. Mission then publishes
 `mission.curobo.locked_state.verified` for the resulting `C1`-bound effective
@@ -117,9 +117,16 @@ changing the profile's end-to-end `motion_timeout_s` fence.
 When a physical payload is attached, the alignment event's
 `attached_sphere_fits` records the requested budget (default 16), actual active
 count, configured capacity, sphere-set digest, public fitter mode/seed, and
-coverage/gap/protrusion/volume metrics. The actual count may be lower than the
-budget and full coverage is not an acceptance requirement. Missing, invalid,
-or over-capacity sphere facts fail closed.
+coverage/gap/protrusion/volume metrics. With `fast`, the actual count may be lower
+than the budget and full coverage is not an acceptance requirement. `bounded`
+requires `full_volume_covered` and its verified outward bound. `rim` reports
+`rim_contour_covered: true`, a positive `rim_verified_margin_m` from converted
+and native-readback contour witnesses, and `full_volume_covered: false`.
+It certifies the outer convex contour height band rather than the plate centre
+or volume. Missing, invalid, or over-capacity sphere facts fail closed. The
+effective fitter is selected by `attached_object_sphere_fit_overrides` for an
+exact object ID, falling back only to the configured default policy for an
+unmatched ID; algorithm failure never falls back to another fitter.
 
 ## Independent attachment settlement
 

@@ -108,6 +108,8 @@ class _DeviceConfig:
 
 class _SphereFitType:
     FAST = object()
+    BOUNDED = object()
+    RIM = object()
     MORPHIT = object()
     SURFACE = object()
 
@@ -1276,3 +1278,267 @@ def test_native_bottom_budget_preserves_room_for_small_physical_support_contact(
     assert gaps[.002] < -.002010
     assert gaps[0.] >= -.002010
     assert gaps[0.] == pytest.approx(-.000018, abs=1e-6)
+
+
+def _bounded_fit_spheres(mesh, **kwargs):
+    assert kwargs["fit_type"] is _SphereFitType.BOUNDED
+    assert kwargs["max_protrusion_m"] == .002
+    result = _fit_spheres(mesh, **{**kwargs, "fit_type": _SphereFitType.FAST})
+    result.debug_info.update(
+        fit_type="bounded", used_convex_hull=False,
+        bounded={"full_volume_covered": True, "max_protrusion_m": .002,
+                 "containment_margin_m": 1e-7,
+                 "verified_max_protrusion_m": .00199},
+    )
+    return result
+
+
+def test_bounded_attachment_forwards_public_bound_and_checks_certificate():
+    _, payload, attachment = _context(1, attached=True)
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=16), device="cpu",
+        attached_object_sphere_fit_type="bounded", attached_object_max_protrusion_m=.002,
+    ))
+    result = backend._fit_attachment_spheres(_bindings(fit_spheres=_bounded_fit_spheres), payload, attachment, 16)
+    assert result.fit_type == "bounded"
+    assert result.actual_count == 2
+    assert result.full_volume_covered
+    assert .00199 <= result.verified_max_protrusion_m <= .002
+    context, _, _ = _context(1, attached=True)
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    state = JointState("robot", FrameId.world(), ("joint_a",), (0.0,))
+    attestation = backend._sync_motion_attachment(
+        _bindings(fit_spheres=_bounded_fit_spheres), _Solver(), state,
+        SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+    )
+    assert attestation is not None and attestation.full_volume_covered
+    assert .00199 <= attestation.verified_max_protrusion_m <= .002
+    with pytest.raises(ValueError, match="approximate"):
+        replace(attestation, fit_type="fast")
+    with pytest.raises(ValueError, match="certificate"):
+        replace(attestation, full_volume_covered=False)
+
+
+@pytest.mark.parametrize("change", [
+    {"full_volume_covered": False}, {"full_volume_covered": 1},
+    {"verified_max_protrusion_m": .00201}, {"verified_max_protrusion_m": float("nan")},
+    {"verified_max_protrusion_m": True}, {"max_protrusion_m": .003},
+    {"containment_margin_m": None}, {"containment_margin_m": True},
+    {"containment_margin_m": 0.},
+])
+def test_bounded_attachment_rejects_invalid_certificate(change):
+    def invalid(mesh, **kwargs):
+        result = _bounded_fit_spheres(mesh, **kwargs)
+        result.debug_info["bounded"].update(change)
+        return result
+
+    _, payload, attachment = _context(1, attached=True)
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=16), device="cpu",
+        attached_object_sphere_fit_type="bounded", attached_object_max_protrusion_m=.002,
+    ))
+    with pytest.raises(ConfigurationError, match="certificate"):
+        backend._fit_attachment_spheres(_bindings(fit_spheres=invalid), payload, attachment, 16)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"attached_object_sphere_fit_type": "unknown"},
+    {"attached_object_max_protrusion_m": .002},
+    {"attached_object_sphere_fit_type": "bounded"},
+    {"attached_object_sphere_fit_type": "bounded", "attached_object_max_protrusion_m": True},
+    {"attached_object_sphere_fit_type": "bounded", "attached_object_max_protrusion_m": .002,
+     "attached_object_max_bottom_protrusion_m": 0.},
+])
+def test_bounded_attachment_configuration_rejects_unsupported_requests(kwargs):
+    with pytest.raises(ValueError):
+        CuroboConfig(robot_config=_robot_config(slots=16), **kwargs)
+
+
+def test_bounded_attachment_rejects_frame_rounding_that_loses_coverage():
+    _, payload, attachment = _context(1, attached=True)
+    attachment = replace(attachment, link_from_object=Transform((1000000.01, 0., 0.)))
+    backend = CuroboBackend(CuroboConfig(
+        robot_config=_robot_config(slots=16), device="cpu",
+        attached_object_sphere_fit_type="bounded", attached_object_max_protrusion_m=.002,
+    ))
+    with pytest.raises(ConfigurationError, match="centers or radii"):
+        backend._fit_attachment_spheres(_bindings(fit_spheres=_bounded_fit_spheres), payload, attachment, 16)
+
+
+def _rim_fit_spheres(mesh, **kwargs):
+    assert kwargs["fit_type"] is _SphereFitType.RIM
+    assert "max_protrusion_m" not in kwargs
+    result = _fit_spheres(mesh, **{**kwargs, "fit_type": _SphereFitType.FAST})
+    count = kwargs["num_spheres"]
+    result.centers = torch.zeros((count, 3), dtype=torch.float32)
+    result.radii = torch.full((count,), .04, dtype=torch.float32)
+    result.num_spheres = count
+    corners = [[-.01, -.01, 0.], [-.01, .01, 0.], [.01, -.01, .001], [.01, .01, .001]]
+    result.debug_info.update(
+        fit_type="rim", used_convex_hull=False,
+        rim={
+            "schema": "curobo-rim-fit/1", "frame": "mesh_local",
+            "contour_kind": "outer_convex_projected_contour",
+            "concavity_handling": "outer_convex_projection_bridges_concavities",
+            "full_volume_covered": False, "whole_plate_volume_covered": False,
+            "outer_contour_height_band_covered": True, "boundary_vertices_covered": True,
+            "sphere_count": count, "uncovered_boundary_vertices": 0,
+            "maximum_assigned_outer_contour_gap_m": 0., "maximum_boundary_vertex_gap_m": 0.,
+            "containment_margin_m": .02, "minimum_boundary_vertex_margin_m": .02,
+            "minimum_assigned_outer_contour_margin_m": .02,
+            "section_corners_m": [corners for _ in range(count)], "boundary_vertices_m": corners,
+        },
+    )
+    return result
+
+
+def _rim_backend(**overrides):
+    return CuroboBackend(CuroboConfig(**{
+        "robot_config": _robot_config(slots=16), "device": "cpu",
+        "attached_object_sphere_fit_overrides": {"payload": "rim"}, **overrides,
+    }))
+
+
+def test_exact_object_fit_override_preserves_default_for_unmatched_ids():
+    _, payload, attachment = _context(1, attached=True)
+    calls = []
+
+    def fit(mesh, **kwargs):
+        calls.append(kwargs["fit_type"])
+        return (_rim_fit_spheres if kwargs["fit_type"] is _SphereFitType.RIM else _fit_spheres)(mesh, **kwargs)
+
+    backend = _rim_backend()
+    fitted = backend._fit_attachment_spheres(_bindings(fit_spheres=fit), payload, attachment, 16)
+    assert fitted.fit_type == "rim"
+    assert fitted.rim_witness_link is not None and fitted.rim_verified_margin_m > 0
+    assert fitted.full_volume_covered is False
+    other = replace(payload, object_id="payload-child")
+    other_attachment = replace(attachment, object_id="payload-child")
+    assert backend._fit_attachment_spheres(_bindings(fit_spheres=fit), other, other_attachment, 16).fit_type == "fast"
+    assert calls == [_SphereFitType.RIM, _SphereFitType.FAST]
+
+
+def test_rim_native_readback_attests_contour_without_claiming_volume():
+    context, _, _ = _context(1, attached=True)
+    backend = _rim_backend()
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    attestation = backend._sync_motion_attachment(
+        _bindings(fit_spheres=_rim_fit_spheres), _Solver(),
+        JointState("robot", FrameId.world(), ("joint_a",), (0.,)),
+        SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+    )
+    assert attestation.fit_type == "rim" and attestation.rim_contour_covered
+    assert attestation.rim_verified_margin_m > 0
+    assert not attestation.full_volume_covered
+    assert attestation.verified_max_protrusion_m is None
+    for change in ({"rim_contour_covered": False}, {"rim_verified_margin_m": 0.},
+                   {"rim_verified_margin_m": True}, {"full_volume_covered": True}, {"fit_type": "fast"}):
+        with pytest.raises(ValueError):
+            replace(attestation, **change)
+
+
+@pytest.mark.parametrize("change", [
+    {"schema": "unknown"}, {"frame": "world"}, {"full_volume_covered": True},
+    {"whole_plate_volume_covered": True}, {"outer_contour_height_band_covered": False},
+    {"boundary_vertices_covered": 1}, {"sphere_count": 15}, {"sphere_count": True},
+    {"uncovered_boundary_vertices": 1}, {"containment_margin_m": float("nan")},
+    {"maximum_assigned_outer_contour_gap_m": .001}, {"maximum_boundary_vertex_gap_m": True},
+    {"containment_margin_m": True}, {"containment_margin_m": 0.},
+    {"minimum_boundary_vertex_margin_m": 0.}, {"section_corners_m": []},
+    {"minimum_boundary_vertex_margin_m": .03}, {"minimum_assigned_outer_contour_margin_m": .03},
+    {"section_corners_m": [[(0., 0., 0.)] * 4] * 16}, {"boundary_vertices_m": []},
+    {"boundary_vertices_m": [(100., 0., 0.), (101., 0., 0.), (102., 0., 0.)]},
+    {"boundary_vertices_m": [(True, 0., 0.), (0., 1., 0.), (1., 0., 0.)]},
+    {"concavity_handling": "ignored"},
+])
+def test_rim_attachment_rejects_invalid_coverage_certificate(change):
+    def invalid(mesh, **kwargs):
+        result = _rim_fit_spheres(mesh, **kwargs)
+        result.debug_info["rim"].update(change)
+        return result
+
+    _, payload, attachment = _context(1, attached=True)
+    with pytest.raises(ConfigurationError, match="rim"):
+        _rim_backend()._fit_attachment_spheres(_bindings(fit_spheres=invalid), payload, attachment, 16)
+
+
+def test_rim_attachment_rejects_missing_public_enum_without_fallback():
+    _, payload, attachment = _context(1, attached=True)
+    bindings = replace(_bindings(fit_spheres=_rim_fit_spheres), sphere_fit_type_cls=SimpleNamespace(FAST=object()))
+    with pytest.raises(ConfigurationError, match="'rim' is unavailable"):
+        _rim_backend()._fit_attachment_spheres(bindings, payload, attachment, 16)
+
+
+def test_attachment_fit_cache_isolated_by_effective_fit_policy():
+    context, payload, attachment = _context(1, attached=True)
+    backend = _rim_backend()
+    fit = backend._fit_attachment_spheres(_bindings(fit_spheres=_rim_fit_spheres), payload, attachment, 16)
+    backend._attachment_fit_cache = replace(fit, fit_policy_key=("fast", *fit.fit_policy_key[1:]))
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    calls = []
+
+    def fit_again(mesh, **kwargs):
+        calls.append(kwargs["fit_type"])
+        return _rim_fit_spheres(mesh, **kwargs)
+
+    backend._sync_motion_attachment(
+        _bindings(fit_spheres=fit_again), _Solver(),
+        JointState("robot", FrameId.world(), ("joint_a",), (0.,)),
+        SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+    )
+    assert calls == [_SphereFitType.RIM]
+
+
+def test_rim_attachment_rejects_float32_frame_conversion_that_loses_coverage():
+    _, payload, attachment = _context(1, attached=True)
+    attachment = replace(attachment, link_from_object=Transform((1000000.03, 0., 0.)))
+    with pytest.raises(ConfigurationError, match=r"rim.*coverage"):
+        _rim_backend()._fit_attachment_spheres(_bindings(fit_spheres=_rim_fit_spheres), payload, attachment, 16)
+
+
+def test_rim_attachment_rejects_fk_readback_that_loses_contour_coverage():
+    context, _, _ = _context(1, attached=True)
+    backend = _rim_backend()
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    solver = _Solver()
+    original = solver.compute_kinematics
+
+    def moved(state):
+        result = original(state)
+        result.robot_spheres[:, 2:, 0] += .05
+        return result
+
+    solver.compute_kinematics = moved
+    with pytest.raises(ConfigurationError, match=r"rim.*coverage"):
+        backend._sync_motion_attachment(
+            _bindings(fit_spheres=_rim_fit_spheres), solver,
+            JointState("robot", FrameId.world(), ("joint_a",), (0.,)),
+            SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+        )
+
+
+def test_public_rim_cpu_fit_passes_mission_frame_and_native_fk_attestation():
+    sphere_fit = pytest.importorskip("curobo.sphere_fit")
+    types = pytest.importorskip("curobo.types")
+    bindings = replace(_bindings(), fit_spheres_to_mesh=sphere_fit.fit_spheres_to_mesh,
+                       sphere_fit_type_cls=sphere_fit.SphereFitType, device_config_cls=types.DeviceCfg)
+    context, payload, attachment = _context(1, attached=True)
+    payload = replace(payload, links=(CollisionLink(
+        "payload-root", (CollisionElement("payload/collision", Cuboid((.1, .1, .01))),),
+    ),))
+    context = replace(context, collision_world=replace(
+        context.collision_world, objects=(payload, context.collision_world.objects[1]),
+    ))
+    backend = _rim_backend(attached_object_sphere_budget=50)
+    assert backend.apply_arm_planning_context(context) == Ok(None)
+    attestation = backend._sync_motion_attachment(
+        bindings, _Solver(50), JointState("robot", FrameId.world(), ("joint_a",), (0.,)),
+        SimpleNamespace(position=torch.zeros((1, 1))), context.robot_root,
+    )
+    assert attestation.actual_count == 50
+    assert attestation.rim_contour_covered and attestation.rim_verified_margin_m > 0
+    assert not attestation.full_volume_covered
+    clipped = _rim_backend(attached_object_sphere_budget=50,
+                           attached_object_sphere_clip_planes={"payload": ((0., 0., 1.), .003)})
+    with pytest.raises(ValueError, match="RIM"):
+        clipped._fit_attachment_spheres(bindings, payload, attachment, 50)

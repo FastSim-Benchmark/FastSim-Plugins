@@ -154,6 +154,10 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 零力矩的被动关节必须保持不可驱动；每次求解从新的实测采样刷新其坐标，并在本次求解中固定，
 避免接触引起的连杆运动产生虚构的回位命令。可驱动关节的保持目标仍沿用原有参考值。
 
+任务 `limits.timeout_s` 默认是 3600 秒墙钟时间，可以显式配置为不超过 86400 秒的
+有限正数。长串行任务的总预算需要覆盖全部运动和稳定等待阶段；单次运动、稳定等待
+以及显式节点超时仍各自独立生效。
+
 `scenario.behavior.task` 只接受 `mission-blueprint/3`。节点直接放在 `task` 下，
 各节点用 `next: {出口: [目标, ...]}` 声明后继，没有 `nodes` 层或 `edges` 表。
 同一出口的全部目标同时分发。`switch` 用有序条件选择第一个或全部命中出口，
@@ -440,10 +444,16 @@ readback 与 sealed submission 检查继续保留。没有关闭 artifact/visual
 也不会用猜测 delta 替代后端 capture。上述预算是保守的驻留对象计费，不是 RSS 上限；过大的
 几何仍正常处理，但不缓存。
 
-对于参与规划的移动底盘，Mission 在绑定 locked joints 和投影碰撞几何前，先检查捕获的 C0
-关节状态及既有静止速度门限。C0 不合格时关闭捕获租约，在进入这些昂贵步骤之前失败。这是
-提前拒绝，不是新增稳定等待，也没有放宽门限；模型关节布局校验及后续 C1/sealed handoff
-检查保持不变。
+对于参与规划的移动底盘，Mission 在绑定 locked joints 和投影碰撞几何前检查 C0 关节状态。
+有限的速度读数超过 0.02 SI/s 门限（x/y 为 m/s，yaw 为 rad/s）时，必须另有
+以该确切 C0 或 C1 捕获为终点的已提交
+位置观测窗口才能放行：至少覆盖 0.2 秒仿真时间、至少三个样本、相邻间隔不超过 1/30 秒；
+每段观测位移速度不超过 0.02 SI/s，全窗 x/y/yaw 跨度不超过 0.0001 米/0.0001 米/0.0002 弧度。
+观测缺失、身份变化和真实运动不能放行。诊断保留原速度读数，并记录位移证据的样本摘要。
+每个动作拥有并关闭自己的有界观测 tick 订阅，唤醒时读取已提交场景状态，不创建场景增量流。
+规划耗时较长时，C0 证据仅绑定原捕获状态，不能
+代替独立的 C1 检查。C0 不合格时先关闭租约，再进入既有有界重试；物理驱动、碰撞检查和
+sealed revalidation 保持不变。这是观测静止证据，不是连续运动证明。
 
 FastSim cuRobo adapter 接纳指定 arm-role solver profile 的 `JointMotion` 与
 `PoseMotion`。solver 声明位于 `plugins.mission.config.solvers`；Scenario Motion 只包含
@@ -482,7 +492,7 @@ FastSim adapter 的内存内操作，不需要修改第三方 cuRobo。simulator
 model 的独立关节只保留在 capture 中，不会被静默提升为 lock。当前 G2 profile 的八个车轮
 转向/滚动关节属于这类 model-excluded axis；轮子由固定在 `mobile_base_link` 上的四个碰撞
 球代理表示。embedded carrier x/y/yaw 是另一例外：其求解值在重定位后的捕获坐标系中为 `0.0`，物理位置保持捕获值，
-复核允许最多 `0.001` SI 漂移，实测速度须在 `0.005` SI/s 以内。其他 captured locked
+复核允许最多 `0.001` SI 漂移，实测速度须在 `0.02` SI/s 以内。其他 captured locked
 joint velocity 必须有限，但只作为诊断，因为 PhysX/TGS 可能为位置稳定的关节报告非零
 瞬时速度。随后 Mission 针对 `C1` 绑定的有效 lock map 发布
 `mission.curobo.locked_state.verified`。sealed `C2` capture 不会刷新该 map 或重建 model；
@@ -528,6 +538,14 @@ slot 配额；robot 文件声明 `attached_object` extra link 时默认值为 16
 active sphere 可以少于预算。Mission 校验精确实际数量、有限正半径、link-local readback、
 公共 FK 与 sphere-set digest；coverage、surface gap、protrusion 和 volume metric 只作为
 证据记录，不设置全覆盖阈值。实际数量超过容量时会拒绝，不会截断。
+
+`attached_object_sphere_fit_type` 默认是 `fast`。选择 `bounded` 并设置
+`attached_object_max_protrusion_m`，可要求 cuRobo 公共拟合 API 返回完整体积覆盖与
+外凸距离上界证明。该上界与 `attached_object_max_bottom_protrusion_m` 都必须大于
+`1e-5` 米，并采用两者中较严格的上界。Mission 拒绝缺失或不一致的证明，不把采样
+质量指标当作全覆盖证明。此可选模式要求 cuRobo 提供 `SphereFitType.BOUNDED`，
+可能需要更大的显式球容量；不支持的几何与容量不足会明确失败。现有 `fast` 配置
+保留原行为。
 
 每次调用 planner 前，Mission 都执行 fail-closed 的固定 alignment gate。它比较精确的
 model/layout 与 joint-state digest、原生 FK link pose、全部配置 collision sphere，以及
@@ -601,6 +619,8 @@ carrier 均 fail closed。当前 production 路径也拒绝未经认证的 yaw b
 通用投影仍保留显式周期转圈意图契约，这不代表 CuRobo 产品路径开放了整圈能力。
 重锚保留 `simulator_alignment` 中的原始物理观测，派生比较视图单独存于
 `projected_alignment`，由 `planning_alignment` 显式选取；已经重锚的捕获不能再次重锚。
+捕获原点的 x/y/yaw 统一使用精确正零，防止朝向相关的负零在重新应用捕获锁定值时改变模型身份。
+其他关节值及变换后的导数保持不变。
 
 ## 唯一 Scenario 结构
 
@@ -972,3 +992,14 @@ python -m build
 ## 树形手臂规划器与闭环夹爪
 
 要求 FastSim >=0.1.0a44。使用 profile 的手臂规划从 `scene_catalog.point_closures` 按目标实体选取闭环，并取各约束 `coupled_joint_ids` 的并集，拒绝独立移动这些轴。cuRobo 捕获路径还要求所有耦合轴都进入从现场捕获的关节锁定集合，随后才绑定模型。闭环夹爪仅驱动实际执行器，其余连杆保持被动；改变开口使用单独的直接夹爪动作。这支持夹爪保持姿态时的手臂规划，不代表支持同时规划非线性夹爪运动。
+
+原生 cuRobo MotionPlanner 适配器会将 `MotionPlanOptions.timeout_s` 传给位姿、
+关节及姿态规划；多个候选位姿组合共享同一请求预算。原生 `TimeoutError` 映射为
+不含轨迹的 `PlanStatus.TIMEOUT`，不会被归类为几何不可行。这要求 cuRobo 提供支持
+预算的规划接口。检查在原生工作分段之间执行，不能抢占正在执行的 CUDA 操作。
+
+取消仍会丢弃晚到的手臂轨迹。取消错误消息保留底层调用结束后的状态、规划耗时、超时原因或后端异常，避免取消流程抹掉失败原因。
+
+导航时间参数化先预留末端保持所需的帧数。仅在采样帧预算不足时，Mission 才会
+按最大指令频率的有界整数分频重新计算解析轨迹时间律。几何路径、扫掠步长、速度、
+加速度、加加速度、时长和控制帧数限制仍然生效；时长或其他规划失败不会放宽约束重试。

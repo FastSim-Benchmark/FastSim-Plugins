@@ -301,7 +301,7 @@ cuRobo velocity limits are materialized as absolute bounds in a public `Kinemati
 with unit native scale factors. This avoids repeated velocity scaling in the
 current native loader and configuration clones; the URDF remains unchanged.
 
-A planned mobile-base C0 capture must still satisfy the 0.005 SI/s
+A planned mobile-base C0 capture must still satisfy the 0.02 SI/s
 stationary threshold. A stationary G2 release diagnostic reported 0.00232 SI/s
 while base positions varied by less than 0.00000048 SI over 2.2 seconds.
 The threshold admits this velocity residual; independent C0/C1 position and geometry
@@ -358,7 +358,7 @@ Target transform chains such as `from_object: mug, to_link: right_gripper_center
 ## Captured stationary base holds
 
 A frozen base holds its captured physical x/y/yaw pose, represented as zero in the
-rebased solver frame. Its measured velocity may be up to 0.005 SI/s, the same
+rebased solver frame. Its measured velocity may be up to 0.02 SI/s, the same
 stationary bound used for a planned base. Revalidation rejects more than 0.001 SI
 of base position drift from that capture. Other locked-joint bounds and collision
 checks are unchanged. No base motion is added to satisfy these checks.

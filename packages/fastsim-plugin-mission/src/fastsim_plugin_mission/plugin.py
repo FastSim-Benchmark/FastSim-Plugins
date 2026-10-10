@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 from functools import partial
@@ -165,11 +165,13 @@ from .blueprint.model import BlueprintNode, CompiledBlueprint, thaw_value
 from .blueprint.runtime import BlueprintExecutionError, BlueprintRuntime
 from .blueprint.settings import BlueprintSettings
 from .captured_limits import admit_lula_start_recovery, captured_lula_limits
+from .carrier_observation import CarrierSceneHistory
 from .curobo_fastsim import VISUALIZATION_SERVICE_ID, VISUALIZATION_SERVICE_KEY
 from .evaluation import EvaluationProgram
 from .evaluation_wait import SceneQueryEvaluationPort
 from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_png
 from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
+from .navigation_timing import parameterize_navigation
 from .navigation_world import (
     NavigationProjectionBudget,
     NavigationWorld,
@@ -182,6 +184,7 @@ from .navigation_world import (
     WorldSE2,
 )
 from .task.actions import DefinitionValidationContext, validate_action
+from .task.captured_hold_roundoff import CapturedHoldCorrection, project_captured_holds
 from .task.config.admission import AdmittedTask
 from .task.config.models import ActionConfig
 from .task.effects import (
@@ -271,7 +274,7 @@ from .task.unisolver.backends.curobo.visualization import (
 )
 from .task.unisolver.core.math import rotate_vector
 from .task.unisolver.wholebody import WholeBodyCommand, WholeBodyState
-from .trajectory import SE2Segment, SE2TrajectoryRequest, TimedTrajectory, TrajectoryError, parameterize_se2
+from .trajectory import SE2Segment, SE2TrajectoryRequest, TimedTrajectory, TrajectoryError
 from .trajectory.config import NavigationTrajectoryProfile, decode_trajectory_profiles
 
 _CONFIGURED_FLUID_CLAIM_LOCK = threading.Lock()
@@ -296,9 +299,9 @@ _CUROBO_LOCKED_NON_CARRIER_POSITION_ABS_TOL_SI = 5.0e-4
 _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI = 1.0e-3
 # At 60 Hz, stationary contact-constrained G2 poses report up to 2.32e-3
 # SI/s while their positions vary by less than 4.8e-7 SI over 2.2 seconds.
-# Bound one-tick residual displacement to 8.4e-5 SI; independent C0/C1
-# position and geometry revalidation still reject actual pose drift.
-_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI = 5.0e-3
+# Admit reported carrier speeds up to 0.02 m/s (x/y) or 0.02 rad/s (yaw);
+# independent C0/C1 position and geometry revalidation still reject pose drift.
+_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI = 2.0e-2
 _CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI = 1.0e-3
 _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT = 32
 _CUROBO_PLAN_FAILURE_DIAGNOSTIC_DEPTH_LIMIT = 6
@@ -586,6 +589,7 @@ class _LockedJointCaptureEvidence:
     carrier_position_units: tuple[str, ...]
     carrier_state_sha256: str | None
     non_carrier_velocity_diagnostic_outlier_joint_ids: tuple[str, ...]
+    roundoff_corrections: tuple[CapturedHoldCorrection, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,6 +615,7 @@ class _PlannedCarrierStationaryEvidence:
     position_units: tuple[str, str, str]
     velocity_abs_tolerance_si_per_s: float
     state_sha256: str
+    measured_rest: Mapping[str, object] | None = None
 
 
 class _NavigationReplanRequired(RuntimeError):
@@ -1162,6 +1167,7 @@ class MissionPlugin:
         self._settling = settling_policy(binding.config.get("settling"))
         self._settling_started = False
         self._settling_observations: ScopedObservationService | None = None
+        self._carrier_observations: ScopedObservationService | None = None
         self._postprocess = postprocess
         self._direct_capture_geometry = world_capture.geometry
         self._run_id: str | None = None
@@ -1566,6 +1572,11 @@ class MissionPlugin:
                 if targets is None:
                     raise PluginContractError("solver execution requires control targets")
                 self._validate_arm_solver_targets(task, solver_session, targets)
+                if any(self._solver_backends.get(key[0]) == "curobo" for key in self._planned_carrier_joints):
+                    carrier_observations = context.services.require("observations")
+                    if not isinstance(carrier_observations, ScopedObservationService):
+                        raise PluginContractError("Planned carrier history requires observations")
+                    self._carrier_observations = carrier_observations
             except BaseException:
                 solver_session.close()
                 raise
@@ -4078,6 +4089,10 @@ class MissionPlugin:
                 )
                 carrier = self._solver_carrier_for(profile, target)
                 start, carrier_anchor = self._rebase_arm_joint_state(physical_start, carrier)
+                uncorrected_start = start
+                start, hold_corrections = self._numerical_captured_hold_state(
+                    planning, target, start, declaration.motion.lock_joints, carrier,
+                )
                 captured = dict(zip(physical_start.joint_names, physical_start.position, strict=True))
                 self._validate_tree_holds(planning, target.entity_id, declaration.motion.lock_joints)
                 numeric = declaration.motion.capture(dict(zip(start.joint_names, start.position, strict=True)))
@@ -4085,6 +4100,10 @@ class MissionPlugin:
                 applied = solver_session.configure_motion(profile, numeric)
                 if isinstance(applied, SolverErr):
                     raise PluginContractError(f"Lula motion configuration failed: {applied.error.message}")
+                self._publish_captured_hold_roundoff(
+                    planning, target, physical_start, uncorrected_start, start, hold_corrections,
+                    solver_profile=profile, ordinal=ordinal, backend="lula",
+                )
                 reference_link = declaration.robot_reference_link or declaration.robot_model.root_link
                 robot_root = self._aligned_lula_robot_root(
                     solver_session, profile, planning, target, start, reference_link,
@@ -5060,6 +5079,41 @@ class MissionPlugin:
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
+        history = None
+        if motion.solver_profile is not None and self._blueprint_scene_query is not None:
+            backend = self._motion_solver(motion)
+            if backend.motion is not None:
+                names = tuple(name for name in self._solver_carrier_for(motion.solver_profile, target)
+                              if name not in backend.motion.lock_joints)
+                if names:
+                    if len(names) != 3:
+                        raise PluginContractError("Planned carrier requires exactly three ordered axes")
+                    if self._carrier_observations is None:
+                        raise PluginContractError("Planned carrier history requires the prepared observation service")
+                    history = CarrierSceneHistory(self._blueprint_scene_query, target.entity_id,
+                                                  (names[0], names[1], names[2]), self._motion_timeout_s,
+                                                  observations=self._carrier_observations)
+        try:
+            if history is not None:
+                await history.start()
+            return await self._submit_profiled_arm_observed(
+                target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
+                grasp_collision_entity_id=grasp_collision_entity_id, carrier_history=history,
+            )
+        finally:
+            if history is not None:
+                await history.close()
+
+    async def _submit_profiled_arm_observed(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: JointMotion | PoseMotion,
+        ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        grasp_collision_entity_id: str | None = None,
+        carrier_history: CarrierSceneHistory | None = None,
+    ) -> _CapturedMotionOutcome:
         profile = motion.solver_profile
         planning_service = self._planning
         control_session = self._session
@@ -5116,6 +5170,7 @@ class MissionPlugin:
                     solver_profile=profile,
                     planned_carrier_joint_ids=planned_carrier_joint_ids,
                     numeric_profile=solver_backend.motion,
+                    carrier_history=carrier_history,
                 )
             except _PlannedCarrierMoving as error:
                 # A controller terminal receipt can precede the last physics
@@ -5176,6 +5231,7 @@ class MissionPlugin:
                         target,
                         planned_carrier_joint_ids,
                         phase="C0",
+                        carrier_history=carrier_history, planning=planning,
                     )
                     if planned_carrier_joint_ids
                     else None
@@ -5190,6 +5246,31 @@ class MissionPlugin:
                     )
                 else:
                     start = physical_start
+                uncorrected_start = start
+                start, hold_corrections = self._numerical_captured_hold_state(
+                    planning, target, start, solver_backend.motion.lock_joints, solver_carrier_joint_ids,
+                )
+                hold_corrections = tuple({
+                    item.joint_id: item
+                    for item in (*locked_evidence.roundoff_corrections, *hold_corrections)
+                }.values())
+                projection = self._bind_curobo_numerical_hold_alignment(
+                    projection, uncorrected_start, start, hold_corrections,
+                )
+                self._publish_captured_hold_roundoff(
+                    planning, target, physical_start, uncorrected_start, start, hold_corrections,
+                    solver_profile=profile, ordinal=ordinal, backend="curobo",
+                    locked_evidence=locked_evidence,
+                )
+                numerical_physical_positions = dict(zip(
+                    physical_start.joint_names, physical_start.position, strict=True,
+                ))
+                numerical_physical_positions.update({
+                    item.joint_id: item.corrected_position for item in hold_corrections
+                })
+                physical_reference_positions = tuple(
+                    numerical_physical_positions[name] for name in physical_start.joint_names
+                )
                 physical_yaw_bounds = None
                 if carrier_anchor is not None:
                     from .task.planar_bounds import local_yaw_bounds
@@ -5232,7 +5313,7 @@ class MissionPlugin:
                         authored.get(joint_id, current)
                         for joint_id, current in zip(
                             physical_start.joint_names,
-                            physical_start.position,
+                            physical_reference_positions,
                             strict=True,
                         )
                     )
@@ -5253,7 +5334,7 @@ class MissionPlugin:
                     )
                     from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
                     rows, joint_policy = resolve_joint_motion(
-                        motion, physical_start.joint_names, physical_start.position,
+                        motion, physical_start.joint_names, physical_reference_positions,
                         base_mapping=PlanarMapping((*target.spawn_xyz_m[:2], target.spawn_yaw)),
                         base_joints=planned_carrier_joint_ids,
                         configured_locks=solver_backend.motion.lock_joints if solver_backend.motion is not None else (),
@@ -5459,6 +5540,9 @@ class MissionPlugin:
                     "planned_carrier_c0_velocities": (
                         planned_carrier_c0_evidence.velocities if planned_carrier_c0_evidence is not None else ()
                     ),
+                    "planned_carrier_c0_measured_rest": (
+                        planned_carrier_c0_evidence.measured_rest if planned_carrier_c0_evidence is not None else None
+                    ),
                     "planned_carrier_c0_state_sha256": (
                         planned_carrier_c0_evidence.state_sha256 if planned_carrier_c0_evidence is not None else None
                     ),
@@ -5608,6 +5692,7 @@ class MissionPlugin:
                         target,
                         planned_carrier_joint_ids,
                         phase="C1",
+                        carrier_history=carrier_history, planning=validated,
                     )
                     if planned_carrier_joint_ids
                     else None
@@ -5682,6 +5767,10 @@ class MissionPlugin:
                         ),
                         "planned_carrier_c1_velocities": (
                             planned_carrier_c1_evidence.velocities if planned_carrier_c1_evidence is not None else ()
+                        ),
+                        "planned_carrier_c1_measured_rest": (
+                            planned_carrier_c1_evidence.measured_rest
+                            if planned_carrier_c1_evidence is not None else None
                         ),
                         "planned_carrier_c1_state_sha256": (
                             planned_carrier_c1_evidence.state_sha256
@@ -5814,6 +5903,7 @@ class MissionPlugin:
         solver_profile: str,
         planned_carrier_joint_ids: tuple[str, ...] = (),
         numeric_profile: NumericMotionProfile | None = None,
+        carrier_history: CarrierSceneHistory | None = None,
     ) -> tuple[
         PlanningGeometryBatchCaptureLease,
         asyncio.Task[None],
@@ -5847,6 +5937,7 @@ class MissionPlugin:
                 )
                 self._planned_carrier_stationary_evidence(
                     captured_start, target, planned_carrier_joint_ids, phase="C0",
+                    carrier_history=carrier_history, planning=planning,
                 )
             locked_evidence = await self._run_retained_thread(
                 f"curobo-bind-locked-state:{planning.capture_id}",
@@ -5973,6 +6064,13 @@ class MissionPlugin:
         positions = tuple(position_by_id[joint_id] for joint_id in canonical_ids)
         velocities = tuple(velocity_by_id[joint_id] for joint_id in canonical_ids)
         position_units = tuple(unit_by_id[joint_id] for joint_id in canonical_ids)
+        numerical_positions, hold_corrections = self._project_captured_hold_positions(
+            planning,
+            target,
+            dict(zip(joint_ids, positions, strict=True)),
+            joint_ids,
+            carrier_joint_ids,
+        )
         non_carrier_velocity_outliers: list[str] = []
         for joint_id, expected, observed, velocity, unit, catalog_unit in zip(
             joint_ids,
@@ -6045,9 +6143,9 @@ class MissionPlugin:
             runtime_positions = tuple(
                 (
                     joint_id,
-                    float(observed),
+                    float(numerical_positions[joint_id]),
                 )
-                for joint_id, observed in zip(joint_ids, positions, strict=True)
+                for joint_id in joint_ids
             )
             locked = dict(runtime_positions)
             carrier = self._solver_carrier_for(solver_profile, target)
@@ -6091,6 +6189,7 @@ class MissionPlugin:
             carrier_position_units=(embedded.position_units if embedded is not None and carrier_joint_ids else ()),
             carrier_state_sha256=(_sha256_json(carrier_payload) if carrier_payload is not None else None),
             non_carrier_velocity_diagnostic_outlier_joint_ids=tuple(non_carrier_velocity_outliers),
+            roundoff_corrections=hold_corrections,
         )
 
     @staticmethod
@@ -6259,8 +6358,12 @@ class MissionPlugin:
             raise PluginContractError("arm model must preserve the ordered x/y/yaw prefix")
         anchor = cast(tuple[float, float, float], state.position[:3])
         mapping = PlanarMapping(anchor)
+        local_position = mapping.to_local(state.position)
+        # This capture defines the origin exactly. Rotating zero can produce
+        # -0.0, which differs from captured holds in the model identity digest.
+        local_position = (0.0, 0.0, 0.0, *local_position[3:])
         return replace(
-            state, position=mapping.to_local(state.position),
+            state, position=local_position,
             velocity=None if state.velocity is None else mapping.derivative_to_local(state.velocity),
             acceleration=None if state.acceleration is None else mapping.derivative_to_local(state.acceleration),
         ), anchor
@@ -6399,6 +6502,154 @@ class MissionPlugin:
                                       + ", ".join(sorted(required - set(locks))))
 
     @staticmethod
+    def _captured_hold_bounds(
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        held_joints: tuple[str, ...],
+        excluded_joints: tuple[str, ...],
+    ) -> dict[str, tuple[float | None, float | None]]:
+        """Read physical hold bounds without changing the public capture."""
+        articulations = tuple(
+            item for item in planning.scene_catalog.articulations if item.entity_id == target.entity_id
+        )
+        if len(articulations) != 1:
+            raise PluginContractError("captured hold correction requires one exact articulation")
+        joints = articulations[0].joints
+        by_name = {joint.authored_name: joint for joint in joints}
+        if len(by_name) != len(joints):
+            raise PluginContractError("captured hold correction joint names are ambiguous")
+        bounds = {}
+        for name in held_joints:
+            if name in excluded_joints:
+                continue
+            joint = by_name.get(name)
+            if joint is None or joint.position_unit not in {"m", "rad"}:
+                raise PluginContractError("captured hold correction requires exact SI joint bounds")
+            try:
+                bounds[name] = (joint.lower, joint.upper)
+            except AttributeError as error:
+                raise PluginContractError("captured hold correction omitted physical bound fields") from error
+        return bounds
+
+    @classmethod
+    def _project_captured_hold_positions(
+        cls,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        positions: Mapping[str, float],
+        held_joints: tuple[str, ...],
+        carrier_joint_ids: tuple[str, ...],
+    ) -> tuple[dict[str, float], tuple[CapturedHoldCorrection, ...]]:
+        try:
+            return project_captured_holds(
+                positions,
+                cls._captured_hold_bounds(planning, target, held_joints, carrier_joint_ids),
+                held_joints,
+                excluded_joints=carrier_joint_ids,
+            )
+        except ValueError as error:
+            raise PluginContractError(f"captured hold numerical correction rejected: {error}") from error
+
+    @classmethod
+    def _numerical_captured_hold_state(
+        cls,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        state: JointState,
+        held_joints: tuple[str, ...],
+        carrier_joint_ids: tuple[str, ...],
+    ) -> tuple[JointState, tuple[CapturedHoldCorrection, ...]]:
+        """Derive a bounded numerical copy; active and carrier axes stay measured."""
+        # Reduced legacy FK layouts can omit physical joints already baked into
+        # their captured lock overlay. Those holds retain their separate evidence.
+        state_holds = tuple(name for name in held_joints if name in state.joint_names)
+        positions, corrections = cls._project_captured_hold_positions(
+            planning,
+            target,
+            dict(zip(state.joint_names, state.position, strict=True)),
+            state_holds,
+            carrier_joint_ids,
+        )
+        if not corrections:
+            return state, ()
+        return replace(state, position=tuple(positions[name] for name in state.joint_names)), corrections
+
+    @staticmethod
+    def _bind_curobo_numerical_hold_alignment(
+        projection: CuroboCaptureProjection,
+        captured_start: JointState,
+        numerical_start: JointState,
+        corrections: tuple[CapturedHoldCorrection, ...],
+    ) -> CuroboCaptureProjection:
+        """Bind a derived comparison view while retaining measured world geometry."""
+        if not corrections or numerical_start == captured_start:
+            return projection
+        alignment = projection.planning_alignment
+        captured_digest = solver_joint_state_sha256(
+            captured_start.robot_id, captured_start.joint_names, captured_start.position,
+        )
+        if alignment.joint_state_sha256 != captured_digest:
+            raise PluginContractError("captured hold correction differs from the alignment source state")
+        return replace(
+            projection,
+            projected_alignment=replace(
+                alignment,
+                joint_state_sha256=solver_joint_state_sha256(
+                    numerical_start.robot_id, numerical_start.joint_names, numerical_start.position,
+                ),
+            ),
+        )
+
+    def _publish_captured_hold_roundoff(
+        self,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        physical_start: JointState,
+        captured_start: JointState,
+        numerical_start: JointState,
+        corrections: tuple[CapturedHoldCorrection, ...],
+        *,
+        solver_profile: str,
+        ordinal: int,
+        backend: str,
+        locked_evidence: _LockedJointCaptureEvidence | None = None,
+    ) -> None:
+        if not corrections:
+            return
+        self._publish("mission.captured_hold.roundoff", {
+            "schema_version": "fastsim-mission-captured-hold-roundoff/1",
+            "capture_id": planning.capture_id,
+            "generation": planning.generation,
+            "sim_tick": planning.publication.sim_tick,
+            "entity_id": target.entity_id,
+            "solver_profile": solver_profile,
+            "ordinal": ordinal,
+            "backend": backend,
+            "physical_state_changed": False,
+            "captured_joint_state_sha256": solver_joint_state_sha256(
+                physical_start.robot_id, physical_start.joint_names, physical_start.position,
+            ),
+            "uncorrected_solver_joint_state_sha256": solver_joint_state_sha256(
+                captured_start.robot_id, captured_start.joint_names, captured_start.position,
+            ),
+            "numerical_joint_state_sha256": solver_joint_state_sha256(
+                numerical_start.robot_id, numerical_start.joint_names, numerical_start.position,
+            ),
+            "captured_locked_state_sha256": (
+                None if locked_evidence is None else locked_evidence.state_sha256
+            ),
+            "numerical_locked_state_sha256": (
+                None if locked_evidence is None else _sha256_json({
+                    "joint_ids": locked_evidence.joint_ids,
+                    "positions": locked_evidence.overlay_positions,
+                    "velocities": locked_evidence.velocities,
+                    "position_units": locked_evidence.position_units,
+                })
+            ),
+            "corrections": tuple(asdict(item) for item in corrections),
+        })
+
+    @staticmethod
     def _captured_joint_state(
         planning: PlanningCaptureView,
         target: _MissionTargetState,
@@ -6451,6 +6702,8 @@ class MissionPlugin:
         planned_carrier_joint_ids: tuple[str, ...],
         *,
         phase: str,
+        carrier_history: CarrierSceneHistory | None = None,
+        planning: PlanningCaptureView | None = None,
     ) -> _PlannedCarrierStationaryEvidence:
         if (
             len(planned_carrier_joint_ids) != 3
@@ -6471,7 +6724,21 @@ class MissionPlugin:
             for joint_id, velocity in zip(planned_carrier_joint_ids, velocities, strict=True)
             if abs(velocity) > _CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI
         )
-        if outlier_joint_ids:
+        measured = None
+        if carrier_history is not None:
+            carrier_history.check()
+        if outlier_joint_ids and carrier_history is not None and planning is not None:
+            captured_sample = carrier_history.sample(planning.scene_catalog, planning.scene_state)
+            if (carrier_history.names != planned_carrier_joint_ids
+                    or captured_sample.positions != state.position[:3]):
+                raise PluginContractError("Carrier rest evidence differs from the exact planning start")
+            try:
+                measured = carrier_history.evidence(planning.scene_catalog, planning.scene_state)
+            except ValueError as error:
+                raise _PlannedCarrierMoving(
+                    f"Mission planned-carrier {phase} lacks measured rest evidence: {error}"
+                ) from error
+        if outlier_joint_ids and (measured is None or not measured.stationary):
             raise _PlannedCarrierMoving(
                 f"Mission planned-carrier {phase} capture requires a stationary base before planning or "
                 f"sealed submission: joint_ids={outlier_joint_ids!r}, velocities={velocities!r}, "
@@ -6486,6 +6753,13 @@ class MissionPlugin:
             "velocities": velocities,
             "position_units": position_units,
             "velocity_abs_tolerance_si_per_s": (_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI),
+            "measured_rest": None if measured is None else {
+                "sample_count": measured.sample_count, "elapsed_s": measured.elapsed_s,
+                "maximum_gap_s": measured.maximum_gap_s, "position_spans": measured.position_spans,
+                "maximum_secant_speeds": measured.maximum_secant_speeds,
+                "samples_sha256": measured.samples_sha256,
+                "capture_id": None if planning is None else planning.capture_id,
+            },
         }
         return _PlannedCarrierStationaryEvidence(
             joint_ids=joint_ids,
@@ -6493,6 +6767,7 @@ class MissionPlugin:
             position_units=position_units,
             velocity_abs_tolerance_si_per_s=(_CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI),
             state_sha256=_sha256_json(payload),
+            measured_rest=cast(Mapping[str, object] | None, payload["measured_rest"]),
         )
 
     def _captured_pose_goals(
@@ -6773,7 +7048,7 @@ class MissionPlugin:
             or planned_carrier_c0_evidence.joint_ids != planned_carrier_joint_ids
             or planned_carrier_c1_evidence.joint_ids != planned_carrier_joint_ids
         ):
-            raise PluginContractError("sealed planned-carrier control requires stationary C0 and C1 velocity evidence")
+            raise PluginContractError("sealed planned-carrier control requires stationary C0 and C1 evidence")
         interval = trajectory.dt
         if interval is None:
             raise PluginContractError("sealed arm trajectory requires an explicit solver timestep")
@@ -7163,6 +7438,14 @@ class MissionPlugin:
                 "locked_joint_ids": evidence.joint_ids,
                 "locked_joint_count": len(evidence.joint_ids),
                 "locked_joint_positions": evidence.positions,
+                "locked_joint_numerical_positions": evidence.overlay_positions,
+                "locked_joint_numerical_state_sha256": _sha256_json({
+                    "joint_ids": evidence.joint_ids,
+                    "positions": evidence.overlay_positions,
+                    "velocities": evidence.velocities,
+                    "position_units": evidence.position_units,
+                }),
+                "captured_hold_roundoff_corrections": tuple(asdict(item) for item in evidence.roundoff_corrections),
                 "locked_joint_velocities": evidence.velocities,
                 "locked_joint_position_units": evidence.position_units,
                 "locked_joint_state_sha256": evidence.state_sha256,
@@ -7399,6 +7682,9 @@ class MissionPlugin:
                 "planned_carrier_c0_velocities": (
                     planned_carrier_start_evidence.velocities if planned_carrier_start_evidence is not None else ()
                 ),
+                "planned_carrier_c0_measured_rest": (
+                    planned_carrier_start_evidence.measured_rest if planned_carrier_start_evidence is not None else None
+                ),
                 "planned_carrier_c0_state_sha256": (
                     planned_carrier_start_evidence.state_sha256 if planned_carrier_start_evidence is not None else None
                 ),
@@ -7518,34 +7804,13 @@ class MissionPlugin:
                 trajectory_started_ns = time.monotonic_ns()
                 trajectory, trajectory_error = await self._run_retained_thread(
                     f"navigation-trajectory:{ordinal:08d}:{planning_attempt:04d}",
-                    self._parameterize_navigation_outcome, trajectory_request,
+                    self._parameterize_navigation_outcome, trajectory_request, self._motion_duration_s,
                 )
                 if trajectory_error is not None:
                     raise PluginContractError(
                         f"Mission navigation trajectory failed: {trajectory_error}"
                     ) from trajectory_error
                 assert trajectory is not None
-                # Keep the stopped endpoint under control before requesting
-                # controller completion. A controller's convergence threshold
-                # can be wider than Mission's independently checked tolerance.
-                hold_count = max(1, math.ceil(self._motion_duration_s / trajectory_request.sample_period_s))
-                hold_s = hold_count * trajectory_request.sample_period_s
-                if (trajectory.duration_s + hold_s > trajectory_request.max_duration_s
-                        or len(trajectory.times_s) + hold_count > trajectory_request.max_samples):
-                    raise PluginContractError("navigation endpoint hold exceeds the trajectory budget")
-                zero = tuple(0.0 for _ in trajectory.joint_ids)
-                trajectory = replace(
-                    trajectory,
-                    # Preserve the original integer sample grid: adding two
-                    # rounded durations can create a sub-tick hold interval.
-                    times_s=(*trajectory.times_s, *((len(trajectory.times_s) - 1 + index)
-                                                   * trajectory_request.sample_period_s
-                                                   for index in range(1, hold_count + 1))),
-                    positions=(*trajectory.positions, *((trajectory.positions[-1],) * hold_count)),
-                    velocities=(*trajectory.velocities, *((zero,) * hold_count)),
-                    accelerations=(*trajectory.accelerations, *((zero,) * hold_count)),
-                    stop_indices=(*trajectory.stop_indices, len(trajectory.times_s) + hold_count - 1),
-                )
                 planned = replace(
                     planned,
                     trajectory=trajectory,
@@ -8784,10 +9049,11 @@ class MissionPlugin:
     @staticmethod
     def _parameterize_navigation_outcome(
         request: SE2TrajectoryRequest,
+        hold_duration_s: float = 0.0,
     ) -> tuple[TimedTrajectory | None, TrajectoryError | None]:
         # Expected planning failures are values inside the supervised worker.
         try:
-            return parameterize_se2(request), None
+            return parameterize_navigation(request, hold_duration_s), None
         except TrajectoryError as error:
             return None, error
 

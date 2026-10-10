@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -44,6 +45,51 @@ _URDF = """\
   </joint>
 </robot>
 """
+
+
+@pytest.mark.parametrize("overrides", [
+    None, [], {"": "rim"}, {" payload": "rim"}, {"payload ": "rim"}, {1: "rim"},
+    {"payload": "RIM"}, {"payload": "unknown"}, {"payload": True}, {"payload": ["rim"]},
+])
+def test_attachment_fit_override_requires_exact_ids_and_supported_modes(overrides):
+    with pytest.raises((TypeError, ValueError), match="attached_object_sphere_fit_overrides"):
+        CuroboConfig(robot_config={}, attached_object_sphere_fit_overrides=overrides)
+
+
+def test_attachment_fit_override_is_a_detached_immutable_mapping():
+    authored = {"objects.plate": "rim", "objects.cup": "fast"}
+    config = CuroboConfig(robot_config={}, attached_object_sphere_fit_overrides=MappingProxyType(authored))
+    authored["objects.plate"] = "fast"
+    assert config.attached_object_sphere_fit_overrides["objects.plate"] == "rim"
+    with pytest.raises(TypeError):
+        config.attached_object_sphere_fit_overrides["objects.plate"] = "fast"
+    assert not CuroboConfig(robot_config={}).attached_object_sphere_fit_overrides
+
+
+@pytest.mark.parametrize("budget", [1, 3, 51, 8192])
+@pytest.mark.parametrize("policy", [
+    {"attached_object_sphere_fit_type": "rim"},
+    {"attached_object_sphere_fit_overrides": {"objects.plate": "rim"}},
+])
+def test_rim_fit_policy_requires_budget_between_four_and_fifty(budget, policy):
+    with pytest.raises(ValueError, match="\\[4, 50\\]"):
+        CuroboConfig(robot_config={}, attached_object_sphere_budget=budget, **policy)
+
+
+@pytest.mark.parametrize("budget", [4, 50])
+def test_rim_fit_policy_accepts_budget_boundaries(budget):
+    config = CuroboConfig(robot_config={}, attached_object_sphere_budget=budget,
+                          attached_object_sphere_fit_overrides={"objects.plate": "rim"})
+    assert config.attached_object_sphere_budget == budget
+
+
+def test_bounded_override_retains_its_required_outward_certificate_configuration():
+    with pytest.raises(ValueError, match="bounded"):
+        CuroboConfig(robot_config={}, attached_object_sphere_fit_overrides={"payload": "bounded"})
+    config = CuroboConfig(robot_config={}, attached_object_sphere_fit_overrides={"payload": "bounded"},
+                          attached_object_max_protrusion_m=.002)
+    assert config.attached_object_sphere_fit_type == "fast"
+    assert config.attached_object_max_protrusion_m == .002
 
 
 def _mapping(urdf_path: str | Path) -> dict[str, object]:

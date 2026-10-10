@@ -38,6 +38,27 @@ capture binds current values. Mission captures positions, velocities and units
 from one planning lease, checks closed-loop coverage, and rechecks hold drift at
 execution handoff. Physical drives and constraints are unchanged.
 
+## Captured hold boundary roundoff
+
+Mission's Lula and cuRobo adapters derive a numerical copy of captured holds.
+A non-carrier held coordinate just outside its captured physical position bound
+can be projected onto that bound when the difference is no greater than
+`min(1e-6, 4 * 2**-23 * max(1, abs(bound)))` in the joint's SI unit. This is
+the existing float32 unit-scale constant-coordinate roundoff budget, capped at
+`1e-6`; it is not a ULP count at the observed value. Larger violations, invalid
+units, non-finite values and incompatible native construction limits are rejected.
+Active coordinates, carrier coordinates and authored goals are not clipped.
+
+The original capture, observed velocities and physical state remain unchanged.
+The hold configuration, numerical start and FK request use the same derived
+values. Roundoff evidence binds the capture identity, original and numerical
+state digests, original and corrected coordinates, signed differences and budgets.
+For cuRobo, the derived alignment view composes with planar rebasing; original
+simulation facts remain available, and measured link poses are still checked
+against numerical FK using the existing fixed thresholds. Collision checks and
+physical command limits remain active. This adaptation does not demonstrate
+that an uncommanded held joint has physically returned inside its limit.
+
 This supports staged grasping: settle the gripper, capture and plan the arm,
 operate the gripper, then capture again before the next arm motion. Mimic
 kinematics remain the backend's responsibility. Independently commanding a

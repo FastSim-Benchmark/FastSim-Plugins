@@ -13,6 +13,10 @@ from .model import JointLimits, TimedTrajectory, TrajectoryError, TrajectoryRequ
 from .ruckig import parameterize_polyline
 
 
+class _SamplingBudgetExceeded(TrajectoryError):
+    """Internal distinction between reference frame and duration exhaustion."""
+
+
 @dataclass(frozen=True, slots=True)
 class SE2Segment:
     start: tuple[float, float, float]
@@ -260,10 +264,12 @@ def _time_run(group: list[SE2Segment], request: SE2TrajectoryRequest, minimum: f
     dt = request.sample_period_s
     ratio = duration / dt
     if not math.isfinite(ratio) or ratio > max_samples - 1:
-        raise TrajectoryError("BUDGET_EXCEEDED", "SE2 sampling exceeds remaining execution budget")
+        raise _SamplingBudgetExceeded("BUDGET_EXCEEDED", "SE2 sampling exceeds remaining execution budget")
     ticks = max(1, math.ceil(ratio))
-    if ticks + 1 > max_samples or ticks * dt > max_duration:
-        raise TrajectoryError("BUDGET_EXCEEDED", "SE2 sampling exceeds remaining execution budget")
+    if ticks * dt > max_duration:
+        raise TrajectoryError("BUDGET_EXCEEDED", "SE2 duration exceeds remaining execution budget")
+    if ticks + 1 > max_samples:
+        raise _SamplingBudgetExceeded("BUDGET_EXCEEDED", "SE2 sampling exceeds remaining execution budget")
     # One time scale for the ENTIRE run preserves moving junction velocities.
     scale = raw_duration / (ticks * dt)
     positions = [group[0].start]
@@ -315,8 +321,10 @@ def parameterize_se2(request: SE2TrajectoryRequest) -> TimedTrajectory:
         tracks = []
         duration, samples = 0.0, 1
         for group, minimum in zip(groups, minimums, strict=True):
-            if samples >= request.max_samples or duration >= request.max_duration_s:
+            if duration >= request.max_duration_s:
                 raise TrajectoryError("BUDGET_EXCEEDED", "SE2 trajectory exceeds remaining execution budget")
+            if samples >= request.max_samples:
+                raise _SamplingBudgetExceeded("BUDGET_EXCEEDED", "SE2 sampling exceeds remaining execution budget")
             track = _time_run(group, request, minimum, request.max_duration_s - duration,
                               request.max_samples - samples + 1)
             tracks.append(track)

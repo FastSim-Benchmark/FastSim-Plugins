@@ -143,6 +143,9 @@ def _planning(
             position_unit="rad",
         ),
     )
+    for joint in joints:
+        joint.lower = None
+        joint.upper = None
     scene_state = SimpleNamespace(
         sequence=7,
         world_revision=7,
@@ -918,7 +921,7 @@ def test_profiled_alignment_observation_needs_no_filesystem_and_preserves_gate(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("velocity", [-0.005001, 0.005001])
+@pytest.mark.parametrize("velocity", [-0.020001, 0.020001])
 @pytest.mark.parametrize("close_failure", [False, True, "cancel"])
 def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
     monkeypatch, tmp_path, velocity, close_failure,
@@ -970,7 +973,10 @@ def test_nonstationary_c0_is_rejected_before_locked_model_binding_or_projection(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("velocity", [-0.005, -0.002314799465239048, -0.0013, 0.0, 0.0013, 0.002314799465239048, 0.005])
+@pytest.mark.parametrize("velocity", [
+    -0.02, -0.01374, -0.005, -0.002314799465239048, -0.0013,
+    0.0, 0.0013, 0.002314799465239048, 0.005, 0.01374, 0.02,
+])
 def test_c0_precheck_preserves_inclusive_threshold_and_canonical_joint_mapping(monkeypatch, tmp_path, velocity):
     async def scenario():
         plugin, target, lease, service, solver = await _configured_plugin(
@@ -1614,7 +1620,7 @@ def test_profiled_arm_same_state_preserves_frozen_carrier_and_runs_solver_fk_ali
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("carrier_velocity", [0.0, -0.00232, 0.00232, -0.005, 0.005])
+@pytest.mark.parametrize("carrier_velocity", [0.0, -0.00232, 0.00232, -0.005, 0.005, -0.02, 0.02])
 def test_profiled_whole_body_same_state_closes_zero_locked_carrier_without_command(
     monkeypatch,
     tmp_path,
@@ -1757,7 +1763,7 @@ def test_profiled_whole_body_records_bounded_non_carrier_lock_velocity(
         (
             (0.0, 0.0, 0.0),
             ("m", "m", "rad"),
-            (0.0, 0.0, 0.005001),
+            (0.0, 0.0, 0.020001),
             "solver position overlay",
         ),
     ),
@@ -3127,7 +3133,7 @@ def test_profiled_arm_rejects_solver_trajectory_with_a_base_axis(monkeypatch, tm
 def test_transient_carrier_motion_uses_fresh_capture_before_model_binding(monkeypatch, tmp_path):
     async def scenario():
         plugin, target, first, service, solver = await _configured_plugin(
-            monkeypatch, tmp_path, carrier_velocities=(0.0, 0.0051, 0.0),
+            monkeypatch, tmp_path, carrier_velocities=(0.0, 0.0201, 0.0),
         )
         carrier = ("base_x", "base_y", "base_yaw")
         target = replace(target, joint_ids=(*carrier, *target.joint_ids),
@@ -3150,7 +3156,7 @@ def test_transient_carrier_motion_uses_fresh_capture_before_model_binding(monkey
 
         async def capture(**kwargs):
             service.calls.append(kwargs)
-            view = _planning(target, carrier_velocities=(0.0, 0.0051 if len(leases) < 2 else 0.0, 0.0))
+            view = _planning(target, carrier_velocities=(0.0, 0.0201 if len(leases) < 2 else 0.0, 0.0))
             view.geometry_transforms.world_frame_id = "frame.world"
             view.capture_id = f"settling-{len(leases)}"
             lease = _Lease(view)

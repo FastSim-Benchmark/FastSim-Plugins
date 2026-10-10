@@ -17,6 +17,19 @@ from fastsim_plugin_mission.task.planar import (
 from fastsim_plugin_mission.task.unisolver import FrameId, JointState, JointTrajectory
 
 
+@pytest.mark.parametrize("yaw", [-3.5799241065979004, -math.pi, -2.0, 0.0, 2.0, 7 * math.pi])
+def test_rebased_capture_origin_has_canonical_positive_zero(yaw):
+    names = ("x", "y", "yaw", "arm")
+    state = JointState("robot", FrameId("world"), names,
+                       (0.5815926790237427, 0.07951616495847702, yaw, -1e-18), revision=1)
+    rebased, anchor = MissionPlugin._rebase_arm_joint_state(state, names[:3])
+    assert anchor == state.position[:3]
+    # Captured holds use positive zero. The same origin must retain that exact
+    # representation when later motion-limit configuration refreshes identity.
+    assert tuple(value.hex() for value in rebased.position[:3]) == (0.0.hex(),) * 3
+    assert rebased.position[3:] == state.position[3:]
+
+
 @pytest.mark.parametrize("yaw", [0.0, math.pi / 2, -math.pi, 7 * math.pi, 1e-18])
 def test_mapping_preserves_pose_and_derivative_roundtrips(yaw):
     mapping = PlanarMapping((2.0, -3.0, yaw))

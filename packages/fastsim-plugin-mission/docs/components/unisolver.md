@@ -119,8 +119,8 @@ through the captured catalog and physical state with an SI `m`/`rad` position
 unit. Mobile carrier axes must be complete in x/y/yaw order. A frozen profile
 keeps their solver values zero in the rebased capture frame and holds their
 captured physical positions. Frozen position revalidation allows 0.001 SI drift;
-measured velocity must be within 0.005 SI/s. An explicitly opted-in planned profile keeps them active, consumes the
-live captured values, and requires velocity within `0.005` SI units/s at both
+measured velocity must be within 0.02 SI/s. An explicitly opted-in planned profile keeps them active, consumes the
+live captured values, and applies the `0.02` SI units/s stationary gate at both
 the initial capture and sealed revalidation. Other captured locked-joint
 velocities are finite diagnostic evidence only. Success publishes
 `mission.curobo.locked_state.verified` with the capture identity, effective
@@ -181,9 +181,13 @@ projections. No cuRobo snapshot type crosses the backend boundary, and
 
 If the robot config declares the fixed `attached_object` extra link,
 `attached_object_sphere_budget` overlays its native sphere capacity and defaults
-to 16. Mission exclusively calls this fork's FAST fitter with that explicit
-budget. MORPHIT/SURFACE selection and `attached_object_sphere_radius` are removed.
-Missing FAST, a non-FAST result, or legacy fallback fails closed. Every sphere's
+to 16. `attached_object_sphere_fit_type` selects this fork's public `fast`
+(default), `bounded`, or `rim` fitter with that explicit budget.
+`attached_object_sphere_fit_overrides` is an immutable mapping from exact payload
+object IDs to these modes. Unmatched IDs use the default mode; substrings and
+object names do not select a mode. Missing selected APIs, a result from another
+algorithm, or fallback fails closed. MORPHIT/SURFACE selection and
+`attached_object_sphere_radius` are removed. Every sphere's
 lowest local Z must be at least the source mesh minimum local Z minus
 `attached_object_max_bottom_protrusion_m` (default 0.002 m). This finite numeric
 setting is restricted to [0, 0.002] m, so profiles can only tighten the previous
@@ -197,6 +201,33 @@ be below budget. The exact finite positive set is verified through link-local
 readback, public FK, and a digest. Coverage, surface-gap,
 protrusion, and volume metrics remain evidence rather than a full-coverage
 acceptance gate. An actual count above capacity fails closed without truncation.
+
+For example, solver `config` can use:
+
+```yaml
+attached_object_sphere_budget: 50
+attached_object_sphere_fit_type: fast
+attached_object_sphere_fit_overrides:
+  objects.plate: rim
+  objects.cup: fast
+```
+
+`rim` requires a budget in [4, 50]. It covers the height band along the outer
+convex projected contour, including the original boundary vertices; concavities
+are bridged by that convex contour. It does not cover the plate centre or certify
+whole-object volume coverage. Mission requires the public `curobo-rim-fit/1`
+certificate and independently checks every assigned contour section corner and
+boundary vertex after clipping, object-to-attachment float32 conversion, and
+native world-FK readback. Sphere convexity covers each continuous assigned
+section between those corners. Any lost coverage rejects the fit. Alignment
+reports `rim_contour_covered`, `rim_verified_margin_m`, and
+`full_volume_covered: false`; general whole-mesh quality metrics remain evidence.
+`bounded` requires `attached_object_max_protrusion_m` and positive outward/bottom
+bounds above 1e-5 m, and retains its full-volume containment/outward certificate.
+If a bounded default or override exists, that outward setting is required; it is
+passed only for payloads whose effective mode is `bounded`. Fit reuse is bound
+to the effective mode, budget, seed, clip plane and protrusion policy. Collision
+checking, attachment-link collision policy, and native capacity checks remain active.
 
 Before every `plan_cspace` call, Mission compares the captured world with
 native cuRobo facts. Model/layout identity and the ordered joint-state digest

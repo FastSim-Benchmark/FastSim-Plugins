@@ -38,6 +38,7 @@ from fastsim_plugin_mission_test_support.scene import JointScene
 from fastsim_plugin_mission_test_support.solvers import numeric_plugin_factory as plugin_factory
 
 import fastsim_plugin_mission.plugin as mission_module
+from fastsim_plugin_mission import navigation_timing
 from fastsim_plugin_mission.blueprint.runtime import BlueprintExecutionError
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.navigation_world import (
@@ -1876,7 +1877,7 @@ def test_navigation_preseal_cancellation_drains_thread_before_solver_close(
             finally:
                 debug_exited.set()
 
-        parameterize = mission_module.parameterize_se2
+        parameterize = navigation_timing.parameterize_se2
 
         def blocking_trajectory(request):
             loop.call_soon_threadsafe(entered_debug.set)
@@ -1893,7 +1894,7 @@ def test_navigation_preseal_cancellation_drains_thread_before_solver_close(
         if stage == "debug":
             monkeypatch.setattr(mission_module, "write_navigation_debug_png", blocking_debug)
         else:
-            monkeypatch.setattr(mission_module, "parameterize_se2", blocking_trajectory)
+            monkeypatch.setattr(navigation_timing, "parameterize_se2", blocking_trajectory)
         events = _Events()
         lifecycle = _Lifecycle()
         binding = _binding(config=_config())
@@ -2111,14 +2112,14 @@ def test_navigation_preserves_solver_path_and_seals_original_capture(
         monkeypatch.setattr(mission_module.tempfile, "gettempdir", lambda: str(tmp_path))
         sealed_sources = []
         trajectory_requests = []
-        parameterize = mission_module.parameterize_se2
+        parameterize = navigation_timing.parameterize_se2
 
         def record_trajectory(request):
             result = parameterize(request)
             trajectory_requests.append(request)
             return result
 
-        monkeypatch.setattr(mission_module, "parameterize_se2", record_trajectory)
+        monkeypatch.setattr(navigation_timing, "parameterize_se2", record_trajectory)
         revalidate = _PublicCaptureLease.revalidate
 
         async def inspect_seal(lease, **kwargs):

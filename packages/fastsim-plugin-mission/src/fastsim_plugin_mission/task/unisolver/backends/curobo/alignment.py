@@ -254,8 +254,30 @@ class AttachedCollisionSphereAttestation:
     surface_gap_mean_m: float
     surface_gap_p95_m: float
     volume_ratio: float
+    full_volume_covered: bool = False
+    verified_max_protrusion_m: float | None = None
+    rim_contour_covered: bool = False
+    rim_verified_margin_m: float | None = None
 
     def __post_init__(self) -> None:
+        if type(self.full_volume_covered) is not bool:
+            raise ValueError("attached full_volume_covered must be a bool")
+        if self.fit_type == "bounded":
+            value = self.verified_max_protrusion_m
+            if (not self.full_volume_covered or value is None or type(value) not in (int, float)
+                    or not math.isfinite(value) or value < 0):
+                raise ValueError("bounded attached spheres require a full-volume/outward certificate")
+        elif self.full_volume_covered or self.verified_max_protrusion_m is not None:
+            raise ValueError("approximate fitting cannot claim bounded full-volume coverage")
+        if type(self.rim_contour_covered) is not bool:
+            raise ValueError("attached rim_contour_covered must be a bool")
+        if self.fit_type == "rim":
+            value = self.rim_verified_margin_m
+            if (self.rim_contour_covered is not True or value is None or type(value) not in (int, float)
+                    or not math.isfinite(value) or value <= 0):
+                raise ValueError("rim attached spheres require a positive outer-contour coverage certificate")
+        elif self.rim_contour_covered or self.rim_verified_margin_m is not None:
+            raise ValueError("only rim fitting may claim certified outer-contour coverage")
         object.__setattr__(self, "object_id", _name(self.object_id, "attached object_id"))
         object.__setattr__(
             self,
@@ -322,8 +344,15 @@ class AttachedCollisionSphereAttestation:
         if type(self.fallback_used) is not bool or type(self.used_convex_hull) is not bool:
             raise TypeError("attached sphere algorithm flags must be bool values")
         fit_type = _name(self.fit_type, "attached fit_type")
-        if fit_type != "fast":
+        if fit_type not in ("fast", "bounded", "rim"):
             raise ValueError("attached sphere attestation must identify a supported public fit type")
+        if fit_type == "rim" and (
+            requested_mode != "explicit_budget" or not 4 <= actual_count <= configured_capacity <= 50
+            or self.fallback_used or self.used_convex_hull
+        ):
+            raise ValueError(
+                "rim attachment requires explicit 4..50 spheres without source-hull replacement or fallback"
+            )
         if type(self.seed) is not int:
             raise TypeError("attached sphere seed must be an int")
         local = tuple(self.local_spheres)
@@ -1543,6 +1572,10 @@ def alignment_event_payload(report: AlignmentReport) -> AlignmentEventPayload:
                         "fallback_used": attestation.fallback_used,
                         "used_convex_hull": attestation.used_convex_hull,
                         "fit_type": attestation.fit_type,
+                        "full_volume_covered": attestation.full_volume_covered,
+                        "verified_max_protrusion_m": attestation.verified_max_protrusion_m,
+                        "rim_contour_covered": attestation.rim_contour_covered,
+                        "rim_verified_margin_m": attestation.rim_verified_margin_m,
                         "seed": attestation.seed,
                         "coverage": attestation.coverage,
                         "protrusion": attestation.protrusion,

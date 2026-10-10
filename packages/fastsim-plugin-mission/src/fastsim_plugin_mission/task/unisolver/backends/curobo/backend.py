@@ -167,6 +167,38 @@ _ATTACHED_FIT_LOCK = RLock()
 
 
 @dataclass(frozen=True, slots=True)
+class _RimCoverageWitness:
+    section_corners: tuple[tuple[tuple[float, float, float], ...], ...]
+    boundary_vertices: tuple[tuple[float, float, float], ...]
+
+    def transformed(self, transform: Transform) -> _RimCoverageWitness:
+        return _RimCoverageWitness(
+            tuple(tuple(transform.compose(Transform(point)).position for point in section)
+                  for section in self.section_corners),
+            tuple(transform.compose(Transform(point)).position for point in self.boundary_vertices),
+        )
+
+    def coverage_margins(self, spheres: tuple[tuple[float, float, float, float], ...]) -> tuple[float, float]:
+        if len(spheres) != len(self.section_corners):
+            raise ConfigurationError("rim coverage witness count differs from the sphere set")
+        assigned = min(
+            sphere[3] - math.dist(point, sphere[:3])
+            for section, sphere in zip(self.section_corners, spheres, strict=True) for point in section
+        )
+        boundary = min(
+            max(sphere[3] - math.dist(point, sphere[:3]) for sphere in spheres)
+            for point in self.boundary_vertices
+        )
+        margin = min(assigned, boundary)
+        if not math.isfinite(margin) or margin <= 0:
+            raise ConfigurationError("rim sphere conversion or readback lost certified outer-contour coverage")
+        return assigned, boundary
+
+    def coverage_margin(self, spheres: tuple[tuple[float, float, float, float], ...]) -> float:
+        return min(self.coverage_margins(spheres))
+
+
+@dataclass(frozen=True, slots=True)
 class _AttachedSphereFit:
     object_id: str
     geometry_sha256: str
@@ -190,6 +222,11 @@ class _AttachedSphereFit:
     surface_gap_mean_m: float
     surface_gap_p95_m: float
     volume_ratio: float
+    full_volume_covered: bool = False
+    verified_max_protrusion_m: float | None = None
+    fit_policy_key: tuple[Any, ...] = ()
+    rim_witness_link: _RimCoverageWitness | None = None
+    rim_verified_margin_m: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2516,6 +2553,85 @@ class CuroboBackend:
             raise ConfigurationError("attached payload mesh contains invalid vertices or faces") from error
         return combined, digest.hexdigest()
 
+    def _attachment_fit_policy_key(self, object_id: str) -> tuple[Any, ...]:
+        return (
+            self.config.attached_object_sphere_fit_overrides.get(
+                object_id, self.config.attached_object_sphere_fit_type,
+            ),
+            self.config.attached_object_sphere_budget,
+            self.config.seed,
+            self.config.attached_object_max_bottom_protrusion_m,
+            self.config.attached_object_max_protrusion_m,
+            self.config.attached_object_sphere_clip_planes.get(object_id),
+        )
+
+    @staticmethod
+    def _rim_coverage_certificate(
+        certificate: Any,
+        actual_count: int,
+        spheres: tuple[tuple[float, float, float, float], ...],
+    ) -> _RimCoverageWitness:
+        if (
+            not isinstance(certificate, Mapping)
+            or certificate.get("schema") != "curobo-rim-fit/1"
+            or certificate.get("frame") != "mesh_local"
+            or certificate.get("contour_kind") != "outer_convex_projected_contour"
+            or certificate.get("concavity_handling") != "outer_convex_projection_bridges_concavities"
+            or certificate.get("full_volume_covered") is not False
+            or certificate.get("whole_plate_volume_covered") is not False
+            or certificate.get("outer_contour_height_band_covered") is not True
+            or certificate.get("boundary_vertices_covered") is not True
+            or type(certificate.get("sphere_count")) is not int
+            or certificate.get("sphere_count") != actual_count
+            or not 4 <= actual_count <= 50
+            or type(certificate.get("uncovered_boundary_vertices")) is not int
+            or certificate.get("uncovered_boundary_vertices") != 0
+        ):
+            raise ConfigurationError("cuRobo rim attachment fit returned an invalid outer-contour certificate")
+        for name in ("maximum_assigned_outer_contour_gap_m", "maximum_boundary_vertex_gap_m"):
+            value = certificate.get(name)
+            if type(value) not in (int, float) or value != 0.0:
+                raise ConfigurationError("cuRobo rim attachment certificate declares uncovered contour geometry")
+        margin_names = (
+            "containment_margin_m", "minimum_boundary_vertex_margin_m",
+            "minimum_assigned_outer_contour_margin_m",
+        )
+        margin_values = []
+        for name in margin_names:
+            value = certificate.get(name)
+            if value is None or type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ConfigurationError("cuRobo rim attachment certificate has invalid positive coverage margins")
+            margin_values.append(float(value))
+        margins = tuple(margin_values)
+        if not math.isclose(margins[0], min(margins[1:]), rel_tol=0, abs_tol=1e-12):
+            raise ConfigurationError("cuRobo rim attachment certificate has inconsistent coverage margins")
+
+        def points(value: Any, minimum: int) -> tuple[tuple[float, float, float], ...]:
+            if not isinstance(value, (tuple, list)) or len(value) < minimum:
+                raise ConfigurationError("cuRobo rim attachment certificate has empty coverage witnesses")
+            result = []
+            for point in value:
+                if (not isinstance(point, (tuple, list)) or len(point) != 3
+                        or any(type(v) not in (int, float) or not math.isfinite(v) for v in point)):
+                    raise ConfigurationError("cuRobo rim attachment certificate has invalid coverage points")
+                result.append((float(point[0]), float(point[1]), float(point[2])))
+            if len(set(result)) < minimum:
+                raise ConfigurationError("cuRobo rim attachment certificate has degenerate coverage points")
+            return tuple(result)
+
+        sections = certificate.get("section_corners_m")
+        if not isinstance(sections, (tuple, list)) or len(sections) != actual_count:
+            raise ConfigurationError("cuRobo rim attachment certificate sections differ from the sphere count")
+        witness = _RimCoverageWitness(
+            tuple(points(section, 4) for section in sections),
+            points(certificate.get("boundary_vertices_m"), 3),
+        )
+        assigned_margin, boundary_margin = witness.coverage_margins(spheres)
+        if (margins[0] > min(assigned_margin, boundary_margin) + 1e-12
+                or margins[1] > boundary_margin + 1e-12 or margins[2] > assigned_margin + 1e-12):
+            raise ConfigurationError("cuRobo rim attachment certificate overstates its actual coverage margin")
+        return witness
+
     def _fit_attachment_spheres(
         self,
         bindings: CuroboBindings,
@@ -2541,8 +2657,9 @@ class CuroboBackend:
             payload,
             attachment,
         )
-        native_fit_type = getattr(fit_types, "FAST", None)
-        expected_fit_type = "fast"
+        fit_policy_key = self._attachment_fit_policy_key(payload.object_id)
+        expected_fit_type = fit_policy_key[0]
+        native_fit_type = getattr(fit_types, expected_fit_type.upper(), None)
         if native_fit_type is None:
             raise ConfigurationError(
                 f"cuRobo public sphere fit type {expected_fit_type!r} is unavailable"
@@ -2554,6 +2671,8 @@ class CuroboBackend:
             "max_bottom_protrusion_m": self.config.attached_object_max_bottom_protrusion_m,
             "device_cfg": device_config_cls(device=_native_device_name(self.config.device)),
         }
+        if expected_fit_type == "bounded":
+            fit_arguments["max_protrusion_m"] = self.config.attached_object_max_protrusion_m
         clip_plane = self.config.attached_object_sphere_clip_planes.get(attachment.object_id)
         if clip_plane is not None:
             fit_arguments["clip_plane"] = clip_plane
@@ -2599,6 +2718,39 @@ class CuroboBackend:
             raise ConfigurationError(
                 "cuRobo attached-object fit returned inconsistent public explicit-budget algorithm attestation"
             )
+        full_volume_covered = False
+        verified_max_protrusion = None
+        containment_margin = None
+        if expected_fit_type == "bounded":
+            certificate = debug.get("bounded")
+            requested_outward = self.config.attached_object_max_protrusion_m
+            if requested_outward is None:
+                raise ConfigurationError("bounded attachment fitting has no requested outward bound")
+            effective_outward = min(requested_outward, self.config.attached_object_max_bottom_protrusion_m)
+            verified_outward = (
+                certificate.get("verified_max_protrusion_m") if isinstance(certificate, Mapping) else None
+            )
+            margin = certificate.get("containment_margin_m") if isinstance(certificate, Mapping) else None
+            if (
+                not isinstance(certificate, Mapping)
+                or certificate.get("full_volume_covered") is not True
+                or certificate.get("max_protrusion_m") != effective_outward
+                or verified_outward is None
+                or type(verified_outward) not in (int, float)
+                or not math.isfinite(verified_outward)
+                or not 0.0 <= verified_outward <= effective_outward
+                or margin is None
+                or type(margin) not in (int, float)
+                or not math.isfinite(margin)
+                or margin <= 0
+                or used_convex_hull is not False
+            ):
+                raise ConfigurationError(
+                    "cuRobo bounded attachment fit returned no valid full-volume/outward certificate"
+                )
+            full_volume_covered = True
+            verified_max_protrusion = float(verified_outward)
+            containment_margin = float(margin)
         centers = _tolist(getattr(result, "centers", None))
         radii = _tolist(getattr(result, "radii", None))
         actual_count = getattr(result, "num_spheres", None)
@@ -2622,11 +2774,24 @@ class CuroboBackend:
                 "CuroboConfig.attached_object_sphere_budget to "
                 f"at least {actual_count} for this payload and seed"
             )
+        rim_witness = None
+        if expected_fit_type == "rim":
+            if used_convex_hull is not False or actual_count != requested_budget:
+                raise ConfigurationError("cuRobo rim attachment fit returned inconsistent contour/budget evidence")
+            try:
+                mesh_spheres = tuple(
+                    (float(center[0]), float(center[1]), float(center[2]), float(radius))
+                    for center, radius in zip(centers, radii, strict=True)
+                )
+            except (IndexError, TypeError, ValueError) as error:
+                raise ConfigurationError("cuRobo rim attachment fit returned invalid centers or radii") from error
+            rim_witness = self._rim_coverage_certificate(debug.get("rim"), actual_count, mesh_spheres)
         minimum_z = (
             float(numpy.asarray(mesh.vertices)[:, 2].min())
             - self.config.attached_object_max_bottom_protrusion_m
         )
         spheres: list[tuple[float, float, float, float]] = []
+        maximum_conversion_error = 0.0
         try:
             for center, radius_value in zip(centers, radii, strict=True):
                 center_values = tuple(float(value) for value in center)
@@ -2641,16 +2806,29 @@ class CuroboBackend:
                 if center_values[2] - radius < minimum_z:
                     raise ValueError("attached sphere exceeds the mesh-local bottom bound")
                 center_link = attachment.link_from_object.compose(Transform(center_values)).position
-                spheres.append(
-                    (
+                converted = (
                         _float32_value(center_link[0]),
                         _float32_value(center_link[1]),
                         _float32_value(center_link[2]),
                         _float32_value(radius),
-                    )
                 )
+                if containment_margin is not None:
+                    center_error = math.dist(center_link, converted[:3])
+                    conversion_error = center_error + abs(radius - converted[3])
+                    if conversion_error >= containment_margin:
+                        raise ValueError("attachment frame conversion consumes the full-volume containment margin")
+                    maximum_conversion_error = max(maximum_conversion_error, conversion_error)
+                spheres.append(converted)
         except (TypeError, ValueError) as error:
             raise ConfigurationError("cuRobo attached-object fit returned invalid centers or radii") from error
+        if verified_max_protrusion is not None:
+            verified_max_protrusion += maximum_conversion_error
+            if verified_max_protrusion > effective_outward:
+                raise ConfigurationError("attachment frame conversion exceeds the verified outward bound")
+        rim_witness_link = None if rim_witness is None else rim_witness.transformed(attachment.link_from_object)
+        rim_verified_margin = (
+            None if rim_witness_link is None else rim_witness_link.coverage_margin(tuple(spheres))
+        )
         metrics = getattr(result, "metrics", None)
         metric_names = (
             "coverage",
@@ -2694,6 +2872,11 @@ class CuroboBackend:
             fallback_used=fallback_used,
             used_convex_hull=used_convex_hull,
             fit_type=fit_type,
+            full_volume_covered=full_volume_covered,
+            verified_max_protrusion_m=verified_max_protrusion,
+            fit_policy_key=fit_policy_key,
+            rim_witness_link=rim_witness_link,
+            rim_verified_margin_m=rim_verified_margin,
             seed=self.config.seed,
             spheres_link=tuple(spheres),
             sphere_set_sha256=collision_sphere_set_sha256(templates),
@@ -2946,6 +3129,7 @@ class CuroboBackend:
             or fit.anchor_link_id != attachment.robot_link
             or fit.geometry_sha256 != geometry_sha256
             or fit.configured_capacity != configured_capacity
+            or fit.fit_policy_key != self._attachment_fit_policy_key(payload.object_id)
         ):
             fit = self._fit_attachment_spheres(
                 bindings,
@@ -3058,6 +3242,15 @@ class CuroboBackend:
         )
         anchor_world = robot_root.pose.compose(anchor_root)
         sphere_link_world = robot_root.pose.compose(sphere_link_root)
+        rim_verified_margin = fit.rim_verified_margin_m
+        if fit.rim_witness_link is not None:
+            observed_spheres = tuple((*sphere.center_world_m, sphere.radius_m) for sphere in world_spheres)
+            rim_verified_margin = min(
+                fit.rim_witness_link.coverage_margin(local_values),
+                fit.rim_witness_link.transformed(
+                    Transform(sphere_link_world.position, sphere_link_world.quaternion),
+                ).coverage_margin(observed_spheres),
+            )
         attestation = AttachedCollisionSphereAttestation(
             object_id=attachment.object_id,
             geometry_sha256=fit.geometry_sha256,
@@ -3085,6 +3278,10 @@ class CuroboBackend:
             fallback_used=fit.fallback_used,
             used_convex_hull=fit.used_convex_hull,
             fit_type=fit.fit_type,
+            full_volume_covered=fit.full_volume_covered,
+            verified_max_protrusion_m=fit.verified_max_protrusion_m,
+            rim_contour_covered=fit.rim_witness_link is not None,
+            rim_verified_margin_m=rim_verified_margin,
             seed=fit.seed,
             local_spheres=local_templates,
             world_spheres=world_spheres,
@@ -4722,8 +4919,21 @@ class CuroboBackend:
                 and len(request.goals[0].poses) > 1
             ):
                 resolve_pose_goals(request.goals, self._profile_ee, self.tool_frames)
+                budget_started = time.perf_counter()
                 for index, bundle in enumerate(request.goals):
-                    outcome = self.plan_to_pose(replace(request, goals=(bundle,)))
+                    remaining = request.options.timeout_s - (time.perf_counter() - budget_started)
+                    if remaining <= 0:
+                        return MotionPlanResult(
+                            status=PlanStatus.TIMEOUT,
+                            planning_time_s=time.perf_counter() - budget_started,
+                            diagnostics={"backend_status": "planning_timeout"},
+                        )
+                    outcome = self.plan_to_pose(replace(
+                        request, goals=(bundle,),
+                        options=replace(request.options, timeout_s=remaining),
+                    ))
+                    if outcome.status is PlanStatus.TIMEOUT:
+                        return outcome
                     if outcome.status is PlanStatus.SUCCESS:
                         return replace(outcome, selected_goal_index=index)
                 return outcome
@@ -4757,14 +4967,22 @@ class CuroboBackend:
                     tool_frames,
                 )
                 started = time.perf_counter()
-                result = solver.plan_pose(
-                    goal_tool_poses=goal,
-                    current_state=start,
-                    max_attempts=options.max_attempts,
-                    enable_graph_attempt=options.graph_attempt,
-                    **axis_options,
-                    **boundary_options,
-                )
+                try:
+                    result = solver.plan_pose(
+                        goal_tool_poses=goal,
+                        current_state=start,
+                        max_attempts=options.max_attempts,
+                        timeout_s=options.timeout_s,
+                        enable_graph_attempt=options.graph_attempt,
+                        **axis_options,
+                        **boundary_options,
+                    )
+                except TimeoutError as error:
+                    return MotionPlanResult(
+                        status=PlanStatus.TIMEOUT,
+                        planning_time_s=time.perf_counter() - started,
+                        diagnostics={"backend_status": "planning_timeout", "reason": str(error)},
+                    )
                 elapsed = time.perf_counter() - started
                 outcome = self._motion_result(request.start_state, result, elapsed)
                 if outcome.status is PlanStatus.SUCCESS and (
@@ -4836,29 +5054,45 @@ class CuroboBackend:
                     joint_names=list(expected),
                 )
                 started = time.perf_counter()
-                result = solver.plan_posture(
-                    goals,
-                    start,
-                    free_joints=request.posture.free_joints,
-                    max_initial_penetration=request.posture.max_initial_penetration,
-                    contact_links=contact_links,
-                    held_joints=request.posture.held_joints,
-                    tolerance=request.posture.tolerance,
-                    max_attempts=options.max_attempts,
-                    **axis_options,
-                    **boundary_options,
-                )
+                try:
+                    result = solver.plan_posture(
+                        goals,
+                        start,
+                        free_joints=request.posture.free_joints,
+                        max_initial_penetration=request.posture.max_initial_penetration,
+                        contact_links=contact_links,
+                        held_joints=request.posture.held_joints,
+                        tolerance=request.posture.tolerance,
+                        max_attempts=options.max_attempts,
+                        timeout_s=options.timeout_s,
+                        **axis_options,
+                        **boundary_options,
+                    )
+                except TimeoutError as error:
+                    return MotionPlanResult(
+                        status=PlanStatus.TIMEOUT,
+                        planning_time_s=time.perf_counter() - started,
+                        diagnostics={"backend_status": "planning_timeout", "reason": str(error)},
+                    )
                 return self._motion_result(request.start_state, result, time.perf_counter() - started)
             if bindings.motion_planner_cls is not None:
                 started = time.perf_counter()
-                result = solver.plan_cspace(
-                    goal_state=goal,
-                    current_state=start,
-                    max_attempts=options.max_attempts,
-                    enable_graph_attempt=options.graph_attempt,
-                    **axis_options,
-                    **boundary_options,
-                )
+                try:
+                    result = solver.plan_cspace(
+                        goal_state=goal,
+                        current_state=start,
+                        max_attempts=options.max_attempts,
+                        timeout_s=options.timeout_s,
+                        enable_graph_attempt=options.graph_attempt,
+                        **axis_options,
+                        **boundary_options,
+                    )
+                except TimeoutError as error:
+                    return MotionPlanResult(
+                        status=PlanStatus.TIMEOUT,
+                        planning_time_s=time.perf_counter() - started,
+                        diagnostics={"backend_status": "planning_timeout", "reason": str(error)},
+                    )
                 elapsed = time.perf_counter() - started
                 return self._motion_result(request.start_state, result, elapsed)
             plan_config_cls = bindings.motion_plan_config_cls

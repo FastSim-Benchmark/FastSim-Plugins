@@ -10,6 +10,7 @@ from fastsim_plugin_mission_test_support.solvers import numeric_configuration as
 
 from fastsim_plugin_mission.robot_configuration import compile_solver_assets, load_solver_assets
 from fastsim_plugin_mission.task.errors import ConfigurationError
+from fastsim_plugin_mission.task.unisolver.backends.curobo.config import CuroboConfig
 
 
 @pytest.fixture
@@ -58,6 +59,21 @@ def test_curobo_uses_named_order_limits_weights_and_ee_attachment(assets):
     assert result.config["physical_hold_positions"] == {"x": 0.2, "y": 0.1, "yaw": 0.1}
     assert kin["extra_links"]["attached_object"]["parent_link_name"] == "tool"
     assert kin["self_collision_ignore"]["attached_object"] == ["finger"]
+
+
+def test_curobo_public_asset_config_preserves_exact_object_fit_overrides(assets):
+    authored = {"objects.plate": "rim", "objects.cup": "fast"}
+    assets["solver"]["config"].update(
+        attached_object_sphere_budget=50,
+        attached_object_sphere_fit_overrides=authored,
+    )
+    compiled = compile_solver_assets(assets)
+    config = CuroboConfig(**compiled.config)
+    assert dict(config.attached_object_sphere_fit_overrides) == authored
+    assert config.attached_object_sphere_budget == 50
+    assert config.attached_object_sphere_fit_type == "fast"
+    authored["objects.plate"] = "fast"
+    assert config.attached_object_sphere_fit_overrides["objects.plate"] == "rim"
 
 
 def test_runtime_frozen_assets_compile_without_mutating_the_plan(assets):

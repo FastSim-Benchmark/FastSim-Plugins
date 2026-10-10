@@ -39,6 +39,9 @@ class CuroboConfig:
     publish_model_descriptor: bool = False
     physical_hold_positions: Mapping[str, float] = field(default_factory=dict)
     attached_object_max_bottom_protrusion_m: float = 0.002
+    attached_object_sphere_fit_type: str = "fast"
+    attached_object_max_protrusion_m: float | None = None
+    attached_object_sphere_fit_overrides: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.robot_config, (str, Path, Mapping)):
@@ -94,6 +97,31 @@ class CuroboConfig:
                 or not 0.0 <= bottom <= 0.002):
             raise ValueError("attached_object_max_bottom_protrusion_m must be a finite number in [0, 0.002]")
         object.__setattr__(self, "attached_object_max_bottom_protrusion_m", float(bottom))
+        fit_types = ("fast", "bounded", "rim")
+        if self.attached_object_sphere_fit_type not in fit_types:
+            raise ValueError("attached_object_sphere_fit_type must be 'fast', 'bounded' or 'rim'")
+        if not isinstance(self.attached_object_sphere_fit_overrides, Mapping):
+            raise TypeError("attached_object_sphere_fit_overrides must map exact object IDs to fit types")
+        overrides = {}
+        for object_id, fit_type in self.attached_object_sphere_fit_overrides.items():
+            if (type(object_id) is not str or not object_id or object_id != object_id.strip()
+                    or "\x00" in object_id):
+                raise ValueError("attached_object_sphere_fit_overrides requires exact nonempty object IDs")
+            if type(fit_type) is not str or fit_type not in fit_types:
+                raise ValueError("attached_object_sphere_fit_overrides values must be 'fast', 'bounded' or 'rim'")
+            overrides[object_id] = fit_type
+        object.__setattr__(self, "attached_object_sphere_fit_overrides", MappingProxyType(overrides))
+        if ("rim" in (self.attached_object_sphere_fit_type, *overrides.values())
+                and not 4 <= self.attached_object_sphere_budget <= 50):
+            raise ValueError("rim attachment fitting requires attached_object_sphere_budget in [4, 50]")
+        outward = self.attached_object_max_protrusion_m
+        if "bounded" in (self.attached_object_sphere_fit_type, *overrides.values()):
+            if (outward is None or type(outward) not in (int, float) or not math.isfinite(outward)
+                    or outward <= 1e-5 or bottom <= 1e-5):
+                raise ValueError("bounded attachment fitting requires positive outward and bottom bounds > 1e-5")
+            object.__setattr__(self, "attached_object_max_protrusion_m", float(outward))
+        elif outward is not None:
+            raise ValueError("attached_object_max_protrusion_m requires a bounded fitting policy")
         if not isinstance(self.attached_object_sphere_clip_planes, Mapping):
             raise TypeError("attached_object_sphere_clip_planes must map object IDs to native clip planes")
         planes = {}

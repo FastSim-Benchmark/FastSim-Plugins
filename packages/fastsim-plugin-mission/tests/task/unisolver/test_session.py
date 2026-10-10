@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from threading import Event, Thread
 
+import pytest
+
 from fastsim_plugin_mission.task.unisolver import (
     ArmSolverModelDescriptor,
     ArmSolverReferenceLink,
@@ -1272,4 +1274,41 @@ def test_close_cancels_active_plan_and_suppresses_its_late_success() -> None:
     assert len(planned) == 1
     assert isinstance(planned[0], Err)
     assert planned[0].error.code is SolverSessionErrorCode.CLOSED
+    assert session.close() == Ok(None)
+
+
+@pytest.mark.parametrize("kind", ["timeout", "failure", "success"])
+@pytest.mark.parametrize("operation", ["plan_to_pose", "plan_to_joints"])
+def test_cancelled_arm_retains_drained_backend_diagnosis(kind, operation):
+    class DiagnosticArm(BlockingArmBackend):
+        def _plan(self, operation, state):
+            result = super()._plan(operation, state)
+            if kind == "failure":
+                raise RuntimeError("trajectory diagnostic failure")
+            if kind == "timeout":
+                return MotionPlanResult(
+                    PlanStatus.TIMEOUT, planning_time_s=12.5,
+                    diagnostics={"backend_status": "planning_timeout", "reason": "chunk deadline"},
+                )
+            return result
+
+    arm = DiagnosticArm()
+    session, state = _prepared_arm_session(arm)
+    request = (JointPlanRequest(state, state) if operation == "plan_to_joints" else
+               PosePlanRequest(state, (Pose(state.frame_id, (0.1, 0., 0.), (1., 0., 0., 0.)),)))
+    planned = []
+    worker = Thread(target=lambda: planned.append(getattr(session, operation)("arm", request)))
+    worker.start()
+    assert arm.plan_started.wait(timeout=2.)
+    try:
+        assert isinstance(session.cancel_active(), Err)
+    finally:
+        arm.release_plan.set()
+        worker.join(timeout=2.)
+    assert not worker.is_alive()
+    assert len(planned) == 1 and isinstance(planned[0], Err)
+    assert planned[0].error.backend_code == "cancelled_after_drain"
+    expected = {"timeout": "chunk deadline", "failure": "trajectory diagnostic failure",
+                "success": "drained backend status=success"}[kind]
+    assert expected in planned[0].error.message
     assert session.close() == Ok(None)

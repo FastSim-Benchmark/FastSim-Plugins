@@ -73,7 +73,10 @@ intersected with the construction bounds and applied to both captured IK and
 native Lula timing. Empty bounds restore construction limits. Mission supplies
 the public capture's physical SI limits, avoiding URDF-radian versus USD-float32-
 degree rounding mismatches. Invalid intervals or incompatible holds are rejected
-atomically. Planning never clips measured starts or output waypoints.
+atomically. The solver never clips its supplied starts or output waypoints.
+Mission's bounded captured-hold numerical adaptation is described in
+[physical joint holds](joint-holds.md#captured-hold-boundary-roundoff); it retains
+the original observations and records the derived start separately.
 Rebased planar carriers must be held at local zero; their observed physical
 positions are checked in the physical frame. A moving rebased carrier is rejected
 because a rotated world X/Y box needs coupled constraints, not local scalar bounds.

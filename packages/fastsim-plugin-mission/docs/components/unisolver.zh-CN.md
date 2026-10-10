@@ -93,8 +93,8 @@ cuRobo fixed transform、原生 robot model 与 solver cache。这个内存内 a
 `mobile_base_link` 上的球代理表示。每个声明的 locked 名称都
 必须通过 captured catalog 与物理状态闭合，位置单位必须是 SI `m`/`rad`。mobile carrier
 axis 必须按 x/y/yaw 完整包含三轴。frozen profile 将求解值重定位为零，并保持捕获的物理位置；
-位置复核允许 0.001 SI 漂移，实测速度须在 0.005 SI/s 以内；显式启用的 planned profile 保持三轴 active，读取 live captured
-value，并要求初始 capture 与 sealed revalidation 的速度都在 `0.005` SI unit/s 以内。
+位置复核允许 0.001 SI 漂移，实测速度须在 0.02 SI/s 以内；显式启用的 planned profile 保持三轴 active，读取 live captured
+value，并以 `0.02` SI unit/s 静止门限检查初始 capture 与 sealed revalidation 的速度。
 其他 captured locked-joint velocity 只作为有限诊断证据。成功后会发布
 `mission.curobo.locked_state.verified`，携带 capture identity、有效 locked-joint ID/digest
 以及 frozen/planned carrier identity。sealed capture 不会刷新 model；它在固定 `5e-4` SI
@@ -140,9 +140,12 @@ checker-data adapter 冻结同一 solver 的 active slot 与 Warp BVH，并立�
 
 robot config 声明 fixed `attached_object` extra link 时，
 `attached_object_sphere_budget` 会覆盖其 native sphere 容量，默认值为 16。Mission 以该
-显式预算只调用本 fork 的 FAST。MORPHIT/SURFACE 选择及
-`attached_object_sphere_radius` 入口已删除；缺少 FAST、返回其他算法或回退到旧算法
-均拒绝。拟合后及精度转换后硬性限制每个球最低局部 Z 不低于原 mesh 最低局部 Z
+显式预算调用本 fork 的公开拟合器，`attached_object_sphere_fit_type` 可选 `fast`
+（默认）、`bounded` 或 `rim`。`attached_object_sphere_fit_overrides` 是从精确 payload
+object ID 到这些模式的不可变映射。未命中的 ID 使用默认模式，不按子串或物品名称
+推断。所选公开 API 缺失、返回其他算法或发生 fallback 均拒绝。
+MORPHIT/SURFACE 选择及 `attached_object_sphere_radius` 入口已删除。
+拟合后及精度转换后硬性限制每个球最低局部 Z 不低于原 mesh 最低局部 Z
 减 `attached_object_max_bottom_protrusion_m`（默认 0.002 m）。该参数只能是
 [0, 0.002] m 内的有限数值，因此 profile 只能收紧原来的界限。设为零可避免主动
 增加的拟合突出量耗尽支撑接触的穿透余量，不改变接触容差。应检查生成结果的覆盖率
@@ -151,6 +154,28 @@ robot config 声明 fixed `attached_object` extra link 时，
 digest 校验有限正球集合。coverage、surface gap、
 protrusion 与 volume metric 只作为证据，不构成全覆盖 acceptance gate。实际数量超过
 容量时 fail closed，绝不截断。
+
+例如 solver 的 `config` 可写：
+
+```yaml
+attached_object_sphere_budget: 50
+attached_object_sphere_fit_type: fast
+attached_object_sphere_fit_overrides:
+  objects.plate: rim
+  objects.cup: fast
+```
+
+`rim` 要求预算在 [4, 50] 内。它覆盖外凸投影轮廓沿高度的带状边缘，包括原始边界
+顶点；凹口由外凸轮廓跨接。它不覆盖盘子中心，也不证明整个物体体积被覆盖。
+Mission 要求公开 `curobo-rim-fit/1` 证书，并在裁剪、物体到附着坐标系的 float32
+转换及 native 世界 FK 回读后，分别重新检查每个球负责的轮廓段角点和全部边界顶点。
+球的凸性保证这些角点之间的连续轮廓段被覆盖；任何覆盖损失均拒绝。
+alignment 报告 `rim_contour_covered`、`rim_verified_margin_m` 和
+`full_volume_covered: false`；原有整 mesh 质量指标仍只作为证据。
+`bounded` 要求 `attached_object_max_protrusion_m`，且外扩和底部界限均大于 1e-5 m，
+保留其全体积覆盖与外扩证书。默认模式或任一 override 包含 `bounded` 时必须提供
+该外扩设置，仅对实际选择 `bounded` 的物体传递。拟合缓存绑定实际模式、预算、seed、
+裁剪平面及突出量策略。碰撞检查、附着 link 碰撞策略和 native 容量一致性检查仍生效。
 
 每次调用 `plan_cspace` 前，Mission 都会比较 captured world 与原生 cuRobo fact。
 model/layout identity 与有序 joint-state digest 必须精确相等。固定且不可配置的阈值如下：

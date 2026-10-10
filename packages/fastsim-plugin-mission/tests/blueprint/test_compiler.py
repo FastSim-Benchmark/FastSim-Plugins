@@ -356,7 +356,7 @@ def test_wait_without_pass_criterion_fails_at_compile_time():
     assert captured.value.code == "METRIC_PASS_REQUIRED"
 
 
-def test_graph_and_runtime_budgets_can_only_be_tightened():
+def test_graph_activation_and_parallel_budgets_can_only_be_tightened():
     with pytest.raises(BlueprintCompileError) as captured:
         compile_blueprint(blueprint({"node_entry": joint()}, limits={"max_activations": 100_001}))
     assert captured.value.code == "BUDGET_INVALID"
@@ -365,6 +365,32 @@ def test_graph_and_runtime_budgets_can_only_be_tightened():
         "a": joint(), "b": joint(),
     }, limits={"max_parallel": 1}))
     assert result.limits["max_parallel"] == 1
+
+
+@pytest.mark.parametrize("seconds", [3600.001, 7200.0, 86_400.0])
+def test_explicit_mission_deadline_supports_long_sequential_tasks(seconds):
+    result = compile_blueprint(blueprint({"node_entry": joint()}, limits={"timeout_s": seconds}))
+    assert result.limits["timeout_s"] == seconds
+    assert loads_blueprint(dumps_blueprint(result)).limits["timeout_s"] == seconds
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 86_400.001, True])
+def test_mission_deadline_remains_bounded(seconds):
+    with pytest.raises(BlueprintCompileError) as captured:
+        compile_blueprint(blueprint({"node_entry": joint()}, limits={"timeout_s": seconds}))
+    assert captured.value.code == "BUDGET_INVALID"
+
+
+def test_mission_default_and_node_deadline_within_total_budget():
+    assert compile_blueprint(blueprint({"node_entry": joint()})).limits["timeout_s"] == 3600.0
+    node = joint()
+    node["timeout_s"] = 600.0
+    result = compile_blueprint(blueprint({"node_entry": node}, limits={"timeout_s": 7200.0}))
+    assert result.nodes["node_entry"].config["timeout_s"] == 600.0
+    node["timeout_s"] = 7200.001
+    with pytest.raises(BlueprintCompileError) as captured:
+        compile_blueprint(blueprint({"node_entry": node}, limits={"timeout_s": 7200.0}))
+    assert captured.value.code == "BUDGET_INVALID"
 
 
 

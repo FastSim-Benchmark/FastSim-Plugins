@@ -807,7 +807,7 @@ def compile_graph(
     limits = {**_DEFAULT_LIMITS, **supplied}
     for key in ("max_activations", "max_depth", "max_parallel"):
         _integer(limits[key], f"$.limits.{key}", cast(int, _DEFAULT_LIMITS[key]))
-    limits["timeout_s"] = _seconds(limits["timeout_s"], "$.limits.timeout_s")
+    limits["timeout_s"] = _seconds(limits["timeout_s"], "$.limits.timeout_s", maximum=86_400.0)
     root["limits"] = limits
     definitions = _mapping(root.get("subgraphs", {}), "$.subgraphs")
     if len(definitions) > 128:

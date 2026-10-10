@@ -8,6 +8,7 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from fastsim.api.geometry import SceneGeometryError
 
 from fastsim_plugin_mission.navigation_scale import NavigationEntityScales
 from fastsim_plugin_mission.task.unisolver.backends.curobo import capture as capture_module
@@ -70,6 +71,18 @@ def _entries(planning):
 
 def _read(planning, resolver, cache):
     return asyncio.run(capture_module._resource_meshes(planning, resolver, _entries(planning), None, cache))
+
+
+@pytest.mark.parametrize("code", ["PLANNING_INPUT_STALE", "RESOURCE_LEASE_REVOKED"])
+def test_public_resource_error_preserves_code_and_message(monkeypatch, code):
+    planning, _ref, resolver = _fixture()
+
+    async def fail(*args, **kwargs):
+        raise SceneGeometryError(code, "exact resource failure")
+
+    monkeypatch.setattr(resolver, "resolve_many", fail)
+    with pytest.raises(capture_module.CuroboCaptureError, match=f"{code}: exact resource failure"):
+        _read(planning, resolver, None)
 
 
 def test_warm_projection_reuses_only_local_meshes_and_keeps_live_pose_and_attachment(tmp_path, monkeypatch):

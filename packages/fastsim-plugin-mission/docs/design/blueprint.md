@@ -210,6 +210,12 @@ physical tick. Reports and execution success remain independent.
 Inputs, exported outputs and scalar parameter bindings are typed. A branch cannot
 read another concurrently running branch's partial outputs. The compiler validates
 reachability, ownership, data availability, lifecycle dependencies and budgets.
+The total task `limits.timeout_s` defaults to 3600 wall-clock seconds and may be
+explicitly configured up to 86400 seconds. Explicit node deadlines cannot exceed
+the configured total budget and are bounded by the remaining mission time.
+Motion and settling deadlines remain independent; their sequential costs must fit
+inside the configured total task budget.
+
 The runtime enforces deadlines, activation/depth limits, physical resource locks,
 step/pause/cancel semantics and draining. Unknown physical settlement prevents any
 further dispatch, including failure recovery.
