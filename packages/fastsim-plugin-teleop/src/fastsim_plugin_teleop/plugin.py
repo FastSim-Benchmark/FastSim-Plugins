@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import math
 import threading
 import time
@@ -50,6 +51,7 @@ from .discovery import load_driver_factory, load_mapping_factory
 
 _TASK_CANCEL_GRACE_S = 0.05
 _TERMINAL_INPUT_FAULTS = frozenset({"driver_failed", "driver_read_unresponsive"})
+_LOGGER = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
@@ -108,6 +110,11 @@ class _InputFault:
 class _ReceivedFrame:
     frame: DeviceFrame
     host_received_monotonic_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class _DriverReadTimeout:
+    error: TimeoutError
 
 
 class _DriverReadUnresponsive(RuntimeError):
@@ -528,6 +535,18 @@ class TeleopPlugin:
                 self._transition(TeleopSafetyState.DISARMED, "neutral_observed", frame)
             else:
                 self._rejected_frames += 1
+                if self._rejected_frames % 128 == 0 and _LOGGER.isEnabledFor(logging.DEBUG):
+                    _LOGGER.debug(
+                        "teleop wait_neutral rejected=%s deadman=%s max_abs_axis=%s axis_units=raw "
+                        "epsilon=%s seq=%s device=%s epoch=%s",
+                        self._rejected_frames,
+                        deadman,
+                        max((abs(value) for value in frame.axes.values()), default=0.0),
+                        self._config.neutral_epsilon,
+                        frame.sequence,
+                        frame.device_id,
+                        frame.connection_epoch,
+                    )
             return
         if self._safety is TeleopSafetyState.DISARMED:
             if not deadman:
@@ -666,6 +685,15 @@ class TeleopPlugin:
         if previous is state and self._transitions and self._transitions[-1].reason == reason:
             return
         self._safety = state
+        _LOGGER.debug(
+            "teleop transition previous=%s state=%s reason=%s seq=%s device=%s epoch=%s",
+            previous.value,
+            state.value,
+            reason,
+            self._last_sequence if frame is None else frame.sequence,
+            self._device_id if frame is None else frame.device_id,
+            self._connection_epoch if frame is None else frame.connection_epoch,
+        )
         self._transitions.append(
             SafetyTransition(
                 monotonic_ns=time.monotonic_ns(),
@@ -821,8 +849,18 @@ class TeleopPlugin:
     async def _read_driver_frame(self, driver: TeleopDeviceDriver) -> DeviceFrame:
         timeout_s = self._config.watchdog_s
         outer_grace_s = min(0.05, max(0.005, timeout_s * 0.25))
+
+        async def read_result() -> DeviceFrame | _DriverReadTimeout:
+            try:
+                return await driver.read_frame(timeout_s)
+            except TimeoutError as error:
+                # Expected absence of input is a normal child-task result. The
+                # parent reader owns watchdog handling; task supervisors must
+                # not observe this deadline as a failed background operation.
+                return _DriverReadTimeout(error)
+
         task = self._create_owned_task(
-            driver.read_frame(timeout_s),
+            read_result(),
             name=f"fastsim-teleop-driver-read:{self._binding.instance}",
         )
         try:
@@ -831,7 +869,10 @@ class TeleopPlugin:
             await self._settle_cancelled_task(task, timeout_s=_TASK_CANCEL_GRACE_S)
             raise
         if task in done:
-            return task.result()
+            result = task.result()
+            if isinstance(result, _DriverReadTimeout):
+                raise result.error
+            return result
         if not await self._settle_cancelled_task(task, timeout_s=_TASK_CANCEL_GRACE_S):
             raise _DriverReadUnresponsive("Teleop Driver ignored read timeout and cancellation")
         raise TimeoutError("Teleop Driver exceeded its Host-owned read deadline")

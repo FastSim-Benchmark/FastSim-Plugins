@@ -745,9 +745,17 @@ def test_release_first_keeps_spatial_waiting_task_and_rejects_unreachable_entry(
 
     session.step = capture
     try:
-        command = execution.step(replace(observed, obstacles=(panel, handle)))
+        observed = replace(observed, obstacles=(panel, handle))
+        command = execution.step(observed)
+        # Geometry first requests a physical hold. Full numerical rejection is
+        # deferred until fresh captures establish the held stillness window.
+        assert command.phase == "settle"
+        from tests.task.test_serial_handoff import finish_held_preflight
+
+        observed = finish_held_preflight(execution.handoff, observed)
+        command = execution.step(replace(observed, timestamp=observed.timestamp+backend.config.dt))
         # The geometric gap is open, but this helper has no vertical DOF.
-        # Keep grasping; the final live problem retains a spatial waiting task
+        # Resume grasping; the final live problem retains a spatial waiting task
         # instead of freezing its arm coordinates to a moving carrier.
         assert command.phase == "pull"
         assert set(problems[-1].frame_targets) == {"right", "left"}

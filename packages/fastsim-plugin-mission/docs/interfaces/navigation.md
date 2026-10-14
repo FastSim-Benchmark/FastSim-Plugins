@@ -23,16 +23,21 @@ attachment state, and resource leases. Authors do not provide a floor height,
 costmap, footprint, obstacle list, collision IDs, debug path, or
 handoff/revalidation policy.
 
-That raw public `C0` view is the sole authority used to build the navigation
-world, call Hybrid A*, time-parameterize the result, and write the attempt PNG.
+That raw public `C0` view is the sole authority for observed geometry and poses.
+Mission also freezes the Task's explicit cuRobo payload selections for the attempt;
+these selections determine which observed objects are intended to move with the
+robot, including objects carried by contact without a physical attachment.
+The derived world is used to call Hybrid A*, time-parameterize the result, and write the attempt PNG.
 The `C0` resource lease stays alive through computation and handoff. Revalidation
 uses that same lease and the immutable view, derived world, plan, and verified
 payload cache.
 
 The adapter selects actual `collision` entries through their bidirectional
-collision filters. It removes the target robot and transitively
-attached payload entities from the obstacle set. Mission derives a world-Z
-query interval from the complete target robot plus attached-payload
+collision filters. It removes the target robot, transitively physically attached
+payload entities, and validated Task-selected logical payloads from the obstacle
+set. Logical payload geometry uses the actual poses from the same capture and
+is included once when physical and logical selections overlap. Mission derives a world-Z
+query interval from the complete target robot plus moving-payload
 `COLLISION` assembly after captured poses, rotations, and scales are applied.
 The lower boundary is the moving minimum raised by a fixed 0.1 mm contact
 epsilon, so a supporting floor that only touches the robot is omitted. The
@@ -84,7 +89,7 @@ to avoid full upstream pose publication, but that selective feeder is not the
 current runtime path. A future deformable payload must use a separately
 revisioned shape-update contract; it must not be treated as a rigid pose delta.
 
-The robot's actual colliders and all attached payload colliders are projected
+The robot's actual colliders and all physical or Task-selected logical payload colliders are projected
 without obstacle-height clipping and transformed by the inverse captured base SE(2) pose
 into a conservative robot-local `MultiPolygonFootprint`. The obstacle polygons
 are rasterized at the fixed Mission resolution into a bounded world-frame map
@@ -124,15 +129,32 @@ and one-shot `PlanningSubmissionHandle`. Mission checks the measured base positi
 and wrapped heading against the solver start (1e-6 m/rad tolerance), preserves all
 solver path geometry, and only lifts yaw to the current raw joint winding.
 
-Mission does not re-anchor the first pose or repeat full-path collision checking,
-mesh rasterization, or focused delta-map validation after the final seal. The
-solver's collision guarantee remains tied to its unchanged planning dependencies.
+Before control submission, Mission also checks the attempt's Task logical payload
+selection and the observed object-to-anchor relation against the fresh capture.
+A changed selection, missing or ambiguous object/link, incompatible frame, or
+relative pose drift beyond 1 mm or 1 mrad rejects the handoff. These fixed
+Mission limits apply to the complete 3D relation, including roll and pitch.
+Retry and restore invalidate the corresponding logical view. This Task check
+supplements the public planning seal; it does not relax Core freshness checks or
+write synthetic physical attachment facts into the captured scene.
+
+A logical payload selection records planning intent. It does not create a rigid
+constraint or certify successful physical gripping, retention, or release. Those
+outcomes still require contact simulation and task evaluation. Unselected free
+objects remain obstacles.
+
+Mission does not re-anchor the first pose. For a contact-carried logical payload,
+the Task revalidation also checks the derived moving geometry against the planned
+footprint envelope and validates the original path against fresh observed
+obstacles. It never replaces the public planning seal. The physical-only and
+empty-payload paths retain their seal-only handoff. The solver's collision
+guarantee remains tied to its unchanged planning dependencies.
 Dependency changes or start drift trigger a bounded whole-plan rebuild; only an
 officially unexecuted freshness rejection retries sealing the same plan. Other
 capture, solver, authority, or control failures fail closed. All leases close on
 success, failure, or cancellation. Planning, debug generation, retries, and
 controller settlement share one end-to-end `motion_timeout_s`. Existing timing
-events retain `focused_revalidation_ms=0` for this path.
+events retain `focused_revalidation_ms=0` for the physical-only and empty-payload paths.
 
 After an authority-admitted navigation Chunk reaches a non-success terminal
 status, Mission publishes `mission.navigation.control.failed` before propagating

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from typing import Any
+
+_POSE_VALIDATION_CACHE_LIMIT = 512
 
 
 class RobotObstacleWindow:
@@ -12,19 +15,40 @@ class RobotObstacleWindow:
     Each complete robot AABB is expanded by ``margin``. Intersection with any
     complete obstacle AABB admits that original obstacle, regardless of its
     origin or contact permissions. Halfspaces use their occupied side directly.
-    Local shape bounds are cached; current body and obstacle poses are not.
+    Local shape bounds and exact successful public pose checks are cached;
+    current body and obstacle placements are always recomputed.
     This instantaneous filter does not certify a future path or replace meshes.
     """
 
     def __init__(self) -> None:
         self._bounds: dict[int, tuple[Any, Any, Any]] = {}
+        self._valid_poses: OrderedDict[tuple[int, bytes], Any] = OrderedDict()
+
+    def _valid_pose(self, pose: Any) -> bool:
+        """Memoize only exact SE3 values accepted by the public pose validator."""
+        import pinocchio as pin
+        from fastsim_wholebody_qp.model import valid_pose
+
+        if type(pose) is not pin.SE3:
+            return bool(valid_pose(pose))
+        key = (id(valid_pose), pose.homogeneous.tobytes())
+        if key in self._valid_poses:
+            self._valid_poses.move_to_end(key)
+            return True
+        if not valid_pose(pose):
+            return False
+        # Retain the function itself so its identity cannot be reused while a
+        # result remains cached. A replaced public validator always misses.
+        self._valid_poses[key] = valid_pose
+        if len(self._valid_poses) > _POSE_VALIDATION_CACHE_LIMIT:
+            self._valid_poses.popitem(last=False)
+        return True
 
     def _world_bounds(self, shape: Any, pose: Any) -> tuple[Any, Any]:
         import coal
         import numpy as np
-        from fastsim_wholebody_qp.model import valid_pose
 
-        if not valid_pose(pose):
+        if not self._valid_pose(pose):
             raise ValueError("robot obstacle window requires finite rigid geometry poses")
         if isinstance(shape, coal.Halfspace):
             raise ValueError("robot collision geometry must have finite bounds")
@@ -117,3 +141,4 @@ class RobotObstacleWindow:
 
     def close(self) -> None:
         self._bounds.clear()
+        self._valid_poses.clear()

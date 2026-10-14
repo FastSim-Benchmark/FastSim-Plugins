@@ -58,6 +58,14 @@ the session; `fastsim_plugin_mission.task.unisolver` receives only pushed immuta
   selects only its solver profile beyond operation/object and gets its native
   link from solver configuration. Their authored Action order controls timing,
   and their states may intentionally differ.
+- In the FastSim adapter, a live `from_object` to `to_link` transform keeps the
+  physical captured-relation path when present. Without a physical relation, an
+  explicit matching Task cuRobo payload selection allows the adapter to derive
+  the actual object-to-TCP relation from the same capture. Object, robot, anchor,
+  frame and observation identities must match; missing or ambiguous relations
+  fail closed. Static grasp alternatives are not substituted for the observed
+  relation. Planned arm and navigation handoffs also check the selected logical
+  payload and its observed relative pose before submitting control.
 - Retry and snapshot policy belongs to the Task. A retryable Simulator failure
   restores the pre-Action snapshot and Task-observed attachment selection, then
   reruns from the first Motion.

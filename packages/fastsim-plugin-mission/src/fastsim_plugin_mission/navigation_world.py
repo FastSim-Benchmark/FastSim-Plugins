@@ -98,6 +98,9 @@ _FOOTPRINT_MOTION_MARGIN_M = 0.005
 # rebuild before control admission.
 _ATTACHMENT_TRANSLATION_TOLERANCE_M = 1.0e-5
 _ATTACHMENT_ROTATION_TOLERANCE_RAD = 1.0e-5
+_LOGICAL_PAYLOAD_TRANSLATION_TOLERANCE_M = 1.0e-3
+_LOGICAL_PAYLOAD_ROTATION_TOLERANCE_RAD = 1.0e-3
+_MAX_LOGICAL_PAYLOAD_SELECTIONS = 256
 
 _Point2 = tuple[float, float]
 _Point3 = tuple[float, float, float]
@@ -278,10 +281,50 @@ class NavigationWorldProvenance:
 
 
 @dataclass(frozen=True, slots=True)
+class NavigationLogicalPayload:
+    """Task-private intent identity, never a native physical attachment record."""
+
+    robot_entity_id: str
+    object_entity_id: str
+    anchor_link_id: str
+    solver_profile: str
+    selection_token: object = field(repr=False)
+
+    def __post_init__(self) -> None:
+        for name in ("robot_entity_id", "object_entity_id", "anchor_link_id", "solver_profile"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip():
+                raise ValueError(f"logical navigation payload {name} must be non-empty")
+        if (self.object_entity_id == self.robot_entity_id or self.selection_token is None
+                or type(self.selection_token) in (str, bytes, int, float, bool, tuple, frozenset)):
+            raise ValueError("logical payload requires a separate object and a retained selection identity")
+
+    def __eq__(self, other: object) -> bool:
+        return type(other) is NavigationLogicalPayload and (
+            self.robot_entity_id, self.object_entity_id, self.anchor_link_id, self.solver_profile
+        ) == (
+            other.robot_entity_id, other.object_entity_id, other.anchor_link_id, other.solver_profile
+        ) and self.selection_token is other.selection_token
+
+    def __hash__(self) -> int:
+        return hash((self.robot_entity_id, self.object_entity_id, self.anchor_link_id,
+                     self.solver_profile, id(self.selection_token)))
+
+
+@dataclass(frozen=True, slots=True)
+class _NavigationLogicalWitness:
+    object_entity_id: str
+    anchor_link_id: str
+    anchor_T_object: Pose
+
+
+@dataclass(frozen=True, slots=True)
 class NavigationWorld:
     costmap: NavigationCostmap
     footprint: MultiPolygonFootprint
     provenance: NavigationWorldProvenance
+    logical_payloads: tuple[NavigationLogicalPayload, ...] = field(default=(), repr=False)
+    logical_witnesses: tuple[_NavigationLogicalWitness, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1573,6 +1616,8 @@ def _payload_entities(
     planning: PlanningCaptureView,
     robot_entity_id: str,
     collision_entries: tuple[GeometryCatalogEntry, ...],
+    *,
+    seed_entity_ids: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     transforms = planning.geometry_transforms
     assert transforms is not None
@@ -1580,7 +1625,7 @@ def _payload_entities(
     collision_ids_by_entity: dict[str, set[str]] = {}
     for entry in collision_entries:
         collision_ids_by_entity.setdefault(entry.entity_id, set()).add(entry.geometry_id)
-    selected = {robot_entity_id}
+    selected = {robot_entity_id, *seed_entity_ids}
     changed = True
     while changed:
         changed = False
@@ -1616,6 +1661,126 @@ def _payload_entities(
             changed = True
     selected.remove(robot_entity_id)
     return tuple(sorted(selected, key=str.encode))
+
+
+def _canonical_logical_payloads(
+    payloads: tuple[NavigationLogicalPayload, ...],
+) -> tuple[NavigationLogicalPayload, ...]:
+    if (type(payloads) is not tuple or len(payloads) > _MAX_LOGICAL_PAYLOAD_SELECTIONS
+            or any(type(payload) is not NavigationLogicalPayload for payload in payloads)):
+        raise _error(NavigationWorldErrorCode.INVALID_INPUT, "logical payload selectors must be a bounded exact tuple")
+    result = tuple(sorted(payloads, key=lambda item: (
+        item.object_entity_id, item.anchor_link_id, item.solver_profile, item.robot_entity_id
+    )))
+    profiles: set[tuple[str, str]] = set()
+    anchors: dict[str, tuple[str, str]] = {}
+    for payload in result:
+        profile = payload.robot_entity_id, payload.solver_profile
+        anchor = payload.robot_entity_id, payload.anchor_link_id
+        if profile in profiles or (payload.object_entity_id in anchors and anchors[payload.object_entity_id] != anchor):
+            raise _error(
+                NavigationWorldErrorCode.INVALID_INPUT, "logical payload selectors conflict in profile or anchor"
+            )
+        profiles.add(profile)
+        anchors[payload.object_entity_id] = anchor
+    return result
+
+
+def _logical_payload_witnesses(
+    planning: PlanningCaptureView,
+    robot_entity_id: str,
+    collision_entries: tuple[GeometryCatalogEntry, ...],
+    payloads: tuple[NavigationLogicalPayload, ...],
+) -> tuple[_NavigationLogicalWitness, ...]:
+    if not payloads:
+        return ()
+    try:
+        groups = (
+            (planning.scene_catalog.links, "link_id"),
+            (planning.scene_catalog.entities, "entity_id"),
+            (planning.scene_state.link_states, "link_id"),
+            (planning.scene_state.entity_states, "entity_id"),
+        )
+        if any(type(values) is not tuple or len({getattr(item, key) for item in values}) != len(values)
+               for values, key in groups):
+            raise _error(NavigationWorldErrorCode.CAPTURE_MISMATCH,
+                         "logical payload catalog and observations require unique immutable entity/link IDs")
+        links = {item.link_id: item for item in planning.scene_catalog.links}
+        entities = {item.entity_id: item for item in planning.scene_catalog.entities}
+        link_states = {item.link_id: item for item in planning.scene_state.link_states}
+        entity_states = {item.entity_id: item for item in planning.scene_state.entity_states}
+    except (AttributeError, TypeError) as error:
+        raise _error(
+            NavigationWorldErrorCode.CAPTURE_INCOMPLETE,
+            "logical payload requires actual scoped entity/link observations",
+        ) from error
+    transforms = planning.geometry_transforms
+    assert transforms is not None
+    physical_ids = frozenset((robot_entity_id, *_payload_entities(planning, robot_entity_id, collision_entries)))
+    collision_by_entity: dict[str, list[GeometryCatalogEntry]] = {}
+    for entry in collision_entries:
+        collision_by_entity.setdefault(entry.entity_id, []).append(entry)
+    result: dict[str, _NavigationLogicalWitness] = {}
+    for payload in payloads:
+        owner = links.get(payload.anchor_link_id)
+        entity = entities.get(payload.object_entity_id)
+        anchor_state = link_states.get(payload.anchor_link_id)
+        object_state = entity_states.get(payload.object_entity_id)
+        owned_geometry = collision_by_entity.get(payload.object_entity_id, [])
+        if (payload.robot_entity_id != robot_entity_id or owner is None or owner.entity_id != robot_entity_id
+                or entity is None or not entity.enabled or anchor_state is None or object_state is None):
+            raise _error(
+                NavigationWorldErrorCode.CAPTURE_INCOMPLETE,
+                "logical payload owner or actual pose is absent from the capture", entity_id=payload.object_entity_id,
+            )
+        if not owned_geometry or not {entry.geometry_id for entry in owned_geometry}.issubset(set(entity.geometry_ids)):
+            raise _error(
+                NavigationWorldErrorCode.PAYLOAD_GEOMETRY_MISSING,
+                "logical payload collision geometry is missing or misowned", entity_id=payload.object_entity_id,
+            )
+        if any(record.child_entity_id == payload.object_entity_id and record.parent_entity_id not in physical_ids
+               for record in transforms.attachments):
+            raise _error(
+                NavigationWorldErrorCode.CAPTURE_MISMATCH,
+                "logical payload is physically owned by another moving assembly", entity_id=payload.object_entity_id,
+            )
+        anchor_pose, object_pose = anchor_state.pose, object_state.pose
+        if (type(anchor_pose) is not Pose or type(object_pose) is not Pose
+                or anchor_pose.frame_id != transforms.world_frame_id
+                or object_pose.frame_id != transforms.world_frame_id):
+            raise _error(
+                NavigationWorldErrorCode.CAPTURE_MISMATCH,
+                "logical payload actual poses must use the captured world frame", entity_id=payload.object_entity_id,
+            )
+        inverse = (-anchor_pose.quat_xyzw[0], -anchor_pose.quat_xyzw[1],
+                   -anchor_pose.quat_xyzw[2], anchor_pose.quat_xyzw[3])
+        delta = cast(_Point3, tuple(object_pose.xyz_m[index] - anchor_pose.xyz_m[index] for index in range(3)))
+        relative = Pose(owner.frame_id, _quaternion_rotate(inverse, delta),
+                        _quaternion_multiply(inverse, object_pose.quat_xyzw))
+        result[payload.object_entity_id] = _NavigationLogicalWitness(
+            payload.object_entity_id, payload.anchor_link_id, relative
+        )
+    return tuple(result[key] for key in sorted(result))
+
+
+def _logical_witnesses_equivalent(
+    before: tuple[_NavigationLogicalWitness, ...], after: tuple[_NavigationLogicalWitness, ...],
+) -> bool:
+    if len(before) != len(after):
+        return False
+    for old, new in zip(before, after, strict=True):
+        if (old.object_entity_id, old.anchor_link_id, old.anchor_T_object.frame_id) != (
+            new.object_entity_id, new.anchor_link_id, new.anchor_T_object.frame_id
+        ):
+            return False
+        a, b = old.anchor_T_object, new.anchor_T_object
+        translation = math.dist(a.xyz_m, b.xyz_m)
+        dot = min(1.0, abs(sum(left * right for left, right in zip(a.quat_xyzw, b.quat_xyzw, strict=True))))
+        angle = 2.0 * math.acos(dot)
+        if (translation > _LOGICAL_PAYLOAD_TRANSLATION_TOLERANCE_M
+                or angle > _LOGICAL_PAYLOAD_ROTATION_TOLERANCE_RAD):
+            return False
+    return True
 
 
 def _entries_interact(left: GeometryCatalogEntry, right: GeometryCatalogEntry) -> bool:
@@ -2510,6 +2675,7 @@ def _revalidation_geometry_partition(
     robot_entity_id: str,
     window: _MapWindow,
     resource_metadata: _ResourceMetadata,
+    logical_payloads: tuple[NavigationLogicalPayload, ...] = (),
 ) -> tuple[
     tuple[str, ...],
     tuple[GeometryCatalogEntry, ...],
@@ -2519,7 +2685,11 @@ def _revalidation_geometry_partition(
 ]:
     collision_entries = tuple(entry for entry in entries if entry.purpose is GeometryPurpose.COLLISION)
     payload_ids = _payload_entities(planning, robot_entity_id, collision_entries)
-    moving_ids = frozenset((robot_entity_id, *payload_ids))
+    moving_payload_ids = _payload_entities(
+        planning, robot_entity_id, collision_entries,
+        seed_entity_ids=tuple(item.object_entity_id for item in logical_payloads),
+    ) if logical_payloads else payload_ids
+    moving_ids = frozenset((robot_entity_id, *moving_payload_ids))
     moving_entries = tuple(entry for entry in collision_entries if entry.entity_id in moving_ids)
     if not any(entry.entity_id == robot_entity_id for entry in moving_entries):
         raise _error(
@@ -2636,6 +2806,7 @@ class NavigationWorldBuilder:
         path: NavigationPath,
         validate_path: _PathValidationCallback,
         resource_timeout_s: float | None = None,
+        logical_payloads: tuple[NavigationLogicalPayload, ...] = (),
     ) -> NavigationWorldRevalidation:
         """Decide whether a planned path remains safe for one fresh capture.
 
@@ -2671,6 +2842,7 @@ class NavigationWorldBuilder:
                 path=path,
                 validate_path=validate_path,
                 resource_timeout_s=timeout,
+                logical_payloads=_canonical_logical_payloads(logical_payloads),
             )
         finally:
             self._busy = False
@@ -2686,6 +2858,7 @@ class NavigationWorldBuilder:
         path: NavigationPath,
         validate_path: _PathValidationCallback,
         resource_timeout_s: float | None,
+        logical_payloads: tuple[NavigationLogicalPayload, ...],
     ) -> NavigationWorldRevalidation:
         """Perform focused C0-to-fresh path safety revalidation.
 
@@ -2891,6 +3064,46 @@ class NavigationWorldBuilder:
                 "navigation goal differs from the planning-time goal",
             )
 
+        if world.logical_payloads != logical_payloads:
+            return _revalidation(
+                NavigationWorldRevalidationDisposition.STALE,
+                NavigationWorldRevalidationCode.ATTACHMENT_CHANGED,
+                "Task logical payload selection, profile, anchor, or retained identity changed after planning",
+            )
+        if not logical_payloads and world.logical_witnesses:
+            return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
+                NavigationWorldRevalidationCode.SOURCE_MISMATCH, "logical witnesses have no Task selector basis")
+        if logical_payloads:
+            clock_fields = ("sim_tick", "sequence", "captured_monotonic_ns", "world_revision", "transform_revision")
+            if any(getattr(fresh_transforms, name) < getattr(planned_transforms, name) for name in clock_fields):
+                return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
+                    NavigationWorldRevalidationCode.SOURCE_MISMATCH,
+                    "logical payload observation regressed after planning")
+            try:
+                planned_witnesses = _logical_payload_witnesses(
+                    planned, provenance.robot_entity_id,
+                    tuple(entry for entry in planned_entries if entry.purpose is GeometryPurpose.COLLISION),
+                    world.logical_payloads,
+                )
+                fresh_witnesses = _logical_payload_witnesses(
+                    fresh, provenance.robot_entity_id,
+                    tuple(entry for entry in fresh_entries if entry.purpose is GeometryPurpose.COLLISION),
+                    logical_payloads,
+                )
+            except (AttributeError, NavigationWorldError) as error:
+                return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
+                    NavigationWorldRevalidationCode.SOURCE_MISMATCH,
+                    f"logical payload observation is incomplete: {error}")
+            if planned_witnesses != world.logical_witnesses:
+                return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
+                    NavigationWorldRevalidationCode.SOURCE_MISMATCH,
+                    "logical payload C0 actual geometry basis differs from its world")
+            if not _logical_witnesses_equivalent(planned_witnesses, fresh_witnesses):
+                return _revalidation(NavigationWorldRevalidationDisposition.REJECTED,
+                    NavigationWorldRevalidationCode.ROBOT_GEOMETRY_CHANGED,
+                    "logical payload actual anchor-relative position or orientation changed; "
+                    "physical holding is unproved")
+
         try:
             (
                 planned_payload_ids,
@@ -2905,6 +3118,7 @@ class NavigationWorldBuilder:
                 robot_entity_id=provenance.robot_entity_id,
                 window=window,
                 resource_metadata=self._resource_metadata,
+                logical_payloads=world.logical_payloads,
             )
             fresh_payload_ids, fresh_moving, fresh_obstacles, _, fresh_envelope = _revalidation_geometry_partition(
                 fresh,
@@ -2913,6 +3127,7 @@ class NavigationWorldBuilder:
                 robot_entity_id=provenance.robot_entity_id,
                 window=window,
                 resource_metadata=self._resource_metadata,
+                logical_payloads=logical_payloads,
             )
         except NavigationWorldError as error:
             return _revalidation(
@@ -2964,7 +3179,7 @@ class NavigationWorldBuilder:
                 "target robot attachment closure changed after navigation planning",
                 entity_id=provenance.robot_entity_id,
             )
-        moving_entity_ids = frozenset((provenance.robot_entity_id, *planned_payload_ids))
+        moving_entity_ids = frozenset(entry.entity_id for entry in planned_moving)
         if not _attachment_metadata_equivalent(
             _relevant_attachments(planned, moving_entity_ids),
             _relevant_attachments(fresh, moving_entity_ids),
@@ -3157,6 +3372,7 @@ class NavigationWorldBuilder:
         resource_timeout_s: float | None = None,
         progress: _ProgressCallback | None = None,
         goal_worlds: tuple[WorldSE2, ...] = (),
+        logical_payloads: tuple[NavigationLogicalPayload, ...] = (),
     ) -> NavigationWorld:
         if self._busy:
             raise _error(NavigationWorldErrorCode.BUILD_BUSY, "navigation world builder is already in use")
@@ -3195,6 +3411,7 @@ class NavigationWorldBuilder:
                 context_revision=context_revision,
                 resource_timeout_s=timeout,
                 progress=progress,
+                logical_payloads=_canonical_logical_payloads(logical_payloads),
             )
         finally:
             self._busy = False
@@ -3213,6 +3430,7 @@ class NavigationWorldBuilder:
         resource_timeout_s: float | None,
         progress: _ProgressCallback | None,
         goal_worlds: tuple[WorldSE2, ...],
+        logical_payloads: tuple[NavigationLogicalPayload, ...],
     ) -> NavigationWorld:
         catalog_entries, captured_world_poses = _validate_capture(capture, planning)
         entries, world_poses = _effective_geometry_projection(
@@ -3223,7 +3441,12 @@ class NavigationWorldBuilder:
         )
         collision_entries = tuple(entry for entry in entries if entry.purpose is GeometryPurpose.COLLISION)
         payload_ids = _payload_entities(planning, robot_entity_id, collision_entries)
-        moving_ids = frozenset((robot_entity_id, *payload_ids))
+        logical_witnesses = _logical_payload_witnesses(planning, robot_entity_id, collision_entries, logical_payloads)
+        moving_payload_ids = _payload_entities(
+            planning, robot_entity_id, collision_entries,
+            seed_entity_ids=tuple(item.object_entity_id for item in logical_payloads),
+        ) if logical_payloads else payload_ids
+        moving_ids = frozenset((robot_entity_id, *moving_payload_ids))
         moving_entries = tuple(entry for entry in collision_entries if entry.entity_id in moving_ids)
         robot_entries = tuple(entry for entry in moving_entries if entry.entity_id == robot_entity_id)
         if not robot_entries:
@@ -3511,7 +3734,7 @@ class NavigationWorldBuilder:
             environment_index=planning.publication.environment_index,
         )
         _report_progress(progress, "raster_polygons", raster_budget.polygons, self._projection_budget.max_polygons)
-        return NavigationWorld(costmap, footprint, provenance)
+        return NavigationWorld(costmap, footprint, provenance, logical_payloads, logical_witnesses)
 
 
 __all__ = (

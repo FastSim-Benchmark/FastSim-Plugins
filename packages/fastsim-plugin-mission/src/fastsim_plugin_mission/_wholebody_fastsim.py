@@ -81,6 +81,7 @@ class WholeBodyCapture:
         self.shapes: dict[str, tuple[tuple[str, Any, Any], ...]] = {}
         self.identity: tuple[str, int, str] | None = None
         self.root: Any = None
+        self.swept_obstacle_names: tuple[str, ...] = ()
         self._planar_joints: tuple[str, ...] = ()
         self._planar_mapping: PlanarMapping | None = None
         self._obstacle_window = BaseObstacleWindow()
@@ -445,11 +446,33 @@ class WholeBodyCapture:
              if item.entity_id == self.door_entity and item.link_id == joint.child_link_id],
             "door hinge child link",
         )
+        swept_links = {joint.child_link_id}
+        while True:
+            extended = swept_links | {item.child_link_id for item in door_art.joints
+                                      if item.joint_type == "fixed" and item.parent_link_id in swept_links}
+            if extended == swept_links:
+                break
+            swept_links = extended
         transforms = view.geometry_transforms
         if transforms is None or self.entries is None:
             raise PluginContractError("wholebody geometry was not prepared")
+        if self.motion.handoff is not None and self.motion.handoff.order == "release_then_enter":
+            descendants = set(swept_links)
+            while True:
+                extended = descendants | {item.child_link_id for item in door_art.joints
+                                          if item.parent_link_id in descendants}
+                if extended == descendants:
+                    break
+                descendants = extended
+            if any(entry.entity_id == self.door_entity and entry.link_id in descendants - swept_links
+                   for entry in self.entries):
+                raise PluginContractError(
+                    "serial door parking requires collision geometry rigidly attached to the selected door; "
+                    "a movable descendant has no admitted future path"
+                )
         geometry_poses = {item.geometry_id: item.world_pose for item in transforms.transforms}
         obstacles: list[Any] = []
+        swept_names: list[str] = []
         model_from_world = root.inverse()
         entity_states = {item.entity_id: item for item in view.scene_state.entity_states}
         full_scene = ((self.motion.handoff is not None and self.motion.handoff.order == "release_then_enter")
@@ -475,13 +498,17 @@ class WholeBodyCapture:
                 if entry.geometry_id == self.motion.contact.geometry
                 else self.config.allowed_static_contacts.get(entry.geometry_id, ())
             )
-            obstacles.extend(self._obstacle_parts(
+            parts = self._obstacle_parts(
                 entry, world_pose, model_from_world, linear, angular, frozenset(allowed),
                 None if full_scene or entry.geometry_id in {
                     self.motion.contact.geometry,
                     None if self.motion.handoff is None else self.motion.handoff.push_geometry,
                 } else filter_center,
-            ))
+            )
+            obstacles.extend(parts)
+            if entry.entity_id == self.door_entity and entry.link_id in swept_links:
+                swept_names.extend(item.name for item in parts)
+        self.swept_obstacle_names = tuple(swept_names)
         return WholeBodyState(
             positions,
             view.observation_ref.sim_time_s,

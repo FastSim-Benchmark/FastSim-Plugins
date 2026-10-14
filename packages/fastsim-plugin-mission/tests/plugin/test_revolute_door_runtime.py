@@ -94,7 +94,12 @@ def test_wholebody_recaptures_before_solving_and_closes_each_attempt(monkeypatch
     (outcome, mode) for outcome in ("complete", "reject", "budget", "stale-start")
     for mode in ("single", "secondary", "handoff")
 ] + [("incremental-release", "handoff"), ("release-clear-hold", "handoff"),
-     ("preflight-revalidate", "handoff")])
+     ("release-unload-hold", "handoff"),
+     ("release-unload-overlap", "handoff"),
+     ("preflight-revalidate", "handoff"),
+     ("preflight-failed", "handoff"),
+     ("preflight-publication-failed", "handoff"),
+     ("policy-failed", "handoff")])
 @pytest.mark.parametrize("with_reference", [False, True])
 def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     monkeypatch, tmp_path, outcome, mode, with_reference,
@@ -102,14 +107,51 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     secondary, handoff = mode != "single", mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
-        clear_hold = outcome == "release-clear-hold"
+        body_overlap = outcome == "release-unload-overlap"
+        unload_hold = outcome in {"release-unload-hold", "release-unload-overlap"}
+        clear_hold = outcome == "release-clear-hold" or unload_hold
         incremental = outcome == "incremental-release" or clear_hold
         preflight = outcome == "preflight-revalidate"
-        plugin._motion_timeout_s = 0.6 if clear_hold else 0.3 if incremental or preflight else 0.1
+        failed_policy = outcome == "policy-failed"
+        failed_preflight = outcome in {"preflight-failed", "preflight-publication-failed"} or failed_policy
+        if body_overlap:
+            # A larger body transport can cover the jaw too. It cannot rely
+            # on another resource retaining a reference across body writes.
+            target.joint_ids += ("grip",)
+            target.positions += (0.,)
+            target.position_units += ("m",)
+        plugin._motion_timeout_s = (
+            0.8 if unload_hold else 0.6 if clear_hold else 0.3 if incremental or preflight else 0.1
+        )
         observed = []
         preflight_seals = []
         background_failures = []
+        task_authority = SimpleNamespace(revoked=False)
+        failed_publications = []
+        failed_context_publications = []
+        preflight_error = RuntimeError("serial handoff gradual release stalled" if failed_policy else
+                                      "serial release preload exit rejected: cartesian_cartesian_ik_rejected")
         retained_worker = plugin._run_retained_thread
+        original_publish = plugin._publish
+
+        def publish(topic, payload):
+            if failed_preflight and topic == "mission.revolute_door.preflight":
+                if task_authority.revoked:
+                    raise RuntimeError("event authority revoked by a retained worker failure")
+                assert not lease.closed and not lease.revalidation.closed
+                assert not plugin._session.submissions
+                assert not background_failures
+                failed_publications.append(payload)
+                if outcome == "preflight-publication-failed":
+                    raise RuntimeError("injected preflight evidence publication failure")
+            elif failed_preflight and topic == "mission.revolute_door.preflight.context":
+                assert failed_publications and not task_authority.revoked
+                assert not lease.closed and not lease.revalidation.closed
+                assert not plugin._session.submissions and not background_failures
+                failed_context_publications.append(payload)
+            return original_publish(topic, payload)
+
+        plugin._publish = publish
 
         async def observe_retained_worker(label, function, *args, **kwargs):
             def monitored_call():
@@ -119,6 +161,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                     # Retained-task supervision sees failures at this boundary,
                     # before an outer await/catch can classify them as control flow.
                     background_failures.append((label, error))
+                    task_authority.revoked = True
                     raise
 
             return await retained_worker(label, monitored_call, **kwargs)
@@ -140,6 +183,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
 
         class Capture:
             robot = None
+            swept_obstacle_names = frozenset(("panel",))
             def begin_motion(self, motion, planar_joints):
                 assert not planar_joints
 
@@ -179,7 +223,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                     ),))
                 positions = dict(zip(target.joint_ids, target.positions, strict=True))
                 if clear_hold:
-                    positions["grip"] = (0., .0002, .0002, .00055, .0006, .0006)[len(observed)-1]
+                    apertures = ((0., .0002, .00015, .0001, .00055, .00050, .00045, .00045)
+                                 if unload_hold else (0., .0002, .0002, .00055, .0006, .0006))
+                    positions["grip"] = apertures[len(observed)-1]
                 return WholeBodyState(positions, 0, 0, None, None, None, None, ())
 
         class Execution:
@@ -187,10 +233,19 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             closed = False
             def __init__(self):
                 self.diagnostics = {}
-                self.handoff = SimpleNamespace(release_targets={}, primary_cleared=False)
+                self._failed_preflight_diagnostics = None
+                self.serial_handoff = clear_hold or preflight or failed_preflight
+                self.handoff = SimpleNamespace(release_targets={}, primary_cleared=False,
+                                               release_unloading=False, release_clearance_opening=False,
+                                               door_stationary=True)
+
+            def _enable_entry_command_transactions(self):
+                pass
 
             def step(self, state):
                 self.steps += 1
+                if self.serial_handoff:
+                    assert self.handoff.swept_obstacle_names == frozenset(("panel",))
                 if secondary and self.steps == 1:
                     expected = (1, 0.3, 0) if handoff and len(observed) > 1 else (0.3, 1, 0)
                     assert state.secondary_goals[0].position == pytest.approx(expected)
@@ -200,6 +255,18 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                     assert not state.secondary_goals  # Resolve once at Motion start.
                 if outcome == "reject":
                     raise RuntimeError("wholebody QP rejected: primal infeasible")
+                if failed_preflight:
+                    self.diagnostics = {"sim_time_s": -1., "compound_attempts": [{"status": "old_success"}]}
+                    self._failed_preflight_diagnostics = {
+                        "sim_time_s": state.timestamp,
+                        "serial_policy_failed": True, "preflight_failed": not failed_policy,
+                        "handoff_phase": "release",
+                        "raw_model_positions": dict(state.positions),
+                        "compound_attempts": ([] if failed_policy else [{"stage": "body_exit", "candidate_index": 3,
+                                                                       "status": "cartesian_ik_rejected",
+                                                                       "sim_time_s": -0.125}]),
+                    }
+                    raise preflight_error
                 if preflight and self.steps == 1:
                     from fastsim_plugin_mission.task.motions.door_execution import DoorRevalidationRequired
 
@@ -213,12 +280,17 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                         # A paused short release window keeps its measured
                         # aperture target; later clearance stops the pending
                         # .0007 opening reference at the actual .00055 aperture.
-                        values = {1: .0005, 2: .0002, 3: .0007}
+                        values = {1: .0005, 4 if unload_hold else 3: .0007}
+                        self.handoff.release_unloading = unload_hold and self.steps in {2, 3, 5}
                         self.handoff.release_targets = ({"grip": values[self.steps]}
-                                                        if self.steps in values else {})
-                        self.handoff.primary_cleared = self.steps >= 4
-                        return WholeBodyCommand(state.positions, self.steps == 6, 0.8, 0.05, 0.0, 0.4,
-                                                phase="release" if self.steps <= 3 else "withdraw")
+                                                        if self.steps in values else
+                                                        {"grip": state.positions["grip"]}
+                                                        if self.handoff.release_unloading else {})
+                        boundary = 6 if unload_hold else 4
+                        self.handoff.primary_cleared = self.steps >= boundary
+                        return WholeBodyCommand(state.positions, self.steps == (8 if unload_hold else 6),
+                                                0.8, 0.05, 0.0, 0.4,
+                                                phase="release" if self.steps < boundary else "withdraw")
                     self.handoff.release_targets = {"grip": self.steps * .0005} if self.steps <= 2 else {}
                     return WholeBodyCommand(state.positions, self.steps == 4, 0.8, 0.05, 0.0, 0.4,
                                             phase="release" if self.steps <= 2 else "push")
@@ -230,6 +302,10 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
 
             def close(self):
                 self.closed = True
+                if failed_preflight:
+                    for attempt in self._failed_preflight_diagnostics["compound_attempts"]:
+                        attempt["status"] = "closed"
+                    self._failed_preflight_diagnostics["raw_model_positions"].clear()
 
         execution = Execution()
         def start():
@@ -266,14 +342,14 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         monkeypatch.setattr(mission_module, "WholeBodyCapture", Capture)
         from fastsim_plugin_mission.task.motions import door_execution
         def create_execution(*args, **kwargs):
-            expected_reference = {**initial_reference, **({"grip": 0.} if clear_hold else {})}
+            expected_reference = {**initial_reference, **({"grip": 0.} if clear_hold and not body_overlap else {})}
             assert args[-1] == (expected_reference if with_reference else None)
             # Speculative rollout must receive the same per-joint limits that
             # were admitted to the live solver, including lower nonuniform caps.
             assert kwargs["planning_velocity_limits"] == configurations[-1][1].velocity_limits == velocity_limits
             assert kwargs == {"planning_velocity_limits": velocity_limits, "revalidate_after_planning": True,
                               "transfer_limits": ({**construction_limits, "velocity": velocity_limits}
-                                                  if preflight or clear_hold else None),
+                                                  if preflight or clear_hold or failed_preflight else None),
                               "transfer_duration_budget_s": plugin._motion_timeout_s,
                               **({"external_release": True} if incremental else {})}
             return execution
@@ -283,7 +359,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             data["secondary_ee"] = secondary_document()
         if handoff:
             data["handoff"] = {"pull_effector": "right_tip", "push_effector": "left_tip", "push_geometry": "panel"}
-            if preflight or clear_hold:
+            if preflight or clear_hold or failed_preflight:
                 data["handoff"]["order"] = "release_then_enter"
             data["secondary_ee"]["target"]["pose"].update(frame="object_link", object="door", link="panel")
             view = lease.revalidation.validated_at
@@ -293,6 +369,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             ),))
         motion = decode_motion(data, "$.motion")
         release_calls = []
+        release_holds = []
         if incremental:
             from fastsim_plugin_mission.task.motions import JointMotion, MotionKind
 
@@ -305,10 +382,19 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                 # Each increment follows an applied body command and closed
                 # capture; the next increment requires another fresh capture.
                 assert lease.closed and lease.revalidation.closed
-                assert len(observed) == len(release_calls) + 1
+                if unload_hold and not body_overlap:
+                    assert len(observed) == (1, 2, 4, 5)[len(release_calls)]
+                else:
+                    assert len(observed) == len(release_calls) + 1
                 assert len(plugin._session.submissions) == len(observed)
                 assert kwargs["physical_duration_s"] == .1
+                assert kwargs["motion"].completion == ("all_frames_applied" if clear_hold else "controller_done")
                 release_calls.append(dict(kwargs["motion"].joints))
+                release_holds.append(kwargs["physical_hold_joint_ids"])
+                assert callable(kwargs["physical_admission"]) is clear_hold
+                assert kwargs["physical_expected_motion_entities"] == (
+                    (target.entity_id, "doors.door") if clear_hold else ()
+                )
 
             plugin._submit_captured_motion_bounded = release
         candidates = motion.secondary_ee.pose.data if secondary else None
@@ -329,6 +415,77 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                     target=target, motion=motion, ordinal=1, pose_candidates=candidates,
                 )
             assert not plugin._session.submissions
+        elif failed_preflight:
+            expected_failure = "gradual release stalled" if failed_policy else "serial release preload exit rejected"
+            with pytest.raises(RuntimeError, match=expected_failure) as caught:
+                await plugin._submit_revolute_door_bounded(
+                    target=target, motion=motion, ordinal=1, pose_candidates=candidates,
+                )
+            assert caught.value is preflight_error
+            frames = []
+            traceback = caught.value.__traceback__
+            while traceback is not None:
+                frames.append(traceback.tb_frame.f_code.co_name)
+                traceback = traceback.tb_next
+            assert "advance_door" in frames and "step" in frames
+            assert not task_authority.revoked and not background_failures
+            assert execution.steps == len(observed) == 1
+            assert not plugin._session.submissions
+            assert len(failed_publications) == 1
+            evidence = failed_publications[0]
+            view = lease.revalidation.validated_at
+            assert {name: evidence[name] for name in (
+                "capture_id", "run_id", "generation", "plan_digest", "sim_tick",
+            )} == {"capture_id": view.capture_id, "run_id": view.run_id, "generation": view.generation,
+                  "plan_digest": view.plan_digest, "sim_tick": view.publication.sim_tick}
+            assert evidence["next"] == "failed" and evidence["control_steps"] == 0
+            expected_positions = dict(zip(target.joint_ids, target.positions, strict=True))
+            assert evidence["physical_positions"] == expected_positions
+            assert evidence["diagnostics"]["raw_model_positions"] == expected_positions
+            assert evidence["diagnostics"]["sim_time_s"] == 0
+            assert evidence["diagnostics"]["serial_policy_failed"] is True
+            assert evidence["diagnostics"]["preflight_failed"] is (not failed_policy)
+            assert evidence["diagnostics"]["handoff_phase"] == "release"
+            expected_context = ([] if failed_policy else [
+                {"stage": "body_exit", "candidate_index": 3, "status": "cartesian_ik_rejected", "sim_time_s": -0.125},
+            ])
+            assert "compound_attempts" not in evidence["diagnostics"]
+            context = evidence["diagnostics"]["preflight_context"]
+            assert context == {
+                "context_id": f"{view.run_id}:{view.generation}:{view.capture_id}:0",
+                "context_event_count": len(expected_context), "compound_attempts_count": len(expected_context),
+                "entry_route_proposal_present": False, "data_source": "retained_policy_planning_history",
+            }
+            assert evidence["diagnostics"]["capture_to_command_wall_s"] >= 0
+            assert plugin._control_references.positions(
+                view.run_id, view.generation, plugin._session.session_id, target.entity_id,
+            ) == (initial_reference if with_reference else {})
+            recorded = [payload for topic, payload in plugin._events.events
+                        if topic == "mission.revolute_door.preflight"]
+            recorded_context = [payload for topic, payload in plugin._events.events
+                                if topic == "mission.revolute_door.preflight.context"]
+            assert not any(topic == "mission.revolute_door.progress" for topic, _ in plugin._events.events)
+            if outcome == "preflight-publication-failed":
+                assert not recorded
+                assert not recorded_context and not failed_context_publications
+                assert preflight_error.__notes__ == [
+                    "additional Mission door preflight failure evidence error: RuntimeError: "
+                    "injected preflight evidence publication failure",
+                ]
+            else:
+                assert recorded == failed_publications
+                assert recorded_context == failed_context_publications
+                assert [row["value"] for row in recorded_context] == expected_context
+                for index, row in enumerate(recorded_context):
+                    assert row["context_id"] == context["context_id"]
+                    assert row["context_index"] == index and row["context_event_count"] == len(expected_context)
+                    assert row["context_kind"] == "compound_attempt" and row["failure_sim_time_s"] == 0
+                    assert row["data_source"] == "retained_policy_planning_history"
+                    assert all(row[name] == evidence[name] for name in (
+                        "ordinal", "motion", "control_steps", "capture_id", "run_id", "generation",
+                        "plan_digest", "sim_tick",
+                    ))
+                assert not hasattr(preflight_error, "__notes__")
         elif outcome == "budget":
             with pytest.raises(PluginContractError, match="timeout-derived command budget"):
                 await plugin._submit_revolute_door_bounded(
@@ -342,19 +499,33 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
             )
             assert result.postprocess_payload["verification_mode"] == "measured_door_joint_angle"
             assert result.postprocess_payload["secondary_error_m"] == 0.4  # Never a second completion gate.
-            assert len(plugin._session.submissions) == (5 if clear_hold else 3 if incremental else 1)
+            assert len(plugin._session.submissions) == (
+                7 if unload_hold else 5 if clear_hold else 3 if incremental else 1
+            )
             chunk, seal = plugin._session.submissions[0]
             assert seal is (preflight_seals[1] if preflight else lease.revalidation.submission)
             assert chunk.execution.completion is CompletionPolicy.ALL_FRAMES_APPLIED
             assert len(chunk.tracks) == 1
             assert chunk.tracks[0].frames[0].axes == target.joint_ids
             assert chunk.tracks[0].frames[0].values == tuple(initial_reference[name] for name in target.joint_ids)
-            assert len(observed) == (6 if clear_hold else 4 if incremental
+            assert len(observed) == (8 if unload_hold else 6 if clear_hold else 4 if incremental
                                      else 3 if outcome == "stale-start" or preflight else 2)
-            if clear_hold:
+            if body_overlap:
+                assert release_calls == [{"grip": .0005}, {"grip": .0002}, {"grip": .00015},
+                                         {"grip": .0007}, {"grip": .00055}, {"grip": .00050}]
+                assert release_holds == [(), ("grip",), ("grip",), (), ("grip",), ("grip",)]
+            elif unload_hold:
+                # A successfully applied pause is not rebound to the drifting
+                # .00015/.0001 measurement. A new opening invalidates that
+                # pause; the next .00055 hold then survives partial clearance.
                 assert release_calls == [{"grip": .0005}, {"grip": .0002}, {"grip": .0007}, {"grip": .00055}]
+                assert release_holds == [(), ("grip",), (), ("grip",)]
+            elif clear_hold:
+                assert release_calls == [{"grip": .0005}, {"grip": .0002}, {"grip": .0007}, {"grip": .00055}]
+                assert release_holds == [(), ("grip",), (), ("grip",)]
             elif incremental:
                 assert release_calls == [{"grip": .0005}, {"grip": .001}]
+                assert release_holds == [(), ()]
             if outcome == "stale-start":
                 assert len(attempted_chunks) == 2
                 assert attempted_chunks[0].chunk_id != attempted_chunks[1].chunk_id
@@ -370,7 +541,9 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
         if outcome == "reject":
             assert len(background_failures) == 1
             assert isinstance(background_failures[0][1], RuntimeError)
+            assert task_authority.revoked
             assert "infeasible" in str(background_failures[0][1])
+            assert not any(topic == "mission.revolute_door.preflight" for topic, _ in plugin._events.events)
         else:
             # In particular, DoorRevalidationRequired must be consumed inside
             # the worker. An outer catch would still leave this failure recorded.

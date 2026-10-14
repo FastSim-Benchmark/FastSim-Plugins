@@ -85,14 +85,14 @@ def test_versions_are_rechecked_and_unknown_names_are_not_accepted(monkeypatch):
         solver_versions.require_solver_version("unregistered-solver")
 
 
-@pytest.mark.parametrize("installed,accepted", [("0.1.1", False), ("0.1.2", True)])
-def test_kinematics_motion_bounds_api_requires_compatible_distribution(monkeypatch, installed, accepted):
-    # The 0.1.1 release predates set_motion_constraints/effective_bounds.
+@pytest.mark.parametrize("installed,accepted", [("0.1.2", False), ("0.1.3", True)])
+def test_kinematics_point_closure_api_requires_compatible_distribution(monkeypatch, installed, accepted):
+    # The 0.1.2 release predates the captured point-closure projector.
     monkeypatch.setattr(solver_versions.metadata, "version", lambda name: installed)
     if accepted:
         solver_versions.require_solver_version("fastsim-kinematics")
     else:
-        with pytest.raises(BackendNotAvailableError, match=r"fastsim-kinematics>=0\.1\.2"):
+        with pytest.raises(BackendNotAvailableError, match=r"fastsim-kinematics>=0\.1\.3"):
             solver_versions.require_solver_version("fastsim-kinematics")
 
 

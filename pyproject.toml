@@ -9,6 +9,7 @@ pythonpath = [
   "packages/fastsim-teleop-driver-spi/src",
   "packages/fastsim-teleop-mapping-spi/src",
   "packages/fastsim-teleop-virtual-reference/src",
+  "packages/fastsim-teleop-capture-glove/src",
   "packages/fastsim-recording-format/src",
   "packages/fastsim-recording-format/tests",
   "packages/fastsim-plugin-record/src",

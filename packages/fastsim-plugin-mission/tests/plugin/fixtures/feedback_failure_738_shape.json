@@ -1,0 +1,2067 @@
+{
+  "scope": "Recorded seq738 portable tree structure with all values synthetic; not a physical capture or replay input.",
+  "source_structure_node_count": 1764,
+  "payload": {
+    "ordinal": 1,
+    "motion": "shape",
+    "control_steps": 1,
+    "next": "shape",
+    "capture_id": "shape",
+    "run_id": "shape",
+    "generation": 1,
+    "plan_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sim_tick": 1,
+    "physical_positions": {
+      "joint_mobile_forward": 0.0,
+      "joint_mobile_side": 0.0,
+      "joint_mobile_yaw": 0.0,
+      "idx01_body_joint1": 0.0,
+      "idx100_chassis_base_joint": 0.0,
+      "idx02_body_joint2": 0.0,
+      "idx111_chassis_lwheel_front_joint1": 0.0,
+      "idx121_chassis_lwheel_rear_joint1": 0.0,
+      "idx131_chassis_rwheel_front_joint1": 0.0,
+      "idx141_chassis_rwheel_rear_joint1": 0.0,
+      "idx03_body_joint3": 0.0,
+      "idx112_chassis_lwheel_front_joint2": 0.0,
+      "idx122_chassis_lwheel_rear_joint2": 0.0,
+      "idx132_chassis_rwheel_front_joint2": 0.0,
+      "idx142_chassis_rwheel_rear_joint2": 0.0,
+      "idx04_body_joint4": 0.0,
+      "idx05_body_joint5": 0.0,
+      "idx10_head_base_joint": 0.0,
+      "idx11_head_joint1": 0.0,
+      "idx20_arm_base_joint": 0.0,
+      "idx12_head_joint2": 0.0,
+      "idx21_arm_l_joint1": 0.0,
+      "idx61_arm_r_joint1": 0.0,
+      "idx13_head_joint3": 0.0,
+      "idx22_arm_l_joint2": 0.0,
+      "idx62_arm_r_joint2": 0.0,
+      "idx23_arm_l_joint3": 0.0,
+      "idx63_arm_r_joint3": 0.0,
+      "idx24_arm_l_joint4": 0.0,
+      "idx64_arm_r_joint4": 0.0,
+      "idx25_arm_l_joint5": 0.0,
+      "idx65_arm_r_joint5": 0.0,
+      "idx26_arm_l_joint6": 0.0,
+      "idx66_arm_r_joint6": 0.0,
+      "idx27_arm_l_joint7": 0.0,
+      "idx67_arm_r_joint7": 0.0,
+      "arm_l_end_joint": 0.0,
+      "arm_r_end_joint": 0.0,
+      "g02_wrist_flange_joint": 0.0,
+      "g02_right_wrist_flange_joint": 0.0,
+      "flange_op3_joint": 0.0,
+      "right_flange_op3_joint": 0.0,
+      "op3_e_joint1": 0.0,
+      "op3_e_joint14": 0.0,
+      "op3_e_joint17": 0.0,
+      "op3_e_joint24": 0.0,
+      "op3_e_joint27": 0.0,
+      "op3_e_r_joint1": 0.0,
+      "op3_e_r_joint14": 0.0,
+      "op3_e_r_joint17": 0.0,
+      "op3_e_r_joint24": 0.0,
+      "op3_e_r_joint27": 0.0,
+      "op3_e_joint12": 0.0,
+      "op3_e_joint22": 0.0,
+      "op3_e_joint15": 0.0,
+      "op3_e_joint25": 0.0,
+      "op3_e_r_joint12": 0.0,
+      "op3_e_r_joint22": 0.0,
+      "op3_e_r_joint15": 0.0,
+      "op3_e_r_joint25": 0.0,
+      "op3_e_joint16": 0.0,
+      "op3_e_joint26": 0.0,
+      "op3_e_r_joint16": 0.0,
+      "op3_e_r_joint26": 0.0
+    },
+    "diagnostics": {
+      "passive_limit_adjustments": {},
+      "joint_limit_roundoff_adjustments": {},
+      "grasp_contact": {
+        "established": true,
+        "retained": false,
+        "gaps_m": {
+          "op3_e_link16": 0.0,
+          "op3_e_link17": 0.0,
+          "op3_e_link26": 0.0,
+          "op3_e_link27": 0.0
+        }
+      },
+      "inclination_error_rad": 0.0,
+      "sim_time_s": 0.0,
+      "capture_interval_s": 0.0,
+      "measured_angle_rate_rad_s": 0.0,
+      "integration_interval_s": 0.0,
+      "grasp_error_door_xyz_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "handoff_policy_wall_s": 0.0,
+      "compound_attempts": [
+        {
+          "stage": "shape",
+          "candidate_index": 1,
+          "exit_candidate_index": 1,
+          "sim_time_s": 0.0,
+          "goals_model_se3s": [
+            {
+              "left_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "right_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            }
+          ],
+          "plan_status": "shape",
+          "status": "shape",
+          "exit_variant": "shape",
+          "steps": 1,
+          "completed_segments": 1,
+          "max_position_residual_m": 0.0,
+          "max_rotation_residual_rad": 0.0
+        },
+        {
+          "stage": "shape",
+          "candidate_index": 1,
+          "exit_candidate_index": 1,
+          "sim_time_s": 0.0,
+          "goals_model_se3s": [
+            {
+              "left_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "right_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            }
+          ],
+          "plan_status": "shape",
+          "status": "shape",
+          "exit_variant": "shape",
+          "steps": 1,
+          "completed_segments": 1,
+          "max_position_residual_m": 0.0,
+          "max_rotation_residual_rad": 0.0,
+          "timed_sample_count": 1,
+          "timed_duration_s": 0.0
+        },
+        {
+          "stage": "shape",
+          "candidate_index": 1,
+          "exit_candidate_index": 1,
+          "sim_time_s": 0.0,
+          "goals_model_se3s": [
+            {
+              "left_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "right_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            },
+            {
+              "left_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "right_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            },
+            {
+              "left_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "right_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            },
+            {
+              "left_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ],
+              "right_gripper_center": [
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              ]
+            }
+          ],
+          "plan_status": "shape",
+          "status": "shape",
+          "steps": 1,
+          "completed_segments": 1,
+          "max_position_residual_m": 0.0,
+          "max_rotation_residual_rad": 0.0,
+          "timed_sample_count": 1,
+          "timed_duration_s": 0.0
+        }
+      ],
+      "entry_route_proposal": {
+        "primary_margin_m": 0.0,
+        "primary_proposal_count": 1,
+        "primary_clear_count": 1,
+        "selected_margin_m": 0.0,
+        "selected_proposal_count": 1,
+        "selected_clear_count": 1,
+        "fallback_used": true
+      },
+      "transfer_horizon_s": 0.0,
+      "control_capture_interval_s": 0.0,
+      "certified_motion_steps": 1,
+      "certified_release_steps": 1,
+      "door_angular_speed_rad_s": 0.0,
+      "door_angular_velocity_model_rad_s": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "door_axis_speed_rad_s": 0.0,
+      "door_quiet": true,
+      "door_quiet_horizon_s": 0.0,
+      "door_quiet_speed_limit_rad_s": 0.0,
+      "assisting_approach_complete": true,
+      "assisting_approach_error_m": 0.0,
+      "assisting_inside_complete": false,
+      "assisting_inside_error_m": null,
+      "assisting_inside_path_clear": true,
+      "door_stationary": true,
+      "helper_held_outside": true,
+      "push_region_point_world_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "push_contact_frame": "shape",
+      "release_joint_targets": {},
+      "release_joint_positions": {
+        "op3_e_joint1": 0.0
+      },
+      "release_handle_clearance_m": 0.0,
+      "release_other_clearance_m": 0.0,
+      "release_path_clear": true,
+      "release_pose_offset_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "primary_retreat_complete": false,
+      "primary_retreat_error_m": 0.0,
+      "withdrawal_strategy": "shape",
+      "wholebody_withdrawal_certified": true,
+      "release_drive_ready": true,
+      "release_unloading": false,
+      "release_reserve_opening": false,
+      "release_reserve_pending": false,
+      "release_clearance_opening": false,
+      "raw_partial_release_clear": true,
+      "withdrawal_vector_model_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "release_unload_start_world_se3": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "release_unload_goal_world_se3": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "entry_plan_status": "shape",
+      "entry_plan_attempts": 1,
+      "entry_certified_angle_rad": 0.0,
+      "preflight_failed": false,
+      "serial_policy_failed": false,
+      "failure_type": "shape",
+      "failure_message": "shape",
+      "handoff_phase": "shape",
+      "raw_model_positions": {
+        "joint_mobile_forward": 0.0,
+        "joint_mobile_side": 0.0,
+        "joint_mobile_yaw": 0.0,
+        "idx01_body_joint1": 0.0,
+        "idx100_chassis_base_joint": 0.0,
+        "idx02_body_joint2": 0.0,
+        "idx111_chassis_lwheel_front_joint1": 0.0,
+        "idx121_chassis_lwheel_rear_joint1": 0.0,
+        "idx131_chassis_rwheel_front_joint1": 0.0,
+        "idx141_chassis_rwheel_rear_joint1": 0.0,
+        "idx03_body_joint3": 0.0,
+        "idx112_chassis_lwheel_front_joint2": 0.0,
+        "idx122_chassis_lwheel_rear_joint2": 0.0,
+        "idx132_chassis_rwheel_front_joint2": 0.0,
+        "idx142_chassis_rwheel_rear_joint2": 0.0,
+        "idx04_body_joint4": 0.0,
+        "idx05_body_joint5": 0.0,
+        "idx10_head_base_joint": 0.0,
+        "idx11_head_joint1": 0.0,
+        "idx20_arm_base_joint": 0.0,
+        "idx12_head_joint2": 0.0,
+        "idx21_arm_l_joint1": 0.0,
+        "idx61_arm_r_joint1": 0.0,
+        "idx13_head_joint3": 0.0,
+        "idx22_arm_l_joint2": 0.0,
+        "idx62_arm_r_joint2": 0.0,
+        "idx23_arm_l_joint3": 0.0,
+        "idx63_arm_r_joint3": 0.0,
+        "idx24_arm_l_joint4": 0.0,
+        "idx64_arm_r_joint4": 0.0,
+        "idx25_arm_l_joint5": 0.0,
+        "idx65_arm_r_joint5": 0.0,
+        "idx26_arm_l_joint6": 0.0,
+        "idx66_arm_r_joint6": 0.0,
+        "idx27_arm_l_joint7": 0.0,
+        "idx67_arm_r_joint7": 0.0,
+        "arm_l_end_joint": 0.0,
+        "arm_r_end_joint": 0.0,
+        "g02_wrist_flange_joint": 0.0,
+        "g02_right_wrist_flange_joint": 0.0,
+        "flange_op3_joint": 0.0,
+        "right_flange_op3_joint": 0.0,
+        "op3_e_joint1": 0.0,
+        "op3_e_joint14": 0.0,
+        "op3_e_joint17": 0.0,
+        "op3_e_joint24": 0.0,
+        "op3_e_joint27": 0.0,
+        "op3_e_r_joint1": 0.0,
+        "op3_e_r_joint14": 0.0,
+        "op3_e_r_joint17": 0.0,
+        "op3_e_r_joint24": 0.0,
+        "op3_e_r_joint27": 0.0,
+        "op3_e_joint12": 0.0,
+        "op3_e_joint22": 0.0,
+        "op3_e_joint15": 0.0,
+        "op3_e_joint25": 0.0,
+        "op3_e_r_joint12": 0.0,
+        "op3_e_r_joint22": 0.0,
+        "op3_e_r_joint15": 0.0,
+        "op3_e_r_joint25": 0.0,
+        "op3_e_joint16": 0.0,
+        "op3_e_joint26": 0.0,
+        "op3_e_r_joint16": 0.0,
+        "op3_e_r_joint26": 0.0
+      },
+      "numerical_model_positions": {
+        "joint_mobile_forward": 0.0,
+        "joint_mobile_side": 0.0,
+        "joint_mobile_yaw": 0.0,
+        "idx01_body_joint1": 0.0,
+        "idx100_chassis_base_joint": 0.0,
+        "idx02_body_joint2": 0.0,
+        "idx111_chassis_lwheel_front_joint1": 0.0,
+        "idx121_chassis_lwheel_rear_joint1": 0.0,
+        "idx131_chassis_rwheel_front_joint1": 0.0,
+        "idx141_chassis_rwheel_rear_joint1": 0.0,
+        "idx03_body_joint3": 0.0,
+        "idx112_chassis_lwheel_front_joint2": 0.0,
+        "idx122_chassis_lwheel_rear_joint2": 0.0,
+        "idx132_chassis_rwheel_front_joint2": 0.0,
+        "idx142_chassis_rwheel_rear_joint2": 0.0,
+        "idx04_body_joint4": 0.0,
+        "idx05_body_joint5": 0.0,
+        "idx10_head_base_joint": 0.0,
+        "idx11_head_joint1": 0.0,
+        "idx20_arm_base_joint": 0.0,
+        "idx12_head_joint2": 0.0,
+        "idx21_arm_l_joint1": 0.0,
+        "idx61_arm_r_joint1": 0.0,
+        "idx13_head_joint3": 0.0,
+        "idx22_arm_l_joint2": 0.0,
+        "idx62_arm_r_joint2": 0.0,
+        "idx23_arm_l_joint3": 0.0,
+        "idx63_arm_r_joint3": 0.0,
+        "idx24_arm_l_joint4": 0.0,
+        "idx64_arm_r_joint4": 0.0,
+        "idx25_arm_l_joint5": 0.0,
+        "idx65_arm_r_joint5": 0.0,
+        "idx26_arm_l_joint6": 0.0,
+        "idx66_arm_r_joint6": 0.0,
+        "idx27_arm_l_joint7": 0.0,
+        "idx67_arm_r_joint7": 0.0,
+        "arm_l_end_joint": 0.0,
+        "arm_r_end_joint": 0.0,
+        "g02_wrist_flange_joint": 0.0,
+        "g02_right_wrist_flange_joint": 0.0,
+        "flange_op3_joint": 0.0,
+        "right_flange_op3_joint": 0.0,
+        "op3_e_joint1": 0.0,
+        "op3_e_joint14": 0.0,
+        "op3_e_joint17": 0.0,
+        "op3_e_joint24": 0.0,
+        "op3_e_joint27": 0.0,
+        "op3_e_r_joint1": 0.0,
+        "op3_e_r_joint14": 0.0,
+        "op3_e_r_joint17": 0.0,
+        "op3_e_r_joint24": 0.0,
+        "op3_e_r_joint27": 0.0,
+        "op3_e_joint12": 0.0,
+        "op3_e_joint22": 0.0,
+        "op3_e_joint15": 0.0,
+        "op3_e_joint25": 0.0,
+        "op3_e_r_joint12": 0.0,
+        "op3_e_r_joint22": 0.0,
+        "op3_e_r_joint15": 0.0,
+        "op3_e_r_joint25": 0.0,
+        "op3_e_joint16": 0.0,
+        "op3_e_joint26": 0.0,
+        "op3_e_r_joint16": 0.0,
+        "op3_e_r_joint26": 0.0
+      },
+      "issued_model_positions": {
+        "joint_mobile_forward": 0.0,
+        "joint_mobile_side": 0.0,
+        "joint_mobile_yaw": 0.0,
+        "idx01_body_joint1": 0.0,
+        "idx02_body_joint2": 0.0,
+        "idx03_body_joint3": 0.0,
+        "idx04_body_joint4": 0.0,
+        "idx05_body_joint5": 0.0,
+        "idx11_head_joint1": 0.0,
+        "idx12_head_joint2": 0.0,
+        "idx13_head_joint3": 0.0,
+        "idx21_arm_l_joint1": 0.0,
+        "idx22_arm_l_joint2": 0.0,
+        "idx23_arm_l_joint3": 0.0,
+        "idx24_arm_l_joint4": 0.0,
+        "idx25_arm_l_joint5": 0.0,
+        "idx26_arm_l_joint6": 0.0,
+        "idx27_arm_l_joint7": 0.0,
+        "idx61_arm_r_joint1": 0.0,
+        "idx62_arm_r_joint2": 0.0,
+        "idx63_arm_r_joint3": 0.0,
+        "idx64_arm_r_joint4": 0.0,
+        "idx65_arm_r_joint5": 0.0,
+        "idx66_arm_r_joint6": 0.0,
+        "idx67_arm_r_joint7": 0.0,
+        "op3_e_joint1": 0.0,
+        "op3_e_joint12": 0.0,
+        "op3_e_joint22": 0.0,
+        "op3_e_joint14": 0.0,
+        "op3_e_joint16": 0.0,
+        "op3_e_joint24": 0.0,
+        "op3_e_joint26": 0.0,
+        "op3_e_joint17": 0.0,
+        "op3_e_joint27": 0.0,
+        "op3_e_r_joint1": 0.0,
+        "op3_e_r_joint12": 0.0,
+        "op3_e_r_joint22": 0.0,
+        "op3_e_r_joint14": 0.0,
+        "op3_e_r_joint16": 0.0,
+        "op3_e_r_joint24": 0.0,
+        "op3_e_r_joint26": 0.0,
+        "op3_e_r_joint17": 0.0,
+        "op3_e_r_joint27": 0.0
+      },
+      "world_from_model_se3": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "hinge_model_se3": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "hinge_axis_model": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "panel_normal_model": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "door_direction": 1,
+      "measured_angle_rad": 0.0,
+      "original_waiting_world_se3": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "carrier_positions": {},
+      "release_progress_time_s": 0.0,
+      "release_progress_positions": {
+        "op3_e_joint1": 0.0
+      },
+      "release_unload_progress_time_s": 0.0,
+      "secondary_goal_world": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "quaternion": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "obstacles_model": [
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": [
+            "shape",
+            "shape",
+            "shape",
+            "shape"
+          ]
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        },
+        {
+          "name": "shape",
+          "pose_se3": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "linear_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "angular_velocity": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "allowed_frames": []
+        }
+      ],
+      "serial_feedback_failed": true,
+      "feedback_nominal_model_positions": {
+        "joint_mobile_forward": 0.0,
+        "joint_mobile_side": 0.0,
+        "joint_mobile_yaw": 0.0,
+        "idx01_body_joint1": 0.0,
+        "idx02_body_joint2": 0.0,
+        "idx03_body_joint3": 0.0,
+        "idx04_body_joint4": 0.0,
+        "idx05_body_joint5": 0.0,
+        "idx11_head_joint1": 0.0,
+        "idx12_head_joint2": 0.0,
+        "idx13_head_joint3": 0.0,
+        "idx21_arm_l_joint1": 0.0,
+        "idx22_arm_l_joint2": 0.0,
+        "idx23_arm_l_joint3": 0.0,
+        "idx24_arm_l_joint4": 0.0,
+        "idx25_arm_l_joint5": 0.0,
+        "idx26_arm_l_joint6": 0.0,
+        "idx27_arm_l_joint7": 0.0,
+        "idx61_arm_r_joint1": 0.0,
+        "idx62_arm_r_joint2": 0.0,
+        "idx63_arm_r_joint3": 0.0,
+        "idx64_arm_r_joint4": 0.0,
+        "idx65_arm_r_joint5": 0.0,
+        "idx66_arm_r_joint6": 0.0,
+        "idx67_arm_r_joint7": 0.0,
+        "op3_e_joint1": 0.0,
+        "op3_e_joint12": 0.0,
+        "op3_e_joint22": 0.0,
+        "op3_e_joint14": 0.0,
+        "op3_e_joint16": 0.0,
+        "op3_e_joint24": 0.0,
+        "op3_e_joint26": 0.0,
+        "op3_e_joint17": 0.0,
+        "op3_e_joint27": 0.0,
+        "op3_e_r_joint1": 0.0,
+        "op3_e_r_joint12": 0.0,
+        "op3_e_r_joint22": 0.0,
+        "op3_e_r_joint14": 0.0,
+        "op3_e_r_joint16": 0.0,
+        "op3_e_r_joint24": 0.0,
+        "op3_e_r_joint26": 0.0,
+        "op3_e_r_joint17": 0.0,
+        "op3_e_r_joint27": 0.0
+      },
+      "feedback_previous_model_positions": {
+        "joint_mobile_forward": 0.0,
+        "joint_mobile_side": 0.0,
+        "joint_mobile_yaw": 0.0,
+        "idx01_body_joint1": 0.0,
+        "idx02_body_joint2": 0.0,
+        "idx03_body_joint3": 0.0,
+        "idx04_body_joint4": 0.0,
+        "idx05_body_joint5": 0.0,
+        "idx11_head_joint1": 0.0,
+        "idx12_head_joint2": 0.0,
+        "idx13_head_joint3": 0.0,
+        "idx21_arm_l_joint1": 0.0,
+        "idx22_arm_l_joint2": 0.0,
+        "idx23_arm_l_joint3": 0.0,
+        "idx24_arm_l_joint4": 0.0,
+        "idx25_arm_l_joint5": 0.0,
+        "idx26_arm_l_joint6": 0.0,
+        "idx27_arm_l_joint7": 0.0,
+        "idx61_arm_r_joint1": 0.0,
+        "idx62_arm_r_joint2": 0.0,
+        "idx63_arm_r_joint3": 0.0,
+        "idx64_arm_r_joint4": 0.0,
+        "idx65_arm_r_joint5": 0.0,
+        "idx66_arm_r_joint6": 0.0,
+        "idx67_arm_r_joint7": 0.0,
+        "op3_e_joint1": 0.0,
+        "op3_e_joint12": 0.0,
+        "op3_e_joint22": 0.0,
+        "op3_e_joint14": 0.0,
+        "op3_e_joint16": 0.0,
+        "op3_e_joint24": 0.0,
+        "op3_e_joint26": 0.0,
+        "op3_e_joint17": 0.0,
+        "op3_e_joint27": 0.0,
+        "op3_e_r_joint1": 0.0,
+        "op3_e_r_joint12": 0.0,
+        "op3_e_r_joint22": 0.0,
+        "op3_e_r_joint14": 0.0,
+        "op3_e_r_joint16": 0.0,
+        "op3_e_r_joint24": 0.0,
+        "op3_e_r_joint26": 0.0,
+        "op3_e_r_joint17": 0.0,
+        "op3_e_r_joint27": 0.0
+      },
+      "feedback_guard_attempts": [
+        {
+          "candidate_model_positions": {
+            "joint_mobile_forward": 0.0,
+            "joint_mobile_side": 0.0,
+            "joint_mobile_yaw": 0.0,
+            "idx01_body_joint1": 0.0,
+            "idx02_body_joint2": 0.0,
+            "idx03_body_joint3": 0.0,
+            "idx04_body_joint4": 0.0,
+            "idx05_body_joint5": 0.0,
+            "idx11_head_joint1": 0.0,
+            "idx12_head_joint2": 0.0,
+            "idx13_head_joint3": 0.0,
+            "idx21_arm_l_joint1": 0.0,
+            "idx22_arm_l_joint2": 0.0,
+            "idx23_arm_l_joint3": 0.0,
+            "idx24_arm_l_joint4": 0.0,
+            "idx25_arm_l_joint5": 0.0,
+            "idx26_arm_l_joint6": 0.0,
+            "idx27_arm_l_joint7": 0.0,
+            "idx61_arm_r_joint1": 0.0,
+            "idx62_arm_r_joint2": 0.0,
+            "idx63_arm_r_joint3": 0.0,
+            "idx64_arm_r_joint4": 0.0,
+            "idx65_arm_r_joint5": 0.0,
+            "idx66_arm_r_joint6": 0.0,
+            "idx67_arm_r_joint7": 0.0,
+            "op3_e_joint1": 0.0,
+            "op3_e_joint12": 0.0,
+            "op3_e_joint22": 0.0,
+            "op3_e_joint14": 0.0,
+            "op3_e_joint16": 0.0,
+            "op3_e_joint24": 0.0,
+            "op3_e_joint26": 0.0,
+            "op3_e_joint17": 0.0,
+            "op3_e_joint27": 0.0,
+            "op3_e_r_joint1": 0.0,
+            "op3_e_r_joint12": 0.0,
+            "op3_e_r_joint22": 0.0,
+            "op3_e_r_joint14": 0.0,
+            "op3_e_r_joint16": 0.0,
+            "op3_e_r_joint24": 0.0,
+            "op3_e_r_joint26": 0.0,
+            "op3_e_r_joint17": 0.0,
+            "op3_e_r_joint27": 0.0
+          },
+          "candidate_model_q": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "reason": "shape",
+          "returned": true
+        },
+        {
+          "candidate_model_positions": {
+            "joint_mobile_forward": 0.0,
+            "joint_mobile_side": 0.0,
+            "joint_mobile_yaw": 0.0,
+            "idx01_body_joint1": 0.0,
+            "idx02_body_joint2": 0.0,
+            "idx03_body_joint3": 0.0,
+            "idx04_body_joint4": 0.0,
+            "idx05_body_joint5": 0.0,
+            "idx11_head_joint1": 0.0,
+            "idx12_head_joint2": 0.0,
+            "idx13_head_joint3": 0.0,
+            "idx21_arm_l_joint1": 0.0,
+            "idx22_arm_l_joint2": 0.0,
+            "idx23_arm_l_joint3": 0.0,
+            "idx24_arm_l_joint4": 0.0,
+            "idx25_arm_l_joint5": 0.0,
+            "idx26_arm_l_joint6": 0.0,
+            "idx27_arm_l_joint7": 0.0,
+            "idx61_arm_r_joint1": 0.0,
+            "idx62_arm_r_joint2": 0.0,
+            "idx63_arm_r_joint3": 0.0,
+            "idx64_arm_r_joint4": 0.0,
+            "idx65_arm_r_joint5": 0.0,
+            "idx66_arm_r_joint6": 0.0,
+            "idx67_arm_r_joint7": 0.0,
+            "op3_e_joint1": 0.0,
+            "op3_e_joint12": 0.0,
+            "op3_e_joint22": 0.0,
+            "op3_e_joint14": 0.0,
+            "op3_e_joint16": 0.0,
+            "op3_e_joint24": 0.0,
+            "op3_e_joint26": 0.0,
+            "op3_e_joint17": 0.0,
+            "op3_e_joint27": 0.0,
+            "op3_e_r_joint1": 0.0,
+            "op3_e_r_joint12": 0.0,
+            "op3_e_r_joint22": 0.0,
+            "op3_e_r_joint14": 0.0,
+            "op3_e_r_joint16": 0.0,
+            "op3_e_r_joint24": 0.0,
+            "op3_e_r_joint26": 0.0,
+            "op3_e_r_joint17": 0.0,
+            "op3_e_r_joint27": 0.0
+          },
+          "candidate_model_q": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "reason": "shape",
+          "returned": true
+        }
+      ],
+      "feedback_final_guard_candidate_model_positions": {
+        "joint_mobile_forward": 0.0,
+        "joint_mobile_side": 0.0,
+        "joint_mobile_yaw": 0.0,
+        "idx01_body_joint1": 0.0,
+        "idx02_body_joint2": 0.0,
+        "idx03_body_joint3": 0.0,
+        "idx04_body_joint4": 0.0,
+        "idx05_body_joint5": 0.0,
+        "idx11_head_joint1": 0.0,
+        "idx12_head_joint2": 0.0,
+        "idx13_head_joint3": 0.0,
+        "idx21_arm_l_joint1": 0.0,
+        "idx22_arm_l_joint2": 0.0,
+        "idx23_arm_l_joint3": 0.0,
+        "idx24_arm_l_joint4": 0.0,
+        "idx25_arm_l_joint5": 0.0,
+        "idx26_arm_l_joint6": 0.0,
+        "idx27_arm_l_joint7": 0.0,
+        "idx61_arm_r_joint1": 0.0,
+        "idx62_arm_r_joint2": 0.0,
+        "idx63_arm_r_joint3": 0.0,
+        "idx64_arm_r_joint4": 0.0,
+        "idx65_arm_r_joint5": 0.0,
+        "idx66_arm_r_joint6": 0.0,
+        "idx67_arm_r_joint7": 0.0,
+        "op3_e_joint1": 0.0,
+        "op3_e_joint12": 0.0,
+        "op3_e_joint22": 0.0,
+        "op3_e_joint14": 0.0,
+        "op3_e_joint16": 0.0,
+        "op3_e_joint24": 0.0,
+        "op3_e_joint26": 0.0,
+        "op3_e_joint17": 0.0,
+        "op3_e_joint27": 0.0,
+        "op3_e_r_joint1": 0.0,
+        "op3_e_r_joint12": 0.0,
+        "op3_e_r_joint22": 0.0,
+        "op3_e_r_joint14": 0.0,
+        "op3_e_r_joint16": 0.0,
+        "op3_e_r_joint24": 0.0,
+        "op3_e_r_joint26": 0.0,
+        "op3_e_r_joint17": 0.0,
+        "op3_e_r_joint27": 0.0
+      },
+      "feedback_command_wall_s": 0.0,
+      "timed_path_sample": 1,
+      "timed_path_samples": 1,
+      "capture_to_command_wall_s": 0.0
+    },
+    "invocation_id": "shape"
+  }
+}

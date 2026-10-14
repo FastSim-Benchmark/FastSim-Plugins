@@ -43,6 +43,11 @@ FastSim `ControlChunk` wire DTO。UniSolver 不会取得 store 或任何 service
 - 物理与 cuRobo attachment 都是独立 Motion。物理 Motion 选择 arm，并允许语义名或直接
   link 名；cuRobo Motion 在 operation/object 之外只选择 solver profile，原生 link 来自
   solver 配置。作者通过 Action 顺序完全控制执行时机，两份状态允许暂时不同步。
+- FastSim adapter 的实时 `from_object` 到 `to_link` 变换在存在物理关系时保留原 captured
+  relation 路径；没有物理关系时，明确匹配的 Task cuRobo 负载选择允许从同一次 capture
+  派生实际物体到 TCP 的相对位姿。物体、机器人、锚点、frame 与观测身份必须一致；关系
+  缺失或不唯一时拒绝，不使用静态抓取候选替代实测关系。规划机械臂与导航在提交控制前
+  还会核对逻辑负载选择及其相对位姿。
 - retry 属于 Task，恢复 Action 前 snapshot 后，从第一个 Motion 重试。
 - 不存在 Goal/Evaluator/Behavior、Action 继承、子 Action 或隐藏 Motion 生成。
 

@@ -38,6 +38,7 @@ DISTRIBUTION_RELEASES = {
     "fastsim-plugin-visualizer": "0.1.0",
     "fastsim-recording-format": "0.3.0",
     "fastsim-teleop-driver-spi": "0.1.0",
+    "fastsim-teleop-capture-glove": "0.1.0",
     "fastsim-teleop-mapping-spi": "0.1.0",
     "fastsim-teleop-virtual-reference": "0.1.8",
 }
@@ -166,7 +167,7 @@ def test_repository_root_is_not_an_aggregate_distribution() -> None:
     expected = set(DISTRIBUTION_RELEASES)
     actual = {path.parent.name for path in (ROOT / "packages").glob("*/pyproject.toml")}
     assert actual == expected
-    assert len(actual) == 22
+    assert len(actual) == 23
     root_configuration = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "project" not in root_configuration
     assert "build-system" not in root_configuration

@@ -1,0 +1,578 @@
+schema: fastsim-component/1
+id: teleop-mapping://fastsim/capture-glove-joints
+version: 0.1.0
+kind: config_component
+capabilities: []
+defaults: {}
+semantics:
+  config_component:
+    schema: fastsim-config-component/1
+    api_version: fastsim-teleop-mapping/1
+    capability_digest: sha256:1aa3995da3c8a917c94ada9e560e59642ea623bd70578c8e32ab576e1ec4bc88
+    runtime:
+      distribution: fastsim-teleop-capture-glove
+      distribution_version: 0.1.0
+      entry_point_group: fastsim.teleop_mappings
+      entry_point_name: fastsim.capture_glove_joints
+      entry_point_value: fastsim_teleop_capture_glove:mapping_factory
+config_schema:
+  additionalProperties: false
+  properties:
+    binding_role:
+      enum:
+      - robot
+      type: string
+    channels:
+      additionalProperties: false
+      properties:
+        axis.index1:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.index2:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.index3:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.index4:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.index5:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.middle1:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.middle2:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.middle3:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.middle4:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.middle5:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.pinky1:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.pinky2:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.pinky3:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.pinky4:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.ring1:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.ring2:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.ring3:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.ring4:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.ring5:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.thumb1:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.thumb2:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.thumb3:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.thumb4:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.thumb5:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.wrist1:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.wrist2:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.wrist3:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+        axis.wrist4:
+          additionalProperties: false
+          properties:
+            joint_name:
+              type: string
+            model_zero_rad:
+              type: number
+            sign:
+              enum:
+              - -1
+              - 1
+              type: number
+          required:
+          - joint_name
+          - sign
+          - model_zero_rad
+          type: object
+      required:
+      - axis.index1
+      - axis.index2
+      - axis.index3
+      - axis.index4
+      - axis.index5
+      - axis.middle1
+      - axis.middle2
+      - axis.middle3
+      - axis.middle4
+      - axis.middle5
+      - axis.pinky1
+      - axis.pinky2
+      - axis.pinky3
+      - axis.pinky4
+      - axis.ring1
+      - axis.ring2
+      - axis.ring3
+      - axis.ring4
+      - axis.ring5
+      - axis.thumb1
+      - axis.thumb2
+      - axis.thumb3
+      - axis.thumb4
+      - axis.thumb5
+      - axis.wrist1
+      - axis.wrist2
+      - axis.wrist3
+      - axis.wrist4
+      type: object
+    hold_s:
+      exclusiveMinimum: 0
+      maximum: 1
+      type: number
+    joint_names:
+      items:
+        type: string
+      maxItems: 29
+      minItems: 29
+      type: array
+      uniqueItems: true
+    limits_rad:
+      additionalProperties:
+        items:
+          type: number
+        maxItems: 2
+        minItems: 2
+        type: array
+      type: object
+    resource_group:
+      enum:
+      - glove
+      type: string
+    unobserved:
+      additionalProperties: false
+      properties:
+        joint_name:
+          type: string
+        position_rad:
+          type: number
+      required:
+      - joint_name
+      - position_rad
+      type: object
+  required:
+  - binding_role
+  - resource_group
+  - joint_names
+  - channels
+  - unobserved
+  - limits_rad
+  - hold_s
+  type: object
+variants:
+  '*': {}

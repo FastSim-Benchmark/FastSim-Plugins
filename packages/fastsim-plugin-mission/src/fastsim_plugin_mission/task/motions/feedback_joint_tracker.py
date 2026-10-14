@@ -9,8 +9,17 @@ against measured geometry and the preceding command before it becomes state.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class _FeedbackCommandCheckpoint:
+    owner: Any
+    command_q: Any
+    reference_q: Any
+    metrics: tuple[float | None, float | None, float | None, float | None]
 
 
 class FeedbackJointTracker:
@@ -21,7 +30,7 @@ class FeedbackJointTracker:
     fresh control capture. Integration uses ``config.dt`` rather than catching
     up after planning pauses. Feedback uses the existing QP's 4/s position
     bandwidth, with a per-step gain capped at one. A single scale enforces all
-    active joint velocity and command-to-measurement bounds; scalar command
+    active joint velocity, command-to-measurement and command-increment bounds; scalar command
     limits prevent integrator windup. A shortened command retains the requested
     reference so subsequent feedback can finish it. This is position feedback,
     not force or torque control.
@@ -61,6 +70,7 @@ class FeedbackJointTracker:
         self.last_command_error_si: float | None = None
         self.last_velocity_scale: float | None = None
         self.last_tracking_scale: float | None = None
+        self._unapplied_checkpoint: _FeedbackCommandCheckpoint | None = None
 
     @property
     def command_q(self) -> Any:
@@ -69,6 +79,35 @@ class FeedbackJointTracker:
     @property
     def reference_q(self) -> Any:
         return self._reference_q
+
+    def _command_checkpoint(self) -> _FeedbackCommandCheckpoint:
+        if self._unapplied_checkpoint is not None:
+            raise RuntimeError("feedback command transaction awaits application or discard")
+        checkpoint = _FeedbackCommandCheckpoint(
+            self, self._reference(self._command_q, "checkpoint command"),
+            self._reference(self._reference_q, "checkpoint reference"),
+            (self.last_tracking_error_m, self.last_command_error_si,
+             self.last_velocity_scale, self.last_tracking_scale),
+        )
+        self._unapplied_checkpoint = checkpoint
+        return checkpoint
+
+    def _restore_unapplied_command(self, checkpoint: _FeedbackCommandCheckpoint) -> None:
+        if (not isinstance(checkpoint, _FeedbackCommandCheckpoint) or checkpoint.owner is not self
+                or self._unapplied_checkpoint is not checkpoint):
+            raise ValueError("feedback checkpoint is not the current tracker transaction")
+        command = self._reference(checkpoint.command_q, "checkpoint command")
+        reference = self._reference(checkpoint.reference_q, "checkpoint reference")
+        self._command_q, self._reference_q = command, reference
+        (self.last_tracking_error_m, self.last_command_error_si,
+         self.last_velocity_scale, self.last_tracking_scale) = checkpoint.metrics
+        self._unapplied_checkpoint = None
+
+    def _acknowledge_command_checkpoint(self, checkpoint: _FeedbackCommandCheckpoint) -> None:
+        if (not isinstance(checkpoint, _FeedbackCommandCheckpoint) or checkpoint.owner is not self
+                or self._unapplied_checkpoint is not checkpoint):
+            raise ValueError("feedback checkpoint is not the current tracker transaction")
+        self._unapplied_checkpoint = None
 
     def _reference(self, q: Any, label: str) -> Any:
         result = self.robot.validate_configuration(q).copy()
@@ -87,6 +126,8 @@ class FeedbackJointTracker:
         held_positions: Mapping[str, float],
         planner: Any,
         obstacles: tuple[Any, ...],
+        *,
+        command_guard: Callable[[Any], str | None] | None = None,
     ) -> Any:
         """Return one checked actuator command, preserving history on rejection.
 
@@ -158,7 +199,13 @@ class FeedbackJointTracker:
                 roundoff = 4.*math.ulp(max(1., abs(positions[name]), abs(previous_positions[name]),
                                           self._max_tracking_error))
                 margin = max(0., self._max_tracking_error-math.copysign(1., increment)*error-roundoff)
-                tracking_scale = min(tracking_scale, margin/abs(increment))
+                # Retain the same budget from the old issued endpoint as well.
+                # If actual returns toward that endpoint before application,
+                # scalar/short-arc states between them remain inside both bounds;
+                # fresh admission still enforces the original bound on each
+                # new measurement.
+                increment_margin = max(0., self._max_tracking_error-roundoff)
+                tracking_scale = min(tracking_scale, margin/abs(increment), increment_margin/abs(increment))
             scale = min(velocity_scale, tracking_scale)
             candidate = pin.integrate(self.robot.model, previous, delta*scale)
             # The command is the integrator state: retaining only this clipped
@@ -178,10 +225,38 @@ class FeedbackJointTracker:
             if not math.isfinite(geometry_error) or geometry_error < 0:
                 raise RuntimeError("joint feedback received an invalid geometry tracking error")
             check_tracking(tracking, "candidate command")
-            for start, measured_start in ((previous, False), (actual, True)):
-                failed = planner.validate_segment(start, candidate, obstacles, held, measured_start=measured_start)
-                if failed is not None:
-                    raise RuntimeError(f"joint feedback segment rejected: {failed}")
+            def admit(proposed: Any) -> str | None:
+                check_tracking(pin.difference(self.robot.model, actual, proposed), "candidate command")
+                for start, measured_start in ((previous, False), (actual, True)):
+                    failed = planner.validate_segment(start, proposed, obstacles, held, measured_start=measured_start)
+                    if failed is not None:
+                        return f"joint feedback segment rejected: {failed}"
+                if command_guard is None:
+                    return None
+                reason = command_guard(proposed.copy())
+                if reason is not None and (not isinstance(reason, str) or not reason):
+                    raise ValueError("joint feedback command guard must return None or a nonempty reason")
+                return reason
+
+            failure = admit(candidate)
+            if failure is not None:
+                if command_guard is None:
+                    raise RuntimeError(failure)
+                previous_failure = admit(previous)
+                if previous_failure is not None:
+                    raise RuntimeError(f"joint feedback previous command admission rejected: {previous_failure}")
+                # Preserve the established drive offset, nominal reference and
+                # inactive geometry. Compute feedback once; only shorten its
+                # bounded active increment before committing either history.
+                increment = pin.difference(self.robot.model, previous, candidate)
+                for exponent in range(1, 9):
+                    proposed = pin.integrate(self.robot.model, previous, increment*(2.**-exponent))
+                    failure = admit(proposed)
+                    if failure is None:
+                        candidate = proposed
+                        break
+                else:
+                    raise RuntimeError(f"joint feedback command admission budget exhausted: {failure}")
             candidate.setflags(write=False)
             reference.setflags(write=False)
             self._command_q, self._reference_q = candidate, reference

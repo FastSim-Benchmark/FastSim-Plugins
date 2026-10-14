@@ -31,6 +31,7 @@ packages = ["src/fastsim_plugin_teleop"]
 include = ["/CHANGELOG.md", "/README.md", "/pyproject.toml", "/src", "/tests"]
 
 [tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
 testpaths = ["tests"]
 
 [tool.ruff]

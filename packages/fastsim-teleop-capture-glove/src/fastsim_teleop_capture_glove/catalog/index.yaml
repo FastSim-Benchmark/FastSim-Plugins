@@ -1,0 +1,14 @@
+schema: fastsim-registry-index/1
+components:
+  teleop-driver://fastsim/capture-glove-serial:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: driver.yaml
+        sha256: 081e7309f19a2f023229ab47efea47b87204a7ef585b71f397b8588a69fda6f0
+  teleop-mapping://fastsim/capture-glove-joints:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: mapping.yaml
+        sha256: 3055afc07fe9a82f289933d1aab8e23cc963ac6051cbdd2851e3030d2d889e26

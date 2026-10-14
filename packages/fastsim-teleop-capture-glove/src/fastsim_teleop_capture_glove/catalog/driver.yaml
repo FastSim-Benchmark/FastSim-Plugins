@@ -1,0 +1,55 @@
+schema: fastsim-component/1
+id: teleop-driver://fastsim/capture-glove-serial
+version: 0.1.0
+kind: config_component
+capabilities: []
+defaults: {}
+semantics:
+  config_component:
+    schema: fastsim-config-component/1
+    api_version: fastsim-teleop-driver/1
+    capability_digest: sha256:42ff613e0ad10129a3f93694fbb1cf283a8f99e8d3d557e751e80f727c201f3b
+    runtime:
+      distribution: fastsim-teleop-capture-glove
+      distribution_version: 0.1.0
+      entry_point_group: fastsim.teleop_drivers
+      entry_point_name: fastsim.capture_glove_serial
+      entry_point_value: fastsim_teleop_capture_glove:driver_factory
+config_schema:
+  type: object
+  properties:
+    device_id:
+      type: string
+    port:
+      type: string
+    baud_rate:
+      type: integer
+      minimum: 1
+    sensor_zero_degrees:
+      type: array
+      minItems: 28
+      maxItems: 28
+      items:
+        type: number
+        minimum: 0
+        maximum: 360
+    enable_file:
+      type: string
+    max_line_bytes:
+      type: integer
+      minimum: 256
+      maximum: 65536
+    max_output_hz:
+      type: number
+      minimum: 1
+      maximum: 1000
+  required:
+  - device_id
+  - port
+  - baud_rate
+  - sensor_zero_degrees
+  - enable_file
+  - max_line_bytes
+  additionalProperties: false
+variants:
+  '*': {}

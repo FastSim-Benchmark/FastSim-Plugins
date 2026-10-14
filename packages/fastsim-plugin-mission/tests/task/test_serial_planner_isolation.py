@@ -156,7 +156,10 @@ def test_planning_requires_fresh_capture_before_live_step_without_resetting_or_a
     monkeypatch.setattr(numerical, "reset", live_reset)
     policy = execution.handoff
 
-    def plan_once(state, _goal, current, _axis, _hinge, _delta):
+    def plan_once(state, _goal, current, _axis, _hinge, _delta, **kwargs):
+        # The scheduling stub preserves the real policy's capture timestamp,
+        # which the host confirms before discarding a planning-only result.
+        policy.last_time = state.timestamp
         policy.frame_targets = {policy.push.frame: backend._robot.pose(policy.push.frame)}
         if not plans:
             # Only scheduling is stubbed: exercise actual numerical planning

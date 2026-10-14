@@ -133,6 +133,7 @@ def coherent_door_capture(tmp_path):
     robot_joint = SimpleNamespace(joint_id="robot-joint", authored_name="right_x", position_unit="m")
     door_joint = SimpleNamespace(joint_id="door-joint", authored_name="hinge", position_unit="rad",
                                  joint_type="revolute", lower=-2., upper=2., child_link_id="door-panel",
+                                 parent_link_id="body",
                                  axis_frame_id="hinge-axis", axis_xyz=(0., 0., 1.))
     far_id = "geometry.environment.873a"
     entries = tuple(geometry(f"robot-geometry-{name}", "robot", f"robot-{name}",
@@ -202,6 +203,56 @@ def test_single_grasp_preserves_full_scene_but_panel_push_keeps_its_capture_poli
     assert far_id in {item.name for item in capture.state(view).obstacles}
     capture.begin_motion(replace(motion, contact=replace(motion.contact, mode="push")), ())
     assert far_id not in {item.name for item in capture.state(view).obstacles}
+
+
+@pytest.mark.parametrize("shelf_joint", ["fixed", "prismatic"])
+def test_moving_door_inventory_uses_fixed_descendants_and_expanded_parts(coherent_door_capture, shelf_joint):
+    import asyncio
+
+    import coal
+    import pinocchio as pin
+
+    capture, view, far_id = coherent_door_capture
+    capture.begin_motion(replace(capture.motion, handoff=replace(
+        capture.motion.handoff, order="release_then_enter")), ())
+    panel = view.scene_catalog.links[-1]
+    panel_state = view.scene_state.link_states[-1]
+    extra_links = tuple(SimpleNamespace(link_id=name, entity_id="door", authored_name=name,
+                                        frame_id=f"frame-{name}")
+                        for name in ("shelf", "nested", "other-door"))
+    view.scene_catalog.links += extra_links
+    # Deliberately list a grandchild before its parent. A sibling door is outside
+    # the selected subtree; an articulated shelf has an unknown future path.
+    view.scene_catalog.articulations[-1].joints += (
+        SimpleNamespace(authored_name="nested-mount", child_link_id="nested", parent_link_id="shelf",
+                        joint_type="fixed"),
+        SimpleNamespace(authored_name="other-hinge", child_link_id="other-door", parent_link_id="body",
+                        joint_type="revolute"),
+        SimpleNamespace(authored_name="shelf-mount", child_link_id="shelf", parent_link_id=panel.link_id,
+                        joint_type=shelf_joint),
+    )
+    view.scene_state.link_states += tuple(SimpleNamespace(
+        link_id=item.link_id, pose=panel_state.pose, twist=panel_state.twist) for item in extra_links)
+    template = view.geometry_catalog.entries[-2]
+    extras = tuple(SimpleNamespace(**{**vars(template), "geometry_id": f"collision-{item.link_id}",
+                                     "link_id": item.link_id}) for item in extra_links)
+    view.geometry_catalog.entries += extras
+    view.geometry_transforms.transforms += tuple(SimpleNamespace(
+        geometry_id=item.geometry_id, world_pose=panel_state.pose) for item in extras)
+    asyncio.run(capture.prepare(SimpleNamespace(view=view)))
+    capture.shapes["collision-nested"] = tuple(
+        (suffix, coal.Box(.1, .1, .1), pin.SE3.Identity()) for suffix in ("part-a", "part-b"))
+    if shelf_joint != "fixed":
+        with pytest.raises(PluginContractError, match="movable descendant"):
+            capture.state(view)
+        return
+    state = capture.state(view)
+    assert set(capture.swept_obstacle_names) == {
+        capture.motion.contact.geometry, capture.motion.handoff.push_geometry,
+        "collision-shelf", "collision-nested/part-a", "collision-nested/part-b",
+    }
+    assert {"collision-other-door", far_id} <= {item.name for item in state.obstacles}
+    assert not {"collision-other-door", far_id} & set(capture.swept_obstacle_names)
 
 
 def contact_capture(geometry="recess_lip"):

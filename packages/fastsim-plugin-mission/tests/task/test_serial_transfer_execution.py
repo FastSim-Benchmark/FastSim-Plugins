@@ -1,6 +1,7 @@
 """Door execution preserves checked joint references and controller boundaries."""
 
 from dataclasses import replace
+from math import ceil
 from types import SimpleNamespace
 
 import pytest
@@ -33,7 +34,7 @@ def transfer_execution(serial_scene, monkeypatch):
     policy.phase = "enter"
     next_sample = [None]
 
-    def schedule(state, goal, current, axis, hinge, delta):
+    def schedule(state, goal, current, axis, hinge, delta, **kwargs):
         # Stage scheduling is isolated; the real DoorExecution must select its
         # direct trajectory/hold/QP branch and preserve native joint coordinates.
         policy.transfer_command_q = next_sample[0]
@@ -91,7 +92,7 @@ def test_waiting_transfer_holds_last_reference_but_revalidates_the_segment(
     else:
         command = execution.step(current)
         assert command.positions == pytest.approx({**prior, "grip": observed.positions["grip"]})
-    assert len(checked) == 1
+    assert len(checked) == (1 if rejection else 2)  # Hold plus final raw geometry on success.
     start, end, obstacles, held = checked[0]
     np.testing.assert_allclose(start, execution.robot.configuration(observed.positions))
     assert execution.robot.positions(end) == pytest.approx({**prior, "grip": observed.positions["grip"]})
@@ -188,9 +189,11 @@ def test_real_execution_rejects_transfer_without_complete_motion_limits(serial_s
         return True
 
     monkeypatch.setattr(policy, "_plan_entry", admitted_preflight)
+    monkeypatch.setattr(policy, "_clear_entry_routes", lambda *args: ((backend._robot.pose(policy.push.frame),),))
     try:
         with pytest.raises(ValueError, match="velocity, acceleration and jerk limits"):
-            execution.step(observed)
+            for step in range(ceil(max(.2, 2*backend.config.dt)/backend.config.dt)+5):
+                execution.step(replace(observed, timestamp=observed.timestamp+step*backend.config.dt))
         assert execution.closed
     finally:
         execution.close()

@@ -48,6 +48,7 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
+| `fastsim-teleop-capture-glove` | `0.1.0` | Read-only POSIX serial glove Driver and explicit 28-to-29 joint Mapping; hardware calibration required |
 | `fastsim-plugin-teleop` | `0.2.8` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
 | `fastsim-control-source-conformance` | `0.1.8` | Installed-distribution conformance helpers for the current Core contract |
 | `fastsim-plugin-mission` | `0.1.23` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
@@ -89,6 +90,12 @@ do not import FastSim Core or a simulator SDK. Record uses Core-owned capture or
 and terminal fences for deterministic camera and numeric streams.
 
 ## Install Model or Teleop
+
+For the physical capture glove protocol and calibrated live-display setup, see
+[Capture Glove Teleop](packages/fastsim-teleop-capture-glove/README.md). Its serial
+and control path are tested with PTYs, the public Core executor and a native
+Isaac Lab smoke test; physical calibration and live performance still require
+device acceptance.
 
 The repository is installed from source; no package-index publication is implied.
 Start with a Python 3.11 or 3.12 environment and the matching Core wheel:

@@ -314,12 +314,17 @@ tolerance; merely passing its target does not complete that policy.
 Tracking parameters are derived internally. Each cycle uses the perpendicular
 captured EE reference radius `r`, control period `dt` and modeled joint speeds.
 Grasp mode without handoff uses a nominal advance of 0.03 rad; serial
-`release_then_enter` retains 0.015 rad. Single-grasp tracking adds filtered forward
+`release_then_enter` retains 0.015 rad. Single-grasp tracking and serial `pull` add filtered forward
 tangential deflection between the frozen grasp reference and measured tool, capped
 at one nominal advance and enabled only for an established retained grasp. The
 filter coefficient is `1 - exp(-4 * dt)`; opposite-signed displacement or unretained
 contact decays the compensation toward zero. This compensates measured load
-deflection without rebasing the grasp or assuming an asset-specific radius. The geometric bound
+deflection without rebasing the grasp or assuming an asset-specific radius.
+Both subtract a braking lead from the fresh forward door-angle difference rate
+over the inverse tracking gain. Serial compensation is active only in `pull`;
+settling, release, transfer and push retain their own targets and original
+certificates. Stale-command revalidation does not update this filter or its rate
+history. The geometric bound
 `acos(max(-1, 1 - alignment_tolerance_m / r))` and the joint-rate envelope
 `v_tan * dt / r` may reduce it.
 This uses position tolerance to bound the arc approximation, not to cap arc length.
@@ -426,6 +431,34 @@ physical angle observation and submits no further motion segment. Reset, stale
 timestamps, changed geometry layouts, mismatched model frames, solver rejection,
 missing seals and failed control segments reject execution and release owned
 resources. Existing submission cancellation drains the submitted segment.
+
+For `release_then_enter`, a later command whose sealed observation expired can
+be retained only after public admission reports rejection with zero accepted,
+started or applied frames. Mission freezes its original complete candidate,
+nominal path reference and previously issued drive reference in physical
+coordinates. A fresh capture checks the same world holds, raw joint limits,
+door drift, contact permissions and complete scene/self geometry, without
+solving again or advancing the phase, path index or controller history. The
+actuated target values remain identical; each retry creates a new chunk and
+one-shot seal. Fresh admission preserves the original drive-tracking bounds,
+quiet anchors and remaining phase/path deadlines. The existing freshness limit
+remains unchanged. Retry exhaustion,
+fresh guard failure, identity change and cancellation stop execution. The first
+unapplied command retains the existing bounded start retry. Progress and
+`mission.revolute_door.command_revalidated` events report requested targets;
+only a successful control result establishes that frames were applied.
+
+Mission batches conservative whole-robot scene/self AABB checks at each layer's
+original threshold: `max(0, safe_distance - alignment_tolerance_m)` for ordinary
+model validation and `safe_distance` for strict tools. Only a finite lower bound
+strictly beyond that threshold plus scaled roundoff may skip a Coal distance
+check. Successful public `valid_pose` checks use a bounded 512-entry LRU keyed by
+the exact complete SE3 matrix bytes and validator identity; changed matrices are
+revalidated and closing the window clears the cache. `obstacle.validate()` still
+runs in full each time; current shapes, world placements and obstacle selection
+retain their existing checks. All other guards, sampling and the 0.25 simulated
+second SDK deadline remain unchanged. This internal optimization does not
+establish a native pass, measured speedup or improved door opening.
 
 Primitive geometry, declared convex meshes and original triangle meshes are supported. Unsupported
 resource representations and nonuniformly scaled curved primitives are rejected.
@@ -551,6 +584,10 @@ feasible release step, Mission closes the capture, executes that bounded physica
 motion, and recaptures the changed geometry. It never unlocks the tree model.
 Opening proceeds from measured positions in increments of at most one quarter of
 the joint's linear or angular model tolerance (0.5 mm with a 2 mm linear tolerance).
+Serial captured physical admission further caps each jaw increment at one
+sixteenth of that tolerance (0.125 mm here), including ordinary release, to reduce
+door motion between fresh observations. Numerical requests keep their existing
+quarter-tolerance bound. Neither bound certifies physical door stability.
 Each physical increment requests one QP period; physical velocity limits and
 settlement still apply. Between increments the whole-body QP can adjust the hand
 pose; successful adjustments become the next hold reference. Further opening
@@ -609,7 +646,60 @@ compensated by the arm. Full-body numerical planning includes both hands,
 subject to the caller's explicit joint holds and positive motion weights. Checked
 withdrawal and entry track the resulting timed nominal joint path with bounded
 joint feedback. The Demo profile uses base/arm/waist weights 2/1/7; it releases the pre-grasp waist locks
-for opening. Neither branch nor the shared carrier is implicitly locked for entry.
+for pulling and pushing. During `settle`, `release` and ordinary `withdraw`, the
+two tools' shared ancestor coordinates are captured once and held. Their measured
+drift is checked against model alignment tolerances. Full measured FK remains the
+collision source; a small tracking error is never erased from the observation.
+The live QP uses the current legal carrier measurement for its numerical locks,
+predicting zero carrier velocity. Physical command assembly retains the original
+captured carrier references and checks the complete raw measured recovery. This
+avoids a one-step return conflicting with the QP's joint-limit approach envelope;
+it does not reanchor the physical hold or relax its drift and geometry checks.
+The ordinary branch releases these temporary carrier holds after measured safe
+withdrawal. A complete freshly checked whole-body withdrawal and entry alternative
+can release only authored free carrier axes earlier, while checking the waiting
+tool's complete pose at every retained, timed and outgoing command sample.
+Entry retains every caller-declared hold and plans both tools together:
+the released hand keeps its full world-pose target while the base, waist and arms
+can move along the checked timed path. Every fresh capture checks the actual
+released tool against the remaining door sweep, including passive coordinates.
+Both the integration path and its timed samples must keep the released tool clear
+of that sweep; endpoint success alone is rejected. Each outgoing command repeats
+the parking check with raw passive measurements. These are sampled model checks,
+not native continuous collision detection or a guarantee of physical tracking.
+Nominal Cartesian withdrawal/entry admission adds a full pose check for the stationary hand at
+one quarter of the configured alignment budget (0.5 mm / 0.0025 rad here) for the start
+and checked samples on the original path, shortcut chords and timed path; a start outside this reserve also
+rejects, with no reanchoring or extra seeds, while actual 2 mm / 0.01 rad checks and
+original budgets remain unchanged, and this approximation reserve does not guarantee
+servo tracking.
+
+Only a nominal stationary-hand rejection during the final timed-path guard records
+`timed_state_guard_failure` in that compound attempt: the actual complete candidate
+model q, target SE3, frame, position/rotation residuals and quarter limits. Its
+`callback_index_zero_based` counts real guard invocations, not timed samples, knots or
+segments. Nonfinite residuals are `null`, with `position_residual_finite` or
+`rotation_residual_finite` false; the original rejection reason remains unchanged.
+An earlier collision refusal, parking refusal or unadopted simplification probe
+does not invent such a callback witness.
+
+A successful complete release and transfer model proof that the host confirms was discarded for
+a fresh capture leaves only a direction proposal and does not authorize execution of the old path.
+With the original stillness conditions satisfied, each fresh capture first uses the
+complete raw tool clearance, exit corridor and bounded correction rules, and each jaw step retains its own
+fresh C2 admission without repeating full IK just to continue opening, while a
+nonstationary door keeps the current jaw hold.
+Once the raw corridor is clear, an unready issued drive and raw reserve below
+`safe_distance + alignment_tolerance_m` (4 mm here) select persistent reserve with the
+original world/carrier holds; a ready drive adds no universal 4 mm raw requirement.
+The locally certified proposal unloading may precede future entry planning.
+Actual withdrawal still requires a fresh complete compound, a fresh raw corridor
+check and every original guard, including the pending withdrawal replan on the
+next fresh capture, and proposal reuse adds no planning time credit for the same
+progress marker.
+Command recovery may start with a held-axis error within that axis's model alignment
+budget. The checked allowance shrinks along the measured-to-command segment to the
+ordinary hold precision at its endpoint; larger measured drift rejects recovery.
 These frame-pose tasks are weighted objectives. A final residual within tolerance
 does not certify that a nominally held hand stayed within that tolerance at every
 intermediate sample; it must not be described as a hard pose lock.
@@ -631,7 +721,17 @@ SE3 goals alone cannot preserve an already timed joint path.
    No fixed opening angle, world-axis rule, or asset-specific entry point decides
    the transition.
 2. Candidate tool translations must clear the captured non-exempt scene. A
-   `BoundedFramePlanner` rollout then tests the full robot's withdrawal and entry,
+   withdrawal search derives directions from measured tool, handle and panel axes,
+   with distances set by their complete geometry bounds. At most twelve distinct
+   exit candidates are retained; directions with a dot product of at least 0.985
+   are merged. A parked tool must clear the entire future hinge arc against the
+   selected door link and all its captured fixed descendants, without contact
+   exemptions. Collision geometry below an additional movable descendant joint
+   is rejected because its future path is unspecified.
+   Once an entry translation clears, the policy enters `settle` and requests a
+   physical holding pose before any expensive full-robot rollout. Fresh captures
+   must show that the held door is stationary. `BoundedFramePlanner` then tests
+   the full robot's withdrawal and entry,
    including joint limits, explicit holds, captured-obstacle collision and self-collision.
    It uses an independent numerical solver with the current Motion's velocity
    limits, so prospective rollout and reset do not alter live execution history.
@@ -642,13 +742,29 @@ SE3 goals alone cannot preserve an already timed joint path.
    history during preflight nor submits a command under the old seal.
    This preflight keeps the current closed-jaw geometry and its existing grasp
    contact exemptions; it checks carrier/arm feasibility, not physical release.
-   A successful candidate moves the policy to `settle`.
+   Before release, the first four exits with an extra 0.05 m geometric parking
+   margin are preferred, followed by the first four ordinary exits. Duplicate
+   endpoints are removed, leaving at most eight exits. Each exit offers up to
+   four clear entry routes. Geometric entry proposals first use `safe_distance`
+   plus the larger of model alignment tolerance and five percent of the complete
+   tool footprint. If none clears, one bounded second family uses
+   `safe_distance + alignment_tolerance_m`. Both families check the same complete
+   geometry and captured scene at `safe_distance`; the smaller proposal offset
+   does not lower the safety floor or increase the numerical candidate budget.
+   One shared twenty-run budget counts withdrawal,
+   original-entry and continuation-fallback numerical attempts, so the search
+   may stop before all candidate combinations are attempted. After withdrawal,
+   up to twenty entry proposals remain available under the same twenty-run bound.
+   Numerical success remains in `settle` until another fresh observation admits
+   release. Numerical rejection resumes pulling without opening the jaw.
 3. `settle` targets the primary holding pose. While the door remains held,
    measured angular speed and angle drift must satisfy the positional/angular
    precision budget over the short feedback window `max(0.2, 2*dt)` seconds.
    Stillness must persist for that window; a single low-speed sample is insufficient.
    Velocity measured under the grasp is not extrapolated over the later unsupported
-   transfer. Door drift can invalidate the candidate and resume pulling. Failure to
+   transfer. The full-robot preflight runs only under this observed hold, so the
+   previous pulling command cannot continue throughout a long numerical search.
+   Door drift can invalidate the candidate and resume pulling. Failure to
    settle within `max(5, 100*dt)` seconds fails instead of waiting indefinitely.
 4. `release` uses `IncrementalRelease` and fresh measured jaw positions for every
    small opening step. All terminal tool geometry, including palm and both finger
@@ -656,6 +772,49 @@ SE3 goals alone cannot preserve an already timed joint path.
    captured scene obstacle. The handle is checked even for previously allowed contact
    frames. Missing handle geometry is rejected. Bounded pose corrections may
    recover working clearance; full opening and elapsed time are not success gates.
+   Pose correction and jaw opening run in separate physical steps. The physical
+   closure transaction then captures geometry and all robot coordinates again.
+   `fastsim-kinematics>=0.1.3` (the `kinematics` extra) projects captured point
+   closures connected to the opening drivers on the measured branch, including
+   their passive joints. Physical scalar captures may also include declared URDF
+   fixed joints and mimic followers. Mission selects every independent coordinate
+   at the projector boundary, preserving its raw value without clipping or angle
+   wrapping; missing, unknown or nonfinite coordinates reject admission. The
+   original capture remains unchanged. Unaffected coordinates, including the other hand's
+   linkage, retain their complete measured values. Missing closure
+   coverage, inconsistent seeds, singularities and branch jumps reject prediction.
+   Seventeen bounded continuation intervals check the projected piecewise joint
+   path against scene and self-collision, including all geometry changed by initial
+   closure correction. Collider motion bounds include rotation and shape radius;
+   moving obstacles use the actual scheduled segment duration.
+   Collision proof may bisect an interval along that same complete scalar joint
+   line when its endpoints pass but the robot-motion bound is too coarse. One
+   admission shares at most 64 extra splits; every child retains full scene/self
+   checks and the original full-duration obstacle budget. Endpoint violations,
+   an unsafe midpoint or exhausted refinement budget reject admission. These
+   midpoints refine the existing joint polyline; they are not additional closure
+   predictions and do not change the seventeen projector requests or branch.
+   The declared grasp
+   may retain handle contact within the absolute model alignment budget during
+   opening; all other pairs require `safe_distance`. Release completion still
+   requires full-tool handle clearance. These are model-path certificates, not
+   native continuous collision detection or a contact/servo guarantee.
+   Empty opening targets establish an explicit physical hold. Each newly submitted
+   hold binds every unrequested jaw axis to its own fresh captured position,
+   rebound on stale retries; failed submissions never become retained holds.
+   Serial unloading and waiting for door quietness are normalized to a paused
+   aperture request, even when policy diagnostics contain nonempty actual-hold
+   targets. When the external jaw axes are disjoint from the body transport's
+   controlled joint IDs, a successfully applied all-axis pause hold
+   retains that reference on subsequent paused steps instead of repeatedly
+   recapturing and rewriting it under load. A successful new opening submission
+   invalidates the pause marker; the next pause establishes another fresh hold.
+   Primary clearance can retain that already applied pause hold. Overlapping body
+   transport and jaw axes retain fresh-hold behavior; disjoint resources are not
+   assumed. Every control tick still checks raw jaw/passive geometry. This never
+   reuses an unadmitted opening reference or grants additional aperture.
+   Short serial opening commands use
+   `all_frames_applied`, then recapture instead of waiting for full jaw convergence.
    This phase uses the same short feedback window. Each increment also checks
    cumulative angle drift against the certified door-angle clearance. While
    renewing quiet evidence, release commands hold the measured jaw aperture;
@@ -666,32 +825,396 @@ SE3 goals alone cannot preserve an already timed joint path.
    A zero release pose correction preserves the existing holding reference. It
    does not recapture the current hand pose and accumulate tracking drift into the
    next target; a nonzero admitted correction establishes the adjusted reference.
-5. On the capture that confirms whole-tool clearance, the primary handle-contact
+   The selected full-robot feasible exit is retained while the actual partial
+   aperture still clears its corridor and future parking arc. A shorter geometric
+   alternative can replace it only after a new full-robot feasibility check.
+   Failed numerical exit searches are remembered against the complete raw
+   measured configuration, root, targets and captured obstacle geometry/motion.
+   Changes beyond one quarter of the existing alignment tolerances renew the
+   search, measured from that failure rather than the previous observation.
+   Every capture still checks the retained exit's current corridor and parking
+   arc before consulting this rejection cache. A hit only skips repeated
+   numerical work, allowing a newly captured, separately admitted jaw increment;
+   it never certifies a path or extends the progress deadline.
+   A release-stage planning capture discarded by the host before any new command
+   does not consume the jaw-progress deadline on the next fresh capture. This
+   credit applies once per measured jaw-progress state; repeated searches without
+   progress still exhaust `max(5, 100*dt)` seconds. Freshness, cumulative door
+   drift, carrier and quiet-window checks remain unchanged.
+   Each fresh capture accounts actual jaw progress toward the opening limit
+   before the no-progress deadline and exit search; targets, passive motion,
+   reverse motion and subthreshold noise cannot restart that deadline.
+   If the carrier-held numerical alternatives fail, a bounded whole-body branch
+   may use only explicitly authored free joints. It follows one measured warm
+   branch through the public Kinematics multi-frame Cartesian path, retaining
+   inactive joints and configured locks. The waiting helper's complete pose is
+   checked at each joint sample against the existing alignment tolerances; both
+   tools retain the full safe-distance scene and self-collision margin. Withdrawal
+   and the subsequent ordered entry route, including their timed paths, must both
+   pass before this branch is selected. A fresh withdrawal capture repeats that
+   complete admission before releasing the carrier hold. A rejected prefix never
+   changes the carrier hold or becomes an executable path.
+   Release searches at most four carrier-held QP alternatives and then at most
+   four numerical whole-body exit attempts, each with at most four entry continuations. Each Cartesian
+   plan shares 600 retained waypoints across its ordered goals. Fresh withdrawal
+   admission regenerates exits from the currently measured tool orientation;
+   an earlier fixed-orientation corridor cannot be reused after servo rotation.
+   Generated whole-body exits consider the original first four proposals before
+   nearer-parking alternatives. A complete exit rejected by public Cartesian IK
+   may append a nearer endpoint along the same measured ray, preserving the hand
+   orientation, raw warm start and held coordinates. Only after considering the
+   original queue can these points use the remaining numerical exit budget;
+   original and nearer attempts together remain capped at four. Nearer-point
+   geometry is checked only while numerical attempts remain. Per rejected
+   ray, at most eight complete future-door-sweep checks include the original
+   endpoint and fractions `0.5`, `0.75`, ... approaching it. Only the first nearer
+   point certified at `safe_distance + alignment_tolerance_m` (4 mm in the Demo)
+   is queued. The complete tool corridor at `safe_distance` (2 mm in the Demo),
+   joint limits, full-robot scene/self checks, holds, original world waiting pose,
+   and complete untimed and timed withdrawal/entry admission remain required.
+   Explicitly supplied exit sets retain their previous behavior. Fresh withdrawal
+   repeats the same search and complete admission against the new measured state.
+   This bounded fallback does not establish a globally shortest path, a speed
+   improvement or native handoff acceptance.
+   A clear measured partial aperture and a freshly admitted complete withdrawal/
+   entry path do not yet establish that the previous position-drive reference is
+   clear. If that synchronized issued reference still requires the original grasp
+   permission to pass the full-tool safety margin, the policy stays in `release`
+   and unloads its retained grasp preload. Only this existing biased drive may
+   retain the original grasp permission; the raw-to-new-small-nominal-step path
+   removes it and checks both complete tools at `safe_distance`, with the helper's
+   original world waiting pose. Absolute drive paths still require that same
+   margin for other scene pairs and self-collision; their waiting-hand setpoint
+   increments use the servo-equivalent holding budget described below.
+   Before starting fixed-goal unloading, measured partial clearance at
+   `safe_distance` and an unclear issued drive enter a persistent reserve stage.
+   It keeps the original world hand hold, carrier and waiting pose while requesting
+   closed-linkage jaw steps capped at one sixteenth of the model tolerance
+   (0.125 mm in the Demo). The complete measured pull tool must reach
+   `safe_distance + alignment_tolerance_m` from the handle and other applicable
+   scene pairs (4 mm in the Demo), unless the issued drive becomes ready first.
+   This adds no 4 mm requirement to an already ready drive's original withdrawal
+   branch. Quiet pauses keep the stage pending; no future withdrawal/entry IK
+   repeats during this preparation. C0/C1 body nominal paths and C2 opening
+   admission retain the original full-robot checks and strict `safe_distance`
+   clearance without grasp exemption; only the existing biased drive keeps its
+   original permitted contact. The original world targets, certificate angle and
+   measured-jaw progress deadline do not reset. Clearance below `safe_distance`
+   fails, and blocked opening or an exhausted authored jaw range cannot bypass
+   the deadline. On readiness, a fresh complete compound and measured corridor
+   must pass before withdrawal; the locally certified proposal below is the only
+   unloading preparation exception. This is a preparation reserve, not
+   a guarantee of physical tracking or native handoff success.
+   A host-confirmed direction proposal in whole-body `release` can instead start local
+   unloading when a fresh quiet capture has at least 4 mm complete raw reserve but the
+   issued reference is not yet ready at 6 mm. Before committing a fixed raw-wrist world
+   goal of at most 4 mm, the policy checks the original quiet/door angle budget, carrier
+   and waiting hold, complete raw-to-legal scene/self/limit and both-tool 2 mm checks,
+   and the exact short tool corridor. This local proof needs no future entry IK. It
+   does not clear the pulling hand, free the carrier, reset a clock, execute the old
+   path or add planning credit. At the fixed goal, the original strictly checked
+   0.125 mm jaw steps may continue to issued readiness; actual withdrawal still requires
+   a fresh complete compound, fresh raw corridor, recapture and pending withdrawal
+   replan. Local certification does not guarantee physical progress or later feasibility.
+
+   Unloading initially preserves the jaw aperture and carrier hold. Its
+   world anchor is established once from the raw wrist along the admitted exit
+   direction, at `min(exit_length, safe_distance + alignment_tolerance_m)`
+   (at most 4 mm in the Demo). It is not reset to later wrist measurements, and
+   ordinary unloading captures do not rerun the complete compound search.
+   Each unloading capture checks only the remaining translation from its actual
+   raw wrist to that fixed world anchor, expressed in the current model frame.
+   The complete exit vector is retained separately. A long exit ray exhausting
+   its distance budget does not establish a collision on the short unloading
+   segment; that segment must still pass its own clearance check. Short-segment
+   success never certifies the complete withdrawal/entry path or releases the
+   carrier hold.
+   A failed unloading corridor records that capture's measured gaps before
+   rejection; a failed corridor certificate alone does not establish penetration.
+   A separate `max(5, 100*dt)` no-progress interval starts on the first fresh
+   command-bearing unloading capture. While approaching the fixed anchor, only
+   sufficient measured wrist translation renews it. At the original pose precision,
+   a raw-clear hand whose issued reference has not reached its readiness clearance may
+   set `release_clearance_opening` and request another bounded jaw increment.
+   The carrier, original waiting hand and fixed unload target remain held. Fresh
+   C1/C2 admission repeats the arrival, full-tool clearance, door quietness and
+   original deadline gates. Closed-linkage prediction then preserves the full
+   `safe_distance` to the handle, including declared contact fingers, across all
+   opening intervals. The original opening direction and limit remain; this
+   clearance substage caps the physical increment at one sixteenth of the joint's
+   model tolerance (0.125 mm here), as does ordinary serial physical opening.
+   Meaningful measured opening exceeds one quarter of that physical cap
+   (31.25 micrometres here). Ordinary release and this substage use the same
+   cap for progress accounting; nominal opening proposals remain unchanged.
+   After this substage begins, only sufficient measured forward jaw motion renews
+   the same deadline; a clear local prefix, requested target or successful SDK
+   result does not. Rejected opening converted to a successful actual hold records
+   that applied hold. Subsequent rejected nonempty requests retain it only while
+   the disjoint jaw's full acknowledged reference and run/generation/session
+   identity still match; no new physical frames or ACK are recorded. A successful
+   opening invalidates that hold. `mission.revolute_door.release.checked` reports
+   fresh admission and identifies a retained reference separately from a request.
+   Loss of door quietness requests the
+   current pose without planning or transitioning. Loss of measured clearance or
+   excessive door/carrier drift rejects execution. Raw/model and raw/issued paths
+   retain the full `safe_distance` checks. Before `release_drive_ready`, every
+   pull-tool collider at the issued endpoint additionally needs
+   `safe_distance + 2 * alignment_tolerance_m` to the handle for the whole-body
+   strategy while still in `release` (6 mm here), or
+   `safe_distance + alignment_tolerance_m` for carrier-held release (4 mm here),
+   including declared contact fingers. This initial endpoint buffer does not
+   establish physical or exit feasibility. The raw reserve, fixed unloading goal
+   and new withdrawal commands retain their 4 mm rules; the 2 mm path guards,
+   0.125 mm jaw cap and original clock are unchanged. Physical jaw admission uses this same issued endpoint
+   check: a passing 2 mm path with insufficient preparation reserve continues
+   checked opening instead of reporting an already clear drive. This preparation reserve leaves room for later
+   inactive-coordinate changes; fresh transfer checks still require 2 mm and can
+   reject subsequent drift. Once raw geometry and issued readiness are clear,
+   another fresh complete withdrawal/entry admission
+   is required before `withdraw`. That admission retains the door's rotation
+   direction; measured jaw progress uses each jaw's separate opening direction.
+   Each serial QP step constructs its nominal reference once before freezing it.
+   Scalar limit overshoot may project exactly to the original bound only within
+   `32 * float32_eps * max(1, abs(bound))`; larger prediction errors reject.
+   Continuous-joint representations, raw measurements and physical drive
+   references remain distinct. Unloading and fresh command validation use the
+   same frozen legal nominal reference, with the original complete geometry gates.
+   A rejected geometric or numerical preflight publishes its own captured input through
+   `mission.revolute_door.preflight` with `next: failed` before the original error
+   escapes. The diagnostic snapshot retains raw and numerical joint maps, the
+   issued reference, world mapping, original waiting target and obstacle poses.
+   It identifies this capture separately from
+   earlier jaw admissions. Failure submits no command and starts no retry.
+   Serial policy failures such as release stalls retain the same captured
+   evidence; `serial_policy_failed` identifies them and `preflight_failed`
+   distinguishes a rejected planning attempt from a policy gate failure.
+   Feedback-command rejections (`serial_feedback_failed`) likewise publish this capture's
+   complete raw and numerical coordinates, issued/nominal/previous references and actual
+   `feedback_guard_attempts` candidate/reason/`returned` records (at most the existing ten
+   checks, passing only with `returned: true` and `reason: null`);
+   `feedback_final_guard_candidate_model_positions` is `null` if the guard was not reached.
+   Publication retains the original fatal error and changes no behavior, threshold or
+   budget; missing snapshots in earlier recordings are not filled in.
+   When the original measured transfer-hold guard rejects, `measured_transfer_hold_failure`
+   records its first failure from that C0 capture's raw FK: frame and simulation time,
+   model/world target and actual poses under the same current world mapping, position/rotation
+   residuals, finite flags and the unchanged limits. A nonfinite residual is `null` with its
+   finite flag false. The record is consumed only at the same timestamp and cleared between
+   new checks; missing actual measurements are not replaced by nominal, previous-command or
+   older captured poses. These are captured simulation diagnostics, not hardware-test or
+   reconstructed historical failure evidence.
+
+   Feedback-command failure publication declares `feedback_guard_attempts_encoding: model-q-v1`: each actual
+   guard retains its complete `candidate_model_q`, `reason` and `returned`, omitting only the
+   duplicate derived scalar map. This checked robot-model configuration is not an issued
+   physical scalar target. The main failed event retains this capture and its complete
+   references, followed by `mission.revolute_door.preflight.context` events containing
+   retained planning history. Join them through `preflight_context.context_id`, matching
+   run/generation/capture/step/plan/tick identity and all context indices/counts.
+   `failure_sim_time_s` labels the current failure; each context `value` retains the original
+   planning fields and timestamps, not a new proof for that capture. Missing contexts or an
+   earlier capture cannot fill a missing fatal snapshot. Every packet remains within the
+   existing public 2048-node budget.
+
+   A rejected worker result returns to the main task before publishing and
+   rethrowing its original error, so publication precedes task service revocation.
+   A search with no clear exit or entry route reports that current geometric
+   failure even when it performs no numerical call.
+   Diagnostics separate `raw_partial_release_clear`, `release_drive_ready` and
+   `release_unloading` and `release_clearance_opening`; `release_path_clear` stays false while unloading is not
+   ready. Internal state-only policy evaluation can check kinematics without a
+   drive reference. Production execution always supplies its previous issued
+   reference and rejects a missing one. These gates do not establish native
+   release or task completion.
+   The 2026-10-13 `native-release-unloading` trial failed after 178.45 s of wall
+   time at 60.783333 simulated seconds. Inspected raw unloading states showed
+   1.365089 mm wrist progress along the anchor direction, 30.5837 micrometres of
+   jaw closing, unchanged recorded door angle and a waiting helper within its
+   original pose limits. Terminal reconstructed handle clearance was 2.174504 mm.
+   The old complete exit-ray check exhausted 128 intervals after sampling less
+   than 19 mm of a reconstructed 397.375 mm ray; its most limiting sample was at
+   18.637 mm and remained above 2 mm. That budget refusal is not measured native
+   collision. The accepted runtime exit vector was not serialized, so this ray
+   diagnosis uses the matching source candidate and logged anchor direction.
+   Independent prefix audit rejected the recording for missing certified release
+   and measured exit completion. At that stage, the short-remaining-segment correction
+   had not established native release/exit or task success.
+   The next `native-local-unloading` trial failed after 172.74 s of wall time at
+   59.266667 simulated seconds. Progress sequence 55 requested unloading from
+   the 58.966667 s observation, but its first body command was rejected as
+   `arm authority rejected a stale sealed planning observation`. Its policy
+   calculation took 0.243334 s of host wall time; this excludes the remaining
+   solver, command guards and submission and is not simulation observation age.
+   The authored control freshness limit remains 0.25 simulated seconds. The
+   rejection was drained with no accepted or applied command. Because external
+   jaw submission follows successful body submission, the new applied-once SDK
+   pause hold had not yet executed in this trial. No certified withdrawal or
+   measured exit completion was recorded; neither short-corridor feasibility
+   nor `release_unloading: true` establishes applied motion or task success.
+   Its first unloading progress had zero pose offset while door stillness was
+   false. The accepted exit vector and fixed unloading goal were not recorded,
+   so that history does not uniquely reconstruct the intended fixed-goal path;
+   candidate-based short-corridor checks remain conditional model diagnostics.
+   Terminal raw-state reconstruction reported 2.749701 mm handle clearance,
+   21.438403 mm to other scene geometry and waiting-hand error of
+   0.471296 mm / 0.00235633 rad. The recorded door angle matched the 22.233333 s
+   anchor; the jaw had closed 19.644 micrometres. Of four proposed 4 mm local
+   anchors, candidates 1/2/3 passed the geometric corridor check and 0 failed,
+   without identifying the live target or proving a joint path. The independent
+   prefix audit failed for missing certified release and measured exit completion;
+   Mission also remained incomplete.
+5. On a fresh capture that confirms whole-tool and production drive clearance
+   after the complete release-stage admission, the primary handle-contact
    exemption is removed, the measured aperture and primary pose are saved, and
    `withdraw` starts by holding both tools at their safe waiting poses. Held-door
    stillness evidence is discarded even if the remaining travel horizon shrinks.
    A separately actuated jaw receives an explicit physical hold at its measured
    aperture, replacing the last incremental opening target. No withdrawal preflight
-   runs on this clearance capture: only the next fresh capture plans withdrawal
+   runs on this clearance transition: only the next fresh capture plans withdrawal
    against the actual opened-tool geometry, followed by another fresh observation.
    Retreat is admitted only after the released door passes a new quiet window with
    velocity projected over the full unsupported travel horizon. Before retreat
    starts, failure to settle within `max(5, 100*dt)` seconds rejects the motion.
    Cumulative angle drift is checked against the existing certificate before
    following or replanning a path; a new path cannot erase excessive prior drift.
-   Excessive measured speed after retreat starts also rejects execution. Its
-   distance follows measured handle/tool extents and clearance margins rather than
+   Excessive speed or exhausted remaining certificate room still rejects execution.
+   Withdrawal distance follows measured handle/tool extents and clearance margins rather than
    a fixed 15 cm stroke. Withdrawal completes only after a later capture follows
    the final full-robot reference within the tracking budget.
+   Before declaring completion, the complete measured pulling tool must also
+   clear the remaining door arc. Every later capture in `enter`, `contact`,
+   `push` and `finish` repeats this parking check with the actual passive finger
+   coordinates and all captured fixed door descendants. No grasp exemption or
+   nominal endpoint can replace measured parking evidence.
+   Certified whole-body withdrawal adds an internal terminal parking handshake within
+   `withdraw`. Reaching the final nominal sample keeps the same path, final reference,
+   feedback tracker and genuine applied active-axis reference; it does not clear waypoints
+   or declare retreat complete. The raw scene/self and both-tool 2 mm checks, remaining
+   future-door arc, original quiet/right-waiting conditions and tracking bound still apply.
+   The first parking capture freezes both wrist world targets once using FK of its already
+   checked final nominal configuration and that capture's current world mapping. The left
+   parking goal comes from this FK, not the geometric waypoint; the original endpoint gate
+   (`score <= 1`) remains required, without reanchoring. Both raw wrists must converge to
+   these fixed nominal world targets within one quarter of the alignment budget
+   (0.5 mm / 0.0025 rad here). The genuine issued drive still retains its original tracking,
+   limit, hold and three 2 mm path checks; only inactive geometry uses fresh measurements,
+   and a missing issued reference rejects. At least three distinct normal C0
+   observations spanning `max(0.2, 2 * dt)` must also keep both raw wrists within that quarter
+   budget of the window's first poses. C1 revalidation uses detached goal/anchor/world-reference/window
+   snapshots and does not observe, count samples or advance path, policy or feedback history.
+   Window resets and repeated final feedback do not renew the original progress deadline
+   or add planning credit. Only readiness sets one raw left-wrist world anchor, then requires
+   fresh complete entry planning and recapture. This handshake does not guarantee later
+   physical tracking, coupling or full-chain success; all fresh guards continue to apply.
+
+   The whole-body branch may select `withdrawal_strategy: whole_body` earlier;
+   `wholebody_withdrawal_certified: true` requires the fresh complete withdrawal
+   admission. The strategy string alone never releases the carrier hold.
+   In that certified whole-body `withdraw` or `enter`, a C0 capture may pause
+   advancement when the original door-quiet condition or window is not met,
+   provided measured speed over the original short window fits the certificate's
+   remaining angular room. Raw and last-applied drive geometry, holds, applicable
+   parking and tracking retain their original checks.
+   For validation, only coordinates not driven by this whole-body motion use current
+   admitted measurements; controlled axes retain their applied reference and the raw
+   measured start remains checked. This state-only pause sends
+   no new body or jaw frame; the servo may still move toward its last applied
+   target. It advances no nominal sample or feedback history and renews no phase
+   or tracking deadline or certificate. Resume requires the original full-horizon
+   quiet condition and complete quiet window. Frozen C1 candidates retain their
+   strict refusal rules. Public observation notifications wake a committed
+   `scene.query` tick/time check; no sleep or replacement hold is used. Native
+   acceptance of this behavior remains unproven.
+   Final feedback admission separates the physical world hold from the loaded
+   position-drive reference. Raw actual FK and every raw-to-nominal sample still
+   use the original physical holding pose and its existing alignment budget
+   (2 mm / 0.01 rad in the Demo). The raw-to-absolute-command segment retains all
+   robot limits, scene/self checks, strict clearance for both tools (2 mm in the
+   Demo) and applicable future-parking checks. The additional previous-issued-command to
+   candidate-command segment uses the servo-equivalent holding target
+   `FK(previous) * FK(actual).inverse() * original_physical_hold`, expressed in
+   the same coordinate frame, with that same pose budget. This is a setpoint
+   increment check recomputed at each fresh capture; it does not predict the
+   physical servo response. Existing drive preload is preserved. The original
+   world holding target remains fixed, with no additional measured-drift allowance.
+   Strict Cartesian scene checks use freshly transformed complete robot and
+   obstacle AABBs, expanding the robot boxes by the full `safe_distance` (2 mm in
+   the Demo), to exclude only provably distant obstacles before narrow-phase
+   geometry distance calls.
+   Local shape bounds may be cached; robot/obstacle world placements and selected obstacle
+   lists are recomputed at each raw-FK sample. The ordinary validator's possibly
+   smaller effective margin is not reused for the strict check. Full geometry,
+   contact permissions, the sample budget and strict self-collision checks remain
+   unchanged in meaning. Scene and strict self pairs also use batched finite
+   world-AABB distance lower bounds. A pair is skipped only when its finite lower
+   bound exceeds the full safety distance plus a coordinate-scaled 64-machine-
+   epsilon roundoff guard. Unbounded shapes or absent bounds keep their narrow-
+   phase check; a nonfinite distance lower bound never skips it. Invalid poses or
+   malformed/nonfinite local bounds fail explicitly. Overlapping/boundary boxes, original pair order,
+   first-failure semantics and sample budgets retain their existing behavior.
+   Local bounds are frozen for one checked path; current world poses are always
+   recomputed. For the recorded `native-servo-budget` 110.0 s raw state, the first
+   obstacle-window comparison recorded 1508→1032 distance calls and 60.93→46.21 ms.
+   A separate batched pair-filter comparison recorded 1032→48 calls and
+   46.574→37.592 ms, with the same successful one-sample result and restored FK.
+   These are single profiled CPU model checks against 21 refrigerator obstacles,
+   excluding room/floor inventory and running no IK/QP/GPU planning. They establish
+   neither a full-trajectory speedup nor resolution of admission freshness failures
+   or native execution performance.
+   The following `native-strict-aabb` trial failed after 379.395 s of wall time at
+   153.433333 simulated seconds with
+   `serial handoff entry invalidated after withdrawal: cartesian_cartesian_start_limits`.
+   Physical withdrawal reached reference 162/162; its last published capture
+   reported 0.134896 mm tool-target error, 0.189868 mm whole-geometry tracking
+   error and 172.79 mm pulling-finger clearance from the handle. The next capture
+   recognized arrival but rejected the entry start before publishing that stage
+   transition or submitting entry. Thus the last published retreat-complete flag
+   remained false. Independent prefix audit remained `passed: false` for missing
+   the measured-exit-completion marker, despite the attained final reference.
+   There was no native entry or task completion. The sole active-axis violation
+   was raw `idx01_body_joint1` at 0.000100949451735 rad, 0.949452 microradians
+   beyond the common Pin/Kinematics upper bound of 0.0001 rad. This measured
+   physical tracking excursion does not establish float32 encoding as its cause.
+   Whole-body entry after withdrawal now retains the raw observation and validates
+   a separate model recovery segment. IK uses the legal `model_positions` already
+   produced by `DoorExecution`; active scalar changes must equal the raw limit
+   projection within its existing `32 * EPS32 * max(1, abs(projected_limit))`
+   numerical budget. Existing inactive-passive alignment admission is unchanged.
+   The complete raw-to-legal segment checks full-robot scene/self geometry, both
+   tools' strict safety distance, the original parked/waiting world holds, future
+   parking, held coordinates and bounded measured-start limits before retaining
+   the legal timed start. This validates a model recovery segment; it does not
+   establish execution of an additional independent physical recovery action.
+   The budget and Kinematics' strict start-limit contract remain unchanged; no
+   new IK seed or protected-layer modification is used. Native recovery, entry
+   and task success remain unproven.
 6. `enter` requires another stationary-door check and a newly planned route from
-   the actual withdrawn configuration. If the new plan predicts a longer travel
+   the actual withdrawn configuration. Planning first tries the original ordered
+   geometric endpoints. If numerical planning succeeds but parking admission fails, a fallback
+   continues each SE3 segment through helper targets separated by at most 0.05 m
+   and 0.05 rad, using the short relative rotation and retaining every original
+   endpoint. A numerical rejection moves to the next candidate without refinement.
+   Empty/nonfinite targets or more than 600 continuation targets reject
+   that fallback. Each plan shares one total 600-step QP budget across its goals;
+   subdivision does not reset the budget or solver between targets. Original and
+   fallback attempts both count toward the bounded planning-run search budget.
+   The released-hand pose task remains active at every target, and both the
+   integrated and timed joint samples still require future-door-sweep parking
+   admission. Fallback subdivision can increase planning and transfer time; short targets
+   alone do not establish safe parking or physical tracking.
+   If the new plan predicts a longer travel
    horizon, both hands retain their waiting pose targets while a fresh quiet window
    is observed. A later capture-interval increase during entry similarly pauses
    progress and targets the helper's current world pose until the new window passes.
    Resetting that window does not itself mean the door moved. Excessive measured
-   angle drift or angular speed still rejects entry. The checked joint path
-   includes both hands and their shared carrier. If the released door moves beyond the
+   angle drift or speed outside the bounded C0 pause admission still rejects entry.
+   The checked joint path includes both hands and their shared carrier.
+   If the released door moves beyond the
    admitted precision, or no current route can be admitted, execution fails.
+   For the selected whole-body branch, fresh entry planning uses the same bounded
+   Cartesian continuation and checks the parked hand's complete pose and remaining
+   door sweep at every sample. Fresh observations and feedback-corrected commands
+   retain the same parked-pose alignment budget.
 7. `contact` approaches the visible inside region with a measured finger-surface
    task. Either declared finger may establish contact; the annotation is not a
    mandatory contact point. The selected witness must come from an inside-admitted
@@ -710,12 +1233,25 @@ SE3 goals alone cannot preserve an already timed joint path.
 
 The unsupported horizon uses the timed transfer-reference and release
 command counts multiplied by the largest observed execution-cycle interval,
-never below solver `dt`. The interval immediately after a geometric or numerical
+never below solver `dt`. Full-range release requests are counted at the serial
+physical-admission cap of one sixteenth of model tolerance. This estimates the
+horizon without guaranteeing actual execution duration. The interval immediately after a geometric or numerical
 preflight is excluded from this cadence estimate, whether the candidate was
 accepted or rejected: it contains planning work without a physical command.
 Only that interval is excluded; a slower subsequent execution cycle still
 lengthens the horizon and invalidates the old quiet window. Timestamp freshness,
 measured door drift and phase deadlines continue to use actual observations.
+
+Before timing, successful Cartesian paths may replace redundant joint knots
+with newly checked joint chords. Every authored frame-goal endpoint and the
+original start/end remain. At most sixteen replacement attempts share the
+collision-sample limit for extra candidates; the original and final whole-path
+checks each retain their existing per-check limit. Rejected or untested subpaths retain their
+original knots. Complete scene/self geometry, strict tools, held coordinates,
+steady frame poses and future-parking guards use their original sampling and
+margins. Continuous-joint winding and ambiguous pi branches are preserved.
+The entire replacement path and its later timed samples are checked again.
+This changes only successfully solved paths; it cannot repair an IK rejection.
 
 `TimedJointPath` parameterizes a successful complete nominal joint path with Mission's
 existing Ruckig trajectory dependency. It uses admitted per-joint velocity limits
@@ -739,18 +1275,78 @@ offset instead of replacing it with measured joint positions. Each fresh capture
 combines the reference increment's feedforward with bounded integral position
 feedback. It uses solver `dt`, without catching up after a planning pause; joint
 velocity, hard position and command-tracking bounds limit the correction. The
-update uses one common step scale, `alpha = min(alpha_velocity, alpha_tracking)`,
-for all active joints. The tracking scale respects the existing
-`max_tracking_error_si` bound (0.05 in each joint's SI unit); a shortened command
-retains its requested nominal target so later feedback can continue converging.
+update uses one common step scale for all active joints, respecting the velocity
+limit and bounding both the candidate's error from the captured measurement and
+its increment from the previous issued command by the existing
+`max_tracking_error_si` (0.05 in each joint's SI unit). This preserves that bound
+throughout each local joint interval as its actual value converges toward the old
+servo target. It does not cover overshoot or motion outside that interval; C1 retains its original strict
+tracking bound and all fresh guards. Unapplied physical candidates remain frozen,
+and the original nominal history and clearance checks are unchanged. A shortened
+command retains its requested nominal target so later feedback can continue converging.
 An already out-of-bound previous command still rejects execution. This does not
 raise the tracking bound or change collision and hard-limit checks. The
 whole-body tracking gate remains twice the model position tolerance (4 mm in the
 Demo). Both previous-command-to-new-command and measured-to-new-command segments
 receive full-body scene/self-collision, hold and joint-limit sample checks before
-submission. This is position feedback, not force control or an independent
+submission. In a certified whole-body withdrawal or entry with the carrier freed,
+the task's full raw/nominal/previous-drive admission runs before feedback history
+is committed. If the full increment is rejected, the previous command must first
+pass that same admission. At most eight positive halvings then shorten the active
+increment around that command, preserving its preload, current held coordinates
+and the complete requested nominal reference. Each candidate repeats all checks;
+an unsafe previous reference or exhausted budget rejects without committing
+feedback history. This is position feedback, not force control or an independent
 endpoint QP. On return to contact QP, the legal command preload is retained and
 only QP velocity history is reset.
+
+Before measured retreat completion, a production feedback command for certified whole-body
+withdrawal adds an endpoint reserve when any active increment from the previous issued
+command has a magnitude above `1e-12` SI. After the original three 2 mm path admissions pass, the
+candidate's complete pulling-tool geometry, with current inactive hand coordinates, must
+remain at least `safe_distance + alignment_tolerance_m` from the handle (4 mm here).
+Zero increments retain the original full 2 mm checks, and an unsafe previous drive still
+rejects. This withdrawal handle reserve does not apply to entry or completed parking;
+the tracking bound, eight-halving budget, original holds, history and deadlines are
+unchanged. This current
+endpoint reserve does not guarantee future servo or passive motion, physical progress or
+native success.
+
+Certified whole-body entry advances its timed reference only when the raw parked
+hand satisfies the fixed-world position/rotation quarter budget and the entire raw
+robot follows the current nominal geometry within the position quarter budget
+(0.5 mm / 0.0025 rad here). Otherwise the same checked, non-null nominal reference
+remains available for bounded feedback; neither motion nor score improvement renews
+the original progress deadline, and entry cannot complete. The original measured
+2 mm / 0.01 rad hard guards still apply. After the original three path admissions,
+a nonzero active command also checks the servo-equivalent held-hand position and
+rotation channels: a channel within its quarter must remain within it; a channel
+outside its quarter but within the hard limit may not increase beyond the
+scale-aware `64 * float64_eps` comparison allowance, and at least one outside
+channel must decrease beyond that allowance. Zero increments retain all original
+guards. C1 repeats this admission without advancing state; fixed world targets,
+tracking bounds and the eight-halving budget remain unchanged. Other timed
+transfers retain their default behavior. This conditional correction is not a
+physical tracking guarantee.
+
+The physical host enables private checkpoints for unapplied certified entry
+commands. Only a fresh `entry_steady_drive_reserve` refusal after every original
+check, including parked-tool checks, can return a deferred result. The host must
+first drain the stale-rejected SDK attempt and prove zero application, unchanged
+run/generation/session/grant identity and the same genuinely applied active-axis
+reference within the original `1e-12` precision. Under the current lease it then
+restores only that candidate's nominal cursor and feedback history, preserving
+new observations, fixed world anchors and the original progress deadline. It
+closes the unused seal and waits for an authoritative strictly newer tick before
+C0 recomputes a command; repeated deferrals cannot extend the retry deadline.
+The associated `preflight` event reports `next: fresh_capture`,
+`reason: entry_steady_drive_reserve` and `sdk_zero_applied: true`, with this
+capture's actual/model, pending/previous references and restored cursor rather
+than old planning history. Only SDK success with all authored frames applied
+acknowledges the command transaction; measured completion may discard unused
+bookkeeping without inventing an ACK. Other hard, tracking, geometry or quiet
+refusals, partial application and changed applied references still terminate.
+This is not a general retry or a guarantee that the servo will recover.
 
 The compensated command is not an exact replay of the nominal path. Ruckig's
 continuous-reference acceleration/jerk bounds do not apply to feedback commands,
@@ -1010,6 +1606,30 @@ positions, and minimum release clearances to the handle and other obstacles
 handoff mode; `push_region_point_world_m` records that reference and `push_contact_frame`
 identifies the selected finger geometry frame. These distinguish
 measurement, geometry and command tracking.
+
+| Diagnostic | Clock or coordinate frame and measured scope |
+| --- | --- |
+| `capture_to_command_wall_s` | Host wall seconds from return of the revalidated capture lease to the command or preflight result. Includes state conversion, worker waiting, solver work and validation; excludes lease acquisition, event publication and control submission. |
+| `handoff_policy_wall_s` | Host wall seconds spent in the handoff policy update; excludes the remaining whole-body numerical step and final command checks. |
+| `capture_interval_s` | Difference between consumed observation timestamps in simulation seconds; not host processing time. |
+| `withdrawal_vector_model_m` | Live complete withdrawal translation in the current solver model frame, in metres; not the remaining short unloading segment. |
+| `release_unload_start_world_se3` | Fixed raw-wrist world SE3 captured when unloading starts, as a 4×4 matrix. |
+| `release_unload_goal_world_se3` | Fixed world SE3 of the bounded unloading goal, as a 4×4 matrix; later captures do not reset it. |
+| `prepared_candidate_model_positions`, `prepared_nominal_model_positions`, `prepared_previous_model_positions` | Complete independent C0 model coordinates for the candidate, nominal reference and previous drive. Inactive coordinates describe validation geometry; they are not additional commanded axes. |
+| `prepared_world_from_model_se3` | C0 model-to-world transform for these frozen coordinates. |
+| `validated_candidate_model_positions`, `validated_world_from_model_se3` | Fresh C1 candidate geometry and model-to-world transform, only after retained-command revalidation. |
+| `release_applied_kind` | Last successfully applied physical jaw admission, `hold` or `opening`; derived from the admitted target rather than the original request. |
+| `release_opening_model_intervals` | Geometric proof intervals accepted by this fresh physical opening check, including subdivisions; zero before geometric proof. A failed check is not complete admission. |
+| `release_opening_refinement_count` | Extra splits used by this opening check, sharing the 64-split budget; included with status in `release.checked`, without implying applied physical frames. |
+| `compound_attempts` | Current whole-body compound-search candidates: `body_exit` or `body_entry`, associated exit/entry indices, exact model-frame goal matrices, geometric IK result and later timing/guard result. Successful candidates include model timed sample count and duration; these are not native execution times. A new search clears old entry readiness. |
+| `entry_route_proposal` | Primary and selected geometric proposal clearance, generated and clear route counts, and whether an alignment-margin retry was used. The scene checker still requires `safe_distance`; the numeric candidate budget is unchanged. |
+
+Wall-time diagnostics do not measure the authority's simulation-time observation
+age and do not change its freshness policy. A sealed submission still binds the
+exact observation, dependency and provenance from its revalidated capture.
+The three geometry references are initially `None` until established. Logging
+them permits later reconstruction; it does not certify an applied command or
+physical clearance.
 
 `secondary_ee.target` is required when a secondary EE is present. The former flat
 `secondary_ee: {name, pose, trans}` form is rejected; migrate it by wrapping those

@@ -29,6 +29,28 @@ class FramePlanResult:
     collision_samples: int
 
 
+def _aabb_separated(first: Any, second: Any, threshold: float) -> Any:
+    """Skip only a strict lower bound beyond the threshold and roundoff guard."""
+    import numpy as np
+
+    separated = np.zeros(len(first), dtype=bool)
+    valid = [index for index, (a, b) in enumerate(zip(first, second, strict=True))
+             if a is not None and b is not None]
+    if not valid:
+        return separated
+    first_low = np.asarray([first[index][0] for index in valid])
+    first_high = np.asarray([first[index][1] for index in valid])
+    second_low = np.asarray([second[index][0] for index in valid])
+    second_high = np.asarray([second[index][1] for index in valid])
+    with np.errstate(over="ignore", invalid="ignore"):
+        separation = np.maximum(0., np.maximum(first_low-second_high, second_low-first_high))
+        lower_bound = np.linalg.norm(separation, axis=1)
+    scale = np.maximum([first[index][2] for index in valid], [second[index][2] for index in valid])
+    tolerance = 64*np.finfo(float).eps*np.maximum(scale, threshold)
+    separated[valid] = np.isfinite(lower_bound) & (lower_bound > threshold+tolerance)
+    return separated
+
+
 class BoundedFramePlanner:
     def __init__(
         self,
@@ -82,6 +104,9 @@ class BoundedFramePlanner:
         actual start, with a strictly in-limit endpoint. The raw recovery segment
         must remain inside the smallest joint box enclosing that start and the
         model limits. Actual geometry and the model limits are never clipped.
+        Measured held-axis tracking error may use that axis's alignment budget
+        only at the start. Its allowance shrinks linearly to the ordinary 1e-6
+        hold precision at the endpoint, with every raw sample still checked.
         """
         import numpy as np
         import pinocchio as pin
@@ -97,12 +122,20 @@ class BoundedFramePlanner:
                     or not pin.isNormalized(self.robot.model, end, 1e-6)):
                 return "nonfinite_or_invalid_state"
             envelope = None
+            held_errors: dict[str, float] | None = None
             if measured_start:
                 failed = self.joint_limit_status(end)
                 if failed:
                     return failed
                 envelope, admission = {}, {}
                 values = self.robot.positions(start)
+                held_errors = {name: abs(values[name]-value) for name, value in held_positions.items()}
+                for name, error in held_errors.items():
+                    joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+                    tolerance = (self.config.alignment_tolerance_m if joint.shortname().startswith("JointModelP")
+                                 else self.config.alignment_tolerance_rad)
+                    if error > tolerance:
+                        return "held_position_mismatch"
                 for name in self.robot.independent:
                     joint = self.robot.model.joints[self.robot.model.getJointId(name)]
                     if joint.nq != 1:
@@ -117,7 +150,9 @@ class BoundedFramePlanner:
                 if failed:
                     return f"measured_start_tolerance:{failed}"
             bounds: dict[int, Any] = {}
-            failed = self._state_status(start, obstacles, held_positions, bounds, envelope)
+            hold_allowances = (None if held_errors is None else
+                               {name: error+1e-6 for name, error in held_errors.items()})
+            failed = self._state_status(start, obstacles, held_positions, bounds, envelope, hold_allowances)
             if failed:
                 return failed
             delta = pin.difference(self.robot.model, start, end)
@@ -126,8 +161,11 @@ class BoundedFramePlanner:
             if subdivisions + 1 > self.max_collision_samples:
                 return "collision_sample_budget"
             for sample in range(1, subdivisions + 1):
-                q = pin.integrate(self.robot.model, start, delta * (sample / subdivisions))
-                failed = self._state_status(q, obstacles, held_positions, bounds, envelope)
+                fraction = sample / subdivisions
+                q = pin.integrate(self.robot.model, start, delta * fraction)
+                hold_allowances = (None if held_errors is None else
+                                   {name: (1-fraction)*error+1e-6 for name, error in held_errors.items()})
+                failed = self._state_status(q, obstacles, held_positions, bounds, envelope, hold_allowances)
                 if failed:
                     return failed
             return None
@@ -309,12 +347,14 @@ class BoundedFramePlanner:
     def _state_status(
         self, q: Any, obstacles: tuple[Any, ...], held: Mapping[str, float], bounds: dict[int, Any],
         envelope: Mapping[str, tuple[float, float]] | None = None,
+        hold_allowances: Mapping[str, float] | None = None,
     ) -> str | None:
         failed = self._joint_limit_status(q, envelope)
         if failed:
             return failed
         values = self.robot.positions(q)
-        if any(abs(values[name] - value) > 1e-6 for name, value in held.items()):
+        if any(abs(values[name] - value) > (1e-6 if hold_allowances is None else hold_allowances[name])
+               for name, value in held.items()):
             return "held_position_mismatch"
         self.robot.update(q)
         return self._collision_status(obstacles, bounds)
@@ -341,6 +381,7 @@ class BoundedFramePlanner:
         return None
 
     def _collision_status(self, obstacles: tuple[Any, ...], bounds: dict[int, Any]) -> str | None:
+        import coal
         import numpy as np
         from fastsim_wholebody_qp.model import distance
 
@@ -350,7 +391,9 @@ class BoundedFramePlanner:
         # complete robot body at this sample; a base radius cannot do that.
         obstacles = self.obstacle_window.select(self.robot, obstacles, threshold)
 
-        def box(shape: Any, pose: Any, key: int | None = None) -> tuple[Any, Any] | None:
+        def box(shape: Any, pose: Any, key: int | None = None) -> tuple[Any, Any, float] | None:
+            if isinstance(shape, (coal.Halfspace, coal.Plane)):
+                return None
             key = id(shape) if key is None else key
             if key not in bounds:
                 shape.computeLocalAABB()
@@ -363,19 +406,12 @@ class BoundedFramePlanner:
             _, corners = bounds[key]
             if corners is None:
                 return None
-            world = corners @ pose.rotation.T + pose.translation
-            return world.min(axis=0), world.max(axis=0)
-
-        def intersects(first: Any, second: Any) -> bool:
-            shape_a, pose_a, box_a = first
-            shape_b, pose_b, box_b = second
-            if box_a is not None and box_b is not None:
-                separation = np.maximum(0., np.maximum(box_a[0] - box_b[1], box_b[0] - box_a[1]))
-                if float(np.linalg.norm(separation)) > threshold:
-                    return False
-            gap = distance(shape_a, pose_a, shape_b, pose_b)[0]
-            # Invalid distances never establish a collision-free sample.
-            return not math.isfinite(gap) or gap < threshold
+            with np.errstate(over="ignore", invalid="ignore"):
+                world = corners @ pose.rotation.T + pose.translation
+            if not np.all(np.isfinite(world)):
+                return None
+            lo, hi = world.min(axis=0), world.max(axis=0)
+            return lo, hi, max(1., float(np.max(np.abs((lo, hi)))))
 
         geometry = self.robot.geometry.geometryObjects
         bodies = []
@@ -386,11 +422,28 @@ class BoundedFramePlanner:
             # stable and cannot collide with positive scene-shape identities.
             bodies.append((shape, pose, box(shape, pose, -index - 1)))
         scene = tuple((item.shape, item.pose, box(item.shape, item.pose)) for item in obstacles)
-        for index, body in enumerate(bodies):
-            for obstacle, obstacle_geometry in zip(obstacles, scene, strict=True):
-                if self.frames[index] not in obstacle.allowed_frames and intersects(body, obstacle_geometry):
-                    return "scene_collision"
-        for first, second in self.self_pairs:
-            if intersects(bodies[first], bodies[second]):
+        scene_pairs = tuple((index, other) for index in range(len(bodies))
+                            for other, obstacle in enumerate(obstacles)
+                            if self.frames[index] not in obstacle.allowed_frames)
+        scene_skip = _aabb_separated(
+            tuple(bodies[index][2] for index, _ in scene_pairs),
+            tuple(scene[other][2] for _, other in scene_pairs), threshold,
+        )
+        self_skip = _aabb_separated(
+            tuple(bodies[first][2] for first, _ in self.self_pairs),
+            tuple(bodies[second][2] for _, second in self.self_pairs), threshold,
+        )
+        for (index, other), separated in zip(scene_pairs, scene_skip, strict=True):
+            if separated:
+                continue
+            gap = distance(bodies[index][0], bodies[index][1], scene[other][0], scene[other][1])[0]
+            # Invalid distances never establish a collision-free sample.
+            if not math.isfinite(gap) or gap < threshold:
+                return "scene_collision"
+        for (first, second), separated in zip(self.self_pairs, self_skip, strict=True):
+            if separated:
+                continue
+            gap = distance(bodies[first][0], bodies[first][1], bodies[second][0], bodies[second][1])[0]
+            if not math.isfinite(gap) or gap < threshold:
                 return "self_collision"
         return None

@@ -13,7 +13,7 @@ Mission 0.1.23 requires these minimum installed distribution versions (`>=`):
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
 | Navigation | `fastsim-navigation` | `0.1.7` |
-| Captured Lula kinematics | `fastsim-kinematics` | `0.1.2` |
+| Captured Lula kinematics and point-closure release prediction | `fastsim-kinematics` | `0.1.3` |
 | Whole-body QP (CPU/GPU) | `fastsim-wholebody-qp` | `0.2.1` |
 | cuRobo project fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
 | Native Lula host | `isaacsim` | `6.0.1.0` |
@@ -165,8 +165,11 @@ budget. It advances neither the numerical solver nor control until a fresh
 observation is validated. Reset, revocation and resource-close errors still fail.
 An unapplied first command rejected for staleness also closes its numerical
 session and restarts from a new capture, with a distinct command identity and
-the same bounded retry budget. Once any control step has succeeded, a stale
-submission stops the motion; executed numerical history is never silently reset.
+the same bounded retry budget. After control has started, serial handoff can retain
+an exactly rejected, unapplied candidate and validate it under a fresh seal,
+without another solver step or different actuator targets. Tracking, complete
+geometry, original world holds and deadlines must still pass. Other stale
+submissions stop the motion; executed numerical history is never silently reset.
 
 Door control preserves the last fully applied position references from its own
 control session when taking over from a planned reach. Grasp geometry still

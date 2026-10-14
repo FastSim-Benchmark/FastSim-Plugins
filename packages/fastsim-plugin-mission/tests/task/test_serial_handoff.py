@@ -1,6 +1,7 @@
 """Serial transfer admits measured, reachable stages and retains contact safety."""
 
 from dataclasses import replace
+from math import ceil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ class StageTransferStub:
         self.sample_count = 1 if plan is None else plan.steps
         self.current_q = (policy.robot.q0.copy() if plan is None or not hasattr(plan, "configurations")
                           else plan.configurations[0].copy())
+        self.configurations = (self.current_q.copy(),)
         self.complete = False
         self.advances = 0
 
@@ -48,6 +50,9 @@ class StageTransferStub:
 def make_policy(config, motion, robot):
     policy = SerialDoorHandoff(config, motion, robot)
     policy.transfer_factory = lambda plan: StageTransferStub(policy, plan)
+    # The stub isolates lifecycle gates rather than returning a numerical
+    # trajectory. Actual sampled parking admission has dedicated geometry tests.
+    policy._entry_parked_path_clear = lambda *args: True
     return policy
 
 
@@ -69,6 +74,18 @@ def update(policy, observed, delta=.01):
                          observed.hinge_axis, observed.hinge_pose, delta)
 
 
+def finish_held_preflight(policy, observed):
+    """Observe dt-spaced holds until the pending full-robot search has run."""
+    attempts = policy.plan_attempts
+    window = max(.2, 2*policy.config.dt)
+    for step in range(1, ceil(window/policy.config.dt)+3):
+        fresh = replace(observed, timestamp=observed.timestamp+step*policy.config.dt)
+        update(policy, fresh)
+        if policy.plan_attempts > attempts or policy.phase != "settle":
+            return fresh
+    raise AssertionError("a quiet held door never reached its bounded preflight")
+
+
 def rejected_plan(self, start_q, frame_targets, obstacles, held_positions):
     return SimpleNamespace(success=False, status="no_progress", configurations=(start_q.copy(),),
                            steps=0, duration_s=0., completed_segments=0)
@@ -76,6 +93,7 @@ def rejected_plan(self, start_q, frame_targets, obstacles, held_positions):
 
 def start_contact_stage(policy, observed, phase="contact"):
     """Isolate a contact-stage boundary; planning is tested separately below."""
+    policy.robot.update(policy.robot.configuration(observed.positions))
     policy.phase = phase
     policy.hold = policy.robot.pose(policy.pull.frame)
     policy.retreat_complete = True
@@ -85,10 +103,16 @@ def start_contact_stage(policy, observed, phase="contact"):
     policy.stage_started = policy.last_progress = observed.timestamp
 
 
+def parked_observation(observed):
+    """Give post-withdrawal stage tests an actual safe toy pulling-hand pose."""
+    return replace(observed, positions={**observed.positions, "right_x": -.2})
+
+
 @pytest.mark.parametrize("angle_offset,angular_speed", [(-.02, 0.), (0., .1)])
 def test_previous_complete_cannot_override_new_angle_or_motion(serial_scene, monkeypatch,
                                                               angle_offset, angular_speed):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
     monkeypatch.setattr(BoundedFramePlanner, "plan", rejected_plan)
     execution = start_door(backend, motion)
     try:
@@ -111,6 +135,7 @@ def test_previous_complete_cannot_override_new_angle_or_motion(serial_scene, mon
 
 def test_error_between_native_and_alignment_tolerance_keeps_pushing(serial_scene):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
     policy = make_policy(backend.config, motion, backend._robot)
     start_contact_stage(policy, observed, "push")
     observed = replace(observed, measured_angle=motion.door.target_angle_rad-.007)
@@ -154,6 +179,7 @@ def test_longer_new_certificate_rechecks_stillness_before_release(serial_scene):
 @pytest.mark.parametrize("second_z", [-.12, -.007])
 def test_one_valid_finger_never_exempts_wrong_side_or_penetrating_finger(serial_scene, tmp_path, second_z):
     original, motion, observed = serial_scene
+    observed = parked_observation(observed)
     path = tmp_path / "serial-two-fingers.urdf"
     path.write_text(Path(original.config.urdf_path).read_text().replace("</robot>", f'''
       <link name="other_finger"><collision><geometry><sphere radius="0.003"/></geometry></collision></link>
@@ -202,6 +228,7 @@ def mixed_contact_backend(original, tmp_path, with_admitted_frame=False):
 @pytest.mark.parametrize("phase", ["contact", "push", "finish"])
 def test_contact_requires_an_admitted_frame_even_if_one_of_its_colliders_is_near(serial_scene, tmp_path, phase):
     original, motion, observed = serial_scene
+    observed = parked_observation(observed)
     # Two disconnected collision shapes on the same frame touch opposite sides
     # without penetrating. The frame must be rejected as a whole.
     panel = replace(observed.obstacles[0], pose=pin.SE3(np.eye(3), np.array([0., 1., -.053])))
@@ -222,6 +249,7 @@ def test_contact_requires_an_admitted_frame_even_if_one_of_its_colliders_is_near
 @pytest.mark.parametrize("has_admitted", [False, True])
 def test_enter_to_contact_reselects_from_admitted_frames(serial_scene, tmp_path, has_admitted):
     original, motion, observed = serial_scene
+    observed = parked_observation(observed)
     panel = replace(observed.obstacles[0], pose=pin.SE3(np.eye(3), np.array([0., 1., -.053])))
     observed = replace(observed, obstacles=(panel, *observed.obstacles[1:]))
     backend = mixed_contact_backend(original, tmp_path, with_admitted_frame=has_admitted)
@@ -254,6 +282,7 @@ def test_enter_to_contact_reselects_from_admitted_frames(serial_scene, tmp_path,
 @pytest.mark.parametrize("direction", [-1, 1])
 def test_push_rejects_direct_overshoot_before_finish(serial_scene, direction):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
     # Flipping the hinge axis and requested direction together preserves the
     # physical opening moment and exercises both signed-angle conventions.
     if direction < 0:
@@ -293,6 +322,8 @@ def test_clear_cartesian_gap_but_unreachable_arm_does_not_release(serial_scene):
         assert abs(routes[0][-1].translation[2]) > config.alignment_tolerance_m
         assert routes[0][-1].translation[2] > -.025 + .003 + config.safe_distance
         update(policy, observed)
+        assert policy.phase == "settle" and not policy.release_targets
+        finish_held_preflight(policy, observed)
         assert policy.phase == "pull"
         assert not policy.release_targets and not policy.inside_path_clear
         assert policy.plan_status in {"no_progress", "step_budget", "withdrawal_no_progress", "withdrawal_step_budget"}
@@ -420,7 +451,7 @@ def test_retained_contact_does_not_reanchor_serial_grasp_target(serial_scene, tm
 
 
 @pytest.mark.parametrize("plan_succeeds", [False, True])
-def test_measured_release_restores_handle_avoidance_before_retreat_plan(serial_scene, plan_succeeds):
+def test_measured_release_restores_handle_avoidance_before_retreat_plan(serial_scene, monkeypatch, plan_succeeds):
     backend, motion, observed = serial_scene
     policy = make_policy(backend.config, motion, backend._robot)
     policy.phase = "release"
@@ -433,9 +464,23 @@ def test_measured_release_restores_handle_avoidance_before_retreat_plan(serial_s
     policy.stationary_angle = observed.measured_angle
     # Isolate the stage boundary after a separate geometric release module
     # has certified clearance. This is not a physical release simulation.
-    policy.release = SimpleNamespace(update=lambda *args: True, targets={}, pose_offset=np.zeros(3),
+    policy.release = SimpleNamespace(observe_progress=lambda *args, **kwargs: False,
+                                     _update=lambda *args, **kwargs: True, targets={}, pose_offset=np.zeros(3),
+                                     _measure_withdrawal=lambda *args: (.01, .01, [], True),
                                      handle_clearance=.01, other_clearance=.01, path_clear=True,
                                      progress_time=observed.timestamp)
+    from fastsim_plugin_mission.task.motions import door_entry_routes, door_exit_routes
+
+    # The separate exit module also certifies the measured corridor in this
+    # stage-boundary fixture; geometry rejection is tested independently.
+    retreat = policy.hold.copy()
+    retreat.translation += policy.withdrawal
+    # The fresh complete proof is separately admitted in this stage-boundary
+    # fixture; the next capture still exercises the real withdrawal replan.
+    monkeypatch.setattr(policy, "_fresh_release_compound", lambda *args: (retreat,))
+    monkeypatch.setattr(policy, "_exit_routes", lambda *args: ((retreat,),))
+    monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: True)
+    monkeypatch.setattr(door_exit_routes, "parked_tool_clear", lambda *args: True)
     planned_obstacles = []
 
     def plan(start_q, targets, obstacles, held_positions):
@@ -547,7 +592,7 @@ def test_serial_route_receives_fingers_for_destination_and_whole_tool_for_cleara
         policy = make_policy(backend.config, motion, backend._robot)
         policy.planner = SimpleNamespace(planning_runs=0, execution=SimpleNamespace(reset=lambda **kwargs: None))
         update(policy, observed)
-        assert seen == [({"left", "palm"}, {"left"})]
+        assert seen == [({"left", "palm"}, {"left"})]*2
     finally:
         backend.close()
 
@@ -580,6 +625,9 @@ def test_unsupported_horizon_uses_observed_command_cadence(
     serial_scene, monkeypatch, retreat_complete, capture_ratio,
 ):
     backend, motion, observed = serial_scene
+    if retreat_complete:
+        observed = parked_observation(observed)
+        backend._robot.update(backend._robot.configuration(observed.positions))
     policy = make_policy(backend.config, motion, backend._robot)
     policy.retreat_complete = retreat_complete
     if retreat_complete:
@@ -591,11 +639,13 @@ def test_unsupported_horizon_uses_observed_command_cadence(
     policy.last_time = 0.
     observed = replace(observed, timestamp=capture_ratio*backend.config.dt)
     update(policy, observed)
+    if not retreat_complete:
+        finish_held_preflight(policy, observed)
     command_period = max(backend.config.dt, observed.timestamp)
     movement_steps = 11 if retreat_complete else 7+11
     release_steps = (0 if retreat_complete else
                      (policy.pull.open_joints["grip"]-observed.positions["grip"])
-                     / (backend.config.alignment_tolerance_m*.25))
+                     / (backend.config.alignment_tolerance_m*.0625))
     # Numerical duration counts dt-sized QP updates. Physics receives one such
     # command per captured state, which may take longer than the solver's dt.
     assert calls == ([11] if retreat_complete else [7, 11])
@@ -604,6 +654,8 @@ def test_unsupported_horizon_uses_observed_command_cadence(
 
 def test_longer_capture_interval_rechecks_window_at_safe_withdrawn_pose(serial_scene, monkeypatch):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
+    backend._robot.update(backend._robot.configuration(observed.positions))
     policy = make_policy(backend.config, motion, backend._robot)
     policy.phase = "withdraw"
     policy.hold = backend._robot.pose(policy.pull.frame)
@@ -630,11 +682,13 @@ def test_longer_capture_interval_rechecks_window_at_safe_withdrawn_pose(serial_s
 
 def start_certified_stage(policy, observed, phase):
     """Install a prior sampled certificate to isolate later cadence changes."""
+    policy.robot.update(policy.robot.configuration(observed.positions))
     policy.phase = phase
     policy.started = policy.stage_started = policy.last_progress = 0.
     policy.last_time = 0.
     policy.progress_angle = observed.measured_angle
     policy.hold = policy.robot.pose(policy.pull.frame)
+    policy.withdrawal = np.array([.02, 0., 0.])
     policy.waiting_world = observed.world_from_model*policy.robot.pose(policy.push.frame)
     policy.stationary_since = -.3
     policy.stationary_angle = policy.certified_angle = observed.measured_angle
@@ -655,7 +709,8 @@ def test_release_cadence_growth_holds_measured_aperture_until_new_quiet_window(s
     start_certified_stage(policy, observed, "release")
     calls = []
     policy.release = SimpleNamespace(
-        update=lambda *args: calls.append(args) or False,
+        observe_progress=lambda *args, **kwargs: False,
+        _update=lambda *args, **kwargs: calls.append(args) or False,
         targets={"grip": .0045}, pose_offset=np.zeros(3), handle_clearance=0.,
         other_clearance=.01, path_clear=False, progress_time=0.,
     )
@@ -679,7 +734,8 @@ def test_release_drift_rejects_before_another_jaw_increment(serial_scene):
     policy = make_policy(backend.config, motion, backend._robot)
     start_certified_stage(policy, observed, "release")
     calls = []
-    policy.release = SimpleNamespace(update=lambda *args: calls.append(args), progress_time=0.)
+    policy.release = SimpleNamespace(observe_progress=lambda *args, **kwargs: False,
+                                     _update=lambda *args, **kwargs: calls.append(args), progress_time=0.)
     with pytest.raises(RuntimeError, match="release clearance"):
         update(policy, replace(observed, timestamp=2*backend.config.dt, measured_angle=.02))
     assert not calls
@@ -687,6 +743,7 @@ def test_release_drift_rejects_before_another_jaw_increment(serial_scene):
 
 def test_entry_cadence_growth_holds_current_world_pose_without_reporting_door_motion(serial_scene):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
     policy = make_policy(backend.config, motion, backend._robot)
     start_certified_stage(policy, observed, "enter")
     policy.retreat_complete = policy.primary_cleared = True
@@ -723,6 +780,7 @@ def test_entry_cadence_growth_holds_current_world_pose_without_reporting_door_mo
 @pytest.mark.parametrize("angle,angular_speed", [(.02, 0.), (0., .1)])
 def test_entry_rejects_actual_drift_or_excess_speed_despite_cadence_change(serial_scene, angle, angular_speed):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
     policy = make_policy(backend.config, motion, backend._robot)
     start_certified_stage(policy, observed, "enter")
     policy.retreat_complete = policy.primary_cleared = True
@@ -778,13 +836,17 @@ def test_planning_only_gap_does_not_set_command_cadence_but_later_control_delay_
         policy.planner.plan = reject
     dt = backend.config.dt
     policy.last_time = 0.
-    update(policy, replace(observed, timestamp=dt))
+    first = replace(observed, timestamp=dt)
+    update(policy, first)
     assert policy.plan_attempts == 1
+    assert not calls, "Geometric admission must first publish a physical hold."
+    if planning_result != "no_route":
+        first = finish_held_preflight(policy, first)
     assert bool(calls) == (planning_result != "no_route")
     horizon = policy.predicted_duration_s
     # This is fresh evidence after a potentially expensive preflight, with no
     # intervening physical command; it is not a slow execution sample.
-    postplan = replace(observed, timestamp=dt+1.5)
+    postplan = replace(observed, timestamp=first.timestamp+1.5)
     update(policy, postplan)
     assert policy.capture_interval_s == pytest.approx(dt)
     assert policy.predicted_duration_s == pytest.approx(horizon)
@@ -805,6 +867,51 @@ def test_capture_after_planning_must_still_be_fresh(serial_scene, monkeypatch):
     update(policy, observed)
     with pytest.raises(ValueError, match="fresh measured states"):
         update(policy, observed)
+
+
+def test_full_preflight_waits_for_fresh_held_stillness_and_cannot_open_in_its_capture(serial_scene, monkeypatch):
+    backend, motion, observed = serial_scene
+    policy = make_policy(backend.config, motion, backend._robot)
+    calls = install_timed_route(policy, monkeypatch)
+    hold, _, _ = update(policy, observed)
+    assert hold is not None and policy.phase == "settle"
+    assert not calls and policy.certified_angle is None and not policy.release_targets
+    np.testing.assert_allclose(hold.homogeneous, backend._robot.pose(policy.pull.frame).homogeneous)
+    moving = replace(observed, timestamp=backend.config.dt,
+                     obstacles=tuple(replace(item, angular_velocity=np.array([0., .1, 0.]))
+                                     if item.name == motion.handoff.push_geometry else item
+                                     for item in observed.obstacles))
+    update(policy, moving)
+    assert not calls and not policy.door_stationary and not policy.release_targets
+    quiet = replace(observed, timestamp=2*backend.config.dt)
+    update(policy, quiet)
+    assert not calls, "A single quiet sample cannot admit the numerical search."
+    fresh = finish_held_preflight(policy, quiet)
+    assert calls == [7, 11] and policy.certified_angle == observed.measured_angle
+    assert policy.phase == "settle" and not policy.release_targets
+    assert policy.last_time == fresh.timestamp and policy._previous_capture_planned
+
+
+def test_rejected_held_planning_interval_cannot_spend_resumed_pull_budget(serial_scene, monkeypatch):
+    backend, motion, observed = serial_scene
+    policy = make_policy(backend.config, motion, backend._robot)
+    install_timed_route(policy, monkeypatch)
+
+    def reject(start_q, targets, obstacles, held_positions):
+        policy.planner.planning_runs += 1
+        return rejected_plan(None, start_q, targets, obstacles, held_positions)
+
+    policy.planner.plan = reject
+    update(policy, observed)
+    planned = finish_held_preflight(policy, observed)
+    assert policy.phase == "pull" and policy._previous_capture_holding_plan
+    delayed = replace(observed, timestamp=planned.timestamp+25.)
+    update(policy, delayed)
+    assert policy.phase == "pull" and not policy.release_targets
+    assert not policy._previous_capture_holding_plan
+    expired = replace(observed, timestamp=delayed.timestamp+max(5., 100*backend.config.dt)+.01)
+    with pytest.raises(RuntimeError, match="pull stalled"):
+        update(policy, expired)
 
 
 def test_settle_rejects_when_stillness_never_arrives_within_progress_budget(serial_scene):
@@ -835,7 +942,8 @@ def test_held_stages_use_feedback_window_not_future_unsupported_duration(serial_
     policy.predicted_duration_s = 5000*backend.config.dt
     calls = []
     policy.release = SimpleNamespace(
-        start=lambda state: None, update=lambda *args: calls.append(args) or False,
+        observe_progress=lambda *args, **kwargs: False,
+        start=lambda state: None, _update=lambda *args, **kwargs: calls.append(args) or False,
         targets={"grip": .0005}, pose_offset=np.zeros(3), handle_clearance=0.,
         other_clearance=.01, path_clear=True, progress_time=0.,
     )
@@ -880,6 +988,8 @@ def test_cleared_hand_waits_for_new_unsupported_stillness_before_retreat(serial_
 @pytest.mark.parametrize("retreat_complete", [False, True])
 def test_withdrawal_cumulative_drift_is_rejected_before_follow_or_recertification(serial_scene, retreat_complete):
     backend, motion, observed = serial_scene
+    if retreat_complete:
+        observed = parked_observation(observed)
     policy = make_policy(backend.config, motion, backend._robot)
     start_certified_stage(policy, observed, "withdraw")
     policy.primary_cleared = True
@@ -944,10 +1054,11 @@ def test_successful_preflight_requires_explicit_timed_transfer_factory(serial_sc
     backend, motion, observed = serial_scene
     policy = SerialDoorHandoff(backend.config, motion, backend._robot)
     calls = install_timed_route(policy, monkeypatch)
+    update(policy, observed)
     with pytest.raises(RuntimeError, match="requires a timed transfer factory"):
-        update(policy, observed)
+        finish_held_preflight(policy, observed)
     assert calls == [7, 11]
-    assert policy.phase == "pull" and not policy.release_targets
+    assert policy.phase == "settle" and not policy.release_targets
     assert policy.transfer_path is policy.transfer_command_q is None
 
 
@@ -965,6 +1076,7 @@ def test_preflight_budget_counts_timed_samples_for_both_paths(serial_scene, monk
 
     policy.transfer_factory = factory
     update(policy, observed)
+    finish_held_preflight(policy, observed)
     assert sorted(path.sample_count for path in timed) == [22, 34]
     assert policy.certified_motion_steps == 56
     assert policy.predicted_duration_s == pytest.approx((56+policy.certified_release_steps)*backend.config.dt)
@@ -973,6 +1085,7 @@ def test_preflight_budget_counts_timed_samples_for_both_paths(serial_scene, monk
 
 def test_timed_entry_emits_one_checked_sample_and_discards_it_when_paused(serial_scene):
     backend, motion, observed = serial_scene
+    observed = parked_observation(observed)
     policy = make_policy(backend.config, motion, backend._robot)
     start_certified_stage(policy, observed, "enter")
     policy.primary_cleared = policy.retreat_complete = True

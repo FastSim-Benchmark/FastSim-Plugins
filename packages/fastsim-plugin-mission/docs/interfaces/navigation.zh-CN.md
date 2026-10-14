@@ -20,13 +20,16 @@ state、collision catalog、geometry world transform、attachment state 和 reso
 lease。用户不提供地板高度、costmap、footprint、障碍物列表、collision ID、debug 路径
 或 handoff/revalidation policy。
 
-该 raw 公共 `C0` view 是构建 navigation world、调用 Hybrid A*、时间参数化并写入本次
-attempt PNG 的唯一权威来源。计算与 handoff 期间持续保留 `C0` resource lease；复核使用
+该 raw 公共 `C0` view 是实测几何与位姿的唯一权威来源。Mission 同时冻结本次 attempt 的
+Task 显式 cuRobo 负载选择，以确定哪些实测物体计划随机器人移动，包括通过接触夹持、
+没有物理 attachment 的物体。派生 world 用于调用 Hybrid A*、时间参数化并写入本次
+attempt PNG。计算与 handoff 期间持续保留 `C0` resource lease；复核使用
 同一租约，以及不可变 view、派生 world、plan 与已校验 payload cache。
 
 adapter 通过双向 collision filter 选择真实 `collision` entry，并从
-障碍物集合中剔除目标机器人及其传递 attached payload。Mission 对目标机器人与全部
-attached payload 的完整 `COLLISION` 集合应用捕获到的 pose、旋转和 scale，再由实际
+障碍物集合中剔除目标机器人、传递物理 attached payload 和经过校验的 Task 逻辑负载。
+逻辑负载使用同一次 capture 中的实际几何与位姿；物理与逻辑选择重叠时只计入一次。
+Mission 对目标机器人与全部 moving payload 的完整 `COLLISION` 集合应用捕获到的 pose、旋转和 scale，再由实际
 world-Z 最小值与最大值派生高度查询区间。下界在 moving minimum 上严格提高固定
 0.1 mm contact epsilon，因此仅与机器人接触的支撑地板会被剔除；上界是 moving maximum
 加固定 5 cm 余量。只有与该区间存在严格正体积重叠的障碍物才会投影，完全位于其下方
@@ -65,7 +68,7 @@ resolve/decode moving 与 path-relevant projection 所需的不可变 mesh paylo
 publication，但 selective feeder 不是当前运行链。未来 deformable shape 必须走独立
 revision 的 shape-update 契约，不能冒充 rigid pose delta。
 
-机器人真实 collider 与全部 attached payload collider 不做障碍物高度裁剪，并通过 captured
+机器人真实 collider 与全部物理或 Task 逻辑负载 collider 不做障碍物高度裁剪，并通过 captured
 base SE(2) pose 的逆变换，成为保守的机器人局部 `MultiPolygonFootprint`。障碍物多边形
 按 Mission 固定 resolution 栅格化为有界 world-frame 地图；地图范围由 captured start
 和用户编写的绝对 world goal 推导。占用 cell 使用原生致命代价 `254`，其余 cell 为
@@ -94,12 +97,24 @@ Mission 在规划、debug 生成和控制交接期间保留并续租原始 colli
 位置及环绕后的朝向与算法起点（容差为 1e-6 m/rad），保留算法输出的完整路径几何，
 只将 yaw 转换到当前关节的连续角度分支。
 
-最终封存后不再修改首点，也不重复整条路径碰撞检查、网格栅格化或 focused delta-map
-验证。算法的碰撞保证与未变的规划依赖绑定。依赖变化或起点偏移触发有界整轮重新规划；
+提交控制前，Mission 还会核对本次 attempt 的 Task 逻辑负载选择，以及新 capture 实测的
+物体到锚点关系。选择变化、物体或 link 缺失或不唯一、frame 不一致，或相对位姿漂移超出
+1 mm 或 1 mrad 时，拒绝 handoff。这两项是 Mission 固定容差，检查完整三维关系，包括
+roll 和 pitch。retry 与 restore 会使对应逻辑视图失效。这项
+Task 检查补充公共 planning seal，不放宽 Core 新鲜性检查，也不向 captured scene 写入
+虚构的物理 attachment 事实。
+
+逻辑负载选择记录规划意图，不创建刚性约束，也不证明物理夹持、保持或释放成功；这些
+结果仍须通过接触仿真与任务验收确认。未被选择的自由物体继续作为障碍物。
+
+最终封存后不修改首点。接触夹持的逻辑负载还通过 Task 复核检查派生 moving geometry
+是否留在原规划 footprint 包络内，并对新观测的障碍物验证原路径；这项检查不替代公共
+planning seal。仅有物理负载及空负载的路径保留原 seal-only handoff。算法的碰撞保证与
+未变的规划依赖绑定。依赖变化或起点偏移触发有界整轮重新规划；
 只有官方确认未执行的 freshness 拒绝才重试同一计划的封存。其他 capture、solver、
 authority 或 control 错误均 fail closed。成功、失败和取消时均关闭租约。规划、debug、
 重试与控制器收敛共享一个端到端 `motion_timeout_s`。保留既有计时事件，其中该流程的
-`focused_revalidation_ms=0`。
+仅有物理负载及空负载路径的 `focused_revalidation_ms=0`。
 
 authority 已接纳的 navigation Chunk 进入非成功终态后，Mission 会先发布
 `mission.navigation.control.failed`，再继续传播原始 control error。该事件保留公共

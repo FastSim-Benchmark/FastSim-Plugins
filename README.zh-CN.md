@@ -46,6 +46,7 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-teleop-driver-spi` | `0.1.0` | 不可变设备帧和 Driver 契约 |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | 设备帧到控制 intent 的 Mapping 契约 |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
+| `fastsim-teleop-capture-glove` | `0.1.0` | 只读 POSIX 串口手套 Driver 与显式 28→29 关节 Mapping；需要实物标定 |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
 | `fastsim-plugin-mission` | `0.1.23` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
@@ -86,6 +87,11 @@ Record/Replay 至少要求 `0.1.0a21`，Mission 至少要求 `0.1.0a27`。Missio
 Core 分配的采集顺序和终止围栏，保证相机与数值流的确定性。
 
 ## 安装 Model 或 Teleop
+
+实物采集手套协议与标定后的实时显示配置见
+[Capture Glove 遥操](packages/fastsim-teleop-capture-glove/README.zh-CN.md)。其串口与
+控制链路已通过 PTY、Core 公共执行器和原生 Isaac Lab 烟测；实物标定及实时性能仍需
+实机验收。
 
 当前文档采用源码安装，不代表已经发布到 Python 包索引。先创建 Python 3.11 或
 3.12 环境，并安装匹配的 Core wheel：

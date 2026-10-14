@@ -10,7 +10,7 @@ from fastsim_plugin_mission.task.unisolver.core.errors import BackendNotAvailabl
 
 SOLVER_MIN_VERSIONS = MappingProxyType({
     "fastsim-navigation": "0.1.7",
-    "fastsim-kinematics": "0.1.2",
+    "fastsim-kinematics": "0.1.3",
     "fastsim-wholebody-qp": "0.2.1",
     "nvidia-curobo": "0.8.0.post1.dev58",
     "isaacsim": "6.0.1.0",

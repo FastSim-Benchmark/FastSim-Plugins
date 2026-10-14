@@ -69,24 +69,37 @@ def enter_stage(backend, motion, observed, phase, monkeypatch):
     monkeypatch.setattr(door_entry_routes, "entry_routes", routes)
     monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: True)
     policy = make_policy(backend.config, motion, backend._robot)
-    def plan(q, targets, *args):
+    def plan(q, targets, obstacles, held):
         policy.planner.planning_runs += 1
+        # This toy pull arm has only X/Z motion. Its shared Y carrier is held
+        # during transfer; the stub must not report a Y-only exit as reachable.
+        # Other numerical/path checks are covered by native planner tests.
+        policy.robot.update(q)
+        reachable = abs(targets[0][policy.pull.frame].translation[1]
+                        - policy.robot.pose(policy.pull.frame).translation[1]) <= backend.config.alignment_tolerance_m
         return SimpleNamespace(
-            success=True, status="succeeded", configurations=(q.copy(),), steps=1,
+            success=reachable, status="succeeded" if reachable else "no_progress",
+            configurations=(q.copy(),), steps=1,
             duration_s=backend.config.dt, completed_segments=len(targets),
         )
 
     policy.planner = SimpleNamespace(plan=plan, planning_runs=0,
                                      execution=SimpleNamespace(reset=lambda **kwargs: None))
-    release = SimpleNamespace(targets={}, pose_offset=np.zeros(3), handle_clearance=.01,
+    release = SimpleNamespace(observe_progress=lambda *args, **kwargs: False,
+                              _physical_opening_step=policy.release._physical_opening_step,
+                              _measure_withdrawal=lambda *args: (.01, .01, [], True),
+                              targets={}, pose_offset=np.zeros(3), handle_clearance=.01,
                               other_clearance=.01, path_clear=True, progress_time=observed.timestamp)
     release.start = lambda state: setattr(release, "progress_time", state.timestamp)
-    release.update = lambda *args: phase != "release"
+    release._update = lambda *args, **kwargs: phase != "release"
     policy.release = release
     targets = advance(policy, observed)
     assert policy.phase == "settle"
     if phase == "settle":
-        return policy, observed, targets
+        from tests.task.test_serial_handoff import finish_held_preflight
+
+        observed = finish_held_preflight(policy, observed)
+        return policy, observed, policy.frame_targets
     for _ in range(30):
         observed = replace(observed, timestamp=observed.timestamp+backend.config.dt)
         targets = advance(policy, observed)
@@ -105,9 +118,12 @@ def enter_stage(backend, motion, observed, phase, monkeypatch):
             break
     assert policy.withdrawal_started
     retreat = policy.waypoints[-1][policy.pull.frame]
+    measured = policy.robot.pose(policy.pull.frame)
+    movement = retreat.translation - measured.translation
+    assert abs(movement[1]) < 1e-9
     observed = replace(observed, timestamp=observed.timestamp+backend.config.dt,
-                       positions={**observed.positions, "right_x": float(retreat.translation[0]),
-                                  "pull_z": float(retreat.translation[2])})
+                       positions={**observed.positions, "right_x": observed.positions["right_x"]+float(movement[0]),
+                                  "pull_z": observed.positions["pull_z"]+float(movement[2])})
     targets = advance(policy, observed)
     assert policy.phase == "withdraw" and policy.retreat_complete
     observed = replace(observed, timestamp=observed.timestamp+backend.config.dt)
@@ -165,19 +181,88 @@ def test_timed_reference_change_is_cumulative_not_per_capture(mobile_serial_scen
 
 
 @pytest.mark.parametrize("phase", ["settle", "withdraw", "enter"])
-def test_fixed_model_reference_and_moving_base_keep_world_targets(mobile_serial_scene, monkeypatch, phase):
+def test_fixed_model_reference_and_bounded_base_drift_keep_world_targets(mobile_serial_scene, monkeypatch, phase):
     backend, motion, observed = mobile_serial_scene
     policy, observed, targets = enter_stage(backend, motion, observed, phase, monkeypatch)
     expected = {frame: observed.world_from_model*pose for frame, pose in targets.items()}
     previous = policy.robot.pose(policy.pull.frame).copy()
     moved = replace(observed, timestamp=observed.timestamp+backend.config.dt,
-                     positions={**observed.positions, "carrier_x": .03, "carrier_y": -.02, "carrier_yaw": .015})
+                     positions={**observed.positions, "carrier_x": .0003, "carrier_y": -.0002,
+                                "carrier_yaw": .0015})
     actual = advance(policy, moved)
     assert policy.phase == phase
-    assert np.linalg.norm(policy.robot.pose(policy.pull.frame).translation-previous.translation) > .01
+    assert np.linalg.norm(policy.robot.pose(policy.pull.frame).translation-previous.translation) > .0001
     for frame in expected:
         np.testing.assert_allclose((moved.world_from_model*actual[frame]).homogeneous,
                                    expected[frame].homogeneous, atol=1e-12)
+
+
+@pytest.mark.parametrize("phase", ["settle", "release", "withdraw"])
+def test_fixed_model_reference_rejects_large_physical_carrier_motion(mobile_serial_scene, monkeypatch, phase):
+    backend, motion, observed = mobile_serial_scene
+    policy, observed, _ = enter_stage(backend, motion, observed, phase, monkeypatch)
+    reference = dict(policy.carrier_positions)
+    moved = replace(observed, timestamp=observed.timestamp+backend.config.dt,
+                    positions={**observed.positions, "carrier_x": .03, "carrier_y": -.02, "carrier_yaw": .015})
+    with pytest.raises(RuntimeError, match="shared carrier drift exceeded tolerance"):
+        advance(policy, moved)
+    assert policy.phase == phase and policy.carrier_positions == reference
+    assert policy.transfer_command_q is None
+
+
+def test_measured_withdrawal_releases_carrier_only_for_entry(mobile_serial_scene, monkeypatch):
+    backend, motion, observed = mobile_serial_scene
+    policy, observed, targets = enter_stage(backend, motion, observed, "enter", monkeypatch)
+    assert policy.retreat_complete and not policy.carrier_positions
+    assert not set(policy.carrier_joints) & set(policy._transfer_holds(observed))
+    expected = {frame: observed.world_from_model*pose for frame, pose in targets.items()}
+    # Carrier motion is permitted after withdrawal, with arm compensation
+    # preserving both tools' physical world references.
+    moved = replace(observed, timestamp=observed.timestamp+backend.config.dt,
+                    positions={**observed.positions, "carrier_x": .03,
+                               "right_x": observed.positions["right_x"]-.03,
+                               "left_x": observed.positions["left_x"]-.03})
+    actual = advance(policy, moved)
+    assert policy.phase == "enter" and not policy.carrier_positions
+    for frame in expected:
+        np.testing.assert_allclose((moved.world_from_model*actual[frame]).homogeneous,
+                                   expected[frame].homogeneous, atol=1e-12)
+
+
+def test_entry_keeps_explicit_carrier_holds(mobile_serial_scene):
+    backend, motion, observed = mobile_serial_scene
+    policy = make_policy(backend.config, motion, backend._robot)
+    policy.held_positions = {"carrier_x": 0., "grip": 0.}
+    policy.carrier_positions = {name: 0. for name in policy.carrier_joints}
+    policy._transition("enter", observed.timestamp)
+    assert not policy.carrier_positions
+    assert policy._transfer_holds(observed) == {name: observed.positions[name]
+                                              for name in policy.held_positions}
+
+
+def test_preflight_freezes_exit_carrier_and_frees_entry_carrier(mobile_serial_scene, monkeypatch):
+    backend, motion, observed = mobile_serial_scene
+    policy = make_policy(backend.config, motion, backend._robot)
+    policy.held_positions = {"grip": observed.positions["grip"]}
+    calls = []
+
+    def plan(q, targets, obstacles, held):
+        calls.append(dict(held))
+        return SimpleNamespace(success=True, status="succeeded", configurations=(q.copy(),), steps=1)
+
+    target = backend._robot.pose(policy.push.frame).copy()
+    monkeypatch.setattr(policy, "_clear_entry_routes", lambda *args: ((target,),))
+    monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: True)
+    monkeypatch.setattr(policy, "_exit_routes",
+                        lambda *args, **kwargs: ((backend._robot.pose(policy.pull.frame).copy(),),))
+    policy.planner = SimpleNamespace(plan=plan, execution=SimpleNamespace(reset=lambda **kwargs: None))
+    policy.waiting_world = observed.world_from_model*backend._robot.pose(policy.push.frame)
+    panel = observed.obstacles[0]
+    assert policy._plan_entry(observed, panel, np.array([0., 0., 1.]), observed.hinge_pose,
+                              observed.hinge_axis, 1., backend._robot.pose(policy.pull.frame), observed.obstacles)
+    assert len(calls) == 2
+    assert set(calls[0]) == {"grip", *policy.carrier_joints}
+    assert calls[1] == {"grip": observed.positions["grip"]}
 
 
 def test_release_without_safety_correction_does_not_reanchor_to_measured_drift(mobile_serial_scene, monkeypatch):

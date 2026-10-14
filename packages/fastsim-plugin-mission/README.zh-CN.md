@@ -33,7 +33,7 @@ Mission 0.1.23 要求以下已安装 distribution 最低版本（`>=`）：
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
 | Navigation | `fastsim-navigation` | `0.1.7` |
-| Captured Lula 运动学 | `fastsim-kinematics` | `0.1.2` |
+| Captured Lula 运动学与点闭环释放预测 | `fastsim-kinematics` | `0.1.3` |
 | Whole-body QP（CPU/GPU） | `fastsim-wholebody-qp` | `0.2.1` |
 | cuRobo 项目 fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
 | 原生 Lula 宿主 | `isaacsim` | `6.0.1.0` |
@@ -144,7 +144,9 @@ checkpoint。[v2 集成与原生验收](docs/design/blueprint-v2-acceptance.zh-C
 门动作的采样准备或重新校验返回 `CAPTURE_STALE` 时，先关闭本次资源，再按既有的有限重试预算
 重新采样。只有新状态通过校验后才推进数值求解与控制；重置、撤销和资源关闭错误仍直接失败。
 首条尚未执行的命令若因状态过期而被拒绝，也会关闭数值会话，再从新采样重启，并使用不同的
-命令标识和同样的有限重试预算。一旦已有控制步成功，提交过期仍会停止动作，不会静默重置
+命令标识和同样的有限重试预算。控制开始后，串行交接可保留明确被拒绝且尚未应用的候选，
+在新授权下重验证，不增加求解步骤或更改执行器目标；仍须通过跟踪、完整几何、原世界保持
+及原期限检查。其他过期提交仍会停止动作，不会静默重置
 已经执行的数值历史。
 
 门控制接替接近轨迹时，会保留同一控制会话中最后完整执行的位置目标；抓握几何仍以实测采样为准。

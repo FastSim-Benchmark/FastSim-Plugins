@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fastsim-teleop-capture-glove"
+version = "0.1.0"
+description = "Capture glove serial input and calibrated joint mapping for FastSim Teleop"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Pending"
+dependencies = [
+  "fastsim-control-source-spi==0.1.0",
+  "fastsim-teleop-driver-spi==0.1.0",
+  "fastsim-teleop-mapping-spi==0.1.0",
+]
+
+[project.entry-points."fastsim.teleop_drivers"]
+"fastsim.capture_glove_serial" = "fastsim_teleop_capture_glove:driver_factory"
+
+[project.entry-points."fastsim.teleop_mappings"]
+"fastsim.capture_glove_joints" = "fastsim_teleop_capture_glove:mapping_factory"
+
+[project.entry-points."fastsim.components"]
+"fastsim.teleop-capture-glove" = "fastsim_teleop_capture_glove.catalog:component_index"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fastsim_teleop_capture_glove"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/README.md", "/README.zh-CN.md", "/pyproject.toml", "/src", "/tests"]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

@@ -15,14 +15,19 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, suppress
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
-from typing import Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 from uuid import uuid4
 from weakref import WeakValueDictionary
+
+if TYPE_CHECKING:
+    from .task.motions.door_execution import _DeferredDoorEntryCommand
+    from .task.motions.serial_handoff import _SerialDoorQuietPause
 
 from fastsim.api.checkpoint import (
     CHECKPOINT_SERVICE_ID,
@@ -173,6 +178,7 @@ from .navigation_debug import NavigationDebugEvidence, write_navigation_debug_pn
 from .navigation_scale import NavigationEntityScales, NavigationScaleError, decode_navigation_entity_scales
 from .navigation_timing import parameterize_navigation
 from .navigation_world import (
+    NavigationLogicalPayload,
     NavigationProjectionBudget,
     NavigationWorld,
     NavigationWorldBuilder,
@@ -229,6 +235,8 @@ from .task.unisolver import (
     MotionPlanOptions,
     MotionPlanResult,
     NavigationPath,
+    NavigationPathValidationRequest,
+    NavigationPathValidationResult,
     NavigationPlanningContext,
     NavigationPlanRequest,
     NavigationPose2D,
@@ -303,6 +311,8 @@ _CUROBO_LOCKED_NON_CARRIER_VELOCITY_DIAGNOSTIC_ABS_TOL_SI = 1.0e-3
 # independent C0/C1 position and geometry revalidation still reject pose drift.
 _CUROBO_PLANNED_CARRIER_STATIONARY_VELOCITY_ABS_TOL_SI = 2.0e-2
 _CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI = 1.0e-3
+_LOGICAL_PAYLOAD_POSITION_ABS_TOL_M = 1.0e-3
+_LOGICAL_PAYLOAD_ANGULAR_ABS_TOL_RAD = 1.0e-3
 _CUROBO_PLAN_FAILURE_ID_SAMPLE_LIMIT = 32
 _CUROBO_PLAN_FAILURE_DIAGNOSTIC_DEPTH_LIMIT = 6
 _CUROBO_PLAN_FAILURE_DIAGNOSTIC_ITEM_LIMIT = 64
@@ -482,6 +492,20 @@ class _MissionTargetState:
 
 
 @dataclass(frozen=True, slots=True)
+class _LogicalPayloadBinding:
+    solver_profile: str
+    selection: CuroboAttachmentSelection
+    anchor: str
+    owner_link_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _LogicalPayloadWitness:
+    binding: _LogicalPayloadBinding
+    anchor_T_object: Transform
+
+
+@dataclass(frozen=True, slots=True)
 class _PlannedNavigation:
     path: NavigationPath
     request: NavigationPlanRequest
@@ -499,6 +523,8 @@ class _PlannedNavigation:
     trajectory: TimedTrajectory | None = None
     trajectory_compute_ms: float = 0.0
     trajectory_profile: NavigationTrajectoryProfile | None = None
+    logical_payload_bindings: tuple[_LogicalPayloadBinding, ...] = ()
+    logical_payload_witnesses: tuple[_LogicalPayloadWitness, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,6 +557,79 @@ class _CapturedMotionOutcome:
     control_observation: ControlObservationRef | None
     postprocess_payload: Mapping[str, object] | None = None
     selected_pose_candidate: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _RejectedDoorPreflight:
+    """Publish a known planning rejection before the owned task fails."""
+
+    error: RuntimeError
+    diagnostics: dict[str, object]
+
+
+def _door_failure_event_payloads(payload: dict[str, object]) -> tuple[dict[str, object], tuple[dict[str, object], ...]]:
+    """Pack publication only; retain the complete in-memory rejected capture."""
+    main = deepcopy(payload)
+    diagnostics = main.get("diagnostics")
+    if not isinstance(diagnostics, dict):
+        raise PluginContractError("door failure publication requires diagnostic metadata")
+    if "feedback_guard_attempts" in diagnostics:
+        attempts = diagnostics["feedback_guard_attempts"]
+        if not isinstance(attempts, list) or len(attempts) > 10:
+            raise PluginContractError("door feedback publication requires at most ten actual guard checks")
+        compact = []
+        for attempt in attempts:
+            if (not isinstance(attempt, dict)
+                    or not {"candidate_model_positions", "candidate_model_q", "reason", "returned"} <= set(attempt)):
+                raise PluginContractError("door feedback publication lost an actual guard check")
+            compact.append({key: value for key, value in attempt.items() if key != "candidate_model_positions"})
+        diagnostics["feedback_guard_attempts"] = compact
+        diagnostics["feedback_guard_attempts_encoding"] = "model-q-v1"
+        diagnostics["feedback_guard_model_q_layout"] = "checked_robot_model_configuration"
+    context_id = ":".join(str(main[name]) for name in ("run_id", "generation", "capture_id", "control_steps"))
+    identity = {name: main[name] for name in
+                ("ordinal", "motion", "control_steps", "capture_id", "run_id", "generation", "plan_digest", "sim_tick")}
+    compound_present = "compound_attempts" in diagnostics
+    proposal_present = "entry_route_proposal" in diagnostics
+    compound = diagnostics.pop("compound_attempts", None)
+    proposal = diagnostics.pop("entry_route_proposal", None)
+    if compound_present and not isinstance(compound, list):
+        raise PluginContractError("door failure planning history must retain its original row list")
+    rows: list[tuple[str, object]] = [("compound_attempt", row) for row in compound or ()]
+    if proposal_present:
+        rows.append(("entry_route_proposal", proposal))
+    diagnostics["preflight_context"] = {
+        "context_id": context_id, "context_event_count": len(rows),
+        "compound_attempts_count": len(compound) if compound_present else None,
+        "entry_route_proposal_present": proposal_present,
+        "data_source": "retained_policy_planning_history",
+    }
+    contexts = tuple({
+        **identity, "context_id": context_id, "context_index": index,
+        "context_event_count": len(rows), "context_kind": kind,
+        "failure_sim_time_s": diagnostics.get("sim_time_s"),
+        "data_source": "retained_policy_planning_history", "value": value,
+    } for index, (kind, value) in enumerate(rows))
+    return main, contexts
+
+
+@dataclass(frozen=True, slots=True)
+class _PausedDoorControl:
+    """A checked observation consumes no physical command or planning credit."""
+
+    pause: _SerialDoorQuietPause
+
+
+class _UnappliedSealedCaptureStale(PlanningCaptureError):
+    """Public authority drained a rejected seal with zero execution evidence."""
+
+
+class _RetainedReleaseHoldTargets(dict[str, float]):
+    """Fresh admission keeps an acknowledged disjoint jaw reference."""
+
+
+class _AppliedReleaseHoldRetained(Exception):
+    """No new physical frames were submitted after fresh hold admission."""
 
 
 class _WholeBodyStartStale(Exception):
@@ -1168,6 +1267,7 @@ class MissionPlugin:
         self._settling_started = False
         self._settling_observations: ScopedObservationService | None = None
         self._carrier_observations: ScopedObservationService | None = None
+        self._door_tick_observations: ScopedObservationService | None = None
         self._postprocess = postprocess
         self._direct_capture_geometry = world_capture.geometry
         self._run_id: str | None = None
@@ -1193,6 +1293,8 @@ class MissionPlugin:
         self._scene_command: _SceneCommandExecutor | None = None
         self._attachment_entity_ids: dict[str, str] = {}
         self._curobo_attachment_selections: dict[str, CuroboAttachmentSelection] = {}
+        self._logical_payload_fences: Counter[tuple[str, str]] = Counter()
+        self._logical_payload_transitions: set[tuple[str, str]] = set()
         self._pose_entity_ids: dict[str, str] = {}
         self._fluid_source_entity_ids: dict[str, str] = {}
         self._configured_fluid_plans: dict[tuple[int, str], FluidEffectPlan] = {}
@@ -1329,6 +1431,14 @@ class MissionPlugin:
             ):
                 raise PluginContractError("Blueprint physical execution requires the public scene.query contract")
             self._blueprint_scene_query = direct_scene_query
+            if any(isinstance(motion, RevoluteDoorMotion) and motion.handoff is not None
+                   and motion.handoff.order == "release_then_enter"
+                   for unit in task.units for motion in unit.motion_list):
+                door_observations = context.services.require("observations")
+                if (not isinstance(door_observations, ScopedObservationService)
+                        or door_observations.service_id != OBSERVATION_SERVICE_ID):
+                    raise PluginContractError("serial door waiting requires the public observations contract")
+                self._door_tick_observations = door_observations
             if self._settling is not None:
                 tick_observations = context.services.require("observations")
                 if not isinstance(tick_observations, ScopedObservationService):
@@ -2391,6 +2501,25 @@ class MissionPlugin:
         )
 
     async def _execute_curobo_attachment_motion(
+        self,
+        *,
+        action_name: str,
+        motion: CuroboAttachmentMotion,
+        target: _MissionTargetState,
+        ordinal: int,
+    ) -> None:
+        key = (target.actor, target.entity_id)
+        if self._logical_payload_fences[key] or key in self._logical_payload_transitions:
+            raise PluginContractError("Task logical payload change conflicts with in-flight planning")
+        self._logical_payload_transitions.add(key)
+        try:
+            await self._execute_curobo_attachment_transition(
+                action_name=action_name, motion=motion, target=target, ordinal=ordinal,
+            )
+        finally:
+            self._logical_payload_transitions.remove(key)
+
+    async def _execute_curobo_attachment_transition(
         self,
         *,
         action_name: str,
@@ -3865,6 +3994,9 @@ class MissionPlugin:
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
         physical_duration_s: float | None = None,
+        physical_hold_joint_ids: tuple[str, ...] = (),
+        physical_admission: Callable[[PlanningCaptureView, dict[str, float], float], Mapping[str, float]] | None = None,
+        physical_expected_motion_entities: tuple[str, ...] = (),
     ) -> _CapturedMotionOutcome:
         if physical_duration_s is not None and (
             not isinstance(motion, JointMotion) or motion.solver_profile is not None
@@ -3872,6 +4004,23 @@ class MissionPlugin:
             or not math.isfinite(physical_duration_s) or physical_duration_s <= 0
         ):
             raise PluginContractError("physical duration override requires a positive unprofiled joint motion")
+        if physical_hold_joint_ids and (
+            not isinstance(motion, JointMotion) or motion.solver_profile is not None or motion.goalset is not None
+            or type(physical_hold_joint_ids) is not tuple
+            or len(set(physical_hold_joint_ids)) != len(physical_hold_joint_ids)
+            or not set(physical_hold_joint_ids) <= set(motion.joints)
+        ):
+            raise PluginContractError("physical captured holds require unique explicit unprofiled joint axes")
+        if (physical_admission is not None or physical_expected_motion_entities) and (
+            not isinstance(motion, JointMotion) or motion.solver_profile is not None or motion.goalset is not None
+            or (physical_admission is not None and not callable(physical_admission))
+            or type(physical_expected_motion_entities) is not tuple
+            or any(type(name) is not str or not name or name != name.strip()
+                   for name in physical_expected_motion_entities)
+            or len(set(physical_expected_motion_entities)) != len(physical_expected_motion_entities)
+            or (physical_expected_motion_entities and target.entity_id not in physical_expected_motion_entities)
+        ):
+            raise PluginContractError("physical admission requires unprofiled joints and exact motion entities")
         if isinstance(motion, RevoluteDoorMotion):
             return await self._submit_revolute_door_bounded(
                 target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
@@ -3908,7 +4057,7 @@ class MissionPlugin:
             source = await client.capture(
                 target.actor,
                 target.group,
-                geometry=self._direct_capture_geometry,
+                geometry=True if physical_admission is not None else self._direct_capture_geometry,
                 timeout=self._motion_timeout_s,
             )
             try:
@@ -3917,11 +4066,21 @@ class MissionPlugin:
                 evidence = await self._capture_evidence(
                     source,
                     live,
+                    expected_geometry=True if physical_admission is not None else None,
                 )
                 path: tuple[tuple[float, ...], ...]
                 if isinstance(motion, JointMotion):
                     from fastsim_plugin_mission.task.motions.joint_policy import resolve_joint_motion
-                    rows, _policy = resolve_joint_motion(motion, live.joint_ids, live.positions)
+                    captured_motion = motion
+                    if physical_hold_joint_ids:
+                        # A hold replaces a previous drive target at this
+                        # physical transaction's own observation, never at the
+                        # preceding QP capture or its commanded aperture.
+                        current = dict(zip(live.joint_ids, live.positions, strict=True))
+                        captured_motion = replace(motion, joints={
+                            **motion.joints, **{name: current[name] for name in physical_hold_joint_ids},
+                        })
+                    rows, _policy = resolve_joint_motion(captured_motion, live.joint_ids, live.positions)
                     authored = dict(zip(live.joint_ids, rows[0], strict=True))
                     positions = tuple(
                         authored.get(joint_id, current)
@@ -3952,6 +4111,55 @@ class MissionPlugin:
                     physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
                     max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
                 )
+                if physical_admission is not None:
+                    assert isinstance(motion, JointMotion)
+                    requested_joints = dict(captured_motion.joints)
+                    admission_duration = timing.scheduled_duration_s
+                    admitted = await self._run_retained_thread(
+                        f"physical-admission:{ordinal}:{attempt}", physical_admission,
+                        source.view.planning, dict(requested_joints), admission_duration,
+                    )
+                    if (not isinstance(admitted, Mapping) or set(admitted) != set(requested_joints)
+                            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                                   or not math.isfinite(value) for value in admitted.values())):
+                        raise PluginContractError("physical admission requires the same finite named joint targets")
+                    admitted_joints = dict(admitted)
+                    current_positions = dict(zip(live.joint_ids, live.positions, strict=True))
+                    if any(not min(current_positions[name], requested_joints[name]) <= value
+                           <= max(current_positions[name], requested_joints[name])
+                           for name, value in admitted_joints.items()):
+                        raise PluginContractError("physical admission targets exceeded the captured request segment")
+                    if isinstance(admitted, _RetainedReleaseHoldTargets):
+                        if admitted_joints != {name: current_positions[name] for name in requested_joints}:
+                            raise PluginContractError("retained release hold requires full fresh actual holds")
+                        # This decision leaves the retained worker normally.
+                        # Raise only here, before any physical control frames;
+                        # the capture still closes through the usual finally.
+                        raise _AppliedReleaseHoldRetained
+                    captured_motion = replace(captured_motion, joints=admitted_joints)
+                    rows, _policy = resolve_joint_motion(captured_motion, live.joint_ids, live.positions)
+                    positions = rows[0]
+                    path = (live.positions, positions)
+                    timing = physical_joint_path_timing(
+                        source.view.planning.scene_catalog,
+                        entity_id=target.entity_id, axes=live.joint_ids, position_units=live.position_units,
+                        path=path, requested_interval_s=requested_duration / (len(path) - 1),
+                        physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+                        max_command_rate_hz=target.descriptor.max_command_rate_hz, timeout_s=self._motion_timeout_s,
+                    )
+                    if timing.scheduled_duration_s > admission_duration + 1e-12:
+                        raise PluginContractError("physical admission did not cover the scheduled command duration")
+                    self._publish("mission.revolute_door.release.admitted", {
+                        "ordinal": ordinal, "motion": motion.name, "attempt": attempt,
+                        "capture_id": source.view.planning.capture_id,
+                        "generation": source.view.planning.generation,
+                        "sim_tick": source.view.planning.publication.sim_tick,
+                        "sim_time_s": source.view.planning.observation_ref.sim_time_s,
+                        "requested_joints": requested_joints, "joints": admitted_joints,
+                        "admission_duration_s": admission_duration,
+                        "scheduled_duration_s": timing.scheduled_duration_s,
+                        "expected_motion_entities": physical_expected_motion_entities,
+                    })
                 self._publish("mission.motion.time_parameterized", {
                     "ordinal": ordinal, "motion": motion.name, "entity_id": target.entity_id, "attempt": attempt,
                     "requested_duration_s": requested_duration,
@@ -3968,7 +4176,7 @@ class MissionPlugin:
                     source=source,
                     dt=dt,
                     motion_contract="physical-joints",
-                    expected_motion_entities=(target.entity_id,),
+                    expected_motion_entities=physical_expected_motion_entities or (target.entity_id,),
                     wait_until_settled=not (isinstance(motion, JointMotion)
                                             and motion.completion == "all_frames_applied"),
                     timeout=self._motion_timeout_s,
@@ -4562,6 +4770,22 @@ class MissionPlugin:
                 and attachment.parent_link_id == link_id
             )
             if len(attachments) != 1:
+                if not attachments and not any(
+                    item.child_entity_id == child_entity_id
+                    for item in planning.scene_state.attachments
+                ):
+                    bindings = tuple(
+                        binding for binding in self._logical_payload_bindings(planning, target)
+                        if binding.selection.object_entity_id == child_entity_id
+                    )
+                    if bindings:
+                        if {binding.owner_link_id for binding in bindings} != {link_id}:
+                            raise PluginContractError(
+                                f"Mission target trans {item.name!r} differs from its logical payload anchor"
+                            )
+                        return (self._captured_object_to_target_link(
+                            planning, target, child_entity_id, item.to_link, link_id,
+                        ),)
                 raise PluginContractError(
                     f"Mission target trans {item.name!r} requires exactly one captured relation; "
                     f"found {len(attachments)}"
@@ -4578,6 +4802,155 @@ class MissionPlugin:
 
         pose_target = motion.target if isinstance(motion, PoseMotion) else motion
         return evaluate_target_chain(pose_target, roots, relations_for)
+
+    def _logical_payload_bindings(
+        self, planning: PlanningCaptureView, target: _MissionTargetState,
+    ) -> tuple[_LogicalPayloadBinding, ...]:
+        """Resolve Task-owned selections without inventing physical attachments."""
+        bindings = []
+        for profile, selection in sorted(self._curobo_attachment_selections.items()):
+            bound = self._curobo_profile_targets.get((profile, target.actor))
+            if bound is None:
+                declaration = next(
+                    (item for item in self._solver_configuration.solvers if item.key == profile), None,
+                )
+                if declaration is None or declaration.robot_model is None:
+                    raise PluginContractError("logical payload has no prepared solver robot")
+                if declaration.robot_model.alias != target.actor:
+                    continue
+                raise PluginContractError("logical payload has no prepared target for its robot")
+            if bound.entity_id != target.entity_id or bound.actor != target.actor:
+                raise PluginContractError("logical payload robot identity differs from its prepared target")
+            if selection.object_entity_id == target.entity_id:
+                raise PluginContractError("a robot cannot be its own logical payload")
+            anchor = self._arm_alignment_source(profile).attachment_link
+            if anchor is None:
+                raise PluginContractError("logical payload solver omitted its attachment anchor")
+            owner = self._captured_target_link_id(planning, target, anchor)
+            bindings.append(_LogicalPayloadBinding(profile, selection, anchor, owner))
+        owners: dict[str, str] = {}
+        for binding in bindings:
+            object_id = binding.selection.object_entity_id
+            if owners.setdefault(object_id, binding.owner_link_id) != binding.owner_link_id:
+                raise PluginContractError("logical payload has incompatible robot attachment anchors")
+        return tuple(bindings)
+
+    def _retain_logical_payload_fence(self, target: _MissionTargetState) -> None:
+        key = (target.actor, target.entity_id)
+        if key in self._logical_payload_transitions:
+            raise PluginContractError("planning conflicts with an unsettled Task logical payload transition")
+        self._logical_payload_fences[key] += 1
+
+    def _release_logical_payload_fence(self, target: _MissionTargetState) -> None:
+        key = (target.actor, target.entity_id)
+        if self._logical_payload_fences[key] <= 0:
+            raise PluginContractError("Task logical payload planning fence is unbalanced")
+        self._logical_payload_fences[key] -= 1
+        if not self._logical_payload_fences[key]:
+            del self._logical_payload_fences[key]
+
+    @classmethod
+    def _captured_object_to_target_link(
+        cls, planning: PlanningCaptureView, target: _MissionTargetState,
+        object_entity_id: str, selector: str, owner_link_id: str,
+    ) -> Transform:
+        objects = tuple(
+            item.pose for item in planning.scene_state.entity_states
+            if item.entity_id == object_entity_id
+        )
+        owners = tuple(
+            item.pose for item in planning.scene_state.link_states if item.link_id == owner_link_id
+        )
+        if len(objects) != 1 or len(owners) != 1:
+            raise PluginContractError("logical payload requires unique captured object and anchor poses")
+        named_links = tuple(
+            item for item in planning.scene_catalog.links
+            if item.entity_id == target.entity_id and item.authored_name == selector
+        )
+        named_frames = tuple(
+            item for item in planning.frame_catalog.frames
+            if item.owner_entity_id == target.entity_id and item.name == selector
+        )
+        if len(named_links) + len(named_frames) != 1:
+            raise PluginContractError("logical payload anchor selector is missing or ambiguous")
+        world = owners[0].frame_id
+        world_T_anchor = cls._fastsim_pose_transform(owners[0], world).compose(
+            cls._captured_target_link_offset(planning, target, selector, owner_link_id),
+        )
+        return cls._fastsim_pose_transform(objects[0], world).inverse().compose(world_T_anchor)
+
+    def _captured_logical_payload_witnesses(
+        self, planning: PlanningCaptureView, target: _MissionTargetState,
+        bindings: tuple[_LogicalPayloadBinding, ...],
+    ) -> tuple[_LogicalPayloadWitness, ...]:
+        witnesses = []
+        for binding in bindings:
+            records = tuple(
+                item for item in planning.scene_state.attachments
+                if item.child_entity_id == binding.selection.object_entity_id
+            )
+            if records:
+                if any(item.parent_entity_id != target.entity_id
+                       or item.parent_link_id != binding.owner_link_id for item in records):
+                    raise PluginContractError("logical payload conflicts with captured physical ownership")
+                continue
+            relation = self._captured_object_to_target_link(
+                planning, target, binding.selection.object_entity_id,
+                binding.anchor, binding.owner_link_id,
+            )
+            witnesses.append(_LogicalPayloadWitness(binding, relation.inverse()))
+        return tuple(witnesses)
+
+    def _validate_logical_payload_witnesses(
+        self, planned: PlanningCaptureView, validated: PlanningCaptureView,
+        target: _MissionTargetState, bindings: tuple[_LogicalPayloadBinding, ...],
+        witnesses: tuple[_LogicalPayloadWitness, ...],
+    ) -> None:
+        if not bindings:
+            if self._logical_payload_bindings(validated, target):
+                raise PluginContractError("Task logical payload selection changed during planning")
+            return
+        identity_fields = (
+            "run_id", "plan_digest", "generation", "session_id", "plugin_instance_id",
+            "authorization_digest", "profile",
+        )
+        if any(getattr(planned, name) != getattr(validated, name) for name in identity_fields):
+            raise PluginContractError("logical payload handoff crossed its capture authority or epoch")
+        if validated.publication.sim_tick < planned.publication.sim_tick:
+            raise PluginContractError("logical payload handoff observed backwards simulation time")
+        current = self._logical_payload_bindings(validated, target)
+        if len(current) != len(bindings) or any(
+            new.solver_profile != old.solver_profile or new.selection is not old.selection
+            or new.anchor != old.anchor or new.owner_link_id != old.owner_link_id
+            for old, new in zip(bindings, current, strict=True)
+        ):
+            raise PluginContractError("Task logical payload selection changed during planning")
+        fresh = self._captured_logical_payload_witnesses(validated, target, current)
+        if tuple(item.binding.solver_profile for item in fresh) != tuple(
+            item.binding.solver_profile for item in witnesses
+        ):
+            raise PluginContractError("logical payload physical attachment authority changed during planning")
+        for old, new in zip(witnesses, fresh, strict=True):
+            delta = old.anchor_T_object.inverse().compose(new.anchor_T_object)
+            angular = 2.0 * math.atan2(
+                math.sqrt(sum(value * value for value in delta.quaternion[1:])),
+                abs(delta.quaternion[0]),
+            )
+            if (math.dist(old.anchor_T_object.position, new.anchor_T_object.position)
+                    > _LOGICAL_PAYLOAD_POSITION_ABS_TOL_M
+                    or angular > _LOGICAL_PAYLOAD_ANGULAR_ABS_TOL_RAD):
+                raise PlanningCaptureError(
+                    "CAPTURE_STALE", "logical payload slipped relative to its captured robot anchor",
+                )
+
+    @staticmethod
+    def _navigation_logical_payloads(
+        target: _MissionTargetState, witnesses: tuple[_LogicalPayloadWitness, ...],
+    ) -> tuple[NavigationLogicalPayload, ...]:
+        return tuple(NavigationLogicalPayload(
+            target.entity_id, item.binding.selection.object_entity_id,
+            item.binding.owner_link_id, item.binding.solver_profile, item.binding.selection,
+        ) for item in witnesses)
 
     @classmethod
     def _captured_target_link_offset(
@@ -4829,11 +5202,23 @@ class MissionPlugin:
         capture.begin_motion(motion, self._solver_carrier_for(motion.solver_profile, target))
         from fastsim_wholebody_qp import JointMotion, SolverConfig
 
-        from .task.motions.door_execution import DoorRevalidationRequired, RevoluteDoorExecution
+        from .task.motions.door_execution import (
+            DoorRevalidationRequired,
+            RevoluteDoorExecution,
+            _DeferredDoorEntryCommand,
+        )
+        from .task.motions.serial_handoff import _SerialDoorQuietPause
 
         execution: RevoluteDoorExecution | None = None
         release_motion = self._external_door_release(motion)
+        if motion.handoff is not None and motion.handoff.order == "release_then_enter":
+            from .task.unisolver.solver_versions import require_solver_version
+
+            require_solver_version("fastsim-kinematics")
         release_aperture_held = False
+        release_pause_held = False
+        release_pause_reference: dict[str, float] | None = None
+        release_pause_identity: tuple[str, int, str, str] | None = None
         secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
         try:
@@ -4843,6 +5228,7 @@ class MissionPlugin:
                         capture=capture, target_entity_id=target.entity_id,
                         door_entity_id=door_entity, resources=resources,
                     )
+                    revalidated_at = time.perf_counter()
                     view = revalidation.validated_at
                     if target.descriptor not in view.targets or revalidation.submission is None:
                         raise PluginContractError("wholebody capture lost its exact grant or sealed submission handle")
@@ -4883,6 +5269,8 @@ class MissionPlugin:
                                 transfer_duration_budget_s=self._motion_timeout_s,
                                 **({"external_release": True} if release_motion is not None else {}),
                             )
+                            if execution.serial_handoff:
+                                execution._enable_entry_command_transactions()
                         except BaseException:
                             numerical.close()
                             raise
@@ -4905,19 +5293,77 @@ class MissionPlugin:
                             state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
                         )
                     assert execution is not None
+                    if execution.serial_handoff:
+                        execution.handoff.swept_obstacle_names = capture.swept_obstacle_names
                     def advance_door(
                         active_execution: RevoluteDoorExecution, captured_state: WholeBodyState,
-                    ) -> WholeBodyCommand | None:
+                    ) -> WholeBodyCommand | _RejectedDoorPreflight | _PausedDoorControl | None:
                         try:
                             return active_execution.step(captured_state)
+                        except _SerialDoorQuietPause as pause:
+                            return _PausedDoorControl(pause)
                         except DoorRevalidationRequired:
                             # This is a normal planning outcome. It must not
                             # escape the retained worker as a task failure.
                             return None
+                        except RuntimeError as preflight_error:
+                            diagnostics = active_execution._failed_preflight_diagnostics
+                            if diagnostics is None:
+                                raise
+                            # A tracked worker failure revokes publication. Keep
+                            # this fatal outcome as data until its evidence is sent.
+                            return _RejectedDoorPreflight(preflight_error, diagnostics)
 
                     command = await self._run_retained_thread(
                         f"wholebody-step:{ordinal}:{step}", advance_door, execution, state,
                     )
+                    if isinstance(command, _PausedDoorControl):
+                        if self._session is not session or target.descriptor not in view.targets:
+                            raise PluginContractError("serial pause lost its exact session or grant")
+                        references = self._control_references.positions(
+                            view.run_id, view.generation, session.session_id, target.entity_id,
+                        )
+                        previous = capture.physical_positions(execution._command_positions(execution.command_q, state))
+                        if any(name not in references or abs(references[name]-previous[name]) > 1e-12
+                               for name in target.joint_ids):
+                            raise PluginContractError("serial pause lost its acknowledged applied drive reference")
+                        self._publish("mission.revolute_door.preflight", {
+                            "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                            "next": "state_pause", "capture_id": view.capture_id,
+                            "run_id": view.run_id, "generation": view.generation,
+                            "plan_digest": view.plan_digest, "sim_tick": view.publication.sim_tick,
+                            "sim_time_s": command.pause.timestamp, "handoff_phase": command.pause.phase,
+                            "diagnostics": execution.diagnostics,
+                        })
+                        # Close the unused submission before waiting; keep the
+                        # already applied session references and jaw ACK intact.
+                        await resources.aclose()
+                        await self._wait_for_door_quiet_tick(view, command.pause, session_id=session.session_id)
+                        continue
+                    if isinstance(command, _RejectedDoorPreflight):
+                        error = command.error
+                        try:
+                            diagnostics = deepcopy(command.diagnostics)
+                            diagnostics["capture_to_command_wall_s"] = time.perf_counter()-revalidated_at
+                            failure_payload, contexts = _door_failure_event_payloads({
+                                "ordinal": ordinal, "motion": motion.name,
+                                "control_steps": step, "next": "failed",
+                                "capture_id": view.capture_id, "run_id": view.run_id,
+                                "generation": view.generation, "plan_digest": view.plan_digest,
+                                "sim_tick": view.publication.sim_tick,
+                                "physical_positions": dict(capture.physical_positions(state.positions)),
+                                "diagnostics": diagnostics,
+                            })
+                            self._publish("mission.revolute_door.preflight", failure_payload)
+                            for context in contexts:
+                                self._publish("mission.revolute_door.preflight.context", context)
+                        except Exception as evidence_error:
+                            error.add_note(
+                                "additional Mission door preflight failure evidence error: "
+                                f"{type(evidence_error).__name__}: {evidence_error}"
+                            )
+                        raise error
+                    execution.diagnostics["capture_to_command_wall_s"] = time.perf_counter()-revalidated_at
                     if command is None:
                         # A bounded multi-step preflight may outlive this seal.
                         # Discard the unused submission, recapture, and compute
@@ -4971,80 +5417,258 @@ class MissionPlugin:
                         )
                     if step == step_budget:
                         raise PluginContractError("revolute_door exhausted the timeout-derived command budget")
-                    suffix = f"{ordinal:08d}-{attempt:04d}-{step:08d}"
-                    chunk = ControlChunk(
-                        run_id=view.run_id,
-                        chunk_id=f"mission-wholebody-chunk-{suffix}",
-                        session_id=session.session_id,
-                        generation=view.generation,
-                        dependency=revalidation.result.dependency,
-                        observation=view.observation_ref,
-                        tracks=(
-                            ControlTrack(
-                                track_id=f"mission-wholebody-track-{suffix}",
-                                resource=ActuatorResource(EntityId(target.entity_id), ResourceGroupId(target.group)),
-                                controller=ControllerId(target.controller_id),
-                                command_space=CommandSpaceId(target.command_space_id),
-                                frames=(
-                                    ControlFrame(
-                                        0.0,
-                                        target.joint_ids,
-                                        tuple(references.get(name, physical_state[name])
-                                              for name in target.joint_ids),
-                                        target.position_units,
+                    capture_identity = (view.run_id, view.generation, view.plan_digest)
+                    retained_positions: tuple[dict[str, float], dict[str, float], dict[str, float]] | None = None
+                    entry_deferred = False
+                    # A later stale admission keeps one already-computed command.
+                    # It can only retry after the public helper drained a rejected,
+                    # unapplied submission; every retry needs fresh domain guards.
+                    for freshness_attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
+                        suffix = f"{ordinal:08d}-{attempt:04d}-{step:08d}-{freshness_attempt:04d}"
+                        chunk = ControlChunk(
+                            run_id=view.run_id,
+                            chunk_id=f"mission-wholebody-chunk-{suffix}",
+                            session_id=session.session_id,
+                            generation=view.generation,
+                            dependency=revalidation.result.dependency,
+                            observation=view.observation_ref,
+                            tracks=(
+                                ControlTrack(
+                                    track_id=f"mission-wholebody-track-{suffix}",
+                                    resource=ActuatorResource(
+                                        EntityId(target.entity_id), ResourceGroupId(target.group),
                                     ),
-                                    ControlFrame(
-                                        config.dt,
-                                        target.joint_ids,
-                                        tuple(physical_command[name] for name in target.joint_ids),
-                                        target.position_units,
+                                    controller=ControllerId(target.controller_id),
+                                    command_space=CommandSpaceId(target.command_space_id),
+                                    frames=(
+                                        ControlFrame(
+                                            0.0,
+                                            target.joint_ids,
+                                            tuple(references.get(name, physical_state[name])
+                                                  for name in target.joint_ids),
+                                            target.position_units,
+                                        ),
+                                        ControlFrame(
+                                            config.dt,
+                                            target.joint_ids,
+                                            tuple(physical_command[name] for name in target.joint_ids),
+                                            target.position_units,
+                                        ),
                                     ),
+                                    interpolation=InterpolationMode.LINEAR,
                                 ),
-                                interpolation=InterpolationMode.LINEAR,
                             ),
-                        ),
-                        execution=ChunkExecutionPolicy(completion=CompletionPolicy.ALL_FRAMES_APPLIED),
-                        provenance=ControlProvenance(
-                            producer=PLUGIN_ID,
-                            producer_version=PLUGIN_VERSION,
-                            trace_id=f"mission-wholebody-{suffix}",
-                            details={
-                                "fastsim.mission_schema": "fastsim-mission-wholebody-control/1",
-                                "fastsim.planning_dependency": revalidation.provenance_details,
-                                "solver_profile": motion.solver_profile,
-                            },
-                        ),
-                    )
-                    try:
-                        result = await self._submit_sealed_arm_control(
-                            session,
-                            chunk,
-                            planning_submission=revalidation.submission,
-                            motion_name=motion.name,
+                            execution=ChunkExecutionPolicy(completion=CompletionPolicy.ALL_FRAMES_APPLIED),
+                            provenance=ControlProvenance(
+                                producer=PLUGIN_ID,
+                                producer_version=PLUGIN_VERSION,
+                                trace_id=f"mission-wholebody-{suffix}",
+                                details={
+                                    "fastsim.mission_schema": "fastsim-mission-wholebody-control/1",
+                                    "fastsim.planning_dependency": revalidation.provenance_details,
+                                    "solver_profile": motion.solver_profile,
+                                },
+                            ),
                         )
-                    except PlanningCaptureError as error:
-                        # The admission helper only reports CAPTURE_STALE after
-                        # draining an unapplied command. Restarting is safe only
-                        # before the first accepted step; later numerical history
-                        # must never be reset or advanced by an implicit retry.
-                        if step == 0 and error.code == "CAPTURE_STALE":
-                            raise _WholeBodyStartStale(error) from error
-                        raise
+                        try:
+                            result = await self._submit_sealed_arm_control(
+                                session,
+                                chunk,
+                                planning_submission=revalidation.submission,
+                                motion_name=motion.name,
+                            )
+                            break
+                        except PlanningCaptureError as error:
+                            if error.code != "CAPTURE_STALE":
+                                raise
+                            if step == 0:
+                                raise _WholeBodyStartStale(error) from error
+                            if (not execution.serial_handoff
+                                    or not isinstance(error, _UnappliedSealedCaptureStale)
+                                    or freshness_attempt == _CAPTURE_STALE_RETRY_LIMIT):
+                                raise
+                            if retained_positions is None:
+                                prepared = execution._prepared_revalidation_positions()
+                                if prepared is None:
+                                    raise PluginContractError(
+                                        "stale serial command has no retained validation facts",
+                                    ) from error
+                                retained_positions = (
+                                    capture.physical_positions(prepared[0]),
+                                    capture.physical_positions(prepared[1]),
+                                    capture.physical_positions(prepared[2]),
+                                )
+                                if any(retained_positions[0][name] != physical_command[name]
+                                       for name in target.joint_ids):
+                                    raise PluginContractError(
+                                        "retained serial command changed its physical target",
+                                    ) from error
+                            old_capture_id = view.capture_id
+                            await resources.aclose()
+                            revalidation = await self._capture_wholebody_step(
+                                capture=capture, target_entity_id=target.entity_id,
+                                door_entity_id=door_entity, resources=resources,
+                            )
+                            revalidated_at = time.perf_counter()
+                            view = revalidation.validated_at
+                            if (view.run_id, view.generation, view.plan_digest) != capture_identity:
+                                raise PluginContractError("retained serial command capture identity changed") from error
+                            if self._session is not session or target.descriptor not in view.targets:
+                                raise PluginContractError(
+                                    "retained serial command lost its exact session or grant",
+                                ) from error
+                            if revalidation.submission is None:
+                                raise PluginContractError(
+                                    "retained serial command has no fresh sealed submission",
+                                ) from error
+                            self._validate_tree_holds(view, target.entity_id, declaration.motion.lock_joints)
+                            state = await self._run_retained_thread(
+                                f"wholebody-fresh-state:{ordinal}:{step}:{freshness_attempt}", capture.state, view,
+                            )
+                            assert secondary_binding is not None and motion.secondary_ee is not None
+                            anchor_id, anchor = self._captured_door_secondary_anchor(view, motion.secondary_ee)
+                            if anchor_id != secondary_binding[0]:
+                                raise PluginContractError(
+                                    "retained serial command secondary anchor identity changed",
+                                ) from error
+                            state = replace(
+                                state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
+                            )
+                            candidate, reference, previous = (
+                                capture.solver_positions(row) for row in retained_positions
+                            )
+                            def revalidate_command(
+                                active_execution: RevoluteDoorExecution, captured_state: WholeBodyState,
+                                candidate_positions: dict[str, float], reference_positions: dict[str, float],
+                                previous_positions: dict[str, float],
+                            ) -> WholeBodyCommand | _DeferredDoorEntryCommand:
+                                return active_execution._revalidate_prepared_command(
+                                    captured_state, candidate_positions=candidate_positions,
+                                    reference_positions=reference_positions, previous_positions=previous_positions,
+                                )
+
+                            fresh_command = await self._run_retained_thread(
+                                f"wholebody-revalidate:{ordinal}:{step}:{freshness_attempt}",
+                                revalidate_command, execution, state, candidate, reference, previous,
+                            )
+                            if isinstance(fresh_command, _DeferredDoorEntryCommand):
+                                # This branch follows only a drained, zero-applied
+                                # stale submission and precedes any fresh submit.
+                                if self._session is not session or target.descriptor not in view.targets:
+                                    raise PluginContractError(
+                                        "deferred entry lost its exact session or grant",
+                                    ) from error
+                                references = self._control_references.positions(
+                                    view.run_id, view.generation, session.session_id, target.entity_id,
+                                )
+                                if any(name not in references or not math.isclose(
+                                    references[name], retained_positions[2][name], rel_tol=0., abs_tol=1e-12,
+                                ) for name in target.joint_ids):
+                                    raise PluginContractError(
+                                        "deferred entry lost its previously applied drive reference",
+                                    ) from error
+                                await self._run_retained_thread(
+                                    f"wholebody-entry-restore:{ordinal}:{step}:{freshness_attempt}",
+                                    execution._restore_deferred_entry_command, fresh_command, state, previous,
+                                )
+                                await resources.aclose()
+                                self._publish("mission.revolute_door.preflight", {
+                                    "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                                    "next": "fresh_capture", "reason": "entry_steady_drive_reserve",
+                                    "capture_id": view.capture_id, "run_id": view.run_id,
+                                    "generation": view.generation, "plan_digest": view.plan_digest,
+                                    "sim_tick": view.publication.sim_tick, "sdk_zero_applied": True,
+                                    "diagnostics": execution.diagnostics,
+                                })
+                                await self._wait_for_door_quiet_tick(view, fresh_command, session_id=session.session_id)
+                                entry_deferred = True
+                                break
+                            command = fresh_command
+                            if command.done:
+                                raise PluginContractError(
+                                    "retained serial validation advanced command completion",
+                                ) from error
+                            validated_positions = capture.physical_positions(command.positions)
+                            if any(not math.isclose(validated_positions[name], retained_positions[0][name],
+                                                    rel_tol=0., abs_tol=1e-12) for name in target.joint_ids):
+                                raise PluginContractError(
+                                    "retained serial validation changed an actuator target",
+                                ) from error
+                            physical_state = capture.physical_positions(state.positions)
+                            # Model-coordinate conversion is only for validation.
+                            # Submit the exact original physical actuator values.
+                            physical_command = retained_positions[0]
+                            references = self._control_references.positions(
+                                view.run_id, view.generation, session.session_id, target.entity_id,
+                            )
+                            if any(name not in references or not math.isclose(
+                                references[name], retained_positions[2][name], rel_tol=0., abs_tol=1e-12,
+                            ) for name in target.joint_ids):
+                                raise PluginContractError(
+                                    "retained serial command lost its previously applied drive reference",
+                                ) from error
+                            execution.diagnostics["capture_to_command_wall_s"] = time.perf_counter()-revalidated_at
+                            self._publish("mission.revolute_door.command_revalidated", {
+                                "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                                "freshness_attempt": freshness_attempt + 1,
+                                "source_capture_id": old_capture_id, "capture_id": view.capture_id,
+                                "target_status": "requested", "diagnostics": execution.diagnostics,
+                            })
+                    if entry_deferred:
+                        continue
                     if result.status is not ChunkStatus.SUCCEEDED or not isinstance(
                         result.final_observation, ControlObservationRef
                     ):
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
+                    if execution.serial_handoff and command.phase == "enter":
+                        if result.applied_frames != result.planned_frames:
+                            raise PluginContractError(
+                                "entry transaction requires successful application of every body frame",
+                            )
+                        execution._acknowledge_entry_command()
                     release_joints = {}
+                    release_hold_joint_ids: tuple[str, ...] = ()
                     hold_aperture = False
                     if release_motion is not None and execution.handoff is not None:
+                        separate_release = execution.serial_handoff and not (
+                            set(release_motion.joints) & set(target.joint_ids)
+                        )
                         hold_aperture = execution.handoff.primary_cleared and not release_aperture_held
-                        if hold_aperture:
+                        if hold_aperture and separate_release and release_pause_held:
+                            # The separate jaw resource still owns the last
+                            # successfully applied pause reference. Recapturing
+                            # another actual hold would ratchet its servo target
+                            # under load. Measured geometry is checked each step.
+                            release_aperture_held = True
+                        elif hold_aperture:
                             # The closure has a separate physical control group.
                             # Replacing its last opening reference requires an
                             # actual hold command, not only a zero QP velocity.
                             release_joints = {name: physical_state[name] for name in release_motion.joints}
+                            release_hold_joint_ids = tuple(release_motion.joints)
                         elif command.phase == "release":
-                            release_joints = dict(execution.handoff.release_targets)
+                            release_targets = dict(execution.handoff.release_targets)
+                            if not set(release_targets) <= set(release_motion.joints):
+                                raise PluginContractError("door release requested an undeclared physical closure axis")
+                            if execution.serial_handoff and (
+                                (execution.handoff.release_unloading
+                                 and not execution.handoff.release_clearance_opening)
+                                or not execution.handoff.door_stationary
+                            ):
+                                # These policy states request actual aperture
+                                # holds, rather than another opening increment.
+                                release_targets = {}
+                            # Empty targets pause opening. They still require a
+                            # physical hold to stop the old outward reference;
+                            # unrequested axes also hold in a multi-axis jaw.
+                            if release_targets or not (separate_release and release_pause_held):
+                                release_joints = {
+                                    name: release_targets[name] if name in release_targets else physical_state[name]
+                                    for name in release_motion.joints
+                                }
+                                release_hold_joint_ids = tuple(
+                                    name for name in release_motion.joints if name not in release_targets
+                                )
                     if release_joints:
                         # End the QP capture before taking a separate physical-joints
                         # transaction. The next iteration must recapture the closure.
@@ -5053,22 +5677,144 @@ class MissionPlugin:
                             raise PluginContractError("door release requires the public physical control client")
                         assert release_motion is not None
                         release_increment = replace(release_motion, joints=release_joints)
+                        if execution.serial_handoff:
+                            # Admission covers this bounded model segment.
+                            # Observe tracking/contact again as soon as its
+                            # frames apply instead of extending that horizon
+                            # through an unbounded controller-settling tail.
+                            release_increment = replace(release_increment, completion="all_frames_applied")
                         release_target = self._target_for_motion(release_increment)
+                        release_admission: Callable[
+                            [PlanningCaptureView, dict[str, float], float], Mapping[str, float]
+                        ] | None = None
+                        release_entities: tuple[str, ...] = ()
+                        admitted_release_hold: bool | None = None
+                        admitted_release_targets: dict[str, float] | None = None
+                        admitted_release_identity: tuple[str, int, str, str] | None = None
+                        if execution.serial_handoff:
+                            def admit_release(
+                                view: PlanningCaptureView, joints: dict[str, float], duration_s: float,
+                                *, active_execution: RevoluteDoorExecution = execution,
+                                separate_resources: bool = separate_release,
+                                acknowledged_pause: bool = release_pause_held,
+                                acknowledged_identity: tuple[str, int, str, str] | None = release_pause_identity,
+                                acknowledged_targets: dict[str, float] | None = (
+                                    None if release_pause_reference is None else dict(release_pause_reference)
+                                ),
+                            ) -> Mapping[str, float]:
+                                nonlocal admitted_release_hold, admitted_release_targets, admitted_release_identity
+                                admitted_state = capture.state(view)
+                                admitted = active_execution.admit_physical_release(
+                                    admitted_state, view.scene_catalog, joints, duration_s,
+                                )
+                                admitted_release_hold = all(math.isclose(
+                                    admitted[name], admitted_state.positions[name], rel_tol=0., abs_tol=1e-12,
+                                ) for name in joints)
+                                identity = (view.run_id, view.generation, session.session_id, target.entity_id)
+                                admitted_release_targets, admitted_release_identity = dict(admitted), identity
+                                retain_hold = bool(separate_resources and acknowledged_pause and admitted_release_hold)
+                                if retain_hold:
+                                    if (self._session is not session or acknowledged_identity != identity
+                                            or acknowledged_targets is None
+                                            or set(acknowledged_targets) != set(joints)):
+                                        raise PluginContractError(
+                                            "retained release hold lost its acknowledged identity",
+                                        )
+                                    references = self._control_references.positions(*identity)
+                                    if any(name not in references or not math.isclose(
+                                        references[name], acknowledged_targets[name], rel_tol=0., abs_tol=1e-12,
+                                    ) for name in joints):
+                                        raise PluginContractError(
+                                            "retained release hold lost its acknowledged reference",
+                                        )
+                                self._publish("mission.revolute_door.release.checked", {
+                                    "ordinal": ordinal, "motion": motion.name,
+                                    "capture_id": view.capture_id, "generation": view.generation,
+                                    "sim_time_s": admitted_state.timestamp,
+                                    "requested_joints": dict(joints), "admitted_joints": dict(admitted),
+                                    "target_status": "reference_retained" if retain_hold else "requested",
+                                    "retained_joints": dict(acknowledged_targets or {}) if retain_hold else {},
+                                    "release_opening_status": active_execution.diagnostics.get(
+                                        "release_opening_status"),
+                                    "release_opening_model_intervals": active_execution.diagnostics.get(
+                                        "release_opening_model_intervals"),
+                                    "release_opening_refinement_count": active_execution.diagnostics.get(
+                                        "release_opening_refinement_count"),
+                                })
+                                if retain_hold:
+                                    return _RetainedReleaseHoldTargets(admitted)
+                                return admitted
+
+                            release_admission = admit_release
+                            release_entities = (target.entity_id, door_entity)
                         self._publish("mission.revolute_door.release", {
                             "ordinal": ordinal, "motion": motion.name,
                             "group": release_target.group, "joints": dict(release_increment.joints),
                             "motion_contract": "physical-joints",
+                            "captured_hold_joint_ids": release_hold_joint_ids,
+                            "target_status": "requested",
                         })
-                        await self._submit_captured_motion_bounded(
-                            self._client, target=release_target, motion=release_increment, ordinal=ordinal,
-                            physical_duration_s=config.dt,
-                        )
+                        try:
+                            await self._submit_captured_motion_bounded(
+                                self._client, target=release_target, motion=release_increment, ordinal=ordinal,
+                                physical_duration_s=config.dt,
+                                physical_hold_joint_ids=release_hold_joint_ids,
+                                physical_admission=release_admission,
+                                physical_expected_motion_entities=release_entities,
+                            )
+                        except _AppliedReleaseHoldRetained:
+                            # The existing successful hold keeps ownership.
+                            # No new ACK, drive target or progress is recorded.
+                            continue
+                        release_pause_held = (admitted_release_hold if admitted_release_hold is not None
+                                              else set(release_hold_joint_ids) == set(release_motion.joints))
+                        release_pause_reference = admitted_release_targets if release_pause_held else None
+                        release_pause_identity = admitted_release_identity if release_pause_held else None
+                        execution.diagnostics["release_applied_kind"] = "hold" if release_pause_held else "opening"
                         if hold_aperture:
                             release_aperture_held = True
             raise PluginContractError("revolute_door exhausted its command budget before measured angle completion")
         finally:
             if execution is not None:
                 await self._run_retained_thread(f"wholebody-close:{ordinal}", execution.close)
+
+    async def _wait_for_door_quiet_tick(
+        self, after: PlanningCaptureView, pause: _SerialDoorQuietPause | _DeferredDoorEntryCommand, *, session_id: str,
+    ) -> None:
+        """Wait for a committed tick, including ticks with no scene-state delta."""
+        observations, scene = self._door_tick_observations, self._blueprint_scene_query
+        if observations is None or scene is None:
+            raise PluginContractError("serial door waiting requires observations and scene.query")
+        subscription = observations.subscribe(capacity=16)
+        deadline = asyncio.get_running_loop().time()+self._motion_timeout_s
+        try:
+            async with asyncio.timeout_at(deadline):
+                while True:
+                    if self._session is None or self._session.session_id != session_id:
+                        raise PluginContractError("serial door wait changed its owned session")
+                    if (self._run_id, self._plan_digest) != (after.run_id, after.plan_digest):
+                        raise PluginContractError("serial door wait crossed a Run or plan boundary")
+                    current = scene.state()
+                    if (current.run_id, current.generation) != (after.run_id, after.generation):
+                        raise PluginContractError("serial door wait crossed a Run or generation boundary")
+                    if current.sim_tick < after.publication.sim_tick or current.sim_time_s < pause.timestamp:
+                        raise PluginContractError("serial door wait observed backwards simulation time")
+                    if current.sim_time_s > pause.phase_deadline_s:
+                        raise RuntimeError(f"serial handoff {pause.phase} stalled before its measured waypoint")
+                    if (pause.tracking_deadline_s is not None
+                            and current.sim_time_s >= pause.tracking_deadline_s):
+                        raise RuntimeError("joint path tracking timeout")
+                    if current.sim_tick > after.publication.sim_tick and current.sim_time_s > pause.timestamp:
+                        return
+                    notification = await subscription.get_async(
+                        timeout=max(0., deadline-asyncio.get_running_loop().time()),
+                    )
+                    if (notification.run_id, notification.generation) != (after.run_id, after.generation):
+                        raise PluginContractError("serial door wait notification changed identity")
+        except TimeoutError as error:
+            raise PluginContractError("serial door wait timed out before simulation progress") from error
+        finally:
+            subscription.close()
 
     async def _submit_profiled_arm_bounded(
         self,
@@ -5105,6 +5851,25 @@ class MissionPlugin:
                 await history.close()
 
     async def _submit_profiled_arm_observed(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: JointMotion | PoseMotion,
+        ordinal: int,
+        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        grasp_collision_entity_id: str | None = None,
+        carrier_history: CarrierSceneHistory | None = None,
+    ) -> _CapturedMotionOutcome:
+        self._retain_logical_payload_fence(target)
+        try:
+            return await self._submit_profiled_arm_fenced(
+                target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
+                grasp_collision_entity_id=grasp_collision_entity_id, carrier_history=carrier_history,
+            )
+        finally:
+            self._release_logical_payload_fence(target)
+
+    async def _submit_profiled_arm_fenced(
         self,
         *,
         target: _MissionTargetState,
@@ -5199,6 +5964,14 @@ class MissionPlugin:
                     self._arm_alignment_source,
                     profile,
                 )
+                logical_bindings = self._logical_payload_bindings(planning, target)
+                logical_witnesses = self._captured_logical_payload_witnesses(
+                    planning, target, logical_bindings,
+                )
+                expected_motion_entities = tuple(sorted({
+                    target.entity_id,
+                    *(item.binding.selection.object_entity_id for item in logical_witnesses),
+                }, key=str.encode))
                 self._publish_curobo_locked_state_verified(
                     planning,
                     target,
@@ -5217,9 +5990,7 @@ class MissionPlugin:
                     resource_cache=self._curobo_resource_mesh_cache,
                     projection_cache=self._curobo_projection_cache,
                     attachment_selections=(
-                        ()
-                        if profile not in self._curobo_attachment_selections
-                        else (self._curobo_attachment_selections[profile],)
+                        tuple(item.selection for item in logical_bindings if item.solver_profile == profile)
                     ),
                     world_filter_link=solver_backend.robot_reference_link,
                     timeout=self._motion_timeout_s,
@@ -5626,7 +6397,7 @@ class MissionPlugin:
                 revalidation_started_ns = time.monotonic_ns()
                 try:
                     revalidation = await lease.revalidate(
-                        expected_motion_entities=(target.entity_id,),
+                        expected_motion_entities=expected_motion_entities,
                         timeout=self._motion_timeout_s,
                     )
                 except PlanningCaptureError:
@@ -5649,6 +6420,10 @@ class MissionPlugin:
                     revalidation,
                     control_session=control_session,
                     target=target,
+                    expected_motion_entities=expected_motion_entities,
+                )
+                self._validate_logical_payload_witnesses(
+                    planning, validated, target, logical_bindings, logical_witnesses,
                 )
                 try:
                     validated_locked_evidence = self._captured_locked_joint_evidence(
@@ -6954,6 +7729,7 @@ class MissionPlugin:
         *,
         control_session: ScopedControlSession,
         target: _MissionTargetState,
+        expected_motion_entities: tuple[str, ...] | None = None,
     ) -> None:
         result = revalidation.result
         expected_identity = (
@@ -6981,7 +7757,7 @@ class MissionPlugin:
             result.validated_at_capture_id != validated.capture_id
         ):
             raise PluginContractError("profiled arm revalidation capture identity is inconsistent")
-        if result.expected_motion_entities != (target.entity_id,):
+        if result.expected_motion_entities != (expected_motion_entities or (target.entity_id,)):
             raise PluginContractError("profiled arm revalidation authorized a different motion entity")
         submission = revalidation.submission
         if submission is None or (
@@ -7187,7 +7963,7 @@ class MissionPlugin:
                 await self._cancel_and_drain_submission(session, submission)
                 raise
             if self._is_safe_freshness_retry(error, terminal):
-                raise PlanningCaptureError(
+                raise _UnappliedSealedCaptureStale(
                     "CAPTURE_STALE",
                     "arm authority rejected a stale sealed planning observation",
                 ) from error
@@ -7737,6 +8513,19 @@ class MissionPlugin:
         motion: NavigationMotion,
         ordinal: int,
     ) -> tuple[tuple[float, ...], ControlObservationRef]:
+        self._retain_logical_payload_fence(target)
+        try:
+            return await self._submit_profiled_navigation_fenced(target=target, motion=motion, ordinal=ordinal)
+        finally:
+            self._release_logical_payload_fence(target)
+
+    async def _submit_profiled_navigation_fenced(
+        self,
+        *,
+        target: _MissionTargetState,
+        motion: NavigationMotion,
+        ordinal: int,
+    ) -> tuple[tuple[float, ...], ControlObservationRef]:
         planning_service = self._planning
         session = self._session
         if planning_service is None or session is None:
@@ -7951,9 +8740,13 @@ class MissionPlugin:
         primary: BaseException | None = None
         try:
             source_capture_id = submission_source.view.capture_id
+            expected_motion_entities = tuple(sorted({
+                target.entity_id,
+                *(item.binding.selection.object_entity_id for item in planned.logical_payload_witnesses),
+            }, key=str.encode))
             try:
                 validated_source = await submission_source.revalidate(
-                    expected_motion_entities=(target.entity_id,),
+                    expected_motion_entities=expected_motion_entities,
                     timeout=self._motion_timeout_s,
                 )
             except PlanningCaptureError as error:
@@ -7984,6 +8777,16 @@ class MissionPlugin:
                 raise PluginContractError("profiled navigation revalidation omitted its one-shot submission handle")
             validated_view = validated_source.validated_at
             validated_capture_id = validated_view.capture_id
+            try:
+                self._validate_logical_payload_witnesses(
+                    submission_source.view, validated_view, target,
+                    planned.logical_payload_bindings, planned.logical_payload_witnesses,
+                )
+            except PlanningCaptureError as error:
+                raise _NavigationReplanRequired(error.message) from error
+            if (planned.logical_payload_witnesses
+                    and validated_source.result.expected_motion_entities != expected_motion_entities):
+                raise PluginContractError("logical navigation revalidation authorized different motion entities")
             self._publish_navigation_revalidation(
                 planned,
                 source_capture_id=source_capture_id,
@@ -8035,6 +8838,50 @@ class MissionPlugin:
                 "planning authority confirmed unchanged dependencies; solver path and start are preserved",
             )
             focused_revalidation_ms = 0.0
+            if planned.logical_payload_witnesses:
+                focused_started_ns = time.monotonic_ns()
+                solver_session = self._solver_session
+                if solver_session is None:
+                    raise PluginContractError("logical navigation path validation lost its owned solver")
+
+                async def validate_path(request: NavigationPathValidationRequest) -> NavigationPathValidationResult:
+                    result = await self._run_retained_thread(
+                        f"navigation-held-path:{planned.ordinal:08d}:{planned.attempt:04d}",
+                        solver_session.validate_navigation_path, planned.solver_profile, request,
+                        on_cancel=partial(self._cancel_active_solver, planned.solver_profile),
+                    )
+                    if isinstance(result, SolverErr):
+                        raise PluginContractError(f"logical navigation path validation failed: {result.error.message}")
+                    return result.value
+
+                revalidation = await self._navigation_world_builder.revalidate(
+                    planned.world, submission_source.view,
+                    _PublicNavigationSource(validated_view, validated_source),
+                    base_world=source_base, goal_world=goal_world,
+                    path=submission_navigation_path, validate_path=validate_path,
+                    resource_timeout_s=self._motion_timeout_s,
+                    logical_payloads=self._navigation_logical_payloads(
+                        target, self._captured_logical_payload_witnesses(
+                            validated_view, target, self._logical_payload_bindings(validated_view, target),
+                        ),
+                    ),
+                )
+                focused_revalidation_ms = (time.monotonic_ns() - focused_started_ns) / 1_000_000.0
+                if not revalidation.is_current:
+                    self._publish_navigation_revalidation(
+                        planned, source_capture_id=source_capture_id, validated_capture_id=validated_capture_id,
+                        revalidation_evidence_sha256=None, stage="logical_payload_handoff",
+                        disposition=revalidation.disposition.value, code=revalidation.code.value,
+                        message=revalidation.message, retry_count=handoff_attempt,
+                        focused_revalidation_ms=focused_revalidation_ms,
+                    )
+                    if revalidation.disposition is NavigationWorldRevalidationDisposition.STALE:
+                        raise _NavigationReplanRequired(revalidation.message)
+                    raise PluginContractError(f"logical navigation payload handoff rejected: {revalidation.message}")
+                self._validate_logical_payload_witnesses(
+                    submission_source.view, validated_view, target,
+                    planned.logical_payload_bindings, planned.logical_payload_witnesses,
+                )
 
             result: ChunkResult | None = None
             authority_admission_ms = 0.0
@@ -8818,6 +9665,9 @@ class MissionPlugin:
             raise AssertionError("planned navigation requires a solver profile")
         start_x, start_y, start_yaw = self._world_navigation_pose(target, current_positions)
         context_revision = self._next_navigation_context_revision
+        logical_bindings = self._logical_payload_bindings(source.planning, target)
+        logical_witnesses = self._captured_logical_payload_witnesses(source.planning, target, logical_bindings)
+        logical_payloads = self._navigation_logical_payloads(target, logical_witnesses)
 
         world_started_ns = time.monotonic_ns()
 
@@ -8848,6 +9698,7 @@ class MissionPlugin:
                 context_revision=context_revision,
                 resource_timeout_s=self._motion_timeout_s,
                 progress=report_world_progress,
+                **({"logical_payloads": logical_payloads} if logical_payloads else {}),
             )
         except NavigationWorldError as error:
             location = ""
@@ -9042,6 +9893,8 @@ class MissionPlugin:
             world_build_ms=world_build_ms,
             solver_plan_ms=solver_plan_ms,
             debug_write_ms=debug_write_ms,
+            logical_payload_bindings=logical_bindings,
+            logical_payload_witnesses=logical_witnesses,
         )
         self._publish_navigation_debug(planned, final=False, stage="planned_attempt")
         return planned
@@ -9538,9 +10391,11 @@ class MissionPlugin:
         live: PluginTargetView,
         *,
         sample_geometry_resources: bool = True,
+        expected_geometry: bool | None = None,
     ) -> MissionWorldCaptureEvidence:
         planning = source.view.planning
-        expected_profile = "collision-aware" if self._direct_capture_geometry else "static"
+        capture_geometry = self._direct_capture_geometry if expected_geometry is None else expected_geometry
+        expected_profile = "collision-aware" if capture_geometry else "static"
         if planning.profile != expected_profile:
             raise PluginContractError(
                 f"public planning capture returned profile {planning.profile!r}, expected {expected_profile!r}"
@@ -9548,7 +10403,7 @@ class MissionPlugin:
         scene = planning.scene_state
         geometry = planning.geometry_transforms
         catalog = planning.geometry_catalog
-        if self._direct_capture_geometry and (catalog is None or geometry is None):
+        if capture_geometry and (catalog is None or geometry is None):
             raise PluginContractError("collision-aware planning capture omitted geometry catalog or transforms")
         sampled_refs = (
             self._sample_geometry_resource_refs(catalog, planning.geometry_resources)
