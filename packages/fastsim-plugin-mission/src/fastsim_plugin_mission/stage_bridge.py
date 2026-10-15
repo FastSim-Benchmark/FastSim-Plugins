@@ -30,7 +30,7 @@ class StageEvaluationPort(SceneQueryEvaluationPort):
         self.required = tuple(config.pop("required_stages", ()))
         self.final_metrics = tuple(config.pop("final_metrics", ()))
         scoring_document = config.pop("task_scoring", None)
-        self.tracker = StageTracker(program, config)
+        self.tracker = StageTracker(program, config, links=catalog.links)
         self.scorer = None if scoring_document is None else TaskScoreTracker(self.tracker, scoring_document)
         self.score_report_directory: Path | None = None
         self.stage_events: list[dict] = []

@@ -42,7 +42,8 @@ def evaluate_recording(folder, output, config=None):
     ]
     program = bind_stage_joints(EvaluationProgram.from_document(cfg["evaluation"]), arts)
     program = bind_stage_links(program, [SimpleNamespace(**link) for link in cat["links"]])
-    tracker = StageTracker(program, cfg["stage_recognition"])
+    catalog_links = [SimpleNamespace(**link) for link in cat["links"]]
+    tracker = StageTracker(program, cfg["stage_recognition"], links=catalog_links)
     isolated = {}
     scorer = (
         TaskScoreTracker(tracker, cfg["stage_recognition"]["task_scoring"])
@@ -52,7 +53,9 @@ def evaluate_recording(folder, output, config=None):
     for k, v in cfg["stage_recognition"]["stages"].items():
         v = dict(v)
         v.pop("after", None)
-        isolated[k] = StageTracker(program, {**cfg["stage_recognition"], "stages": {k: v}})
+        isolated[k] = StageTracker(
+            program, {**cfg["stage_recognition"], "stages": {k: v}}, links=catalog_links
+        )
     joints = {(a["entity_id"], j["authored_name"]): j for a in cat["articulations"] for j in a["joints"]}
     links = {(link["entity_id"], link["authored_name"]): link["link_id"] for link in cat["links"]}
 

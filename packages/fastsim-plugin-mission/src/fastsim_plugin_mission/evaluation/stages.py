@@ -36,14 +36,14 @@ def _names(value: object, path: str) -> tuple[str, ...]:
 
 
 class StageTracker:
-    def __init__(self, program: EvaluationProgram, document: object):
+    def __init__(self, program: EvaluationProgram, document: object, *, links=()):
         raw = _mapping(document, "stage_recognition")
         _fields(raw, {"stages"}, {"max_gap_s", "poll_s", "observations", "task_scoring"}, "stage_recognition")
         self.max_gap_s = _number(raw.get("max_gap_s", 0.25), "max_gap_s", nonnegative=True)
         self.poll_s = _number(raw.get("poll_s", 0.02), "poll_s", nonnegative=True)
         if not 0 < self.poll_s <= self.max_gap_s:
             raise ValueError("require 0 < poll_s <= max_gap_s")
-        self.observations = StateObservations(program, raw.get("observations", {}))
+        self.observations = StateObservations(program, raw.get("observations", {}), links=links)
         stages = _mapping(raw["stages"], "stages")
         if not stages:
             raise ValueError("stages must not be empty")
