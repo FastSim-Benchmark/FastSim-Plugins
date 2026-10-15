@@ -1,0 +1,87 @@
+schema: fastsim-component/2
+id: plugin://fastsim/mission-evaluation
+version: 0.1.24
+kind: plugin
+capabilities: []
+defaults:
+  physical_grasp_assist:
+    enabled: false
+semantics:
+  plugin:
+    role: data_consumer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.24
+      entry_point: fastsim.mission-evaluation
+      value: fastsim_plugin_mission.factory:evaluation_plugin_factory
+    scenario_inputs:
+      scene: required
+      behavior: required
+      evaluation: optional
+    services:
+      required:
+        - event.publish
+        - run.lifecycle
+        - scenario.read
+        - scene.query
+        - service: scene.command
+          when: {path: physical_grasp_assist.enabled, equals: true}
+      optional: [observations]
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+config_schema:
+  type: object
+  properties:
+    physical_grasp_assist:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        object_entity_id: {type: string}
+        robot_entity_id: {type: string}
+        gripper_link_name: {type: string}
+        gripper_joint_name: {type: string}
+        grasp_radius_m: {type: number, exclusiveMinimum: 0}
+        closed_position_rad: {type: number}
+        release_position_rad: {type: number}
+        consecutive_samples: {type: integer, minimum: 1}
+        command_timeout_s: {type: number, exclusiveMinimum: 0}
+      required: [enabled]
+      additionalProperties: false
+    action_evaluation:
+      type: object
+      properties:
+        poll_s: {type: number, exclusiveMinimum: 0}
+        position_tolerance_m: {type: number, minimum: 0}
+        angle_tolerance_rad: {type: number, minimum: 0}
+        navigation_tolerance_m: {type: number, minimum: 0}
+        joint_tolerance: {type: number, minimum: 0}
+        button_threshold_m: {type: number, minimum: 0}
+        button_rebound_m: {type: number, minimum: 0}
+        place_tiers_m: {type: array, items: {type: array}}
+      additionalProperties: false
+    stage_recognition:
+      type: object
+      required: [stages]
+      properties:
+        stages: {type: object, additionalProperties: true}
+        observations: {type: object, additionalProperties: true}
+        task_scoring: {type: object, additionalProperties: true}
+        poll_s: {type: number, exclusiveMinimum: 0}
+        max_gap_s: {type: number, exclusiveMinimum: 0}
+        required_stages: {type: array, items: {type: string}}
+        final_metrics: {type: array, items: {type: string}}
+      additionalProperties: false
+    blueprint:
+      type: object
+      properties:
+        inputs: {type: object}
+        require_evaluation_pass: {type: boolean}
+        control_enabled: {type: boolean}
+        artifact_directory: {type: string}
+      additionalProperties: false
+  additionalProperties: false
+variants:
+  "*": {}

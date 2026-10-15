@@ -187,7 +187,7 @@ def test_read_only_manifest_public_validation_and_distribution_identity():
     assert semantics["services"]["optional"] == ["observations"]
     assert manifest["defaults"]["physical_grasp_assist"]["enabled"] is False
     index = yaml.safe_load((catalog / "index.yaml").read_text())
-    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.24"]
+    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.25"]
     assert release == {"manifest": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     runtime = semantics["runtime"]

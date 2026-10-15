@@ -1,0 +1,142 @@
+# YAML 原子任务在线评测、实时画面和批次交付
+
+本功能在 `fastsim_plugin_mission.evaluation` 内实现，通过已有的只读
+`plugin://fastsim/mission-evaluation@0.1.25` 接入。模型继续由 `plugins.model` 控制。
+评测器只读取公开 `scene.query` 和配置的 `observations`，不运行专家动作，不创建控制会话。
+
+## 安装与启动
+
+使用具备对应 FastSim Core、场景后端、Model Adapter、Transport 和模型服务的 Python 环境。
+批次启动器使用 FastSim Core 0.1.0a45 的应用接口。安装本仓库 Mission 包及媒体依赖：
+
+```bash
+python -m pip install './packages/fastsim-plugin-mission[evaluation-video]'
+```
+
+需要直接下载S3/OSS输入文件时，安装 `fastsim-plugin-mission[evaluation-video,evaluation-oss]`。
+
+视频导出需要系统可执行文件 `ffmpeg`、`ffprobe`。中文结果图和视频推荐安装 Noto CJK 字体。
+模型、检查点、归一化配置、机器人资产及模型服务地址保留在原模型运行配置中。
+评测配置不会转换模型的动作语义，也不会下载模型权重。
+
+两个终端分别启动页面和评测；页面进程独立保留，批次结束后仍可查看结果：
+
+```bash
+fastsim-mission-evaluate serve ./evaluation-results --port 8765
+fastsim-mission-evaluate run ./evaluation-batch.yaml
+```
+
+也可用 `python -m fastsim_plugin_mission.evaluation.batch_cli` 代替命令入口。
+页面默认为 `http://127.0.0.1:8765/`，每1.5秒读取最新状态和相机图像。
+`run ... --port 8765` 可在评测进程内临时启动页面；需要结束后继续查看时采用独立 `serve`。
+端口冲突时为新页面指定其他端口。
+
+## 路径配置
+
+示例见 `examples/evaluation-batch.example.yaml`。所有相对路径相对于批次配置文件。
+
+| 字段 | 读取用途 |
+| --- | --- |
+| `project` | 现有 FastSim 项目、资源索引和可信资源根目录 |
+| `output_directory` | 本批全部结果；首次运行不能复用已有批次 |
+| `episodes` | 按顺序推理的数据；条数取列表长度，不固定为20 |
+| `episodes[].id` | 样本身份，批次内必须唯一 |
+| `episodes[].run_yaml` | 已接通模型服务的完整仿真配置；保留模型、相机和动作设置 |
+| `episodes[].source_yaml` | 定义评测原子任务或源 Mission 行为图的 YAML |
+| `episodes[].robot_manifests` | 机器人组件 YAML，用来把虚拟夹爪帧解析到真实 owner link |
+| `episodes[].duration_s` | 本条仿真时间预算，实际截止时间为此值与300秒中的较小者；与墙钟推理时间分开 |
+| `episodes[].initial_snapshot` | 可选，FSR第0帧导出的完整初态JSON；当前提供UniRoboSim初始化恢复 |
+| `episodes[].static_entities` | 初态JSON中由运行YAML设置位姿的静态物体；不得有非零初始速度 |
+| `episodes[].fsr` | 可选，原始FSR的URI、缓存路径及SHA256，用于输入身份和完整性审计 |
+| `cameras` | 显示名称到公开RGB观测通道的映射；数量和通道可配置 |
+| `physics_hz`、`capture_hz` | 与运行配置匹配的物理频率和采集频率；默认示例60/30Hz |
+| `scoring.grasp_overrides` | 显式覆盖所有抓取原子的稳定性参数；未填写时采用原有默认值 |
+
+文件字段支持本地路径，也支持 `{uri, local, sha256}`：已有缓存用 `local`，仍保留远程URI。
+没有本地缓存的 `s3://` 文件使用 boto3 读取，凭据来自环境的标准凭据链；不把密钥写入配置或代码。
+可选 `s3_endpoint` 指定兼容S3端点。配置中提供SHA256时必须逐文件匹配。
+FSR不是完整任务YAML的替代品。若数据发布者提供FSR与源配置的关联清单，先按URI和SHA256
+确定相应源YAML，再填写 `source_yaml`。不得从专家后续动作生成模型控制命令。
+
+`initial_snapshot`只在世界构建时恢复一次，早于模型观测；初始化和评测是不同职责。
+其他后端可直接在 `run_yaml` 中提供初态。机器人、资产索引和模型运行配置由调用工程提供。
+
+## 原子任务如何确定
+
+优先读取源YAML中的 `evaluation.atomic_tasks`。可声明任意数量的以下类型：
+
+- `grasp`：物体相对真实夹爪link的运动稳定性。
+- `place`：物体世界坐标目标、朝向、松爪和稳定释放。
+- `metrics`：组合已有Mission物理指标，包括位置、朝向、关节、附件和速度等。
+
+`examples/atomic-tasks.example.yaml` 给出显式声明。原子ID必须唯一，`after` 只能引用前面已声明的原子。
+未知类型、缺少目标、歧义绑定、无效四元数、未绑定的关节/link在启动前或准入时拒绝。
+
+对于已有的线性 `mission-blueprint/3` 自定义动作图，兼容解析结构：
+闭爪与其后明确的物体attach定义确定抓取对象，物体目标位姿与开爪确定放置目标。
+重复保持开/闭状态不会新增原子。attach仅用于目标关联，不被当作物理抓取成功证据。
+分支、环或歧义图要求显式声明原子，不能静默猜测。图中规划、移动等中间节点不自动成为评分原子。
+
+## 判定和中断计分
+
+原子首次完整达标后锁存完成时刻、得分和成功状态；之后的物理指标放在 `current_metrics`，
+不会把已完成任务退回“进行中”。抓取与放置仍调用Mission原有物理判据。
+
+示例配置把抓取相对位置容差设为0.003米；默认触发距离5毫米、过渡1秒、转角1度、稳定0.75秒。
+放置默认成功位置误差不超过5厘米、朝向误差不超过0.2弧度，开爪关节误差不超过0.005米，
+先观测到目标区域、朝向和松爪同时稳定0.1秒。2/4/6/8/10厘米距离档给100/80/60/40/20分。
+有部分分并不一定成功；5厘米外即使有距离分也未达到成功门槛。
+
+单条总分是本条全部原子分数的平均。整条成功要求全部原子成功且没有控制器执行失败。
+每条长任务仿真最多5分钟（300秒），这个硬上限不能通过配置放宽。
+配置的 `duration_s` 小于300秒时沿用较短预算；大于300秒时在300秒停止。
+达到300秒仍未完成全部原子任务，记为 `time_limit_exceeded: true`，整条失败并计入均分和成功率。
+原子任务在300秒这一帧达标仍有效，300秒之后的达标不再计入；如果全部原子在上限内已达标，
+正常收尾时仍按成功结算。推理期间的墙钟等待不消耗暂停中的仿真时间。
+超时保留已完成原子的分数和成功状态，尚未完成项结算失败，合法部分分保留，无得分项计0。
+例如3项已完成得100分，最后1项到300秒仍未完成且无得分，单条总分75、整条失败；前3项各自仍成功。
+实时页面、结果报告、CSV和视频均标明仿真超时；它与系统/证据故障、控制器失败分别记录。
+
+公开运行状态明确报告控制生产者失败时，整条失败：已经完成的原子保留得分和成功，
+尚未完成的原子结算失败，已形成的合法部分分保留、没有得分计0。该结果进入总分和批次统计。
+例如100、80分后剩余两项因控制失败未完成，单条得分为45、整条失败；前两项的原子成功仍保留。
+
+启动错误、评测器错误、缺少物理证据或异常采样间隔属于系统/证据异常，保留未知并暂停诊断，
+不把它们伪造成模型0分。每个原子都显示自己的有效分母和未知数。全部合法结算后，最终批次指标的分母
+是配置中的完整条数；过程中只统计已结算条目，成功率不由原子成功率相乘得到。
+
+## 产物
+
+| 路径 | 含义 |
+| --- | --- |
+| `manifest.json` | 有序输入、任务配置、输入SHA256、评测源码指纹及模型显示身份 |
+| `runner-status.json` | 当前数据、目录、完成/诊断状态 |
+| `summary.json` | 整体均分/成功率、逐原子均分/成功率、逐条结果 |
+| `episodes.csv` | 每条总分、整条结论和控制器失败标记 |
+| `atomic-results.csv` | 每条每个原子任务的得分、成功及完成时刻 |
+| `atomic-summary.csv` | 每个原子的累计均分、成功率及分母 |
+| `report.md`、`summary.png` | 可读报告和可保存的结果图片 |
+| `official/NNN.json` | 不覆盖的最终单条结果 |
+| `episode-NNN/admission/` | 实际消费的源YAML副本、解析spec及输入配置 |
+| `episode-NNN/scoring-live.json` | 当前原子分数、判定、完成时刻和物理指标 |
+| `episode-NNN/scoring-final.json` | 本条最后的全部原子与整体结果 |
+| `episode-NNN/state-snapshots.jsonl`、`scene-catalog.json` | 同Run原始物理证据，支持排查 |
+| `episode-NNN/scoring-timeline.jsonl` | 以仿真时钟对齐的实时评分序列 |
+| `episode-NNN/rgb/<camera>/<tick>.jpg` | 公开观测接口得到的原始RGB画面 |
+| `episode-NNN/rgb-timestamps.jsonl` | 相机、Run、generation、tick、时间和图像路径 |
+| `episode-NNN/evaluation.mp4`及同名JSON | 本条实际执行全程视频、帧数、时长和SHA256审计 |
+| `all-episodes.mp4`、`video-delivery.json` | 整批合并视频与完整解码校验 |
+
+实时页面读取当前条目的图像目录，不从全局“最近图片”取图，所以换样本时不会误显示上一条。
+相机在推理冻结期间可能显示同一物理tick，这是物理暂停，不是回放。
+视频按仿真时间输出，不补造控制失败后的未执行时段。输出检查起止覆盖、相机一致性、重复帧、采样间隔、
+编码帧数和时长，并完整解码验证。相机数量、任务数量变化时布局相应调整。
+
+## 批次复现与代码边界
+
+新批次默认全部新推理。`--resume`仅在明确恢复同一输出、配置和源码均未改变时使用；不按分数重试挑选结果。
+出现没有入账的既有运行时先保留诊断，避免把旧运行误当作新推理。
+
+业务代码都在本包的 `src/fastsim_plugin_mission/evaluation/`。
+同包 `plugin.py` 只加入新模式的生命周期委托；组件catalog、版本号和命令入口作必要注册。
+没有新增发行包，没有修改robot-policy-lab、模型算法或FastSim Core的控制实现。

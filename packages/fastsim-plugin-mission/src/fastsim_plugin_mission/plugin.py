@@ -1116,12 +1116,22 @@ class MissionPlugin:
         expected_role = {PLUGIN_ID: "control_producer", EVALUATION_PLUGIN_ID: "data_consumer"}.get(binding.plugin_id)
         if expected_role is None or (binding.plugin_version, binding.role) != (PLUGIN_VERSION, expected_role):
             raise PluginContractError("FastSim Mission binding differs from its component contract")
+        self._atomic_evaluation = None
         self._evaluation_only = binding.plugin_id == EVALUATION_PLUGIN_ID
+        if binding.config.get("atomic_evaluation") is not None:
+            if not self._evaluation_only:
+                raise PluginContractError("atomic_evaluation requires the read-only Mission evaluation plugin")
+            if any(
+                binding.config.get(key) is not None for key in ("action_evaluation", "stage_recognition")
+            ) or binding.config.get("physical_grasp_assist", {}).get("enabled", False):
+                raise PluginContractError("atomic_evaluation cannot mix with another evaluation mode")
         if self._evaluation_only and set(binding.config) - {
             "blueprint",
             "stage_recognition",
             "physical_grasp_assist",
             "action_evaluation",
+            "atomic_evaluation",
+            "observations",
         }:
             raise PluginContractError("Mission evaluation accepts only blueprint, stage and grasp-assist settings")
         duration_s = _number_config(binding.config.get("motion_duration_s", 0.1), "motion_duration_s", maximum=60.0)
@@ -1284,6 +1294,17 @@ class MissionPlugin:
             raise PluginContractError("FastSim Mission prepare may run exactly once")
         if type(context) is not PluginRuntimeContext or context.binding != self._binding:
             raise PluginContractError("FastSim Mission runtime context differs from the factory binding")
+        atomic_config = self._binding.config.get("atomic_evaluation")
+        if atomic_config is not None:
+            from .evaluation.atomic_observer import AtomicEvaluationObserver
+
+            self._atomic_evaluation = AtomicEvaluationObserver(thaw_value(atomic_config))
+            await self._atomic_evaluation.prepare(context)
+            self._run_id = context.run_id
+            self._plan_digest = context.plan_digest
+            self._state = MissionPluginState.PREPARED
+            self._execution_state = MissionExecutionState.READY
+            return
         scenario = context.services.require(SCENARIO_READ_SERVICE_KEY)
         if not isinstance(scenario, ScenarioReadService) or scenario.service_id != SCENARIO_READ_SERVICE_ID:
             raise PluginContractError("scenario.read has an incompatible public contract")
@@ -1793,6 +1814,14 @@ class MissionPlugin:
         self._execution_state = MissionExecutionState.READY
 
     async def start(self) -> None:
+        if self._atomic_evaluation is not None:
+            if self._state is not MissionPluginState.PREPARED:
+                raise PluginContractError("Atomic observer requires successful prepare")
+            await self._atomic_evaluation.start()
+            self._worker = self._atomic_evaluation.task
+            self._state = MissionPluginState.STARTED
+            self._execution_state = MissionExecutionState.RUNNING
+            return
         if self._action_evaluation is not None:
             if self._state is not MissionPluginState.PREPARED:
                 raise PluginContractError("Mission action observer requires successful prepare")
@@ -3078,6 +3107,11 @@ class MissionPlugin:
             raise PluginContractError("FastSim Mission stop reason is invalid")
         if self._state in {MissionPluginState.STOPPED, MissionPluginState.CLOSED}:
             return
+        if self._atomic_evaluation is not None:
+            await self._atomic_evaluation.stop(reason)
+            self._state = MissionPluginState.STOPPED
+            self._execution_state = MissionExecutionState.CANCELLED
+            return
         self._stop_reason = reason
         if self._action_evaluation is not None and reason is PluginStopReason.FAILED:
             self._action_evaluation.annotate_run_failure("RUN_FAILED", "Run lifecycle reported failure")
@@ -3104,6 +3138,10 @@ class MissionPlugin:
         self._state = MissionPluginState.STOPPED
 
     async def close(self) -> None:
+        if self._atomic_evaluation is not None:
+            await self._atomic_evaluation.close()
+            self._state = MissionPluginState.CLOSED
+            return
         if self._state is MissionPluginState.CLOSED:
             return
         if self._action_evaluation is not None and not self._action_evaluation.terminal.is_set():
