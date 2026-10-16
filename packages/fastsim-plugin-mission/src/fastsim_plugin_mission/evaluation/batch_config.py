@@ -13,6 +13,7 @@ import yaml
 from .artifacts import sha256
 from .atomic_spec import compile_spec
 from .camera_capture import camera_map
+from .dashboard_service import settings as dashboard_settings
 
 
 def load_document(path):
@@ -64,6 +65,7 @@ def load_config(path):
     cfg["config_path"] = str(path)
     cfg["config_sha256"] = sha256(path)
     cfg["cameras"] = camera_map(cfg.get("cameras", {}))
+    cfg["dashboard"] = dashboard_settings(cfg.get("dashboard"))
     episodes = cfg.get("episodes")
     if not isinstance(episodes, list) or not episodes:
         raise ValueError("episodes must be a nonempty ordered list")

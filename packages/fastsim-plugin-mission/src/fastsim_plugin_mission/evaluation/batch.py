@@ -89,12 +89,21 @@ def publish(output, manifest):
     return summary
 
 
-def run_batch(config_path, *, resume=False):
+def run_batch(config_path, *, resume=False, dashboard_port=None):
     cfg = load_config(config_path)
+    if dashboard_port is not None:
+        from .dashboard_service import settings
+
+        cfg["dashboard"] = settings(dict(cfg["dashboard"], port=dashboard_port))
     output = Path(cfg["output_directory"])
     output.mkdir(parents=True, exist_ok=True)
     lock = (output / "runner.lock").open("w")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if cfg["dashboard"]["export_image"]:
+        from .dashboard_capture import browser_executable, validate_renderer
+
+        cfg["dashboard"]["browser_executable"] = browser_executable(cfg["dashboard"])
+        validate_renderer(cfg["dashboard"])
     manifest_path = output / "manifest.json"
     if manifest_path.exists():
         if not resume:
@@ -134,6 +143,7 @@ def run_batch(config_path, *, resume=False):
             episodes=episodes,
             cameras=cfg["cameras"],
             display=cfg.get("display", {}),
+            dashboard=cfg["dashboard"],
             configuration=cfg["config_path"],
             configuration_sha256=cfg["config_sha256"],
             fresh_inference=True,
@@ -143,6 +153,11 @@ def run_batch(config_path, *, resume=False):
         )
         write_json(manifest_path, manifest)
     publish(output, manifest)
+    if cfg["dashboard"]["enabled"]:
+        from .dashboard_service import ensure_dashboard
+
+        service = ensure_dashboard(output, cfg["dashboard"])
+        print("LIVE_DASHBOARD", service["url"], flush=True)
     status = output / "runner-status.json"
     try:
         for episode in manifest["episodes"]:
@@ -193,6 +208,12 @@ def run_batch(config_path, *, resume=False):
             summary = publish(output, manifest)
             write_json(folder / "batch-summary-after-episode.json", summary)
             print("SCORED", index, row["total_score"], row["success"], flush=True)
+            if cfg["dashboard"]["export_image"]:
+                from .dashboard_capture import export_dashboard
+
+                export_dashboard(output, folder, config=cfg["dashboard"])
+                export_dashboard(output, output, config=cfg["dashboard"])
+                print("DASHBOARD_IMAGE", folder / "dashboard.png", flush=True)
             if report["validity"] != "valid":
                 raise RuntimeError("System/evidence error; stopped without inventing model scores")
             if cfg.get("export_video", True):
@@ -214,6 +235,11 @@ def run_batch(config_path, *, resume=False):
             combine(output, [Path(e["output"]) / "evaluation.mp4" for e in manifest["episodes"]])
         write_json(status, dict(read_json(status), status="complete", completed_count=summary["completed_count"]))
         publish(output, manifest)
+        if cfg["dashboard"]["export_image"]:
+            from .dashboard_capture import export_dashboard
+
+            export_dashboard(output, output, config=cfg["dashboard"])
+            print("BATCH_DASHBOARD_IMAGE", output / "dashboard.png", flush=True)
         print("BATCH_COMPLETE", summary["mean_score"], summary["success_rate"], flush=True)
         return summary
     except BaseException as exc:

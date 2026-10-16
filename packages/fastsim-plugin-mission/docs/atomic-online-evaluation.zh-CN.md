@@ -1,7 +1,7 @@
 # YAML 原子任务在线评测、实时画面和批次交付
 
 本功能在 `fastsim_plugin_mission.evaluation` 内实现，通过已有的只读
-`plugin://fastsim/mission-evaluation@0.1.25` 接入。模型继续由 `plugins.model` 控制。
+`plugin://fastsim/mission-evaluation@0.1.26` 接入。模型继续由 `plugins.model` 控制。
 评测器只读取公开 `scene.query` 和配置的 `observations`，不运行专家动作，不创建控制会话。
 
 ## 安装与启动
@@ -10,26 +10,37 @@
 批次启动器使用 FastSim Core 0.1.0a45 的应用接口。安装本仓库 Mission 包及媒体依赖：
 
 ```bash
-python -m pip install './packages/fastsim-plugin-mission[evaluation-video]'
+python -m pip install './packages/fastsim-plugin-mission[evaluation-video,evaluation-dashboard]'
 ```
 
-需要直接下载S3/OSS输入文件时，安装 `fastsim-plugin-mission[evaluation-video,evaluation-oss]`。
+需要直接下载S3/OSS输入文件时，再加上 `evaluation-oss`。
+页面结果图使用本机Chrome/Chromium；没有安装时执行 `python -m playwright install chromium`。
 
 视频导出需要系统可执行文件 `ffmpeg`、`ffprobe`。中文结果图和视频推荐安装 Noto CJK 字体。
 模型、检查点、归一化配置、机器人资产及模型服务地址保留在原模型运行配置中。
 评测配置不会转换模型的动作语义，也不会下载模型权重。
 
-两个终端分别启动页面和评测；页面进程独立保留，批次结束后仍可查看结果：
+默认一条命令启动评测和实时页面：
 
 ```bash
-fastsim-mission-evaluate serve ./evaluation-results --port 8765
 fastsim-mission-evaluate run ./evaluation-batch.yaml
 ```
 
 也可用 `python -m fastsim_plugin_mission.evaluation.batch_cli` 代替命令入口。
-页面默认为 `http://127.0.0.1:8765/`，每1.5秒读取最新状态和相机图像。
-`run ... --port 8765` 可在评测进程内临时启动页面；需要结束后继续查看时采用独立 `serve`。
-端口冲突时为新页面指定其他端口。
+页面默认 `http://127.0.0.1:8766/`，每0.5秒读取最新状态和三视角等配置相机画面。
+启动器打印 `LIVE_DASHBOARD` 地址；页面进程在批次结束后继续运行，下次批次自动切换到新结果。
+已有正在运行的批次时拒绝抢占其页面；端口被其他服务占用时明确报错，可用 `run ... --port 8767`。
+查看历史批次可独立执行 `fastsim-mission-evaluate serve ./old-results --port 8767`。
+
+每条轨迹结束自动生成该条的 `episode-NNN/dashboard.png` 和 `dashboard.html`；批次结束保存根目录
+同名文件。图片与实时网页共用同一个HTML模板，包含相机、逐原子评分、判定、累计成功率和逐条结果。
+离线页面内嵌当时的JSON、源YAML、解析配置和相机JPEG，打开时不会继续拉取实时接口。
+页面的“产物”列可打开各条图片、离线页面和视频。旧的 `summary.png` 简版汇总图同时保留。
+
+`dashboard.enabled`、`dashboard.export_image` 默认都是true，`dashboard.port` 默认8766。
+`dashboard.browser_executable` 可指定浏览器路径，`dashboard.browser_sandbox` 默认true。
+内核不支持浏览器BPF沙箱的受限容器可显式设为false；该设置只用于临时离线图片渲染进程，
+渲染器阻断HTTP/HTTPS资源请求。启动前会检查真实浏览器是否能生成PNG，避免推理结束后才发现缺少渲染依赖。
 
 ## 路径配置
 
@@ -49,6 +60,7 @@ fastsim-mission-evaluate run ./evaluation-batch.yaml
 | `episodes[].static_entities` | 初态JSON中由运行YAML设置位姿的静态物体；不得有非零初始速度 |
 | `episodes[].fsr` | 可选，原始FSR的URI、缓存路径及SHA256，用于输入身份和完整性审计 |
 | `cameras` | 显示名称到公开RGB观测通道的映射；数量和通道可配置 |
+| `dashboard` | 自动页面、端口、完整页面结果图和浏览器渲染设置 |
 | `physics_hz`、`capture_hz` | 与运行配置匹配的物理频率和采集频率；默认示例60/30Hz |
 | `scoring.grasp_overrides` | 显式覆盖所有抓取原子的稳定性参数；未填写时采用原有默认值 |
 
@@ -116,10 +128,13 @@ FSR不是完整任务YAML的替代品。若数据发布者提供FSR与源配置�
 | `atomic-results.csv` | 每条每个原子任务的得分、成功及完成时刻 |
 | `atomic-summary.csv` | 每个原子的累计均分、成功率及分母 |
 | `report.md`、`summary.png` | 可读报告和可保存的结果图片 |
+| `dashboard.png`、`dashboard.html`、`dashboard-image.json` | 与实时页相同模板的最终完整页面图片、离线页面、图片和HTML哈希 |
+| `dashboard-service.json`、`dashboard-server.log` | 实时页面URL、进程身份及服务日志；页面在评测进程退出后仍可查看 |
 | `official/NNN.json` | 不覆盖的最终单条结果 |
 | `episode-NNN/admission/` | 实际消费的源YAML副本、解析spec及输入配置 |
 | `episode-NNN/scoring-live.json` | 当前原子分数、判定、完成时刻和物理指标 |
 | `episode-NNN/scoring-final.json` | 本条最后的全部原子与整体结果 |
+| `episode-NNN/dashboard.png`、`dashboard.html`、`dashboard-image.json` | 此条结束时冻结的完整页面图片、离线页面和导出审计 |
 | `episode-NNN/state-snapshots.jsonl`、`scene-catalog.json` | 同Run原始物理证据，支持排查 |
 | `episode-NNN/scoring-timeline.jsonl` | 以仿真时钟对齐的实时评分序列 |
 | `episode-NNN/rgb/<camera>/<tick>.jpg` | 公开观测接口得到的原始RGB画面 |

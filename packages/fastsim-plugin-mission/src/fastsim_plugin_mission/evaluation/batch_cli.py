@@ -1,7 +1,6 @@
 """Mission's portable YAML evaluation entry point."""
 
 import argparse
-import threading
 from pathlib import Path
 
 
@@ -15,24 +14,19 @@ def main():
     web = commands.add_parser("serve")
     web.add_argument("batch", type=Path)
     web.add_argument("--host", default="127.0.0.1")
-    web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--port", type=int, default=8766)
+    web.add_argument("--state-file", type=Path, help=argparse.SUPPRESS)
     replay = commands.add_parser("finalize")
     replay.add_argument("episode", type=Path)
     args = parser.parse_args()
     if args.command == "run":
         from .batch import run_batch
 
-        if args.port:
-            from .batch_config import load_config
-            from .dashboard import serve
-
-            root = load_config(args.config)["output_directory"]
-            threading.Thread(target=serve, args=(root,), kwargs={"port": args.port}, daemon=True).start()
-        run_batch(args.config, resume=args.resume)
+        run_batch(args.config, resume=args.resume, dashboard_port=args.port)
     elif args.command == "serve":
         from .dashboard import serve
 
-        serve(args.batch, host=args.host, port=args.port)
+        serve(args.batch, host=args.host, port=args.port, state_file=args.state_file)
     else:
         from .artifacts import read_json
         from .atomic_finalize import finalize

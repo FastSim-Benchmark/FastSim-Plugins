@@ -1031,11 +1031,14 @@ python -m build
 
 要求 FastSim >=0.1.0a44。使用 profile 的手臂规划从 `scene_catalog.point_closures` 按目标实体选取闭环，并取各约束 `coupled_joint_ids` 的并集，拒绝独立移动这些轴。cuRobo 捕获路径还要求所有耦合轴都进入从现场捕获的关节锁定集合，随后才绑定模型。闭环夹爪仅驱动实际执行器，其余连杆保持被动；改变开口使用单独的直接夹爪动作。这支持夹爪保持姿态时的手臂规划，不代表支持同时规划非线性夹爪运动。
 
-## 在线原子任务和批次评测（0.1.25）
+## 在线原子任务和批次评测（0.1.26）
 
 任务数量、指标、相机通道和批次输入由YAML配置。已有 `mission_evaluation` 实例支持原子完成锁存、
 控制器失败保留已完成得分、逐原子/整条的实时均分与成功率、相机页面、JSON/CSV、结果图片与完整视频。
 实现均位于 `fastsim_plugin_mission.evaluation`，不需要独立评测包。
 
-安装 `fastsim-plugin-mission[evaluation-video]` 后使用 `fastsim-mission-evaluate`。
+安装 `fastsim-plugin-mission[evaluation-video,evaluation-dashboard]` 后运行
+`fastsim-mission-evaluate run evaluation-batch.yaml`，自动启动 `http://127.0.0.1:8766/` 实时画面。
+每条结束都自动保存与实时页同模板的 `dashboard.png` 和内嵌数据的 `dashboard.html`，
+批次根目录还保存最终结果图和离线页面；结束后网页服务继续保留。
 完整配置、数据路径、判定规则和产物说明见[在线原子评测文档](docs/atomic-online-evaluation.zh-CN.md)。

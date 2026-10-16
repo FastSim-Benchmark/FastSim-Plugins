@@ -60,7 +60,9 @@ def export_report(output, summary, manifest):
         "- [每条每个原子任务](atomic-results.csv)",
         "- [每个原子任务统计](atomic-summary.csv)",
         "- [每条总分](episodes.csv)",
-        "- [结果图片](summary.png)",
+        "- [完整页面结果图片](dashboard.png)",
+        "- [离线结果页面](dashboard.html)",
+        "- [汇总图片](summary.png)",
     ]
     if (output / "video-delivery.json").exists():
         lines += ["- [整批视频](all-episodes.mp4)"]

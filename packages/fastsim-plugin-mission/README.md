@@ -1178,7 +1178,7 @@ Partial terminal joint goals, explicit free joints, and bounded joint sampling a
 
 Requires FastSim >=0.1.0a44. Profiled arm planning reads `scene_catalog.point_closures`, selects the target entity, and unions each closure's `coupled_joint_ids`; it rejects independent motion of those axes. The cuRobo capture path also requires every coupled axis in its captured locked-joint overlay before model binding. Keep closed-loop grippers passive except for their physical actuator; use a separate direct gripper action to change aperture. This admits arm planning with a held gripper, not simultaneous nonlinear gripper planning.
 
-## Online atomic evaluation and batch delivery (0.1.25)
+## Online atomic evaluation and batch delivery (0.1.26)
 
 Mission's existing read-only evaluation plugin now accepts YAML-derived atomic tasks.
 It preserves completed-task checkpoints on controller failure, publishes per-atom and
@@ -1186,6 +1186,10 @@ whole-episode scores/success rates, captures configured RGB observation channels
 and exports a live dashboard, JSON/CSV, result images and audited full-run videos.
 All implementation lives in `fastsim_plugin_mission.evaluation`; no separate package is required.
 
-Install the `evaluation-video` extra and run `fastsim-mission-evaluate`.
+Install the `evaluation-video,evaluation-dashboard` extras and run
+`fastsim-mission-evaluate run evaluation-batch.yaml`. The live dashboard starts
+automatically at `http://127.0.0.1:8766/` and remains available after the batch.
+Every episode exports `dashboard.png` and a self-contained `dashboard.html` using
+the same template as the live page; the batch root also retains the final view.
 See the [configuration and artifact guide](docs/atomic-online-evaluation.zh-CN.md)
 and [example batch](examples/evaluation-batch.example.yaml).

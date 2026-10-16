@@ -10,6 +10,10 @@ physics_hz: 60
 capture_hz: 30
 video_fps: 15
 export_video: true
+dashboard:
+  enabled: true
+  port: 8766
+  export_image: true
 wall_timeout_s: 1800
 scoring:
   grasp_overrides:

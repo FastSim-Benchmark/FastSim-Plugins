@@ -11,6 +11,7 @@ from pathlib import Path
 
 import yaml
 
+from .._contract import PLUGIN_VERSION
 from .artifacts import plain, read_json, write_json
 from .atomic_finalize import finalize
 from .initial_state import initialize_backend
@@ -31,7 +32,7 @@ async def run(episode_path):
     plugins = cfg.setdefault("plugins", {})
     plugins.pop("mission", None)
     plugins["mission_evaluation"] = dict(
-        use="plugin://fastsim/mission-evaluation@0.1.25",
+        use=f"plugin://fastsim/mission-evaluation@{PLUGIN_VERSION}",
         config=dict(
             blueprint={"control_enabled": False},
             atomic_evaluation=dict(
