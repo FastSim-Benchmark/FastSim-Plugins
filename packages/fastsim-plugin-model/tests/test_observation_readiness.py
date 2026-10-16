@@ -67,6 +67,62 @@ class _Kernel(h._ObserveOnlyKernel):
         return self._context, self.fence.update(self._context)
 
 
+def test_configured_required_channel_reaches_adapter_without_static_channel_names() -> None:
+    async def scenario():
+        class ConfiguredAdapter(_Adapter):
+            @property
+            def descriptor(self):
+                return replace(super().descriptor, required_observation_channels=())
+
+            def build_request(self, observation, **kwargs):
+                assert tuple(observation.channels) == (h._CHANNEL,)
+                return super().build_request(observation, **kwargs)
+
+        adapter, transport = ConfiguredAdapter(), h._ValidReferenceTransport()
+        plugin, context, token = h._unit_plugin(adapter, transport)
+        plugin._config = replace(
+            plugin._config,
+            policy=replace(plugin._config.policy, config={"required_channels": [h._CHANNEL]}),
+        )
+        try:
+            cycle = await plugin._infer(context, token)
+            assert cycle.basis is context
+            assert adapter.build_calls == transport.infer_calls == 1
+        finally:
+            await plugin.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("channels", [["ungranted.channel"], [h._CHANNEL, h._CHANNEL], "not-a-list", [1]])
+def test_configured_channels_must_be_unique_strings_within_host_authorization(channels) -> None:
+    async def scenario():
+        from fastsim.plugins import PluginContractError
+
+        adapter = h._TrackedAdapter()
+
+        class Loader(h._DirectLoader):
+            def load_adapter(self, reference):
+                return h._TrackedAdapterFactory(adapter)
+
+        binding = h._binding("tcp://127.0.0.1:1")
+        plugin = h.ModelPlugin(binding, loader=Loader())
+        plugin._config = replace(
+            plugin._config,
+            policy=replace(plugin._config.policy, config={"required_channels": channels}),
+        )
+        context = h.PluginRuntimeContext("run-model", "a" * 64, binding, h.PluginServices())
+        try:
+            with pytest.raises(PluginContractError, match="Configured adapter channels"):
+                await plugin.prepare(context)
+            assert adapter.closed
+            assert plugin.status.submitted_chunks == 0
+        finally:
+            await plugin.close()
+
+    asyncio.run(scenario())
+
+
 def _not_ready(context, state):
     sample = context.observation.values[h._CHANNEL]
     values = (

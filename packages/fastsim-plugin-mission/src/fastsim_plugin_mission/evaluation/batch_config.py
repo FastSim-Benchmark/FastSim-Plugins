@@ -100,8 +100,19 @@ def admit(episode, cfg):
     initial = artifact("initial_snapshot", episode["initial_snapshot"]) if episode.get("initial_snapshot") else None
     if episode.get("fsr"):
         artifact("fsr", episode["fsr"])
+    source_document = load_document(source)
+    if episode.get("evaluation_yaml"):
+        rules_path = artifact("evaluation_yaml", episode["evaluation_yaml"])
+        rules = load_document(rules_path)
+        if rules.get("schema") == "atomic-task-evaluation/1":
+            rules = dict(atomic_tasks=rules["atoms"])
+        else:
+            rules = rules.get("evaluation", rules)
+        if not isinstance(rules.get("atomic_tasks"), list):
+            raise ValueError("evaluation_yaml must declare atomic_tasks or a compiled atomic specification")
+        source_document["evaluation"] = rules
     spec = compile_spec(
-        source,
+        source_document,
         sample_id=episode["id"],
         duration_s=episode["duration_s"],
         robot_manifests=robots,
@@ -114,6 +125,7 @@ def admit(episode, cfg):
         episode,
         run_yaml=str(run),
         source_yaml=str(source),
+        evaluation_yaml=str(rules_path) if episode.get("evaluation_yaml") else None,
         initial_snapshot=str(initial) if initial else None,
         specification=spec,
         provenance=refs,

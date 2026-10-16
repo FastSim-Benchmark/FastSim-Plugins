@@ -331,6 +331,15 @@ class ModelPlugin:
             authorized_channels = frozenset(config.observation_channels)
             if not set(adapter.descriptor.required_observation_channels).issubset(authorized_channels):
                 raise PluginContractError("Model adapter requires observations outside the expanded Host authorization")
+            selected_channels = config.policy.config.get("required_channels", ())
+            if (
+                not isinstance(selected_channels, (tuple, list))
+                or any(type(key) is not str or not key for key in selected_channels)
+                or len(set(selected_channels)) != len(selected_channels)
+            ):
+                raise PluginContractError("Configured adapter channels must be unique nonempty strings")
+            if not set(selected_channels).issubset(authorized_channels):
+                raise PluginContractError("Configured adapter channels exceed the expanded Host authorization")
             kernel = ControlProducerKernel(
                 binding_instance=self._binding.instance,
                 options=ProducerKernelOptions(
@@ -697,7 +706,14 @@ class ModelPlugin:
         descriptor = adapter.descriptor
         view = project_observation_view(
             context,
-            required_channels=descriptor.required_observation_channels,
+            required_channels=tuple(
+                dict.fromkeys(
+                    (
+                        *descriptor.required_observation_channels,
+                        *self._required_config().policy.config.get("required_channels", ()),
+                    )
+                )
+            ),
             optional_channels=self._optional_observation_channels,
         )
         ordinal = self._status.requests + 1

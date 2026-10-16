@@ -24,6 +24,7 @@ wholebody = ["fastsim-wholebody-qp>=0.2.1"]
 wholebody-gpu = ["fastsim-wholebody-qp[gpu]>=0.2.1"]
 navigation = ["fastsim-navigation>=0.1.7", "ruckig>=0.15.3,<0.16"]
 evaluation-video = ["fastsim-plugin-replay>=0.2.17,<0.3", "opencv-python>=4.8,<5", "Pillow>=10,<13", "numpy>=1.26,<3"]
+evaluation-mock = ["fastsim-plugin-model>=0.2.11,<0.3", "fastsim-model>=0.1.0,<0.2", "fastsim-recording-format>=0.3.6,<0.4", "numpy>=1.26,<3"]
 evaluation-oss = ["boto3>=1.34,<2"]
 evaluation-dashboard = ["playwright>=1.49,<2"]
 dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "pytest-asyncio>=0.26,<2", "ruff>=0.12,<1", "types-PyYAML>=6.0"]
@@ -38,6 +39,9 @@ fastsim-mission-finalize-online = "fastsim_plugin_mission.evaluation.online_fina
 [project.entry-points."fastsim.plugins"]
 "fastsim.mission" = "fastsim_plugin_mission.factory:plugin_factory"
 "fastsim.mission-evaluation" = "fastsim_plugin_mission.factory:evaluation_plugin_factory"
+
+[project.entry-points."fastsim.model_adapters"]
+"model-adapter://fastsim/configured-sdk" = "fastsim_plugin_mission.evaluation.sdk_adapter:adapter_factory"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastsim_plugin_mission"]

@@ -35,6 +35,7 @@ def read_status(batch, *, runner=None):
         sample_id=report.get("sample_id", runner.get("sample_id")),
         cameras=camera_map(cameras),
         identity=manifest.get("display", {}).get("title", f"Mission Evaluation · {PLUGIN_VERSION}"),
+        evaluation_mode=manifest.get("evaluation_mode", "model_inference"),
     )
     if report.get("run_id") is None:
         report["run_id"] = read_json(run / "run-live.json", {}).get("run_id")

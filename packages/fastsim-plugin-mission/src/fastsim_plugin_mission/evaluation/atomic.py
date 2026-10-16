@@ -20,6 +20,7 @@ class AtomicEvaluator:
         self.max_gap = 0.0
         self.events = []
         self.states = {}
+        self.gripper_attempts = {}
         if not spec["atoms"]:
             raise ValueError("No declared atomic tasks")
         if (
@@ -40,6 +41,52 @@ class AtomicEvaluator:
             if key in self.states:
                 raise ValueError("Duplicate atomic id")
             self.states[key] = state
+            attempt = atom.get("gripper_attempt")
+            if attempt:
+                identity = (atom["robot_entity_id"], attempt["joint"])
+                matches = [
+                    j
+                    for art in catalog.articulations
+                    if art.entity_id == identity[0]
+                    for j in art.joints
+                    if j.authored_name == identity[1] and j.position_unit == "m"
+                ]
+                if len(matches) != 1:
+                    raise ValueError("Gripper attempt joint unavailable: " + key)
+                watch = self.gripper_attempts.setdefault(
+                    identity,
+                    dict(
+                        joint_id=matches[0].joint_id,
+                        open_position_m=attempt["open_position_m"],
+                        tolerance_m=attempt["tolerance_m"],
+                        ordinal=0,
+                        closed=False,
+                        available=False,
+                    ),
+                )
+                if (watch["open_position_m"], watch["tolerance_m"]) != (
+                    attempt["open_position_m"],
+                    attempt["tolerance_m"],
+                ):
+                    raise ValueError("Inconsistent gripper attempt opening rules")
+                state["attempt_identity"] = identity
+            if atom["kind"] == "button":
+                joints = [
+                    j
+                    for art in catalog.articulations
+                    if art.entity_id == atom["entity_id"]
+                    for j in art.joints
+                    if atom["joint_id"] in (j.joint_id, j.authored_name)
+                ]
+                if len(joints) != 1 or joints[0].position_unit != "m" or joints[0].joint_type != "prismatic":
+                    raise ValueError("Button requires a unique physical prismatic joint: " + key)
+                state.update(
+                    button_joint=joints[0].joint_id,
+                    button_baseline=None,
+                    button_peak=0.0,
+                    button_reading={"passed": False},
+                )
+                continue
             if atom["kind"] == "grasp":
                 links = [
                     link
@@ -55,6 +102,16 @@ class AtomicEvaluator:
                 )
                 continue
             if atom["kind"] == "place":
+                if atom.get("goal_reference_entity_id"):
+                    links = [
+                        link
+                        for link in catalog.links
+                        if link.entity_id == atom["goal_reference_entity_id"]
+                        and link.authored_name == atom.get("goal_reference_link")
+                    ]
+                    if atom.get("goal_reference_link") and len(links) != 1:
+                        raise ValueError("Placement reference link unavailable: " + key)
+                    state["goal_reference_link_id"] = links[0].link_id if links else None
                 joints = [
                     j
                     for art in catalog.articulations
@@ -148,11 +205,71 @@ class AtomicEvaluator:
         # physical timestamp for coverage, but never credit a late completion.
         if now > MAX_SIM_DURATION_S + 1e-9:
             return self.report()
+        for identity, watch in self.gripper_attempts.items():
+            value = next(
+                (
+                    j.position
+                    for j in snapshot.joints
+                    if j.entity_id == identity[0] and j.joint_id == watch["joint_id"] and j.unit == "m"
+                ),
+                None,
+            )
+            import math
+
+            watch["available"] = value is not None and math.isfinite(value)
+            if not watch["available"]:
+                continue
+            closed = abs(value - watch["open_position_m"]) > watch["tolerance_m"]
+            if closed and not watch["closed"]:
+                watch["ordinal"] += 1
+            watch["closed"] = closed
         for key, state in self.states.items():
             atom = state["atom"]
+            if atom.get("gripper_attempt"):
+                watch = self.gripper_attempts[state["attempt_identity"]]
+                if not watch["available"]:
+                    if state["completion"] is None:
+                        state["errors"].add("gripper_attempt_joint_unavailable")
+                    continue
+                expected = atom["gripper_attempt"]["ordinal"]
+                if watch["ordinal"] < expected:
+                    continue
+                if watch["ordinal"] > expected or (atom["kind"] == "grasp" and not watch["closed"]):
+                    state["attempt_ended"] = True
+                    continue
             if any(self.states[d]["status"] != "completed" for d in atom.get("after", [])):
                 continue
-            if atom["kind"] == "grasp":
+            if atom["kind"] == "button":
+                value = next(
+                    (
+                        j.position
+                        for j in snapshot.joints
+                        if j.entity_id == atom["entity_id"] and j.joint_id == state["button_joint"] and j.unit == "m"
+                    ),
+                    None,
+                )
+                import math
+
+                if value is None or not math.isfinite(value):
+                    if state["completion"] is None:
+                        state["errors"].add("button_joint_unavailable")
+                else:
+                    if state["button_baseline"] is None:
+                        state["button_baseline"] = value
+                    displacement = abs(value - state["button_baseline"])
+                    state["button_peak"] = max(state["button_peak"], displacement)
+                    rebound = state["button_peak"] - displacement
+                    state["button_reading"] = dict(
+                        passed=state["button_peak"] >= atom["press_threshold_m"]
+                        and rebound >= atom["rebound_threshold_m"],
+                        joint_position_m=value,
+                        displacement_m=displacement,
+                        peak_displacement_m=state["button_peak"],
+                        rebound_m=rebound,
+                        press_threshold_m=atom["press_threshold_m"],
+                        rebound_threshold_m=atom["rebound_threshold_m"],
+                    )
+            elif atom["kind"] == "grasp":
                 detector = state["detector"]
                 reading = detector.update(snapshot)
                 if state["completion"] is None and reading.get("reason") in {
@@ -163,6 +280,67 @@ class AtomicEvaluator:
                 }:
                     state["errors"].add(reading["reason"])
             else:
+                if atom["kind"] == "place" and (atom.get("goal_reference_entity_id") or atom.get("goal_candidates")):
+                    from .action_graph import _angle, _compose
+                    from dataclasses import replace
+
+                    base = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))
+                    if atom.get("goal_reference_entity_id"):
+                        reference = next(
+                            (
+                                p
+                                for p in snapshot.poses
+                                if p.entity_id == atom["goal_reference_entity_id"]
+                                and p.link_id == state["goal_reference_link_id"]
+                                and p.frame_id in {"world", "frame.world"}
+                            ),
+                            None,
+                        )
+                        if reference is None:
+                            if state["completion"] is None:
+                                state["errors"].add("placement_reference_pose_unavailable")
+                            continue
+                        base = (reference.xyz_m, reference.quat_xyzw)
+                    goals = [
+                        _compose(base, (tuple(g["xyz_m"]), tuple(g["quat_xyzw"])))
+                        for g in atom.get(
+                            "goal_candidates", [dict(xyz_m=atom["goal_xyz_m"], quat_xyzw=atom["goal_quat_xyzw"])]
+                        )
+                    ]
+                    actual = next(
+                        (
+                            p
+                            for p in snapshot.poses
+                            if p.entity_id == atom["object_entity_id"]
+                            and p.link_id is None
+                            and p.frame_id in {"world", "frame.world"}
+                        ),
+                        None,
+                    )
+                    import math
+
+                    xyz, quat = (
+                        min(
+                            goals,
+                            key=lambda goal: (
+                                _angle(actual.quat_xyzw, goal[1]) > atom["angle_tolerance_rad"],
+                                math.dist(actual.xyz_m, goal[0]),
+                            ),
+                        )
+                        if actual
+                        else goals[0]
+                    )
+                    old = state["program"]
+                    state["program"] = replace(
+                        old,
+                        metrics={
+                            k: replace(v, target=quat if k == "orientation" else xyz)
+                            if k in {"position", "orientation", "place_region"}
+                            else v
+                            for k, v in old.metrics.items()
+                        },
+                    )
+                    state["tracker"].program = state["program"]
                 values = evaluate_all(state["program"], snapshot)
                 state["values"] = {m.metric_id: m for m in values}
                 for m in values:
@@ -184,11 +362,20 @@ class AtomicEvaluator:
         values = state["values"]
         score = None
         passed = False
-        if kind == "grasp":
+        if kind == "button":
+            metrics = state["button_reading"]
+            passed = metrics.get("passed") is True
+            score = 100.0 if passed else 0.0 if final and complete else None
+            status = "completed" if passed else "failed" if final and complete else "pending"
+            detail = dict(rule={k: atom[k] for k in ("press_threshold_m", "rebound_threshold_m")})
+            reason = None if passed else "button_press_and_rebound_not_observed"
+        elif kind == "grasp":
             detector = state["detector"]
             metrics = detector.last_result
             passed = metrics.get("state") == "passed"
-            failed = metrics.get("state") == "failed" or (final and complete and not passed)
+            failed = metrics.get("state") == "failed" or (
+                (final and complete or state.get("attempt_ended")) and not passed
+            )
             score = 100.0 if passed else 0.0 if failed else None
             status = "completed" if passed else "failed" if failed else "pending"
             detail = dict(rule=asdict(detector.config))
@@ -213,9 +400,11 @@ class AtomicEvaluator:
                 score = float(
                     next((s for threshold, s in atom["place_tiers_m"] if values["position"].value <= threshold), 0)
                 )
-            elif final and complete:
+            elif final and complete or state.get("attempt_ended"):
                 score = 0.0
-            status = "completed" if passed else "failed" if final and complete else "pending"
+            status = (
+                "completed" if passed else "failed" if final and complete or state.get("attempt_ended") else "pending"
+            )
             metrics = {k: asdict(v) for k, v in values.items()}
             reason = None if passed else "goal_pose_or_stable_release_not_met"
             detail = dict(

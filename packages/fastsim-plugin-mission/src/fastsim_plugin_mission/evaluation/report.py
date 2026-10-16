@@ -21,7 +21,8 @@ def percent(value):
 def export_report(output, summary, manifest):
     output = Path(output)
     lines = [
-        "# Mission 模型评测结果",
+        "# Mission FSR轨迹假推理评测结果" if manifest.get("evaluation_mode") == "fsr_mock_inference"
+        else "# Mission 模型评测结果",
         "",
         f"已结束 {summary['completed_count']}/{summary['planned_count']}；"
         f"平均分 {number(summary['mean_score'])}；成功率 {percent(summary['success_rate'])}。",
@@ -54,6 +55,15 @@ def export_report(output, summary, manifest):
         )
         scores = " / ".join(number(a["score"]) for a in r["actions"].values())
         lines.append(f"| {r['episode_id']} | {scores} | {number(r['total_score'])} | {conclusion} |")
+    groups = summary.get("reference_comparison", {}).get("groups", {})
+    if groups:
+        lines += ["", "| 数据组 | 已结算/计划 | 平均分 | 成功率 | 与参考标签吻合率 |",
+                  "| --- | --- | --- | --- | --- |"]
+        for name, item in groups.items():
+            lines.append(f"| {name} | {item['completed_count']}/{item['planned_count']} | "
+                         f"{number(item['mean_score'])} | {percent(item['success_rate'])} | "
+                         f"{percent(item['reference_agreement'])} |")
+        lines += ["", "参考标签仅用于结果对照，不参与评分和成功判定。"]
     lines += [
         "",
         "- [总统计](summary.json)",

@@ -45,7 +45,11 @@ def finalize(output, specification, terminal):
             for line in stream:
                 engine.update(decode_snapshot(line))
         report = engine.report(terminal)
-    report.update(run_id=terminal.get("run_id"), terminal=terminal)
+    report.update(
+        run_id=terminal.get("run_id"),
+        terminal=terminal,
+        evaluation_mode=terminal.get("evaluation_mode", "model_inference"),
+    )
     write_json(output / "scoring-final.json", report)
     write_json(output / "scoring-live.json", report)
     return report

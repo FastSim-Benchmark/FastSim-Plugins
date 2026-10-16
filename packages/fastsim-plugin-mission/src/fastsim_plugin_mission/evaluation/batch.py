@@ -20,6 +20,9 @@ def publish(output, manifest):
     output = Path(output)
     rows = [read_json(p) for p in sorted((output / "official").glob("*.json"))]
     summary = aggregate(manifest["samples"], manifest["specs"], rows)
+    from .reference_labels import compare_labels
+
+    summary["reference_comparison"] = compare_labels(manifest.get("episodes", []), rows)
     summary["updated_wall_s"] = time.time()
     summary["controller_failure_count"] = sum(r.get("controller_failure") is True for r in rows)
     for name, fields, data in [
@@ -124,11 +127,14 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
                 capture_hz=cfg.get("capture_hz", 30),
                 render_quality=cfg.get("render_quality"),
                 wall_timeout_s=cfg.get("wall_timeout_s", 1800),
+                evaluation_mode=cfg.get("evaluation_mode", "model_inference"),
             )
             target = Path(episode["output"])
             target.mkdir()
             (target / "admission").mkdir()
             atomic_bytes(target / "admission/source.yaml", Path(episode["source_yaml"]).read_bytes())
+            if episode.get("evaluation_yaml"):
+                atomic_bytes(target / "admission/evaluation-rules.yaml", Path(episode["evaluation_yaml"]).read_bytes())
             (target / "admission/evaluation-spec.yaml").write_text(
                 yaml.safe_dump(episode["specification"], sort_keys=False, allow_unicode=True)
             )
@@ -147,6 +153,8 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
             configuration=cfg["config_path"],
             configuration_sha256=cfg["config_sha256"],
             fresh_inference=True,
+            evaluation_mode=cfg.get("evaluation_mode", "model_inference"),
+            trained_model_inference=cfg.get("evaluation_mode", "model_inference") == "model_inference",
             prior_imports=0,
             sources={str(p.relative_to(module)): sha256(p) for p in module.rglob("*") if p.suffix in {".py", ".html"}},
             created_wall_s=time.time(),

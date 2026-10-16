@@ -87,7 +87,8 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
             point = final if i == count - 1 else points[index] if index >= 0 else {}
             canvas = Image.new("RGB", (1920, height), "#101826")
             draw = ImageDraw.Draw(canvas)
-            draw.text((20, 12), f"{result['sample_id']}   仿真 {t:.2f} s   模型在线评测", font=font, fill="white")
+            mode = "FSR轨迹假推理" if result.get("evaluation_mode") == "fsr_mock_inference" else "模型在线评测"
+            draw.text((20, 12), f"{result['sample_id']}   仿真 {t:.2f} s   {mode}", font=font, fill="white")
             draw.text(
                 (20, 52), "Mission Evaluation · YAML原子任务 / 完成结果锁存 / 真实观测视频", font=small, fill="#a8d8ff"
             )

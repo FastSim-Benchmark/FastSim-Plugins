@@ -15,7 +15,7 @@ from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig
 
 from .time_budget import MAX_SIM_DURATION_S
 
-SUPPORTED = {"grasp", "place", "metrics"}
+SUPPORTED = {"grasp", "place", "metrics", "button"}
 
 
 def defaults():
@@ -225,6 +225,15 @@ def parse_document(raw, robot_manifests):
             atom.setdefault("hold_s", 0.0)
             atom.setdefault("transition", False)
             continue
+        if atom["kind"] == "button":
+            if not atom.get("entity_id") or not atom.get("joint_id"):
+                raise ValueError("Button atom requires an explicit articulation and joint")
+            atom.setdefault("press_threshold_m", 0.0002)
+            atom.setdefault("rebound_threshold_m", 0.00005)
+            for field in ("press_threshold_m", "rebound_threshold_m"):
+                if type(atom[field]) not in (int, float) or not math.isfinite(atom[field]) or atom[field] <= 0:
+                    raise ValueError("Button thresholds must be finite and positive")
+            continue
         entity = atom.get("robot_entity_id")
         robot = robot_manifests.get(entity)
         if not atom.get("gripper_owner_link"):
@@ -237,6 +246,25 @@ def parse_document(raw, robot_manifests):
             atom["gripper_owner_link"] = frames[ee]["owner_link"]
         if not atom.get("object_entity_id"):
             raise ValueError("Atomic object binding is required")
+        attempt = atom.get("gripper_attempt")
+        if attempt is not None:
+            if not isinstance(attempt, dict) or set(attempt) != {"joint", "ordinal", "open_position_m", "tolerance_m"}:
+                raise ValueError("Invalid physical gripper attempt rule")
+            if (
+                not isinstance(attempt["joint"], str)
+                or not attempt["joint"]
+                or type(attempt["ordinal"]) is not int
+                or attempt["ordinal"] < 1
+            ):
+                raise ValueError("Gripper attempt needs a joint and positive ordinal")
+            if (
+                any(
+                    type(attempt[k]) not in (int, float) or not math.isfinite(attempt[k])
+                    for k in ("open_position_m", "tolerance_m")
+                )
+                or attempt["tolerance_m"] <= 0
+            ):
+                raise ValueError("Gripper attempt positions require finite SI values")
         if atom["kind"] == "grasp":
             config_defaults = {
                 k: p.default

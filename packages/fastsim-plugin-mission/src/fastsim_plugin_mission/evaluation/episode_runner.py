@@ -28,6 +28,9 @@ async def run(episode_path):
     (output / "recordings").mkdir(mode=0o700, exist_ok=True)
     spec = episode["specification"]
     cfg = yaml.safe_load(Path(episode["run_yaml"]).read_text())
+    from .model_config import resolve_model_selectors
+
+    cfg = resolve_model_selectors(cfg, load_project(episode["run_yaml"], project_file=episode["project"]))
     # Preserve the configured model adapter, transport and action semantics.
     plugins = cfg.setdefault("plugins", {})
     plugins.pop("mission", None)
@@ -51,6 +54,7 @@ async def run(episode_path):
         status="starting",
         sim_duration_s=0.0,
         run_id=None,
+        evaluation_mode=episode.get("evaluation_mode", "model_inference"),
         max_sim_duration_s=MAX_SIM_DURATION_S,
         evaluation_deadline_s=evaluation_deadline_s(spec),
     )
