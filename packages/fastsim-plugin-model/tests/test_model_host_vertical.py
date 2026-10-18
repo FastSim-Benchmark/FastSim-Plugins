@@ -1633,7 +1633,8 @@ def test_sequential_host_stops_after_expired_chunk_without_next_infer(monkeypatc
 
 
 @pytest.mark.parametrize("case", ["success", "timeout", "cancel", "reset", "invalid_response", "manual_pause"])
-def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("horizon", [2, 40])
+def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkeypatch, case, horizon):
     """No fixture pause/single-step: the product Host owns every frozen interval."""
     from dataclasses import replace
 
@@ -1719,7 +1720,9 @@ def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkey
             endpoint, mode="sequential", max_requests=3, inference_timeout_s=0.01 if case == "timeout" else 2
         )
         config = dict(binding.config)
-        config["scheduling"] = dict(config["scheduling"], pause_simulation_during_inference=True)
+        config["scheduling"] = dict(config["scheduling"], pause_simulation_during_inference=True,
+                                    horizon_frames=horizon, trigger_after_applied_frames=1)
+        config["policy"] = dict(config["policy"], config={"joint_indices": tuple(range(7)), "horizon_frames": horizon})
         binding = replace(binding, config=freeze(config))
         physics = PhysicsHoldGrant(RuntimeService(runtime), Token(), SimpleNamespace(_sessions=[session]), (_CHANNEL,))
         events = Events()
@@ -1785,6 +1788,7 @@ def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkey
                 terminal = [r for r in events.rows if r["phase"] == "terminal"]
                 assert len(terminal) == 3 and all(r["physics_tick"] == r["finished_tick"] for r in terminal)
                 begins = [r for r in events.rows if r["phase"] == "begin"]
+                assert all(terminal[i]["physics_tick"] - begins[i]["physics_tick"] == horizon for i in range(3))
                 assert all(begins[i + 1]["physics_tick"] == terminal[i]["physics_tick"] for i in range(2))
                 final = runtime.snapshot.tick
                 await asyncio.sleep(0.02)
