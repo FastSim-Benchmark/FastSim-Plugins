@@ -1,4 +1,4 @@
-# Example for Model Host 0.2.11 with physics.hold@1; not compatible with stock 0.2.9.
+# Example for Model Host 0.2.11 with Core physics.hold@1.
 # Replace the endpoint, checkpoint provenance, instruction, and robot/camera/action bindings as a validated set.
 schema: fastsim-model-evaluation-deployment/1
 model_plugin:

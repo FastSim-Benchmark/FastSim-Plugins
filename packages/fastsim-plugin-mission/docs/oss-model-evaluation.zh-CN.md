@@ -2,23 +2,191 @@
 
 Mission evaluation 从生产 YAML 解析评测任务，在云端工作节点从 OSS 准备同版资产，通过配置的模型宿主执行推理，并读取仿真实际状态进行评分。任务拆解、资源准备、评分、统计和导出均由代码执行，不调用语言模型解释 YAML。
 
-## 运行环境与职责
+## 从输入到结果的运行链路
 
-- 仿真工作节点使用 Python 3.11 或 3.12，以及相互兼容的 FastSim、UniRoboSim、Isaac 后端和 GPU 运行环境。
-- Mission 提供评测、OSS 资产准备、结果目录和展示服务；模型宿主提供观测输入、推理服务和动作执行约定。
-- 模型 checkpoint、归一化数据、输入相机、关节/底盘映射、坐标系、单位和执行配置必须来自该模型的部署说明。换场景不会自动把一个固定底盘的模型变成导航模型。
-- Record 使用已有接口录制运行证据，不需要修改 Record 包或 FSR 格式。
+1. 输入生产 `run.yaml` 的 OSS URI 和 SHA256，以及待评测模型的部署配置。
+2. Mission 从配置的 OSS 资产根目录读取对应组件、机器人、场景、物体和相机资源，校验内容后准备到云工作节点缓存。
+3. 读取源 YAML 的动作语义，生成导航、抓取、放置等原子任务与物理判定目标。任务数量由每条 YAML 决定。
+4. 仿真器产生真实 RGB、关节状态和运行时标识；Model Host 按配置通过 FastSim Model SDK 将观测发给模型服务。
+5. 模型服务加载 checkpoint、完成预处理与真实推理，将动作转换成 SDK `Actions` / `ActionBatch`。Model Host 将动作交给所绑定的机器人控制资源执行。
+6. Mission 读取仿真实际物理状态，实时评分、累计成功率，并更新相机画面。Record 录制运行证据。
+7. 在统一结果目录保存 JSON、CSV、FSR、图片、HTML 和视频；结果服务读取同一目录提供在线与历史展示。
 
-安装 Mission 的 OSS、结果展示和视频依赖：
+~~~mermaid
+flowchart LR
+    O[OSS 生产 YAML 与资产] --> A[资产准备与任务解析]
+    A --> S[FastSim / UniRoboSim / Isaac]
+    S -->|RGB 与机器人状态| H[Model Host / SDK]
+    H --> M[真实模型推理服务]
+    M -->|Actions / ActionBatch| H
+    H -->|控制动作| S
+    S --> E[Mission 物理评测]
+    E --> R[Record 证据与统一结果目录]
+    E --> V[实时页面与视频导出]
+~~~
 
-```bash
+评测运行模式使用 `evaluation_mode: model_inference`。模型的观测、动作和实际执行来自当前仿真 Run，源生产动作图用于定义评测目标。
+
+## 版本与安装
+
+下面的源码基线与运行依赖分别用于代码对齐和部署环境复现。Mission 发行版本为 **0.1.26**；部署时将安装的 FastSim-Plugins 实际 commit 写入批次 `software_versions`。版本配置样例见 [evaluation-versions.example.yaml](../examples/cloud/evaluation-versions.example.yaml)。
+
+### 源码对齐基线
+
+| 仓库 | 对齐 commit | 用途 |
+| --- | --- | --- |
+| [FastSim](https://github.com/FastSim-Benchmark/FastSim) | `0d6aaa3f2c64660ad74c0963f42b9c403190015d` | Core 主线基线 |
+| [FastSim-Plugins](https://github.com/FastSim-Benchmark/FastSim-Plugins) | `33ad91122333e0276c81d8bd9ddffe0c97ee3efc` + 本版 Mission 0.1.26 | 插件主线基线及本次评测发布 |
+| [FastSim-Model](https://github.com/FastSim-Benchmark/FastSim-Model) | `95359194e99a0286891701f20b947b02504d5d8d` | SDK / bridge 主线基线 |
+| [UniRoboSim](https://github.com/GitHofee/UniRoboSim) | `ad816b410ce3dabdf8c4585712436bf77f00defd` | 机器人与场景抽象 |
+| [UniRoboSim-isaaclab](https://github.com/GitHofee/UniRoboSim-isaaclab) | `6e8ddd88714deaa5935d17d9e9be14cc070b48bd` | Isaac 仿真后端 |
+| [robot-policy-lab](https://github.com/duudual/robot-policy-lab) | `652590aa461a06704b994904f9b10ba10031f883` | policy 与执行配置基线 |
+| [FastSim-Kinematics](https://github.com/FastSim-Benchmark/FastSim-Kinematics) | `1b49e5bbb9051377296dd29d2dea3784ac531754` | 运动学 Provider |
+| [FastSim-WholeBodyQP](https://github.com/FastSim-Benchmark/FastSim-WholeBodyQP) | `1072381117be76af2994b8a5d91f08a0d1e38c03` | Whole-body QP |
+| [cuRobo 项目 fork](https://github.com/FastSim-Benchmark/curobo) | `f7d2df102d34011879b7df500a91772fb71c20f6` | 规划与 IK |
+| [OpenTau](https://github.com/TensorAuto/OpenTau) | `64544b98711534f14c1ba714672e0c490e589063` | 本例 π0.5 checkpoint 推理 |
+
+### 仿真与冻结推理运行组合
+
+| 组件 | 运行版本 / 能力 |
+| --- | --- |
+| 仿真 Python | 3.12；Mission 支持 3.11–3.12 |
+| FastSim Core | 0.1.0a54，冻结推理构建提供 `physics.hold@1` |
+| Mission | 0.1.26 |
+| Model Host | 0.2.11，支持 configured channels 与 `pause_simulation_during_inference` |
+| Record / Replay / Recording Format | 0.3.22 / 0.2.25 / 0.3.6 |
+| FastSim Model SDK / bridge | 0.1.0 / 0.1.0 |
+| UniRoboSim / Isaac 后端 | 0.10.11 / 0.10.28 |
+| Isaac Sim | 6.0.1.0 |
+| cuRobo | 项目 fork 0.8.0.post1.dev67 |
+| Kinematics / WholeBodyQP | 0.1.3 / 0.2.1 |
+| 本例仿真 PyTorch | 2.11.0+cu128 |
+| 本例 OpenTau 模型进程 Python | 3.10，使用模型侧独立环境 |
+
+冻结推理组合按配套运行镜像或构建包部署，其构建追溯标识为：Core `84d68b3401ce84dec896bb743b405008b07a0294`、Model Host 所在 Plugins 构建 `c2414f9a4aa7fb36785c81bb84748c08dfa59d0c`、SDK 构建 `50c1e351dd97e56c19343d3857d6e2598b998ea5`、RPL serving 构建 `5a7487d746002af2a4f8c6e35e585432f475e471`。这些标识用于核对配套运行镜像/构建包的来源；GitHub 检出基线使用上表。这次 main 发布范围为 Mission，其他组件按部署镜像提供的配套运行版本安装。
+
+在具备上述原生仿真与模型运行依赖的云端工作节点中安装本仓库 Mission：
+
+~~~bash
+git clone --branch main https://github.com/FastSim-Benchmark/FastSim-Plugins.git
+cd FastSim-Plugins
 python -m pip install './packages/fastsim-plugin-mission[evaluation-oss,evaluation-dashboard,evaluation-video]'
 python -m playwright install chromium
-```
+git rev-parse HEAD
+~~~
 
-另外安装所选模型宿主、适配器和传输组件。视频导出需要 `ffmpeg`/`ffprobe`；USD 资源准备使用仿真环境的 `pxr`。推荐直接使用完成过版本核验的仿真镜像，而不是在普通 Python 镜像中仅安装 Mission。
+`ffmpeg` / `ffprobe` 用于视频导出，`pxr` 使用仿真环境提供的 USD Python 库。模型进程与仿真进程可位于不同容器或服务器，通过配置的模型服务地址连接。
 
-**模型宿主版本是独立的运行条件。** `model-adapter://fastsim/configured-sdk` 的动态观测选择及 `pause_simulation_during_inference` 冻结推理，依赖相应的 Model Host 能力和 Core 的 `physics.hold@1` 服务。Model 插件 0.2.9 不提供这条冻结运行路径。示例 `rpl-g2-model-deployment.example.yaml` 面向具备这些能力的 0.2.11 组合，不能直接用于只有 0.2.9 的环境。系统不会通过关闭冻结或修改其他插件来隐式降级；运行前必须完成后述预检及真实推理验证。
+## 模型推理输入与动作接口
+
+### 模型接收的输入
+
+模型函数签名为 `infer(observation)`。`observation` 是 FastSim Model SDK 的 `Observation`，其中包含：
+
+| 字段 | 内容 |
+| --- | --- |
+| `channels` | 命名观测通道到 `Channel` 的映射 |
+| `channels[name].value` | 实际 RGB、关节状态等数值；RGB 通常为 `uint8[H,W,3]` |
+| `shape / dtype / unit / frame` | 通道的形状、类型、单位与坐标系 |
+| `instruction` | 本次部署配置的任务指令 |
+| `run_id / generation / observation_id` | 当前运行、轮次和观测标识 |
+| `sim_tick / sim_time_s / sequence` | 物理 tick、仿真时间与观测序号 |
+
+以下名称来自 G2 三相机部署样例；其他机器人按其实际通道配置：
+
+~~~python
+head_rgb = observation.channels["sensors.head.camera.rgb"].value
+left_rgb = observation.channels["sensors.left_hand.camera.rgb"].value
+right_rgb = observation.channels["sensors.right_hand.camera.rgb"].value
+left_joint_1 = observation.channels[
+    "robot.joint_position.idx21_arm_l_joint1"
+].value
+instruction = observation.instruction
+~~~
+
+`model_plugin.config.policy.config.required_channels` 声明传入模型的通道，`model_plugin.config.observations.channels` 授权 Model Host 读取这些通道。相机定义位于 `sensor_definitions` 或源 `scenario.scene.sensors`；采样率位于 `runtime_overrides.sensor_hz`。
+
+模型服务负责按 checkpoint 的训练约定组合关节状态、裁剪/缩放图像、执行归一化、调用 policy，并解码输出。部署时将 checkpoint、归一化配置、相机外参、关节顺序、坐标系和单位作为同一版本集合管理。
+
+### 模型返回的动作
+
+单个控制目标返回 SDK `Actions`，多个控制目标返回 `ActionBatch(tracks=(...))`。在模型的 infer 中调用下列封装函数，返回已生成的动作：
+
+~~~python
+from fastsim_model import Actions, ActionBatch
+
+def inference_result(predicted_left_joint_frames, predicted_right_joint_frames):
+    left_track = Actions(
+        values=predicted_left_joint_frames,  # [执行帧数, 该控制组维度]
+        step_duration_s=1.0 / 60.0,
+        target="left",
+        space="joint.position",
+        units="rad",
+    )
+    right_track = Actions(
+        values=predicted_right_joint_frames,
+        step_duration_s=1.0 / 60.0,
+        target="right",
+        space="joint.position",
+        units="rad",
+    )
+    return ActionBatch(tracks=(left_track, right_track))
+~~~
+
+`target` 对应部署配置 `policy.config.targets` 的名称。每个 target 将动作绑定到实际 `binding_role`、`resource_group`、`controller_id`、`command_space_id` 和 `space`。末端位姿等模型输出先由配套执行适配器按 checkpoint 约定转换成控制组可接受的动作。
+
+`values` 是实际待执行帧；首帧时间为 0，后续帧依次为 `dt、2dt…`。模型预测的 chunk 长度和一次实际执行的帧数分别由模型执行配置和 Model Host scheduling 决定。Mission 从执行后的物理状态评分。
+
+### 启动自己的 SDK 模型服务
+
+先在模型环境安装 FastSim Model SDK，并在自己的 `my_policy.py` 中实现真实模型加载、`infer` 和按需的 `reset`，然后运行：
+
+~~~bash
+fastsim-model serve /opt/models/my_policy.py:infer \
+  --reset /opt/models/my_policy.py:reset \
+  --host 0.0.0.0 --port 9025
+~~~
+
+在 `model_deployment` 中将 `transport.config.endpoint` 配为 `http://model-service:9025`。SDK 提供 `GET /health/live`、`GET /health/ready`、`GET /api/v1/model` 与 `WS /api/v1/infer`；服务地址填写服务根地址即可。
+
+### robot-policy-lab / π0.5 接入
+
+此路径使用两个模型侧服务入口：
+
+| 进程 | 输入与职责 | 本例端口 |
+| --- | --- | --- |
+| checkpoint 推理服务 | 加载 π0.5 权重、训练配置和归一化路由，执行 policy 推理 | 50215 |
+| RPL SDK serving 适配器 | 接收仿真观测，调用 checkpoint 服务，按 RPL 执行配置解码动作并返回 SDK ActionBatch | 9025 |
+
+先在模型 Python 环境启动配套 RPL / OpenTau 的 checkpoint 服务：
+
+~~~bash
+python "$REPOS_ROOT/robot-policy-lab/integrations/fastsim_opentau/server.py" \
+  --checkpoint "$CHECKPOINT_ROOT" \
+  --host 0.0.0.0 --port 50215 \
+  --manifest "$MODEL_AUDIT_ROOT/checkpoint-service.json"
+~~~
+
+在安装了 `robot-policy-lab-fastsim-sdk==0.1.0` 的 serving 环境启动 SDK 适配器：
+
+~~~bash
+rpl-fastsim-hybrid --config /mnt/evaluation/config/model-service.yaml
+~~~
+
+`model-service.yaml` 可从 [move-box-model-service.template.yaml](../examples/cloud/move-box-model-service.template.yaml) 配置，字段如下：
+
+| 字段 | 配置内容 |
+| --- | --- |
+| `repository_root / repository_commit` | 已安装 RPL serving 代码与实际 commit |
+| `model_endpoint` | checkpoint 推理进程地址，例如 `checkpoint-service:50215` |
+| `urdf / urdf_sha256` | 从本次 OSS 资产准备回执中选择的机器人 URDF 及 SHA256 |
+| `ik_config_directory` | 同版机器人 IK 配置目录 |
+| `inference_yaml / inference_yaml_sha256` | checkpoint 随附推理配置及 SHA256 |
+| `execution_yaml / execution_yaml_sha256` | 该 checkpoint 的动作执行配置及 SHA256 |
+| `host / port` | SDK 服务监听地址，跨容器使用 `0.0.0.0:9025` |
+| `output_directory` | 模型调用、原始输出与执行审计目录 |
+
+从资产准备回执的 `asset_root` 获取云端路径，再填写 URDF / IK 资源位置。完整模型部署示例见 [rpl-g2-model-deployment.example.yaml](../examples/cloud/rpl-g2-model-deployment.example.yaml)。更换机器人或模型时提供相应的观测、动作与执行部署配置，评测入口保持一致。
 
 ## 云端配置
 
@@ -28,7 +196,7 @@ python -m playwright install chromium
 2. `model_deployment`：模型服务提供方发布的推理接口配置，包含模型宿主、观测、相机及运行时设置。
 3. `episodes`：待评测的生产 YAML URI、SHA256、任务族和仿真时间预算。
 
-使用 `asset_source` 时，不需要预先手写本机的 `project`、`asset_root` 或 `robot_manifests`。系统根据实际选中的组件生成每条输入对应的项目索引和机器人语义清单。不能再把一个任务的组件索引交给另一版生产资产使用。
+使用 `asset_source` 时，不需要预先手写本机的 `project`、`asset_root` 或 `robot_manifests`。系统根据实际选中的组件生成每条输入对应的项目索引和机器人语义清单。每个任务使用其源 YAML 选中的资产版本。
 
 ```yaml
 schema: fastsim-evaluation-batch/1
@@ -72,6 +240,36 @@ model_provenance: {}    # 模型名称、checkpoint 指纹、坐标/单位约定
 
 上面空映射是字段说明，不是可直接运行的模型。应由模型提供方填写真实部署配置，也可以使用已经验证的批次内 `model_plugin` 等同名字段。批次和部署文件同时提供不一致的同名字段时，预检会报冲突，不覆盖其中一方。模型文件原始字节的 SHA256 会进入结果来源记录。
 
+## 生产 YAML 与版本记录
+
+生产输入使用 `fastsim/2`，包括原场景和 `scenario.behavior.task`：
+
+| 内容 | 来源与用途 |
+| --- | --- |
+| 机器人、场景、物体、相机的组件 ID 与版本 | `scenario.scene`，用于选择精确 OSS 资源 |
+| 动作图及实体引用 | `scenario.behavior.task`，用于解析任务顺序、对象和目标 |
+| 导航位置/朝向候选 | 源导航动作与机器人底盘语义，形成导航物理目标 |
+| 抓取对象、对应目标与松爪节点 | 源抓取/放置及辅助节点，形成抓取、放置评测项 |
+| 特殊交互的明确语义 | `scenario.evaluation.semantic_tasks`，例如按键的物理实体、关节与阈值 |
+| 外部目标数据 | `asset://` 引用，由准备流程从相同发布根目录读取 |
+
+普通导航、抓取、放置的评测数量由动作语义推导。生产 YAML 的实体、目标、组件版本和资源指纹随同批次保存；模型服务、checkpoint 和结果位置配置在评测部署层。语义绑定格式见 [任务拆解说明](../src/fastsim_plugin_mission/evaluation/README.zh-CN.md)。
+
+将实际安装版本填入 batch.yaml 的 `software_versions`，该字段原样进入批次 `manifest.json`：
+
+~~~yaml
+software_versions:
+  FastSim-Plugins:
+    commit: REPLACE_WITH_INSTALLED_GIT_COMMIT
+    mission_version: "0.1.26"
+  runtime:
+    image: REPLACE_WITH_IMAGE_DIGEST
+    model_host_version: "0.2.11"
+    core_version: "0.1.0a54"
+~~~
+
+[evaluation-versions.example.yaml](../examples/cloud/evaluation-versions.example.yaml) 是部署对照表。运行记录使用实际安装的 commit、包版本和镜像 digest。
+
 ## OSS 凭据与权限
 
 默认使用 boto3 标准凭据链，支持工作节点环境变量、AWS 兼容配置和云端工作负载角色。凭据不写入批次 YAML、模型部署 YAML 或代码仓库。
@@ -88,7 +286,21 @@ model_provenance: {}    # 模型名称、checkpoint 指纹、坐标/单位约定
 
 `profile` 和 `credentials_file` 不能同时配置。配置文件路径可以相对批次 YAML；默认不读取开发者的说明文档或固定 HOME 文件。SDK 使用 V4 签名和 path-style 访问。
 
-目录发现需要该资产前缀的 `ListBucket` 和资源的 `GetObject`。使用完整发布清单时不需要列举目录，只需要读取清单和其中的资源。`403 AccessDenied` 会保留为准备错误，不会被解释成模型任务失败；检查实际凭据、endpoint 和对象权限后再运行。错误报告不包含密钥。
+目录发现授权该资产前缀的 `ListBucket` 和资源的 `GetObject`；完整发布清单模式授权清单及所列资源的 `GetObject`。输入资产使用只读权限，结果发布前缀单独配置写入权限。
+
+需要使用已挂载的 s3cmd 凭据文件时，配置：
+
+~~~yaml
+asset_source:
+  root_uri: s3://YOUR_BUCKET/benchmark-assets/data/
+  cache_directory: /mnt/evaluation/cache
+  connection:
+    endpoint_url: https://s3.cn-north-1.jdcloud-oss.com
+    region_name: cn-north-1
+    credentials_file: /run/secrets/oss.s3cfg
+~~~
+
+模型部署文件、源 YAML 和资产目录使用这组连接设置。`/run/secrets/oss.s3cfg` 由部署平台挂载，文件权限设为 600；云工作负载角色或标准环境凭据可直接使用默认凭据链。
 
 ## 两种资产发布方式
 
@@ -106,7 +318,7 @@ ROOT/.objects/NAMESPACE/SHA256/task-specializations/.../component.yaml
 ROOT/.objects/NAMESPACE/SHA256/task-specializations/.../model.usda
 ```
 
-系统从原生 `fastsim-registry-index/1` 或 `fastsim-component/1` 文档读取组件，不会根据场景名称生成一个“差不多”的机器人或物体。自动发现检查 `index.yaml` 以及 `components`、`registries`、`generated` 目录中的组件文档；其他目录组织应显式提供索引：
+系统从原生 `fastsim-registry-index/1` 或 `fastsim-component/1` 文档读取精确组件 ID、版本与资源指纹。自动发现检查 `index.yaml` 以及 `components`、`registries`、`generated` 目录中的组件文档；其他目录组织应显式提供索引：
 
 ```yaml
 asset_source:
@@ -180,7 +392,7 @@ python -m fastsim_plugin_mission.evaluation.batch_cli analyze batch.yaml --outpu
 
 USD 依赖扫描使用 [OpenUSD 的 ExtractExternalReferences 接口](https://openusd.org/release/api/dependencies_8h.html)，随后由 Mission 递归准备。资产内写死的绝对路径或外部网络依赖不属于可移植发布包，应由资产发布方改为相对引用或明确的资源映射。
 
-`preflight/analysis.json` 和每条 `*-decomposition.json` 包含任务数量、来源、项目索引位置和资产准备回执。**预检通过不等同于模型能完成任务**；还必须执行仿真和真实推理验证。
+`preflight/analysis.json` 和每条 `*-decomposition.json` 包含任务数量、来源、项目索引位置和资产准备回执。随后执行模型服务启动与批次运行，生成实际推理和物理评测结果。
 
 ## 运行模型评测与在线展示
 
@@ -215,7 +427,7 @@ python -m fastsim_plugin_mission.evaluation.batch_cli run batch.yaml
 
 Record 的 FSR 保存生命周期、控制提交/执行/结果、仿真 render state，以及 evaluation 通过公开事件接口发布的物理证据和过程评分。运行结束后，`record-evaluation-audit.json` 核验 Record 中重组出的评测事实与在线事实一致。
 
-最终控制失败/超时结算发生在 FSR 封口后，由 Mission evaluation 的 `receive_result` 保存。不能只交付一个 FSR 就认为交付了全部评分和展示结果。
+最终结算由 Mission evaluation 的 `receive_result` 保存；完整交付包含 FSR 运行证据与同一批次的结算、统计和展示文件。
 
 示例配置没有启用 Record 的相机流和外观资源嵌入：RGB/JPEG、MP4 和页面由 evaluation 单独输出。若部署选择启用 Record 相机流，应同时提供真实 RGB、内参及外参通道，另行验证其录制吞吐；不需要改 Record 接口。
 
@@ -253,6 +465,26 @@ RESULTS_ROOT/
 
 `asset-preparation.json` 记录每个资源的 OSS URI、逻辑路径、实际/期望 SHA256、大小和所选组件定义。无需根据某台开发电脑的文件路径推断资产版本。
 
+### 读取评分、成功率与模型审计
+
+| 需要读取的内容 | 位置 |
+| --- | --- |
+| 全批次平均分、成功率、成功/失败/未知/待评数量 | `BATCH/summary.json` |
+| 每个原子任务的平均分、成功率与有效分母 | `summary.json` 的 `atomic_tasks`；`atomic-summary.csv` |
+| 每条总分、结论与原子分数 | `episodes.csv`、`atomic-results.csv`；`summary.json` 的 `episodes` |
+| 单条最终结算与全部物理指标 | `episode-NNN/evaluation-result.json`、`scoring-final.json` |
+| 单条过程评分和实际状态 | `scoring-timeline.jsonl`、`state-snapshots.jsonl` |
+| 源 YAML、拆解任务与 OSS 资产来源 | `episode-NNN/admission/` |
+| 过程证据与 Record 一致性核验 | `recordings/*.fsr`、`evaluation-events.jsonl`、`record-evaluation-audit.json` |
+| 展示图片与离线页面 | 批次和单条目录中的 `dashboard.png`、`dashboard.html` |
+| 视频 | 批次 `all-episodes.mp4`、单条 `evaluation.mp4` |
+| 本次模型、软件版本和输入指纹 | `BATCH/manifest.json` |
+| 全部导出文件与文件指纹 | `BATCH/artifact-manifest.json` |
+
+`summary.json` 的 `mean_score` 为 0–100 分，`success_rate` 为 0–1，页面乘以 100 显示百分比。`valid_completed_count` 是当前已判定有效样本数；`invalid_count` 和 `pending_count` 分别记录未知与待评样本。每个原子项有自己的 `valid_completed_count`、`mean_score` 和 `success_rate`。
+
+RPL serving 的模型审计位于 `model-service.yaml.output_directory`：`service-manifest.json` 保存生效执行配置，`requests.jsonl` 保存推理请求、原始输出、执行帧约定和相机哈希，`initial-inputs/RUN_ID/` 保存初始模型输入图片，`live/` 保存最新模型输入图。使用 `run_id` 将这些记录与评测单条目录关联。
+
 统一接口：
 
 - `GET /api/v1/batches`
@@ -270,8 +502,12 @@ python -m fastsim_plugin_mission.evaluation.batch_cli upload-results /mnt/evalua
 
 结果发布使用工作节点标准凭据链，需要目标目录写入权限；只有完整批次允许发布，上传清单最后写入。输入资产准备始终只读，不会修改或删除生产 OSS 数据。
 
-## 验收要求
+## 部署执行顺序
 
-部署验收至少包含：源 SHA256 和任务拆解、完整资源准备、当前版本的运行配置编译、实际仿真启动、真实模型输入输出与动作执行、物理评分、Record 审计、实时相机更新、图片/视频导出及结果入口读取。
-
-缓存测试、S3 测试替身、FSR 回放或假推理均不能代替实时 OSS 读取和真实模型推理验收。资产准备错误应先修复发布或权限；模型执行错误应按模型配置和控制证据排查；评分错误则根据保存的物理证据和指标配置定位。
+1. 准备版本表对应的仿真运行镜像、模型运行环境、持久卷和 OSS 凭据。
+2. 配置模型部署文件与 batch.yaml；在 episodes 中写入每条生产 YAML 的 URI、SHA256 和任务族。
+3. 执行 prepare-assets，读取资产准备回执，确定同版机器人与 IK 资源的云端缓存位置。
+4. 执行 analyze --compile-runtime，读取拆解明细与编译后的运行配置。
+5. 启动模型推理服务和配套 SDK serving 服务，检查模型 ready 状态。
+6. 启动 serve-results 和 run；从当前批次页面查看相机、物理指标、原子任务和累计统计。
+7. 从统一目录或结果 API 读取 JSON/CSV、PNG、HTML、FSR 和 MP4；按需执行 upload-results 发布至指定 OSS 结果前缀。

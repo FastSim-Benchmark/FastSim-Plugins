@@ -6,7 +6,7 @@ See the [OSS evaluation guide](docs/oss-model-evaluation.zh-CN.md) for asset pre
 release manifests, worker credentials, model deployment, preflight checks, live views,
 Record evidence and durable results. Start with the [batch example](examples/cloud/oss-assets.batch.example.yaml).
 The [RPL deployment example](examples/cloud/rpl-g2-model-deployment.example.yaml) requires
-Model Host 0.2.11 and Core physics.hold@1; stock Model 0.2.9 does not provide that frozen inference path.
+Model Host 0.2.11 and Core physics.hold@1. The guide includes source alignment, runtime versions, model input/output contracts and result locations.
 
 ## Evaluate generated Action YAMLs
 

@@ -6,7 +6,7 @@
 [OSS 模型评测使用说明](docs/oss-model-evaluation.zh-CN.md)。
 示例位于 [OSS 批次配置](examples/cloud/oss-assets.batch.example.yaml) 和
 [RPL G2 模型部署配置](examples/cloud/rpl-g2-model-deployment.example.yaml)。
-模型宿主的版本能力必须单独核验；该部署示例的冻结推理不适用于 stock Model 0.2.9。
+该部署示例使用 Model Host 0.2.11 与提供 `physics.hold@1` 的 Core；完整版本表和模型输入输出约定见使用说明。
 
 导航 yaw 请求使用物理路径检查中已有的 `1e-6` SI 数值精度规则。在此规则内的实测
 起点保持原值，只调整为包含它而必需的请求区间端点；更大的起点越界在规划前拒绝。
