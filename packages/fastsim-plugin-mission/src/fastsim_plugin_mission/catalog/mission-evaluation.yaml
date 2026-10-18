@@ -18,7 +18,7 @@ semantics:
       value: fastsim_plugin_mission.factory:evaluation_plugin_factory
     scenario_inputs:
       scene: required
-      behavior: required
+      behavior: optional
       evaluation: optional
     observation_demand:
       selectors: [atomic_evaluation.cameras.*]

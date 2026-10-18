@@ -110,7 +110,7 @@ components:
         sha256: 1b5500ef79e42b2d112a886fc60b4e26f1ea95f53284b17c57bb43e9cd5b0f5b
       0.1.26:
         manifest: mission-evaluation.yaml
-        sha256: 97424e4d00abe7b589c8df2c09dfe9a1cd8d1f005ef52e96dccb4cf9ef936d98
+        sha256: 2d8941942d614a5676de03bed471d3a894ed3591b7acfd34d9d862261bb671ea
   model-adapter://fastsim/configured-sdk:
     stable: 0.1.0
     releases:
