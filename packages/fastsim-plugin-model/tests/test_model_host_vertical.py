@@ -1632,7 +1632,7 @@ def test_sequential_host_stops_after_expired_chunk_without_next_infer(monkeypatc
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["success", "timeout", "cancel", "reset", "invalid_response", "manual_pause"])
+@pytest.mark.parametrize("case", ["success", "initial", "timeout", "cancel", "reset", "invalid_response", "manual_pause"])
 @pytest.mark.parametrize("horizon", [2, 40])
 def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkeypatch, case, horizon):
     """No fixture pause/single-step: the product Host owns every frozen interval."""
@@ -1700,7 +1700,8 @@ def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkey
         )
         executor.request_start().result(1)
         runtime.prepare(1)
-        runtime.start(1)
+        if case != "initial":
+            runtime.start(1)
         session = OwnedSession(
             ControlService(executor)
             .bind_session_factory(
@@ -1749,6 +1750,9 @@ def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkey
         try:
             await plugin.prepare(context)
             await plugin.start()
+            if case == "initial":
+                assert plugin._physics_hold.tick == 0
+                runtime.start(1)
             if case in ("cancel", "reset", "manual_pause"):
                 await _until(lambda: plugin.status.inflight_requests == 1, timeout_s=1)
                 frozen = runtime.snapshot
@@ -1788,6 +1792,8 @@ def test_product_freeze_uses_real_authority_and_owned_admission(tmp_path, monkey
                 terminal = [r for r in events.rows if r["phase"] == "terminal"]
                 assert len(terminal) == 3 and all(r["physics_tick"] == r["finished_tick"] for r in terminal)
                 begins = [r for r in events.rows if r["phase"] == "begin"]
+                if case == "initial":
+                    assert begins[0]["physics_tick"] == 0
                 assert all(terminal[i]["physics_tick"] - begins[i]["physics_tick"] == horizon for i in range(3))
                 assert all(begins[i + 1]["physics_tick"] == terminal[i]["physics_tick"] for i in range(2))
                 final = runtime.snapshot.tick
