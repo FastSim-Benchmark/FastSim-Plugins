@@ -403,6 +403,17 @@ class ModelPlugin:
             self._record_cleanup_failures(cleanup_failures)
             raise
         self._status.connection = "connected"
+        if self._required_config().scheduling.pause_simulation_during_inference:
+            # Application starts producers before Runtime. If tick-zero sensors
+            # are already available, own the hold before Runtime can step.
+            context, _ = await kernel.observe()
+            channels = self._required_config().observation_channels
+            if all(
+                (sample := context.observation.values.get(key)) is not None
+                and sample.freshness is Freshness.FRESH and sample.value is not None
+                for key in channels
+            ):
+                self._physics_hold = await self._physics.acquire(channels)
         self._worker = self._create_owned_task(
             self._run(),
             name=f"fastsim-model:{self._binding.instance}",
@@ -553,7 +564,8 @@ class ModelPlugin:
             tick=context.observation.sim_tick,
             selected=list(self._required_config().policy.config.get("required_channels", ())),
         )
-        self._physics_hold = await self._physics.acquire(self._required_config().observation_channels)
+        if self._physics_hold is None:
+            self._physics_hold = await self._physics.acquire(self._required_config().observation_channels)
         context, update = await self._required_kernel().observe()
         await self._reset_adapter(context)
         while not self._stop_requested.is_set():
