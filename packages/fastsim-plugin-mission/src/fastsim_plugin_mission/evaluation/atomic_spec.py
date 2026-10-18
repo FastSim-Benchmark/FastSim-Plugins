@@ -191,6 +191,111 @@ def lower_legacy(raw):
     return atoms, "legacy_custom_structural_lowering", len(nodes)
 
 
+def lower_typed(raw):
+    """Lower explicit object-relative pick and world-object move/release semantics.
+
+    Motion names are labels, not semantics. A release must match the single joint
+    and open target declared by the outstanding pick; arbitrary joint moves are ignored.
+    """
+    task = raw["scenario"]["behavior"]["task"]
+    nodes, forward, _ = graph(task)
+    scene = raw["scenario"]["scene"]
+    aliases = raw.get("plugins", {}).get("mission", {}).get("bindings", {})
+    cursor, visited, active, goals, atoms = task.get("entry"), set(), {}, {}, []
+    while cursor:
+        if cursor in visited or cursor not in nodes or len(forward[cursor]) > 1:
+            raise ValueError("Typed atomic lowering requires an acyclic single success path")
+        visited.add(cursor)
+        action = nodes[cursor]["action"]
+        robot = action.get("robot")
+        entity = aliases.get(robot, robot)
+        kind = action.get("type")
+        if kind == "pick":
+            pose = action.get("pose", {}).get("pose", {})
+            obj = pose.get("object")
+            gripper = action.get("gripper", {})
+            opening, closing = gripper.get("open", {}), gripper.get("close", {})
+            if (
+                pose.get("frame") != "object"
+                or obj not in scene.get("objects", {})
+                or entity not in scene.get("robots", {})
+                or not action.get("ee")
+                or len(opening) != 1
+                or set(opening) != set(closing)
+            ):
+                raise ValueError("Typed pick needs an explicit object, robot, EE and one gripper joint")
+            joint = next(iter(opening))
+            identity = (robot, joint)
+            if identity in active or opening[joint] == closing[joint]:
+                raise ValueError("Ambiguous outstanding pick or gripper targets")
+            active[identity] = dict(object=obj, ee=action["ee"], opening=opening[joint], entity="robots." + entity)
+            goals.pop((robot, obj), None)
+            atoms.append(
+                dict(
+                    id=cursor,
+                    kind="grasp",
+                    object_entity_id="objects." + obj,
+                    robot_entity_id="robots." + entity,
+                    ee_frame=action["ee"],
+                    source_nodes=[cursor],
+                    source_pointer="scenario.behavior.task." + cursor,
+                )
+            )
+        elif kind == "move":
+            target = action.get("pose", {})
+            name = target.get("name", "")
+            if (
+                name.startswith("world_to_")
+                and name[9:] in scene.get("objects", {})
+                and any(r == robot and held["object"] == name[9:] for (r, _), held in active.items())
+            ):
+                data = target.get("pose", {})
+                rows = data.get("data")
+                if data.get("frame") != "world" or not isinstance(rows, list) or len(rows) != 1:
+                    goals.pop((robot, name[9:]), None)
+                else:
+                    goals[(robot, name[9:])] = (cursor, action.get("ee"), rows[0])
+        elif kind == "custom":
+            for motion in action.get("motions", []):
+                if motion.get("kind") != "joints":
+                    continue
+                motion_robot = motion.get("robot", robot)
+                for joint, value in motion.get("joints", {}).items():
+                    identity = (motion_robot, joint)
+                    held = active.get(identity)
+                    if held is None or value != held["opening"]:
+                        continue
+                    obj = held["object"]
+                    goal = goals.get((motion_robot, obj))
+                    if goal is None or goal[1] != held["ee"]:
+                        raise ValueError("Typed release lacks a matching object goal and EE")
+                    pose_id, ee, pose = goal
+                    w, x, y, z = pose["quaternion"]
+                    atoms.append(
+                        dict(
+                            id=cursor,
+                            kind="place",
+                            object_entity_id="objects." + obj,
+                            robot_entity_id=held["entity"],
+                            ee_frame=ee,
+                            goal_xyz_m=pose["position"],
+                            goal_quat_xyzw=[x, y, z, w],
+                            release_joint=joint,
+                            release_position_m=value,
+                            source_nodes=[pose_id, cursor],
+                            source_pointer="scenario.behavior.task." + cursor,
+                        )
+                    )
+                    del active[identity]
+        elif kind not in {"navigate", "move_to_joint_state"}:
+            raise ValueError("Unsupported typed action; declare evaluation.atomic_tasks explicitly")
+        following = forward[cursor]
+        cursor = following[0] if following else None
+    if not atoms:
+        raise ValueError("No supported typed atomic definitions")
+    return atoms, "typed_pick_move_structural_lowering", len(nodes)
+
+
 def parse_document(raw, robot_manifests):
     evaluation = raw.get("evaluation", raw.get("scenario", {}).get("behavior", {}).get("evaluation", {}))
     if "atomic_tasks" in evaluation:
@@ -200,7 +305,12 @@ def parse_document(raw, robot_manifests):
         mode = "explicit_atomic_tasks"
         nodecount = len(raw.get("scenario", {}).get("behavior", {}).get("task", {}))
     else:
-        atoms, mode, nodecount = lower_legacy(raw)
+        task = raw["scenario"]["behavior"]["task"]
+        typed = any(
+            isinstance(node, dict) and node.get("kind") == "action" and node["action"].get("type") == "pick"
+            for node in task.values()
+        )
+        atoms, mode, nodecount = lower_typed(raw) if typed else lower_legacy(raw)
     if not atoms:
         raise ValueError("An evaluation must declare at least one atomic task")
     ids = []
