@@ -235,6 +235,7 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
                     physics_hz=cfg.get("physics_hz", 60),
                     fps=cfg.get("video_fps", 15),
                     capture_hz=cfg.get("capture_hz", 30),
+                    max_capture_gap_ticks=cfg.get("video_max_capture_gap_ticks"),
                 )
         summary = publish(output, manifest)
         if cfg.get("export_video", True):

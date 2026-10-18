@@ -19,7 +19,7 @@ from .artifacts import sha256
 from .artifacts import write_json as atomic_json
 
 
-def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture_hz=30):
+def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture_hz=30, max_capture_gap_ticks=None):
     run, scoring, output = map(Path, (run, scoring, output))
     result = json.loads((run / "run-result.json").read_text())
     final = json.loads((scoring / "scoring-final.json").read_text())
@@ -40,7 +40,10 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
     if any(t[0] != first or t[-1] != last for t in ticks.values()):
         raise ValueError("Different camera capture windows")
     gaps = {c: max((b - a for a, b in pairwise(t)), default=0) for c, t in ticks.items()}
-    if max(gaps.values()) > math.ceil(physics_hz / capture_hz):
+    gap_limit = math.ceil(physics_hz / capture_hz) if max_capture_gap_ticks is None else max_capture_gap_ticks
+    if type(gap_limit) is not int or gap_limit < 1:
+        raise ValueError("max_capture_gap_ticks must be a positive integer")
+    if max(gaps.values()) > gap_limit:
         raise ValueError("RGB capture exceeds configured source gap")
     if (
         first > math.ceil(physics_hz / capture_hz)
@@ -218,6 +221,7 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
         last_tick=last,
         capture_count={c: len(t) for c, t in ticks.items()},
         max_capture_gap_ticks=gaps,
+        allowed_capture_gap_ticks=gap_limit,
         playback_speed=1.0,
         decoded_without_errors=True,
         scoring_report=str(scoring / "scoring-final.json"),
