@@ -1,0 +1,14 @@
+repository_root: ${REPOS_ROOT}/robot-policy-lab
+repository_commit: ${RPL_COMMIT}
+model_endpoint: 127.0.0.1:50215
+output_directory: ${MODEL_AUDIT_ROOT}
+urdf: ${ASSET_ROOT}/robots/G2/g2_crsb_op3_e/assets/urdf/g2_crsB_op3_e.urdf
+ik_config_directory: ${ASSET_ROOT}/robots/G2/g2_crsb_op3_e/configs
+inference_yaml: ${CHECKPOINT_ROOT}/inference.yaml
+execution_yaml: ${REPOS_ROOT}/robot-policy-lab/configs/inference/move-box-20261013-v32.yaml
+host: 127.0.0.1
+port: 9025
+model_name: pi05-move-box-step25000-real
+urdf_sha256: 9a34473e0349e6cbab611b25c9b7983a8510b526060f7c451268ef9d1b93f855
+inference_yaml_sha256: 2b212a8c94e729d078cbff822f643c04d94711379cd8ae69bb686b51f45ba61c
+execution_yaml_sha256: 7290561291709f7420d66fe4ca7fcdc4a1c23d4660e679b274e78524719d2514

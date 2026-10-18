@@ -1,0 +1,316 @@
+"""Audited multi-camera video of the actual model-controlled execution window."""
+
+# Chinese UI captions intentionally use Chinese punctuation.
+# ruff: noqa: RUF001
+
+import bisect
+import hashlib
+import json
+import math
+import subprocess
+from itertools import pairwise
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from .artifacts import sha256
+from .artifacts import write_json as atomic_json
+from .video_sampling import capture_gap_audit
+
+
+def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture_hz=30, max_capture_gap_s=0.25):
+    run, scoring, output = map(Path, (run, scoring, output))
+    result = json.loads((run / "run-result.json").read_text())
+    final = json.loads((scoring / "scoring-final.json").read_text())
+    points = [json.loads(line) for line in (scoring / "scoring-timeline.jsonl").read_text().splitlines()]
+    times = [p["sim_time_s"] for p in points]
+    if not times or any(b < a for a, b in pairwise(times)):
+        raise ValueError("Missing or unordered scoring timeline")
+    records = [json.loads(line) for line in (run / "rgb-timestamps.jsonl").read_text().splitlines()]
+    cameras = tuple(cameras or dict.fromkeys(r["camera"] for r in records))
+    if not cameras:
+        raise ValueError("No configured camera captures; disable video or configure cameras")
+    streams = {c: sorted((r for r in records if r["camera"] == c), key=lambda r: r["tick"]) for c in cameras}
+    ticks = {c: [r["tick"] for r in rows] for c, rows in streams.items()}
+    if any(not t or len(t) != len(set(t)) for t in ticks.values()):
+        raise ValueError("Missing or duplicated RGB timestamps")
+    first = min(t[0] for t in ticks.values())
+    last = max(t[-1] for t in ticks.values())
+    if any(t[0] != first or t[-1] != last for t in ticks.values()):
+        raise ValueError("Different camera capture windows")
+    sampling = capture_gap_audit(ticks, physics_hz=physics_hz, capture_hz=capture_hz, max_gap_s=max_capture_gap_s)
+    gaps = sampling["max_capture_gap_ticks"]
+    if (
+        first > math.ceil(physics_hz / capture_hz)
+        or abs(last / physics_hz - result["sim_duration_s"]) > math.ceil(physics_hz / capture_hz) / physics_hz + 1e-6
+    ):
+        raise ValueError("Video does not cover the actual execution window")
+    count = math.ceil((last - first + 1) / physics_hz * fps)
+    batchpath = scoring / "batch-summary-after-episode.json"
+    batch = json.loads(batchpath.read_text()) if batchpath.exists() else {}
+    atom_ids = tuple(final["actions"])
+    hud_rows = math.ceil(len(atom_ids) / 2)
+    columns = min(3, len(cameras))
+    camera_rows = math.ceil(len(cameras) / columns)
+    hud_y = 125 + 400 * camera_rows
+    height = hud_y + hud_rows * 62 + 130
+    height += height % 2
+    output.parent.mkdir(parents=True, exist_ok=True)
+    raw = output.with_name(output.stem + ".raw.mp4")
+    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), fps, (1920, height))
+    if not writer.isOpened():
+        raise RuntimeError("Cannot create video")
+    fontpath = next(
+        (
+            p
+            for p in (
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            )
+            if Path(p).is_file()
+        ),
+        None,
+    )
+    if fontpath is None:
+        raise RuntimeError("Install a TrueType font for video captions")
+    font = ImageFont.truetype(fontpath, 26)
+    small = ImageFont.truetype(fontpath, 22)
+    states = {"pending": "进行中", "completed": "达标", "failed": "未达标", "unknown": "证据不足"}
+    cache = {}
+    try:
+        for i in range(count):
+            tick = last if i == count - 1 else first + i * physics_hz / fps
+            t = tick / physics_hz
+            index = bisect.bisect_right(times, t) - 1
+            point = final if i == count - 1 else points[index] if index >= 0 else {}
+            canvas = Image.new("RGB", (1920, height), "#101826")
+            draw = ImageDraw.Draw(canvas)
+            mode = "FSR轨迹假推理" if result.get("evaluation_mode") == "fsr_mock_inference" else "模型在线评测"
+            draw.text((20, 12), f"{result['sample_id']}   仿真 {t:.2f} s   {mode}", font=font, fill="white")
+            draw.text(
+                (20, 52), "Mission Evaluation · YAML原子任务 / 完成结果锁存 / 真实观测视频", font=small, fill="#a8d8ff"
+            )
+            for j, c in enumerate(cameras):
+                k = max(0, bisect.bisect_right(ticks[c], tick) - 1)
+                path = streams[c][k]["path"]
+                if cache.get(c, (None, None))[0] != path:
+                    actual = Path(path) if Path(path).exists() else run / "rgb" / c / Path(path).name
+                    with Image.open(actual) as image:
+                        cache[c] = (path, ImageOps.pad(image.convert("RGB"), (1920 // columns, 400), color="#101826"))
+                canvas.paste(cache[c][1], ((j % columns) * (1920 // columns), 100 + (j // columns) * 400))
+                draw.text(
+                    ((j % columns) * (1920 // columns) + 12, 105 + (j // columns) * 400), c, font=small, fill="#ffcf75"
+                )
+                age_ticks = tick - ticks[c][k]
+                if age_ticks + 1e-9 >= physics_hz / capture_hz:
+                    draw.text(
+                        ((j % columns) * (1920 // columns) + 12, 135 + (j // columns) * 400),
+                        f"采样缺帧，保持上一画面 {age_ticks / physics_hz:.2f} s",
+                        font=small,
+                        fill="#ffcf75",
+                    )
+            for j, key in enumerate(atom_ids):
+                a = point.get("actions", {}).get(key, {})
+                score = "待定" if a.get("score") is None else f"{a['score']:.0f}"
+                color = (
+                    "#83d9b5"
+                    if a.get("status") == "completed"
+                    else "#ffc68c"
+                    if a.get("status") == "failed"
+                    else "#a8c9ef"
+                )
+                x = 20 + (j % 2) * 960
+                y = hud_y + (j // 2) * 62
+                draw.text(
+                    (x, y),
+                    a.get("label", key) + ": " + states.get(a.get("status"), "等待证据") + "   " + score + " 分",
+                    font=font,
+                    fill=color,
+                )
+                if a.get("kind") == "place":
+                    m = a.get("metrics", {})
+                    v = m.get("position", {}).get("value")
+                    err = "—" if v is None else f"{v * 100:.2f} cm"
+                    draw.text(
+                        (x, y + 31),
+                        "位置误差 "
+                        + err
+                        + "；"
+                        + ("已松爪" if m.get("released", {}).get("passed") is True else "未确认松爪"),
+                        font=small,
+                        fill="white",
+                    )
+                elif a.get("kind") == "navigation":
+                    m = a.get("metrics", {})
+                    distance, yaw = m.get("distance_m"), m.get("yaw_error_rad")
+                    text = "位置误差 —" if distance is None else f"位置误差 {distance * 100:.2f} cm"
+                    text += "；朝向误差 —" if yaw is None else f"；朝向误差 {math.degrees(yaw):.2f}°"
+                    draw.text((x, y + 31), text, font=small, fill="white")
+            if i == count - 1:
+                score = final["total_score"]
+                label = "未知" if score is None else f"{score:.2f}"
+                status = (
+                    "证据不足"
+                    if final["success"] is None
+                    else "仿真超时失败"
+                    if final.get("time_limit_exceeded")
+                    else "成功"
+                    if final["success"]
+                    else "未成功"
+                )
+                text = f"本条已结束 · 最终平均分 {label} · {status}"
+            else:
+                value = point.get("provisional_score")
+                label = "待定" if value is None else f"{value:.2f}"
+                text = f"过程得分 {label}（非最终）；成功率在完整评完这一条后更新。"
+            if i == count - 1 and batch:
+                rate = batch.get("success_rate")
+                rate_label = "未知" if rate is None else f"{rate * 100:.1f}%"
+                text += f"  ·  批次 {batch['completed_count']}/{batch['planned_count']}  ·  总成功率 {rate_label}"
+            draw.text((20, height - 101), text, font=font, fill="white")
+            draw.text(
+                (20, height - 49),
+                "每个原子任务按 YAML 指标评分；本条总分为原子分的平均，全部达标才成功；单条最多300秒仿真。",
+                font=small,
+                fill="#adbed2",
+            )
+            writer.write(cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR))
+    finally:
+        writer.release()
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(raw),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(output), "-f", "null", "-"], check=True, stdout=subprocess.DEVNULL
+    )
+    probe = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=nb_frames,duration,codec_name",
+                "-of",
+                "json",
+                str(output),
+            ]
+        )
+    )["streams"][0]
+    if int(probe["nb_frames"]) != count or abs(float(probe["duration"]) - count / fps) > 1 / fps:
+        raise ValueError("Encoded video frame or duration mismatch")
+    raw.unlink()
+    audit = dict(
+        output=str(output),
+        sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
+        frames=count,
+        fps=fps,
+        simulation_duration_s=result["sim_duration_s"],
+        encoded_duration_s=float(probe["duration"]),
+        first_tick=first,
+        last_tick=last,
+        capture_count={c: len(t) for c, t in ticks.items()},
+        max_capture_gap_ticks=gaps,
+        sampling=sampling,
+        playback_speed=1.0,
+        decoded_without_errors=True,
+        scoring_report=str(scoring / "scoring-final.json"),
+        total_score=final["total_score"],
+        success=final["success"],
+        contract=final["scoring_contract"],
+    )
+    atomic_json(output.with_suffix(".json"), audit)
+    return audit
+
+
+def combine(output, videos):
+    output = Path(output)
+    listing = output / "concat.txt"
+    if not videos:
+        raise ValueError("No episode videos")
+    listing.write_text("".join("file '" + str(v.resolve()).replace("'", "'\\''") + "'\n" for v in videos))
+    target = output / "all-episodes.mp4"
+    formats = []
+    for video in videos:
+        info = json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height,r_frame_rate",
+                    "-of",
+                    "json",
+                    str(video),
+                ]
+            )
+        )["streams"][0]
+        formats.append((info["width"], info["height"], info["r_frame_rate"]))
+    encoding = (
+        ["-c", "copy"]
+        if len(set(formats)) == 1
+        else [
+            "-vf",
+            f"scale=1920:{max(f[1] for f in formats)}:force_original_aspect_ratio=decrease,"
+            f"pad=1920:{max(f[1] for f in formats)}:(ow-iw)/2:(oh-ih)/2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(listing),
+            *encoding,
+            "-movflags",
+            "+faststart",
+            str(target),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(target), "-f", "null", "-"], check=True, stdout=subprocess.DEVNULL
+    )
+    atomic_json(
+        output / "video-delivery.json",
+        dict(
+            combined=str(target), sha256=sha256(target), episodes=[str(v) for v in videos], decoded_without_errors=True
+        ),
+    )
+    return target

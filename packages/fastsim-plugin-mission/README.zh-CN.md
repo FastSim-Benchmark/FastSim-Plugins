@@ -1,9 +1,86 @@
 # FastSim Mission
 
+## 从 OSS 生产场景运行模型评测
+
+云端资产配置、发布清单、凭据、任务拆解、真实模型接口、预检、在线展示、Record 和结果目录见
+[OSS 模型评测使用说明](docs/oss-model-evaluation.zh-CN.md)。
+示例位于 [OSS 批次配置](examples/cloud/oss-assets.batch.example.yaml) 和
+[RPL G2 模型部署配置](examples/cloud/rpl-g2-model-deployment.example.yaml)。
+模型宿主的版本能力必须单独核验；该部署示例的冻结推理不适用于 stock Model 0.2.9。
+
 导航 yaw 请求使用物理路径检查中已有的 `1e-6` SI 数值精度规则。在此规则内的实测
 起点保持原值，只调整为包含它而必需的请求区间端点；更大的起点越界在规划前拒绝。
 区间相对实测原始 yaw 映射，避免整圈边界处的大数相消。物理目录限位、后续路径校验
 及任务验收规则不变。
+
+## 上游 YAML 直接接入动作评测
+
+手动配置动作图评测时，在原有 `scenario.behavior.task` Action 图与 `plugins.model` 推理配置之外，增加 `scenario.evaluation: {schema: mission-evaluation/2, metrics: {}}`，并在 `plugins` 下增加只读 `mission_evaluation` 实例。配置、对象绑定规则和产物路径见[动作评测说明](docs/action-evaluation.zh-CN.md)。`plugins.mission` 是控制型实例，模型运行时不在其 `config` 下嵌入 `action_evaluation`。
+
+### 从任务 YAML 接入模型评测
+
+若原任务 YAML 启用了控制型 `plugins.mission`，模型评测时移除该执行实例，
+接入 `plugins.model` 并设置 `control.precedence: [model]`。
+保留测试集定义的场景、起点、物体布局和完整 Action 图，加入只读评测字段。
+完整环境要求、模型接口配置、YAML 合并示例、启动命令、产物读取和常见问题见
+[OSS 模型评测使用说明](docs/oss-model-evaluation.zh-CN.md)。自动批次模式会保存完整源 YAML，并将其解析为语义评测目标；模型运行副本不执行或加载专家动作图。
+
+## 基于物体运动与相对位姿的抓取评测
+
+Mission 的阶段评测可将抓取作为一种状态观察（`kind: grasp_motion`），并把它作为某个任务阶段的完成条件。该判定只读取在线物理状态快照中的目标物体根位姿和夹爪链接位姿；不读取控制器完成状态、不要求物理 attachment，也不使用速度或未来轨迹。模型推理、任务控制与评分彼此独立，评测器不会向机器人发送控制命令。
+
+### 判定步骤
+
+1. **记录初始位置。** 第一次同时取得有效物体根位姿和夹爪链接位姿时，保存物体根位置作为基准。位置采用世界坐标，单位为米。
+2. **检测物体移动。** 每个新仿真 tick 计算物体根位置与初始位置的三维欧氏距离。距离达到 `motion_position_threshold_m` 时进入过渡阶段，并记录触发时刻。默认阈值为 `0.005 m`（5 mm）。这里只检查位置变化；物体原地旋转不触发抓取判定。
+3. **等待过渡时间。** 从触发时刻起等待 `tau_s`。等待期间不采集相对位姿基准，也不检查夹爪与物体的相对位姿。默认 `tau_s` 为 `1.0 s`。这允许物体先被推动，再由夹爪跟上并稳定夹持。
+4. **建立夹爪坐标系下的位姿基准。** 过渡时间结束的当前快照定义为 `t0`。将物体根位姿变换到所配置夹爪链接的坐标系，保存相对平移和相对旋转作为参考。夹爪和物体可共同平移或旋转；检测比较的是相对位姿，而不是世界坐标中的朝向或两者间距离的单一标量。
+5. **持续检测稳定性。** 从 `t0` 起，每个新 tick 都计算当前相对位姿与 `t0` 参考位姿的差。只要相对平移误差大于 `position_tolerance_m`，或最短角距离大于 `rotation_tolerance_deg`，立即判为失败。若两项误差在连续 `stability_duration_s` 内始终不超过阈值，则判为通过。夹爪与物体的相对旋转允许变化，但变化量必须在角度阈值内。
+
+默认配置为：移动触发 `5 mm`、过渡时间 `1 s`、稳定观察时长 `0.75 s`、相对平移容差 `1 mm`、相对旋转容差 `1°`。实验可在 YAML 中覆盖这些值；例如当前抓盘配置将稳定观察时长设为 `1.5 s`。`max_gap_s`（默认 `0.25 s`）限制相邻物理样本之间的最大仿真时间间隔，避免样本缺失时把未观察到的时间误算为持续稳定。
+
+### YAML 配置
+
+在 `plugins.mission_evaluation.config.stage_recognition`（在线评测）或离线评测配置的 `stage_recognition` 下声明观察器，并在阶段的 `finish` 中引用其名称：
+
+```yaml
+stage_recognition:
+  poll_s: 0.0166666667
+  max_gap_s: 0.25
+  observations:
+    plate_grasped:
+      kind: grasp_motion
+      object_entity_id: objects.plate
+      gripper_entity_id: robots.g2
+      gripper_link: right_gripper_center
+      motion_position_threshold_m: 0.005
+      tau_s: 1.0
+      stability_duration_s: 1.5
+      position_tolerance_m: 0.001
+      rotation_tolerance_deg: 1.0
+      max_gap_s: 0.25
+  stages:
+    pick_plate:
+      finish: [plate_grasped]
+      hold_s: 0
+```
+
+`object_entity_id` 和 `gripper_entity_id` 必须对应场景目录中的实体 ID。`gripper_link` 必须能在夹爪实体的链接目录中唯一解析到 authored link 名称或 link ID；也可以改用 `gripper_link_id` 直接指定 ID。两者必须且只能填写一个。夹爪姿态读取的是该链接在世界坐标系中的位姿，物体姿态读取实体根位姿。
+
+可配置字段如下：
+
+| 字段 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `motion_position_threshold_m` | `0.005` | 物体根位置相对初始位置的三维位移触发阈值，单位 m |
+| `tau_s` | `1.0` | 运动触发后、设置相对位姿参考前的过渡时间，单位 s |
+| `stability_duration_s` | `0.75` | 相对位姿需连续满足容差的时间，单位 s |
+| `position_tolerance_m` | `0.001` | 相对平移相对于 `t0` 参考值的最大误差，单位 m |
+| `rotation_tolerance_deg` | `1.0` | 相对旋转相对于 `t0` 参考值的最大角误差，单位度 |
+| `max_gap_s` | `0.25` | 检测器相邻样本允许的最大仿真时间间隔，单位 s |
+
+所有判定都以仿真时间和新物理 tick 为准；重复的同 tick 快照不会推进计时。样本间隔超过 `max_gap_s` 会失败。过渡或稳定性检测期间缺少物体/夹爪位姿、出现非有限位姿或无效四元数也会失败；等待物体移动时若位姿暂时不可用，则检测器继续等待有效样本。通过或失败后检测器进入终态，不再改变结果。
+
+该观察器输出布尔完成状态和误差证据（触发位移、触发时刻、`t0`、最大相对平移/旋转误差及已检测时长）。被引用为阶段完成条件时，只有检测器通过才会将阶段完成。检测器进入 `failed` 后，该观察值保持未通过；`StageTracker` 不会仅凭此观察值自动把阶段改成失败或生成 0 分。因此，使用有截止时间的在线任务评分时，调用方还需在截止时将仍未完成的抓取阶段记为失败。观察器本身不定义任务的数值计分；分数由现有任务评分配置或调用方的成功/失败映射决定。视频 HUD 仅展示同一检测状态，不参与判定。
 
 ## 导航投影预算
 
@@ -28,7 +105,7 @@ plugins:
 
 ## 求解器版本契约
 
-Mission 0.1.23 要求以下已安装 distribution 最低版本（`>=`）：
+Mission 0.1.24 要求以下已安装 distribution 最低版本（`>=`）：
 
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
@@ -48,7 +125,7 @@ Captured Lula 同时检查原生宿主和运动学 Provider。这是 distributio
 
 `navigation`、`kinematics`、`wholebody`、`wholebody-gpu`、`curobo` extras
 同时使用 `>=` 声明求解器最低版本。只安装需要的 extra，例如
-`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.23'`。
+`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.24'`。
 cuRobo 项目 fork 和 Isaac Sim 仍按各自安装流程配置；Mission 不自动安装 Isaac Sim。
 cuRobo 开发版本来自项目 fork 的 Git 历史，可能需要本地构建。
 
@@ -1005,3 +1082,15 @@ python -m build
 导航时间参数化先预留末端保持所需的帧数。仅在采样帧预算不足时，Mission 才会
 按最大指令频率的有界整数分频重新计算解析轨迹时间律。几何路径、扫掠步长、速度、
 加速度、加加速度、时长和控制帧数限制仍然生效；时长或其他规划失败不会放宽约束重试。
+
+## 在线原子任务和批次评测（0.1.26）
+
+任务数量、指标、相机通道和批次输入由YAML配置。已有 `mission_evaluation` 实例支持原子完成锁存、
+控制器失败保留已完成得分、逐原子/整条的实时均分与成功率、相机页面、JSON/CSV、结果图片与完整视频。
+实现均位于 `fastsim_plugin_mission.evaluation`，不需要独立评测包。
+
+安装 `fastsim-plugin-mission[evaluation-video,evaluation-dashboard]` 后运行
+`fastsim-mission-evaluate run evaluation-batch.yaml`，自动启动 `http://127.0.0.1:8766/` 实时画面。
+每条结束都自动保存与实时页同模板的 `dashboard.png` 和内嵌数据的 `dashboard.html`，
+批次根目录还保存最终结果图和离线页面；结束后网页服务继续保留。
+完整配置、数据路径、判定规则和产物说明见[在线原子评测文档](docs/atomic-online-evaluation.zh-CN.md)。

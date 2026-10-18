@@ -1,0 +1,54 @@
+schema: fastsim-evaluation-batch/1
+evaluation_mode: model_inference
+output_directory: /mnt/evaluation/results/run-001
+results_root: /mnt/evaluation/results
+asset_source:
+  root_uri: s3://YOUR_BUCKET/benchmark-assets/data/
+  cache_directory: /mnt/evaluation/cache
+  connection:
+    endpoint_url: https://s3.cn-north-1.jdcloud-oss.com
+    region_name: cn-north-1
+  require_sha256: true
+  # Recommended for a large library. Omit manifest for directory discovery.
+  manifest:
+    uri: s3://YOUR_BUCKET/benchmark-assets/data/releases/RELEASE/assets.json
+    sha256: REPLACE_WITH_64_CHARACTER_SHA256
+  registry_indexes:
+    - path: components/index.yaml
+      sha256: REPLACE_WITH_64_CHARACTER_SHA256
+model_deployment:
+  uri: s3://YOUR_BUCKET/models/MODEL_RELEASE/evaluation-deployment.yaml
+  sha256: REPLACE_WITH_64_CHARACTER_SHA256
+record_plugin:
+  use: plugin://fastsim/record
+  config:
+    appearance: 'off'
+    integrity: structural
+    output: {name: auto}
+    streams:
+      lifecycle: true
+      events: true
+      control: true
+      observations: {mode: none, include: {}}
+      render_state: {enabled: true, rate_hz: 30}
+      cameras: {}
+capture_hz: 10
+physics_hz: 60
+video_fps: 10
+export_video: true
+wall_timeout_s: 5400
+scoring:
+  decomposition: semantic_tasks
+  grasp_overrides: {position_tolerance_m: 0.003}
+dashboard:
+  enabled: true
+  port: 8766
+  export_image: true
+  browser_sandbox: false
+episodes:
+  - id: sample-001
+    task_family: YOUR_TASK_FAMILY
+    source_yaml:
+      uri: s3://YOUR_BUCKET/production/RELEASE/run.yaml
+      sha256: REPLACE_WITH_64_CHARACTER_SHA256
+    duration_s: 300

@@ -1,0 +1,30 @@
+schema: fastsim-evaluation-batch/1
+project: ./fastsim-project.yaml
+output_directory: ./evaluation-results
+display:
+  title: My model · online atomic evaluation
+cameras:
+  front: sensors.front.camera.rgb
+  wrist: sensors.wrist.camera.rgb
+physics_hz: 60
+capture_hz: 30
+video_fps: 15
+export_video: true
+dashboard:
+  enabled: true
+  port: 8766
+  export_image: true
+wall_timeout_s: 1800
+scoring:
+  grasp_overrides:
+    position_tolerance_m: 0.003
+episodes:
+  # Per-episode simulation deadline is min(duration_s, 300 seconds).
+  - id: sample-001
+    run_yaml: ./runs/model-001.yaml
+    source_yaml: ./atomic-tasks.example.yaml
+    duration_s: 40
+  - id: sample-002
+    run_yaml: ./runs/model-002.yaml
+    source_yaml: ./atomic-tasks.example.yaml
+    duration_s: 40

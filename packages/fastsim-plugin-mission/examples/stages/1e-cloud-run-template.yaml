@@ -1,0 +1,483 @@
+# Cloud handoff template for the PDF-pinned FastSim Core and Plugins 0.1.24/0.2.10.
+# Grasp assist is disabled: score a model's actual physical interaction.
+# Set blueprint.artifact_directory to an absolute persistent cloud path and use
+# the cloud project registry/model-service binding before running.
+schema: fastsim/2
+backend: isaaclab
+runtime:
+  launch_profile: visible
+  physics_hz: 60
+  control_hz: 60
+  physics_activation:
+    mode: proximity
+    radius_m: 3.0
+    update_hz: 5
+    hysteresis_m: 0.75
+  seed: 5
+  sensor_hz:
+    sensors.camera.camera.rgb: 15
+    sensors.camera_wide.camera.rgb: 15
+    sensors.camera_coffee.camera.rgb: 15
+name: type-1e-g2-coffee-model-online-evaluation
+scenario:
+  scene:
+    environment:
+      use: scene://svn/scene015-widened-kitchen-exit-no-coffee-shelf-no-kitchen-door
+      pose:
+        xyz_m:
+        - 0.0
+        - 0.0
+        - 0.0
+        quat_xyzw:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+      scale:
+      - 1.2
+      - 1.2
+      - 1.2
+    articulations:
+      coffee_machine:
+        use: articulation://svn/coffeemachine003-open-tray
+        pose:
+          xyz_m:
+          - 0.63285
+          - 3.14843
+          - 1.37485
+          quat_xyzw:
+          - 0.5
+          - 0.5
+          - 0.5
+          - 0.5
+        scale:
+        - 1.5
+        - 1.5
+        - 1.5
+    objects:
+      mug:
+        use: object://svn/omni6dpose-mug-000-curobo-ready
+        pose:
+          xyz_m:
+          - 6.554862
+          - 4.655927
+          - 1.0021
+          quat_xyzw:
+          - 0.0
+          - 0.0
+          - 0.0
+          - 1.0
+        scale:
+        - 1.0
+        - 1.0
+        - 1.0
+    robots:
+      g2:
+        use: robot://type-1e/g2-crsb-swiftpicker
+        pose:
+          xyz_m:
+          - 6.554862
+          - 5.51
+          - 0.0
+          quat_xyzw:
+          - 0.0
+          - 0.0
+          - -0.7071067811865476
+          - 0.7071067811865476
+    sensors:
+      camera:
+        use: sensor://type-1e/debug-rgb-camera
+        pose:
+          xyz_m:
+          - 6.55
+          - 5.3
+          - 2.85
+          quat_xyzw:
+          - 0.0
+          - 0.05784729768427579
+          - 0.9983254430047482
+          - 0.0
+      camera_wide:
+        use: sensor://type-1e/debug-rgb-camera-wide
+        pose:
+          xyz_m:
+          - 3.6
+          - 4.9
+          - 2.85
+          quat_xyzw:
+          - 0.0
+          - 0.0
+          - 1.0
+          - 0.0
+      camera_coffee:
+        use: sensor://type-1e/debug-rgb-camera-coffee
+        pose:
+          xyz_m:
+          - 0.75
+          - 4.55
+          - 2.5
+          quat_xyzw:
+          - 0.03496845395683058
+          - 0.3236881733565009
+          - 0.9454416130346106
+          - -0.011972050764781637
+  behavior:
+    task:
+      schema: mission-blueprint/3
+      name: 1e-model-stage-observer
+      entry: wait_pick
+      limits:
+        timeout_s: 3600
+        max_parallel: 1
+        max_activations: 16
+      wait_pick:
+        kind: evaluation
+        metric_id: stage_pick_mug_completed
+        mode: await
+        timeout_s: 3600
+        next:
+          success:
+          - wait_navigation
+      wait_navigation:
+        kind: evaluation
+        metric_id: stage_carry_to_machine_completed
+        mode: await
+        timeout_s: 3600
+        next:
+          success:
+          - wait_placement
+      wait_placement:
+        kind: evaluation
+        metric_id: stage_place_on_tray_completed
+        mode: await
+        timeout_s: 3600
+        next:
+          success:
+          - wait_button_press
+      wait_button_press:
+        kind: evaluation
+        metric_id: stage_approach_button_completed
+        mode: await
+        timeout_s: 3600
+        next:
+          success:
+          - wait_button_rebound
+      wait_button_rebound:
+        kind: evaluation
+        metric_id: stage_press_button_completed
+        mode: await
+        timeout_s: 3600
+        next:
+          success:
+          - done
+      done:
+        kind: success
+  evaluation:
+    schema: mission-evaluation/2
+    metrics:
+      mug_released:
+        kind: attachment
+        entity_id: objects.mug
+        parent_entity_id: robots.g2
+        target: false
+      button_position:
+        kind: joint_error
+        entity_id: articulations.coffee_machine
+        joint_id: CoffeeMachine003_Button03_PrismaticJoint
+        target: 0
+        tolerance: 0
+        unit: m
+control:
+  default_robot: g2
+  precedence:
+  - model
+plugins:
+  model:
+    use: plugin://fastsim/model@0.2.10
+    bindings:
+      robot: g2
+    session:
+      heartbeat:
+        timeout_s: 60.0
+      lease:
+        timeout_s: 600.0
+      freshness:
+        max_observation_age_sim_s: 0.25
+    config:
+      policy:
+        api_version: fastsim-model-adapter/1
+        capability_digest: sha256:45e7afb14c9770b6c6427cc80309fb6b7699abc703196b0a37378a660c03f8ce
+        config:
+          instruction: Complete the coffee-machine 1e task with G2.
+          required_channels:
+          - robot.joint_position.joint_mobile_forward
+          - robot.joint_position.joint_mobile_side
+          - robot.joint_position.joint_mobile_yaw
+          - robot.joint_position.idx61_arm_r_joint1
+          - robot.joint_position.idx62_arm_r_joint2
+          - robot.joint_position.idx63_arm_r_joint3
+          - robot.joint_position.idx64_arm_r_joint4
+          - robot.joint_position.idx65_arm_r_joint5
+          - robot.joint_position.idx66_arm_r_joint6
+          - robot.joint_position.idx67_arm_r_joint7
+          - robot.joint_position.idx71_gripper_r_inner_joint1
+          targets:
+            base:
+              binding_role: robot
+              command_space_id: joint.position@1
+              controller_id: joint.passthrough@1
+              resource_group: mobile_base
+              space: joint.position
+            right:
+              binding_role: robot
+              command_space_id: joint.position@1
+              controller_id: joint.passthrough@1
+              resource_group: right_curobo
+              space: joint.position
+        distribution: fastsim-plugin-model
+        distribution_version: 0.2.10
+        entry_point_group: fastsim.model_adapters
+        entry_point_name: model-adapter://fastsim/g2-sdk
+        entry_point_value: fastsim_plugin_model.g2_sdk_adapter:adapter_factory
+        identity: model-adapter://fastsim/g2-sdk
+        manifest_sha256: 4ea4d24235dc94103808bb6177842c9092fc1eab8a0d817a443344e36a9193b8
+        schema: fastsim-config-component-lock/1
+        variant: '*'
+        version: 0.1.0
+      transport:
+        api_version: fastsim-model-transport/1
+        capability_digest: sha256:704492c6f8d76dd15d03c9ec3cdd004240b34efa9df4f992bb39f8c616e1855c
+        config:
+          endpoint: http://127.0.0.1:9000
+        distribution: fastsim-model-bridge
+        distribution_version: 0.1.0
+        entry_point_group: fastsim.model_transports
+        entry_point_name: model-transport://fastsim/sdk-websocket
+        entry_point_value: fastsim_model_bridge.transport:transport_factory
+        identity: model-transport://fastsim/sdk-websocket
+        manifest_sha256: 8bd00026a31df3e00f31fe89fd6ac8bc40a16fcca226e0de66e5611ad7d9fbab
+        schema: fastsim-config-component-lock/1
+        variant: '*'
+        version: 0.1.0
+      observations:
+        mode: explicit
+        channels:
+          joint_0: robot.joint_position.joint_mobile_forward
+          joint_1: robot.joint_position.joint_mobile_side
+          joint_2: robot.joint_position.joint_mobile_yaw
+          joint_3: robot.joint_position.idx61_arm_r_joint1
+          joint_4: robot.joint_position.idx62_arm_r_joint2
+          joint_5: robot.joint_position.idx63_arm_r_joint3
+          joint_6: robot.joint_position.idx64_arm_r_joint4
+          joint_7: robot.joint_position.idx65_arm_r_joint5
+          joint_8: robot.joint_position.idx66_arm_r_joint6
+          joint_9: robot.joint_position.idx67_arm_r_joint7
+          joint_10: robot.joint_position.idx71_gripper_r_inner_joint1
+      scheduling:
+        mode: sequential
+        horizon_frames: 40
+        max_requests: null
+        inference_timeout_s: 20.0
+        observation_timeout_s: 30.0
+        execution_timeout_s: null
+        poll_interval_s: 0.001
+        trigger_after_applied_frames: 20
+  mission_evaluation:
+    use: plugin://fastsim/mission-evaluation@0.1.24
+    bindings:
+      g2: g2
+    config:
+      stage_recognition:
+        poll_s: 0.016666666666666666
+        max_gap_s: 0.25
+        observations:
+          mug_lifted:
+            kind: height_gain
+            entity_id: objects.mug
+            threshold_m: 0.01
+          mug_at_machine:
+            kind: relative_region
+            entity_id: objects.mug
+            reference_entity_id: articulations.coffee_machine
+            bounds:
+            - -0.05
+            - -0.6
+            - -0.5
+            - 0.85
+            - 0.3
+            - 0.5
+          mug_at_tray:
+            kind: relative_region
+            entity_id: objects.mug
+            reference_entity_id: articulations.coffee_machine
+            bounds:
+            - 0.108
+            - -0.305
+            - -0.097
+            - 0.348
+            - -0.185
+            - 0.143
+          button_started:
+            kind: joint_displacement
+            metric: button_position
+            threshold_m: 0.0002
+          button_rebounding:
+            kind: joint_rebound
+            metric: button_position
+            threshold_m: 5.0e-05
+        stages:
+          pick_mug:
+            finish:
+            - mug_lifted
+            hold_s: 0
+          carry_to_machine:
+            after:
+            - pick_mug
+            finish:
+            - mug_at_machine
+            hold_s: 0
+          place_on_tray:
+            after:
+            - carry_to_machine
+            finish:
+            - mug_released
+            - mug_at_tray
+            hold_s: 0
+          approach_button:
+            after:
+            - place_on_tray
+            finish:
+            - button_started
+            hold_s: 0
+          press_button:
+            after:
+            - approach_button
+            finish:
+            - button_rebounding
+            hold_s: 0
+        task_scoring:
+          pick:
+            height_tiers_m:
+            - - 0.03
+              - 100
+            - - 0.02
+              - 80
+            - - 0.01
+              - 60
+            end_horizontal_m: 0.1
+          navigation:
+            boundary: carry_to_machine
+          placement:
+            target_local_m:
+            - 0.22799125874147874
+            - -0.245471316277981
+            - 0.023151024648044194
+            distance_tiers_m:
+            - - 0.02
+              - 100
+            - - 0.04
+              - 80
+            - - 0.06
+              - 60
+            - - 0.08
+              - 40
+            - - 0.1
+              - 20
+          button:
+            start_boundary: approach_button
+            end_boundary: press_button
+      physical_grasp_assist:
+        enabled: false
+      blueprint:
+        control_enabled: false
+  record:
+    use: plugin://fastsim/record
+    config:
+      integrity: structural
+      output:
+        name: auto
+      streams:
+        lifecycle: true
+        events: true
+        control: true
+        observations:
+          mode: explicit
+          include:
+            mobile_forward:
+              channel: robot.joint_position.joint_mobile_forward
+              required: true
+              every_n_samples: 1
+            mobile_side:
+              channel: robot.joint_position.joint_mobile_side
+              required: true
+              every_n_samples: 1
+            mobile_yaw:
+              channel: robot.joint_position.joint_mobile_yaw
+              required: true
+              every_n_samples: 1
+            right_arm_1:
+              channel: robot.joint_position.idx61_arm_r_joint1
+              required: true
+              every_n_samples: 1
+            right_arm_2:
+              channel: robot.joint_position.idx62_arm_r_joint2
+              required: true
+              every_n_samples: 1
+            right_arm_3:
+              channel: robot.joint_position.idx63_arm_r_joint3
+              required: true
+              every_n_samples: 1
+            right_arm_4:
+              channel: robot.joint_position.idx64_arm_r_joint4
+              required: true
+              every_n_samples: 1
+            right_arm_5:
+              channel: robot.joint_position.idx65_arm_r_joint5
+              required: true
+              every_n_samples: 1
+            right_arm_6:
+              channel: robot.joint_position.idx66_arm_r_joint6
+              required: true
+              every_n_samples: 1
+            right_arm_7:
+              channel: robot.joint_position.idx67_arm_r_joint7
+              required: true
+              every_n_samples: 1
+            right_gripper:
+              channel: robot.joint_position.idx71_gripper_r_inner_joint1
+              required: true
+              every_n_samples: 1
+        cameras:
+          camera:
+            rgb: sensors.camera.camera.rgb
+            intrinsics: sensors.camera.camera.intrinsics
+            translation: sensors.camera.camera.extrinsics.translation
+            quaternion_xyzw: sensors.camera.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+            encoding: jpeg
+            quality: 90
+          camera_wide:
+            rgb: sensors.camera_wide.camera.rgb
+            intrinsics: sensors.camera_wide.camera.intrinsics
+            translation: sensors.camera_wide.camera.extrinsics.translation
+            quaternion_xyzw: sensors.camera_wide.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+            encoding: jpeg
+            quality: 90
+          camera_coffee:
+            rgb: sensors.camera_coffee.camera.rgb
+            intrinsics: sensors.camera_coffee.camera.intrinsics
+            translation: sensors.camera_coffee.camera.extrinsics.translation
+            quaternion_xyzw: sensors.camera_coffee.camera.extrinsics.quaternion_xyzw
+            required: true
+            every_n_samples: 1
+            encoding: jpeg
+            quality: 90
+        render_state:
+          enabled: true
+          rate_hz: 30
+        geometry:
+          enabled: true
+          rate_hz: 5

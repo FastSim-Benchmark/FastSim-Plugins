@@ -515,6 +515,36 @@ def test_scene_resync_notification_is_not_mistaken_for_valid_new_evidence() -> N
     assert scene.notices.close_count == 1
 
 
+def test_wait_retries_stale_reads_until_a_fresh_publication() -> None:
+    scene = NotifyingScene()
+    now_ns = [200_000_000]
+    port = SceneQueryEvaluationPort(program(), cast("SceneQueryService", scene), clock_ns=lambda: now_ns[0])
+
+    async def run() -> None:
+        initial = await port.evaluate("placement")
+        assert initial.evidence is not None
+        now_ns[0] = 500_000_000
+        waiter = asyncio.create_task(port.next_evidence(initial.evidence, 1.0))
+        await scene.notices.started.wait()
+        assert scene.reads == 2  # Initial metric and rejected stale initial wait read.
+        scene.notices.items.put_nowait(scene.advance(tick=11))
+        async with asyncio.timeout(1):
+            while scene.reads < 3:
+                await asyncio.sleep(0)
+        assert not waiter.done()  # First notification still exposed a stale snapshot.
+        next_delta = scene.advance(tick=12)
+        scene.dynamic = replace(scene.dynamic, captured_monotonic_ns=now_ns[0])
+        scene.notices.items.put_nowait(next_delta)
+        await waiter
+        fresh = await port.evaluate("placement")
+        assert fresh.validity == "valid"
+        assert fresh.evidence is not None and fresh.evidence.sim_tick == 12
+
+    asyncio.run(run())
+    assert scene.notices.get_count == 2
+    assert scene.notices.close_count == 1
+
+
 def test_wait_timeout_is_bounded_and_closes_subscription() -> None:
     scene = NotifyingScene()
     port = waiting_port(scene)

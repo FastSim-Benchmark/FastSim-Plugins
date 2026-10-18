@@ -58,6 +58,7 @@ def _project(tmp_path: Path, *, access=None, manifest_name="mission-evaluation.y
     write_config_file(settings / "project.yaml", {
         "schema": "fastsim-project/1", "installed_packages": False, "offline": True,
         "registries": [{"name": "fixture", "path": "catalog/index.yaml"}], "cache_dir": ".fastsim/cache",
+        "backend_capabilities": {"isaaclab": ["scene.command.attachment@1"]},
     })
     program = _program()
     program["metrics"]["placement"]["entity_id"] = "objects.cup"
@@ -164,3 +165,27 @@ def test_mission_checkpoint_default_does_not_mask_invalid_explicit_value(tmp_pat
     with pytest.raises(ConfigCompileError) as caught:
         load_project(path).compiler().compile_file(path)
     assert any("checkpoint.enabled" in item.path for item in caught.value.diagnostics)
+
+
+def test_grasp_assist_opt_in_requests_scene_command_without_robot_control(tmp_path):
+    config = {
+        "blueprint": {"control_enabled": False},
+        "physical_grasp_assist": {
+            "enabled": True,
+            "object_entity_id": "objects.mug",
+            "robot_entity_id": "robots.g2",
+            "gripper_link_name": "right_gripper_center",
+            "gripper_joint_name": "idx71_gripper_r_inner_joint1",
+            "grasp_radius_m": 0.085,
+            "closed_position_rad": -0.68,
+            "release_position_rad": -0.64,
+            "consecutive_samples": 3,
+        },
+    }
+    path, _ = _project(tmp_path, config=config)
+    compiled = load_project(path).compiler().compile_file(path)
+    plugin = thaw(compiled.execution_plan.plugins)["mission"]
+    assert plugin["role"] == "data_consumer"
+    assert plugin["access"]["control"] == {}
+    assert "scene.command" in plugin["access"]["services"]
+    assert "control" not in plugin["access"]["services"]
