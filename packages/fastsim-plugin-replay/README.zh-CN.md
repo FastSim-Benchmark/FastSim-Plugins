@@ -11,6 +11,11 @@
 
 离线 API 不会导入 FastSim、UniRoboSim、Isaac Lab、MuJoCo、PyBullet、NumPy 或渲染 SDK。
 
+`0.2.26` 保持历史录制的回放兼容性；如果新版源录制声明了
+`rates.physics_integration_contract_digest`，则强制要求目标使用相同契约。
+机器人渲染组件替换也不能绕过该校验，因此显式物理子步生成的录制不会被静默回放到
+积分语义不同的目标配置。
+
 `0.2.17` 将托管 Replay extra 对齐到 FastSim Core `>=0.1.0a21,<0.2`、Record `0.3.10` 和
 `fastsim-recording-format[images]==0.3.3`。它在 prepare 阶段严格校验 `fluid.emissions`，
 将批次重建为 Core 精确 replay envelope，并要求 `fluid.replay` 在 Runtime 启动前装载完整

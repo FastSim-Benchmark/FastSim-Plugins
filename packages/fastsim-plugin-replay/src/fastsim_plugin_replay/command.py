@@ -275,6 +275,7 @@ def load_source_terminal_sim_time(
 
 
 def verify_simulation_contract(source_manifest: Mapping[str, Any], target_manifest: object) -> None:
+    verify_physics_integration_contract(source_manifest, target_manifest)
     source_replay_digest = source_manifest.get("replay_contract_digest")
     if isinstance(target_manifest, Mapping):
         target_replay_digest = target_manifest.get("replay_contract_digest")
@@ -300,6 +301,46 @@ def verify_simulation_contract(source_manifest: Mapping[str, Any], target_manife
         raise ReplayCompatibilityError("target run manifest has no valid simulation_contract_digest")
     if source_digest != target_digest:
         raise ReplayCompatibilityError("source and target simulation contracts differ")
+
+
+def verify_physics_integration_contract(
+    source_manifest: Mapping[str, Any],
+    target_manifest: object,
+) -> None:
+    """Require matching native integration semantics for recordings that declare them.
+
+    Historical recordings predate this contract and remain replayable.  Once a
+    source recording declares the contract, however, the target must declare the
+    same canonical digest so an outer 60 Hz clock cannot silently replay against
+    a different native substep policy.
+    """
+
+    source_rates = source_manifest.get("rates")
+    if not isinstance(source_rates, Mapping):
+        return
+    source_digest = source_rates.get("physics_integration_contract_digest")
+    if source_digest is None:
+        return
+    if not _is_lowercase_sha256(source_digest):
+        raise ReplayCompatibilityError(
+            "source FSR manifest has no valid physics integration contract digest"
+        )
+
+    if isinstance(target_manifest, Mapping):
+        target_rates = target_manifest.get("rates")
+    else:
+        target_rates = getattr(target_manifest, "rates", None)
+    if not isinstance(target_rates, Mapping):
+        raise ReplayCompatibilityError(
+            "target run manifest has no valid physics integration contract digest"
+        )
+    target_digest = target_rates.get("physics_integration_contract_digest")
+    if not _is_lowercase_sha256(target_digest):
+        raise ReplayCompatibilityError(
+            "target run manifest has no valid physics integration contract digest"
+        )
+    if source_digest != target_digest:
+        raise ReplayCompatibilityError("source and target physics integration contracts differ")
 
 
 def _is_lowercase_sha256(value: object) -> bool:
@@ -1054,5 +1095,6 @@ __all__ = (
     "load_source_terminal_sim_time",
     "rebind_chunk",
     "validate_target_contract",
+    "verify_physics_integration_contract",
     "verify_simulation_contract",
 )
