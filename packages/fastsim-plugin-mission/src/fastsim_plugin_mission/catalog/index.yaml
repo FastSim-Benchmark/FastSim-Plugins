@@ -116,4 +116,4 @@ components:
     releases:
       0.1.0:
         manifest: ../evaluation/catalog/configured-sdk.yaml
-        sha256: bd447659d62be8251f3ebbde68dd78ff27084850668d0908d48dbc561e21c6d9
+        sha256: baf0d7e9759c8827371bde72f3b1e185b74b1512b97bd971086f1b8b03d40a43
