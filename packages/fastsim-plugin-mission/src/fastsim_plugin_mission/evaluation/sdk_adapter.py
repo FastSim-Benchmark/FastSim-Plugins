@@ -33,6 +33,7 @@ ADAPTER_SCHEMA = {
             "uniqueItems": True,
             "items": {"type": "string"},
         },
+        "optional_channels": {"type": "array", "uniqueItems": True, "items": {"type": "string"}},
         "targets": {"type": "object", "additionalProperties": _TARGET_SCHEMA},
         "instruction": {"type": "string"},
     },
@@ -64,7 +65,7 @@ class ConfiguredSDKAdapter:
     """Project selected authorized channels and convert SDK actions to control intents."""
 
     def __init__(self, config: Mapping[str, object]) -> None:
-        if set(config) - {"required_channels", "targets", "instruction"}:
+        if set(config) - {"required_channels", "optional_channels", "targets", "instruction"}:
             raise ValueError("unknown SDK adapter config fields")
         channels = config.get("required_channels")
         if not isinstance(channels, (list, tuple)) or not channels:
@@ -72,6 +73,12 @@ class ConfiguredSDKAdapter:
         self._channels = tuple(_text(key, "channel") for key in channels)
         if len(set(self._channels)) != len(self._channels):
             raise ValueError("required_channels must be unique configured channels")
+        optional = config.get("optional_channels", ())
+        if not isinstance(optional, (list, tuple)):
+            raise ValueError("optional_channels must be a sequence")
+        self._optional = tuple(_text(key, "optional channel") for key in optional)
+        if len(set(self._optional)) != len(self._optional) or set(self._optional) & set(self._channels):
+            raise ValueError("optional channels must be unique and disjoint from required channels")
         targets = config.get("targets")
         if not isinstance(targets, Mapping) or not targets:
             raise ValueError("targets must be a nonempty mapping")
@@ -117,7 +124,8 @@ class ConfiguredSDKAdapter:
     ) -> InferenceRequest:
         self._check(observation)
         channels: dict[str, Channel] = {}
-        for key in self._channels:
+        selected = (*self._channels, *(key for key in self._optional if key in observation.channels))
+        for key in selected:
             sample = observation.require(key)
             if sample.value is None:
                 raise ValueError(f"required configured observation channel {key!r} is empty")

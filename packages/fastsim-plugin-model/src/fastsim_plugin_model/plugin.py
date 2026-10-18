@@ -374,7 +374,10 @@ class ModelPlugin:
         self._request_codec = request_codec
         self._response_codec = response_codec
         self._optional_observation_channels = tuple(
-            channel for channel in adapter.descriptor.optional_observation_channels if channel in authorized_channels
+            channel for channel in dict.fromkeys((
+                *adapter.descriptor.optional_observation_channels,
+                *self._required_config().policy.config.get("optional_channels", ()),
+            )) if channel in authorized_channels
         )
 
     async def start(self) -> None:

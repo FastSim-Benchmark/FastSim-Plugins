@@ -200,8 +200,10 @@ def test_later_grasp_is_independent_of_failed_earlier_attempt():
     assert result["total_score"] == 50
 
 
-def test_sdk_adapter_accepts_arbitrary_authorized_channel_and_robot_group():
+@pytest.mark.parametrize("camera_present", [False, True])
+def test_sdk_adapter_accepts_arbitrary_authorized_channel_and_robot_group(camera_present):
     import time
+    from dataclasses import replace
     from fastsim_control_source_spi import ObservationChannel, ObservationView
     from fastsim_plugin_mission.evaluation.sdk_adapter import adapter_factory
     from fastsim_model.wire import observation_from_wire, unpack
@@ -230,11 +232,12 @@ def test_sdk_adapter_accepts_arbitrary_authorized_channel_and_robot_group():
         sequence=1,
         captured_monotonic_ns=1,
         observation_id="obs",
-        channels={name: channel},
+        channels={name: channel, **({"camera": replace(channel, key="camera")} if camera_present else {})},
     )
     adapter = adapter_factory().create(
         dict(
             required_channels=[name],
+            optional_channels=["camera"],
             targets={
                 "tool": dict(
                     binding_role="anything",
@@ -251,7 +254,7 @@ def test_sdk_adapter_accepts_arbitrary_authorized_channel_and_robot_group():
     request = adapter.build_request(
         view, request_id="req", trace_id="trace", created_monotonic_ns=now, deadline_monotonic_ns=now + 1000000000
     )
-    assert set(observation_from_wire(unpack(request.payload)).channels) == {name}
+    assert set(observation_from_wire(unpack(request.payload)).channels) == ({name, "camera"} if camera_present else {name})
 
 
 def test_original_source_and_explicit_evaluation_rules_are_separate(tmp_path):
