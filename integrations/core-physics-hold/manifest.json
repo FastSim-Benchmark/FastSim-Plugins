@@ -1,0 +1,21 @@
+{
+  "base_commit": "21b6da29cc7b078f654d0446eeb92334468aef6d",
+  "base_version": "0.1.0a44",
+  "target_version": "0.1.0a45",
+  "patch_sha256": "ef55c16637bd2b648dd3b3840422ce619ee387f56300aaac4eeb74fa6aa9d31f",
+  "files": {
+    "pyproject.toml": "3a3f4559009cf8ec16cd527c782d4695fac20d88c2d55d7b3c55a6ec1e28ca66",
+    "src/fastsim/_version.py": "b9e1d70dfa9a52e6484a28a3f638bf5d93d254a42cf93ca23cd1aab05b8f6f72",
+    "src/fastsim/api/physics_hold.py": "008c40c1691ca79db4c462d655ef3c62f3753936c4af318affedd6cb6bb5b95d",
+    "src/fastsim/application/physics_hold.py": "4204f41073adfac531eb13a2567250b8671a9690a22b3ae4bd203bc3be24459d",
+    "src/fastsim/application/services.py": "368e2540cb2a5845e00df1735e01d492238223e8eafa6f02d29f6f20e10ba7cc",
+    "src/fastsim/config/plugin_contract.py": "ed3377657b74267bd4756b6c4edaa9ab02e23e3815489de7bdc959d0fa69bb90",
+    "src/fastsim/plugins/spi.py": "6f6574e48c529bde66cc6bd2af57365e8418feae218730d898549213e60901d3",
+    "src/fastsim/runtime/kernel.py": "ffecb1084c3575ee60f3c71483d1a45a172096c1cc4f47babd466989c1a07ddc",
+    "src/fastsim/runtime/service.py": "7e2e377e1174167bb2c2e56b4002436d16c59f50a8a21bdc55f3c36622934b38",
+    "tests/unit/application/test_service_broker.py": "47276c28bc7704435fd676dab97cd12bbde1324ed75461a6f93109285b2c9aa6",
+    "tests/unit/runtime/test_physics_hold.py": "53d234511f2102ef4c6be4507908e9b897e59c584b01937d679ae23720563488",
+    "tests/unit/test_package.py": "8232f437b5703147646235e49b8b94f4a69b745024499319a79084316ab073ad"
+  },
+  "verification": "git apply --check, apply, and all patched file bytes match implementation"
+}

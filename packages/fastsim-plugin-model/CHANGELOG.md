@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.11
+
+- Add opt-in sequential `pause_simulation_during_inference` using Core's scoped `physics.hold@1` service (Core >=0.1.0a45).
+- Hold observation, request encoding, remote inference, response decode/IK and admission at one physical boundary; refreeze on chunk completion without idle ticks.
+- Publish timing/ownership audit events; preserve manual pause and generation isolation; abort failed inference into a paused Run.
+- Reject receding-horizon freeze and missing fresh boundary observations explicitly.
+- Publish G2 SDK adapter 0.1.1 with the updated distribution descriptor; retain historical catalog manifests.
+
+
+## 0.2.10 - 2026-09-24
+
+- Add the G2 SDK wire adapter for the isolated 1e model evaluation.
+- Fail a sequential model chunk when its terminal status is not successful.
+- Wait for policy-selected required observation channels before inference.
+- Preserve the original 0.2.9 manifest and publish a new catalog release.
+
 ## 0.2.9 - 2026-09-10
 
 - Wait for complete, fresh required observations before every inference, including

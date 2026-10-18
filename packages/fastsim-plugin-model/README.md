@@ -1,7 +1,7 @@
 # FastSim Model Host
 
-`fastsim-plugin-model` `0.2.9` is the simulator-facing Host for model control
-sources on the FastSim Core `>=0.1.0a15,<0.2` compatibility train. It separates model semantics and communication
+`fastsim-plugin-model` `0.2.11` is the simulator-facing Host for model control
+sources on the FastSim Core `>=0.1.0a45,<0.2` compatibility train. It separates model semantics and communication
 from simulation authority:
 
 ```text
@@ -27,10 +27,56 @@ The package imports neither Torch nor ONNX Runtime. Framework-specific model cod
 belongs in an independently installable Adapter distribution. Protocol-specific I/O
 belongs in an independently installable Transport distribution.
 
+## Freeze physics during sequential inference
+
+Merge this fragment into an existing, fully configured Model instance:
+
+```yaml
+plugins:
+  model:
+    use: plugin://fastsim/model@0.2.11
+    config:
+      scheduling:
+        mode: sequential
+        pause_simulation_during_inference: true
+```
+
+This requires Core `>=0.1.0a45,<0.2` and its scoped `physics.hold@1` service.
+See the [companion Core integration](../../integrations/core-physics-hold/README.md)
+and the [complete evaluation tutorial](../../README.zh-CN.md#在推理期间冻结物理仿真).
+For the bundled G2 SDK adapter use `model-adapter://fastsim/g2-sdk@0.1.1`.
+The flag defaults to `false`; `true` with `receding_horizon` is rejected.
+
+After sensor warmup the Host acquires a complete observation boundary, holds physics
+through encoding, inference, response validation, decoding/IK and owned control
+admission, then allows only the admitted chunk to execute. The authority refreezes
+at its terminal commit before another physics tick. Required model sensor channels
+must sample at `runtime.physics_hz` via the existing `runtime.sensor_hz` mapping so
+every chunk terminal boundary has fresh observations. A missing channel fails
+explicitly instead of advancing physics to obtain the next image.
+
+Holds prevent backend `step`, including gravity and passive objects. The mailbox,
+network, read-only evaluator and lifecycle remain responsive. Normal holding leaves
+the lifecycle state `running`; inspect actual physical ticks. Wall time still
+controls network, inference and lease timeouts and CLI duration. Simulation time
+controls actions, observation age and physical evaluation. Choose wall budgets that
+include model and IK latency. Finite `max_requests` leaves the final boundary held
+until stop; otherwise the next inference begins at that boundary.
+
+On failure/cancellation, owned control is cancelled and the current Run remains
+paused. Reset clears old holds and invalidates old responses; stale holds cannot
+change a new generation. Manual pause and another owner's hold are never overridden.
+
+Record plugin events and check `model.inference_freeze.begin/admitted/execute/terminal`.
+Admission must report `tick_delta: 0` and `sim_time_delta_s: 0`. Terminal tick must
+match chunk `finished_tick`, and the next begin must match the previous terminal.
+Keep Mission's read-only evaluator and task graph; the flag does not enable scoring.
+Physical Action evidence and final reports determine task success.
+
 ## Install the reference vertical
 
 Install the Host, shared contracts, and deterministic remote reference into an
-environment containing a compatible FastSim Core (`>=0.1.0a15,<0.2`):
+environment containing a compatible FastSim Core (`>=0.1.0a45,<0.2`):
 
 ```bash
 python -m pip install \

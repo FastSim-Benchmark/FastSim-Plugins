@@ -51,6 +51,7 @@ class ModelSchedulingConfig:
     horizon_frames: int
     max_requests: int | None
     observation_timeout_s: float = 30.0
+    pause_simulation_during_inference: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +95,11 @@ class ModelHostConfig:
         )
         if not observation_channels or len(set(observation_channels)) != len(observation_channels):
             raise ModelConfigurationError("config.observations.channels must select unique channels")
-        scheduling_raw = {"observation_timeout_s": 30.0, **_mapping(root["scheduling"], "config.scheduling")}
+        scheduling_raw = {
+            "pause_simulation_during_inference": False,
+            "observation_timeout_s": 30.0,
+            **_mapping(root["scheduling"], "config.scheduling"),
+        }
         _exact(
             scheduling_raw,
             {
@@ -106,12 +111,18 @@ class ModelHostConfig:
                 "horizon_frames",
                 "max_requests",
                 "observation_timeout_s",
+                "pause_simulation_during_inference",
             },
             "config.scheduling",
         )
         mode = _string(scheduling_raw["mode"], "config.scheduling.mode")
         if mode not in {"sequential", "receding_horizon"}:
             raise ModelConfigurationError("config.scheduling.mode is unsupported")
+        freeze = scheduling_raw["pause_simulation_during_inference"]
+        if type(freeze) is not bool:
+            raise ModelConfigurationError("pause_simulation_during_inference must be boolean")
+        if freeze and mode != "sequential":
+            raise ModelConfigurationError("physics freeze supports sequential scheduling only")
         maximum = scheduling_raw["max_requests"]
         max_requests = None if maximum is None else _int(maximum, "config.scheduling.max_requests", 1, 1_000_000)
         trigger = _int(
@@ -126,6 +137,7 @@ class ModelHostConfig:
         execution_timeout = scheduling_raw["execution_timeout_s"]
         scheduling = ModelSchedulingConfig(
             mode=mode,
+            pause_simulation_during_inference=freeze,
             inference_timeout_s=_number(
                 scheduling_raw["inference_timeout_s"], "config.scheduling.inference_timeout_s", 0.001, 3600.0
             ),

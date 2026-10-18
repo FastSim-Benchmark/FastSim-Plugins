@@ -1,0 +1,82 @@
+# Five physical boundary points; no controller labels or trajectory timestamps.
+evaluation:
+  schema: mission-evaluation/2
+  metrics:
+    mug_released:
+      kind: attachment
+      entity_id: objects.mug
+      parent_entity_id: robots.g2
+      target: false
+    button_position:
+      kind: joint_error
+      entity_id: articulations.coffee_machine
+      joint_id: CoffeeMachine003_Button03_PrismaticJoint
+      target: 0
+      tolerance: 0
+      unit: m
+stage_recognition:
+  poll_s: 0.016666666666666666
+  max_gap_s: 0.25
+  observations:
+    mug_lifted:
+      kind: height_gain
+      entity_id: objects.mug
+      # 1 cm upward change from the first valid sample, not attachment.
+      threshold_m: 0.01
+    mug_at_machine:
+      kind: relative_region
+      entity_id: objects.mug
+      reference_entity_id: articulations.coffee_machine
+      # Asset local axes: +x front, +y up, +z lateral (scaled metres).
+      # Front operation zone reaches 0.85 m, lateral half-width 0.5 m.
+      bounds: [-0.05, -0.6, -0.5, 0.85, 0.3, 0.5]
+    mug_at_tray:
+      kind: relative_region
+      entity_id: objects.mug
+      reference_entity_id: articulations.coffee_machine
+      # Authored tray mug target is approximately (0.228, -0.245, 0.023).
+      # Loose spatial gate: +/-12 cm horizontal, +/-6 cm vertical.
+      bounds: [0.108, -0.305, -0.097, 0.348, -0.185, 0.143]
+    button_started:
+      kind: joint_displacement
+      metric: button_position
+      threshold_m: 0.0002
+    button_rebounding:
+      kind: joint_rebound
+      metric: button_position
+      # 0.05 mm retreat from running peak rejects small contact jitter.
+      threshold_m: 0.00005
+  stages:
+    pick_mug:
+      finish: [mug_lifted]
+      hold_s: 0
+    carry_to_machine:
+      after: [pick_mug]
+      finish: [mug_at_machine]
+      hold_s: 0
+    place_on_tray:
+      after: [carry_to_machine]
+      finish: [mug_released, mug_at_tray]
+      hold_s: 0
+    approach_button:
+      after: [place_on_tray]
+      finish: [button_started]
+      hold_s: 0
+    press_button:
+      after: [approach_button]
+      finish: [button_rebounding]
+      hold_s: 0
+  task_scoring:
+    pick:
+      height_tiers_m: [[0.03, 100], [0.02, 80], [0.01, 60]]
+      # Keep updating lift score until the cup starts moving horizontally.
+      end_horizontal_m: 0.1
+    navigation:
+      boundary: carry_to_machine
+    placement:
+      # Same authored asset-local target used by lower-mug-to-tray.
+      target_local_m: [0.22799125874147874, -0.245471316277981, 0.023151024648044194]
+      distance_tiers_m: [[0.02, 100], [0.04, 80], [0.06, 60], [0.08, 40], [0.10, 20]]
+    button:
+      start_boundary: approach_button
+      end_boundary: press_button

@@ -1,0 +1,8 @@
+schema: fastsim-registry-index/1
+components:
+  model-adapter://fastsim/configured-sdk:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: configured-sdk.yaml
+        sha256: b69b5a64cf9e8aa1749889a9e1123df6ac88c570e7ae9105b80e6bcde3e31e1b

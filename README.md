@@ -7,6 +7,43 @@ the small, versioned interfaces used to extend them. Every directory under
 `packages/` is an independent Python distribution. The repository root is a
 development workspace; applications install only the distributions they need.
 
+## Mission Action evaluation in generated task YAMLs
+
+The Mission package provides a read-only Action evaluator alongside model control.
+The model submits control through `plugins.model`; `plugins.mission_evaluation`
+reads public simulation state and evaluates the authored `scenario.behavior.task`
+Action graph. Scoring runs on the simulation side, so the model service does not
+need scoring code and may run on another machine.
+
+For the Core `0.1.0a45`, Mission `0.1.24` and Model Host `0.2.11` configuration
+contract, copy the task Run YAML and retain its scene and full
+`mission-blueprint/3` graph. Remove any production task-executing `plugins.mission`,
+configure the actual model Adapter, Transport, observations and control targets,
+and set `control.precedence: [model]`.
+
+Add `scenario.evaluation: {schema: mission-evaluation/2, metrics: {}}` and
+`plugins.mission_evaluation` with `use: plugin://fastsim/mission-evaluation@0.1.24`,
+`config.blueprint.control_enabled: false`, and
+`config.action_evaluation: {poll_s: 0.02}`. Use a persistent absolute
+`config.blueprint.artifact_directory` admitted by the project's trusted roots.
+Preserve existing metrics. Empty metrics still allow Action scoring.
+Merge these fields into the existing mappings without duplicate top-level keys.
+
+For physics aligned sequential inference, enable `plugins.model.config.scheduling.pause_simulation_during_inference: true` with Core `0.1.0a45` and Model Host `0.2.11`. See the [freeze configuration and timing contract](packages/fastsim-plugin-model/README.md#freeze-physics-during-sequential-inference).
+
+Follow the [complete integration tutorial](README.zh-CN.md#模型动作评测接入教程)
+for prerequisites, model connection fields, a YAML merge example, configuration
+validation, simulation startup, report interpretation, offline recalculation and
+troubleshooting. See the [Action evaluation contract](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md)
+for scoring rules and observable-state limits.
+
+A scene without an authored Action graph cannot provide per-action scoring.
+Replaying an existing `episode.fsr` does not measure a new model. Keep the defined
+test initial states and disable `physical_grasp_assist` for model evaluation.
+Check node status, score, evidence and coverage before using the formal total;
+interrupted or unobserved actions may leave it null/UNKNOWN. Video, controller
+completion and successful simulator shutdown are not physical success evidence.
+
 ## Design boundary
 
 FastSim owns configuration compilation, execution-plan locks, simulator and plugin
@@ -44,14 +81,14 @@ Host can lower validated intents and submit them through its scoped FastSim sess
 | `fastsim-model-adapter-spi` | `0.1.0` | Semantic adapter contract: observation/request encoding and response/intent decoding |
 | `fastsim-model-transport-spi` | `0.1.0` | Local or remote model-transport contract |
 | `fastsim-model-reference-remote` | `0.1.9` | Deterministic reference Adapter, TCP Transport, configuration preset, and independent fake remote-model service |
-| `fastsim-plugin-model` | `0.2.9` | Model Host with sequential and receding-horizon scheduling |
+| `fastsim-plugin-model` | `0.2.11` | Model Host with sequential and receding-horizon scheduling |
 | `fastsim-teleop-driver-spi` | `0.1.0` | Immutable device-frame and Driver contracts |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | Device-frame to control-intent Mapping contract |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | Installable virtual Driver, Mapping, and deterministic safety-sequence preset |
 | `fastsim-teleop-capture-glove` | `0.1.0` | Read-only POSIX serial glove Driver and explicit 28-to-29 joint Mapping; hardware calibration required |
 | `fastsim-plugin-teleop` | `0.2.8` | Teleop Host with deadman, watchdog, disconnect, reconnect, neutral, and sequence-rollback safety gates |
 | `fastsim-control-source-conformance` | `0.1.8` | Installed-distribution conformance helpers for the current Core contract |
-| `fastsim-plugin-mission` | `0.1.23` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
+| `fastsim-plugin-mission` | `0.1.24` | Ordered Mission execution, profiled navigation/arm motion, attachment tails, and Core-declared visual-only particle fills |
 | `fastsim-recording-format` | `0.3.3` | Structural integrity, typed media reads, and checkpoint branch projection for backend-neutral `.fsr` containers |
 | `fastsim-plugin-record` | `0.3.13` | Ordered numeric, camera, fluid, lifecycle, and checkpoint-event capture with asynchronous `.fsr` persistence |
 | `fastsim-plugin-replay` | `0.2.17` | SDK-free data access and continuous terminal-branch replay after checkpoint retries |
@@ -173,9 +210,9 @@ fastsim --version
 fastsim doctor --json
 ```
 
-`fastsim --version` must report `fastsim 0.1.0a20` for this validated release workspace.
-The declared compatibility ranges also accept supported earlier alpha releases where
-the required public contract exists. `doctor` is an installation diagnostic; it is not evidence that a simulator,
+Choose a Core version satisfying the selected plugins' compatibility ranges and
+required public contracts. The Action evaluation tutorial above uses Core `0.1.0a45`.
+`doctor` is an installation diagnostic; it is not evidence that a simulator,
 physical device, or real learned model has passed an integration gate.
 
 Install the portable kinematics provider when an application needs simulator-independent

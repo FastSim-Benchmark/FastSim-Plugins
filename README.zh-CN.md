@@ -6,6 +6,269 @@ FastSim Plugins 是 FastSim 官方运行时插件及其版本化扩展接口的�
 `packages/` 下每个目录都是独立的 Python 发行包。仓库根目录用于开发和发布管理，
 应用只需安装实际使用的发行包。
 
+## 在上游任务 YAML 中启用 Mission 动作评测
+
+模型动作评测由 `fastsim-plugin-mission` 提供。模型通过 `plugins.model` 控制机器人，
+评测器通过只读 `plugins.mission_evaluation` 读取仿真物理状态，依据任务 YAML 中的
+Action 图判定动作是否完成并记录分数。评测器不发送控制命令，也不执行参考任务。
+
+本教程使用 FastSim Core `0.1.0a45`、Mission `0.1.24` 和 Model Host `0.2.11`
+对应的配置契约。模型推理服务和仿真可以在不同进程或不同机器运行；
+评测插件部署在仿真端，不需要在模型服务中添加评分代码。
+
+## 模型动作评测接入教程
+
+### 1. 准备任务和运行环境
+
+需要准备：
+
+- 可加载的场景、机器人、物体和相机资源，以及能够解析这些资源的项目配置。
+- 任务 YAML：包含 `scenario.scene` 和完整 `scenario.behavior.task`。
+  任务图必须使用 `mission-blueprint/3`，保留 Action 类型、机器人、操作对象、目标和依赖。
+- 已接通的模型服务，以及与其请求/响应协议匹配的 Model Adapter 和 Transport。
+- 仿真后端提供的公开 `scene.query` 物理状态，供评测器读取位姿、关节及附件关系。
+
+在已安装匹配版本 Core 和后端的环境中，从仓库安装评测包：
+
+```bash
+python -m pip install ./packages/fastsim-plugin-mission
+```
+
+模型插件及依赖的安装方法见本文的[安装 Model 或 Teleop](#安装-model-或-teleop)。
+Adapter、Transport 及资源索引须与所用机器人和模型匹配。
+只包含场景、没有任务 Action 图的 YAML，不能直接进行逐动作评测；
+需要先按 [Blueprint 作者契约](packages/fastsim-plugin-mission/docs/design/blueprint.zh-CN.md)
+定义任务及可观察目标。
+
+如果数据集同时提供 `run.yaml`、`replay.yaml` 和 `episode.fsr`：
+使用 `run.yaml` 作为新模型评测的起点，复制为 `run-model-evaluation.yaml` 后修改。
+`replay.yaml` 和 `episode.fsr` 用于回放已有轨迹，回放结果不代表新模型的表现。
+
+### 2. 配置模型控制，移除参考任务执行
+
+先检查原 YAML 的控制源。若启用了执行任务的 `plugins.mission`，
+移除此实例，并从控制优先级中移除 `mission`。启用 `plugins.model`，
+让模型提交控制；`plugins.record` 可以保留，用于记录本轮运行。
+不要将 `action_evaluation` 配置到控制型 `plugins.mission` 下。
+
+模型接入至少需要核对以下内容：
+
+| 模型配置 | 要求 |
+| --- | --- |
+| `plugins.model.bindings` | 绑定当前场景中的机器人 |
+| `plugins.model.config.policy` | 选择与模型协议匹配的 Adapter，并配置所需观测及动作语义 |
+| `plugins.model.config.transport` | 配置 Transport、可达的模型服务地址及连接参数 |
+| `plugins.model.config.observations` | 选择模型所需的相机、关节等观测通道 |
+| `plugins.model.config.policy.config` | 按所选 Adapter 的契约配置动作映射；SDK Adapter 使用其中的 `targets` 绑定控制轨道 |
+| `plugins.model.config.scheduling` | 配置推理、观测和执行超时，以及串行或滚动时域调度 |
+| `plugins.model.session` | 按推理延迟配置观测新鲜度、心跳和控制租约 |
+| `runtime.sensor_hz` | 为所选观测配置与推理周期匹配的采样频率 |
+| `control.precedence` | 只由模型控制时设置为 `[model]` |
+
+模型在另一台机器时，服务地址应填写从仿真机器可达的地址。
+模型输出的关节顺序、单位、坐标系、绝对值/增量语义和动作时间必须与 Adapter 匹配。
+评测字段不会自动完成模型协议转换。G2 SDK Adapter 的通道与动作协议见
+[Adapter 说明](packages/fastsim-plugin-model/docs/g2-sdk-adapter.md)；其他机器人应使用匹配的 Adapter。
+
+### 在推理期间冻结物理仿真
+
+串行模型评测可将观测、推理与动作执行对齐到同一物理时钟。将以下字段合并到
+已经配置的模型实例中；保留 Adapter、Transport、bindings、session 和控制目标：
+
+```yaml
+plugins:
+  model:
+    use: plugin://fastsim/model@0.2.11
+    config:
+      scheduling:
+        mode: sequential
+        pause_simulation_during_inference: true
+```
+
+需要 FastSim Core `>=0.1.0a45,<0.2` 提供公开 `physics.hold@1` 服务。
+Core 配套源码变更及安装说明见
+[Core 集成说明](integrations/core-physics-hold/README.md)。使用 G2 SDK 时选择
+`model-adapter://fastsim/g2-sdk@0.1.1`，与 Model Host `0.2.11` 的运行时描述匹配。
+其他 Adapter 按其自身版本契约选择。
+
+执行顺序为：等待完整观测 → 在物理 tick 边界冻结 → 获取该边界的观测 →
+编码与远程推理 → 校验、解码与 IK → 控制准入 → 执行该动作段 →
+在动作段终止 tick 再次冻结。冻结期间后端不调用下一次物理 `step`，
+机器人、动态物体、重力和接触都不推进。网络、控制准入、只读评测及停止仍能处理。
+动作段之间没有为等待下一次推理而插入的空闲物理 tick。
+
+必须将**所有模型所选观测通道**的 `runtime.sensor_hz` 配为
+`runtime.physics_hz`：例如物理频率为 60 Hz，模型使用的关节和相机通道也配置为
+60 Hz。沿用项目已经可校验的 `sensor_hz` 通道映射，修改对应频率；不要增加
+不存在的通道。否则某段终止 tick 可能没有新鲜图像，Host 会明确报错，不能通过
+继续推进物理来偷偷补齐本轮观测。场景加载和首次观测就绪前允许必要的初始化 tick。
+
+该字段默认 `false`，关闭时沿用原调度行为。开启仅支持 `mode: sequential`；
+与 `receding_horizon` 同用会在配置阶段拒绝。滚动时域继续执行旧段与整段冻结的
+时间语义不同，应先完成当前段再开启下一轮串行推理。正常冻结不改变 Run 的
+生命周期状态；状态显示 `running` 时物理也可能处于 hold 中，应检查实际 tick。
+
+网络和推理超时、连接、心跳与控制租约使用墙钟；动作时间、观测年龄和物理任务判定
+使用仿真时钟。相同配置比较模型时需固定物理频率、动作时长和评测阈值，并按实际
+推理/IK 耗时设置墙钟预算。CLI `--duration` 也是墙钟，长推理会减少该窗口内执行的
+物理 tick，不能将相同墙钟时长解释为相同仿真任务预算。
+
+推理失败、超时、无效响应、取消或动作段非成功终止时，Host 取消自己的控制，
+撤销 hold 并让当前 Run 保持暂停，避免旧动作继续推进。停止和关闭仍能结束运行。
+重置会切换 generation 并清除旧 hold；旧响应被丢弃，旧 hold 不能暂停或恢复新
+generation。人工暂停和其他持有者的 hold 不会被模型恢复执行的请求覆盖。
+若设置有限 `max_requests`，最后一段完成后保持冻结直到停止；未设置时继续下一轮。
+
+原有 `plugins.mission_evaluation` 和 `scenario.evaluation` 配置仍需保留。
+冻结字段不启用评分，也不替代任务图。评测器可继续墙钟轮询，但重复的冻结物理
+状态不会成为新的物理进展；同一仿真状态的 Action 判定不因网络推理时间变长而变化。
+
+启用 `plugins.record` 并允许记录插件事件后，可以检查
+`model.inference_freeze.begin/admitted/execute/terminal/failed`：
+
+- `begin` 记录 Run、generation、请求 ID、物理 tick、仿真时间及通道采样时间。
+- `admitted` 记录 chunk ID、观测 ID、墙钟等待、`tick_delta` 和
+  `sim_time_delta_s`；冻结的两个增量必须均为 0。
+- `terminal.physics_tick` 必须等于同事件的 `finished_tick`；下一轮 `begin`
+  必须等于上一段终止 tick。`applied_frames` 证明动作被应用。
+- 最终仍检查同 Run 的 `action-evaluation.json`；成功推理或冻结并不表示任务完成。
+
+### 3. 合入评测字段
+
+将以下配置**合并到现有完整任务 YAML**。这是评测接入片段，不是独立可运行的场景。
+保留已有 `plugins.model`、`scenario.scene` 和完整 `scenario.behavior.task`；
+同名映射合并，不要在文件中重复定义 `plugins`、`scenario` 或 `control` 顶层键。
+示例机器人别名为 `g2`，使用其他别名时同步修改。
+
+```yaml
+control:
+  default_robot: g2
+  precedence: [model]
+plugins:
+  # 保留已配置的 model，以及需要的 record 等插件。
+  mission_evaluation:
+    use: plugin://fastsim/mission-evaluation@0.1.24
+    bindings:
+      g2: g2
+    config:
+      blueprint:
+        control_enabled: false
+        artifact_directory: /absolute/persistent/path/evaluation-runs
+      action_evaluation:
+        poll_s: 0.02
+        navigation_tolerance_m: 0.15
+        position_tolerance_m: 0.05
+        angle_tolerance_rad: 0.2
+        joint_tolerance: 0.005
+        button_threshold_m: 0.0002
+        button_rebound_m: 0.00005
+scenario:
+  # 保留完整 scene 和 behavior.task。
+  evaluation:
+    schema: mission-evaluation/2
+    metrics: {}
+```
+
+| 字段 | 是否必需 | 作用 |
+| --- | --- | --- |
+| `scenario.behavior.task` | 必需 | 提供原始 Action 图和各动作目标 |
+| `scenario.evaluation.schema` | 必需，值为 `mission-evaluation/2` | 创建评测程序入口 |
+| `scenario.evaluation.metrics` | 必需，可为 `{}` | 声明额外指标；空表仍可进行 Action 图评测 |
+| `plugins.mission_evaluation.use` | 必需 | 选择只读 Mission 评测组件 |
+| `config.action_evaluation` | 必需配置对象 | 启用逐 Action 状态评测；可以使用 `{}` 采用默认设置 |
+| `config.blueprint.control_enabled` | 显式设为 `false` | 表明此实例不执行任务控制 |
+| `config.blueprint.artifact_directory` | 建议设置 | 每轮结果写入该目录的 `<run_id>/` 子目录；未指定时使用临时目录 |
+| `bindings` | 可选 | 默认按场景别名绑定机器人；显式绑定须对应场景实体 |
+
+表中的 `config` 字段均位于 `plugins.mission_evaluation.config` 下。
+`artifact_directory` 使用持久化绝对路径，并在项目配置的 `trusted_roots` 中允许该路径。
+若已有 `scenario.evaluation.metrics`，保留并合并，避免覆盖已有指标。
+无需为每个物体添加独立评测绑定表：评测器解析 Action 已有的对象和目标引用。
+
+示例展示默认判定阈值。`poll_s` 是评测循环的墙钟轮询间隔（允许 `0.005..1` 秒），
+`navigation_tolerance_m` 是底盘 XY 距离容差，`position_tolerance_m` 是位姿位置容差，
+`angle_tolerance_rad` 是角度容差，`joint_tolerance` 按关节物理单位比较。
+按钮阈值分别表示按入位移和回弹位移。
+更改阈值会更改判定规则，比较模型时应固定同一套配置。
+完整配置与动作评分规则见 [Mission 动作评测说明](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md)。
+
+### 4. 校验配置并启动
+
+先解析完整任务和资源，检查插件、机器人绑定及项目路径：
+
+```bash
+fastsim config validate /path/to/run-model-evaluation.yaml \
+  --project /path/to/project.yaml --offline
+```
+
+`--offline` 要求资源已经可在本机解析；需要下载远端资源时，先完成资源准备，
+或根据项目的网络访问配置使用在线解析。
+离线配置校验不证明模型服务已连接或动作已被应用。
+
+启动独立模型推理服务并确认就绪，然后启动仿真端：
+
+```bash
+fastsim run /path/to/run-model-evaluation.yaml \
+  --project /path/to/project.yaml --offline \
+  --duration 120 --timeout 180 --output-root /path/to/recordings
+```
+
+路径替换为部署环境的实际配置和输出目录。`--duration` 是墙钟运行秒数，
+`--timeout` 是生命周期操作超时秒数，均不是任务的仿真时间；按任务需要设置。
+限时退出可能使任务尚未完成。需要查看仿真窗口时，为运行命令增加
+`--launch-profile visible`，并确保后端和运行环境支持显示。
+如需先启动仿真再连接模型，应明确配置当前 Model Host 支持的等待/重连行为，
+否则建议先让模型服务就绪。
+
+运行后检查三项：模型收到所选观测并返回动作、Model Host 的控制被实际应用、
+Mission 生成同一次运行的评测报告。仿真进程正常退出本身不代表任务成功。
+
+### 5. 读取报告和复算
+
+每次运行的结果位于 `<artifact_directory>/<run_id>/`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `action-evaluation.json` | 节点状态、分数、目标绑定、物理证据、覆盖率和总分 |
+| `action-evaluation-report.md` | 可阅读的结果摘要 |
+| `action-evaluation-live.json` | 运行中的评测进展，在进展变化时更新 |
+| `action-state-snapshots.jsonl` | 在线读取的物理状态快照 |
+| `action-scene-catalog.json` | 同轮场景实体、关节和链接信息 |
+
+先看节点 `status`、`score` 和 `evidence`，再看覆盖率与总分。
+`completed` 表示该节点满足物理判定条件；`blocked` 表示依赖尚未满足；
+`interrupted` 表示运行结束时该节点尚未完成；缺少判定证据时为 `unknown/UNKNOWN`。
+未评完整或中断的任务，总分可能为 `null`。`observed_average` 只表示已评分部分的均分，
+不能作为完整任务成绩，也不能将未评节点一律改成 0。
+
+保存实际运行 YAML 和同轮产物，可使用相同规则离线复算：
+
+```bash
+python -m fastsim_plugin_mission.evaluation.offline_actions \
+  /path/to/evaluation-runs/<run-id> \
+  --format snapshots --yaml /path/to/run-model-evaluation.yaml \
+  --output /path/to/offline-evaluation.json
+```
+
+评分采用公开物理状态，不采用模型命令、规划成功、控制器完成或视频画面作为成功证据。
+正式评测保留测试集规定的初始位置、目标和物体布局，不启用 `physical_grasp_assist`。
+如单独修改初始状态进行评测器对照，应与模型成绩分开报告。
+
+### 6. 常见问题
+
+| 现象 | 检查项 |
+| --- | --- |
+| 没有 `action-evaluation.json` | 是否启用了 `mission_evaluation` 和 `config.action_evaluation`；是否有 `scenario.evaluation`；插件是否正常准备/结束；输出目录是否可写 |
+| 模型连接成功但机器人不动 | Model Host 观测是否齐全且新鲜；Adapter/Transport 是否匹配；控制目标、动作单位和控制优先级是否正确；控制是否被拒绝 |
+| 任务由参考规划器执行 | 是否仍保留控制型 `plugins.mission` 或 `[mission]` 控制优先级 |
+| 只有场景可加载，评测准备失败 | 是否保留完整 `mission-blueprint/3` Action 图及正确的实体引用 |
+| 状态为 UNKNOWN 或总分为 null | 查看具体节点原因、物理证据及覆盖率；确认后端支持所需状态，运行窗口足够长 |
+| 视频有动作但评分不符合预期 | 按 Action 的 `type`、目标和 `evidence` 核对规则；节点名称不定义动作语义，闭爪不等于已抓住物体 |
+
+`action_evaluation` 与 `stage_recognition` 不能在同一评测实例中并用。
+不支持的任务控制节点、嵌套子图或 checkpoint 恢复等边界见
+[完整评测说明](packages/fastsim-plugin-mission/docs/action-evaluation.zh-CN.md)。
+
 ## 设计边界
 
 FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期、观测访问、控制权限、
@@ -42,14 +305,14 @@ FastSim 负责配置编译、Execution Plan Lock、仿真与插件生命周期�
 | `fastsim-model-adapter-spi` | `0.1.0` | 语义 Adapter 契约：观测/请求编码和响应/intent 解码 |
 | `fastsim-model-transport-spi` | `0.1.0` | 本地或远端模型 Transport 契约 |
 | `fastsim-model-reference-remote` | `0.1.9` | 确定性参考 Adapter、TCP Transport、配置 preset 和独立假远端模型服务 |
-| `fastsim-plugin-model` | `0.2.9` | 支持串行与滚动时域调度的 Model Host |
+| `fastsim-plugin-model` | `0.2.11` | 支持串行与滚动时域调度的 Model Host |
 | `fastsim-teleop-driver-spi` | `0.1.0` | 不可变设备帧和 Driver 契约 |
 | `fastsim-teleop-mapping-spi` | `0.1.0` | 设备帧到控制 intent 的 Mapping 契约 |
 | `fastsim-teleop-virtual-reference` | `0.1.8` | 可安装虚拟 Driver、Mapping 和确定性安全序列 preset |
 | `fastsim-teleop-capture-glove` | `0.1.0` | 只读 POSIX 串口手套 Driver 与显式 28→29 关节 Mapping；需要实物标定 |
 | `fastsim-plugin-teleop` | `0.2.8` | 带 deadman、watchdog、断连、重连、中位和序列回退门禁的 Teleop Host |
 | `fastsim-control-source-conformance` | `0.1.8` | 面向当前 Core 契约的安装态一致性工具 |
-| `fastsim-plugin-mission` | `0.1.23` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
+| `fastsim-plugin-mission` | `0.1.24` | 有序 Mission 执行、带 profile 的导航/手臂运动、attachment tail 与 Core 声明的纯视觉粒子打水 effect |
 | `fastsim-recording-format` | `0.3.3` | 结构完整性、类型化媒体读取与 checkpoint 分支投影的后端无关 `.fsr` 容器 |
 | `fastsim-plugin-record` | `0.3.13` | 有序数值、相机、液体、生命周期和 checkpoint 事件采集及异步 `.fsr` 持久化 |
 | `fastsim-plugin-replay` | `0.2.17` | 无 SDK 数据读取，以及 checkpoint 重试后的连续最终分支回放 |
@@ -167,7 +430,7 @@ fastsim --version
 fastsim doctor --json
 ```
 
-本次验证工作区要求 `fastsim --version` 输出 `fastsim 0.1.0a20`。声明的兼容范围也接受具备所需公开契约的较早 alpha 版本。
+根据所用插件选择满足其兼容范围与公开契约的 Core 版本；上述模型动作评测教程采用 Core `0.1.0a45`。
 `doctor` 只用于安装诊断，不能证明某仿真器、物理设备或真实学习模型已经通过验收。
 
 需要与仿真器无关的 URDF FK 或局部 IK 时，安装 Portable Kinematics Provider：

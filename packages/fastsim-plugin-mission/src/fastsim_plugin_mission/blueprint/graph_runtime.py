@@ -517,6 +517,17 @@ async def evaluate_node(
         if stop_state is not None and stop_state.settled.is_set():
             raise _LogicalDeadline()
         if result.validity != "valid":
+            if mode == "await" and result.error is not None and result.error.code in {
+                "EVIDENCE_STALE", "STATE_UNAVAILABLE",
+            }:
+                # A transient read cannot satisfy the predicate, but it also
+                # must not kill a waiting stage while physics publishes again.
+                # The enclosing node deadline still bounds this retry.
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError("evaluation evidence deadline expired")
+                await asyncio.sleep(min(0.05, remaining))
+                continue
             raise BlueprintExecutionError(
                 "EVALUATION_UNAVAILABLE" if result.error is None else result.error.code,
                 "metric has no valid evidence" if result.error is None else result.error.message,

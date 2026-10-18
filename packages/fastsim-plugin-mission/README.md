@@ -1,5 +1,18 @@
 # FastSim Mission
 
+## Evaluate generated Action YAMLs
+
+For inference-aligned physics, use the Model Host [freeze configuration](../fastsim-plugin-model/README.md#freeze-physics-during-sequential-inference); the read-only evaluator configuration remains required.
+
+Keep the upstream `scenario.behavior.task` and model configuration, then add a read-only `plugins.mission_evaluation` instance and `scenario.evaluation`. See the [YAML example](../../README.zh-CN.md#在上游任务-yaml-中启用-mission-动作评测) and the [full Action evaluation contract](docs/action-evaluation.zh-CN.md). Do not nest `action_evaluation` in a control-producing `plugins.mission` instance while the model is controlling the robot.
+
+When the input task YAML enables a task-executing `plugins.mission`, remove it
+for model evaluation, configure the actual model connection and set
+`control.precedence: [model]`. Retain the defined scene, initial poses and full
+Action graph. The [integration tutorial](../../README.zh-CN.md#模型动作评测接入教程)
+covers prerequisites, model interfaces, YAML merging, startup, reports and
+troubleshooting.
+
 Navigation projection supports an explicit work budget through
 `plugins.mission.config.navigation_projection.max_polygons` (default `500000`,
 integer range `1..5000000`). Raising it preserves collision geometry and the
@@ -8,7 +21,7 @@ See [configuration](docs/reference/configuration.md#navigation-projection-budget
 
 ## Solver version contract
 
-Mission 0.1.23 requires these minimum installed distribution versions (`>=`):
+Mission 0.1.24 requires these minimum installed distribution versions (`>=`):
 
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
@@ -30,7 +43,7 @@ an editable source tree or proof that a cuRobo installation came from our fork.
 
 The `navigation`, `kinematics`, `wholebody`, `wholebody-gpu` and `curobo` extras
 also declare their solver minimum with `>=`. Install only the extras you use,
-for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.23'`.
+for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.24'`.
 Install the cuRobo project fork and Isaac Sim through their documented setup;
 Mission does not install Isaac Sim automatically. The cuRobo development version
 is derived from the project fork's Git history and may require a local build.
@@ -1226,3 +1239,19 @@ the frame budget is exhausted, Mission recomputes the analytic time law at bound
 integer divisors of the maximum command rate. Geometry, swept-step bounds, velocity,
 acceleration, jerk, duration and control frame limits remain enforced; duration or
 other planning failures are not retried with relaxed constraints.
+
+## Online atomic evaluation and batch delivery (0.1.26)
+
+Mission's existing read-only evaluation plugin now accepts YAML-derived atomic tasks.
+It preserves completed-task checkpoints on controller failure, publishes per-atom and
+whole-episode scores/success rates, captures configured RGB observation channels,
+and exports a live dashboard, JSON/CSV, result images and audited full-run videos.
+All implementation lives in `fastsim_plugin_mission.evaluation`; no separate package is required.
+
+Install the `evaluation-video,evaluation-dashboard` extras and run
+`fastsim-mission-evaluate run evaluation-batch.yaml`. The live dashboard starts
+automatically at `http://127.0.0.1:8766/` and remains available after the batch.
+Every episode exports `dashboard.png` and a self-contained `dashboard.html` using
+the same template as the live page; the batch root also retains the final view.
+See the [configuration and artifact guide](docs/atomic-online-evaluation.zh-CN.md)
+and [example batch](examples/evaluation-batch.example.yaml).
