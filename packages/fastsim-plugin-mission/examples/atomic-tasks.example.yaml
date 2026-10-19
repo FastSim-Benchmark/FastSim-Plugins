@@ -1,0 +1,33 @@
+# Match entity, link and joint names to the actual SceneQuery catalog.
+# Add/remove declarations to change the task count; no evaluator code change.
+evaluation:
+  atomic_tasks:
+    - id: grasp_parcel
+      kind: grasp
+      label: Parcel grasp
+      object_entity_id: objects.parcel
+      robot_entity_id: robots.arm
+      gripper_owner_link: gripper_base
+      grasp_rule:
+        position_tolerance_m: 0.003
+    - id: place_parcel
+      kind: place
+      label: Parcel place
+      object_entity_id: objects.parcel
+      robot_entity_id: robots.arm
+      gripper_owner_link: gripper_base
+      release_joint: finger_slide
+      release_position_m: 0.0
+      goal_xyz_m: [0.5, 0.2, 0.8]
+      goal_quat_xyzw: [0.0, 0.0, 0.0, 1.0]
+    - id: final_base_region
+      kind: metrics
+      label: Base in target region
+      hold_s: 0.1
+      transition: false
+      metrics:
+        base_position:
+          kind: position_error
+          entity_id: robots.arm
+          target: [0.0, 0.0, 0.0]
+          tolerance: 0.1

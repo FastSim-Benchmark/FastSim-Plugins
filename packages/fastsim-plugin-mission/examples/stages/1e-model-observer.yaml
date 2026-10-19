@@ -1,0 +1,45 @@
+# Use with scenario.evaluation and plugins.<mission-evaluation>.config.stage_recognition
+# from 1e-progress.yaml. This graph only waits for SceneQuery-derived boundaries.
+# fastsim-model owns the robot control; mission-evaluation never issues an action.
+scenario:
+  behavior:
+    task:
+      schema: mission-blueprint/3
+      name: 1e-model-stage-observer
+      entry: wait_pick
+      limits:
+        timeout_s: 3600
+        max_parallel: 1
+        max_activations: 16
+      wait_pick:
+        kind: evaluation
+        metric_id: stage_pick_mug_completed
+        mode: await
+        timeout_s: 3600
+        next: {success: [wait_navigation]}
+      wait_navigation:
+        kind: evaluation
+        metric_id: stage_carry_to_machine_completed
+        mode: await
+        timeout_s: 3600
+        next: {success: [wait_placement]}
+      wait_placement:
+        kind: evaluation
+        metric_id: stage_place_on_tray_completed
+        mode: await
+        timeout_s: 3600
+        next: {success: [wait_button_press]}
+      wait_button_press:
+        kind: evaluation
+        metric_id: stage_approach_button_completed
+        mode: await
+        timeout_s: 3600
+        next: {success: [wait_button_rebound]}
+      wait_button_rebound:
+        kind: evaluation
+        metric_id: stage_press_button_completed
+        mode: await
+        timeout_s: 3600
+        next: {success: [done]}
+      done:
+        kind: success

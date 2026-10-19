@@ -99,7 +99,7 @@ def test_kinematics_point_closure_api_requires_compatible_distribution(monkeypat
 def test_release_metadata_minimums_match_runtime_and_catalog():
     root = Path(__file__).resolve().parents[3]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    assert project["version"] == PLUGIN_VERSION == "0.1.23"
+    assert project["version"] == PLUGIN_VERSION == "0.1.26"
     extras = project["optional-dependencies"]
     for extra, distribution in {
         "navigation": "fastsim-navigation", "kinematics": "fastsim-kinematics",
@@ -111,8 +111,9 @@ def test_release_metadata_minimums_match_runtime_and_catalog():
     ]
     catalog = root / "src/fastsim_plugin_mission/catalog"
     index = yaml.safe_load((catalog / "index.yaml").read_text())
-    for component in index["components"].values():
-        assert component["stable"] == PLUGIN_VERSION
+    for identity, component in index["components"].items():
+        expected = PLUGIN_VERSION if identity.startswith("plugin://") else "0.1.0"
+        assert component["stable"] == expected
         for version, release in component["releases"].items():
             data = (catalog / release["manifest"]).read_bytes()
             assert hashlib.sha256(data).hexdigest() == release["sha256"]

@@ -180,10 +180,14 @@ def test_read_only_manifest_public_validation_and_distribution_identity():
     semantics = manifest["semantics"]["plugin"]
     assert semantics["role"] == "data_consumer"
     assert "control" not in semantics
-    assert semantics["services"]["required"] == ["event.publish", "run.lifecycle", "scenario.read", "scene.query"]
+    assert semantics["services"]["required"] == [
+        "event.publish", "run.lifecycle", "scenario.read", "scene.query",
+        {"service": "scene.command", "when": {"path": "physical_grasp_assist.enabled", "equals": True}},
+    ]
     assert semantics["services"]["optional"] == ["observations"]
+    assert manifest["defaults"]["physical_grasp_assist"]["enabled"] is False
     index = yaml.safe_load((catalog / "index.yaml").read_text())
-    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.23"]
+    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.26"]
     assert release == {"manifest": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     runtime = semantics["runtime"]

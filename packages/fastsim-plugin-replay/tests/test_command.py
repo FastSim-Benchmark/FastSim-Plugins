@@ -709,6 +709,53 @@ def test_simulation_contract_rejects_one_sided_replay_contract(missing_side: str
         verify_simulation_contract(source, target)
 
 
+def test_historical_source_does_not_require_physics_integration_contract() -> None:
+    source = {"simulation_contract_digest": CONTRACT_DIGEST, "rates": {"physics_hz": 60}}
+    target = SimpleNamespace(
+        simulation_contract_digest=CONTRACT_DIGEST,
+        rates={"physics_integration_contract_digest": "b" * 64},
+    )
+
+    verify_simulation_contract(source, target)
+
+
+def test_physics_integration_contract_matches() -> None:
+    source = {
+        "simulation_contract_digest": CONTRACT_DIGEST,
+        "rates": {"physics_integration_contract_digest": "b" * 64},
+    }
+    target = SimpleNamespace(
+        simulation_contract_digest=CONTRACT_DIGEST,
+        rates={"physics_integration_contract_digest": "b" * 64},
+    )
+
+    verify_simulation_contract(source, target)
+
+
+@pytest.mark.parametrize("target_rates", [None, {}, {"physics_integration_contract_digest": "c" * 64}])
+def test_declared_physics_integration_contract_requires_matching_target(target_rates: object) -> None:
+    source = {
+        "simulation_contract_digest": CONTRACT_DIGEST,
+        "rates": {"physics_integration_contract_digest": "b" * 64},
+    }
+    target = SimpleNamespace(simulation_contract_digest=CONTRACT_DIGEST, rates=target_rates)
+
+    with pytest.raises(ReplayCompatibilityError, match="physics integration"):
+        verify_simulation_contract(source, target)
+
+
+@pytest.mark.parametrize("bad_digest", ["g" * 64, "A" * 64, True])
+def test_physics_integration_contract_rejects_noncanonical_source(bad_digest: object) -> None:
+    source = {
+        "simulation_contract_digest": CONTRACT_DIGEST,
+        "rates": {"physics_integration_contract_digest": bad_digest},
+    }
+    target = SimpleNamespace(simulation_contract_digest=CONTRACT_DIGEST, rates={})
+
+    with pytest.raises(ReplayCompatibilityError, match="source FSR manifest"):
+        verify_simulation_contract(source, target)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",

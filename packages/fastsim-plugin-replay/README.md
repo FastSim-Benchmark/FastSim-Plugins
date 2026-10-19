@@ -15,6 +15,12 @@ FastSim Recording (`.fsr`) files. It has two separate surfaces:
 The offline package does not import FastSim, UniRoboSim, Isaac Lab, MuJoCo, PyBullet,
 NumPy, or a rendering SDK.
 
+Version `0.2.26` preserves replay compatibility for historical recordings and
+enforces `rates.physics_integration_contract_digest` when a newer source recording
+declares it. Robot render-component overrides cannot bypass this check, so a
+recording authored with explicit native physics substeps cannot silently replay
+against a target with different integration semantics.
+
 Version `0.2.17` aligns the managed Replay extra with FastSim Core `>=0.1.0a21,<0.2`,
 Record `0.3.10`, and `fastsim-recording-format[images]==0.3.3`. It validates and reconstructs
 bounded `render.state` trajectories during prepare and applies them on Core's paused

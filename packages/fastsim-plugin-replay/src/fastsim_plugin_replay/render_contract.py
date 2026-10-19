@@ -2,11 +2,14 @@
 
 from collections.abc import Mapping
 
-from .command import verify_simulation_contract
+from .command import verify_physics_integration_contract, verify_simulation_contract
 from .errors import ReplayCompatibilityError
 
 
 def verify_render_contract(source, target, overrides):
+    # Robot render substitutions may relax component provenance, but they may
+    # never relax native physics integration semantics.
+    verify_physics_integration_contract(source, target)
     try:
         verify_simulation_contract(source, target)
         return

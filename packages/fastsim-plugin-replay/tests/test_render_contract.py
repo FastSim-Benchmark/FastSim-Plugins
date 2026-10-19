@@ -54,3 +54,12 @@ def test_override_rejects_unaudited_changes(change):
         target[change] = 0
     with pytest.raises(ReplayCompatibilityError):
         verify_render_contract(source, target, (("b" * 64, "e" * 64),))
+
+
+def test_override_cannot_relax_physics_integration_contract():
+    source, target = manifests()
+    source["rates"]["physics_integration_contract_digest"] = "f" * 64
+    target["rates"]["physics_integration_contract_digest"] = "0" * 64
+
+    with pytest.raises(ReplayCompatibilityError, match="physics integration contracts differ"):
+        verify_render_contract(source, target, (("b" * 64, "e" * 64),))

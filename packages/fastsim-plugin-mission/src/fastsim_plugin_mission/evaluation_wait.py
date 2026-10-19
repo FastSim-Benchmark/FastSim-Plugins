@@ -138,9 +138,14 @@ class SceneQueryEvaluationPort(EvaluationService):
                 _check_stream(subscription)
                 if on_ready is not None:
                     on_ready()
-                current = await self.source.snapshot()
-                if _advanced(after, current.evidence):
-                    return
+                try:
+                    current = await self.source.snapshot()
+                except EvaluationReadError as error:
+                    if error.error.code not in {"EVIDENCE_STALE", "STATE_UNAVAILABLE"}:
+                        raise
+                else:
+                    if _advanced(after, current.evidence):
+                        return
                 while True:
                     _check_stream(subscription)
                     remaining = deadline - asyncio.get_running_loop().time()
@@ -167,7 +172,14 @@ class SceneQueryEvaluationPort(EvaluationService):
                     _check_stream(subscription)
                     # The notification envelope is a wake-up hint, never a
                     # metric sample. Read the complete authoritative facts.
-                    current = await self.source.snapshot()
+                    try:
+                        current = await self.source.snapshot()
+                    except EvaluationReadError as error:
+                        if error.error.code not in {"EVIDENCE_STALE", "STATE_UNAVAILABLE"}:
+                            raise
+                        # A stale publication is only a wake-up hint. Keep the
+                        # subscription open for another committed publication.
+                        continue
                     if _advanced(after, current.evidence):
                         return
         finally:

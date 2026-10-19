@@ -36,6 +36,12 @@ def test_async_runtime_depends_only_on_runtime_storage_boundary() -> None:
 
 def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
     package_root = PROJECT_ROOT / "src" / "fastsim_plugin_mission"
+    # Evaluation is intentionally hosted in Mission. These two modules are its
+    # explicit runtime I/O boundary; scoring and YAML interpretation stay pure.
+    evaluation_adapters = {
+        package_root / "evaluation" / "camera_capture.py",
+        package_root / "evaluation" / "episode_runner.py",
+    }
     paths = tuple(package_root.rglob("*.py"))
     for path in paths:
         tree = ast.parse(path.read_text())
@@ -50,7 +56,7 @@ def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
             if module == "fastsim" or (
                 module is not None and module.startswith("fastsim.")
             ):
-                assert path.parent == package_root
+                assert path.parent == package_root or path in evaluation_adapters
 
 
 def test_task_core_never_depends_on_outer_runtime_package() -> None:

@@ -74,7 +74,14 @@ class PassFailScore:
 
 
 ScoreSpec: TypeAlias = LinearScore | PassFailScore
-MetricKind: TypeAlias = Literal["position_error", "orientation_error", "joint_error", "attachment", "linear_speed"]
+MetricKind: TypeAlias = Literal[
+    "position_error",
+    "position_region",
+    "orientation_error",
+    "joint_error",
+    "attachment",
+    "linear_speed",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +130,14 @@ def _score(value: object, kind: MetricKind, path: str) -> ScoreSpec:
 def _metric(value: object, path: str) -> MetricSpec:
     document = _mapping(value, path)
     kind = _text(document.get("kind"), f"{path}.kind")
-    if kind not in {"position_error", "orientation_error", "joint_error", "attachment", "linear_speed"}:
+    if kind not in {
+        "position_error",
+        "position_region",
+        "orientation_error",
+        "joint_error",
+        "attachment",
+        "linear_speed",
+    }:
         raise EvaluationConfigurationError("UNSUPPORTED_METRIC", f"{path}.kind", f"unsupported metric {kind!r}")
     admitted_kind = cast("MetricKind", kind)
     required = {"kind", "entity_id"}
@@ -153,6 +167,10 @@ def _metric(value: object, path: str) -> MetricSpec:
     parent_link: str | None = None
     if kind == "position_error":
         target = _vector(document["target"], 3, f"{path}.target")
+    elif kind == "position_region":
+        target = _vector(document["target"], 6, f"{path}.target")
+        if any(target[i] > target[i + 3] for i in range(3)):
+            raise EvaluationConfigurationError("INVALID_VALUE", path, "region min must not exceed max")
     elif kind == "orientation_error":
         target = _vector(document["target"], 4, f"{path}.target")
         norm = math.hypot(*target)
@@ -205,6 +223,15 @@ class EvaluationProgram:
     def from_document(cls, value: object) -> EvaluationProgram:
         document = _mapping(value, "$")
         schema = document.get("schema")
+        if schema == "mission-semantic-evaluation/1":
+            _fields(document, {"schema"}, {"semantic_tasks", "auxiliary_nodes"}, "$")
+            if not isinstance(document.get("semantic_tasks", []), (list, tuple)):
+                raise ValueError("semantic_tasks must be a list")
+            if not isinstance(document.get("auxiliary_nodes", []), (list, tuple)):
+                raise ValueError("auxiliary_nodes must be a list")
+            # This metadata annotates outcomes; production control does not run
+            # evaluators or change physical actions because an annotation exists.
+            return cls(MappingProxyType({}), AggregateSpec(MappingProxyType({}), ()), schema)
         if schema == "mission-evaluation/1":
             _fields(document, {"schema", "metrics", "aggregate"}, set(), "$")
         elif schema == "mission-evaluation/2":
