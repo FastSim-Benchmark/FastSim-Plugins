@@ -135,6 +135,51 @@ def _retreat(body: Mapping[str, object], path: str) -> MotionConfig:
     }, path)
 
 
+def _withdrawal(body: Mapping[str, object], kind: str, path: str) -> tuple[MotionConfig, ...]:
+    """Append a collision-planned exit without replaying the completed effect.
+
+    Payload changes are explicit and occur after the recipe (close/open/etc.),
+    before a fresh planning capture. They only update the planning relationship.
+    """
+    path = f"{path}.withdrawal"
+    raw = dict(as_mapping(body["withdrawal"], path))
+    require_fields(raw, {"type", "solver_profile", "payload"}, path)
+    withdrawal_kind = as_non_empty_string(raw["type"], f"{path}.type")
+    if withdrawal_kind not in {"retreat", "move_to_joint_state"}:
+        raise ConfigurationError(path, "withdrawal type must be retreat or move_to_joint_state")
+    if "withdrawal" in raw or "robot" in raw:
+        raise ConfigurationError(path, "withdrawal cannot nest or override its Action robot")
+    payload = raw.pop("payload")
+    effects: tuple[MotionConfig, ...] = ()
+    if payload == "unchanged":
+        if kind in {"pick", "place", "pick_and_place"}:
+            raise ConfigurationError(path, "pick/place withdrawal requires an explicit payload attach/detach")
+    else:
+        fields = as_mapping(payload, f"{path}.payload")
+        reject_unknown_fields(fields, {"operation", "object"}, f"{path}.payload")
+        require_fields(fields, {"operation", "object"}, f"{path}.payload")
+        expected = "attach" if kind == "pick" else "detach" if kind in {"place", "pick_and_place"} else None
+        if expected is not None and fields["operation"] != expected:
+            raise ConfigurationError(path, f"{kind} withdrawal requires payload {expected}")
+        if kind == "pick":
+            source = decode_target(body["pose"], f"{path}.pose").pose.object
+            if source is None or fields["object"] != source:
+                raise ConfigurationError(path, "pick withdrawal payload must match its object-framed grasp target")
+        effects = (decode_motion_slot("withdrawal_payload", {
+            **fields, "kind": "curobo_attachment", "robot": body["robot"],
+            "solver_profile": raw["solver_profile"],
+        }, f"{path}.payload"),)
+    raw["robot"] = body["robot"]
+    compiled = compile_action(raw, name="withdrawal", path=path)
+    motion = compiled.motion_list[0]
+    assert isinstance(motion, (PoseMotion, JointMotion))
+    try:
+        motion = replace(motion, name="withdrawal", withdrawal=True)
+    except (TypeError, ValueError) as error:
+        raise ConfigurationError(path, str(error)) from error
+    return (*effects, motion)
+
+
 def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
     """Expand defaults once; each resulting Motion names its robot explicitly."""
     body = dict(as_mapping(value, path))
@@ -142,7 +187,9 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
     kind = as_non_empty_string(body["type"], f"{path}.type")
     if kind not in ACTION_FIELDS:
         raise ConfigurationError(f"{path}.type", f"unsupported Action type {kind!r}; use a custom Motion sequence")
-    optional = {"robot", "solver_profile", "constraints"}
+    optional = {"robot", "solver_profile", "constraints", "withdrawal"}
+    if kind == "move_to_joint_state":
+        optional.add("transition")
     if kind == "custom":
         optional |= {"special"}
     if kind in {"navigate", "move_to_joint_state", "revolute"}:
@@ -191,7 +238,8 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
         if "special" in body:
             special = decode_special(body["special"], f"{path}.special")
     elif kind in {"move_to_joint_state", "grasp", "release"}:
-        fields = {"kind": "joints", **{key: body[key] for key in optional if key in body and key != "constraints"}}
+        fields = {"kind": "joints", **{key: body[key] for key in optional
+                                      if key in body and key not in {"constraints", "withdrawal"}}}
         slot = {"grasp": "close", "release": "open"}.get(kind, "move")
         motions = (decode_motion_slot(slot, fields, path),)
     elif kind == "retreat":
@@ -248,6 +296,8 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
             special = ActionSpecial(pose_bindings=(PoseBinding(("approach", "press", "retreat")),))
         else:
             motions = (motion,)
+    if "withdrawal" in body:
+        motions = (*motions, *_withdrawal(body, kind, path))
     if "constraints" in body:
         defaults = MotionConstraints(as_mapping(body["constraints"], f"{path}.constraints"))
         constrained = []

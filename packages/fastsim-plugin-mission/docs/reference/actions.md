@@ -110,6 +110,88 @@ conversion, constraints and examples. Insert supplies a
 PoseMotion target without adding force control or straight-line insertion
 guarantees. Such process constraints belong to Motion/solver capabilities.
 
+## Joint transition routes
+
+`move_to_joint_state` and custom joint Motions accept an optional `transition`.
+This is a capture-local two-leg bridge for withdrawing, changing posture, or
+reaching a declared navigation-entry posture. Existing Actions are unchanged
+when this field is absent. It requires the live Mission cuRobo path.
+
+```yaml
+type: move_to_joint_state
+robot: g2
+solver_profile: curobo
+joints:
+  joint_mobile_forward: -0.22
+  joint_mobile_side: 0.0
+  joint_mobile_yaw: 0.0
+transition:
+  via:
+    - {joint_mobile_forward: -0.10}
+    - {joint_mobile_forward: -0.15}
+  try_direct: false
+  timeout_s: 30.0
+```
+
+These are physical joint coordinates, not world poses or relative displacements.
+The example assumes the base starts at zero; choose targets for the actual task.
+`via` contains 1–16 **alternatives**, not consecutive waypoints. Each nonempty
+joint map overlays the captured physical state; unspecified coordinates retain
+that state in the intermediate target. No wrap to principal yaw is performed.
+An intermediate may target only axes already targeted or freed by the Motion;
+configured locks and `hold_current` remain binding. The intermediate leg targets
+all otherwise free coordinates to their captured values unless explicitly listed.
+The departure leg restores the final Motion's original goalset/free/hold policy.
+
+`try_direct` defaults to `true`: try the original request before the alternatives.
+For each alternative, both `capture → intermediate` and `intermediate → final`
+must succeed before any command is submitted. A dead-end intermediate is discarded.
+Final `goalset` remains supported. `timeout_s` defaults to 30 and must be in
+`(0, 300]`; it covers all candidate solves within one capture. Each native call
+receives the remaining budget capped by the solver's per-call timeout. A late
+native result is discarded; this does not promise preempting an unresponsive GPU.
+Timeout is kept distinct from infeasibility. Backend errors and cancellation stop
+the search immediately. No candidate result is reused across recaptures.
+
+Both preview legs use the same captured collision world, payload, root, limits and model.
+`allow_boundary_collision` supports only `none` or `start`; start permission applies
+only to the first leg. `hold_axis` is explicitly unsupported because independently
+anchoring it at each intermediate could change the intended world-axis constraint.
+The planner does not use parallel calls into a mutable cuRobo instance. Native
+batch motion planning does not yet carry this path's posture/contact semantics.
+
+After both previews succeed, Mission executes only the approach. Its command grid
+can be slowed without changing positions to satisfy the profile's finite-difference
+velocity, acceleration and jerk bounds and command-rate limit. After controller
+completion, Mission takes a new real capture and replans the departure with no
+start-contact allowance. The preview is never spliced into control or repaired by
+editing its first point. Each stage keeps normal alignment, physical joint checks,
+payload witness, fresh revalidation and a distinct one-shot sealed submission.
+The payload fence spans both stages, and submission IDs are disjoint across stages.
+
+A stale capture replans only the current unexecuted stage. If departure fails after
+the approach executed, Mission stops at that intermediate and reports failure;
+it does not roll back, replay the approach, or repeat previous pick/release effects.
+The Motion completes only after the departure completes. The existing end-to-end
+`motion_timeout_s` wraps both stages, and the Blueprint timeout bounds the overall
+task. The smaller transition preview budget is renewed on recapture and does not
+replace the end-to-end deadline. Cancellation drains native work before cleanup.
+
+`mission.transition.planned` records the capture attempt, status, selected `via`
+index (null for direct), per-leg outcomes and elapsed time. This is planning
+evidence, **not execution success**. Use normal motion completion events for that.
+`mission.transition.approach.completed` identifies the intermediate handoff;
+the final postprocess includes `transition_handoff: controller_done_then_recapture`
+and the approach's capture/submission evidence.
+
+Place a withdrawal Motion after the successful pick/attachment and before navigation;
+place an empty withdrawal after release. This feature does not insert those effects,
+automatically synthesize useful intermediate poses, certify the next navigation
+route, or implement rolling planning during execution. Navigation still rebuilds
+and validates its complete robot-plus-payload footprint from actual post-transition
+state. An initial collision needs a valid 3D exit path; a smaller footprint or a
+successful point-robot search cannot authorize that exit.
+
 ## Shared pose expressions
 
 Move, pick, place, insert and click use the existing `PoseTarget`: `name`, root
@@ -270,3 +352,95 @@ reservation. Generated gripper commands and attachment/fluid operations do not
 inherit solver constraints. Each planning capture resolves fresh locks and limits;
 model, EE inventory and backend identity remain unchanged. Motion completion does
 not run a task evaluator.
+
+## Action completion with withdrawal
+
+An Action may declare `withdrawal` to make a collision-planned exit part of its
+completion. The existing recipe runs once, then an optional explicit planning
+payload update, then the withdrawal. Mission reports the Action complete only
+when the withdrawal controller has finished and a fresh observation verifies its
+joint endpoint. Failure or cancellation stops the Action; it does not replay the
+already completed close/open or other effect.
+
+```yaml
+type: pick
+robot: g2
+solver_profile: curobo
+ee: right_gripper_center
+pose: # existing object-framed grasp target
+  name: world_to_ee
+  pose:
+    source: inline
+    frame: object
+    object: cup
+    data:
+      - name: grasp
+        position: [0, 0, 0.1]
+        quaternion: [1, 0, 0, 0]
+  trans: []
+gripper:
+  open: {finger_joint: 0.0}
+  close: {finger_joint: -0.02}
+withdrawal:
+  type: retreat
+  solver_profile: curobo
+  ee: right_gripper_center
+  payload: {operation: attach, object: cup}
+  directions: [[0, 0, -1], [0, 1, -1]]
+  distance: {minimum: 0.15, maximum: 0.25, count: 3}
+```
+
+Joint names, grasp transforms and directions above are illustrative, not a G2
+calibration. `retreat` generates up to 256 alternative endpoints relative to the
+**measured tool frame at withdrawal time**. The directions describe endpoint
+rays; the executed route comes from collision-aware trajectory planning, not a
+straight Cartesian interpolation. The whole solver robot, self collision and
+registered payload participate. The planner selects a feasible endpoint; this is
+not an optimum over every exit/next-entry pair.
+
+Alternatively, `withdrawal.type: move_to_joint_state` accepts the usual joint
+policy, goal set, numeric constraints and optional two-leg `transition`. This
+supports a whole-body retreat/stow with explicit held and free joints. Its joint
+targets and `transition.via` remain absolute physical coordinates. Both variants
+require an explicit `solver_profile` resolving to cuRobo and a `payload` choice.
+The suffix inherits the parent robot and cannot nest another withdrawal.
+
+- For `pick`, use `payload: {operation: attach, object: <grasp object>}`. The object
+  must match the object-framed grasp target.
+- For `place` or `pick_and_place`, use `payload: {operation: detach, object: <held object>}`.
+- Other recipes may explicitly use `payload: unchanged`, or the same attach/detach
+  mapping. The relationship must already be correct when using `unchanged`.
+
+These are planning relationships, not physical welds or proof of grasp/support
+stability. Physical attachment changes remain explicit Motions in a custom Action.
+An absent or inconsistent payload is rejected by the normal captured attachment
+path. Released objects return to the obstacle world. Action-level constraints also
+apply to the suffix; nested withdrawal constraints override matching defaults.
+
+Withdrawal defaults to `allow_boundary_collision: none`. A joint withdrawal may
+explicitly request `start` **only** with `contact_scope: attached_object`; its
+`max_initial_penetration` bounds the existing native contact-separation constraint.
+This permits separation of the captured load from its support, not arbitrary robot
+collision. End/both exemptions, robot-scoped start exemptions, and all boundary
+exemptions on pose withdrawals are refused. A pose withdrawal from an invalid
+start therefore fails; use an explicitly scoped joint separation where applicable.
+Unprofiled control, Lula, and command-only completion cannot execute a withdrawal.
+Serialized pose/joint Motions retain `withdrawal: true` so admission and runtime
+cannot lose these requirements.
+
+Planning uses fresh geometry, alignment, payload witnesses and bounded solver
+calls. It keeps the normal one-shot pre-submission revalidation and capture-stale
+retry limit. No solution, timeout, stale evidence, missing capability or cancellation
+cannot fall back to direct control. `mission.withdrawal.started` and
+`mission.withdrawal.completed` expose the boundary, with completion published after
+measured endpoint verification and before `mission.action.completed`.
+
+The observed exit state becomes the next Motion's observed start. The next Motion
+still performs its own fresh planning and collision checks (including the complete
+navigation footprint). This feature does **not** automatically detect a danger
+region, skip a configured withdrawal when unnecessary, certify the next navigation
+from a predicted arm posture, or parallelize a shared mutable solver. Authors choose
+exit candidates and scope; a successful exit alone does not prove that navigation
+or the following manipulation is feasible. Collision assurance remains bounded by
+the captured model, its configured geometry/filtering and native path validation;
+it is not a guarantee against arbitrary new obstacles during execution.

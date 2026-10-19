@@ -2996,6 +2996,9 @@ class MissionPlugin:
                     names = layout.value
                     if solver.backend == "lula" and not isinstance(motion, PoseMotion):
                         raise PluginContractError("Lula supports PoseMotion only")
+                    if (isinstance(motion, (PoseMotion, JointMotion)) and motion.withdrawal
+                            and solver.backend != "curobo"):
+                        raise PluginContractError("withdrawal requires collision-aware curobo planning")
                     if (
                         isinstance(motion, (PoseMotion, JointMotion))
                         and (motion.hold_axis is not None or motion.allow_boundary_collision != "none")
@@ -3003,9 +3006,18 @@ class MissionPlugin:
                     ):
                         raise PluginContractError("axis holds and boundary collision require curobo")
                     if isinstance(motion, JointMotion):
+                        if motion.transition is not None and solver.backend != "curobo":
+                            raise PluginContractError("joint transition requires curobo")
                         declared = set(motion.joints) | set(motion.free_joints)
                         if motion.goalset is not None:
                             declared |= motion.goalset.joint_names(solver.robot_model.planar_joints)
+                        if motion.transition is not None:
+                            via_names = {name for candidate in motion.transition.via for name in candidate}
+                            permitted = set(names) if motion.unspecified_joints == "free" else declared
+                            if via_names - permitted or via_names & set(solver.motion.lock_joints):
+                                raise PluginContractError(
+                                    "transition via references an unknown or hold_current/configured-lock joint"
+                                )
                         if declared & set(solver.motion.lock_joints):
                             raise PluginContractError("Motion conflicts with configured locks")
                 if (set(names) != set(solver.robot_model.joint_names) if solver.backend == "wholebody_qp"
@@ -3517,6 +3529,14 @@ class MissionPlugin:
                 self._execution_state = MissionExecutionState.RUNNING
                 continue
             control_result: ChunkResult | None = None
+            is_withdrawal = isinstance(motion, (PoseMotion, JointMotion)) and motion.withdrawal
+            if is_withdrawal:
+                if self._client is None:
+                    raise PluginContractError("withdrawal requires a fresh live collision-aware capture")
+                self._publish("mission.withdrawal.started", {
+                    "action": action.name, "motion": motion.name, "ordinal": ordinal,
+                    "robot": motion.robot, "completion": "controller_done_then_observation",
+                })
             control_observation: ControlObservationRef | None = None
             solver_postprocess: Mapping[str, object] | None = None
             interval_s: float | None = None
@@ -3686,6 +3706,12 @@ class MissionPlugin:
                 },
             )
             self._commit_target_positions(target, positions)
+            if is_withdrawal:
+                self._publish("mission.withdrawal.completed", {
+                    "action": action.name, "motion": motion.name, "ordinal": ordinal,
+                    "robot": motion.robot, "target_positions_sha256": _sha256_json(positions),
+                    "next_entry": "requires_fresh_planning",
+                })
             action_motion_count += 1
             self._execution_state = MissionExecutionState.RUNNING
         final_motion = action.motion_list[-1] if action.motion_list else None
@@ -5862,10 +5888,33 @@ class MissionPlugin:
     ) -> _CapturedMotionOutcome:
         self._retain_logical_payload_fence(target)
         try:
-            return await self._submit_profiled_arm_fenced(
+            approach = await self._submit_profiled_arm_fenced(
                 target=target, motion=motion, ordinal=ordinal, pose_candidates=pose_candidates,
                 grasp_collision_entity_id=grasp_collision_entity_id, carrier_history=carrier_history,
             )
+            if not isinstance(motion, JointMotion) or motion.transition is None:
+                return approach
+            evidence = (approach.postprocess_payload or {}).get("transition")
+            if not isinstance(evidence, Mapping):
+                raise PluginContractError("transition completed without planning evidence")
+            if evidence.get("selected_via") is None:
+                return approach
+            self._publish("mission.transition.approach.completed", {
+                "ordinal": ordinal, "motion": motion.name, "evidence": evidence,
+                "positions_sha256": _sha256_json(approach.positions),
+            })
+            # Keep the payload fence for the entire transaction. Do not reuse the
+            # predicted departure or retry the already completed approach.
+            departure = await self._submit_profiled_arm_fenced(
+                target=target, motion=replace(motion, transition=None, allow_boundary_collision="none"),
+                ordinal=ordinal, carrier_history=carrier_history,
+                attempt_base=_CAPTURE_STALE_RETRY_LIMIT + 1,
+            )
+            return replace(departure, postprocess_payload={
+                **(departure.postprocess_payload or {}), "transition": evidence,
+                "transition_handoff": "controller_done_then_recapture",
+                "transition_approach": approach.postprocess_payload,
+            })
         finally:
             self._release_logical_payload_fence(target)
 
@@ -5878,6 +5927,7 @@ class MissionPlugin:
         pose_candidates: tuple[PoseEntry, ...] | None = None,
         grasp_collision_entity_id: str | None = None,
         carrier_history: CarrierSceneHistory | None = None,
+        attempt_base: int = 0,
     ) -> _CapturedMotionOutcome:
         profile = motion.solver_profile
         planning_service = self._planning
@@ -5896,9 +5946,13 @@ class MissionPlugin:
             )
         if isinstance(motion, PoseMotion) and not pose_candidates:
             raise PluginContractError(f"Mission PoseMotion {motion.name!r} has no frozen admitted pose candidates")
+        if motion.withdrawal and grasp_collision_entity_id is not None:
+            raise PluginContractError("withdrawal cannot exclude a grasp object from collision planning")
         if grasp_collision_entity_id is not None and (not isinstance(motion, PoseMotion) or motion.name != "grasp"):
             raise PluginContractError("Mission grasp collision target may only be bound to the grasp PoseMotion")
         solver_backend = self._motion_solver(motion)
+        if motion.withdrawal and solver_backend.backend != "curobo":
+            raise PluginContractError("withdrawal requires collision-aware curobo planning")
         assert solver_backend.motion is not None
         planned_carrier_joint_ids = tuple(
             name for name in self._solver_carrier_for(profile, target)
@@ -5909,6 +5963,7 @@ class MissionPlugin:
         motion_plan_options = MotionPlanOptions(
             max_attempts=curobo_config.motion_plan_max_attempts,
             timeout_s=self._motion_timeout_s,
+            check_start_validity=motion.withdrawal and motion.allow_boundary_collision == "none",
         )
         carrier_mode = "planned" if planned_carrier_joint_ids else "frozen"
         physical_base_control_submission = "atomic_with_arm" if planned_carrier_joint_ids else "none"
@@ -5920,7 +5975,6 @@ class MissionPlugin:
                 mesh_root,
             )
             self._curobo_mesh_store = mesh_store
-        attempt_base = 0
         settle_after: ControlObservationRef | None = None
         for retry in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
             if settle_after is not None:
@@ -6196,13 +6250,21 @@ class MissionPlugin:
                         f"{issue_codes or 'unknown alignment error'}"
                     )
                 try:
-                    plan = await self._run_retained_thread(
-                        f"curobo-plan:{ordinal:08d}:{attempt:04d}",
-                        self._plan_profiled_arm,
-                        profile,
-                        request,
-                        on_cancel=partial(self._cancel_active_solver, profile),
-                    )
+                    if isinstance(motion, JointMotion) and motion.transition is not None:
+                        assert isinstance(request, JointPlanRequest)
+                        plan = await self._plan_captured_joint_transition(
+                            profile, motion, request, physical_reference_positions,
+                            frozenset(joint_policy.held_positions), carrier_anchor, ordinal, attempt,
+                            1.0 / target.descriptor.max_command_rate_hz,
+                        )
+                    else:
+                        plan = await self._run_retained_thread(
+                            f"curobo-plan:{ordinal:08d}:{attempt:04d}",
+                            self._plan_profiled_arm,
+                            profile,
+                            request,
+                            on_cancel=partial(self._cancel_active_solver, profile),
+                        )
                 except BaseException as error:
                     try:
                         await self._clear_curobo_alignment(sample.sample_id)
@@ -6296,6 +6358,7 @@ class MissionPlugin:
                 )
                 evidence = self._capture_evidence_from_view(planning, target, control_trajectory.position[0])
                 common_postprocess = {
+                    "transition": plan.diagnostics.get("transition"),
                     "collision_policy": self._collision_policy_evidence(request.collision_policy),
                     "allow_boundary_collision": request.allow_boundary_collision,
                     "carrier_mode": carrier_mode,
@@ -8033,6 +8096,50 @@ class MissionPlugin:
             suffix = "" if error.backend_code is None else f" ({error.backend_code})"
             raise PluginContractError(f"Mission arm planning failed{suffix}: {error.message}")
         return planned.value
+
+    async def _plan_captured_joint_transition(
+        self, profile: str, motion: JointMotion, request: JointPlanRequest,
+        physical_positions: tuple[float, ...], held_joints: frozenset[str],
+        carrier_anchor: tuple[float, float, float] | None, ordinal: int, attempt: int,
+        minimum_dt: float,
+    ) -> MotionPlanResult:
+        from .task.motions.transition import intermediate_request, plan_joint_transition, retime_transition
+
+        settings = motion.transition
+        assert settings is not None
+        cancelled = threading.Event()
+
+        def cancel() -> None:
+            cancelled.set()
+            self._cancel_active_solver(profile)
+
+        def to_solver(row: tuple[float, ...]) -> tuple[float, ...]:
+            return self._curobo_planar_base_to_solver(row, carrier_anchor) if carrier_anchor is not None else row
+
+        intermediates = tuple(intermediate_request(
+            request, values, to_solver=to_solver, physical_positions=physical_positions, held_joints=held_joints,
+        ) for values in settings.via)
+        result = await self._run_retained_thread(
+            f"curobo-transition:{ordinal:08d}:{attempt:04d}",
+            partial(plan_joint_transition, request, intermediates, settings,
+                    solve=partial(self._plan_profiled_arm, profile), cancelled=cancelled.is_set),
+            on_cancel=cancel,
+        )
+        if result.trajectory is not None:
+            numeric = self._motion_solver(motion).motion
+            assert numeric is not None
+            result = replace(result, trajectory=retime_transition(
+                result.trajectory, numeric.limits, minimum_dt,
+            ))
+        if (result.trajectory is not None and result.trajectory.dt is not None
+                and result.trajectory.dt * (len(result.trajectory.position) - 1) >= self._motion_timeout_s):
+            raise PluginContractError("transition trajectory leaves no completion time within motion_timeout_s")
+        self._publish("mission.transition.planned", {
+            "ordinal": ordinal, "attempt": attempt, "motion": motion.name,
+            "solver_profile": profile, "status": result.status.value,
+            "evidence": result.diagnostics.get("transition"),
+        })
+        return result
 
     @staticmethod
     def _evaluate_curobo_alignment(

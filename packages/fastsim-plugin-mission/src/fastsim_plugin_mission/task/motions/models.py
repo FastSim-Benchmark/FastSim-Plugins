@@ -18,6 +18,7 @@ from fastsim_plugin_mission.task.effects import (
 from fastsim_plugin_mission.task.goals import JointGoalSet, PlanarGoalSet, PlanarPose, finite
 from fastsim_plugin_mission.task.motions.axis_hold import AxisHold
 from fastsim_plugin_mission.task.motions.constraints import MotionConstraints, validate_constraints
+from fastsim_plugin_mission.task.motions.transition import JointTransition
 from fastsim_plugin_mission.task.pose.models import PoseTarget
 
 
@@ -90,8 +91,12 @@ class PoseMotion:
     allow_boundary_collision: str = "none"
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
+    withdrawal: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
+        _validate_withdrawal(self.withdrawal, self.solver_profile, self.allow_boundary_collision)
+        if self.withdrawal and self.grasp_object is not None:
+            raise ValueError("withdrawal cannot disable collision with a grasp object")
         validate_constraints(self.constraints, self.solver_profile)
         _validate_boundary_collision(self.allow_boundary_collision, self.solver_profile)
         if self.hold_axis is not None:
@@ -134,8 +139,19 @@ class JointMotion:
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
     completion: str = field(default="controller_done", kw_only=True)
+    transition: JointTransition | None = field(default=None, kw_only=True)
+    withdrawal: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
+        _validate_withdrawal(self.withdrawal, self.solver_profile, self.allow_boundary_collision,
+                             payload_separation=self.contact_scope == "attached_object")
+        if self.withdrawal and self.completion != "controller_done":
+            raise ValueError("withdrawal requires measured controller_done completion")
+        if self.transition is not None:
+            if not isinstance(self.transition, JointTransition) or self.solver_profile is None:
+                raise ValueError("transition requires JointTransition and a curobo solver profile")
+            if self.hold_axis is not None or self.allow_boundary_collision not in {"none", "start"}:
+                raise ValueError("transition supports none/start boundary contact and no hold_axis")
         if self.completion not in {"controller_done", "all_frames_applied"}:
             raise ValueError("joint completion must be controller_done or all_frames_applied")
         if self.completion == "all_frames_applied" and self.solver_profile is not None:
@@ -186,8 +202,18 @@ class JointMotion:
 
     @property
     def requires_goalset_planning(self) -> bool:
-        return (self.goalset is not None or self.tolerance != 1.0e-5
+        return (self.transition is not None or self.goalset is not None or self.tolerance != 1.0e-5
                 or self.max_initial_penetration != 0.002 or self.contact_scope != "robot")
+
+
+def _validate_withdrawal(value: bool, profile: str | None, boundary: str,
+                         *, payload_separation: bool = False) -> None:
+    if type(value) is not bool:
+        raise ValueError("withdrawal must be boolean")
+    if value and (profile is None or boundary not in ({"none", "start"} if payload_separation else {"none"})):
+        raise ValueError(
+            "withdrawal requires collision planning; only bounded attached-object start separation is allowed"
+        )
 
 
 def _validate_boundary_collision(value: str, solver_profile: str | None) -> None:

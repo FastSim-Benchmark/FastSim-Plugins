@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, fields, replace
 
 from fastsim_plugin_mission.task.config._validation import (
+    as_bool,
     as_enum,
     as_finite_float,
     as_mapping,
@@ -43,6 +44,7 @@ from fastsim_plugin_mission.task.motions.models import (
     RevoluteDoorMotion,
     RevoluteDoorTarget,
 )
+from fastsim_plugin_mission.task.motions.transition import JointTransition
 from fastsim_plugin_mission.task.pose.codec import decode_target, encode_target
 
 
@@ -55,6 +57,21 @@ def _decode_joints(value: object, path: str, *, allow_empty: bool = False) -> di
         as_non_empty_string(joint_name, path)
         result[joint_name] = as_finite_float(target, child_path(path, joint_name))
     return result
+
+
+def _decode_transition(value: object, path: str) -> JointTransition:
+    mapping = as_mapping(value, path)
+    reject_unknown_fields(mapping, {"via", "timeout_s", "try_direct"}, path)
+    require_fields(mapping, {"via"}, path)
+    direct = mapping.get("try_direct", True)
+    if type(direct) is not bool:
+        raise ConfigurationError(path, "transition.try_direct must be boolean")
+    return JointTransition(
+        via=tuple(_decode_joints(item, f"{path}.via[{index}]")
+                  for index, item in enumerate(as_sequence(mapping["via"], f"{path}.via"))),
+        timeout_s=as_finite_float(mapping.get("timeout_s", 30.0), f"{path}.timeout_s"),
+        try_direct=direct,
+    )
 
 
 def _decode_navigation_pose(value: object, path: str) -> NavigationPose:
@@ -170,11 +187,12 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
             reject_unknown_fields(
                 mapping,
                 {"name", "kind", "robot", "ee", "target", "solver_profile", "hold_axis", "grasp_object",
-                 "allow_boundary_collision"},
+                 "allow_boundary_collision", "withdrawal"},
                 path,
             )
             require_fields(mapping, {"name", "kind", "robot", "ee", "target"}, path)
             return PoseMotion(
+                withdrawal=as_bool(mapping.get("withdrawal", False), f"{path}.withdrawal"),
                 name=name,
                 kind=motion_kind,
                 robot=robot,
@@ -204,6 +222,8 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                     "robot",
                     "joints",
                     "completion",
+                    "transition",
+                    "withdrawal",
                     "solver_profile",
                     "hold_axis",
                     "allow_boundary_collision",
@@ -220,6 +240,9 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 mapping, {"name", "kind", "robot"} | ({"joints"} if "goalset" not in mapping else set()), path
             )
             return JointMotion(
+                withdrawal=as_bool(mapping.get("withdrawal", False), f"{path}.withdrawal"),
+                transition=_decode_transition(mapping["transition"], f"{path}.transition")
+                if "transition" in mapping else None,
                 completion=as_non_empty_string(
                     mapping.get("completion", "controller_done"), child_path(path, "completion")
                 ),
@@ -380,6 +403,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         }
         if value.completion != "controller_done":
             result["completion"] = value.completion
+        if value.transition is not None:
+            result["transition"] = value.transition.to_dict()
         if value.free_joints:
             result["free_joints"] = list(value.free_joints)
         if value.unspecified_joints != "hold_current":
@@ -424,6 +449,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             result["link"] = value.link
     else:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")
+    if isinstance(value, (PoseMotion, JointMotion)) and value.withdrawal:
+        result["withdrawal"] = True
     if isinstance(value, (PoseMotion, JointMotion)) and value.hold_axis is not None:
         result["hold_axis"] = encode_axis_hold(value.hold_axis)
     if isinstance(value, (PoseMotion, JointMotion)) and value.allow_boundary_collision != "none":

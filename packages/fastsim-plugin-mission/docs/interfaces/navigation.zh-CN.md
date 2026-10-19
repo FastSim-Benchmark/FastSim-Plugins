@@ -116,6 +116,16 @@ authority 或 control 错误均 fail closed。成功、失败和取消时均关�
 重试与控制器收敛共享一个端到端 `motion_timeout_s`。保留既有计时事件，其中该流程的
 仅有物理负载及空负载路径的 `focused_revalidation_ms=0`。
 
+新障碍的走廊筛选使用原始扫掠路径段 AABB 的空间层次结构。只有障碍物的精确 fresh
+bounds 与某节点的整体包围范围不相交时，才跳过该节点；与叶节点相交的障碍物仍进入
+既有 fresh map 和路径检查。因此，即使 moving 高度包络仅变化一个浮点单位、需要重新
+分类静态障碍物，也无需为远处障碍物逐一扫描全部路径段。高度和位姿仍做精确比较，真实
+移动或高度包络变化引入的障碍物仍会检查。内部节点和叶节点的 AABB 测试共同消耗原有
+2,000,000 次工作预算，超限仍然 fail closed；既有 4,096 个路径点上限将构建规模限制为
+最多 4,095 个路径段叶节点、8,189 个层次节点。仅在障碍物需要查询时才构建；未变化或
+与高度包络不相交的障碍物保留原快速路径。
+碰撞几何、footprint 余量、authority seal 和复核容差均保持不变。
+
 authority 已接纳的 navigation Chunk 进入非成功终态后，Mission 会先发布
 `mission.navigation.control.failed`，再继续传播原始 control error。该事件保留公共
 `ChunkResult` 的 status、reason、生命周期 tick、applied-frame 计数、diagnostics、物理

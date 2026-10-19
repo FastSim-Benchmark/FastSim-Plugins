@@ -189,6 +189,10 @@ class OwnedUniSolverPlanner(SolverPort):
         return TaskOk(None)
 
     def solve_joint(self, request: JointSolveRequest) -> SolveResult:
+        if isinstance(request.motion, JointMotion) and request.motion.withdrawal:
+            return _failed("WITHDRAWAL_CAPTURE_REQUIRED", "withdrawal requires the live Mission planning path")
+        if isinstance(request.motion, JointMotion) and request.motion.transition is not None:
+            return _failed("TRANSITION_CAPTURE_REQUIRED", "joint transition requires the live Mission planning path")
         if isinstance(request.motion, JointMotion) and request.motion.goalset is not None:
             return _failed("GOALSET_CAPTURE_REQUIRED", "joint goalset requires the live Mission planning path")
         if isinstance(request.motion, NavigationMotion):
@@ -260,6 +264,8 @@ class OwnedUniSolverPlanner(SolverPort):
         return _failed("UNISOLVER_RESULT_INVALID", "invalid UniSolver result")
 
     def solve_ee_pose(self, request: EEPoseSolveRequest) -> SolveResult:
+        if request.motion.withdrawal:
+            return _failed("WITHDRAWAL_CAPTURE_REQUIRED", "withdrawal requires the live Mission planning path")
         profile = self._profile(request.solver_profile)
         if profile is None:
             return _failed(

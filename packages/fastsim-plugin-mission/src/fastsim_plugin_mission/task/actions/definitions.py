@@ -11,12 +11,28 @@ from fastsim_plugin_mission.task.config.enums import ActionType
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions.models import (
+    CuroboAttachmentMotion,
     JointMotion,
     MotionConfig,
     MotionKind,
     PoseMotion,
     RevoluteDoorMotion,
 )
+
+
+def _withdrawal_suffix(motions: tuple[MotionConfig, ...], path: str) -> tuple[MotionConfig, ...]:
+    if not motions or motions[-1].name != "withdrawal":
+        return ()
+    last = motions[-1]
+    if not isinstance(last, (PoseMotion, JointMotion)) or not last.withdrawal:
+        raise ConfigurationError(path, "withdrawal slot requires a collision-planned withdrawal Motion")
+    if len(motions) > 1 and motions[-2].name == "withdrawal_payload":
+        payload = motions[-2]
+        if (not isinstance(payload, CuroboAttachmentMotion) or payload.robot != last.robot
+                or payload.solver_profile != last.solver_profile):
+            raise ConfigurationError(path, "withdrawal payload must use the same robot and solver profile")
+        return motions[-2:]
+    return (last,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +104,12 @@ class ActionDefinition:
                 raise ConfigurationError(path, "custom Actions require non-null Motions")
             return tuple(motion for motion in slots.values() if motion is not None)
         remaining = set(slots)
+        suffix = tuple(motion for name in ("withdrawal_payload", "withdrawal")
+                       if (motion := slots.get(name)) is not None)
+        checked_suffix = _withdrawal_suffix(suffix, path)
+        if suffix and checked_suffix != suffix:
+            raise ConfigurationError(path, "withdrawal payload requires a withdrawal Motion")
+        remaining -= {motion.name for motion in checked_suffix}
         ordered: list[MotionConfig] = []
         for step in self.recipe:
             if step.name is not None:
@@ -155,7 +177,7 @@ class ActionDefinition:
         if remaining:
             unknown = ", ".join(repr(name) for name in sorted(remaining))
             raise ConfigurationError(path, f"unknown Motion slot(s): {unknown}")
-        return tuple(ordered)
+        return (*ordered, *checked_suffix)
 
     def authored_slots(
         self,
@@ -169,6 +191,9 @@ class ActionDefinition:
         if self.type is ActionType.CUSTOM:
             return tuple((motion.name, motion) for motion in action.motion_list)
         remaining = {motion.name: motion for motion in action.motion_list}
+        suffix = _withdrawal_suffix(action.motion_list, path)
+        for suffix_motion in suffix:
+            remaining.pop(suffix_motion.name)
         slots: list[tuple[str, MotionConfig | None]] = []
         for step in self.recipe:
             if step.name is not None:
@@ -188,10 +213,22 @@ class ActionDefinition:
                 path,
                 f"cannot serialize unexpected Motion slots: {sorted(remaining)}",
             )
-        return tuple(slots)
+        return (*slots, *((motion.name, motion) for motion in suffix))
 
     def _validate_recipe(self, action: ActionConfig, path: str) -> None:
         motions = action.motion_list
+        suffix = _withdrawal_suffix(motions, path)
+        if suffix:
+            motions = motions[:-len(suffix)]
+            if action.type in {ActionType.PICK, ActionType.PLACE, ActionType.PICK_AND_PLACE}:
+                expected = "attach" if action.type is ActionType.PICK else "detach"
+                payload = suffix[0]
+                if not isinstance(payload, CuroboAttachmentMotion) or payload.operation.value != expected:
+                    raise ConfigurationError(path, f"{action.type.value} withdrawal requires payload {expected}")
+                if action.type is ActionType.PICK:
+                    grasp = next((motion for motion in motions if motion.name == "grasp"), None)
+                    if not isinstance(grasp, PoseMotion) or grasp.target.pose.object != payload.object:
+                        raise ConfigurationError(path, "withdrawal payload must match the grasp object")
         motion_index = 0
         for step in self.recipe:
             if step.series_prefix is not None:

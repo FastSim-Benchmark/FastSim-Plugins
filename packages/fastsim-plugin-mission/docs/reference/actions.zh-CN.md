@@ -95,6 +95,69 @@ open:
 EE 候选。候选交给一次原生规划调用选取可行结果，Motion 结束后不再添加任务评测。
 详见 [GoalSet](goalsets.zh-CN.md)。
 
+## 关节衔接路径
+
+`move_to_joint_state` 和 custom 中的关节 Motion 可选配置 `transition`，用于后撤、
+姿态转换或到达明确声明的导航入口姿态。它基于一次捕获规划两段路径，需要 Mission
+的实时 cuRobo 执行入口；不配置时保持原行为。
+
+```yaml
+type: move_to_joint_state
+robot: g2
+solver_profile: curobo
+joints:
+  joint_mobile_forward: -0.22
+  joint_mobile_side: 0.0
+  joint_mobile_yaw: 0.0
+transition:
+  via:
+    - {joint_mobile_forward: -0.10}
+    - {joint_mobile_forward: -0.15}
+  try_direct: false
+  timeout_s: 30.0
+```
+
+数值使用物理关节坐标，不是 world 位姿或相对位移。上例假定底盘从零开始，具体目标应按
+任务设置。`via` 是 1–16 个**备选**中间姿态，不是依次执行的路点。每个非空关节映射叠加
+到实测物理起点；未列出的坐标在中间目标中保留实测值，yaw 不归一化到主值区间。
+中间姿态只能使用当前 Motion 已明确指定目标或释放的轴，不能越过配置锁和
+`hold_current`。第一段对原本 free 且未列出的轴也以实测值为目标；第二段恢复最终 Motion
+原有的 goalset/free/hold 策略。
+
+`try_direct` 默认 `true`，先尝试原请求，再按声明顺序尝试备选。每个候选的
+“捕获起点→中间姿态”和“中间姿态→最终目标”都成功后才允许提交控制；后半段不可达的
+候选整体丢弃。最终目标仍支持 `goalset`。`timeout_s` 默认 30，范围 `(0, 300]`，覆盖
+一次捕获内全部候选求解；每次原生调用取剩余总预算和求解器单次时限中的较小值。超时返回
+的成功结果仍会丢弃，但不承诺能抢占无响应的 GPU 调用。超时与不可行分别记录，后端错误
+或取消立即终止搜索。重新捕获时不会复用旧候选。
+
+两段预检使用同一捕获中的碰撞世界、负载、根位姿、限制和模型。`allow_boundary_collision`
+只支持 `none/start`，起始接触许可仅作用于第一段。暂不支持 `hold_axis`，因为分段重新
+锚定可能改变原本应保持的世界方向约束。不会对同一个可变 cuRobo 实例并行调用；当前原生
+批量运动规划入口尚未承载这条路径要求的姿态与接触语义。
+
+两段预检成功后只执行第一段；其指令网格可以在不改变位置的前提下减慢，使有限差分速度、
+加速度、加加速度满足 profile 限制及指令频率限制。收到控制器完成回执后重新捕获实测状态，
+重新规划第二段，且不再携带起始接触许可。不将预测轨迹拼入控制，也不修改首点来修补连接。
+每段都保留原有对齐、物理关节检查、负载见证、实测状态复核和独立的一次性授权提交。
+负载保护覆盖两个阶段，控制提交 ID 在两阶段之间不重用。
+
+捕获过期仅重规划当前尚未执行的阶段。如果第一段执行后第二段失败，Mission 停在中间姿态
+并报告失败，不回滚、不重新执行第一段，也不重复之前的抓取或释放。只有第二段完成才算
+整个 Motion 完成。原有端到端 `motion_timeout_s` 覆盖两个阶段，Blueprint 超时继续限制整个任务。
+更小的衔接预检预算在重新捕获时重置，不替代端到端时限；取消后等待原生工作退出再清理。
+
+`mission.transition.planned` 记录捕获尝试、状态、选中的 `via` 下标（直达时为 null）、
+每段结果和耗时。它是规划证据，**不是执行成功**；执行结果使用原有 Motion 完成事件。
+`mission.transition.approach.completed` 标记中间阶段完成，最终 postprocess 中包含
+`transition_handoff: controller_done_then_recapture` 和第一段的捕获、提交证据。
+
+可将撤离 Motion 放在成功抓取、建立负载之后和导航之前；空手撤离放在释放之后。本功能
+不自动插入这些效果、不自动生成合适的中间姿态、不认证下一条导航路径，也未实现执行期间
+滚动规划。导航仍基于衔接完成后的实测状态，重新构建并校验完整机器人及负载 footprint。
+导航初始碰撞必须有经过验证的三维退出路径；缩小 footprint 或点机器人寻路成功都不能
+授权退出。
+
 ## 共用 pose 表达
 
 `move`、`pick`、`place`、`insert`、`click` 的 `pose` 均使用现有 `PoseTarget`：
@@ -240,3 +303,74 @@ QP 支持速度限值，导航还支持 `stationary_tolerance`。
 约束在蓝图准入后不可修改，并参与资源预留。自动生成的夹爪指令以及 attachment、
 fluid 操作不继承求解器约束。每次规划捕获重新应用锁定与限值，模型、EE 列表和
 后端身份保持一致。Motion 结束后不执行任务评测。
+
+## 动作完成前的避障撤离
+
+Action 可配置 `withdrawal`，把避障撤离纳入完成条件。执行顺序为：原动作配方执行一次，
+按显式配置更新规划负载关系，再执行撤离。只有撤离控制器结束且新观测验证关节终点后，
+Mission 才报告整个动作完成。撤离失败或取消会终止动作，不会重新执行已完成的闭爪、张爪等效果。
+
+```yaml
+type: pick
+robot: g2
+solver_profile: curobo
+ee: right_gripper_center
+pose:
+  name: world_to_ee
+  pose:
+    source: inline
+    frame: object
+    object: cup
+    data:
+      - name: grasp
+        position: [0, 0, 0.1]
+        quaternion: [1, 0, 0, 0]
+  trans: []
+gripper:
+  open: {finger_joint: 0.0}
+  close: {finger_joint: -0.02}
+withdrawal:
+  type: retreat
+  solver_profile: curobo
+  ee: right_gripper_center
+  payload: {operation: attach, object: cup}
+  directions: [[0, 0, -1], [0, 1, -1]]
+  distance: {minimum: 0.15, maximum: 0.25, count: 3}
+```
+
+示例中的关节、抓取变换、方向用于说明格式，并非 G2 标定值。`retreat` 根据**执行撤离时
+实测的工具坐标系**生成最多 256 个候选终点。方向仅定义终点射线；实际执行路径由避障
+轨迹规划求解，不是笛卡尔直线插值。规划包含完整求解器机器人、自碰撞和已注册负载。
+求解器选择可行终点，不代表对所有“撤离终点—下一动作入口”组合求全局最优。
+
+也可使用 `withdrawal.type: move_to_joint_state`，配置现有关节策略、目标集合、数值约束
+和可选的双段 `transition`，完成具有显式保持轴、自由轴的全身撤离或收拢。其关节目标和
+`transition.via` 仍为物理关节绝对坐标。两种方式都必须显式指定解析到 cuRobo 的
+`solver_profile` 和 `payload`；继承父动作机器人，禁止嵌套撤离。
+
+- `pick` 必须用 `payload: {operation: attach, object: <抓取物体>}`，物体必须与物体坐标系抓取目标一致。
+- `place`、`pick_and_place` 必须用 `payload: {operation: detach, object: <所持物体>}`。
+- 其他配方可显式用 `payload: unchanged`，或同样的 attach/detach 配置；unchanged 要求已有关系正确。
+
+这里更新的是规划关系，不创建物理焊接，也不证明抓取或支撑稳定。物理连接变化仍须在
+custom Action 中显式配置 Motion。缺失或不一致的负载通过现有捕获连接校验拒绝；释放物体
+重新成为环境障碍。动作级 constraints 同样作用于撤离，撤离内的 constraints 覆盖同名默认值。
+
+撤离默认 `allow_boundary_collision: none`。关节撤离仅在显式指定
+`contact_scope: attached_object` 时可使用 `start`，由 `max_initial_penetration` 限制
+现有原生接触分离约束。这仅允许已捕获负载从支撑面分离，不允许机器人任意碰撞。
+end/both、机器人范围的 start，以及位姿撤离的所有边界豁免都会被拒绝。因此，位姿撤离
+起点不合法时会失败；适用时应明确配置负载范围的关节分离。无求解器直控、Lula 和仅命令
+下发完成均不能用于撤离。序列化的 pose/joints Motion 保留 `withdrawal: true`，确保准入
+和执行阶段不会丢失这些要求。
+
+规划使用新鲜几何、模型对齐、负载见证和有界求解，保留正常的一次性提交前复验和捕获过期
+重试上限。无解、超时、证据过期、能力缺失或取消均不能降级为直控。
+`mission.withdrawal.started`、`mission.withdrawal.completed` 标识撤离边界；完成事件在
+实测终点验证之后、`mission.action.completed` 之前发布。
+
+实测撤离终态就是下一 Motion 的实测起态。下一 Motion 仍独立执行新鲜规划和碰撞检查，
+导航仍使用完整 footprint。本功能**尚不自动识别危险区、不自动跳过不必要的撤离、不根据
+预测手臂姿态预认证下一段导航，也不并发调用共享可变求解器**。作者指定撤离候选和作用
+范围；撤离成功不等于后续导航或操作一定可行。避障保证受捕获模型、配置的几何/过滤范围
+及原生路径验证约束，不是对执行中任意新出现障碍的保证。

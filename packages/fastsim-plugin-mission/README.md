@@ -1,5 +1,13 @@
 # FastSim Mission
 
+Optional [Action withdrawal](docs/reference/actions.md#action-completion-with-withdrawal)
+requires collision planning and measured exit completion before the Action succeeds.
+It supports explicit payload attach/detach and tool-frame or joint exit candidates.
+
+Optional [joint transition routes](docs/reference/actions.md#joint-transition-routes)
+validate both legs of a candidate withdrawal/posture bridge before execution,
+then recapture and replan after intermediate completion. Existing motions retain their defaults.
+
 Navigation projection supports an explicit work budget through
 `plugins.mission.config.navigation_projection.max_polygons` (default `500000`,
 integer range `1..5000000`). Raising it preserves collision geometry and the

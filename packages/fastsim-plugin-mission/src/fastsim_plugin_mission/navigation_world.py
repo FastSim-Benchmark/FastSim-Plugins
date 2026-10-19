@@ -1344,6 +1344,37 @@ def _path_corridor_bounds(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _CorridorBoundsNode:
+    bounds: tuple[float, float, float, float]
+    children: tuple[_CorridorBoundsNode, ...] = ()
+
+
+def _corridor_bounds_tree(
+    corridors: tuple[tuple[float, float, float, float], ...],
+    cancellation: _WorkCancellation,
+) -> _CorridorBoundsNode:
+    cancellation.check()
+    bounds = (
+        min(item[0] for item in corridors),
+        min(item[1] for item in corridors),
+        max(item[2] for item in corridors),
+        max(item[3] for item in corridors),
+    )
+    if len(corridors) == 1:
+        return _CorridorBoundsNode(bounds)
+    axis = 0 if bounds[2] - bounds[0] >= bounds[3] - bounds[1] else 1
+    ordered = tuple(sorted(corridors, key=lambda item: item[axis] + item[axis + 2]))
+    middle = len(ordered) // 2
+    return _CorridorBoundsNode(
+        bounds,
+        (
+            _corridor_bounds_tree(ordered[:middle], cancellation),
+            _corridor_bounds_tree(ordered[middle:], cancellation),
+        ),
+    )
+
+
 def _changed_obstacles_near_path(
     entries: tuple[GeometryCatalogEntry, ...],
     planned_poses: dict[str, Pose],
@@ -1356,6 +1387,12 @@ def _changed_obstacles_near_path(
 ) -> tuple[GeometryCatalogEntry, ...]:
     selected: list[GeometryCatalogEntry] = []
     pair_tests = 0
+    # Each node encloses every original segment AABB below it. Disjointness
+    # therefore proves that none of those segments can intersect the obstacle;
+    # height changes and real pose changes still use their exact fresh bounds.
+    # The existing path-pose ceiling bounds construction, and every query-node
+    # test (including internal nodes) consumes the unchanged pair-work budget.
+    corridor_tree: _CorridorBoundsNode | None = None
     for entry in entries:
         cancellation.check()
         planned_pose = planned_poses[entry.geometry_id]
@@ -1368,18 +1405,26 @@ def _changed_obstacles_near_path(
             fresh_envelope,
             resource_metadata,
         )
-        if fresh_bounds is None:
+        if fresh_bounds is None or not corridor_bounds:
             continue
-        for corridor in corridor_bounds:
+        if corridor_tree is None:
+            corridor_tree = _corridor_bounds_tree(corridor_bounds, cancellation)
+        pending = [corridor_tree]
+        while pending:
+            cancellation.check()
+            node = pending.pop()
             pair_tests += 1
             if pair_tests > _MAX_PATH_CORRIDOR_TESTS:
                 raise _error(
                     NavigationWorldErrorCode.COSTMAP_LIMIT,
                     "fresh obstacle path-corridor checks exceed the fixed work limit",
                 )
-            if _bounds_intersect(fresh_bounds, corridor):
+            if not _bounds_intersect(fresh_bounds, node.bounds):
+                continue
+            if not node.children:
                 selected.append(entry)
                 break
+            pending.extend(node.children)
     if len(selected) > _MAX_RELEVANT_GEOMETRIES:
         raise _error(
             NavigationWorldErrorCode.COSTMAP_LIMIT,

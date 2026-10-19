@@ -156,6 +156,20 @@ success, failure, or cancellation. Planning, debug generation, retries, and
 controller settlement share one end-to-end `motion_timeout_s`. Existing timing
 events retain `focused_revalidation_ms=0` for the physical-only and empty-payload paths.
 
+Fresh-obstacle corridor admission uses a spatial hierarchy of the original
+swept-segment AABBs. A node is skipped only when its enclosing bounds are
+disjoint from an obstacle's exact fresh bounds; every intersecting leaf still
+admits that obstacle for the existing fresh-map and path checks. This avoids
+scanning every path segment for distant static obstacles when even a one-ULP
+change in the moving height envelope requires their reclassification. Height
+and pose comparisons remain exact, so obstacles introduced by real motion or
+a changed height envelope are still checked. Internal-node and leaf AABB tests
+share the unchanged 2,000,000-test work limit; exceeding it still fails closed.
+The existing 4,096-pose limit bounds construction to at most 4,095 segment leaves
+and 8,189 hierarchy nodes. The tree is built only when an obstacle needs a query;
+unchanged or height-disjoint obstacles retain their fast path. No collision
+geometry, footprint margin, authority seal, or revalidation tolerance changes.
+
 After an authority-admitted navigation Chunk reaches a non-success terminal
 status, Mission publishes `mission.navigation.control.failed` before propagating
 the original control error. The event preserves the public `ChunkResult`
