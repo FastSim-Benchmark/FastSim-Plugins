@@ -61,6 +61,20 @@ full collision admission, measured contact/progress, fresh captures, true ACKs,
 and the existing at-most-0.1-second window remain enforced. Pull/push do not gain
 an unvalidated multi-frame preview or an overlapping submission path.
 
+After a `no_clear_tool_route` proposal result, this optional mode spaces repeated
+pull-stage route proposals by ten times `max(safe_distance, alignment_tolerance_m)`
+of measured door-edge travel (20 mm with the Demo's 2 mm settings). The first
+search is unchanged. The original measured-world recovery trigger still forces
+a search when enabled. Entering an unchecked goal-angle band also forces a search;
+so does a newly stopped or reversing angle after both the original travel spacing
+and angle-progress tolerance have been exceeded since the last search. Repeated
+identical measurements or small jitter do not renew that search. This bounds the
+proposal delay near a joint stop without granting progress or extending the stall
+deadline. A failed proposal cannot permit handoff: a clear proposal must still
+be followed by the existing fresh held-door full-robot preflight. Every pull
+command retains the original contact, raw collision, limits, holds and ACK checks.
+Omitting `active_hand_speed_rad_s` keeps the original proposal cadence.
+
 `active_hand_reference` diagnostics identify final phase, requested and numerical
 feedforward angular rates, measured angular rate, capture/integration intervals,
 geometric/goal caps, phase-entry time, startup factor, target frame/point and
@@ -1738,6 +1752,13 @@ acknowledges the command transaction; measured completion may discard unused
 bookkeeping without inventing an ACK. Other hard, tracking or geometry refusals,
 partial application and changed applied references still terminate.
 This is not a general retry or a guarantee that the servo will recover.
+
+The public control facade may also return `CAPTURE_STALE` before constructing
+or submitting a chunk. An exact public `ControlResult` with no chunk ID, no
+admission, no terminal and no track results permits the existing bounded retry:
+close the old capture, recapture and rebuild the complete release admission.
+It never advances the applied reference. A submitted chunk without a terminal,
+partial application or a different rejection status still terminates.
 
 A retained C1 refusal caused only by the original door-velocity quiet budget has
 a separate bounded waiting path. Every other original C1 guard must pass first,

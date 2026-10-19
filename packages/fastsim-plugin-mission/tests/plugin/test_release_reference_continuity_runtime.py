@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from fastsim.control import ChunkStatus, ControlObservationRef
 from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
-from fastsim.plugins.easy import PluginControlStatus
+from fastsim.plugins.easy import ControlResult, PluginControlStatus, RawControlResult
 from fastsim_plugin_mission_test_support.clock import RunClock
 
 from fastsim_plugin_mission import plugin as module
@@ -131,6 +131,15 @@ async def run_builder(monkeypatch, tmp_path, variant):
     async def control(path, *, source, **kwargs):
         paths.append(path)
         if variant.startswith("stale_") and len(paths) == 1:
+            if variant in {"stale_unsubmitted", "stale_unsubmitted_wrong_status"}:
+                return ControlResult(
+                    ok=False,
+                    status=(PluginControlStatus.CAPTURE_STALE if variant == "stale_unsubmitted"
+                            else PluginControlStatus.CONTROL_REJECTED),
+                    message="planning dependency changed during planning",
+                    chunk_id=None, track_results=(),
+                    raw=RawControlResult("fastsim-plugin-control-raw/1", None, None),
+                )
             terminal = None if variant == "stale_unknown" else SimpleNamespace(
                 status=ChunkStatus.REJECTED, accepted_sequence=None, accepted_tick=None, started_tick=None,
                 applied_batches=1 if variant == "stale_partial" else 0,
@@ -197,6 +206,17 @@ def test_known_zero_retry_rebuilds_the_receipt_at_the_new_capture(monkeypatch, t
     run = asyncio.run(run_builder(monkeypatch, tmp_path, "stale_zero"))
     assert run.error is None and run.checked == ["fresh-0", "fresh-1"] and len(run.paths) == 2
     assert run.paths[0] == run.paths[1]
+
+
+def test_unsubmitted_stale_revalidation_recaptures_without_advancing_the_reference(monkeypatch, tmp_path):
+    run = asyncio.run(run_builder(monkeypatch, tmp_path, "stale_unsubmitted"))
+    assert run.error is None and run.checked == ["fresh-0", "fresh-1"] and len(run.paths) == 2
+    assert run.paths[0] == run.paths[1]
+
+
+def test_unsubmitted_other_rejection_is_not_retried(monkeypatch, tmp_path):
+    run = asyncio.run(run_builder(monkeypatch, tmp_path, "stale_unsubmitted_wrong_status"))
+    assert run.error is not None and run.checked == ["fresh-0"] and len(run.paths) == 1
 
 
 @pytest.mark.parametrize("variant", ["stale_partial", "stale_unknown", "partial_success"])

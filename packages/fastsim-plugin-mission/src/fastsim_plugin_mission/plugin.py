@@ -4839,10 +4839,20 @@ class MissionPlugin:
                     if failure.code in {"CONTROL_SETTLEMENT_UNKNOWN", "GENERATION_CHANGED"}:
                         raise failure
                     if result.status is PluginControlStatus.CAPTURE_STALE:
+                        # The public facade can reject revalidation before it
+                        # constructs or submits a chunk. This exact empty result
+                        # proves no application without a terminal SDK receipt.
+                        unsubmitted = (
+                            type(result) is PluginControlResult
+                            and result.chunk_id is None
+                            and result.raw.admission is None
+                            and result.raw.terminal is None
+                            and result.track_results == ()
+                        )
                         if _release_reference_owner is not None and (
-                            result.raw.terminal is None or not self._is_safe_freshness_retry(
+                            not unsubmitted and (result.raw.terminal is None or not self._is_safe_freshness_retry(
                                 ControlValidationError(result.message), result.raw.terminal,
-                            )
+                            ))
                         ):
                             raise PluginContractError("continuous release stale result did not prove zero application")
                         if attempt < _CAPTURE_STALE_RETRY_LIMIT:

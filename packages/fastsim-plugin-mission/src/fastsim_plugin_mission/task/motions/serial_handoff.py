@@ -156,6 +156,7 @@ class SerialDoorHandoff:
         self.certified_angle: float | None = None
         self.last_attempt_angle: float | None = None
         self.last_attempt_positions: Any = None
+        self._last_pull_observed_angle: float | None = None
         self._entry_route_observation: _EntryRouteObservation | None = None
         self._last_entry_route_observation: _EntryRouteObservation | None = None
         self.entry_route_retry_reason: str | None = None
@@ -293,6 +294,7 @@ class SerialDoorHandoff:
 
     def _transition(self, phase: str, time: float) -> None:
         self.phase, self.stage_started, self.last_progress = phase, time, time
+        self._last_pull_observed_angle = None
         self._grasp_drive_held_quiet_waiting = False
         self._entry_command_checkpoint = None
         self._entry_full_reference_q = None
@@ -3059,6 +3061,8 @@ class SerialDoorHandoff:
         if self.phase == "pull" and self._entry_geometry_retry_active:
             self._entry_route_observation = self._observe_entry_route_inputs(state, normal, hinge, axis, obstacles)
         if self.phase == "pull":
+            previous_pull_angle = self._last_pull_observed_angle
+            self._last_pull_observed_angle = state.measured_angle
             if direction*(state.measured_angle-self.progress_angle) > self.goal_tolerance:
                 self.progress_angle, self.last_progress = state.measured_angle, state.timestamp
             carrier_positions = None
@@ -3072,14 +3076,31 @@ class SerialDoorHandoff:
                     return None, (), obstacles
             travel = (float("inf") if self.last_attempt_angle is None else
                       abs(state.measured_angle-self.last_attempt_angle)*radius)
-            door_moved = travel >= max(self.config.safe_distance, self.config.alignment_tolerance_m)
+            route_step = max(self.config.safe_distance, self.config.alignment_tolerance_m)
+            deferred_proposal = (self.motion.active_hand_speed_rad_s is not None
+                                 and self.plan_status == "no_clear_tool_route")
+            door_moved = travel >= route_step*(10 if deferred_proposal else 1)
+            # A failed route proposal grants no handoff permission. Space out
+            # only that optional work while the physical pull continues. Check
+            # the goal band and a newly stopped angle before the wider spacing
+            # can strand the search at a joint stop. Neither check earns time.
+            goal_band_unchecked = (deferred_proposal and self.last_attempt_angle is not None
+                and direction*(self.motion.door.target_angle_rad-state.measured_angle) <= self.goal_tolerance
+                and direction*(self.motion.door.target_angle_rad-self.last_attempt_angle) > self.goal_tolerance)
+            stopped_angle_unchecked = (deferred_proposal and previous_pull_angle is not None
+                and self.last_attempt_angle is not None
+                and direction*(state.measured_angle-previous_pull_angle) <= 0.
+                and travel >= route_step
+                and abs(state.measured_angle-self.last_attempt_angle) > self.goal_tolerance)
             geometry_changed = (self._entry_geometry_retry_active and self._entry_route_observation is not None
                                 and self._entry_route_inputs_changed(self._entry_route_observation))
-            if door_moved or geometry_changed:
+            if door_moved or geometry_changed or goal_band_unchecked or stopped_angle_unchecked:
                 if (self._entry_geometry_retry_active
                         and state.timestamp-self.last_progress > max(5., 100*self.config.dt)):
                     raise RuntimeError("serial pull stalled before an executable transfer was found")
-                self.entry_route_retry_reason = "door_travel" if door_moved else "measured_world_inputs_changed"
+                self.entry_route_retry_reason = ("door_travel" if door_moved else
+                    "measured_world_inputs_changed" if geometry_changed else
+                    "door_goal_band" if goal_band_unchecked else "door_progress_stopped")
                 self.plan_attempts += 1
                 routes = self._clear_entry_routes(panel, normal, hinge, axis, direction, obstacles)
                 self.last_attempt_angle = state.measured_angle
