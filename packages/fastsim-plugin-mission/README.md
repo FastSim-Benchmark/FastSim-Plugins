@@ -150,8 +150,8 @@ The [fixed-model numerical API](docs/interfaces/fixed-model.md) supports named
 single/dual EE goals, full-coordinate joint holds and speed updates on one solver
 instance. Native `move` Actions also accept simultaneous `targets` for multiple
 tools; see [the Action contract](docs/reference/actions.md#simultaneous-end-effector-targets)
-and [dual-EE example](examples/blueprint/dual-ee-move.yaml). Profile assets retain
-their existing contract; independent payloads in both hands remain unsupported.
+and [dual-EE example](examples/blueprint/dual-ee-move.yaml). Independent payloads in both hands use separate predeclared planning collision
+slots; single-arm plans retain both objects. See [planning payloads](docs/reference/planning-payloads.md).
 
 See [robot configuration assets](docs/reference/robot-configuration.md) for three-layer inputs and the shared cuRobo lifecycle.
 
@@ -711,12 +711,12 @@ solver's active collision slots and Warp BVH into Mission-owned
 boundary, and `CollisionWorld` remains the central planning representation.
 
 The same central `CollisionWorld` and `RobotAttachmentState` facts drive
-payload collision. For one attached payload, Mission preserves its complete
+payload collision. For each independently registered payload, Mission preserves its complete
 captured collision geometry, excludes it from the environment obstacle set,
 and invokes cuRobo's public `fit_spheres_to_mesh` and attachment-manager APIs.
 `attached_object_sphere_budget` is a positive explicit fit budget and native
 slot allocation; it defaults to 16 when the robot file declares the
-`attached_object` extra link. CuRobo may return fewer active spheres than the
+`attached_object` or `attached_object_*` extra links (one budget per slot). CuRobo may return fewer active spheres than the
 budget. Mission validates the exact returned count, finite positive radii,
 link-local readback, public FK, and sphere-set digest. It records coverage,
 surface-gap, protrusion, and volume metrics as evidence but does not impose a

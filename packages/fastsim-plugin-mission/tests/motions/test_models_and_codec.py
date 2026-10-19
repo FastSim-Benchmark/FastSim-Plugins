@@ -254,7 +254,7 @@ def test_pose_target_rejects_the_removed_direct_pose_field() -> None:
     assert "pose" in str(invalid.error)
 
 
-@pytest.mark.parametrize("field", ["arm", "link", "collision"])
+@pytest.mark.parametrize("field", ["arm", "collision"])
 def test_curobo_attachment_rejects_non_solver_fields(field: str) -> None:
     value = complete_document()
     motion = value["actions"][5]["motions"]["change"]
@@ -479,3 +479,13 @@ def test_special_is_closed_and_typed() -> None:
     invalid = task_from_dict(duplicate)
     assert isinstance(invalid, Err)
     assert "at most one pose binding" in str(invalid.error)
+
+
+@pytest.mark.parametrize("link", ["left_gripper_center", "right_gripper_center"])
+def test_curobo_attachment_explicit_anchor_roundtrips(link):
+    document = complete_document()
+    document["actions"][5]["motions"]["change"]["link"] = link
+    result = task_from_dict(document)
+    assert isinstance(result, Ok)
+    assert result.value.actions[5].motion_list[0].link == link
+    assert task_to_dict(result.value).value["actions"][5]["motions"]["change"]["link"] == link

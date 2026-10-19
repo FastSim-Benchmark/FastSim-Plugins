@@ -217,7 +217,7 @@ its object through the locked Scenario alias map, invokes the granted public
 `scene.command` attach/detach operation with deterministic IDs, then requires a
 newer coherent capture whose scene and collision-geometry attachment records
 close exactly. This physical record becomes the sole input to the next solver
-capture. For cuRobo, one attached payload is removed from environment obstacles
+capture. For cuRobo, all registered planning payloads are removed from environment obstacles
 and represented through the public sphere fitter and attachment manager. The
 default explicit budget/capacity is 16; the fitter may return fewer spheres.
 Fit metrics are preserved as evidence without a full-coverage gate, while an

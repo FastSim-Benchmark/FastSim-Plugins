@@ -649,10 +649,12 @@ for generic projection paths and is used only by cuRobo's fixed floor
 maximum-Z test.
 
 The cuRobo backend advertises `world.attachment_control` for MotionPlanner and
-accepts zero or one payload in `RobotAttachmentState`. It preserves the payload
+accepts multiple payloads on distinct predeclared collision slots in `RobotAttachmentState`.
+It preserves each payload
 inside the central `CollisionWorld`, fits a bounded sphere set through cuRobo's
-public API, and verifies native readback/FK before planning. More than one
-payload, invalid geometry, anchor mismatch, or capacity overflow fails closed.
+public API, and verifies native readback/FK for every payload before planning.
+Shared slots, invalid geometry, anchor mismatch, or capacity overflow fail closed.
+See [planning payloads](../reference/planning-payloads.md).
 IK and MPC still reject an active attachment because only MotionPlanner owns
 the synchronized native attachment manager.
 

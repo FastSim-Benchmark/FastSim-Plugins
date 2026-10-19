@@ -120,12 +120,20 @@ def load_robot_config(config: CuroboConfig) -> dict[str, Any]:
                 kinematics[key] = str((config_dir / value).resolve())
 
     extra_links = kinematics.get("extra_links")
-    if isinstance(extra_links, Mapping) and "attached_object" in extra_links:
+    for slot in extra_links if isinstance(extra_links, Mapping) else ():
+        if slot != "attached_object" and not slot.startswith("attached_object_"):
+            continue
         allocations = kinematics.setdefault("extra_collision_spheres", {})
         if not isinstance(allocations, MutableMapping):
             raise ConfigurationError("robot_cfg.kinematics.extra_collision_spheres must be a mapping")
-        allocations["attached_object"] = config.attached_object_sphere_budget
-        attached_link = extra_links["attached_object"]
+        allocations[slot] = config.attached_object_sphere_budget
+        collision_links = kinematics.get("collision_link_names")
+        if collision_links is not None:
+            if not isinstance(collision_links, list):
+                raise ConfigurationError("robot_cfg.kinematics.collision_link_names must be a list")
+            if slot not in collision_links:
+                collision_links.append(slot)
+        attached_link = extra_links[slot]
         if isinstance(attached_link, Mapping):
             raw_tool_frames = kinematics.get("tool_frames", ())
             if not isinstance(raw_tool_frames, (list, tuple)) or any(
@@ -134,7 +142,7 @@ def load_robot_config(config: CuroboConfig) -> dict[str, Any]:
                 raise ConfigurationError("robot_cfg.kinematics.tool_frames must be a string list")
             tool_frames = list(raw_tool_frames)
             parent_link = attached_link.get("parent_link_name")
-            for link_name in (parent_link, "attached_object"):
+            for link_name in (parent_link, slot):
                 if isinstance(link_name, str) and link_name and link_name not in tool_frames:
                     tool_frames.append(link_name)
             kinematics["tool_frames"] = tool_frames

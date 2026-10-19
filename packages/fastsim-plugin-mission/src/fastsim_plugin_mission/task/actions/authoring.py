@@ -157,7 +157,7 @@ def _withdrawal(body: Mapping[str, object], kind: str, path: str) -> tuple[Motio
             raise ConfigurationError(path, "pick/place withdrawal requires an explicit payload attach/detach")
     else:
         fields = as_mapping(payload, f"{path}.payload")
-        reject_unknown_fields(fields, {"operation", "object"}, f"{path}.payload")
+        reject_unknown_fields(fields, {"operation", "object", "link"}, f"{path}.payload")
         require_fields(fields, {"operation", "object"}, f"{path}.payload")
         expected = "attach" if kind == "pick" else "detach" if kind in {"place", "pick_and_place"} else None
         if expected is not None and fields["operation"] != expected:

@@ -555,9 +555,9 @@ envelope 拒绝 revision 回退和同 revision 内容冲突。backend 必须先�
 projection 路径保持向后兼容，并且只用于 cuRobo 固定地板 maximum-Z 判断。
 
 cuRobo backend 在 MotionPlanner 路径声明 `world.attachment_control`，并在
-`RobotAttachmentState` 中接受零或一个 payload。payload 保留在中心
+`RobotAttachmentState` 中接受对应不同预声明碰撞槽的多个 payload。各 payload 保留在中心
 `CollisionWorld` 内，通过 cuRobo 公共 API 拟合有界 sphere set，并在规划前校验 native
-readback/FK。多个 payload、无效 geometry、anchor mismatch 或 capacity overflow 都会
+readback/FK。槽位冲突、无效 geometry、anchor mismatch 或 capacity overflow 都会
 fail closed。active attachment 下 IK 与 MPC 仍会拒绝，因为只有 MotionPlanner 持有已同步
 的 native attachment manager。
 
@@ -575,3 +575,5 @@ request 级 `scene` 以及 `update_world` 均不存在兼容入口。调用方�
 
 这是有意的单轨设计：环境只有一种模型和一种 mutation 路径，因此 solver 调用
 不会意外使用与 backend 保留状态不同的 world。
+
+双手独立规划负载的配置与实测校验见[规划负载](../reference/planning-payloads.zh-CN.md)。

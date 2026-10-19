@@ -1103,3 +1103,6 @@ python -m build
 每条结束都自动保存与实时页同模板的 `dashboard.png` 和内嵌数据的 `dashboard.html`，
 批次根目录还保存最终结果图和离线页面；结束后网页服务继续保留。
 完整配置、数据路径、判定规则和产物说明见[在线原子评测文档](docs/atomic-online-evaluation.zh-CN.md)。
+
+双手分别持物的规划碰撞使用独立的 `attached_object_*` 槽，单臂规划也保留另一侧物体。
+登记与移除仅改变规划负载，不创建物理 attach，详见[双手独立规划负载](docs/reference/planning-payloads.zh-CN.md)。

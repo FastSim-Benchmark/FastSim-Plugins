@@ -72,8 +72,9 @@ control. The live path currently requires cuRobo; it does not fall back to separ
 single-arm plans. Existing single-tool Actions are unchanged.
 
 This constrains endpoint poses; it does not enforce a fixed relative transform
-between the hands throughout the path or add force control or independent held
-payloads. Keep the existing single-payload limit. Joint locks constrain joint
+between the hands throughout the path or add force control. Independent held
+payloads use explicit [planning payload registrations](planning-payloads.md), including
+the stationary hand during single-arm planning. Joint locks constrain joint
 coordinates, so moving a shared base or torso can still move a tool in world space.
 
 The retained synchronous Task ports support this Motion only for admitted,

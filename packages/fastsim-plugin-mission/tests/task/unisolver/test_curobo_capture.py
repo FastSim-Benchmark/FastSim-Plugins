@@ -424,6 +424,26 @@ def _source() -> RobotAlignmentSource:
     )
 
 
+def test_two_explicit_payloads_project_independent_anchors_without_physical_attachments(tmp_path):
+    planning, ref, payload, schema = _planning()
+    planning.geometry_transforms.attachments = ()
+    resolver = _Resolver((_descriptor(ref, payload, schema),), {ref.geometry_id: payload})
+    result = asyncio.run(capture_curobo_projection(
+        planning, resolver, NavigationEntityScales({}), robot_entity_id=ROBOT,
+        alignment_source=_source(), mesh_store=DirectoryMeshArtifactStore(tmp_path),
+        attachment_selections=(
+            capture_module.CuroboAttachmentSelection("objects.payload-a", ROOT_LINK),
+            capture_module.CuroboAttachmentSelection("objects.payload-b", "base_x_link"),
+        ),
+    ))
+    assert planning.geometry_transforms.attachments == ()
+    assert {item.object_id: item.robot_link for item in result.attachments.attachments} == {
+        "objects.payload-a": ROOT_LINK, "objects.payload-b": "base_x_link",
+    }
+    assert len(result.simulator_alignment.expected_attachments) == 2
+    assert not {"geometry.payload-a", "geometry.payload-b"} & set(result.simulator_alignment.expected_obstacle_ids)
+
+
 def test_alignment_source_factory_preserves_backend_model_and_joint_order() -> None:
     descriptor = ArmSolverModelDescriptor(
         "curobo:g2",

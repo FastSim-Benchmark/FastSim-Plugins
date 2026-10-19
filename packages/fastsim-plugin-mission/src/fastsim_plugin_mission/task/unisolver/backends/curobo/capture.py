@@ -238,6 +238,7 @@ class RobotAlignmentSource:
     sphere_templates: tuple[CollisionSphereTemplate, ...]
     attachment_link: str | None = None
     reference_links: tuple[ArmSolverReferenceLink, ...] = ()
+    attachment_links: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("model_sha256", "joint_layout_sha256"):
@@ -268,6 +269,9 @@ class RobotAlignmentSource:
             raise CuroboCaptureError(
                 "reference_links must be an exact ArmSolverReferenceLink tuple"
             )
+        if (len(set(self.attachment_links)) != len(self.attachment_links)
+                or any(type(link) is not str or not link for link in self.attachment_links)):
+            raise CuroboCaptureError("attachment_links must contain unique non-empty link names")
         names = tuple(item.link_id for item in self.reference_links)
         if len(names) != len(set(names)):
             raise CuroboCaptureError("reference link names must be unique")
@@ -278,10 +282,13 @@ class CuroboAttachmentSelection:
     """One explicitly requested payload; its anchor is solver-owned."""
 
     object_entity_id: str
+    robot_link: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.object_entity_id) is not str or not self.object_entity_id:
             raise CuroboCaptureError("attachment object_entity_id must be non-empty exact text")
+        if self.robot_link is not None and (type(self.robot_link) is not str or not self.robot_link):
+            raise CuroboCaptureError("attachment robot_link must be non-empty exact text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,6 +349,7 @@ def alignment_source_from_model_descriptor(
     sphere_templates: tuple[CollisionSphereTemplate, ...],
     *,
     attachment_link: str | None = None,
+    attachment_links: tuple[str, ...] = (),
 ) -> RobotAlignmentSource:
     """Bind backend-authored sphere templates to its public model descriptor.
 
@@ -372,6 +380,7 @@ def alignment_source_from_model_descriptor(
         sphere_templates,
         attachment_link,
         descriptor.reference_links,
+        attachment_links,
     )
 
 
@@ -650,25 +659,25 @@ def _selected_moving_entities(
     collision_entries: tuple[_EffectiveEntry, ...],
     selections: tuple[CuroboAttachmentSelection, ...],
     attachment_link: str | None,
+    attachment_links: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    if len(selections) > 1:
-        raise _fail("cuRobo attachment policy supports exactly one explicit payload")
-    if not selections:
-        return (), {}
-    if attachment_link is None:
-        raise _fail("selected cuRobo solver does not publish an attachment link")
-    object_id = selections[0].object_entity_id
-    if object_id == robot_entity_id:
-        raise _fail("the target robot cannot be its own cuRobo payload")
-    collision_ids = {
-        item.entry.geometry_id
-        for item in collision_entries
-        if item.entry.entity_id == object_id
-    }
-    if not collision_ids:
-        raise _fail(f"explicit cuRobo payload {object_id!r} has no collision geometry")
-    anchor_id, _, _ = _captured_attachment_anchor(planning, robot_entity_id, attachment_link)
-    return (object_id,), {object_id: anchor_id}
+    anchors: dict[str, str] = {}
+    for selection in selections:
+        object_id = selection.object_entity_id
+        anchor = selection.robot_link or attachment_link
+        if anchor is None:
+            raise _fail("selected cuRobo solver does not publish an attachment link")
+        if attachment_links and anchor not in attachment_links:
+            raise _fail(f"payload anchor {anchor!r} has no declared solver collision slot")
+        if object_id == robot_entity_id:
+            raise _fail("the target robot cannot be its own cuRobo payload")
+        if not any(item.entry.entity_id == object_id for item in collision_entries):
+            raise _fail(f"explicit cuRobo payload {object_id!r} has no collision geometry")
+        anchor_id, _, _ = _captured_attachment_anchor(planning, robot_entity_id, anchor)
+        if object_id in anchors and anchors[object_id] != anchor_id:
+            raise _fail("explicit payload has conflicting attachment anchors")
+        anchors[object_id] = anchor_id
+    return tuple(sorted(anchors)), anchors
 
 
 def _authored_attachment_links(
@@ -1425,6 +1434,7 @@ async def capture_curobo_projection(
             collision_entries,
             attachment_selections,
             alignment_source.attachment_link,
+            alignment_source.attachment_links,
         )
     moving_ids = frozenset((robot_entity_id, *payload_ids))
     selected = _selected_obstacles(collision_entries, moving_ids)

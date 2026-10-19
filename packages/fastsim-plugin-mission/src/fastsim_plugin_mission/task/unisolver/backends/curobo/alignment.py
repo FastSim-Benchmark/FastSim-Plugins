@@ -858,6 +858,7 @@ class CuroboAlignmentFacts:
     scale_baked: bool = True
     loaded_pose_attestation: LoadedObstaclePoseAttestation | None = None
     attached_spheres: AttachedCollisionSphereAttestation | None = None
+    attached_payload_spheres: tuple[AttachedCollisionSphereAttestation, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.identity, AlignmentIdentity):
@@ -881,18 +882,19 @@ class CuroboAlignmentFacts:
             _MAX_SPHERES,
             "sphere_id",
         )
-        if self.attached_spheres is not None:
-            if not isinstance(
-                self.attached_spheres,
-                AttachedCollisionSphereAttestation,
-            ):
-                raise TypeError("attached_spheres must be an attachment attestation")
-            base_ids = {item.sphere_id for item in self.collision_spheres}
-            attached_ids = {item.sphere_id for item in self.attached_spheres.world_spheres}
+        attachments = self.payload_spheres
+        if len({item.object_id for item in attachments}) != len(attachments):
+            raise ValueError("payload attestations must have unique object IDs")
+        if len({item.sphere_link_id for item in attachments}) != len(attachments):
+            raise ValueError("independent payload attestations require distinct collision links")
+        base_ids = {item.sphere_id for item in self.collision_spheres}
+        for attachment in attachments:
+            attached_ids = {item.sphere_id for item in attachment.world_spheres}
             if base_ids & attached_ids:
                 raise ValueError("base and attached collision-sphere IDs must be disjoint")
-            if len(base_ids) + len(attached_ids) > _MAX_SPHERES:
-                raise ValueError("combined base and attached sphere facts exceed the fixed bound")
+            base_ids.update(attached_ids)
+        if len(base_ids) > _MAX_SPHERES:
+            raise ValueError("combined base and attached sphere facts exceed the fixed bound")
         _validate_fact_tuple(
             self.obstacle_meshes,
             WorldMeshProjection,
@@ -921,6 +923,15 @@ class CuroboAlignmentFacts:
             raise ValueError("loaded pose attestation must cover every CuRobo obstacle mesh")
         object.__setattr__(self, "admitted_obstacle_ids", admitted)
         object.__setattr__(self, "excluded_obstacle_ids", excluded)
+
+    @property
+    def payload_spheres(self) -> tuple[AttachedCollisionSphereAttestation, ...]:
+        if type(self.attached_payload_spheres) is not tuple:
+            raise TypeError("attached_payload_spheres must be a typed tuple")
+        values = (() if self.attached_spheres is None else (self.attached_spheres,)) + self.attached_payload_spheres
+        if any(not isinstance(item, AttachedCollisionSphereAttestation) for item in values):
+            raise TypeError("attached_spheres must be an attachment attestation")
+        return values
 
 
 def _validate_fact_tuple(
@@ -1109,9 +1120,9 @@ def evaluate_alignment(batch: AlignmentBatch) -> AlignmentReport:
         curobo_obstacle_content_sha256=_curobo_obstacle_content_sha256(batch),
         loaded_pose_attestations=_loaded_pose_attestations(batch),
         attached_sphere_fit_attestations=tuple(
-            (sample.sample_id, sample.curobo.attached_spheres)
+            (sample.sample_id, attached)
             for sample in batch.samples
-            if sample.curobo.attached_spheres is not None
+            for attached in sample.curobo.payload_spheres
         ),
     )
 
@@ -1162,9 +1173,7 @@ def _evaluate_sample(
         issues.append(_issue(sample, AlignmentIssueCode.JOINT_STATE_MISMATCH, "joint_state"))
 
     expected_attachments = {item.object_id: item for item in simulation.expected_attachments}
-    actual_attachments = (
-        {} if curobo.attached_spheres is None else {curobo.attached_spheres.object_id: curobo.attached_spheres}
-    )
+    actual_attachments = {item.object_id: item for item in curobo.payload_spheres}
     missing_attachment_ids = tuple(sorted(set(expected_attachments) ^ set(actual_attachments)))
     for subject in missing_attachment_ids:
         issues.append(
@@ -1342,8 +1351,7 @@ def _evaluate_sample(
                 )
             )
 
-    attached = curobo.attached_spheres
-    if attached is not None:
+    for attached in curobo.payload_spheres:
         if attached.world_frame_id != simulation.identity.world_frame_id:
             issues.append(
                 _issue(

@@ -348,6 +348,7 @@ class CuroboAttachmentMotion:
     operation: AttachmentOperation
     object: str
     robot: str = field(kw_only=True)
+    link: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         _validate_name(self.name, "CuroboAttachmentMotion name")
@@ -358,6 +359,8 @@ class CuroboAttachmentMotion:
         if not isinstance(self.operation, AttachmentOperation):
             raise TypeError("cuRobo attachment operation must be an AttachmentOperation")
         _validate_name(self.object, "cuRobo attachment object")
+        if self.link is not None:
+            _validate_name(self.link, "cuRobo attachment link")
 
 
 @dataclass(frozen=True, slots=True)

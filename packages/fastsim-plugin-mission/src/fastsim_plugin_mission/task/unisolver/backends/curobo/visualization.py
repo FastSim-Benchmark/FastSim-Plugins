@@ -154,7 +154,7 @@ def publish_alignment_snapshot(
     collision_spheres = tuple(sorted(sample.curobo.collision_spheres, key=lambda sphere: sphere.sphere_id))
     attached_spheres = tuple(
         sorted(
-            () if sample.curobo.attached_spheres is None else sample.curobo.attached_spheres.world_spheres,
+            (sphere for attached in sample.curobo.payload_spheres for sphere in attached.world_spheres),
             key=lambda sphere: sphere.sphere_id,
         )
     )

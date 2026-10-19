@@ -1062,10 +1062,37 @@ def _configured_collision_sphere_templates(
     return tuple(result)
 
 
+def _attachment_slots(robot_config: Mapping[str, object]) -> dict[str, str]:
+    robot_cfg = robot_config.get("robot_cfg")
+    kin = robot_cfg.get("kinematics") if isinstance(robot_cfg, Mapping) else None
+    links = kin.get("extra_links") if isinstance(kin, Mapping) else None
+    return {
+        name: link["parent_link_name"]
+        for name, link in (links.items() if isinstance(links, Mapping) else ())
+        if (name == _ATTACHED_SPHERE_LINK or name.startswith(_ATTACHED_SPHERE_LINK + "_"))
+        and isinstance(link, Mapping) and isinstance(link.get("parent_link_name"), str)
+    }
+
+
+def _attachment_slot(robot_config: Mapping[str, object], attachment: AttachedObject) -> str:
+    slots = tuple(name for name, anchor in _attachment_slots(robot_config).items() if anchor == attachment.robot_link)
+    if len(slots) == 1:
+        return slots[0]
+    if not slots and not _attachment_slots(robot_config):
+        return _ATTACHED_SPHERE_LINK  # Preserve the legacy missing-capacity diagnostic.
+    raise ConfigurationError(
+        f"payload anchor {attachment.robot_link!r} must have exactly one configured collision slot"
+    )
+
+
 def _attachment_config_error(
     robot_config: Mapping[str, object],
     attachment: AttachedObject,
 ) -> ArmContextError | None:
+    try:
+        slot = _attachment_slot(robot_config, attachment)
+    except ConfigurationError as error:
+        return ArmContextError(ArmContextErrorCode.ATTACHMENT_ANCHOR_MISMATCH, str(error))
     robot_cfg = robot_config.get("robot_cfg")
     kinematics = robot_cfg.get("kinematics") if isinstance(robot_cfg, Mapping) else None
     if not isinstance(kinematics, Mapping):
@@ -1074,7 +1101,7 @@ def _attachment_config_error(
             "cuRobo robot config has no kinematics mapping for attached_object",
         )
     allocations = kinematics.get("extra_collision_spheres")
-    configured_slots = allocations.get(_ATTACHED_SPHERE_LINK) if isinstance(allocations, Mapping) else None
+    configured_slots = allocations.get(slot) if isinstance(allocations, Mapping) else None
     if type(configured_slots) is not int or configured_slots <= 0:
         rendered = "missing" if configured_slots is None else repr(configured_slots)
         return ArmContextError(
@@ -1085,7 +1112,7 @@ def _attachment_config_error(
             "The public explicit-budget fit's actual count is checked against this capacity",
         )
     extra_links = kinematics.get("extra_links")
-    link = extra_links.get(_ATTACHED_SPHERE_LINK) if isinstance(extra_links, Mapping) else None
+    link = extra_links.get(slot) if isinstance(extra_links, Mapping) else None
     expected_transform = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
     raw_transform = link.get("fixed_transform") if isinstance(link, Mapping) else None
     try:
@@ -1096,7 +1123,7 @@ def _attachment_config_error(
         fixed_transform = None
     if (
         not isinstance(link, Mapping)
-        or link.get("link_name") != _ATTACHED_SPHERE_LINK
+        or link.get("link_name") != slot
         or link.get("parent_link_name") != attachment.robot_link
         or str(link.get("joint_type", "")).upper() != "FIXED"
         or fixed_transform != expected_transform
@@ -1314,6 +1341,7 @@ class CuroboBackend:
                         model_descriptor,
                         sphere_templates,
                         attachment_link=_configured_attachment_link(self.robot_config),
+                        attachment_links=tuple(_attachment_slots(self.robot_config).values()),
                     )
                     self.__class__ = _AlignmentCuroboBackend
         self._motion_bindings_loader = motion_bindings_loader
@@ -1334,6 +1362,10 @@ class CuroboBackend:
         self._motion_native_mesh_scene_sha256: str | None = None
         self._motion_attachment_key: tuple[object, ...] | None = None
         self._attached_sphere_fit: _AttachedSphereFit | None = None
+        self._payload_fits: dict[str, _AttachedSphereFit] = {}
+        self._payload_fit_cache: dict[str, _AttachedSphereFit] = {}
+        self._payload_sync_keys: dict[str, tuple[object, ...]] = {}
+        self._payload_attestations: tuple[AttachedCollisionSphereAttestation, ...] = ()
         self._attachment_fit_cache: _AttachedSphereFit | None = None
         self._attached_sphere_attestation: AttachedCollisionSphereAttestation | None = None
         self._ik_world_key: tuple[Any, ...] | None = None
@@ -1374,7 +1406,7 @@ class CuroboBackend:
     def tool_frames(self) -> tuple[str, ...]:
         model = self.robot_config["robot_cfg"]["kinematics"]
         return tuple(frame for frame in (model.get("tool_frames") or (model["ee_link"],))
-                     if frame != _ATTACHED_SPHERE_LINK)
+                     if frame not in _attachment_slots(self.robot_config))
 
     def configure_motion(self, motion: MotionConfiguration) -> None:
         """Replace numeric limits and captured holds on the same native planner."""
@@ -1491,6 +1523,7 @@ class CuroboBackend:
         if templates:
             self._robot_alignment_source = alignment_source_from_model_descriptor(
                 self._arm_model_descriptor, templates, attachment_link=_configured_attachment_link(self.robot_config),
+                attachment_links=tuple(_attachment_slots(self.robot_config).values()),
             )
 
     def _apply_runtime_limits(self) -> None:
@@ -1565,6 +1598,8 @@ class CuroboBackend:
             model_update(kinematics_config)
             self.robot_config = candidate
             self._motion_attachment_key = None
+            self._payload_sync_keys.clear()
+            self._payload_attestations = ()
             self._attached_sphere_fit = None
             self._attached_sphere_attestation = None
         self._profile_locked_joints = values
@@ -1696,6 +1731,7 @@ class CuroboBackend:
                     candidate_descriptor,
                     sphere_templates,
                     attachment_link=_configured_attachment_link(candidate_robot_config),
+                    attachment_links=tuple(_attachment_slots(candidate_robot_config).values()),
                 )
                 if (
                     candidate_alignment_source.root_link != current_alignment_source.root_link
@@ -1719,6 +1755,8 @@ class CuroboBackend:
                 self._motion_native_mesh_signatures = None
                 self._motion_native_mesh_scene_sha256 = None
             self._motion_attachment_key = None
+            self._payload_sync_keys.clear()
+            self._payload_attestations = ()
             # Native attachment state was reset. The independent CPU fit cache
             # is still keyed by geometry, anchor and capacity, not joint values.
             self._attached_sphere_fit = None
@@ -1858,6 +1896,8 @@ class CuroboBackend:
         self._motion_native_mesh_signatures = None
         self._motion_native_mesh_scene_sha256 = None
         self._motion_attachment_key = None
+        self._payload_sync_keys.clear()
+        self._payload_attestations = ()
         self._attached_sphere_fit = None
         self._attached_sphere_attestation = None
         self._materialization_cache = None
@@ -1905,6 +1945,8 @@ class CuroboBackend:
             self._motion_native_mesh_signatures = None
             self._motion_native_mesh_scene_sha256 = None
             self._motion_attachment_key = None
+            self._payload_sync_keys.clear()
+            self._payload_attestations = ()
             self._attached_sphere_fit = None
             self._attached_sphere_attestation = None
             self._arm_planning_context = None
@@ -2026,22 +2068,20 @@ class CuroboBackend:
                         )
                     )
             attachments = context.attachments.attachments
-            if len(attachments) > 1:
-                return Err(
-                    ArmContextError(
-                        ArmContextErrorCode.UNSUPPORTED_ATTACHMENTS,
-                        "cuRobo attachment policy supports exactly one payload",
-                    )
-                )
-            attachment = attachments[0] if attachments else None
-            attached_geometry_sha256: str | None = None
-            if attachment is not None:
+            geometry_digests: dict[str, str] = {}
+            used_slots: set[str] = set()
+            for attachment in attachments:
                 config_error = _attachment_config_error(
                     self.robot_config,
                     attachment,
                 )
                 if config_error is not None:
                     return Err(config_error)
+                slot = _attachment_slot(self.robot_config, attachment)
+                if slot in used_slots:
+                    return Err(ArmContextError(ArmContextErrorCode.UNSUPPORTED_ATTACHMENTS,
+                                               "independent payloads require distinct robot collision slots"))
+                used_slots.add(slot)
                 payload = next(
                     (item for item in context.collision_world.objects if item.object_id == attachment.object_id),
                     None,
@@ -2069,6 +2109,7 @@ class CuroboBackend:
                             f"attached payload collision geometry is invalid: {geometry_error}",
                         )
                     )
+                geometry_digests[attachment.object_id] = attached_geometry_sha256
             world_result = replace_collision_world(
                 self._source_world,
                 context.collision_world,
@@ -2084,11 +2125,10 @@ class CuroboBackend:
             )
             if root_error is not None:
                 return Err(root_error)
-            current_fit = self._attached_sphere_fit
             retain_attachment = (
-                current_context is not None and current_fit is not None
+                current_context is not None
                 and current_context.attachments.attachments == attachments
-                and current_fit.geometry_sha256 == attached_geometry_sha256
+                and {fit.object_id: fit.geometry_sha256 for fit in self._payload_fits.values()} == geometry_digests
             )
             if self._motion_attachment_state_may_be_active():
                 if self._motion is None:
@@ -2111,30 +2151,8 @@ class CuroboBackend:
             self._source_world = candidate_world
             self._robot_root = context.robot_root
             self._arm_planning_context = context
-            next_fit_key = (
-                None
-                if attachment is None
-                else (
-                    attachment.object_id,
-                    attachment.robot_link,
-                    attached_geometry_sha256,
-                )
-            )
-            current_fit = self._attached_sphere_fit
-            current_fit_key = (
-                None
-                if current_fit is None
-                else (
-                    current_fit.object_id,
-                    current_fit.anchor_link_id,
-                    current_fit.geometry_sha256,
-                )
-            )
-            if next_fit_key != current_fit_key:
-                self._attached_sphere_fit = None
-            self._attached_sphere_attestation = None
             if not retain_attachment:
-                self._motion_attachment_key = None
+                self._clear_motion_attachment_state()
             # Native environment identity depends on content, not capture clocks.
             # Keep loaded keys: changed poses/shapes/filters still miss _world_key.
             return Ok(None)
@@ -2295,6 +2313,8 @@ class CuroboBackend:
         self._attached_sphere_fit = None
         self._attached_sphere_attestation = None
         self._motion_attachment_key = None
+        self._payload_sync_keys.clear()
+        self._payload_attestations = ()
 
     def _world_key(
         self,
@@ -2418,21 +2438,6 @@ class CuroboBackend:
             if include_geometry_facts and retained_size <= 256 * 1024 * 1024 else None
         )
         return result
-
-    @staticmethod
-    def _attachment_values(
-        context: ArmPlanningContext,
-    ) -> tuple[AttachedObject, CollisionObject] | None:
-        attachments = context.attachments.attachments
-        if not attachments:
-            return None
-        if len(attachments) != 1:
-            raise ConfigurationError("cuRobo attachment policy supports exactly one payload")
-        attachment = attachments[0]
-        payloads = tuple(item for item in context.collision_world.objects if item.object_id == attachment.object_id)
-        if len(payloads) != 1:
-            raise ConfigurationError("Mission attachment does not close against one payload collision object")
-        return attachment, payloads[0]
 
     @staticmethod
     def _trimesh_transform(
@@ -2638,6 +2643,7 @@ class CuroboBackend:
         payload: CollisionObject,
         attachment: AttachedObject,
         configured_capacity: int,
+        slot: str = _ATTACHED_SPHERE_LINK,
     ) -> _AttachedSphereFit:
         fit_spheres = bindings.fit_spheres_to_mesh
         fit_types = bindings.sphere_fit_type_cls
@@ -2851,7 +2857,7 @@ class CuroboBackend:
         templates = tuple(
             CollisionSphereTemplate(
                 f"attached:{attachment.object_id}:sphere_{index:02d}",
-                _ATTACHED_SPHERE_LINK,
+                slot,
                 (sphere[0], sphere[1], sphere[2]),
                 sphere[3],
             )
@@ -2900,16 +2906,16 @@ class CuroboBackend:
         return manager
 
     @staticmethod
-    def _attachment_local_values(kinematics_params: Any) -> list[list[float]]:
+    def _attachment_local_values(kinematics_params: Any, slot: str = _ATTACHED_SPHERE_LINK) -> list[list[float]]:
         get_link_spheres = getattr(kinematics_params, "get_link_spheres", None)
         if not callable(get_link_spheres):
             raise ConfigurationError("cuRobo KinematicsParams.get_link_spheres is unavailable")
-        values = _tolist(get_link_spheres(_ATTACHED_SPHERE_LINK))
+        values = _tolist(get_link_spheres(slot))
         if not isinstance(values, list) or any(not isinstance(item, list) or len(item) != 4 for item in values):
             raise ConfigurationError("cuRobo attached_object link-local sphere readback is invalid")
         return values
 
-    def _attachment_native_capacity(self, kinematics_params: Any) -> int:
+    def _attachment_native_capacity(self, kinematics_params: Any, slot: str = _ATTACHED_SPHERE_LINK) -> int:
         get_number_of_spheres = getattr(
             kinematics_params,
             "get_number_of_spheres",
@@ -2917,12 +2923,12 @@ class CuroboBackend:
         )
         if not callable(get_number_of_spheres):
             raise ConfigurationError("cuRobo KinematicsParams.get_number_of_spheres is unavailable")
-        native_capacity = get_number_of_spheres(_ATTACHED_SPHERE_LINK)
-        local_capacity = len(self._attachment_local_values(kinematics_params))
+        native_capacity = get_number_of_spheres(slot)
+        local_capacity = len(self._attachment_local_values(kinematics_params, slot))
         robot_cfg = self.robot_config.get("robot_cfg")
         kinematics_cfg = robot_cfg.get("kinematics") if isinstance(robot_cfg, Mapping) else None
         allocations = kinematics_cfg.get("extra_collision_spheres") if isinstance(kinematics_cfg, Mapping) else None
-        configured_capacity = allocations.get(_ATTACHED_SPHERE_LINK) if isinstance(allocations, Mapping) else None
+        configured_capacity = allocations.get(slot) if isinstance(allocations, Mapping) else None
         if (
             type(native_capacity) is not int
             or native_capacity <= 0
@@ -2944,9 +2950,11 @@ class CuroboBackend:
         self,
         kinematics_params: Any,
         expected: _AttachedSphereFit | None,
+        slot: str = _ATTACHED_SPHERE_LINK,
+        *, verify_total: bool = True,
     ) -> tuple[tuple[float, float, float, float], ...]:
-        local = self._attachment_local_values(kinematics_params)
-        capacity = self._attachment_native_capacity(kinematics_params)
+        local = self._attachment_local_values(kinematics_params, slot)
+        capacity = self._attachment_native_capacity(kinematics_params, slot)
         active_local_values: list[tuple[float, float, float, float]] = []
         for sphere in local:
             if float(sphere[3]) > 0.0:
@@ -2984,6 +2992,8 @@ class CuroboBackend:
                     or abs(observed[3] - fitted[3]) > _ATTACHED_RADIUS_TOLERANCE_M
                 ):
                     raise ConfigurationError("cuRobo attached link-local sphere readback differs from fitted values")
+        if not verify_total:
+            return active_local
         link_spheres = _tolist(getattr(kinematics_params, "link_spheres", None))
         while (
             isinstance(link_spheres, list)
@@ -3000,7 +3010,7 @@ class CuroboBackend:
             1 for sphere in link_spheres if isinstance(sphere, list) and len(sphere) == 4 and float(sphere[3]) > 0.0
         )
         base_count = len(_configured_collision_sphere_templates(self.robot_config))
-        expected_total = base_count + (0 if expected is None else len(expected.spheres_link))
+        expected_total = base_count + sum(len(fit.spheres_link) for fit in self._payload_fits.values())
         if active_total != expected_total:
             raise ConfigurationError(
                 "cuRobo active collision-sphere count does not close against the "
@@ -3011,12 +3021,15 @@ class CuroboBackend:
 
     def _motion_attachment_state_may_be_active(self) -> bool:
         return (
-            self._motion_attachment_key is not None
+            bool(self._payload_fits) or self._motion_attachment_key is not None
             or self._attached_sphere_fit is not None
             or self._attached_sphere_attestation is not None
         )
 
     def _clear_motion_attachment_state(self) -> None:
+        self._payload_fits.clear()
+        self._payload_sync_keys.clear()
+        self._payload_attestations = ()
         self._motion_attachment_key = None
         self._attached_sphere_fit = None
         self._attached_sphere_attestation = None
@@ -3024,8 +3037,12 @@ class CuroboBackend:
     def _detach_motion_attachment(self, solver: Any) -> None:
         try:
             manager = self._attachment_manager(solver)
-            manager.detach(link_name=_ATTACHED_SPHERE_LINK)
-            self._verify_attachment_link_state(manager.kinematics_params, None)
+            for slot in _attachment_slots(self.robot_config):
+                manager.detach(link_name=slot)
+                self._verify_attachment_link_state(manager.kinematics_params, None, slot, verify_total=False)
+            self._payload_fits.clear()
+            for slot in _attachment_slots(self.robot_config):
+                self._verify_attachment_link_state(manager.kinematics_params, None, slot)
         except Exception as failure:
             failure.add_note("cuRobo attached_object detach/readback failed; motion solver was poisoned")
             self._poison_motion_after_attachment_rollback(solver, failure)
@@ -3098,31 +3115,49 @@ class CuroboBackend:
             _release_solver_after_failure(owned_solver, failure)
 
     def _sync_motion_attachment_unchecked(
-        self,
-        bindings: CuroboBindings,
-        solver: Any,
-        task_state: JointState,
-        native_state: Any,
-        robot_root: RobotRootState,
+        self, bindings: CuroboBindings, solver: Any, task_state: JointState,
+        native_state: Any, robot_root: RobotRootState,
     ) -> AttachedCollisionSphereAttestation | None:
         context = self._arm_planning_context
         if context is None:
             return None
-        values = self._attachment_values(context)
-        if values is None:
-            if not self._motion_attachment_state_may_be_active():
-                self._attached_sphere_attestation = None
-                return None
-            self._detach_motion_attachment(solver)
+        attachments = context.attachments.attachments
+        if not attachments:
+            if self._motion_attachment_state_may_be_active():
+                self._detach_motion_attachment(solver)
+            self._payload_attestations = ()
             return None
-        attachment, payload = values
+        payloads = {item.object_id: item for item in context.collision_world.objects}
+        attestations = []
+        for attachment in attachments:
+            payload = payloads.get(attachment.object_id)
+            if payload is None:
+                raise ConfigurationError("Mission payload is absent from the collision world")
+            slot = _attachment_slot(self.robot_config, attachment)
+            attestations.append(self._sync_one_motion_attachment(
+                bindings, solver, task_state, native_state, robot_root, context, attachment, payload, slot,
+            ))
         manager = self._attachment_manager(solver)
-        configured_capacity = self._attachment_native_capacity(manager.kinematics_params)
+        for slot, fit in self._payload_fits.items():
+            self._verify_attachment_link_state(manager.kinematics_params, fit, slot)
+        self._payload_attestations = tuple(attestations)
+        self._attached_sphere_fit = next(iter(self._payload_fits.values())) if len(attachments) == 1 else None
+        self._attached_sphere_attestation = attestations[0] if len(attestations) == 1 else None
+        self._motion_attachment_key = tuple(self._payload_sync_keys.items())
+        return self._attached_sphere_attestation
+
+    def _sync_one_motion_attachment(
+        self, bindings: CuroboBindings, solver: Any, task_state: JointState,
+        native_state: Any, robot_root: RobotRootState, context: ArmPlanningContext,
+        attachment: AttachedObject, payload: CollisionObject, slot: str,
+    ) -> AttachedCollisionSphereAttestation:
+        manager = self._attachment_manager(solver)
+        configured_capacity = self._attachment_native_capacity(manager.kinematics_params, slot)
         config_error = _attachment_config_error(self.robot_config, attachment)
         if config_error is not None:
             raise ConfigurationError(config_error.message)
         geometry_sha256 = attached_object_geometry_sha256(payload, attachment)
-        fit = self._attached_sphere_fit or self._attachment_fit_cache
+        fit = self._payload_fits.get(slot) or self._payload_fit_cache.get(slot)
         if (
             fit is None
             or fit.object_id != attachment.object_id
@@ -3136,13 +3171,14 @@ class CuroboBackend:
                 payload,
                 attachment,
                 configured_capacity,
+                slot,
             )
-        self._attachment_fit_cache = fit
-        self._attached_sphere_fit = fit
+        self._payload_fit_cache[slot] = fit
+        self._payload_fits[slot] = fit
         attachment_key = (
             id(solver), fit.geometry_sha256, fit.sphere_set_sha256, task_state.joint_names, task_state.position,
         )
-        if self._motion_attachment_key != attachment_key:
+        if self._payload_sync_keys.get(slot) != attachment_key:
             sphere_tensor = bindings.torch.as_tensor(
                 fit.spheres_link,
                 device=self.config.device,
@@ -3151,12 +3187,12 @@ class CuroboBackend:
             manager.update(
                 sphere_tensor,
                 native_state,
-                link_name=_ATTACHED_SPHERE_LINK,
+                link_name=slot,
                 world_objects_pose_offset=None,
             )
         local_values = self._verify_attachment_link_state(
             manager.kinematics_params,
-            fit,
+            fit, slot, verify_total=False,
         )
         kinematics = getattr(solver, "kinematics", None)
         get_link_poses = getattr(kinematics, "get_link_poses", None)
@@ -3165,7 +3201,7 @@ class CuroboBackend:
             raise ConfigurationError(
                 "cuRobo public Kinematics.get_link_poses is unavailable for attachment attestation"
             )
-        link_names = (attachment.robot_link, _ATTACHED_SPHERE_LINK)
+        link_names = (attachment.robot_link, slot)
         poses = get_link_poses(native_position, list(link_names))
         root_link_poses = tuple(
             Transform(
@@ -3206,7 +3242,7 @@ class CuroboBackend:
             raise ConfigurationError("cuRobo public compute_kinematics is unavailable for attached spheres")
         fk_result = compute_kinematics(native_state)
         fk_spheres = self._first_sphere_configuration(getattr(fk_result, "robot_spheres", None))
-        sphere_indices = _tolist(manager.kinematics_params.get_sphere_index_from_link_name(_ATTACHED_SPHERE_LINK))
+        sphere_indices = _tolist(manager.kinematics_params.get_sphere_index_from_link_name(slot))
         if not isinstance(sphere_indices, list) or any(type(index) is not int for index in sphere_indices):
             raise ConfigurationError("cuRobo attached_object sphere index readback is invalid")
         active_indices = tuple(index for index in sphere_indices if float(fk_spheres[index][3]) > 0.0)
@@ -3215,7 +3251,7 @@ class CuroboBackend:
         local_templates = tuple(
             CollisionSphereTemplate(
                 f"attached:{attachment.object_id}:sphere_{index:02d}",
-                _ATTACHED_SPHERE_LINK,
+                slot,
                 (sphere[0], sphere[1], sphere[2]),
                 sphere[3],
             )
@@ -3226,7 +3262,7 @@ class CuroboBackend:
         world_spheres = tuple(
             WorldCollisionSphere(
                 local_templates[index].sphere_id,
-                _ATTACHED_SPHERE_LINK,
+                slot,
                 robot_root.pose.compose(
                     Transform(
                         (
@@ -3258,7 +3294,7 @@ class CuroboBackend:
             attachment_revision=context.attachments.revision,
             world_frame_id=context.frame_id.value,
             anchor_link_id=attachment.robot_link,
-            sphere_link_id=_ATTACHED_SPHERE_LINK,
+            sphere_link_id=slot,
             link_from_object=WorldPose(
                 attachment.link_from_object.position,
                 attachment.link_from_object.quaternion,
@@ -3295,8 +3331,7 @@ class CuroboBackend:
             max_uncovered_gap_m=fit.max_uncovered_gap_m,
             volume_ratio=fit.volume_ratio,
         )
-        self._motion_attachment_key = attachment_key
-        self._attached_sphere_attestation = attestation
+        self._payload_sync_keys[slot] = attachment_key
         return attestation
 
     def _world(
@@ -4832,6 +4867,7 @@ class CuroboBackend:
             scale_baked=True,
             loaded_pose_attestation=loaded_pose_attestation,
             attached_spheres=attached_spheres,
+            attached_payload_spheres=self._payload_attestations if len(self._payload_attestations) > 1 else (),
         )
 
     def _solve_legacy_fk(
@@ -5043,9 +5079,9 @@ class CuroboBackend:
                     raise ConfigurationError("posture requires the cuRobo plan_posture API")
                 contact_links = None
                 if request.allow_boundary_collision == "start" and request.posture.contact_scope == "attached_object":
-                    if self._attached_sphere_fit is None:
+                    if not self._payload_fits:
                         raise ConfigurationError("attached_object contact requires a live cuRobo attachment")
-                    contact_links = (_ATTACHED_SPHERE_LINK,)
+                    contact_links = tuple(self._payload_fits)
                 states = [self._joint_state(g, bindings, expected_names=expected) for g in request.posture.goals]
                 import torch
 

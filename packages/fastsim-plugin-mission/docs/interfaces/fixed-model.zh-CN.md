@@ -144,8 +144,9 @@ QP 使用 `WholeBodyProblem(q=..., frame_targets={frame: target, ...}, obstacles
 
 支持的后端声明 `arm.multi_ee_ik`、`arm.multi_ee_motion_planning` 和
 `model.motion_configuration` 能力。固定 cuRobo 模型不提供 MPC，当前轴向保持请求
-要求只有一个受控 EE。载荷附着沿用已注册锚点与现有单载荷契约；本次不增加双手分别
-携物或运行时更改附着父节点的能力。
+要求只有一个受控 EE。规划负载支持双手各持物体，通过不同的预声明锚点与碰撞槽登记，
+单臂规划保留两份负载，详见[规划负载](../reference/planning-payloads.zh-CN.md)。
+附着父节点仍属于固定模型拓扑。
 
 验证使用带移动底座的双分支滑动关节 URDF、开启 CUDA Graph 的原生 cuRobo、原生
 Lula 时间参数化和原生 QP，覆盖 EE 切换、同时目标、关节锁定、限速、碰撞保留、非法

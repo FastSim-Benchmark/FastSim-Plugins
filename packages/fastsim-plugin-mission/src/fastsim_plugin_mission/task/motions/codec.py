@@ -305,7 +305,7 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
             if motion_kind is MotionKind.PHYSICAL_ATTACHMENT:
                 allowed.update({"robot", "link"})
             else:
-                allowed.add("solver_profile")
+                allowed.update({"solver_profile", "link"})
             reject_unknown_fields(mapping, allowed, path)
             required = {"name", "kind", "operation", "object"}
             required.add("robot" if motion_kind is MotionKind.PHYSICAL_ATTACHMENT else "solver_profile")
@@ -334,6 +334,7 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 robot=robot,
                 operation=operation,
                 object=object_name,
+                link=link,
             )
         reject_unknown_fields(mapping, {"name", "kind", "robot", "pose", "goalset", "solver_profile",
                                         "free_joints", "unspecified_joints"}, path)
@@ -471,7 +472,7 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
         }
         if isinstance(value, PhysicalAttachmentMotion):
             result["robot"] = value.robot
-        if isinstance(value, PhysicalAttachmentMotion) and value.link is not None:
+        if value.link is not None:
             result["link"] = value.link
     else:
         raise TypeError(f"unsupported Motion DTO: {type(value).__name__}")

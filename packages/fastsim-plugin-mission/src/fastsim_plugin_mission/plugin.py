@@ -1355,6 +1355,14 @@ def _blueprint_requires_tick_notifications(blueprint: CompiledBlueprint) -> bool
     return False
 
 
+def _payload_key(profile: str, link: str | None) -> str:
+    return profile if link is None else profile + "\0" + link
+
+
+def _payload_profile(key: str) -> str:
+    return key.partition("\0")[0]
+
+
 class MissionPlugin:
     """Execute an admitted Mission Blueprint through public services."""
 
@@ -2184,19 +2192,20 @@ class MissionPlugin:
                     raise PluginContractError(
                         f"checkpoint prefix attachment object {motion.object!r} has no resolved entity"
                     )
-                current = selections.get(motion.solver_profile)
+                key = _payload_key(motion.solver_profile, motion.link)
+                current = selections.get(key)
                 if motion.operation is AttachmentOperation.ATTACH:
                     if current is not None:
                         raise PluginContractError(
                             f"checkpoint prefix attaches more than one payload to {motion.solver_profile!r}"
                         )
-                    selections[motion.solver_profile] = CuroboAttachmentSelection(entity_id)
+                    selections[key] = CuroboAttachmentSelection(entity_id, motion.link)
                 else:
                     if current is None or current.object_entity_id != entity_id:
                         raise PluginContractError(
                             f"checkpoint prefix detaches an unavailable payload from {motion.solver_profile!r}"
                         )
-                    selections.pop(motion.solver_profile)
+                    selections.pop(key)
         return motion_count, selections
 
     async def _save_checkpoint_before_node(
@@ -2856,11 +2865,12 @@ class MissionPlugin:
         )
         if solver_backend is None or solver_backend.backend != "curobo":
             raise PluginContractError(f"cuRobo attachment profile {motion.solver_profile!r} is not a cuRobo solver")
-        current = self._curobo_attachment_selections.get(motion.solver_profile)
+        selection_key = _payload_key(motion.solver_profile, motion.link)
+        current = self._curobo_attachment_selections.get(selection_key)
         if motion.operation is AttachmentOperation.ATTACH:
             if current is not None:
                 raise PluginContractError(f"cuRobo solver {motion.solver_profile!r} already has an explicit payload")
-            next_selection = CuroboAttachmentSelection(object_entity_id)
+            next_selection = CuroboAttachmentSelection(object_entity_id, motion.link)
         else:
             if current is None or current.object_entity_id != object_entity_id:
                 raise PluginContractError(
@@ -2898,7 +2908,17 @@ class MissionPlugin:
                 robot_entity_id=target.entity_id,
                 alignment_source=source,
                 mesh_store=mesh_store,
-                attachment_selections=(() if next_selection is None else (next_selection,)),
+                attachment_selections=(
+                    tuple(
+                        replace(binding.selection, robot_link=binding.anchor)
+                        for binding in self._logical_payload_bindings(
+                            planning, target, selections={
+                                key: value for key, value in self._curobo_attachment_selections.items()
+                                if key != selection_key
+                            },
+                        )
+                    ) + (() if next_selection is None else (next_selection,))
+                ),
                 resource_cache=self._curobo_resource_mesh_cache,
                 projection_cache=self._curobo_projection_cache,
                 world_filter_link=solver_backend.robot_reference_link,
@@ -2930,9 +2950,9 @@ class MissionPlugin:
                 on_cancel=partial(self._cancel_active_solver, motion.solver_profile),
             )
             if next_selection is None:
-                self._curobo_attachment_selections.pop(motion.solver_profile, None)
+                self._curobo_attachment_selections.pop(selection_key, None)
             else:
-                self._curobo_attachment_selections[motion.solver_profile] = next_selection
+                self._curobo_attachment_selections[selection_key] = next_selection
             self._publish(
                 "mission.curobo_attachment.settled",
                 {
@@ -5476,10 +5496,13 @@ class MissionPlugin:
 
     def _logical_payload_bindings(
         self, planning: PlanningCaptureView, target: _MissionTargetState,
+        *, selections: Mapping[str, CuroboAttachmentSelection] | None = None,
     ) -> tuple[_LogicalPayloadBinding, ...]:
         """Resolve Task-owned selections without inventing physical attachments."""
         bindings = []
-        for profile, selection in sorted(self._curobo_attachment_selections.items()):
+        selected = self._curobo_attachment_selections if selections is None else selections
+        for key, selection in sorted(selected.items()):
+            profile = _payload_profile(key)
             bound = self._curobo_profile_targets.get((profile, target.actor))
             if bound is None:
                 declaration = next(
@@ -5494,7 +5517,7 @@ class MissionPlugin:
                 raise PluginContractError("logical payload robot identity differs from its prepared target")
             if selection.object_entity_id == target.entity_id:
                 raise PluginContractError("a robot cannot be its own logical payload")
-            anchor = self._arm_alignment_source(profile).attachment_link
+            anchor = selection.robot_link or self._arm_alignment_source(profile).attachment_link
             if anchor is None:
                 raise PluginContractError("logical payload solver omitted its attachment anchor")
             owner = self._captured_target_link_id(planning, target, anchor)
@@ -7127,7 +7150,8 @@ class MissionPlugin:
                     resource_cache=self._curobo_resource_mesh_cache,
                     projection_cache=self._curobo_projection_cache,
                     attachment_selections=(
-                        tuple(item.selection for item in logical_bindings if item.solver_profile == profile)
+                        tuple(item.selection if item.solver_profile == profile else
+                              replace(item.selection, robot_link=item.anchor) for item in logical_bindings)
                     ),
                     world_filter_link=solver_backend.robot_reference_link,
                     timeout=self._motion_timeout_s,
@@ -9448,10 +9472,9 @@ class MissionPlugin:
                             {
                                 "layer": "curobo_world.attached_spheres",
                                 "primitive_kind": "mesh_instance",
-                                "entity_count": len(sample.curobo.attached_spheres.world_spheres),
+                                "entity_count": sum(len(item.world_spheres) for item in sample.curobo.payload_spheres),
                             }
-                            if sample.curobo.attached_spheres is not None
-                            and sample.curobo.attached_spheres.world_spheres
+                            if any(item.world_spheres for item in sample.curobo.payload_spheres)
                             else None
                         ),
                     )

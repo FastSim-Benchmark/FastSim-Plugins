@@ -1115,7 +1115,7 @@ def test_curobo_attachment_motion_is_explicit_and_independent_of_physical_state(
             object="mug", robot="robot"
         )
         assert not hasattr(attach, "arm")
-        assert not hasattr(attach, "link")
+        assert attach.link is None
 
         await plugin._execute_curobo_attachment_motion(
             action_name="add-mug-to-curobo",

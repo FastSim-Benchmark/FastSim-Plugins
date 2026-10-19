@@ -59,7 +59,8 @@ world; the first captured world is still loaded and attested before planning.
 World capacity or mesh replacements may require a rebuilt, warmed planner.
 
 cuRobo advertises `world.attachment_control` for its MotionPlanner path and
-accepts at most one payload from the exact Task-owned attachment context. It
+accepts independent payloads in distinct predeclared collision slots from the exact
+Task-owned attachment context; single-arm planning retains all registered payloads. It
 fits and synchronizes payload collision spheres through cuRobo's public APIs;
 IK and MPC remain fail-closed while an attachment is active because they do not
 share that native synchronization boundary. The installed FastSim Plugin routes

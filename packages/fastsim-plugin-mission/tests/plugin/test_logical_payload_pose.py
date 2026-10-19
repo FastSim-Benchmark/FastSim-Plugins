@@ -241,9 +241,10 @@ def test_fresh_attempt_measures_new_relation_after_a_safe_stale_retry():
     plugin._validate_logical_payload_witnesses(fresh, fresh, target, bindings, new)
 
 
+@pytest.mark.parametrize("other_hand", [False, True])
 @pytest.mark.parametrize("change", (None, "slip", "detach", "reattach", "world", "scope", "epoch"))
 def test_profiled_arm_actual_c0_c1_rejects_unproven_logical_payload_before_control(
-    monkeypatch, tmp_path, change,
+    monkeypatch, tmp_path, change, other_hand,
 ):
     async def scenario():
         import fastsim_plugin_mission.plugin as module
@@ -264,6 +265,21 @@ def test_profiled_arm_actual_c0_c1_rejects_unproven_logical_payload_before_contr
         planning.scene_state.entity_states = (SimpleNamespace(
             entity_id="objects.cup", pose=_pose((1., 2., 3.), world="frame.world"),
         ),)
+        if other_hand:
+            plugin._curobo_attachment_selections["left_curobo\0other_tool"] = CuroboAttachmentSelection(
+                "objects.charger", "other_tool",
+            )
+            planning.scene_catalog.links += (SimpleNamespace(
+                entity_id="robots.arm", link_id="links.arm.other", authored_name="other_tool",
+            ),)
+            planning.scene_state.link_states += (SimpleNamespace(
+                link_id="links.arm.other", pose=_pose((2., 3., 3.), world="frame.world"),
+            ),)
+            planning.scene_state.entity_states += (SimpleNamespace(
+                entity_id="objects.charger", pose=_pose((2., 2., 3.), world="frame.world"),
+            ),)
+        moving = (("objects.charger", "objects.cup", "robots.arm") if other_hand
+                  else ("objects.cup", "robots.arm"))
         validated = SimpleNamespace(**vars(planning))
         validated.scene_state = SimpleNamespace(**vars(planning.scene_state))
         validated.scene_state.entity_states = copy.deepcopy(planning.scene_state.entity_states)
@@ -273,19 +289,19 @@ def test_profiled_arm_actual_c0_c1_rejects_unproven_logical_payload_before_contr
         validated.observation_ref = lease.revalidation.validated_at.observation_ref
         lease.revalidation.validated_at = validated
         lease.revalidation.result.validated_at_capture_id = validated.capture_id
-        lease.revalidation.result.expected_motion_entities = ("objects.cup", "robots.arm")
+        lease.revalidation.result.expected_motion_entities = moving
         captures = []
 
         async def project(observed, _resolver, _scales, **kwargs):
             captures.append(observed.capture_id)
-            assert kwargs["attachment_selections"] == (plugin._curobo_attachment_selections["left_curobo"],)
+            assert kwargs["attachment_selections"] == tuple(plugin._curobo_attachment_selections.values())
             return _projection(solver.source)
 
         monkeypatch.setattr(module, "capture_curobo_projection", project)
         original_revalidate = lease.revalidate
 
         async def revalidate(**kwargs):
-            assert kwargs["expected_motion_entities"] == ("objects.cup", "robots.arm")
+            assert kwargs["expected_motion_entities"] == moving
             result = await original_revalidate(**kwargs)
             if change == "slip":
                 validated.scene_state.entity_states[0].pose = _pose((1.002, 2., 3.), world="frame.world")

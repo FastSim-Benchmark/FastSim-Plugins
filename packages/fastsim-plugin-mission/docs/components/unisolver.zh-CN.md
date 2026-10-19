@@ -256,3 +256,6 @@ registry id 为 `fastsim_navigation`，声明 `navigation.path_planning` 能力�
 
 直接构造 `examples/real_user_smoke.py` 只是内部 backend 开发 probe，不能作为 installed
 Plugin 的 sealed 手臂 control admission 或 G2 world-alignment 验收证据。
+
+cuRobo MotionPlanner 按独立预声明碰撞槽同步同一机器人的所有规划负载，单臂运动不丢弃
+对侧持物。配置与校验见[规划负载](../reference/planning-payloads.zh-CN.md)。

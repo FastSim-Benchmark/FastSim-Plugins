@@ -179,8 +179,9 @@ roles, completion criteria and force-control semantics are not part of this API.
 Capabilities expose `arm.multi_ee_ik`, `arm.multi_ee_motion_planning` and
 `model.motion_configuration` where supported. Fixed cuRobo models do not expose
 MPC. Its current axis-hold request requires one controlled EE. Payload attachment
-retains the existing single-payload, predeclared-anchor contract; this change does
-not add independent payloads in both hands or change attachment parents at runtime.
+supports independent payloads through distinct predeclared anchors and collision slots;
+single-arm plans keep both objects. See [planning payloads](../reference/planning-payloads.md).
+Attachment parents remain fixed model topology.
 
 Verification uses a branched mobile dual-slider URDF, native cuRobo with CUDA
 graphs, native Lula timing and native QP. It covers EE switching, simultaneous
