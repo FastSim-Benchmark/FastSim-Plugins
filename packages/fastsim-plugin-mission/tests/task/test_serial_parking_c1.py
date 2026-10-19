@@ -37,6 +37,8 @@ def parking_prepared(controller, monkeypatch):
     policy.wholebody_withdrawal_certified = policy.primary_cleared = True
     policy.retreat_complete = False
     policy.carrier_positions.clear()
+    policy._carrier_measured_positions.clear()
+    assert not policy.carrier_positions and not policy._carrier_measured_positions
     policy.reference_world = state.world_from_model.copy()
     policy.hold = robot.pose(policy.pull.frame).copy()
     policy.waiting_world = state.world_from_model*robot.pose(policy.push.frame)

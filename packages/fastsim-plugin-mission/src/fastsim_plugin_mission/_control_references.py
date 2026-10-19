@@ -12,20 +12,28 @@ class ControlReferences:
     def clear(self) -> None:
         self._values.clear()
 
+    def invalidate(self, chunk: ControlChunk) -> None:
+        """Forget only axes whose application by this transaction is unproven."""
+        for track in chunk.tracks:
+            for frame in track.frames:
+                for name in frame.axes:
+                    self._values.pop((chunk.run_id, chunk.generation, chunk.session_id,
+                                      track.resource.entity_id.value, name), None)
+
     def record(self, chunk: ControlChunk, result: ChunkResult) -> None:
         # An unapplied rejection leaves the preceding drive reference intact.
         if result.applied_frames == 0:
             return
         complete = result.applied_frames == result.planned_frames
+        if not complete or chunk.execution.terminal is not TerminalPolicy.HOLD:
+            self.invalidate(chunk)
+            return
         for track in chunk.tracks:
             frame = track.frames[-1]
             for name, value in zip(frame.axes, frame.values, strict=True):
                 key = (chunk.run_id, chunk.generation, chunk.session_id,
                        track.resource.entity_id.value, name)
-                if complete and chunk.execution.terminal is TerminalPolicy.HOLD:
-                    self._values[key] = value
-                else:
-                    self._values.pop(key, None)
+                self._values[key] = value
 
     def positions(self, run_id: str, generation: int, session_id: str, entity_id: str) -> dict[str, float]:
         scope = (run_id, generation, session_id, entity_id)

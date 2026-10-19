@@ -42,6 +42,7 @@ def test_failed_direction_does_not_prevent_another_exit_preflight(serial_scene, 
     monkeypatch.setattr(door_entry_routes, "entry_routes",
                         lambda *args, **kwargs: proposals(policy, 1, policy.push.frame))
     monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: True)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", lambda *args: None)
     calls = []
 
     def plan(q, targets, obstacles, held):
@@ -68,6 +69,7 @@ def test_combined_exit_entry_search_has_twenty_full_robot_run_budget(serial_scen
     monkeypatch.setattr(policy, "_exit_routes", lambda *args, **kwargs: exits)
     monkeypatch.setattr(door_entry_routes, "entry_routes", lambda *args, **kwargs: entries)
     monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: True)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", lambda *args: None)
     calls = []
 
     def plan(q, targets, obstacles, held):

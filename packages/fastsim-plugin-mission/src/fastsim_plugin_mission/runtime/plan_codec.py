@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from fastsim_plugin_mission.runtime.config import AnnotationConfig, AnnotationSelection
 from fastsim_plugin_mission.runtime.errors import PluginPlanError, PluginPlanErrorCode
@@ -25,7 +26,13 @@ from fastsim_plugin_mission.task.config.admission import (
 from fastsim_plugin_mission.task.config.codec import task_from_dict, task_to_dict
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
-from fastsim_plugin_mission.task.motions.models import MotionConfig, PoseMotion
+from fastsim_plugin_mission.task.motions.models import (
+    MotionConfig,
+    MultiPoseMotion,
+    PoseMotion,
+    RevoluteDoorMotion,
+    motion_pose_target,
+)
 from fastsim_plugin_mission.task.pose.models import PoseConfig, PoseSource, PoseTarget
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
@@ -195,40 +202,40 @@ def _string_array(
     return Ok(values)
 
 
+def _pose_targets(motion: MotionConfig) -> dict[str | None, PoseTarget]:
+    if isinstance(motion, MultiPoseMotion):
+        return {ee: target for ee, target in motion.targets.items()}
+    target = motion_pose_target(motion)
+    return {None: target} if target is not None else {}
+
+
 def _materialized_task(
     task: TaskConfig,
-    pose_sets: Mapping[tuple[str, str], AdmittedPoseSet],
+    pose_sets: Mapping[tuple[str, str, str | None], AdmittedPoseSet],
 ) -> TaskConfig:
     actions: list[ActionConfig] = []
     for action in task.actions:
         motions: list[MotionConfig] = []
         for motion in action.motion_list:
-            if not isinstance(motion, PoseMotion):
+            targets = _pose_targets(motion)
+            if not targets:
                 motions.append(motion)
                 continue
-            frozen = pose_sets[(action.name, motion.name)]
-            pose = PoseConfig(
-                source=PoseSource.INLINE,
-                frame=motion.target.pose.frame,
-                data=frozen.entries,
-                object=motion.target.pose.object,
-                link=motion.target.pose.link,
-            )
-            motions.append(
-                PoseMotion(
-                    name=motion.name,
-                    kind=motion.kind,
-                    robot=motion.robot,
-                    ee=motion.ee,
-                    target=PoseTarget(
-                        name=motion.target.name,
-                        pose=pose,
-                        trans=motion.target.trans,
-                    ),
-                    solver_profile=motion.solver_profile,
-                    hold_axis=motion.hold_axis,
-                )
-            )
+            materialized = {
+                ee: replace(target, pose=PoseConfig(
+                    source=PoseSource.INLINE, frame=target.pose.frame,
+                    data=pose_sets[action.name, motion.name, ee].entries,
+                    object=target.pose.object, link=target.pose.link,
+                ))
+                for ee, target in targets.items()
+            }
+            if isinstance(motion, MultiPoseMotion):
+                motions.append(replace(motion, targets={ee: target for ee, target in materialized.items()
+                                                       if ee is not None}))
+            elif isinstance(motion, PoseMotion):
+                motions.append(replace(motion, target=materialized[None]))
+            elif isinstance(motion, RevoluteDoorMotion):
+                motions.append(replace(motion, secondary_ee=materialized[None]))
         actions.append(
             ActionConfig(
                 name=action.name,
@@ -262,7 +269,7 @@ def _behaviour_plan_to_dict(
         case Ok(task_document):
             pass
     pose_lookup = {
-        (pose_set.action_name, pose_set.motion_name): pose_set
+        (pose_set.action_name, pose_set.motion_name, pose_set.ee): pose_set
         for pose_set in plan.task.pose_sets
     }
     materialized = task_to_dict(_materialized_task(plan.task.task, pose_lookup))
@@ -290,6 +297,7 @@ def _behaviour_plan_to_dict(
                 {
                     "action": pose_set.action_name,
                     "motion": pose_set.motion_name,
+                    **({"ee": pose_set.ee} if pose_set.ee is not None else {}),
                     "source": pose_set.source.value,
                     "origin": pose_set.origin,
                     "sha256": pose_set.sha256,
@@ -499,12 +507,12 @@ def _decode_pose_sources(
             return Err(error)
         case Ok(items):
             pass
-    metadata: dict[tuple[str, str], tuple[PoseSource, str, str]] = {}
+    metadata: dict[tuple[str, str, str | None], tuple[PoseSource, str, str]] = {}
     for index, item in enumerate(items):
         path = f"$.pose_sources[{index}]"
         fields = _exact_fields(
             item,
-            frozenset({"action", "motion", "source", "origin", "sha256"}),
+            frozenset({"action", "motion", "source", "origin", "sha256"} | ({"ee"} if "ee" in item else set())),
             path,
         )
         match fields:
@@ -536,28 +544,35 @@ def _decode_pose_sources(
                 return Err(digest_error)
             case Ok(digest_value):
                 pass
-        key = (strings[0], strings[1])
+        ee: str | None = None
+        if "ee" in item:
+            match _string(item["ee"], f"{path}.ee"):
+                case Err(error):
+                    return Err(error)
+                case Ok(ee_value):
+                    ee = ee_value
+        key = (strings[0], strings[1], ee)
         if key in metadata:
             return _error(
                 PluginPlanErrorCode.INVALID_VALUE,
                 path,
-                "duplicates an Action/Motion pose source",
+                "duplicates an Action/Motion/EE pose source",
             )
         metadata[key] = (source, strings[3], digest_value)
 
     inline_lookup = {
-        (pose_set.action_name, pose_set.motion_name): pose_set
+        (pose_set.action_name, pose_set.motion_name, pose_set.ee): pose_set
         for pose_set in frozen_inline.pose_sets
     }
     if set(metadata) != set(inline_lookup):
         return _error(
             PluginPlanErrorCode.INVALID_VALUE,
             "$.pose_sources",
-            "must contain exactly one source for every Pose Motion",
+            "must contain exactly one source for every Motion pose target",
         )
     restored: list[AdmittedPoseSet] = []
     for inline_set in frozen_inline.pose_sets:
-        key = (inline_set.action_name, inline_set.motion_name)
+        key = (inline_set.action_name, inline_set.motion_name, inline_set.ee)
         source, origin, pose_digest = metadata[key]
         if pose_digest != inline_set.sha256:
             return _error(
@@ -573,6 +588,7 @@ def _decode_pose_sources(
                 origin=origin,
                 entries=inline_set.entries,
                 sha256=pose_digest,
+                ee=inline_set.ee,
             )
         )
     return Ok(tuple(restored))
@@ -603,9 +619,10 @@ def _decode_tasks(
         case Ok(materialized):
             pass
     if any(
-        isinstance(motion, PoseMotion) and motion.target.pose.source is not PoseSource.INLINE
+        target.pose.source is not PoseSource.INLINE
         for action in materialized.actions
         for motion in action.motion_list
+        for target in _pose_targets(motion).values()
     ):
         return _error(
             PluginPlanErrorCode.INVALID_VALUE,
@@ -629,14 +646,14 @@ def _decode_tasks(
         case Ok(frozen_materialized):
             pass
     entry_lookup = {
-        (pose_set.action_name, pose_set.motion_name): pose_set
+        (pose_set.action_name, pose_set.motion_name, pose_set.ee): pose_set
         for pose_set in frozen_materialized.pose_sets
     }
     authored_keys = {
-        (action.name, motion.name)
+        (action.name, motion.name, ee)
         for action in authored.actions
         for motion in action.motion_list
-        if isinstance(motion, PoseMotion)
+        for ee in _pose_targets(motion)
     }
     if authored_keys != set(entry_lookup):
         return _error(

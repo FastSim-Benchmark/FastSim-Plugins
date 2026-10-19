@@ -11,6 +11,7 @@ from fastsim_plugin_mission.task.motions import (
     FluidMotion,
     JointMotion,
     MotionKind,
+    MultiPoseMotion,
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
@@ -45,6 +46,12 @@ def _motion_cases():
     del path["name"]
     motions[MotionKind.REVOLUTE_DOOR] = path
     motions[MotionKind.FLUID] = _configured_fluid_motion()
+    target = deepcopy(motions[MotionKind.POSE]["target"])
+    target["pose"]["data"] = target["pose"]["data"][:1]
+    motions[MotionKind.MULTI_POSE] = {
+        "kind": "multi_pose", "robot": "robot", "solver_profile": "default",
+        "targets": {"left_ee": deepcopy(target), "right_ee": deepcopy(target)},
+    }
     from ..task.test_posture_motion import document as posture_document
     posture = posture_document()
     del posture["name"]
@@ -62,6 +69,7 @@ def _motion_cases():
 MOTION_CASES = _motion_cases()
 MOTION_TYPES = {
     MotionKind.POSE: PoseMotion,
+    MotionKind.MULTI_POSE: MultiPoseMotion,
     MotionKind.REVOLUTE_DOOR: RevoluteDoorMotion,
     MotionKind.JOINTS: JointMotion,
     MotionKind.NAVIGATION: NavigationMotion,

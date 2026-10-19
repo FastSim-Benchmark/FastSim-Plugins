@@ -6,10 +6,11 @@ from enum import StrEnum
 
 from fastsim_plugin_mission.task.config.admission import AdmittedTask
 from fastsim_plugin_mission.task.config.models import TaskConfig
-from fastsim_plugin_mission.task.motions.models import JointMotion, NavigationMotion, PoseMotion
+from fastsim_plugin_mission.task.motions.models import JointMotion, MultiPoseMotion, NavigationMotion, PoseMotion
 from fastsim_plugin_mission.task.ports.models import (
     EEPoseSolveRequest,
     JointSolveRequest,
+    MultiEEPoseSolveRequest,
     PhysicalTrajectoryProvenance,
     SimulatorState,
     SolveResult,
@@ -40,6 +41,7 @@ from fastsim_plugin_mission.task.solver.projecting import (
 from fastsim_plugin_mission.task.solver.projection import PhysicalJointTrajectory
 from fastsim_plugin_mission.task.unisolver import (
     ArmPlanningContext,
+    Capability,
     EndEffectorGoal,
     Err,
     JointPlanRequest,
@@ -161,7 +163,7 @@ class OwnedUniSolverPlanner(SolverPort):
                     )
                 bindings = [key for key in self._projections if key[:2] == (profile_name, action.robot)]
                 if profile_name in self._projected_profiles:
-                    if not isinstance(motion, (JointMotion, PoseMotion)) or len(bindings) != 1:
+                    if not isinstance(motion, (JointMotion, PoseMotion, MultiPoseMotion)) or len(bindings) != 1:
                         return TaskErr(
                             PlannerBindingError(
                                 PlannerBindingErrorCode.PROJECTION_BINDING_MISSING,
@@ -302,6 +304,50 @@ class OwnedUniSolverPlanner(SolverPort):
                 allow_boundary_collision=request.motion.allow_boundary_collision,
                 collision_policy=profile.collision_policy,
                 robot_root=context.robot_root,
+            ),
+        ):
+            case Err(error):
+                return _session_failure(error)
+            case Ok(result):
+                return _motion_result(result, prepared.projected)
+        return _failed("UNISOLVER_RESULT_INVALID", "invalid UniSolver result")
+
+    def solve_multi_ee_pose(self, request: MultiEEPoseSolveRequest) -> SolveResult:
+        """Submit one complete simultaneous bundle through the owned solver."""
+        from fastsim_plugin_mission.task.pose.models import PoseFrame
+
+        if any(target.trans or target.pose.frame is not PoseFrame.WORLD for target in request.motion.targets.values()):
+            return _failed(
+                "MULTI_EE_CAPTURE_REQUIRED", "dynamic multi-EE targets require the live Mission planning capture",
+            )
+        profile = self._profile(request.solver_profile)
+        if profile is None:
+            return _failed("SOLVER_PROFILE_NOT_FOUND", f"unknown solver profile {request.solver_profile!r}")
+        match self._session.descriptor(profile.arm_solver_key):
+            case Err(error):
+                return _session_failure(error)
+            case Ok(descriptor):
+                if Capability.ARM_MULTI_EE_MOTION_PLANNING not in descriptor.capabilities:
+                    return SolveResult.unsupported("solver backend does not support simultaneous multi-EE planning")
+        prepared = self._arm_inputs(
+            request.robot, request.arm, request.solver_profile, request.motion.name, request.state,
+        )
+        if isinstance(prepared, SolveResult):
+            return prepared
+        match self._session.apply_arm_context(profile.arm_solver_key, prepared.context):
+            case Err(error):
+                return _session_failure(error)
+            case Ok():
+                pass
+        goal = EndEffectorGoal({
+            ee: Pose(prepared.context.frame_id, target.position, target.quaternion)
+            for ee, target in request.targets.items()
+        })
+        match self._session.plan_to_pose(
+            profile.arm_solver_key,
+            PosePlanRequest(
+                start_state=prepared.start, goals=(goal,), options=profile.pose_options,
+                collision_policy=profile.collision_policy, robot_root=prepared.context.robot_root,
             ),
         ):
             case Err(error):

@@ -32,6 +32,7 @@ from fastsim_plugin_mission.task.motions.models import (
     FluidMotion,
     JointMotion,
     MotionConfig,
+    MultiPoseMotion,
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
@@ -138,6 +139,12 @@ class AsyncTaskRuntime:
                     unsupported_effect.message,
                 )
             )
+        if any(isinstance(motion, MultiPoseMotion)
+               for action in self.plan.task.task.actions for motion in action.motion_list):
+            return Ok(self._finish(
+                [], ExecutionStatus.FAILED, "MULTI_EE_CAPTURE_REQUIRED",
+                "the retained AsyncTaskRuntime requires the installed MissionPlugin multi-EE planning capture",
+            ))
         action_results: list[ActionExecutionResult] = []
         for action in self.plan.task.task.actions:
             action_result = await self._execute_action_with_recovery(
@@ -679,6 +686,14 @@ class AsyncTaskRuntime:
                     f"Action {action.name!r} declares fluid Motion {motion.name!r}, "
                     "but this runtime has no fluid Motion adapter"
                 ),
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
+        if isinstance(motion, MultiPoseMotion):
+            return _PlanOutcome(
+                ExecutionStatus.FAILED,
+                revision,
+                error_code="MULTI_EE_CAPTURE_REQUIRED",
+                message="the retained AsyncTaskRuntime requires the installed MissionPlugin multi-EE planning capture",
                 failure_origin=FailureOrigin.CONFIGURATION,
             )
         assert isinstance(motion, PoseMotion)

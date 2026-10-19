@@ -11,7 +11,7 @@ Action compiler has no simulator or control access and implements no solver.
 
 | type | Required parameters | Motion expansion |
 | --- | --- | --- |
-| `move` | `pose` | `PoseMotion(move)` |
+| `move` | `ee` + `pose`, or `targets` | `PoseMotion(move)` or `MultiPoseMotion(move)` |
 | `navigate` | `position: [x, y]` / `goalset` | `NavigationMotion(navigate)` |
 | `move_to_joint_state` | `joints` / `goalset` | `JointMotion(move)` |
 | `retreat` | `directions`, `distance` | `PoseMotion(retreat)` |
@@ -35,6 +35,53 @@ closing the gripper does not create a fixed attachment.
 `pull_and_push_revolute` are not standard Blueprint Actions.
 Attachment operations belong in custom Motion lists. These types and extra
 standard fields such as `motions`, `special` and `lift_distance` are rejected.
+
+## Simultaneous end-effector targets
+
+`move` accepts `targets: {tool_frame: PoseTarget, ...}` for at least two tools of
+one robot. See [the dual-EE Blueprint](../../examples/blueprint/dual-ee-move.yaml).
+Embed it under `scenario.behavior.task` in an existing Run and execute that Run
+through `fastsim run`. The example supplies goals only; it does not contain robot
+assets or certify scene feasibility. Declare both tool frames on the robot and
+make both arms available in the selected cuRobo motion profile.
+
+Each value uses the same `name`, `pose` and `trans` structure as the
+single-tool `pose`. Every tool must resolve to exactly one frozen candidate.
+Use `trans: []` when no additional transform is needed.
+Inline and admitted external pose sources, world/robot/EE/object/object-link
+frames, constant transforms and captured attachment lookups are supported by the
+live Mission path. Candidate alternatives and sampled transforms are rejected;
+no implicit pairing or Cartesian product is performed. Each EE-relative target
+uses its own captured tool frame. Quaternion order remains `[w, x, y, z]`.
+
+All targets come from one coherent planning capture and enter one simultaneous
+`EndEffectorGoal`. One collision-aware cuRobo solve produces one complete joint
+trajectory, with the existing stale-capture revalidation, sealed submission and
+cancellation lifecycle. The Motion succeeds only after controller convergence
+and a single committed postprocess capture verifies every requested tool against
+its frozen world goal. Position distance uses `postprocess.position_tolerance_m`;
+quaternion angular distance uses `postprocess.position_tolerance_rad`. The
+same-state shortcut also verifies every tool. The read-only Action graph
+evaluator checks all tools in one snapshot and reports their errors separately.
+
+`targets` is mutually exclusive with `ee`, `pose`, `hold_axis`, boundary-contact
+options and withdrawal. It is available only on standard `move`, or as a custom
+Motion with `kind: multi_pose`, `robot`, `solver_profile` and `targets`. Unknown
+tool names and solvers without simultaneous multi-EE planning are rejected before
+control. The live path currently requires cuRobo; it does not fall back to separate
+single-arm plans. Existing single-tool Actions are unchanged.
+
+This constrains endpoint poses; it does not enforce a fixed relative transform
+between the hands throughout the path or add force control or independent held
+payloads. Keep the existing single-payload limit. Joint locks constrain joint
+coordinates, so moving a shared base or torso can still move a tool in world space.
+
+The retained synchronous Task ports support this Motion only for admitted,
+single-candidate world-frame targets without `trans`, through
+`MultiEEPoseSolverPort.solve_multi_ee_pose`. Dynamic targets require the installed
+Mission capture path. The older asynchronous Task runtime and automatic atomic
+metric decomposition reject this Motion explicitly; use native Mission execution
+and the Action graph evaluator or explicitly authored atomic metrics.
 
 ## Boundary contact defaults
 

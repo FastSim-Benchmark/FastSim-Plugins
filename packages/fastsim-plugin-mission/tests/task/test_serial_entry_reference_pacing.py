@@ -41,17 +41,74 @@ def entering(terminal):
     return terminal
 
 
-def test_moving_tool_lag_holds_the_same_nominal_without_advancing_or_clock_credit(entering):
+def test_moving_tool_outside_original_tracking_budget_holds_without_clock_credit(entering):
     policy, _, _ = entering
     path, clock = policy.transfer_path, policy.last_progress
     current = policy.robot.positions(path.current_q)
-    actual = {**current, "left_x": current["left_x"]-.0006}
+    actual = {**current, "left_x": current["left_x"]-.0041}
     assert fixtures.follow(entering, .1, actual=actual, issued=actual)
     assert path.index == 1 and policy.transfer_command_q is not None
     np.testing.assert_array_equal(policy.transfer_command_q, path.current_q)
     assert policy.last_progress == clock and policy.planner.planning_runs == 0
+    previous = path.current_q.copy()
+    original_full = path.configurations[2].copy()
     assert fixtures.follow(entering, .2, actual=current, issued=current)
-    assert path.index == 2 and policy.last_progress == .2
+    assert path.index == 1 and policy.last_progress == .2
+    assert np.max(np.abs(pin.difference(policy.robot.model, previous, path.current_q))) > 1e-12
+    assert path._geometry_step_m == 2*policy.config.alignment_tolerance_m
+    assert policy.planner.geometry_deviation(previous, path.current_q) <= path._tracking_tolerance
+    np.testing.assert_array_equal(path.full_reference_q, original_full)
+    np.testing.assert_array_equal(path.configurations[2], original_full)
+    assert not np.array_equal(path.current_q, original_full)
+    assert policy.planner.planning_runs == 0
+
+
+@pytest.mark.parametrize("lag", [.0006, .0039])
+def test_moving_tool_uses_original_tracking_budget_while_parked_tool_remains_fixed(entering, lag):
+    policy, _, _ = entering
+    path = policy.transfer_path
+    current = policy.robot.positions(path.current_q)
+    actual = {**current, "left_x": current["left_x"]-lag}
+    prior = path.current_q.copy()
+    assert fixtures.follow(entering, .1, actual=actual, issued=actual)
+    assert policy.last_progress == .1 and path.index == 1
+    assert np.linalg.norm(pin.difference(policy.robot.model, prior, path.current_q)) > 1e-12
+    np.testing.assert_array_equal(path.full_reference_q, path.configurations[2])
+    assert policy.planner.planning_runs == 0
+
+
+@pytest.mark.parametrize("finger_drift, ready", [(.0004, True), (.0006, False)])
+def test_raw_parked_finger_retains_quarter_gate_even_with_a_stationary_wrist(
+    entering, finger_drift, ready,
+):
+    policy, observed, _ = entering
+    positions = policy.robot.positions(policy.transfer_path.current_q)
+    state = replace(observed, timestamp=.1, positions=positions)
+    policy._release_search_positions = {**positions, "grip": positions["grip"]+finger_drift}
+    measured = policy.robot.configuration(state.positions)
+    policy.robot.update(measured)
+    wrist = policy.robot.pose(policy.pull.frame).homogeneous.copy()
+    before = tuple(pose.homogeneous.copy() for pose in policy.robot.data.oMi)
+    clock, index = policy.last_progress, policy.transfer_path.index
+    assert len(policy.pull_body_geometry) >= 2
+    assert policy._entry_reference_ready(state) is ready
+    np.testing.assert_array_equal(policy.robot.pose(policy.pull.frame).homogeneous, wrist)
+    for expected, pose in zip(before, policy.robot.data.oMi, strict=True):
+        np.testing.assert_array_equal(expected, pose.homogeneous)
+    assert policy.last_progress == clock and policy.transfer_path.index == index
+
+
+@pytest.mark.parametrize("drift, ready", [(.0039, True), (.0041, False)])
+def test_raw_moving_body_keeps_original_tracking_budget_even_if_legal_model_follows(entering, drift, ready):
+    policy, observed, _ = entering
+    positions = policy.robot.positions(policy.transfer_path.current_q)
+    state = replace(observed, timestamp=.1, positions=positions)
+    policy._release_search_positions = {**positions, "left_x": positions["left_x"]-drift}
+    policy.robot.update(policy.robot.configuration(state.positions))
+    before = tuple(pose.homogeneous.copy() for pose in policy.robot.data.oMi)
+    assert policy._entry_reference_ready(state) is ready
+    for expected, pose in zip(before, policy.robot.data.oMi, strict=True):
+        np.testing.assert_array_equal(expected, pose.homogeneous)
 
 
 def test_fixed_parked_hand_quarter_is_independent_of_current_reference_tracking(entering):
@@ -69,8 +126,8 @@ def test_fixed_parked_hand_quarter_is_independent_of_current_reference_tracking(
 def test_reference_holding_inactive_drift_and_score_improvement_do_not_renew_deadline(entering):
     policy, _, _ = entering
     current = policy.robot.positions(policy.transfer_path.current_q)
-    first = {**current, "left_x": current["left_x"]-.0009}
-    later = {**current, "left_x": current["left_x"]-.0006, "grip": current["grip"]+.00001}
+    first = {**current, "left_x": current["left_x"]-.0045}
+    later = {**current, "left_x": current["left_x"]-.0041, "grip": current["grip"]+.00001}
     policy.best_error = 1e6
     fixtures.follow(entering, .1, actual=first, issued=first)
     fixtures.follow(entering, .2, actual=later, issued=later)

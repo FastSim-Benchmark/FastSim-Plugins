@@ -29,6 +29,7 @@ from fastsim_plugin_mission.task.motions.models import (
     JointMotion,
     MotionConfig,
     MotionKind,
+    MultiPoseMotion,
     NavigationMotion,
     PoseMotion,
     RevoluteDoorMotion,
@@ -203,8 +204,12 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
         optional |= {"hold_axis", "allow_boundary_collision"}
     elif kind == "move":
         optional |= {"allow_boundary_collision"}
-    reject_unknown_fields(body, {"type", *ACTION_FIELDS[kind], *optional}, path)
-    required = {"type", *ACTION_FIELDS[kind]}
+    multi_pose = kind == "move" and "targets" in body
+    allowed = ({"type", "robot", "solver_profile", "targets", "constraints"} if multi_pose
+               else {"type", *ACTION_FIELDS[kind], *optional})
+    reject_unknown_fields(body, allowed, path)
+    required = ({"type", "robot", "solver_profile", "targets"} if multi_pose
+                else {"type", *ACTION_FIELDS[kind]})
     if kind != "custom":
         required.add("robot")
     if kind == "navigate" and "goalset" in body:
@@ -237,6 +242,11 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
         body["robot"] = next(iter(robots))
         if "special" in body:
             special = decode_special(body["special"], f"{path}.special")
+    elif multi_pose:
+        motions = (decode_motion_slot("move", {
+            "kind": "multi_pose", "robot": body["robot"], "solver_profile": body["solver_profile"],
+            "targets": body["targets"],
+        }, path),)
     elif kind in {"move_to_joint_state", "grasp", "release"}:
         fields = {"kind": "joints", **{key: body[key] for key in optional
                                       if key in body and key not in {"constraints", "withdrawal"}}}
@@ -303,7 +313,8 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
         constrained = []
         count = 0
         for m in motions:
-            if isinstance(m, (PoseMotion, JointMotion, NavigationMotion, RevoluteDoorMotion)) and m.solver_profile:
+            if (isinstance(m, (PoseMotion, MultiPoseMotion, JointMotion, NavigationMotion, RevoluteDoorMotion))
+                    and m.solver_profile):
                 m = replace(m, constraints=MotionConstraints(merge_constraints(
                     defaults.values, {} if m.constraints is None else m.constraints.values,
                 )))

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from fastsim_plugin_mission.blueprint.model import CompiledBlueprint
 from fastsim_plugin_mission.evaluation.models import EvaluationSnapshot, PoseFact
@@ -17,6 +17,7 @@ from fastsim_plugin_mission.task.motions.models import (
     CuroboAttachmentMotion,
     FluidMotion,
     JointMotion,
+    MultiPoseMotion,
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
@@ -293,12 +294,17 @@ class ActionGraphTracker:
     def _target(
         self,
         target: PoseTarget,
-        motion: PoseMotion,
+        motion: PoseMotion | MultiPoseMotion,
         snapshot: EvaluationSnapshot,
         state: ActionState,
         *,
         apply_trans: bool = True,
+        end_effector: str | None = None,
     ):
+        ee = motion.ee if isinstance(motion, PoseMotion) else end_effector
+        capture_scope = f"{state.motion_index}:{motion.name}"
+        if end_effector is not None:
+            capture_scope += f":{end_effector}"
         source = target.pose
         if source.source is not PoseSource.INLINE:
             return None, "external pose data not present in the evaluation snapshot"
@@ -307,12 +313,14 @@ class ActionGraphTracker:
         elif source.frame in {PoseFrame.OBJECT, PoseFrame.OBJECT_LINK}:
             entity = self._object(source.object or "")
             link = None if source.frame is PoseFrame.OBJECT else self.links.get((entity, source.link))
+            if source.frame is PoseFrame.OBJECT_LINK and link is None:
+                return None, f"reference link unavailable: {source.object}/{source.link}"
             pose = self._pose(snapshot, entity, link)
             if pose is None:
                 return None, f"reference pose unavailable: {source.object}/{source.link}"
             base = self._transform(pose)
         elif source.frame is PoseFrame.ROBOT:
-            frame_key = f"{state.motion_index}:{motion.name}:robot"
+            frame_key = f"{capture_scope}:robot"
             base = state.captured_frames.get(frame_key)
             if base is None:
                 pose = self._pose(snapshot, self._robot(motion.robot))
@@ -321,11 +329,14 @@ class ActionGraphTracker:
                 base = self._transform(pose)
                 state.captured_frames[frame_key] = base
         elif source.frame is PoseFrame.EE:
-            frame_key = f"{state.motion_index}:{motion.name}:ee"
+            frame_key = f"{capture_scope}:ee"
             base = state.captured_frames.get(frame_key)
             if base is None:
                 robot = self._robot(motion.robot)
-                pose = self._pose(snapshot, robot, self.links.get((robot, motion.ee)))
+                link = self.links.get((robot, ee))
+                if link is None:
+                    return None, "end-effector link unavailable"
+                pose = self._pose(snapshot, robot, link)
                 if pose is None:
                     return None, "end-effector pose unavailable"
                 base = self._transform(pose)
@@ -338,15 +349,17 @@ class ActionGraphTracker:
             values.append(_compose(base, (entry.position, (x, y, z, w))))
         for trans in target.trans if apply_trans else ():
             if trans.from_object is not None:
-                relation = state.captured_relations.get(trans.name)
+                relation_key = f"{capture_scope}:{trans.name}" if end_effector is not None else trans.name
+                relation = state.captured_relations.get(relation_key)
                 if relation is None:
                     obj = self._pose(snapshot, self._object(trans.from_object))
                     robot = self._robot(motion.robot)
-                    ee = self._pose(snapshot, robot, self.links.get((robot, trans.to_link)))
-                    if obj is None or ee is None:
+                    link = self.links.get((robot, trans.to_link))
+                    tool_pose = self._pose(snapshot, robot, link) if link is not None else None
+                    if obj is None or tool_pose is None:
                         return None, f"transform relation unavailable: {trans.name}"
-                    relation = _compose(_inverse(self._transform(obj)), self._transform(ee))
-                    state.captured_relations[trans.name] = relation
+                    relation = _compose(_inverse(self._transform(obj)), self._transform(tool_pose))
+                    state.captured_relations[relation_key] = relation
             elif trans.quaternion is not None and trans.position is not None:
                 w, x, y, z = trans.quaternion
                 relation = (trans.position, (x, y, z, w))
@@ -354,6 +367,55 @@ class ActionGraphTracker:
                 return None, f"sampled transform requires execution-time selection: {trans.name}"
             values = [_compose(value, relation) for value in values]
         return values, None
+
+    def _multi_pose_reading(
+        self, motion: MultiPoseMotion, snapshot: EvaluationSnapshot, state: ActionState,
+    ) -> MotionReading:
+        robot = self._robot(motion.robot)
+        captured = replace(
+            state,
+            captured_frames=dict(state.captured_frames),
+            captured_relations=dict(state.captured_relations),
+        )
+        readings = {}
+        resolved = True
+        for ee, target in motion.targets.items():
+            link = self.links.get((robot, ee))
+            actual = self._pose(snapshot, robot, link) if link is not None else None
+            goals, reason = self._target(target, motion, snapshot, captured, end_effector=ee)
+            if goals is None or len(goals) != 1 or actual is None:
+                resolved = False
+                readings[ee] = {
+                    "passed": None,
+                    "reason": reason or (
+                        "multi-pose evaluation requires exactly one goal per end effector"
+                        if goals is not None and len(goals) != 1
+                        else "end-effector pose unavailable"
+                    ),
+                    "entity_id": robot,
+                    "link_id": link,
+                }
+                continue
+            goal = goals[0]
+            distance = math.dist(actual.xyz_m, goal[0])
+            orientation = _angle(actual.quat_xyzw, goal[1])
+            readings[ee] = {
+                "passed": distance <= self.position_tolerance_m and orientation <= self.angle_tolerance_rad,
+                "reason": None,
+                "entity_id": robot,
+                "link_id": link,
+                "goal_xyz_m": goal[0],
+                "goal_quat_xyzw": goal[1],
+                "distance_m": distance,
+                "orientation_error_rad": orientation,
+            }
+        if not resolved:
+            return MotionReading(None, "one or more end-effector goals or poses are unavailable", {"targets": readings})
+        state.captured_frames = captured.captured_frames
+        state.captured_relations = captured.captured_relations
+        return MotionReading(
+            all(reading["passed"] is True for reading in readings.values()), evidence={"targets": readings},
+        )
 
     def _pose_reading(self, motion: PoseMotion, snapshot: EvaluationSnapshot, state: ActionState) -> MotionReading:
         authored_tail = motion.target.name.removeprefix("world_to_")
@@ -566,6 +628,8 @@ class ActionGraphTracker:
         return MotionReading(attached == expected, evidence={"object": entity, "robot": robot, "attached": attached})
 
     def _motion(self, motion: object, snapshot: EvaluationSnapshot, state: ActionState) -> MotionReading:
+        if isinstance(motion, MultiPoseMotion):
+            return self._multi_pose_reading(motion, snapshot, state)
         if isinstance(motion, PoseMotion):
             return self._pose_reading(motion, snapshot, state)
         if isinstance(motion, JointMotion):
@@ -697,7 +761,18 @@ class ActionGraphTracker:
         motions = []
         for motion in action.motion_list:
             item: dict[str, object] = {"motion": motion.name, "kind": motion.kind.value, "robot": motion.robot}
-            if isinstance(motion, PoseMotion):
+            if isinstance(motion, MultiPoseMotion):
+                item["targets"] = {
+                    ee: {
+                        "end_effector": ee,
+                        "target_relation": target.name,
+                        "reference_frame": target.pose.frame.value,
+                        "reference_object": target.pose.object,
+                        "reference_entity_id": self._object(target.pose.object or ""),
+                    }
+                    for ee, target in motion.targets.items()
+                }
+            elif isinstance(motion, PoseMotion):
                 source = motion.target.pose
                 manipulated = {part.from_object for part in motion.target.trans if part.from_object is not None}
                 authored = motion.target.name.removeprefix("world_to_")

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import TypeVar
 
 from fastsim_plugin_mission.task.actions import DefinitionValidationContext, validate_task
 from fastsim_plugin_mission.task.config.admission import AdmittedTask
@@ -14,6 +15,7 @@ from fastsim_plugin_mission.task.errors import ConfigurationError
 from fastsim_plugin_mission.task.motions.models import (
     JointMotion,
     MotionConfig,
+    MultiPoseMotion,
     NavigationMotion,
     PoseMotion,
 )
@@ -24,6 +26,7 @@ from fastsim_plugin_mission.task.ports.models import (
     MotionHandle,
     MotionResult,
     MotionStatus,
+    MultiEEPoseSolveRequest,
     PoseResolutionRequest,
     SimulatorState,
     SolveResult,
@@ -39,8 +42,8 @@ from fastsim_plugin_mission.task.ports.simulator import (
     ProjectedMotionAdmissionPort,
     SimulatorPort,
 )
-from fastsim_plugin_mission.task.ports.solver import SolverPort
-from fastsim_plugin_mission.task.pose.models import PoseEntry
+from fastsim_plugin_mission.task.ports.solver import MultiEEPoseSolverPort, SolverPort
+from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseFrame
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 from fastsim_plugin_mission.task.runtime.cancellation import CancellationToken
 from fastsim_plugin_mission.task.runtime.effect_guard import find_unsupported_effect
@@ -53,6 +56,8 @@ from fastsim_plugin_mission.task.runtime.results import (
     TraceEvent,
     TraceEventKind,
 )
+
+_SolveRequest = TypeVar("_SolveRequest", JointSolveRequest, MultiEEPoseSolveRequest)
 
 
 class EngineState(StrEnum):
@@ -75,6 +80,7 @@ class _PlanOutcome:
     failure_origin: FailureOrigin | None = None
     binding_index: int | None = None
     resolved_target: PoseEntry | None = None
+    resolved_targets: Mapping[str, PoseEntry] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +463,7 @@ class TaskExecutionEngine:
             trajectory=plan.trajectory,
             state_revision=state.revision,
             resolved_target=plan.resolved_target,
+            resolved_targets=plan.resolved_targets,
         )
         provenance = (
             plan.trajectory.provenance
@@ -658,6 +665,8 @@ class TaskExecutionEngine:
                 state.revision,
                 token,
             )
+        if isinstance(motion, MultiPoseMotion):
+            return self._plan_multi_pose(action, motion, state, token)
         assert isinstance(motion, PoseMotion)
         if motion.target.trans:
             return _PlanOutcome(
@@ -842,7 +851,64 @@ class TaskExecutionEngine:
             failure_origin=outcome.failure_origin,
             binding_index=binding_index,
             resolved_target=outcome.resolved_target,
+            resolved_targets=outcome.resolved_targets,
         )
+
+    def _plan_multi_pose(
+        self, action: ActionConfig, motion: MultiPoseMotion, state: SimulatorState, token: CancellationToken,
+    ) -> _PlanOutcome:
+        if any(target.trans or target.pose.frame is not PoseFrame.WORLD for target in motion.targets.values()):
+            return _PlanOutcome(
+                status=ExecutionStatus.FAILED, trajectory=None, candidate_name=None, state_revision=state.revision,
+                error_code="MULTI_EE_CAPTURE_REQUIRED",
+                message="dynamic multi-EE targets require the installed MissionPlugin planning capture",
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
+        if self.solver is None:
+            return self._solver_port_required(motion.solver_profile, state.revision)
+        if not isinstance(self.solver, MultiEEPoseSolverPort):
+            return _PlanOutcome(
+                status=ExecutionStatus.FAILED, trajectory=None, candidate_name=None, state_revision=state.revision,
+                error_code="MULTI_EE_SOLVER_PORT_REQUIRED",
+                message="simultaneous targets require a MultiEEPoseSolverPort adapter",
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
+        targets: dict[str, PoseEntry] = {}
+        for ee, target in motion.targets.items():
+            if self._admitted_task is not None:
+                admitted = self._admitted_task.candidates_for(action.name, motion.name, ee=ee)
+                entries = admitted.value if isinstance(admitted, Ok) else None
+            else:
+                entries = target.pose.data if isinstance(target.pose.data, tuple) else None
+            if entries is None:
+                return _PlanOutcome(
+                    status=ExecutionStatus.FAILED, trajectory=None, candidate_name=None, state_revision=state.revision,
+                    error_code="TASK_NOT_ADMITTED", message=f"multi-EE target {ee!r} has no frozen pose data",
+                    failure_origin=FailureOrigin.CONFIGURATION,
+                )
+            if len(entries) != 1:
+                return _PlanOutcome(
+                    status=ExecutionStatus.FAILED, trajectory=None, candidate_name=None, state_revision=state.revision,
+                    error_code="MULTI_EE_CANDIDATES_UNSUPPORTED",
+                    message="each simultaneous EE requires one frozen target",
+                    failure_origin=FailureOrigin.CONFIGURATION,
+                )
+            targets[ee] = entries[0]
+        try:
+            request = MultiEEPoseSolveRequest(
+                robot=action.robot, arm=state_control_group(state, motion.robot), motion=motion,
+                solver_profile=motion.solver_profile, targets=targets, state=state,
+            )
+        except ConfigurationError as error:
+            return _PlanOutcome(
+                status=ExecutionStatus.FAILED, trajectory=None, candidate_name=None, state_revision=state.revision,
+                error_code="MULTI_EE_CONTROL_GROUP_REQUIRED", message=error.message,
+                failure_origin=FailureOrigin.CONFIGURATION,
+            )
+        outcome = self._one_solve(self.solver.solve_multi_ee_pose, request, state.revision, token)
+        if outcome.status is ExecutionStatus.SUCCEEDED:
+            return replace(outcome, resolved_targets=request.targets)
+        return outcome
 
     def _pose_candidates(
         self,
@@ -909,8 +975,8 @@ class TaskExecutionEngine:
 
     def _one_solve(
         self,
-        solve: Callable[[JointSolveRequest], SolveResult],
-        request: JointSolveRequest,
+        solve: Callable[[_SolveRequest], SolveResult],
+        request: _SolveRequest,
         revision: StateRevision,
         token: CancellationToken,
     ) -> _PlanOutcome:

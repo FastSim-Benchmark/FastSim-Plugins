@@ -20,13 +20,18 @@ from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
 from functools import partial
+from numbers import Real
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
 if TYPE_CHECKING:
-    from .task.motions.door_execution import _DeferredDoorEntryCommand
+    from .task.motions.door_execution import (
+        RevoluteDoorExecution,
+        _DeferredDoorEntryCommand,
+        _DeferredDoorQuietCommand,
+    )
     from .task.motions.serial_handoff import _SerialDoorQuietPause
 
 from fastsim.api.checkpoint import (
@@ -221,12 +226,13 @@ from .task.motions import (
     FluidMotion,
     JointMotion,
     MotionConfig,
+    MultiPoseMotion,
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
     RevoluteDoorMotion,
 )
-from .task.motions.models import motion_pose_target
+from .task.motions.models import motion_pose_target, motion_pose_targets
 from .task.planar import PlanarMapping, lift_yaw_path, principal_yaw, validate_unwound_yaw_path
 from .task.pose import PoseConfig, PoseEntry, PoseFrame, PoseTarget, PoseTrans, evaluate_target_chain
 from .task.result import Err as TaskErr
@@ -292,7 +298,12 @@ from .task.unisolver.backends.curobo.visualization import (
     publish_alignment_transition,
 )
 from .task.unisolver.core.math import rotate_vector
-from .task.unisolver.wholebody import WholeBodyCommand, WholeBodyState
+from .task.unisolver.wholebody import (
+    WholeBodyCommand,
+    WholeBodyReferenceFrame,
+    WholeBodyReferenceWindow,
+    WholeBodyState,
+)
 from .trajectory import SE2Segment, SE2TrajectoryRequest, TimedTrajectory, TrajectoryError
 from .trajectory.config import NavigationTrajectoryProfile, decode_trajectory_profiles
 
@@ -571,6 +582,7 @@ class _CapturedMotionOutcome:
     control_observation: ControlObservationRef | None
     postprocess_payload: Mapping[str, object] | None = None
     selected_pose_candidate: str | None = None
+    ee_goals: EndEffectorGoal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,12 +646,143 @@ class _PausedDoorControl:
     pause: _SerialDoorQuietPause
 
 
+_CarrierDriveScope = tuple[str, int, str, str, str, tuple[str, ...]]
+
+
+def _capture_carrier_drive_reference(
+    execution: RevoluteDoorExecution, capture: WholeBodyCapture, state: WholeBodyState,
+    references: Mapping[str, float], controlled_joints: tuple[str, ...],
+    identity: _CarrierDriveScope, established: _CarrierDriveScope | None,
+) -> _CarrierDriveScope | None:
+    """Admit a first matching pull reference, then require its exact authority."""
+    if (not controlled_joints or len(set(controlled_joints)) != len(controlled_joints)
+            or identity[-1] != controlled_joints):
+        raise PluginContractError("carrier reference requires the exact owned body axes")
+    if established is not None and established != identity:
+        raise PluginContractError("carrier reference lost its established control identity")
+    if any(name in references and (isinstance(references[name], bool) or not isinstance(references[name], Real)
+                                   or not math.isfinite(references[name])) for name in controlled_joints):
+        raise PluginContractError("carrier reference requires finite literal body positions")
+    if execution.command_q is None:
+        if established is None:
+            return None
+        raise PluginContractError("carrier reference lost its initialized applied command")
+    previous = capture.physical_positions(execution._command_positions(execution.command_q, state))
+    complete = all(name in references and name in previous for name in controlled_joints)
+    for values in (references, previous):
+        if any(name in values and (isinstance(values[name], bool) or not isinstance(values[name], Real)
+                                  or not math.isfinite(values[name])) for name in controlled_joints):
+            raise PluginContractError("carrier reference requires finite literal body positions")
+    matches = complete and all(math.isclose(references[name], previous[name], rel_tol=0., abs_tol=1e-12)
+                               for name in controlled_joints)
+    if not matches:
+        if established is None:
+            # No new carrier may latch from this initial unmatched observation.
+            # Ordinary pulling can establish its first actual body ACK instead.
+            return None
+        raise PluginContractError("carrier reference lost its complete previously applied body reference")
+    _capture_grasp_drive_reference(execution, capture, state, references, controlled_joints)
+    return identity
+
+
+def _capture_grasp_drive_reference(
+    execution: RevoluteDoorExecution, capture: WholeBodyCapture, state: WholeBodyState,
+    references: Mapping[str, float], controlled_joints: tuple[str, ...], *, _release_observation: bool = False,
+) -> None:
+    """Pass verified applied body axes into one explicitly selected fresh purpose."""
+    previous = capture.physical_positions(execution._command_positions(execution.command_q, state))
+    if _release_observation and any(
+        name in values and (isinstance(values[name], bool) or not isinstance(values[name], Real)
+                            or not math.isfinite(values[name]))
+        for values in (references, previous) for name in controlled_joints
+    ):
+        raise PluginContractError("release observation requires finite literal applied body positions")
+    if (not controlled_joints or len(set(controlled_joints)) != len(controlled_joints)
+            or any(name not in references or name not in previous
+                   or not math.isfinite(references[name]) or not math.isfinite(previous[name])
+                   or not math.isclose(references[name], previous[name], rel_tol=0., abs_tol=1e-12)
+                   for name in controlled_joints)):
+        raise PluginContractError("grasp preparation lost its complete previously applied body reference")
+    physical = capture.physical_positions(state.positions)
+    physical.update({name: references[name] for name in controlled_joints})
+    model = capture.solver_positions(physical)
+    positions = {name: model[name] for name in execution.robot.independent}
+    if _release_observation:
+        execution._capture_release_observation_reference(state, positions)
+    else:
+        execution._capture_applied_command_reference(state, positions)
+    execution.diagnostics["grasp_drive_applied_axes"] = list(controlled_joints)
+
+
 class _UnappliedSealedCaptureStale(PlanningCaptureError):
     """Public authority drained a rejected seal with zero execution evidence."""
 
 
 class _RetainedReleaseHoldTargets(dict[str, float]):
     """Fresh admission keeps an acknowledged disjoint jaw reference."""
+
+
+_ReleaseReferenceScope = tuple[str, int, str, str, str, tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ReleaseReferenceAdmission:
+    owner: object
+    view: PlanningCaptureView
+    capture_id: str
+    scope: _ReleaseReferenceScope
+    duration_s: float
+    raw: tuple[float, ...]
+    requested: tuple[float, ...]
+    previous: tuple[float, ...]
+    endpoint: tuple[float, ...]
+
+
+class _ReleaseReferenceTargets(dict[str, float]):
+    """One door-local fresh proof; normal physical motions never construct it."""
+
+    def __init__(self, positions: Mapping[str, float], receipt: _ReleaseReferenceAdmission) -> None:
+        super().__init__(positions)
+        self._receipt: _ReleaseReferenceAdmission | None = receipt
+
+
+def _release_reference_positions(
+    references: Mapping[str, float], scope: _ReleaseReferenceScope,
+    established: _ReleaseReferenceScope | None,
+) -> dict[str, float] | None:
+    """Only this Motion's completed release command can establish continuity."""
+    axes = scope[-1]
+    if not axes or len(set(axes)) != len(axes):
+        raise PluginContractError("release reference requires exact unique jaw axes")
+    if established is None:
+        return None
+    if scope != established:
+        raise PluginContractError("release reference lost its established control identity")
+    if any(name not in references or isinstance(references[name], bool)
+           or not isinstance(references[name], Real) or not math.isfinite(references[name]) for name in axes):
+        raise PluginContractError("release reference lost its complete finite applied jaw positions")
+    return {name: references[name] for name in axes}
+
+
+def _consume_release_reference(
+    admitted: _ReleaseReferenceTargets, *, owner: object | None, view: PlanningCaptureView,
+    scope: _ReleaseReferenceScope, raw: tuple[float, ...], requested: Mapping[str, float],
+    duration_s: float, references: Mapping[str, float],
+) -> tuple[float, ...]:
+    receipt, admitted._receipt = admitted._receipt, None
+    axes = scope[-1]
+    if (receipt is None or owner is None or receipt.owner is not owner or receipt.view is not view
+            or receipt.capture_id != view.capture_id or receipt.scope != scope
+            or receipt.raw != raw or receipt.duration_s != duration_s
+            or set(requested) != set(axes) or set(admitted) != set(axes)
+            or receipt.requested != tuple(requested[name] for name in axes)
+            or receipt.endpoint != tuple(admitted[name] for name in axes)):
+        raise PluginContractError("continuous release lost its same-capture admission")
+    previous = _release_reference_positions(references, scope, scope)
+    assert previous is not None
+    if receipt.previous != tuple(previous[name] for name in axes):
+        raise PluginContractError("continuous release lost its literal applied reference")
+    return receipt.previous
 
 
 class _AppliedReleaseHoldRetained(Exception):
@@ -2146,13 +2289,14 @@ class MissionPlugin:
                     aliases.add(motion.hold_axis.object)
                 if isinstance(motion, RevoluteDoorMotion):
                     aliases.add(motion.door.object)
-                pose_target = motion_pose_target(motion)
-                if pose_target is None:
-                    continue
-                pose_object = pose_target.pose.object
-                if pose_object is not None:
-                    aliases.add(pose_object)
-                aliases.update(item.from_object for item in pose_target.trans if item.from_object is not None)
+                pose_targets = tuple(motion_pose_targets(motion).values())
+                if isinstance(motion, RevoluteDoorMotion) and motion_pose_target(motion) is not None:
+                    pose_targets = (cast(PoseTarget, motion_pose_target(motion)),)
+                for pose_target in pose_targets:
+                    pose_object = pose_target.pose.object
+                    if pose_object is not None:
+                        aliases.add(pose_object)
+                    aliases.update(item.from_object for item in pose_target.trans if item.from_object is not None)
         return tuple(sorted(aliases))
 
     def _grasp_collision_entity_id(
@@ -3142,12 +3286,23 @@ class MissionPlugin:
                 if motion.robot != solver.robot_model.alias:
                     raise PluginContractError("Motion robot differs from its solver robot")
                 for ee in (
+                    *(motion.targets if isinstance(motion, MultiPoseMotion) else ()),
                     getattr(motion, "ee", None),
                     getattr(motion, "secondary_frame", None),
                     getattr(getattr(motion, "hold_axis", None), "ee", None),
                 ):
                     if ee is not None and ee not in solver.robot_model.tool_frames:
                         raise PluginContractError(f"Motion EE {ee!r} is outside its robot tool_frames")
+                if isinstance(motion, MultiPoseMotion):
+                    if solver.backend != "curobo":
+                        raise PluginContractError("MultiPoseMotion requires collision-aware curobo planning")
+                    from .task.unisolver.core.capabilities import Capability
+
+                    solver_descriptor = session.descriptor(profile)
+                    if isinstance(solver_descriptor, SolverErr):
+                        raise PluginContractError(solver_descriptor.error.message)
+                    if Capability.ARM_MULTI_EE_MOTION_PLANNING not in solver_descriptor.value.capabilities:
+                        raise PluginContractError("solver does not support simultaneous multi-EE motion planning")
                 if isinstance(motion, RevoluteDoorMotion):
                     native = session.wholebody_backend(profile)
                     if isinstance(native, SolverErr):
@@ -3692,6 +3847,7 @@ class MissionPlugin:
                     JointMotion,
                     NavigationMotion,
                     PoseMotion,
+                    MultiPoseMotion,
                     RevoluteDoorMotion,
                     PhysicalAttachmentMotion,
                     CuroboAttachmentMotion,
@@ -3709,12 +3865,22 @@ class MissionPlugin:
                     )
             else:
                 target = self._target_for_motion(motion)
-            pose_candidates: tuple[PoseEntry, ...] | None = None
+            pose_candidates: tuple[PoseEntry, ...] | Mapping[str, tuple[PoseEntry, ...]] | None = None
             grasp_collision_entity_id = self._grasp_collision_entity_id(
                 action,
                 motion,
             )
             pose_binding_index: int | None = None
+            if isinstance(motion, MultiPoseMotion):
+                frozen_targets: dict[str, tuple[PoseEntry, ...]] = {}
+                for ee in motion.targets:
+                    admitted_candidates = task.candidates_for(action.name, motion.name, ee=ee)
+                    if isinstance(admitted_candidates, TaskErr):
+                        raise PluginContractError(admitted_candidates.error.message)
+                    if len(admitted_candidates.value) != 1:
+                        raise PluginContractError("MultiPoseMotion requires exactly one frozen candidate per EE")
+                    frozen_targets[ee] = admitted_candidates.value
+                pose_candidates = frozen_targets
             if motion_pose_target(motion) is not None:
                 admitted_candidates = task.candidates_for(action.name, motion.name)
                 if isinstance(admitted_candidates, TaskErr):
@@ -3830,6 +3996,7 @@ class MissionPlugin:
                 })
             control_observation: ControlObservationRef | None = None
             solver_postprocess: Mapping[str, object] | None = None
+            postprocess_ee_goals: EndEffectorGoal | None = None
             interval_s: float | None = None
             if self._client is not None:
                 if pose_candidates is None:
@@ -3869,6 +4036,7 @@ class MissionPlugin:
                 commanded_positions = captured_outcome.positions
                 control_observation = captured_outcome.control_observation
                 solver_postprocess = captured_outcome.postprocess_payload
+                postprocess_ee_goals = captured_outcome.ee_goals if isinstance(motion, MultiPoseMotion) else None
                 if isinstance(motion, PoseMotion):
                     selected_candidate = captured_outcome.selected_pose_candidate
                     if selected_candidate is None:
@@ -3965,6 +4133,7 @@ class MissionPlugin:
                     commanded_positions=commanded_positions,
                     control_observation=control_observation,
                     motion_name=motion.name,
+                    ee_goals=postprocess_ee_goals,
                     unchecked_joints=(
                         tuple(motion.joints)
                         if isinstance(motion, JointMotion) and motion.completion == "all_frames_applied"
@@ -4134,8 +4303,10 @@ class MissionPlugin:
                         release_target = self._target_for_motion(release)
                         keys.add(f"group:{release_target.entity_id}:{release_target.group}")
                         keys.update(f"joint:{release_target.entity_id}:{axis}" for axis in release_target.joint_ids)
-                pose_target = motion_pose_target(motion)
-                if pose_target is not None:
+                pose_targets = tuple(motion_pose_targets(motion).values())
+                if isinstance(motion, RevoluteDoorMotion) and motion_pose_target(motion) is not None:
+                    pose_targets = (cast(PoseTarget, motion_pose_target(motion)),)
+                for pose_target in pose_targets:
                     aliases = {item.from_object for item in pose_target.trans if item.from_object is not None}
                     if pose_target.pose.object is not None:
                         aliases.add(pose_target.pose.object)
@@ -4388,9 +4559,9 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion | PoseMotion | RevoluteDoorMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion | MultiPoseMotion | RevoluteDoorMotion,
         ordinal: int,
-        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        pose_candidates: tuple[PoseEntry, ...] | Mapping[str, tuple[PoseEntry, ...]] | None = None,
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
         try:
@@ -4414,15 +4585,22 @@ class MissionPlugin:
         client: PluginClient,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | NavigationMotion | PoseMotion | RevoluteDoorMotion,
+        motion: JointMotion | NavigationMotion | PoseMotion | MultiPoseMotion | RevoluteDoorMotion,
         ordinal: int,
-        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        pose_candidates: tuple[PoseEntry, ...] | Mapping[str, tuple[PoseEntry, ...]] | None = None,
         grasp_collision_entity_id: str | None = None,
         physical_duration_s: float | None = None,
         physical_hold_joint_ids: tuple[str, ...] = (),
         physical_admission: Callable[[PlanningCaptureView, dict[str, float], float], Mapping[str, float]] | None = None,
         physical_expected_motion_entities: tuple[str, ...] = (),
+        _release_reference_owner: object | None = None,
     ) -> _CapturedMotionOutcome:
+        if _release_reference_owner is not None and (
+            not isinstance(motion, JointMotion) or motion.solver_profile is not None
+            or motion.goalset is not None or motion.completion != "all_frames_applied"
+            or physical_admission is None or physical_duration_s is None
+        ):
+            raise PluginContractError("continuous release requires an explicit bounded physical jaw admission")
         if physical_duration_s is not None and (
             not isinstance(motion, JointMotion)
             or motion.solver_profile is not None
@@ -4449,14 +4627,21 @@ class MissionPlugin:
         ):
             raise PluginContractError("physical admission requires unprofiled joints and exact motion entities")
         if isinstance(motion, RevoluteDoorMotion):
+            if isinstance(pose_candidates, Mapping):
+                raise PluginContractError("revolute_door cannot use multi-EE pose candidates")
             return await self._submit_revolute_door_bounded(
                 target=target,
                 motion=motion,
                 ordinal=ordinal,
                 pose_candidates=pose_candidates,
             )
-        if isinstance(motion, (JointMotion, PoseMotion)) and motion.solver_profile is not None:
+        if isinstance(motion, (JointMotion, PoseMotion, MultiPoseMotion)) and motion.solver_profile is not None:
+            if isinstance(motion, MultiPoseMotion) and self._solver_backends.get(motion.solver_profile) != "curobo":
+                raise PluginContractError("MultiPoseMotion requires collision-aware curobo planning")
             if self._solver_backends.get(motion.solver_profile) == "lula":
+                assert not isinstance(motion, MultiPoseMotion)
+                if isinstance(pose_candidates, Mapping):
+                    raise PluginContractError("Lula cannot use multi-EE pose candidates")
                 return await self._submit_lula_arm_bounded(
                     client=client,
                     target=target,
@@ -4480,7 +4665,7 @@ class MissionPlugin:
             )
             return _CapturedMotionOutcome(positions, observation)
 
-        if isinstance(motion, PoseMotion):
+        if isinstance(motion, (PoseMotion, MultiPoseMotion)):
             raise PluginContractError(f"Mission PoseMotion {motion.name!r} requires an arm solver_profile")
 
         for attempt in range(_CAPTURE_STALE_RETRY_LIMIT + 1):
@@ -4493,6 +4678,13 @@ class MissionPlugin:
             try:
                 live = source.view.target(target.actor, target.group)
                 self._validate_captured_target(target, live)
+                reference_session = self._session
+                if _release_reference_owner is not None and (
+                    physical_admission is None or not isinstance(motion, JointMotion)
+                    or motion.completion != "all_frames_applied" or reference_session is None
+                    or tuple(live.joint_ids) != target.joint_ids
+                ):
+                    raise PluginContractError("continuous release requires its complete bounded jaw transaction")
                 evidence = await self._capture_evidence(
                     source,
                     live,
@@ -4578,6 +4770,23 @@ class MissionPlugin:
                     rows, _policy = resolve_joint_motion(captured_motion, live.joint_ids, live.positions)
                     positions = rows[0]
                     path = (live.positions, positions)
+                    if isinstance(admitted, _ReleaseReferenceTargets):
+                        if (reference_session is None or self._session is not reference_session
+                                or (self._run_id, self._plan_digest) != (
+                                    source.view.planning.run_id, source.view.planning.plan_digest)):
+                            raise PluginContractError("continuous release lost its session, Run or plan")
+                        reference_scope = (
+                            source.view.planning.run_id, source.view.planning.generation,
+                            reference_session.session_id, target.entity_id,
+                            source.view.planning.plan_digest, target.joint_ids,
+                        )
+                        first = _consume_release_reference(
+                            admitted, owner=_release_reference_owner, view=source.view.planning,
+                            scope=reference_scope, raw=live.positions, requested=requested_joints,
+                            duration_s=admission_duration,
+                            references=self._control_references.positions(*reference_scope[:4]),
+                        )
+                        path = first, positions
                     timing = physical_joint_path_timing(
                         source.view.planning.scene_catalog,
                         entity_id=target.entity_id, axes=live.joint_ids, position_units=live.position_units,
@@ -4597,6 +4806,8 @@ class MissionPlugin:
                         "admission_duration_s": admission_duration,
                         "scheduled_duration_s": timing.scheduled_duration_s,
                         "expected_motion_entities": physical_expected_motion_entities,
+                        "first_frame_joints": dict(zip(live.joint_ids, path[0], strict=True)),
+                        "continuous_applied_reference": isinstance(admitted, _ReleaseReferenceTargets),
                     })
                 self._publish("mission.motion.time_parameterized", {
                     "ordinal": ordinal, "motion": motion.name, "entity_id": target.entity_id, "attempt": attempt,
@@ -4628,6 +4839,12 @@ class MissionPlugin:
                     if failure.code in {"CONTROL_SETTLEMENT_UNKNOWN", "GENERATION_CHANGED"}:
                         raise failure
                     if result.status is PluginControlStatus.CAPTURE_STALE:
+                        if _release_reference_owner is not None and (
+                            result.raw.terminal is None or not self._is_safe_freshness_retry(
+                                ControlValidationError(result.message), result.raw.terminal,
+                            )
+                        ):
+                            raise PluginContractError("continuous release stale result did not prove zero application")
                         if attempt < _CAPTURE_STALE_RETRY_LIMIT:
                             continue
                         raise failure
@@ -4642,6 +4859,19 @@ class MissionPlugin:
                     control_observation = terminal.final_observation
                     if not isinstance(control_observation, ControlObservationRef):
                         raise PluginContractError("bounded joint command omitted final observation")
+                    if _release_reference_owner is not None and (
+                                reference_session is None or self._session is not reference_session
+                                or any(isinstance(value, bool) or not isinstance(value, int)
+                                       for value in (terminal.planned_frames, terminal.applied_frames))
+                                or terminal.planned_frames != len(path)
+                                or terminal.applied_frames != terminal.planned_frames
+                                or isinstance(terminal.applied_batches, bool)
+                                or not isinstance(terminal.applied_batches, int) or terminal.applied_batches <= 0
+                                or control_observation.run_id != source.view.planning.run_id
+                                or control_observation.generation != source.view.planning.generation
+                                or (self._run_id, self._plan_digest) != (
+                                    source.view.planning.run_id, source.view.planning.plan_digest)):
+                        raise PluginContractError("release reference requires exact complete actual frame application")
                 else:
                     control_observation = self._require_controller_convergence(
                         result.raw.terminal,
@@ -5655,10 +5885,15 @@ class MissionPlugin:
             DoorRevalidationRequired,
             RevoluteDoorExecution,
             _DeferredDoorEntryCommand,
+            _DeferredDoorQuietCommand,
+            _FreshReleaseReferenceStopTargets,
+            _UnsubmittedDoorEntryCommand,
         )
         from .task.motions.serial_handoff import _SerialDoorQuietPause
 
         execution: RevoluteDoorExecution | None = None
+        window_frame_period_s: float | None = None
+        max_window_s: float | None = None
         release_motion = self._external_door_release(motion)
         if motion.handoff is not None and motion.handoff.order == "release_then_enter":
             from .task.unisolver.solver_versions import require_solver_version
@@ -5668,6 +5903,10 @@ class MissionPlugin:
         release_pause_held = False
         release_pause_reference: dict[str, float] | None = None
         release_pause_identity: tuple[str, int, str, str] | None = None
+        carrier_drive_scope: _CarrierDriveScope | None = None
+        release_drive_scope: _ReleaseReferenceScope | None = None
+        release_drive_targets: dict[str, float] | None = None
+        release_reference_owner = object()
         secondary_binding = None
         step_budget = max(1, math.ceil(self._motion_timeout_s / config.dt))
         try:
@@ -5686,7 +5925,9 @@ class MissionPlugin:
                     # The QP consumes the revalidated observation itself. It does
                     # not plan from C0 and assume a passively moving door stayed still.
                     self._validate_tree_holds(view, target.entity_id, declaration.motion.lock_joints)
+                    state_started_at = time.perf_counter()
                     state = await self._run_retained_thread(f"wholebody-state:{ordinal}:{step}", capture.state, view)
+                    state_wall_s = time.perf_counter()-state_started_at
                     if step == 0:
                         references = self._control_references.positions(
                             view.run_id,
@@ -5731,7 +5972,46 @@ class MissionPlugin:
                                 **({"external_release": True} if release_motion is not None else {}),
                             )
                             if execution.serial_handoff:
+                                execution._bind_owned_captured_holds(
+                                    owned_joint_ids=tuple(target.joint_ids),
+                                    captured_hold_positions=motion_configuration.held_positions,
+                                    planar_joint_ids=self._solver_carrier_for(motion.solver_profile, target),
+                                    to_physical=capture.physical_positions, to_model=capture.solver_positions,
+                                )
                                 execution._enable_entry_command_transactions()
+                                clock = self._physical_joint_clock()
+                                playback_period = self._select_continuous_entry_reference_period(
+                                    config.dt, physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+                                    max_command_rate_hz=target.descriptor.max_command_rate_hz,
+                                )
+                                legacy_period = self._select_entry_reference_period(
+                                    config.dt, physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+                                    max_command_rate_hz=target.descriptor.max_command_rate_hz,
+                                )
+                                execution._set_entry_reference_period(
+                                    playback_period, legacy_reference_period_s=legacy_period,
+                                )
+                                max_window_s = None
+                                window_frame_period_s = self._select_reference_window_frame_period(
+                                    config.dt, physics_hz=clock.physics_hz, rate_policy=clock.rate_policy,
+                                    max_command_rate_hz=target.descriptor.max_command_rate_hz,
+                                    required=False, reference_period_s=playback_period,
+                                )
+                                if window_frame_period_s is not None:
+                                    max_window_s = min(.1, config.dt, 15*window_frame_period_s)
+                                    execution._enable_reference_windows(
+                                        frame_period_s=window_frame_period_s, max_window_s=max_window_s,
+                                    )
+                                self._publish("mission.revolute_door.reference_window_selected", {
+                                    "ordinal": ordinal, "motion": motion.name,
+                                    "mode": "single_point" if window_frame_period_s is None else "window",
+                                    "reason": ("no_legal_physical_interval" if window_frame_period_s is None
+                                               else "physical_clock_and_rate_admitted"),
+                                    "frame_period_s": window_frame_period_s,
+                                    "max_window_s": max_window_s,
+                                    "physics_hz": clock.physics_hz,
+                                    "max_command_rate_hz": target.descriptor.max_command_rate_hz,
+                                })
                         except BaseException:
                             numerical.close()
                             raise
@@ -5760,11 +6040,59 @@ class MissionPlugin:
                             secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
                         )
                     assert execution is not None
+                    grasp_reference_captured = False
                     if execution.serial_handoff:
                         execution.handoff.swept_obstacle_names = capture.swept_obstacle_names
+                        carrier_identity = (view.run_id, view.generation, session.session_id, target.entity_id,
+                                            view.plan_digest, target.joint_ids)
+                        if carrier_drive_scope is not None and carrier_drive_scope != carrier_identity:
+                            raise PluginContractError("carrier reference lost its established control identity")
+                        if release_drive_scope is not None:
+                            scope = (view.run_id, view.generation, session.session_id, target.entity_id,
+                                     view.plan_digest, release_drive_scope[-1])
+                            applied_release = _release_reference_positions(
+                                self._control_references.positions(*scope[:4]), scope, release_drive_scope,
+                            )
+                            if applied_release != release_drive_targets:
+                                raise PluginContractError(
+                                    "release reference changed outside its completed Motion command",
+                                )
+                        requires_grasp_reference = execution._requires_grasp_drive_reference()
+                        accepts_pull_reference = (not requires_grasp_reference and execution.handoff.phase == "pull"
+                                                  and execution.handoff._release_drive_preparation_enabled)
+                        accepts_release_observation = (
+                            not requires_grasp_reference and execution.handoff.phase == "release"
+                            and execution.handoff._release_drive_preparation_enabled
+                            and not execution.handoff.primary_cleared and not execution.handoff.release_unloading
+                            and not execution.handoff._release_reserve_pending
+                        )
+                        if requires_grasp_reference or accepts_pull_reference or accepts_release_observation:
+                            if (self._session is not session
+                                    or (self._run_id, self._plan_digest) != (view.run_id, view.plan_digest)):
+                                raise PluginContractError("grasp preparation lost its exact session, Run or plan")
+                            references = self._control_references.positions(
+                                view.run_id, view.generation, session.session_id, target.entity_id,
+                            )
+                            if accepts_release_observation:
+                                _capture_grasp_drive_reference(
+                                    execution, capture, state, references, target.joint_ids, _release_observation=True,
+                                )
+                            elif requires_grasp_reference:
+                                _capture_grasp_drive_reference(execution, capture, state, references, target.joint_ids)
+                                carrier_drive_scope = carrier_identity
+                                grasp_reference_captured = True
+                            else:
+                                carrier_drive_scope = _capture_carrier_drive_reference(
+                                    execution, capture, state, references, target.joint_ids,
+                                    carrier_identity, carrier_drive_scope,
+                                )
+                                grasp_reference_captured = carrier_drive_scope is not None
                     def advance_door(
                         active_execution: RevoluteDoorExecution, captured_state: WholeBodyState,
-                    ) -> WholeBodyCommand | _RejectedDoorPreflight | _PausedDoorControl | None:
+                    ) -> (
+                        WholeBodyCommand | _RejectedDoorPreflight | _PausedDoorControl
+                        | _UnsubmittedDoorEntryCommand | None
+                    ):
                         try:
                             return active_execution.step(captured_state)
                         except _SerialDoorQuietPause as pause:
@@ -5781,9 +6109,64 @@ class MissionPlugin:
                             # this fatal outcome as data until its evidence is sent.
                             return _RejectedDoorPreflight(preflight_error, diagnostics)
 
+                    command_started_at = time.perf_counter()
                     command = await self._run_retained_thread(
                         f"wholebody-step:{ordinal}:{step}", advance_door, execution, state,
                     )
+                    if grasp_reference_captured:
+                        execution.diagnostics["grasp_drive_applied_axes"] = list(target.joint_ids)
+                        if isinstance(command, _RejectedDoorPreflight):
+                            command.diagnostics["grasp_drive_applied_axes"] = list(target.joint_ids)
+                    if isinstance(command, WholeBodyCommand):
+                        execution.diagnostics.update({
+                            "c0_state_wall_s": state_wall_s,
+                            "c0_command_wall_s": time.perf_counter()-command_started_at,
+                        })
+                    if isinstance(command, _UnsubmittedDoorEntryCommand):
+                        # No submit helper has been called for this capture.
+                        # Verify the real owned ACK before restoring only the
+                        # unpublished numerical transaction, then wait a tick.
+                        if (command.origin != "C0" or command.diagnostics.get("origin") != "C0"
+                                or command.diagnostics.get("never_submitted") is not True
+                                or command.phase != "enter" or command.timestamp != state.timestamp
+                                or self._session is not session
+                                or (self._run_id, self._plan_digest) != (view.run_id, view.plan_digest)
+                                or target.descriptor not in view.targets):
+                            raise PluginContractError("unsubmitted entry lost its exact session, Run, plan or grant")
+                        references = self._control_references.positions(
+                            view.run_id, view.generation, session.session_id, target.entity_id,
+                        )
+                        previous = execution._command_positions(command.transaction.previous_command_q, state)
+                        physical_previous = capture.physical_positions(previous)
+                        if any(name not in references or not math.isclose(
+                            references[name], physical_previous[name], rel_tol=0., abs_tol=1e-12,
+                        ) for name in target.joint_ids):
+                            raise PluginContractError("unsubmitted entry lost its previously applied drive reference")
+                        if command.reference_window is None:
+                            await self._run_retained_thread(
+                                f"wholebody-entry-restore-c0:{ordinal}:{step}",
+                                execution._restore_deferred_entry_command, command, state, previous,
+                            )
+                        else:
+                            await self._run_retained_thread(
+                                f"wholebody-window-restore-c0:{ordinal}:{step}",
+                                execution._restore_unapplied_reference_window, state, previous,
+                            )
+                        execution.diagnostics["capture_to_command_wall_s"] = time.perf_counter()-revalidated_at
+                        await resources.aclose()
+                        pause_payload, contexts = _door_failure_event_payloads({
+                            "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                            "next": "fresh_capture", "reason": "entry_steady_drive_reserve",
+                            "origin": "C0", "never_submitted": True,
+                            "capture_id": view.capture_id, "run_id": view.run_id,
+                            "generation": view.generation, "plan_digest": view.plan_digest,
+                            "sim_tick": view.publication.sim_tick, "diagnostics": execution.diagnostics,
+                        })
+                        self._publish("mission.revolute_door.preflight", pause_payload)
+                        for context in contexts:
+                            self._publish("mission.revolute_door.preflight.context", context)
+                        await self._wait_for_door_quiet_tick(view, command, session_id=session.session_id)
+                        continue
                     if isinstance(command, _PausedDoorControl):
                         if self._session is not session or target.descriptor not in view.targets:
                             raise PluginContractError("serial pause lost its exact session or grant")
@@ -5844,12 +6227,39 @@ class MissionPlugin:
                         continue
                     physical_state = capture.physical_positions(state.positions)
                     physical_command = capture.physical_positions(command.positions)
+                    if execution.serial_handoff:
+                        physical_command = execution._canonicalize_owned_physical_holds(physical_command)
                     references = self._control_references.positions(
                         view.run_id,
                         view.generation,
                         session.session_id,
                         target.entity_id,
                     )
+                    physical_window = self._physical_reference_window(
+                        command, capture.physical_positions, basis_timestamp_s=state.timestamp,
+                        frame_period_s=window_frame_period_s, max_window_s=max_window_s,
+                        active_joint_ids=target.joint_ids,
+                    )
+                    if physical_window is not None:
+                        if not execution.serial_handoff or command.phase not in {"withdraw", "enter"}:
+                            raise PluginContractError("reference windows require physical serial body exit or entry")
+                        physical_window = replace(physical_window, frames=(physical_window.frames[0], *(
+                            replace(frame, positions=execution._canonicalize_owned_physical_holds(frame.positions))
+                            for frame in physical_window.frames[1:]
+                        )))
+                        if any(name not in references or not math.isclose(
+                            physical_window.frames[0].positions[name], references[name], rel_tol=0., abs_tol=1e-12,
+                        ) for name in target.joint_ids):
+                            raise PluginContractError("reference window must start at the acknowledged drive reference")
+                        # Model/physical inversion may round a baseline by one
+                        # ULP. Once its identity is proven above, retain the real
+                        # applied physical literals as this window's authority.
+                        first = physical_window.frames[0]
+                        physical_window = replace(physical_window, frames=(
+                            replace(first, positions={
+                                **first.positions, **{name: references[name] for name in target.joint_ids},
+                            }), *physical_window.frames[1:],
+                        ))
                     self._publish(
                         "mission.revolute_door.progress",
                         {
@@ -5890,6 +6300,8 @@ class MissionPlugin:
                     capture_identity = (view.run_id, view.generation, view.plan_digest)
                     retained_positions: tuple[dict[str, float], dict[str, float], dict[str, float]] | None = None
                     entry_deferred = False
+                    quiet_recaptures = 0
+                    quiet_after: tuple[PlanningCaptureView, _DeferredDoorQuietCommand] | None = None
                     # A later stale admission keeps one already-computed command.
                     # It can only retry after the public helper drained a rejected,
                     # unapplied submission; every retry needs fresh domain guards.
@@ -5910,7 +6322,13 @@ class MissionPlugin:
                                     ),
                                     controller=ControllerId(target.controller_id),
                                     command_space=CommandSpaceId(target.command_space_id),
-                                    frames=(
+                                    frames=tuple(
+                                        ControlFrame(
+                                            frame.time_from_start_s, target.joint_ids,
+                                            tuple(frame.positions[name] for name in target.joint_ids),
+                                            target.position_units,
+                                        ) for frame in physical_window.frames
+                                    ) if physical_window is not None else (
                                         ControlFrame(
                                             0.0,
                                             target.joint_ids,
@@ -5964,8 +6382,8 @@ class MissionPlugin:
                                         "stale serial command has no retained validation facts",
                                     ) from error
                                 retained_positions = (
-                                    capture.physical_positions(prepared[0]),
-                                    capture.physical_positions(prepared[1]),
+                                    execution._canonicalize_owned_physical_holds(capture.physical_positions(prepared[0])),
+                                    execution._canonicalize_owned_physical_holds(capture.physical_positions(prepared[1])),
                                     capture.physical_positions(prepared[2]),
                                 )
                                 if any(retained_positions[0][name] != physical_command[name]
@@ -5973,61 +6391,181 @@ class MissionPlugin:
                                     raise PluginContractError(
                                         "retained serial command changed its physical target",
                                     ) from error
-                            old_capture_id = view.capture_id
-                            await resources.aclose()
-                            revalidation = await self._capture_wholebody_step(
-                                capture=capture, target_entity_id=target.entity_id,
-                                door_entity_id=door_entity, resources=resources,
-                            )
-                            revalidated_at = time.perf_counter()
-                            view = revalidation.validated_at
-                            if (view.run_id, view.generation, view.plan_digest) != capture_identity:
-                                raise PluginContractError("retained serial command capture identity changed") from error
-                            if self._session is not session or target.descriptor not in view.targets:
-                                raise PluginContractError(
-                                    "retained serial command lost its exact session or grant",
-                                ) from error
-                            if revalidation.submission is None:
-                                raise PluginContractError(
-                                    "retained serial command has no fresh sealed submission",
-                                ) from error
-                            self._validate_tree_holds(view, target.entity_id, declaration.motion.lock_joints)
-                            state = await self._run_retained_thread(
-                                f"wholebody-fresh-state:{ordinal}:{step}:{freshness_attempt}", capture.state, view,
-                            )
-                            assert secondary_binding is not None and motion.secondary_ee is not None
-                            anchor_id, anchor = self._captured_door_secondary_anchor(view, motion.secondary_ee)
-                            if anchor_id != secondary_binding[0]:
-                                raise PluginContractError(
-                                    "retained serial command secondary anchor identity changed",
-                                ) from error
-                            state = replace(
-                                state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
-                            )
-                            candidate, reference, previous = (
-                                capture.solver_positions(row) for row in retained_positions
-                            )
-                            def revalidate_command(
-                                active_execution: RevoluteDoorExecution, captured_state: WholeBodyState,
-                                candidate_positions: dict[str, float], reference_positions: dict[str, float],
-                                previous_positions: dict[str, float],
-                            ) -> WholeBodyCommand | _DeferredDoorEntryCommand:
-                                return active_execution._revalidate_prepared_command(
-                                    captured_state, candidate_positions=candidate_positions,
-                                    reference_positions=reference_positions, previous_positions=previous_positions,
+                                if physical_window is not None:
+                                    first_positions = physical_window.frames[0].positions
+                                    if any(not math.isclose(
+                                        retained_positions[2][name], first_positions[name], rel_tol=0., abs_tol=1e-12,
+                                    ) for name in target.joint_ids):
+                                        raise PluginContractError(
+                                            "retained serial command changed its previously applied drive reference",
+                                        ) from error
+                                    retained_positions[2].update({
+                                        name: first_positions[name] for name in target.joint_ids
+                                    })
+                            while True:
+                                old_capture_id = view.capture_id
+                                await resources.aclose()
+                                revalidation = await self._capture_wholebody_step(
+                                    capture=capture, target_entity_id=target.entity_id,
+                                    door_entity_id=door_entity, resources=resources,
                                 )
-
-                            fresh_command = await self._run_retained_thread(
-                                f"wholebody-revalidate:{ordinal}:{step}:{freshness_attempt}",
-                                revalidate_command, execution, state, candidate, reference, previous,
-                            )
-                            if isinstance(fresh_command, _DeferredDoorEntryCommand):
-                                # This branch follows only a drained, zero-applied
-                                # stale submission and precedes any fresh submit.
+                                revalidated_at = time.perf_counter()
+                                view = revalidation.validated_at
+                                if (view.run_id, view.generation, view.plan_digest) != capture_identity:
+                                    raise PluginContractError(
+                                        "retained serial command capture identity changed",
+                                    ) from error
                                 if self._session is not session or target.descriptor not in view.targets:
                                     raise PluginContractError(
-                                        "deferred entry lost its exact session or grant",
+                                        "retained serial command lost its exact session or grant",
                                     ) from error
+                                if revalidation.submission is None:
+                                    raise PluginContractError(
+                                        "retained serial command has no fresh sealed submission",
+                                    ) from error
+                                if quiet_after is not None:
+                                    prior_view, prior_pause = quiet_after
+                                    if (view.capture_id == prior_view.capture_id
+                                            or view.publication.sim_tick <= prior_view.publication.sim_tick
+                                            or view.observation_ref.sim_time_s <= prior_pause.timestamp):
+                                        raise PluginContractError(
+                                            "retained quiet retry did not obtain a newer capture",
+                                        ) from error
+                                self._validate_tree_holds(view, target.entity_id, declaration.motion.lock_joints)
+                                state = await self._run_retained_thread(
+                                    f"wholebody-fresh-state:{ordinal}:{step}:{freshness_attempt}", capture.state, view,
+                                )
+                                if quiet_after is not None and state.timestamp <= quiet_after[1].timestamp:
+                                    raise PluginContractError(
+                                        "retained quiet retry reused its numerical observation time",
+                                    ) from error
+                                assert secondary_binding is not None and motion.secondary_ee is not None
+                                anchor_id, anchor = self._captured_door_secondary_anchor(view, motion.secondary_ee)
+                                if anchor_id != secondary_binding[0]:
+                                    raise PluginContractError(
+                                        "retained serial command secondary anchor identity changed",
+                                    ) from error
+                                state = replace(
+                                    state, secondary_goals=tuple(anchor.compose(goal) for goal in secondary_binding[1]),
+                                )
+                                candidate, reference, previous = (
+                                    capture.solver_positions(row) for row in retained_positions
+                                )
+                                model_window = None if physical_window is None else WholeBodyReferenceWindow(
+                                    basis_timestamp_s=physical_window.basis_timestamp_s,
+                                    frames=tuple(WholeBodyReferenceFrame(
+                                        frame.time_from_start_s, capture.solver_positions(frame.positions),
+                                    ) for frame in physical_window.frames),
+                                )
+                                def revalidate_command(
+                                    active_execution: RevoluteDoorExecution, captured_state: WholeBodyState,
+                                    candidate_positions: dict[str, float], reference_positions: dict[str, float],
+                                    previous_positions: dict[str, float],
+                                    reference_window: WholeBodyReferenceWindow | None,
+                                ) -> WholeBodyCommand | _DeferredDoorEntryCommand | _DeferredDoorQuietCommand:
+                                    if reference_window is None:
+                                        return active_execution._revalidate_prepared_command(
+                                            captured_state, candidate_positions=candidate_positions,
+                                            reference_positions=reference_positions,
+                                            previous_positions=previous_positions,
+                                        )
+                                    return active_execution._revalidate_prepared_command(
+                                        captured_state, candidate_positions=candidate_positions,
+                                        reference_positions=reference_positions, previous_positions=previous_positions,
+                                        reference_window=reference_window,
+                                    )
+
+                                fresh_command = await self._run_retained_thread(
+                                    f"wholebody-revalidate:{ordinal}:{step}:{freshness_attempt}",
+                                    revalidate_command, execution, state, candidate, reference, previous, model_window,
+                                )
+                                quiet_pause = None
+                                if isinstance(fresh_command, _DeferredDoorQuietCommand):
+                                    quiet_pause = fresh_command
+                                    if execution._prepared_command is not quiet_pause.prepared:
+                                        raise PluginContractError(
+                                            "retained quiet retry lost its prepared owner",
+                                        ) from error
+                                    fresh_command = quiet_pause.command
+                                if isinstance(fresh_command, _DeferredDoorEntryCommand):
+                                    deferred_window = fresh_command.reference_window
+                                    if (deferred_window is None) != (physical_window is None):
+                                        raise PluginContractError(
+                                            "deferred entry changed its reference window identity",
+                                        ) from error
+                                    if deferred_window is not None and physical_window is not None:
+                                        self._validate_retained_reference_window(
+                                            physical_window, self._physical_reference_window(
+                                                replace(command, positions=deferred_window.frames[-1].positions,
+                                                        reference_window=deferred_window),
+                                                capture.physical_positions,
+                                                basis_timestamp_s=physical_window.basis_timestamp_s,
+                                                frame_period_s=window_frame_period_s, max_window_s=max_window_s,
+                                                active_joint_ids=target.joint_ids,
+                                            ), target.joint_ids,
+                                        )
+                                    # This branch follows only a drained, zero-applied
+                                    # stale submission and precedes any fresh submit.
+                                    if self._session is not session or target.descriptor not in view.targets:
+                                        raise PluginContractError(
+                                            "deferred entry lost its exact session or grant",
+                                        ) from error
+                                    references = self._control_references.positions(
+                                        view.run_id, view.generation, session.session_id, target.entity_id,
+                                    )
+                                    if any(name not in references or not math.isclose(
+                                        references[name], retained_positions[2][name], rel_tol=0., abs_tol=1e-12,
+                                    ) for name in target.joint_ids):
+                                        raise PluginContractError(
+                                            "deferred entry lost its previously applied drive reference",
+                                        ) from error
+                                    if physical_window is None:
+                                        await self._run_retained_thread(
+                                            f"wholebody-entry-restore:{ordinal}:{step}:{freshness_attempt}",
+                                            execution._restore_deferred_entry_command, fresh_command, state, previous,
+                                        )
+                                    else:
+                                        await self._run_retained_thread(
+                                            f"wholebody-window-restore:{ordinal}:{step}:{freshness_attempt}",
+                                            execution._restore_unapplied_reference_window, state, previous,
+                                        )
+                                    await resources.aclose()
+                                    self._publish("mission.revolute_door.preflight", {
+                                        "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                                        "next": "fresh_capture", "reason": "entry_steady_drive_reserve",
+                                        "capture_id": view.capture_id, "run_id": view.run_id,
+                                        "generation": view.generation, "plan_digest": view.plan_digest,
+                                        "sim_tick": view.publication.sim_tick, "sdk_zero_applied": True,
+                                        "diagnostics": execution.diagnostics,
+                                    })
+                                    await self._wait_for_door_quiet_tick(
+                                        view, fresh_command, session_id=session.session_id,
+                                    )
+                                    entry_deferred = True
+                                    break
+                                if physical_window is not None and fresh_command.phase != command.phase:
+                                    raise PluginContractError(
+                                        "retained serial validation changed its reference window phase",
+                                    ) from error
+                                if fresh_command.done:
+                                    raise PluginContractError(
+                                        "retained serial validation advanced command completion",
+                                    ) from error
+                                validated_positions = capture.physical_positions(fresh_command.positions)
+                                if any(not math.isclose(validated_positions[name], retained_positions[0][name],
+                                                        rel_tol=0., abs_tol=1e-12) for name in target.joint_ids):
+                                    raise PluginContractError(
+                                        "retained serial validation changed an actuator target",
+                                    ) from error
+                                self._validate_retained_reference_window(
+                                    physical_window, self._physical_reference_window(
+                                        fresh_command, capture.physical_positions,
+                                        basis_timestamp_s=(state.timestamp if physical_window is None
+                                                           else physical_window.basis_timestamp_s),
+                                        frame_period_s=window_frame_period_s, max_window_s=max_window_s,
+                                        active_joint_ids=target.joint_ids,
+                                    ), target.joint_ids,
+                                )
                                 references = self._control_references.positions(
                                     view.run_id, view.generation, session.session_id, target.entity_id,
                                 )
@@ -6035,62 +6573,58 @@ class MissionPlugin:
                                     references[name], retained_positions[2][name], rel_tol=0., abs_tol=1e-12,
                                 ) for name in target.joint_ids):
                                     raise PluginContractError(
-                                        "deferred entry lost its previously applied drive reference",
+                                        "retained serial command lost its previously applied drive reference",
                                     ) from error
-                                await self._run_retained_thread(
-                                    f"wholebody-entry-restore:{ordinal}:{step}:{freshness_attempt}",
-                                    execution._restore_deferred_entry_command, fresh_command, state, previous,
-                                )
-                                await resources.aclose()
-                                self._publish("mission.revolute_door.preflight", {
+                                if quiet_pause is not None:
+                                    if fresh_command.phase != command.phase:
+                                        raise PluginContractError("retained quiet retry changed its phase") from error
+                                    if quiet_recaptures == _CAPTURE_STALE_RETRY_LIMIT:
+                                        raise RuntimeError(
+                                            "retained command exhausted its bounded quiet recaptures",
+                                        ) from error
+                                    quiet_recaptures += 1
+                                    quiet_after = view, quiet_pause
+                                    await resources.aclose()
+                                    self._publish("mission.revolute_door.preflight", {
+                                        "ordinal": ordinal, "motion": motion.name, "control_steps": step,
+                                        "next": "fresh_capture", "reason": "retained_door_quiet_budget",
+                                        "capture_id": view.capture_id, "run_id": view.run_id,
+                                        "generation": view.generation, "plan_digest": view.plan_digest,
+                                        "sim_tick": view.publication.sim_tick, "sdk_zero_applied": True,
+                                        "quiet_recaptures": quiet_recaptures, "diagnostics": quiet_pause.diagnostics,
+                                    })
+                                    await self._wait_for_door_quiet_tick(
+                                        view, quiet_pause, session_id=session.session_id,
+                                    )
+                                    continue
+                                command = fresh_command
+                                physical_state = capture.physical_positions(state.positions)
+                                # Model-coordinate conversion is only for validation.
+                                # Submit the exact original physical actuator values.
+                                physical_command = retained_positions[0]
+                                execution.diagnostics["capture_to_command_wall_s"] = time.perf_counter()-revalidated_at
+                                self._publish("mission.revolute_door.command_revalidated", {
                                     "ordinal": ordinal, "motion": motion.name, "control_steps": step,
-                                    "next": "fresh_capture", "reason": "entry_steady_drive_reserve",
-                                    "capture_id": view.capture_id, "run_id": view.run_id,
-                                    "generation": view.generation, "plan_digest": view.plan_digest,
-                                    "sim_tick": view.publication.sim_tick, "sdk_zero_applied": True,
-                                    "diagnostics": execution.diagnostics,
+                                    "freshness_attempt": freshness_attempt + 1,
+                                    "source_capture_id": old_capture_id, "capture_id": view.capture_id,
+                                    "target_status": "requested", "diagnostics": execution.diagnostics,
                                 })
-                                await self._wait_for_door_quiet_tick(view, fresh_command, session_id=session.session_id)
-                                entry_deferred = True
                                 break
-                            command = fresh_command
-                            if command.done:
-                                raise PluginContractError(
-                                    "retained serial validation advanced command completion",
-                                ) from error
-                            validated_positions = capture.physical_positions(command.positions)
-                            if any(not math.isclose(validated_positions[name], retained_positions[0][name],
-                                                    rel_tol=0., abs_tol=1e-12) for name in target.joint_ids):
-                                raise PluginContractError(
-                                    "retained serial validation changed an actuator target",
-                                ) from error
-                            physical_state = capture.physical_positions(state.positions)
-                            # Model-coordinate conversion is only for validation.
-                            # Submit the exact original physical actuator values.
-                            physical_command = retained_positions[0]
-                            references = self._control_references.positions(
-                                view.run_id, view.generation, session.session_id, target.entity_id,
-                            )
-                            if any(name not in references or not math.isclose(
-                                references[name], retained_positions[2][name], rel_tol=0., abs_tol=1e-12,
-                            ) for name in target.joint_ids):
-                                raise PluginContractError(
-                                    "retained serial command lost its previously applied drive reference",
-                                ) from error
-                            execution.diagnostics["capture_to_command_wall_s"] = time.perf_counter()-revalidated_at
-                            self._publish("mission.revolute_door.command_revalidated", {
-                                "ordinal": ordinal, "motion": motion.name, "control_steps": step,
-                                "freshness_attempt": freshness_attempt + 1,
-                                "source_capture_id": old_capture_id, "capture_id": view.capture_id,
-                                "target_status": "requested", "diagnostics": execution.diagnostics,
-                            })
+                            if entry_deferred:
+                                break
                     if entry_deferred:
                         continue
                     if result.status is not ChunkStatus.SUCCEEDED or not isinstance(
                         result.final_observation, ControlObservationRef
                     ):
+                        if physical_window is not None:
+                            self._control_references.invalidate(chunk)
                         raise PluginContractError("wholebody segment did not complete with a measured observation")
-                    if execution.serial_handoff and command.phase == "enter":
+                    if physical_window is not None:
+                        self._acknowledge_reference_window(
+                            execution, session, chunk, result, target=target,
+                        )
+                    elif execution.serial_handoff and command.phase == "enter":
                         if result.applied_frames != result.planned_frames:
                             raise PluginContractError(
                                 "entry transaction requires successful application of every body frame",
@@ -6161,6 +6695,11 @@ class MissionPlugin:
                         admitted_release_hold: bool | None = None
                         admitted_release_targets: dict[str, float] | None = None
                         admitted_release_identity: tuple[str, int, str, str] | None = None
+                        admitted_reference_scope: _ReleaseReferenceScope | None = None
+                        continuous_release = bool(
+                            execution.serial_handoff and execution.handoff._release_drive_preparation_enabled
+                            and separate_release
+                        )
                         if execution.serial_handoff:
                             def admit_release(
                                 view: PlanningCaptureView, joints: dict[str, float], duration_s: float,
@@ -6171,18 +6710,63 @@ class MissionPlugin:
                                 acknowledged_targets: dict[str, float] | None = (
                                     None if release_pause_reference is None else dict(release_pause_reference)
                                 ),
+                                continuous: bool = continuous_release,
+                                jaw_target: _MissionTargetState = release_target,
+                                previous_scope: _ReleaseReferenceScope | None = release_drive_scope,
+                                previous_targets: dict[str, float] | None = (
+                                    None if release_drive_targets is None else dict(release_drive_targets)
+                                ),
                             ) -> Mapping[str, float]:
                                 nonlocal admitted_release_hold, admitted_release_targets, admitted_release_identity
+                                nonlocal admitted_reference_scope
                                 admitted_state = capture.state(view)
-                                admitted = active_execution.admit_physical_release(
-                                    admitted_state, view.scene_catalog, joints, duration_s,
-                                )
+                                previous_reference = None
+                                if continuous:
+                                    if (self._session is not session
+                                            or (self._run_id, self._plan_digest) != (view.run_id, view.plan_digest)
+                                            or set(joints) != set(jaw_target.joint_ids)):
+                                        raise PluginContractError(
+                                            "continuous release requires its exact owned jaw axes",
+                                        )
+                                    admitted_reference_scope = (
+                                        view.run_id, view.generation, session.session_id, jaw_target.entity_id,
+                                        view.plan_digest, jaw_target.joint_ids,
+                                    )
+                                    previous_reference = _release_reference_positions(
+                                        self._control_references.positions(*admitted_reference_scope[:4]),
+                                        admitted_reference_scope, previous_scope,
+                                    )
+                                    if previous_reference is not None and previous_reference != previous_targets:
+                                        raise PluginContractError(
+                                            "release reference changed outside its completed jaw command",
+                                        )
+                                if previous_reference is None:
+                                    admitted = active_execution.admit_physical_release(
+                                        admitted_state, view.scene_catalog, joints, duration_s,
+                                    )
+                                else:
+                                    admitted = active_execution._admit_physical_release_reference(
+                                        admitted_state, view.scene_catalog, joints, duration_s,
+                                        previous_positions=previous_reference,
+                                    )
+                                fresh_stop = isinstance(admitted, _FreshReleaseReferenceStopTargets)
+                                if fresh_stop and (
+                                    not continuous or previous_reference is None
+                                    or set(admitted) != set(joints) or set(admitted) != set(jaw_target.joint_ids)
+                                    or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                                           or not math.isfinite(value) or value != admitted_state.positions[name]
+                                           for name, value in admitted.items())
+                                ):
+                                    raise PluginContractError(
+                                        "fresh release stop requires the complete literal current captured jaw",
+                                    )
                                 admitted_release_hold = all(math.isclose(
                                     admitted[name], admitted_state.positions[name], rel_tol=0., abs_tol=1e-12,
                                 ) for name in joints)
                                 identity = (view.run_id, view.generation, session.session_id, target.entity_id)
                                 admitted_release_targets, admitted_release_identity = dict(admitted), identity
-                                retain_hold = bool(separate_resources and acknowledged_pause and admitted_release_hold)
+                                retain_hold = bool(separate_resources and acknowledged_pause and admitted_release_hold
+                                                   and not fresh_stop)
                                 if retain_hold:
                                     if (self._session is not session or acknowledged_identity != identity
                                             or acknowledged_targets is None
@@ -6213,6 +6797,17 @@ class MissionPlugin:
                                 })
                                 if retain_hold:
                                     return _RetainedReleaseHoldTargets(admitted)
+                                if (previous_reference is not None and admitted_reference_scope is not None
+                                        and all(not math.isclose(admitted[name], admitted_state.positions[name],
+                                                                 rel_tol=0., abs_tol=1e-12) for name in joints)):
+                                    axes = admitted_reference_scope[-1]
+                                    return _ReleaseReferenceTargets(admitted, _ReleaseReferenceAdmission(
+                                        release_reference_owner, view, view.capture_id, admitted_reference_scope,
+                                        duration_s, tuple(admitted_state.positions[name] for name in axes),
+                                        tuple(joints[name] for name in axes),
+                                        tuple(previous_reference[name] for name in axes),
+                                        tuple(admitted[name] for name in axes),
+                                    ))
                                 return admitted
 
                             release_admission = admit_release
@@ -6225,17 +6820,38 @@ class MissionPlugin:
                             "target_status": "requested",
                         })
                         try:
-                            await self._submit_captured_motion_bounded(
+                            release_outcome = await self._submit_captured_motion_bounded(
                                 self._client, target=release_target, motion=release_increment, ordinal=ordinal,
                                 physical_duration_s=config.dt,
                                 physical_hold_joint_ids=release_hold_joint_ids,
                                 physical_admission=release_admission,
                                 physical_expected_motion_entities=release_entities,
+                                _release_reference_owner=release_reference_owner if continuous_release else None,
                             )
                         except _AppliedReleaseHoldRetained:
                             # The existing successful hold keeps ownership.
                             # No new ACK, drive target or progress is recorded.
                             continue
+                        if continuous_release:
+                            if (admitted_reference_scope is None or self._session is not session
+                                    or release_outcome.control_observation is None
+                                    or (release_outcome.control_observation.run_id,
+                                        release_outcome.control_observation.generation) != admitted_reference_scope[:2]
+                                    or (self._run_id, self._plan_digest) != (
+                                        admitted_reference_scope[0], admitted_reference_scope[4])):
+                                raise PluginContractError("release reference lost its completed Motion authority")
+                            completed = _release_reference_positions(
+                                self._control_references.positions(*admitted_reference_scope[:4]),
+                                admitted_reference_scope, admitted_reference_scope,
+                            )
+                            assert completed is not None
+                            if (tuple(completed[name] for name in admitted_reference_scope[-1])
+                                    != release_outcome.positions):
+                                raise PluginContractError(
+                                    "release reference did not retain its literal applied endpoint",
+                                )
+                            release_drive_scope = admitted_reference_scope
+                            release_drive_targets = dict(completed)
                         release_pause_held = (admitted_release_hold if admitted_release_hold is not None
                                               else set(release_hold_joint_ids) == set(release_motion.joints))
                         release_pause_reference = admitted_release_targets if release_pause_held else None
@@ -6249,7 +6865,8 @@ class MissionPlugin:
                 await self._run_retained_thread(f"wholebody-close:{ordinal}", execution.close)
 
     async def _wait_for_door_quiet_tick(
-        self, after: PlanningCaptureView, pause: _SerialDoorQuietPause | _DeferredDoorEntryCommand, *, session_id: str,
+        self, after: PlanningCaptureView,
+        pause: _SerialDoorQuietPause | _DeferredDoorEntryCommand | _DeferredDoorQuietCommand, *, session_id: str,
     ) -> None:
         """Wait for a committed tick, including ticks with no scene-state delta."""
         observations, scene = self._door_tick_observations, self._blueprint_scene_query
@@ -6290,9 +6907,9 @@ class MissionPlugin:
         self,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion,
+        motion: JointMotion | PoseMotion | MultiPoseMotion,
         ordinal: int,
-        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        pose_candidates: tuple[PoseEntry, ...] | Mapping[str, tuple[PoseEntry, ...]] | None = None,
         grasp_collision_entity_id: str | None = None,
     ) -> _CapturedMotionOutcome:
         history = None
@@ -6324,9 +6941,9 @@ class MissionPlugin:
         self,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion,
+        motion: JointMotion | PoseMotion | MultiPoseMotion,
         ordinal: int,
-        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        pose_candidates: tuple[PoseEntry, ...] | Mapping[str, tuple[PoseEntry, ...]] | None = None,
         grasp_collision_entity_id: str | None = None,
         carrier_history: CarrierSceneHistory | None = None,
     ) -> _CapturedMotionOutcome:
@@ -6366,9 +6983,9 @@ class MissionPlugin:
         self,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion,
+        motion: JointMotion | PoseMotion | MultiPoseMotion,
         ordinal: int,
-        pose_candidates: tuple[PoseEntry, ...] | None = None,
+        pose_candidates: tuple[PoseEntry, ...] | Mapping[str, tuple[PoseEntry, ...]] | None = None,
         grasp_collision_entity_id: str | None = None,
         carrier_history: CarrierSceneHistory | None = None,
         attempt_base: int = 0,
@@ -6390,12 +7007,20 @@ class MissionPlugin:
             )
         if isinstance(motion, PoseMotion) and not pose_candidates:
             raise PluginContractError(f"Mission PoseMotion {motion.name!r} has no frozen admitted pose candidates")
-        if motion.withdrawal and grasp_collision_entity_id is not None:
+        if isinstance(motion, PoseMotion) and isinstance(pose_candidates, Mapping):
+            raise PluginContractError("PoseMotion requires a single-EE candidate sequence")
+        if isinstance(motion, MultiPoseMotion) and not isinstance(pose_candidates, Mapping):
+            raise PluginContractError("MultiPoseMotion requires frozen candidates keyed by EE")
+        withdrawal = isinstance(motion, (PoseMotion, JointMotion)) and motion.withdrawal
+        boundary_collision = (
+            motion.allow_boundary_collision if isinstance(motion, (PoseMotion, JointMotion)) else "none"
+        )
+        if withdrawal and grasp_collision_entity_id is not None:
             raise PluginContractError("withdrawal cannot exclude a grasp object from collision planning")
         if grasp_collision_entity_id is not None and (not isinstance(motion, PoseMotion) or motion.name != "grasp"):
             raise PluginContractError("Mission grasp collision target may only be bound to the grasp PoseMotion")
         solver_backend = self._motion_solver(motion)
-        if motion.withdrawal and solver_backend.backend != "curobo":
+        if withdrawal and solver_backend.backend != "curobo":
             raise PluginContractError("withdrawal requires collision-aware curobo planning")
         assert solver_backend.motion is not None
         planned_carrier_joint_ids = tuple(
@@ -6406,7 +7031,7 @@ class MissionPlugin:
         motion_plan_options = MotionPlanOptions(
             max_attempts=curobo_config.motion_plan_max_attempts,
             timeout_s=self._motion_timeout_s,
-            check_start_validity=motion.withdrawal and motion.allow_boundary_collision == "none",
+            check_start_validity=withdrawal and boundary_collision == "none",
         )
         carrier_mode = "planned" if planned_carrier_joint_ids else "frozen"
         physical_base_control_submission = "atomic_with_arm" if planned_carrier_joint_ids else "none"
@@ -6649,8 +7274,19 @@ class MissionPlugin:
                         hold_axis=self._captured_axis_hold(planning, projection, target, motion),
                         allow_boundary_collision=motion.allow_boundary_collision,
                     )
+                elif isinstance(motion, MultiPoseMotion):
+                    assert isinstance(pose_candidates, Mapping)
+                    request = PosePlanRequest(
+                        start_state=start,
+                        goals=(self._captured_multi_pose_goal(
+                            planning, projection, target, motion, pose_candidates,
+                        ),),
+                        collision_policy=collision_policy,
+                        options=motion_plan_options,
+                        robot_root=projection.robot_root,
+                    )
                 else:
-                    assert pose_candidates is not None
+                    assert isinstance(pose_candidates, tuple)
                     selected_candidates = tuple(
                         candidate for candidate in pose_candidates for _ in range(motion.target.variants_per_root)
                     )
@@ -6733,7 +7369,7 @@ class MissionPlugin:
                         ""
                         if not isinstance(motion, PoseMotion)
                         else " targeting pose candidates "
-                        + repr(tuple(candidate.name for candidate in pose_candidates or ()))
+                        + repr(tuple(candidate.name for candidate in selected_candidates))
                     )
                     failure = PluginContractError(
                         f"Mission arm solver {profile!r} for motion {motion.name!r} "
@@ -6791,6 +7427,11 @@ class MissionPlugin:
                         if any(abs(observed[n] - v) > motion.tolerance for n, v in joint_policy.held_positions.items()):
                             raise PluginContractError("planned trajectory moved a hold_current joint")
                 selected_pose_candidate: str | None = None
+                ee_goals = (
+                    cast(EndEffectorGoal, request.goals[0])
+                    if isinstance(motion, MultiPoseMotion) and isinstance(request, PosePlanRequest)
+                    else None
+                )
                 if isinstance(motion, PoseMotion):
                     selected_goal_index = plan.selected_goal_index
                     if selected_goal_index is None and len(selected_candidates) == 1:
@@ -6879,10 +7520,21 @@ class MissionPlugin:
                         "plan_to_joint_goalset"
                         if isinstance(motion, JointMotion) and motion.goalset is not None
                         else "plan_to_pose"
-                        if isinstance(motion, PoseMotion)
+                        if isinstance(motion, (PoseMotion, MultiPoseMotion))
                         else "plan_to_joints"
                     ),
                     "selected_pose_candidate": selected_pose_candidate,
+                    **({
+                        "simultaneous_ee_targets": {
+                            ee: {"position_m": pose.position, "quaternion_wxyz": pose.quaternion,
+                                 "frame_id": pose.frame_id.value}
+                            for ee, pose in cast(EndEffectorGoal, request.goals[0]).poses.items()
+                        },
+                        "selected_pose_candidates": {
+                            ee: candidates[0].name
+                            for ee, candidates in cast(Mapping[str, tuple[PoseEntry, ...]], pose_candidates).items()
+                        },
+                    } if isinstance(motion, MultiPoseMotion) and isinstance(request, PosePlanRequest) else {}),
                     "alignment_sample_id": sample.sample_id,
                     "alignment_disposition": report.disposition.value,
                     "trajectory_waypoint_count": len(trajectory.position),
@@ -6891,6 +7543,10 @@ class MissionPlugin:
                     "position_units": target.position_units,
                 }
                 if same_state:
+                    if ee_goals is not None:
+                        common_postprocess["ee_pose_verification"] = self._verify_captured_ee_goals(
+                            planning, target, ee_goals,
+                        )
                     self._world_capture_evidence.append(evidence)
                     self._publish_curobo_capture_completed(
                         evidence,
@@ -6905,13 +7561,14 @@ class MissionPlugin:
                     )
                     return _CapturedMotionOutcome(
                         positions=control_trajectory.position[-1],
-                        control_observation=None,
+                        control_observation=planning.observation_ref if ee_goals is not None else None,
                         postprocess_payload={
                             **common_postprocess,
                             "verification_mode": "curobo_solver_same_state",
                             "control_submission": "none_same_state",
                         },
                         selected_pose_candidate=selected_pose_candidate,
+                        ee_goals=ee_goals,
                     )
 
                 revalidation_started_ns = time.monotonic_ns()
@@ -7079,6 +7736,7 @@ class MissionPlugin:
                         "planning_submission_handle_id": submission_handle.handle_id,
                     },
                     selected_pose_candidate=selected_pose_candidate,
+                    ee_goals=ee_goals,
                 )
             except _PlannedCarrierMoving as error:
                 if retry >= _CAPTURE_STALE_RETRY_LIMIT or revalidation is None:
@@ -8087,6 +8745,31 @@ class MissionPlugin:
             for goal in goals
         )
 
+    def _captured_multi_pose_goal(
+        self,
+        planning: PlanningCaptureView,
+        projection: CuroboCaptureProjection,
+        target: _MissionTargetState,
+        motion: MultiPoseMotion,
+        candidates: Mapping[str, tuple[PoseEntry, ...]],
+    ) -> EndEffectorGoal:
+        """Resolve every tool from one capture into one simultaneous goal bundle."""
+        if set(candidates) != set(motion.targets):
+            raise PluginContractError("MultiPoseMotion frozen candidates must exactly match its target EEs")
+        poses: dict[str, SolverPose] = {}
+        for ee, pose_target in motion.targets.items():
+            entries = candidates[ee]
+            if len(entries) != 1:
+                raise PluginContractError("MultiPoseMotion requires exactly one frozen candidate per EE")
+            candidate = entries[0]
+            base = self._captured_pose_frame(planning, projection, target, ee, pose_target.pose)
+            roots = (base.compose(Transform(candidate.position, candidate.quaternion)),)
+            goals = self._apply_pose_target_trans(planning, target, pose_target, roots)
+            if len(goals) != 1:
+                raise PluginContractError("MultiPoseMotion requires exactly one transformed target per EE")
+            poses[ee] = SolverPose(projection.robot_root.frame_id, goals[0].position, goals[0].quaternion)
+        return EndEffectorGoal(poses)
+
     def _captured_pose_frame(
         self,
         planning: PlanningCaptureView,
@@ -8459,6 +9142,7 @@ class MissionPlugin:
         try:
             submission = await asyncio.shield(submit_task)
         except asyncio.CancelledError as cancellation:
+            self._control_references.invalidate(chunk)
             repeated_cancellation: asyncio.CancelledError | None = None
             while not submit_task.done():
                 try:
@@ -8486,6 +9170,9 @@ class MissionPlugin:
             if repeated_cancellation is not None:
                 cancellation.add_note("additional cancellation while settling sealed arm submission")
             raise cancellation
+        except BaseException:
+            self._control_references.invalidate(chunk)
+            raise
         try:
             await submission.wait_admitted_async(self._motion_timeout_s)
         except asyncio.CancelledError:
@@ -8497,11 +9184,17 @@ class MissionPlugin:
             except asyncio.CancelledError:
                 await self._cancel_and_drain_submission(session, submission)
                 raise
+            except BaseException:
+                await self._cancel_and_drain_submission(session, submission)
+                raise
             if self._is_safe_freshness_retry(error, terminal):
                 raise _UnappliedSealedCaptureStale(
                     "CAPTURE_STALE",
                     "arm authority rejected a stale sealed planning observation",
                 ) from error
+            if terminal.applied_frames != 0:
+                self._control_references.record(chunk, terminal)
+                await self._cancel_and_drain_submission(session, submission)
             raise PluginContractError(
                 f"Mission arm authority admission failed: {type(error).__name__}: {error}"
             ) from error
@@ -8512,6 +9205,7 @@ class MissionPlugin:
             await self._cancel_and_drain_submission(session, submission)
             raise
         if result.status is not ChunkStatus.SUCCEEDED and not self._accepts_controller_settle_timeout(result):
+            await self._cancel_and_drain_submission(session, submission)
             reason = "" if result.reason_code is None else f" ({result.reason_code})"
             raise PluginContractError(
                 f"Mission Motion {motion_name!r} control finished with {result.status.value}{reason}"
@@ -8827,7 +9521,7 @@ class MissionPlugin:
         plan: MotionPlanResult,
         *,
         target: _MissionTargetState,
-        motion: JointMotion | PoseMotion,
+        motion: JointMotion | PoseMotion | MultiPoseMotion,
         solver_profile: str,
         ordinal: int,
         alignment_sample_id: str,
@@ -10919,6 +11613,7 @@ class MissionPlugin:
         control_observation: ControlObservationRef,
         motion_name: str,
         unchecked_joints: tuple[str, ...] = (),
+        ee_goals: EndEffectorGoal | None = None,
     ) -> tuple[tuple[float, ...], dict[str, object]]:
         source = await client.capture(
             target.actor,
@@ -10967,10 +11662,49 @@ class MissionPlugin:
                 "observed_positions_sha256": _sha256_json(live.positions),
                 "maximum_position_error": max(errors, default=0.0),
                 "position_units": target.position_units,
+                **({"ee_pose_verification": self._verify_captured_ee_goals(planning, target, ee_goals)}
+                   if ee_goals is not None else {}),
             }
         finally:
             if not source.closed:
                 await source.close()
+
+    def _verify_captured_ee_goals(
+        self,
+        planning: PlanningCaptureView,
+        target: _MissionTargetState,
+        goals: EndEffectorGoal,
+    ) -> dict[str, object]:
+        """Require every tool pose in the same committed capture to reach its goal."""
+        errors: dict[str, object] = {}
+        for ee, goal in goals.poses.items():
+            frames = tuple(frame for frame in planning.frame_catalog.frames
+                           if frame.owner_entity_id == target.entity_id
+                           and frame.kind is FrameKind.EE and frame.name == ee)
+            if len(frames) != 1:
+                raise PluginContractError(f"multi-EE completion requires one captured frame for {ee!r}")
+            transforms = tuple(item for item in planning.frame_transforms
+                               if item.source_frame == frames[0].frame_id
+                               and item.target_frame == goal.frame_id.value)
+            if len(transforms) != 1:
+                raise PluginContractError(f"multi-EE completion omitted the captured pose of {ee!r}")
+            observed = self._fastsim_pose_transform(transforms[0].target_T_source, goal.frame_id.value)
+            position_error = math.sqrt(sum((a - b) ** 2 for a, b in zip(
+                observed.position, goal.position, strict=True,
+            )))
+            dot = abs(sum(a * b for a, b in zip(observed.quaternion, goal.quaternion, strict=True)))
+            orientation_error = 2.0 * math.acos(min(1.0, dot))
+            if (position_error > self._postprocess.position_tolerance_m
+                    or orientation_error > self._postprocess.position_tolerance_rad):
+                raise PluginContractError(
+                    f"multi-EE completion {ee!r} missed its frozen goal: "
+                    f"position_error_m={position_error:g}, orientation_error_rad={orientation_error:g}"
+                )
+            errors[ee] = {"position_error_m": position_error, "orientation_error_rad": orientation_error}
+        return {"capture_id": planning.capture_id, "generation": planning.generation,
+                "sim_tick": planning.publication.sim_tick, "targets": errors,
+                "position_tolerance_m": self._postprocess.position_tolerance_m,
+                "orientation_tolerance_rad": self._postprocess.position_tolerance_rad}
 
     def _publish(self, topic: str, payload: Mapping[str, object]) -> PublishedPluginEvent:
         publisher = self._events
@@ -11133,6 +11867,167 @@ class MissionPlugin:
             )
         finally:
             resource.close()
+
+    @staticmethod
+    def _select_reference_window_frame_period(
+        dt: float, *, physics_hz: float | None, rate_policy: str | None, max_command_rate_hz: float,
+        required: bool = True, reference_period_s: float | None = None,
+    ) -> float | None:
+        """Choose physical frame spacing from the frozen public clock and grant."""
+        values = (dt, physics_hz, max_command_rate_hz)
+        if (any(isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0 for value in values)
+                or rate_policy not in {"exact", "accumulate"}):
+            raise PluginContractError("reference window timing requires a valid clock, policy and command rate")
+        period, frequency, rate = (Fraction(str(value)) for value in values)
+        reference = dt if reference_period_s is None else reference_period_s
+        if (isinstance(reference, bool) or not isinstance(reference, (int, float))
+                or not math.isfinite(reference) or reference < dt or reference > 2*dt):
+            raise PluginContractError("reference window timing requires a valid reference period")
+        duration = Fraction(str(reference))
+        total_ticks = duration*frequency
+        minimum_ticks = max(1, (frequency/rate).__ceil__())
+        if duration <= min(Fraction(1, 10), period) and total_ticks.denominator == 1:
+            # Bound the search by the protocol's 16 frames. Coarsen a high-Hz
+            # grid rather than shorten a window below its complete reference.
+            for intervals in range(15, 0, -1):
+                ticks, remainder = divmod(total_ticks.numerator, intervals)
+                if remainder == 0 and ticks >= minimum_ticks:
+                    # Keep the complete reference horizon on a subset of this
+                    # legal grid, with at most two physical frame intervals.
+                    physical_intervals = 2 if intervals % 2 == 0 else 1
+                    ticks *= intervals//physical_intervals
+                    return float(Fraction(ticks, 1)/frequency)
+        if not required:
+            return None
+        raise PluginContractError(
+            "reference window timing has no legal two-frame window covering the complete reference period",
+        )
+
+    @staticmethod
+    def _physical_reference_window(
+        command: WholeBodyCommand, physical_positions: Callable[[Mapping[str, float]], dict[str, float]], *,
+        basis_timestamp_s: float, frame_period_s: float | None, max_window_s: float | None,
+        active_joint_ids: tuple[str, ...],
+    ) -> WholeBodyReferenceWindow | None:
+        """Bind a model proposal to its real C0 and the Host's public tick grid."""
+        window = command.reference_window
+        if window is None:
+            return None
+        if frame_period_s is None or max_window_s is None:
+            raise PluginContractError("reference window was not enabled for this physical Motion")
+        if command.done or window.basis_timestamp_s != basis_timestamp_s:
+            raise PluginContractError("reference window lost its original measured proposal basis")
+        if not 2 <= len(window.frames) <= 16 or window.frames[0].time_from_start_s != 0.:
+            raise PluginContractError("reference window requires 2..16 frames starting at zero")
+        if window.frames[-1].time_from_start_s > max_window_s+1e-12:
+            raise PluginContractError("reference window exceeds its admitted duration")
+        previous = -frame_period_s
+        for frame in window.frames:
+            ticks = frame.time_from_start_s/frame_period_s
+            if (not math.isclose(ticks, round(ticks), rel_tol=0., abs_tol=1e-9)
+                    or frame.time_from_start_s-previous < frame_period_s-1e-12):
+                raise PluginContractError("reference window frame is off the admitted physical tick grid")
+            if not set(active_joint_ids) <= set(frame.positions):
+                raise PluginContractError("reference window omitted a granted actuator axis")
+            previous = frame.time_from_start_s
+        return WholeBodyReferenceWindow(
+            basis_timestamp_s=window.basis_timestamp_s,
+            frames=tuple(WholeBodyReferenceFrame(
+                frame.time_from_start_s, physical_positions(frame.positions),
+            ) for frame in window.frames),
+        )
+
+    @staticmethod
+    def _validate_retained_reference_window(
+        original: WholeBodyReferenceWindow | None, fresh: WholeBodyReferenceWindow | None,
+        active_joint_ids: tuple[str, ...],
+    ) -> None:
+        """Freeze every active physical frame while permitting inactive model refresh."""
+        if original is None and fresh is None:
+            return
+        if (original is None or fresh is None
+                or fresh.basis_timestamp_s != original.basis_timestamp_s
+                or len(fresh.frames) != len(original.frames)):
+            raise PluginContractError("retained serial validation changed its reference window identity")
+        for old_frame, new_frame in zip(original.frames, fresh.frames, strict=True):
+            if (old_frame.time_from_start_s != new_frame.time_from_start_s
+                    or any(not math.isclose(new_frame.positions[name], old_frame.positions[name],
+                                            rel_tol=0., abs_tol=1e-12) for name in active_joint_ids)):
+                raise PluginContractError("retained serial validation changed an actuator reference window frame")
+
+    def _acknowledge_reference_window(
+        self, execution: RevoluteDoorExecution, session: ScopedControlSession,
+        chunk: ControlChunk, result: ChunkResult, *, target: _MissionTargetState,
+    ) -> None:
+        """Commit staged numerical history only after an owned, complete physical ACK."""
+        observation = result.final_observation
+        final = chunk.tracks[0].frames[-1]
+        clock = self._physical_joint_clock()
+        if clock.physics_hz is None:
+            self._control_references.invalidate(chunk)
+            raise PluginContractError("reference window ACK lost its frozen physics clock")
+        duration_ticks = math.ceil(final.time_from_start_s*clock.physics_hz-1e-9)
+        valid = (
+            self._session is session and result.chunk_id == chunk.chunk_id
+            and getattr(result, "session_id", None) == chunk.session_id
+            and result.status is ChunkStatus.SUCCEEDED
+            and result.planned_frames == result.applied_frames == chunk.planned_frame_count
+            and isinstance(observation, ControlObservationRef)
+            and (observation.run_id, observation.generation) == (chunk.run_id, chunk.generation)
+            and observation.sim_tick >= chunk.observation.sim_tick+duration_ticks
+            and observation.sim_time_s+1e-12 >= chunk.observation.sim_time_s+final.time_from_start_s
+            and len(chunk.tracks) == 1
+            and all(frame.axes == target.joint_ids and frame.units == target.position_units
+                    for frame in chunk.tracks[0].frames)
+        )
+        references = self._control_references.positions(
+            chunk.run_id, chunk.generation, chunk.session_id, target.entity_id,
+        )
+        valid = valid and all(name in references and math.isclose(
+            references[name], value, rel_tol=0., abs_tol=1e-12,
+        ) for name, value in zip(final.axes, final.values, strict=True))
+        if not valid:
+            self._control_references.invalidate(chunk)
+            raise PluginContractError(
+                "reference window requires a complete owned ACK and final applied drive reference",
+            )
+        execution._acknowledge_reference_window()
+
+    @staticmethod
+    def _select_entry_reference_period(
+        dt: float, *, physics_hz: float | None, rate_policy: str | None, max_command_rate_hz: float,
+    ) -> float:
+        """Preserve the original upper-grid policy for conservative certification."""
+        return MissionPlugin._entry_reference_period_bounds(
+            dt, physics_hz=physics_hz, rate_policy=rate_policy, max_command_rate_hz=max_command_rate_hz,
+        )[1]
+
+    @staticmethod
+    def _select_continuous_entry_reference_period(
+        dt: float, *, physics_hz: float | None, rate_policy: str | None, max_command_rate_hz: float,
+    ) -> float:
+        """Choose the lower legal grid for a new continuous entry, not a capability claim."""
+        return MissionPlugin._entry_reference_period_bounds(
+            dt, physics_hz=physics_hz, rate_policy=rate_policy, max_command_rate_hz=max_command_rate_hz,
+        )[0]
+
+    @staticmethod
+    def _entry_reference_period_bounds(
+        dt: float, *, physics_hz: float | None, rate_policy: str | None, max_command_rate_hz: float,
+    ) -> tuple[float, float]:
+        """Resolve both private grids from the same authoritative public clock."""
+        values = (dt, physics_hz, max_command_rate_hz)
+        if (any(isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0 for value in values)
+                or rate_policy not in {"exact", "accumulate"}):
+            raise PluginContractError("entry reference timing requires a valid clock, policy and command rate")
+        period, frequency, rate = (Fraction(str(value)) for value in values)
+        lower = (max(period, 1/rate)*frequency).__ceil__()
+        upper = (2*period*frequency).__floor__()
+        if lower > upper:
+            raise PluginContractError("entry reference timing has no legal physics tick within dt and twice dt")
+        return float(Fraction(lower, 1)/frequency), float(Fraction(upper, 1)/frequency)
 
     def _physical_joint_clock(self) -> RunInfoSnapshot:
         context = self._timing_context
@@ -11478,7 +12373,7 @@ class MissionPlugin:
                 required = set(solver.robot_model.planar_joints)
         elif isinstance(motion, JointMotion):
             required = set(motion.joints) | set(motion.free_joints)
-        elif isinstance(motion, PoseMotion):
+        elif isinstance(motion, (PoseMotion, MultiPoseMotion)):
             raise PluginContractError("PoseMotion requires a solver_profile")
         if isinstance(motion, NavigationMotion):
             candidates = tuple(item for item in candidates if item.embedded_base_joints is not None)
@@ -11523,7 +12418,7 @@ class MissionPlugin:
         )
 
     def _fluid_capture_group(self, action: ExecutionUnit) -> str:
-        motions = tuple(m for m in action.motion_list if isinstance(m, (JointMotion, PoseMotion)))
+        motions = tuple(m for m in action.motion_list if isinstance(m, (JointMotion, PoseMotion, MultiPoseMotion)))
         if not motions:
             raise PluginContractError("FluidMotion requires an Action-local kinematic source capture")
         return self._target_for_motion(motions[0]).group

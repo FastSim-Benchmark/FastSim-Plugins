@@ -90,6 +90,7 @@ def compute_behaviour_plan_digest(
             {
                 "action": pose_set.action_name,
                 "motion": pose_set.motion_name,
+                **({"ee": pose_set.ee} if pose_set.ee is not None else {}),
                 "source": pose_set.source.value,
                 "origin": pose_set.origin,
                 "sha256": pose_set.sha256,

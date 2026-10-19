@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 from fastsim.api.frames import FrameKind
 from fastsim.control import CompletionPolicy
-from fastsim.plugins import PluginContractError
+from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
+from fastsim_plugin_mission_test_support.clock import RunClock
 
 from fastsim_plugin_mission import plugin as mission_module
 from fastsim_plugin_mission.task.motions import decode_motion
@@ -18,6 +19,7 @@ from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyCommand, Wh
 
 from ..task.test_revolute_door_motion import document, secondary_document
 from .test_curobo_profile_runtime import _configured_plugin
+from .test_fastsim_contract import _binding, _Scenario
 
 
 @pytest.mark.parametrize("stage", ["prepare", "revalidate"])
@@ -107,6 +109,11 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
     secondary, handoff = mode != "single", mode == "handoff"
     async def run():
         plugin, target, lease, _service, _solver = await _configured_plugin(monkeypatch, tmp_path)
+        clock_view = lease.revalidation.validated_at
+        scenario = _Scenario(clock_view.run_id, clock_view.plan_digest)
+        plugin._timing_context = PluginRuntimeContext(
+            clock_view.run_id, clock_view.plan_digest, _binding(), PluginServices({"run.info": RunClock(scenario)}),
+        )
         body_overlap = outcome == "release-unload-overlap"
         unload_hold = outcome in {"release-unload-hold", "release-unload-overlap"}
         clear_hold = outcome == "release-clear-hold" or unload_hold
@@ -237,10 +244,28 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                 self.serial_handoff = clear_hold or preflight or failed_preflight
                 self.handoff = SimpleNamespace(release_targets={}, primary_cleared=False,
                                                release_unloading=False, release_clearance_opening=False,
-                                               door_stationary=True)
+                                               door_stationary=True, phase="pull",
+                                               _release_drive_preparation_enabled=False)
+
+            def _bind_owned_captured_holds(self, **kwargs):
+                self.owned_hold_binding = kwargs
+
+            def _canonicalize_owned_physical_holds(self, positions):
+                return dict(positions)
 
             def _enable_entry_command_transactions(self):
                 pass
+
+            def _enable_reference_windows(self, *, frame_period_s, max_window_s):
+                self.window_frame_period_s = frame_period_s
+                self.max_window_s = max_window_s
+
+            def _set_entry_reference_period(self, period_s, *, legacy_reference_period_s):
+                self.reference_period_s = period_s
+                self.legacy_reference_period_s = legacy_reference_period_s
+
+            def _requires_grasp_drive_reference(self):
+                return False
 
             def step(self, state):
                 self.steps += 1
@@ -256,6 +281,7 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                 if outcome == "reject":
                     raise RuntimeError("wholebody QP rejected: primal infeasible")
                 if failed_preflight:
+                    self.handoff.phase = "release"
                     self.diagnostics = {"sim_time_s": -1., "compound_attempts": [{"status": "old_success"}]}
                     self._failed_preflight_diagnostics = {
                         "sim_time_s": state.timestamp,
@@ -288,12 +314,14 @@ def test_wholebody_uses_revalidated_state_atomic_seal_and_angle_completion(
                                                         if self.handoff.release_unloading else {})
                         boundary = 6 if unload_hold else 4
                         self.handoff.primary_cleared = self.steps >= boundary
+                        self.handoff.phase = "release" if self.steps < boundary else "withdraw"
                         return WholeBodyCommand(state.positions, self.steps == (8 if unload_hold else 6),
                                                 0.8, 0.05, 0.0, 0.4,
-                                                phase="release" if self.steps < boundary else "withdraw")
+                                                phase=self.handoff.phase)
                     self.handoff.release_targets = {"grip": self.steps * .0005} if self.steps <= 2 else {}
+                    self.handoff.phase = "release" if self.steps <= 2 else "push"
                     return WholeBodyCommand(state.positions, self.steps == 4, 0.8, 0.05, 0.0, 0.4,
-                                            phase="release" if self.steps <= 2 else "push")
+                                            phase=self.handoff.phase)
                 complete = self.steps == (3 if preflight else 2) and outcome in {
                     "complete", "stale-start", "preflight-revalidate",
                 }

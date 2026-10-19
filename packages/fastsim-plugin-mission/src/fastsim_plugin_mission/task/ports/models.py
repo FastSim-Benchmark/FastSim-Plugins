@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TypeAlias
@@ -12,6 +12,7 @@ from typing import TypeAlias
 from fastsim_plugin_mission.task.motions.models import (
     JointMotion,
     MotionConfig,
+    MultiPoseMotion,
     NavigationMotion,
     PoseMotion,
 )
@@ -401,6 +402,41 @@ class EEPoseSolveRequest:
             raise TypeError("state must be a SimulatorState")
 
 
+def _freeze_pose_targets(value: Mapping[str, PoseEntry], motion: MultiPoseMotion) -> Mapping[str, PoseEntry]:
+    if not isinstance(value, Mapping):
+        raise TypeError("resolved targets must be a mapping")
+    targets = dict(value)
+    if set(targets) != set(motion.targets):
+        raise ValueError("resolved targets must exactly match the Motion end effectors")
+    if any(not isinstance(target, PoseEntry) for target in targets.values()):
+        raise TypeError("resolved targets must contain PoseEntry values")
+    return MappingProxyType(targets)
+
+
+@dataclass(frozen=True, slots=True)
+class MultiEEPoseSolveRequest:
+    """One simultaneous target bundle against one captured robot state."""
+
+    robot: str
+    arm: str
+    motion: MultiPoseMotion
+    solver_profile: str
+    targets: Mapping[str, PoseEntry]
+    state: SimulatorState
+
+    def __post_init__(self) -> None:
+        _validate_non_empty(self.robot, "robot")
+        _validate_non_empty(self.arm, "arm")
+        _validate_non_empty(self.solver_profile, "solver_profile")
+        if not isinstance(self.motion, MultiPoseMotion):
+            raise TypeError("multi-EE solve motion must be a MultiPoseMotion")
+        if self.robot != self.motion.robot or self.solver_profile != self.motion.solver_profile:
+            raise ValueError("multi-EE solve robot and profile must match the Motion")
+        if not isinstance(self.state, SimulatorState):
+            raise TypeError("state must be a SimulatorState")
+        object.__setattr__(self, "targets", _freeze_pose_targets(self.targets, self.motion))
+
+
 @dataclass(frozen=True, slots=True)
 class PoseResolutionRequest:
     """Resolve one authored candidate against live simulator state."""
@@ -480,11 +516,12 @@ class MotionExecutionCommand:
     trajectory: TimedTrajectory | None
     state_revision: StateRevision
     resolved_target: PoseEntry | None = None
+    resolved_targets: Mapping[str, PoseEntry] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(
             self.motion,
-            (PoseMotion, JointMotion, NavigationMotion),
+            (PoseMotion, MultiPoseMotion, JointMotion, NavigationMotion),
         ):
             raise TypeError("motion must be a canonical Motion DTO")
         if self.motion.solver_profile is None:
@@ -497,6 +534,12 @@ class MotionExecutionCommand:
                 raise ValueError("PoseMotion command requires a resolved_target")
         elif self.resolved_target is not None:
             raise ValueError("resolved_target is valid only for PoseMotion")
+        if isinstance(self.motion, MultiPoseMotion):
+            if self.resolved_targets is None:
+                raise ValueError("MultiPoseMotion command requires resolved_targets")
+            object.__setattr__(self, "resolved_targets", _freeze_pose_targets(self.resolved_targets, self.motion))
+        elif self.resolved_targets is not None:
+            raise ValueError("resolved_targets is valid only for MultiPoseMotion")
         _validate_revision(self.state_revision)
 
 

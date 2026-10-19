@@ -24,6 +24,7 @@ from fastsim_plugin_mission.task.pose.models import PoseTarget
 
 class MotionKind(StrEnum):
     POSE = "pose"
+    MULTI_POSE = "multi_pose"
     REVOLUTE_DOOR = "revolute_door"
     JOINTS = "joints"
     NAVIGATION = "navigation"
@@ -117,6 +118,40 @@ class PoseMotion:
                 raise ValueError("grasp_object must match the object-framed pose target")
         if self.solver_profile is not None:
             _validate_name(self.solver_profile, "PoseMotion solver_profile")
+
+
+@dataclass(frozen=True, slots=True)
+class MultiPoseMotion:
+    """One simultaneous Cartesian target bundle for a single robot."""
+
+    name: str
+    kind: MotionKind
+    robot: str
+    targets: Mapping[str, PoseTarget]
+    solver_profile: str
+    constraints: MotionConstraints | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        _validate_name(self.name, "MultiPoseMotion name")
+        if self.kind is not MotionKind.MULTI_POSE:
+            raise ValueError("MultiPoseMotion kind must be 'multi_pose'")
+        _validate_name(self.robot, "MultiPoseMotion robot")
+        _validate_name(self.solver_profile, "MultiPoseMotion solver_profile")
+        if not isinstance(self.targets, Mapping) or len(self.targets) < 2:
+            raise ValueError("MultiPoseMotion targets require at least two end effectors")
+        targets = dict(self.targets)
+        for ee, target in targets.items():
+            _validate_name(ee, "MultiPoseMotion end effector")
+            if ee != ee.strip():
+                raise ValueError("MultiPoseMotion end effector names must be exact without surrounding whitespace")
+            if not isinstance(target, PoseTarget):
+                raise TypeError("MultiPoseMotion targets must contain PoseTarget values")
+            if any(item.rotation_axis is not None or item.samples is not None for item in target.trans):
+                raise ValueError("MultiPoseMotion does not support sampled pose transforms")
+            if isinstance(target.pose.data, tuple) and len(target.pose.data) != 1:
+                raise ValueError("MultiPoseMotion requires exactly one final pose candidate per end effector")
+        object.__setattr__(self, "targets", MappingProxyType(targets))
+        validate_constraints(self.constraints, self.solver_profile)
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +437,7 @@ class RevoluteDoorMotion:
     handoff: DoorHandoff | None = None
     free_joints: tuple[str, ...] = ()
     unspecified_joints: str = "hold_current"
+    active_hand_speed_rad_s: float | None = field(default=None, kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
@@ -435,11 +471,20 @@ class RevoluteDoorMotion:
             if (self.secondary_ee is None or self.secondary_ee.pose.frame is not PoseFrame.OBJECT_LINK
                     or self.secondary_ee.pose.object != self.door.object):
                 raise ValueError("handoff requires an object_link secondary_ee on door.object")
+        if self.active_hand_speed_rad_s is not None:
+            speed = self.active_hand_speed_rad_s
+            if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+                raise TypeError("active_hand_speed_rad_s must be numeric")
+            if not math.isfinite(speed) or not 0 < speed <= .5:
+                raise ValueError("active_hand_speed_rad_s must be finite and in (0, 0.5]")
+            if self.handoff is None or self.handoff.order != "release_then_enter":
+                raise ValueError("active_hand_speed_rad_s requires release_then_enter handoff")
 
 
 
 MotionConfig: TypeAlias = (
     PoseMotion
+    | MultiPoseMotion
     | RevoluteDoorMotion
     | JointMotion
     | NavigationMotion
@@ -456,3 +501,12 @@ def motion_pose_target(motion: MotionConfig) -> PoseTarget | None:
     if isinstance(motion, RevoluteDoorMotion):
         return motion.secondary_ee
     return None
+
+
+def motion_pose_targets(motion: MotionConfig) -> Mapping[str, PoseTarget]:
+    """Return Cartesian targets indexed by their explicitly selected end effector."""
+    if isinstance(motion, MultiPoseMotion):
+        return motion.targets
+    if isinstance(motion, PoseMotion):
+        return MappingProxyType({motion.ee: motion.target})
+    return MappingProxyType({})

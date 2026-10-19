@@ -386,6 +386,38 @@ with an optional secondary EE target. The former path Motion/session helper is
 removed; the standalone cuRobo MPC backend interface remains available. See the
 [door Motion contract](../reference/revolute-door-motion.md).
 
+`WholeBodyCommand.reference_window` optionally carries a bounded sequence of
+future model-coordinate proposals. Existing commands default to `None`.
+`WholeBodyReferenceWindow(basis_timestamp_s, frames)` identifies one real measured
+capture and contains 2..16 immutable `WholeBodyReferenceFrame` values. The first
+offset is zero; offsets strictly increase, the final offset is at most 0.1 s,
+and every frame has the same nonempty set of finite joint positions.
+`command.positions` must equal the final frame and `command.done` must be false.
+Construction validates the data shape; it grants no physical admission.
+
+The physical Host additionally bounds a window by the original controller period
+and enforces the public physics tick and command-rate grid. Initial activation
+is limited to certified serial whole-body withdrawal and entry. Before creating
+any proposal, the Host explicitly selects the single-point mode if the admitted
+clock/rate cannot cover one complete original reference period within the window
+budget on an evenly spaced tick grid with at most 15 intervals; invalid clock/rate
+metadata still fails. `mission.revolute_door.reference_window_selected` reports
+the choice. An enabled window's admission failure never switches modes. A fresh C0 and
+any required fresh C1 validate the original full reference, every frame and each
+adjacent chord, preserving fixed-world holds, measured tracking, joint limits,
+collision and future-door checks. The 2 mm command increment applies between
+adjacent physical frames, so the cumulative window displacement may exceed 2 mm.
+Joint velocities use the actual physical frame intervals. Future proposals never
+replace measured feedback or measured phase completion.
+
+The Host submits the entire sealed window through the existing public control
+transaction. Cursor and feedback proposal history commit once only after genuine
+complete application and final active-axis reference verification. Proven zero
+application discards the proposal while retaining real observations and original
+deadlines. Partial or unknown application fails the Motion, drains control and
+invalidates unproven affected-axis references; it cannot be restored as zero.
+Window submission does not establish gap-free replacement or a task duration.
+
 ## 8. cuRobo robot-origin conversion
 
 cuRobo requires the robot kinematic root at its native origin. The adapter

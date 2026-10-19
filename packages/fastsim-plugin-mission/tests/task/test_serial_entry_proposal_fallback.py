@@ -16,6 +16,16 @@ release_scene = fixtures.release_scene
 serial_scene = fixtures.serial_scene
 
 
+def rejection():
+    """Synthetic failure at the private proof seam; the public bool is unchanged."""
+    return {
+        "reason": "collision", "geometry_frame": "left", "geometry_name": "left_shape",
+        "obstacle_name": "panel", "segment_index": 0, "sample_index": 0, "sample_count": 1,
+        "travelled_m": 0., "length_m": .1, "distance_m": .001, "gap_m": -.001, "clearance_m": .002,
+        "sample_pose": {"translation": [0., 0., 0.]},
+    }
+
+
 @pytest.fixture
 def proposal_case(serial_scene, tmp_path):
     backend, motion, observed = serial_scene
@@ -58,10 +68,12 @@ def test_fallback_is_generated_only_after_all_primary_routes_fail(proposal_case,
 
     def clear(robot, frame, hand, route, obstacles, threshold):
         checks.append((route, tuple(hand), tuple(obstacles), threshold))
-        return clear_fallback and route is fallback[1]
+        if clear_fallback and route is fallback[1]:
+            return None
+        return rejection()
 
     monkeypatch.setattr(door_entry_routes, "entry_routes", generate)
-    monkeypatch.setattr(door_entry_routes, "route_clear", clear)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", clear)
     result = find_routes(proposal_case)
     assert result == ((fallback[1],) if clear_fallback else ())
     assert len(margins) == 2 and margins[0] > .06
@@ -92,7 +104,8 @@ def test_one_clear_primary_route_preserves_the_original_margin_and_order(proposa
         return routes
 
     monkeypatch.setattr(door_entry_routes, "entry_routes", generate)
-    monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: args[3] is not routes[1])
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure",
+                        lambda *args: rejection() if args[3] is routes[1] else None)
     assert find_routes(proposal_case) == (routes[0], routes[2])
     assert len(calls) == 1 and calls[0] > .06
     assert not policy.entry_route_proposal["fallback_used"]
@@ -111,10 +124,10 @@ def test_equal_proposal_margins_do_not_generate_the_same_family_twice(serial_sce
 
     def refuse(*args):
         thresholds.append(args[-1])
-        return False
+        return rejection()
 
     monkeypatch.setattr(door_entry_routes, "entry_routes", generate)
-    monkeypatch.setattr(door_entry_routes, "route_clear", refuse)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", refuse)
     assert find_routes((policy, observed)) == ()
     assert calls == [policy.config.safe_distance+policy.config.alignment_tolerance_m]
     assert thresholds == [policy.config.safe_distance]*2
@@ -126,7 +139,7 @@ def test_reduced_proposal_margin_cannot_override_real_near_scene_collision(propo
     pose = policy.robot.pose(policy.push.frame).copy()
     poses = []
     calls = []
-    original = door_entry_routes.route_clear
+    original = door_entry_routes._route_clear_failure
 
     def generate(*args, **kwargs):
         calls.append(args[-1])
@@ -146,7 +159,7 @@ def test_reduced_proposal_margin_cannot_override_real_near_scene_collision(propo
     near = replace(observed.obstacles[1], pose=obstacle_pose, allowed_frames=frozenset())
     case = policy, replace(observed, obstacles=(observed.obstacles[0], near))
     monkeypatch.setattr(door_entry_routes, "entry_routes", generate)
-    monkeypatch.setattr(door_entry_routes, "route_clear", checked)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", checked)
     assert find_routes(case) == ()
     assert len(calls) == 2 and poses == [policy.config.safe_distance]*2
     assert policy.entry_route_proposal["fallback_used"]

@@ -8,7 +8,8 @@ import pytest
 from fastsim.api.frames import FrameKind
 from fastsim.api.services import ControlAxisDescriptor
 from fastsim.control import ChunkStatus, ControlObservationRef, ControlValidationError
-from fastsim.plugins import PluginContractError
+from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
+from fastsim_plugin_mission_test_support.clock import RunClock
 
 from fastsim_plugin_mission import plugin as mission_module
 from fastsim_plugin_mission.task.motions import JointMotion, MotionKind, decode_motion, door_execution
@@ -20,11 +21,17 @@ from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyCommand, Wh
 
 from ..task.test_revolute_door_motion import document, secondary_document
 from .test_curobo_profile_runtime import _configured_plugin, _ControlSubmission, _RevalidationLease
+from .test_fastsim_contract import _binding, _Scenario
 
 
 async def run_case(monkeypatch, tmp_path, mode="complete"):
     monkeypatch.setattr(mission_module, "_CAPTURE_STALE_RETRY_LIMIT", 2)
     plugin, target, source, _, _ = await _configured_plugin(monkeypatch, tmp_path)
+    clock_view = source.revalidation.validated_at
+    scenario = _Scenario(clock_view.run_id, clock_view.plan_digest)
+    plugin._timing_context = PluginRuntimeContext(
+        clock_view.run_id, clock_view.plan_digest, _binding(), PluginServices({"run.info": RunClock(scenario)}),
+    )
     names = tuple(f"joint{index}" for index in range(1, 23))
     target.joint_ids = names
     target.positions = tuple(.1+index*.01 for index in range(22))
@@ -123,7 +130,8 @@ async def run_case(monkeypatch, tmp_path, mode="complete"):
             self.diagnostics = {}
             self.serial_handoff = serial
             self.handoff = SimpleNamespace(primary_cleared=False, release_targets={},
-                                           release_unloading=False, door_stationary=True) if serial else None
+                                           release_unloading=False, door_stationary=True,
+                                           phase="pull", _release_drive_preparation_enabled=False) if serial else None
             self.steps = self.solver_steps = self.path_index = self.tracker_index = self.resets = 0
             self.closed = False
             self.prepared_calls = 0
@@ -151,10 +159,29 @@ async def run_case(monkeypatch, tmp_path, mode="complete"):
             self.prepared = candidate.copy(), reference, previous
             self.previous_physical = physical.copy()
             phase = "pull" if mode == "jaw_once" and self.steps == 1 else "release"
+            if self.serial_handoff:
+                self.handoff.phase = phase
             return WholeBodyCommand(candidate, False, .1*self.steps, .01, 0., 0., phase=phase)
+
+        def _bind_owned_captured_holds(self, **kwargs):
+            self.owned_hold_binding = kwargs
+
+        def _canonicalize_owned_physical_holds(self, positions):
+            return dict(positions)
 
         def _enable_entry_command_transactions(self):
             pass
+
+        def _enable_reference_windows(self, *, frame_period_s, max_window_s):
+            self.window_frame_period_s = frame_period_s
+            self.max_window_s = max_window_s
+
+        def _set_entry_reference_period(self, period_s, *, legacy_reference_period_s):
+            self.reference_period_s = period_s
+            self.legacy_reference_period_s = legacy_reference_period_s
+
+        def _requires_grasp_drive_reference(self):
+            return False
 
         def _prepared_revalidation_positions(self):
             self.prepared_calls += 1

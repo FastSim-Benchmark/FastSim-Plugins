@@ -111,13 +111,13 @@ plugins:
 
 ## 求解器版本契约
 
-Mission 0.1.24 要求以下已安装 distribution 最低版本（`>=`）：
+Mission 0.1.27 要求以下已安装 distribution 最低版本（`>=`）：
 
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
 | Navigation | `fastsim-navigation` | `0.1.7` |
 | Captured Lula 运动学与点闭环释放预测 | `fastsim-kinematics` | `0.1.3` |
-| Whole-body QP（CPU/GPU） | `fastsim-wholebody-qp` | `0.2.1` |
+| Whole-body QP（CPU/GPU） | `fastsim-wholebody-qp` | `0.2.2` |
 | cuRobo 项目 fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
 | 原生 Lula 宿主 | `isaacsim` | `6.0.1.0` |
 
@@ -131,7 +131,7 @@ Captured Lula 同时检查原生宿主和运动学 Provider。这是 distributio
 
 `navigation`、`kinematics`、`wholebody`、`wholebody-gpu`、`curobo` extras
 同时使用 `>=` 声明求解器最低版本。只安装需要的 extra，例如
-`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.24'`。
+`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.27'`。
 cuRobo 项目 fork 和 Isaac Sim 仍按各自安装流程配置；Mission 不自动安装 Isaac Sim。
 cuRobo 开发版本来自项目 fork 的 Git 历史，可能需要本地构建。
 
@@ -187,7 +187,10 @@ cuRobo 附着物 attach/detach 同步与手臂规划使用相同的平面底盘�
 物理关节保持状态与裁剪后的数值坐标分离，见[通用关节保持接口](docs/interfaces/joint-holds.zh-CN.md)。
 
 [固定模型数值接口](docs/interfaces/fixed-model.zh-CN.md)支持具名单/双 EE 目标、固定关节
-空间内的锁定与限速更新，同一求解器实例持续复用。任务定义与 profile 资产沿用现有契约。
+空间内的锁定与限速更新，同一求解器实例持续复用。原生 `move` Action 还支持通过
+`targets` 同时指定多个末端目标，见[Action 契约](docs/reference/actions.zh-CN.md#多末端同时目标)
+和[双末端示例](examples/blueprint/dual-ee-move.yaml)。profile 资产沿用现有契约；
+双手独立持物仍不支持。
 
 使用实时锁定关节的 Lula 配置需要同级 `FastSim-Kinematics` 仓库。先在 Plugins
 仓库根目录执行 `conda run -n isaac6 python -m pip install -e ../FastSim-Kinematics`，

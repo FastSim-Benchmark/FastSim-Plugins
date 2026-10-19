@@ -7,6 +7,7 @@ from collections import OrderedDict
 from typing import Any
 
 _POSE_VALIDATION_CACHE_LIMIT = 512
+_WORLD_BOUNDS_CACHE_LIMIT = 512
 
 
 class RobotObstacleWindow:
@@ -15,14 +16,16 @@ class RobotObstacleWindow:
     Each complete robot AABB is expanded by ``margin``. Intersection with any
     complete obstacle AABB admits that original obstacle, regardless of its
     origin or contact permissions. Halfspaces use their occupied side directly.
-    Local shape bounds and exact successful public pose checks are cached;
-    current body and obstacle placements are always recomputed.
+    Local shape bounds and exact successful public pose checks are cached.
+    Exact local bounds and current SE3 values may reuse their mathematical
+    world box; current placements and obstacle validation remain authoritative.
     This instantaneous filter does not certify a future path or replace meshes.
     """
 
     def __init__(self) -> None:
         self._bounds: dict[int, tuple[Any, Any, Any]] = {}
         self._valid_poses: OrderedDict[tuple[int, bytes], Any] = OrderedDict()
+        self._world_boxes: OrderedDict[tuple[bytes, bytes, bytes, int], tuple[Any, Any, Any]] = OrderedDict()
 
     def _valid_pose(self, pose: Any) -> bool:
         """Memoize only exact SE3 values accepted by the public pose validator."""
@@ -47,6 +50,7 @@ class RobotObstacleWindow:
     def _world_bounds(self, shape: Any, pose: Any) -> tuple[Any, Any]:
         import coal
         import numpy as np
+        import pinocchio as pin
 
         if not self._valid_pose(pose):
             raise ValueError("robot obstacle window requires finite rigid geometry poses")
@@ -65,6 +69,15 @@ class RobotObstacleWindow:
             saved = (shape, lower, upper)
             self._bounds[key] = saved
         _, lower, upper = saved
+        world_key = None
+        transform = None
+        if type(pose) is pin.SE3:
+            transform = type(pose).act
+            world_key = (lower.tobytes(), upper.tobytes(), pose.homogeneous.tobytes(), id(transform))
+            world = self._world_boxes.get(world_key)
+            if world is not None:
+                self._world_boxes.move_to_end(world_key)
+                return world[1], world[2]
         # Transform the entire local box, retaining offsets of non-centered
         # meshes. abs(R) maps its support extents without assuming world axes.
         with np.errstate(over="ignore", invalid="ignore"):
@@ -73,6 +86,14 @@ class RobotObstacleWindow:
             low, high = center - extent, center + extent
         if not np.all(np.isfinite(low)) or not np.all(np.isfinite(high)):
             raise ValueError("robot obstacle window requires finite transformed bounds")
+        if world_key is not None:
+            low.setflags(write=False)
+            high.setflags(write=False)
+            # Keep the transform callable alive so its identity cannot alias a
+            # replacement. Shape identity/topology is not a box-math input.
+            self._world_boxes[world_key] = transform, low, high
+            if len(self._world_boxes) > _WORLD_BOUNDS_CACHE_LIMIT:
+                self._world_boxes.popitem(last=False)
         return low, high
 
     @staticmethod
@@ -142,3 +163,4 @@ class RobotObstacleWindow:
     def close(self) -> None:
         self._bounds.clear()
         self._valid_poses.clear()
+        self._world_boxes.clear()

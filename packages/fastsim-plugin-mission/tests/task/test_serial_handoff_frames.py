@@ -68,6 +68,7 @@ def enter_stage(backend, motion, observed, phase, monkeypatch):
 
     monkeypatch.setattr(door_entry_routes, "entry_routes", routes)
     monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args: True)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", lambda *args: None)
     policy = make_policy(backend.config, motion, backend._robot)
     def plan(q, targets, obstacles, held):
         policy.planner.planning_runs += 1

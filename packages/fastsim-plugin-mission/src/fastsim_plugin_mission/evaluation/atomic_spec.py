@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import inspect
 import math
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -47,6 +49,22 @@ def graph(task):
     return nodes, forward, reverse
 
 
+def reject_multi_pose_lowering(nodes: Mapping[str, Mapping[str, Any]]) -> None:
+    for key, node in nodes.items():
+        action = node["action"]
+        motions = action.get("motions", ())
+        if isinstance(motions, Mapping):
+            motions = motions.values()
+        if "targets" in action or any(
+            motion.get("kind") == "multi_pose" for motion in motions
+        ):
+            raise ValueError(
+                "Atomic semantic lowering does not support multi-pose targets at "
+                + key
+                + "; use Action graph evaluation or explicit evaluation.atomic_tasks"
+            )
+
+
 def nearest(start, edges, predicate):
     seen = {start}
     layer = list(edges.get(start, []))
@@ -72,6 +90,7 @@ def nearest(start, edges, predicate):
 def lower_legacy(raw):
     task = raw["scenario"]["behavior"]["task"]
     nodes, forward, reverse = graph(task)
+    reject_multi_pose_lowering(nodes)
     scene = raw["scenario"]["scene"]
     aliases = raw.get("plugins", {}).get("mission", {}).get("bindings", {})
     atoms = []

@@ -63,6 +63,7 @@ def _checked_path(
     planner: Any, configurations: Sequence[Any], obstacles: Any, held_positions: Mapping[str, float],
     steady_targets: Mapping[str, Any], strict_tool_frames: Sequence[str],
     state_guard: Callable[[Any], str | None] | None,
+    *, _segment_check: Any = None,
 ) -> tuple[str | None, int]:
     import numpy as np
     import pinocchio as pin
@@ -153,10 +154,12 @@ def _checked_path(
             return None
 
         if len(path) == 1:
-            failed = planner.validate_segment(start, start, tuple(obstacles), held_positions, measured_start=True)
+            failed = (planner.validate_segment if _segment_check is None else _segment_check)(
+                start, start, tuple(obstacles), held_positions, measured_start=True)
             return (failed or guard(start)), samples
         for index, (a, b, delta, count) in enumerate(zip(path[:-1], path[1:], spans, subdivisions, strict=True)):
-            failed = planner.validate_segment(a, b, tuple(obstacles), held_positions, measured_start=index == 0)
+            failed = (planner.validate_segment if _segment_check is None else _segment_check)(
+                a, b, tuple(obstacles), held_positions, measured_start=index == 0)
             if failed:
                 return failed, samples
             if index == 0:
@@ -186,6 +189,19 @@ def validate_cartesian_path(
     """
     return _checked_path(planner, configurations, tuple(obstacles), held_positions,
                          steady_targets, strict_tool_frames, state_guard)[0]
+
+
+def _validate_cartesian_path(
+    planner: Any, configurations: Sequence[Any], obstacles: Any, held_positions: Mapping[str, float], *,
+    steady_targets: Mapping[str, Any], strict_tool_frames: Sequence[str],
+    state_guard: Callable[[Any], str | None] | None = None, _segment_check: Any = None,
+) -> str | None:
+    if (validate_cartesian_path, _checked_path) != _BASIC_CARTESIAN_FUNCTIONS:
+        return validate_cartesian_path(planner, configurations, obstacles, held_positions,
+                                       steady_targets=steady_targets, strict_tool_frames=strict_tool_frames,
+                                       state_guard=state_guard)
+    return _checked_path(planner, configurations, tuple(obstacles), held_positions,
+                         steady_targets, strict_tool_frames, state_guard, _segment_check=_segment_check)[0]
 
 
 def _simplify_path(
@@ -236,8 +252,10 @@ def _simplify_path(
             same_branch = np.all(np.abs(cumulative-delta) <= epsilon*scale)
             ambiguous = any(abs(abs(float(value[axis]))-math.pi) <= epsilon*math.pi
                             for axis in continuous for value in (*segment_spans, delta))
-            estimate = 1+max(1, math.ceil(float(np.max(np.abs(delta), initial=0.))
-                                        /planner.collision_joint_step))
+            subdivisions = max(1, math.ceil(float(np.max(np.abs(delta), initial=0.))
+                                            /planner.collision_joint_step))
+            extra_midpoint = subdivisions % 2
+            estimate = 1+subdivisions+extra_midpoint
             if same_branch and not ambiguous:
                 if estimate > planner.max_collision_samples-charged:
                     kept.extend(range(first+1, last+1))
@@ -247,6 +265,14 @@ def _simplify_path(
                     planner, (original[first], original[last]), obstacles, held_positions,
                     steady_targets, strict_tool_frames, state_guard,
                 )
+                if failure is None and extra_midpoint:
+                    # An odd grid omits the center of a nonlinear FK chord.
+                    # Check it completely before discarding any original knot.
+                    midpoint = pin.integrate(robot.model, original[first], delta*.5)
+                    failure, _ = _checked_path(
+                        planner, (midpoint,), obstacles, held_positions,
+                        steady_targets, strict_tool_frames, state_guard,
+                    )
                 if failure is None:
                     kept.append(last)
                     continue
@@ -379,3 +405,9 @@ def checked_cartesian_plan(
         return result(failed or "succeeded")
     finally:
         robot.update(start)
+
+
+_BASIC_CARTESIAN_FUNCTIONS = (validate_cartesian_path, _checked_path)
+
+_BASIC_CARTESIAN_HELPERS = tuple((name, globals()[name]) for name in
+                                 ("_validate_cartesian_path", "_frames", "_world_aabb", "_aabb_separated"))

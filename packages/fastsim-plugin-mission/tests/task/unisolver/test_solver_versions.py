@@ -99,7 +99,7 @@ def test_kinematics_point_closure_api_requires_compatible_distribution(monkeypat
 def test_release_metadata_minimums_match_runtime_and_catalog():
     root = Path(__file__).resolve().parents[3]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    assert project["version"] == PLUGIN_VERSION == "0.1.26"
+    assert project["version"] == PLUGIN_VERSION == "0.1.27"
     extras = project["optional-dependencies"]
     for extra, distribution in {
         "navigation": "fastsim-navigation", "kinematics": "fastsim-kinematics",

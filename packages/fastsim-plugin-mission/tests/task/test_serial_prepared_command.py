@@ -8,6 +8,8 @@ from tests.task import test_serial_exit_safety as fixtures
 from tests.task import test_serial_wholebody_withdrawal as transfer
 from tests.task.test_serial_carrier_command_safety import controller as _controller
 
+from fastsim_plugin_mission.task.motions.door_execution import _DeferredDoorQuietCommand
+
 np = pytest.importorskip("numpy")
 pin = pytest.importorskip("pinocchio")
 coal = pytest.importorskip("coal")
@@ -259,11 +261,17 @@ def test_timed_retained_command_never_consumes_another_path_sample(controller, m
     before = history(policy)
     monkeypatch.setattr(execution.solver, "reset", lambda **kwargs: pytest.fail("retained path must not reset"))
     fresh = replace(observed, timestamp=observed.timestamp+execution.config.dt)
+    prepared = execution._prepared_command
+    prior = execution.command_q.copy()
     if moving:
         panel = replace(fresh.obstacles[0], angular_velocity=np.array([0., 0., 1.]))
         fresh = replace(fresh, obstacles=(panel, fresh.obstacles[1]))
-        with pytest.raises(RuntimeError, match="fresh door motion exceeds its quiet budget"):
-            revalidate(execution, fresh)
+        pause = revalidate(execution, fresh)
+        assert isinstance(pause, _DeferredDoorQuietCommand) and pause.prepared is prepared
+        assert pause.command.positions == command.positions
+        assert pause.command.phase == command.phase and not pause.command.done
+        assert pause.command.reference_window == command.reference_window
+        np.testing.assert_array_equal(execution.command_q, prior)
     else:
         retained = revalidate(execution, fresh)
         assert retained.positions == command.positions
@@ -357,8 +365,15 @@ def test_fresh_release_quiet_gate_does_not_reuse_the_old_stationary_flag(prepare
     fresh = replace(observed, timestamp=observed.timestamp+execution.config.dt,
                     obstacles=(panel, observed.obstacles[1]))
     before = history(policy)
-    with pytest.raises(RuntimeError, match="fresh door motion exceeds its quiet budget"):
-        revalidate(execution, fresh)
+    prepared = execution._prepared_command
+    pause = revalidate(execution, fresh)
+    assert isinstance(pause, _DeferredDoorQuietCommand) and pause.prepared is prepared
+    assert pause.command.positions == prepared.command.positions
+    assert pause.command.phase == prepared.command.phase and not pause.command.done
+    assert pause.command.reference_window == prepared.command.reference_window
+    assert pause.diagnostics["door_angular_speed_rad_s"] == 1.
+    assert pause.diagnostics["quiet_horizon_s"]*pause.diagnostics["door_angular_speed_rad_s"] > (
+        pause.diagnostics["quiet_angular_room_rad"])
     assert history(policy) == before
 
 

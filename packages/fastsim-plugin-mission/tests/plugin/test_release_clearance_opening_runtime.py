@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 from fastsim.api.frames import FrameKind
 from fastsim.control import ChunkStatus, ControlObservationRef, ControlValidationError
+from fastsim.plugins import PluginRuntimeContext, PluginServices
+from fastsim_plugin_mission_test_support.clock import RunClock
 
 from fastsim_plugin_mission import plugin as mission_module
 from fastsim_plugin_mission.task.motions import JointMotion, MotionKind, decode_motion, door_execution
@@ -17,6 +19,7 @@ from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyCommand, Wh
 
 from ..task.test_revolute_door_motion import document, secondary_document
 from .test_curobo_profile_runtime import _configured_plugin, _ControlSubmission, _RevalidationLease
+from .test_fastsim_contract import _binding, _Scenario
 
 
 async def run_opening(monkeypatch, tmp_path, outcome):
@@ -26,6 +29,10 @@ async def run_opening(monkeypatch, tmp_path, outcome):
     plugin._validate_tree_holds = lambda *args: None
     plugin._pose_entity_ids = {"door": "doors.door"}
     template = lease.revalidation.validated_at
+    scenario = _Scenario(template.run_id, template.plan_digest)
+    plugin._timing_context = PluginRuntimeContext(
+        template.run_id, template.plan_digest, _binding(), PluginServices({"run.info": RunClock(scenario)}),
+    )
     captures, seals, body_attempts, jaw_calls, admissions = [], [], [], [], []
     state_positions = dict(zip(target.joint_ids, target.positions, strict=True))
     initial_capture = []
@@ -84,14 +91,31 @@ async def run_opening(monkeypatch, tmp_path, outcome):
         steps = revalidations = 0
         closed = False
 
+        def _bind_owned_captured_holds(self, **kwargs):
+            self.owned_hold_binding = kwargs
+
+        def _canonicalize_owned_physical_holds(self, positions):
+            return dict(positions)
+
         def _enable_entry_command_transactions(self):
             pass
+
+        def _enable_reference_windows(self, *, frame_period_s, max_window_s):
+            self.window_frame_period_s = frame_period_s
+            self.max_window_s = max_window_s
+
+        def _set_entry_reference_period(self, period_s, *, legacy_reference_period_s):
+            self.reference_period_s = period_s
+            self.legacy_reference_period_s = legacy_reference_period_s
+
+        def _requires_grasp_drive_reference(self):
+            return False
 
         def __init__(self):
             self.diagnostics = {}
             self.handoff = SimpleNamespace(
                 primary_cleared=False, release_unloading=False, release_clearance_opening=False,
-                door_stationary=True, release_targets={},
+                door_stationary=True, release_targets={}, phase="pull", _release_drive_preparation_enabled=False,
             )
             self.prepared = None
 
@@ -106,6 +130,7 @@ async def run_opening(monkeypatch, tmp_path, outcome):
                 self.handoff.door_stationary = not (outcome == "not_quiet" and self.steps == 2)
                 self.handoff.release_targets = {"jaw_a": .02} if self.steps == 2 else {}
                 self.handoff.primary_cleared = self.steps >= 5
+            self.handoff.phase = phase
             self.prepared = tuple(dict(state.positions) for _ in range(3))
             return WholeBodyCommand(state.positions, self.steps == 6, .8 if self.steps == 6 else .1,
                                     .01, 0., 0., phase=phase)
@@ -216,6 +241,8 @@ async def run_opening(monkeypatch, tmp_path, outcome):
     except (RuntimeError, asyncio.CancelledError) as error:
         result, failure = None, error
     assert execution.closed and lease.closed and all(seal.closed for seal in seals)
+    assert execution.reference_period_s == .1
+    assert execution.legacy_reference_period_s == .2
     return SimpleNamespace(result=result, failure=failure, execution=execution, plugin=plugin,
                            jaw_calls=jaw_calls, admissions=admissions, captures=captures,
                            body_attempts=body_attempts, configured=configured)

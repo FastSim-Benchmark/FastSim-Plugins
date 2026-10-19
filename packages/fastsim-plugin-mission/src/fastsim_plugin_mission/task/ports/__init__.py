@@ -27,6 +27,7 @@ from fastsim_plugin_mission.task.ports.models import (
     MotionHandle,
     MotionResult,
     MotionStatus,
+    MultiEEPoseSolveRequest,
     PhysicalTrajectoryProvenance,
     PhysicalTrajectoryProvenanceError,
     PhysicalTrajectoryProvenanceErrorCode,
@@ -47,7 +48,7 @@ from fastsim_plugin_mission.task.ports.simulator import (
     ProjectedMotionAdmissionPort,
     SimulatorPort,
 )
-from fastsim_plugin_mission.task.ports.solver import SolverPort
+from fastsim_plugin_mission.task.ports.solver import MultiEEPoseSolverPort, SolverPort
 
 __all__ = [
     "EEPoseSolveRequest",
@@ -56,6 +57,8 @@ __all__ = [
     "MotionHandle",
     "MotionResult",
     "MotionStatus",
+    "MultiEEPoseSolveRequest",
+    "MultiEEPoseSolverPort",
     "PhysicalJointKind",
     "PhysicalJointLimits",
     "PhysicalJointModel",

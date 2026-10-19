@@ -3059,7 +3059,7 @@ def test_sealed_arm_submit_cancellation_settles_retained_submission_before_propa
         task = asyncio.create_task(
             plugin._submit_sealed_arm_control(
                 session,
-                SimpleNamespace(chunk_id="mission-arm-cancel"),
+                SimpleNamespace(chunk_id="mission-arm-cancel", tracks=()),
                 planning_submission=object(),
                 motion_name="lift",
             )

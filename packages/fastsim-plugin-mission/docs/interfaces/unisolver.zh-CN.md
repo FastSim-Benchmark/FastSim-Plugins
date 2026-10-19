@@ -345,6 +345,28 @@ cuRobo V2 的 `ArmMpcStepResult.command_sequence` 是不可变的四指令执行
 第二 EE 目标。旧路径 Motion 与 session helper 已删除，cuRobo 后端原生 MPC 接口保留。
 参见[门交互 Motion 契约](../reference/revolute-door-motion.zh-CN.md)。
 
+`WholeBodyCommand.reference_window` 可选地携带有界的未来模型坐标提案序列，
+旧命令默认为 `None`。`WholeBodyReferenceWindow(basis_timestamp_s, frames)`
+指明一次真实实测捕获，包含 2..16 个不可变 `WholeBodyReferenceFrame`。首帧偏移为零，
+之后严格递增，末帧不超过 0.1 秒，各帧使用同一非空关节集合及有限位置值。
+`command.positions` 必须等于末帧，`command.done` 必须为 false。
+构造只验证数据格式，不授予物理准入。
+
+物理 Host 另外以原控制周期限制窗口，并执行公开物理 tick 与命令速率网格检查。
+首次仅在已认证的串行全身退出与进入阶段启用。创建任何提案前，若已准入时钟／速率
+无法在窗口预算内用至多 15 个等距 tick 间隔覆盖一个完整原参考周期，Host 明确选择
+单点模式；非法时钟／速率元数据仍拒绝。
+`mission.revolute_door.reference_window_selected` 报告该选择。已启用窗口的准入失败
+不会切换模式。新 C0 和需要时的新 C1 均检查原完整
+参考、每一帧和相邻帧关节段，保留固定世界保持、实测跟踪、关节限位、碰撞与未来门弧
+检查。2 mm 命令增量用于相邻物理帧，因此整窗累计位移可以超过 2 mm。
+关节速度使用实际物理帧间隔。未来提案不能替代实测反馈或实测阶段完成。
+
+Host 通过现有公开控制事务提交完整封存窗口。只有真实完整应用且最终活动轴参考核对
+成功后，才一次性提交游标与反馈提案历史。已证明零应用只丢弃提案，保留真实观察及
+原期限。部分或未知应用使 Motion 失败、排空控制并使受影响轴的未证明参考失效，
+不能按零应用恢复。窗口提交不证明无间隙替换或任务执行时长。
+
 ## 8. cuRobo 机器人原点转换
 
 cuRobo 要求机器人运动链根固定在原生原点。因此 adapter 会物化 solver 特有

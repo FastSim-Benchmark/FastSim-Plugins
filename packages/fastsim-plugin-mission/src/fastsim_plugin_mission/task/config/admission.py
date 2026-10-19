@@ -17,9 +17,15 @@ from fastsim_plugin_mission.task.actions import validate_task
 from fastsim_plugin_mission.task.config.codec import load_task
 from fastsim_plugin_mission.task.config.models import TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
-from fastsim_plugin_mission.task.motions.models import PoseMotion, RevoluteDoorMotion, motion_pose_target
+from fastsim_plugin_mission.task.motions.models import (
+    MotionConfig,
+    MultiPoseMotion,
+    PoseMotion,
+    RevoluteDoorMotion,
+    motion_pose_target,
+)
 from fastsim_plugin_mission.task.pose.codec import decode_pose_entry
-from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource
+from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource, PoseTarget
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
 RemotePoseLoader = Callable[[str], str | bytes]
@@ -33,12 +39,17 @@ class AdmittedPoseSet:
     origin: str
     entries: tuple[PoseEntry, ...]
     sha256: str
+    ee: str | None = None
 
     def __post_init__(self) -> None:
         if not self.entries:
             raise ValueError("AdmittedPoseSet entries must not be empty")
         if len(self.sha256) != 64:
             raise ValueError("AdmittedPoseSet sha256 must be a hexadecimal SHA-256")
+        if self.ee is not None and (not isinstance(self.ee, str) or not self.ee or self.ee != self.ee.strip()):
+            raise ValueError("AdmittedPoseSet ee must be an exact non-empty end effector name")
+        if self.ee is not None and len(self.entries) != 1:
+            raise ValueError("MultiPoseMotion requires exactly one final pose candidate per end effector")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,12 +74,12 @@ class AdmittedTask:
 
     def __post_init__(self) -> None:
         expected = {
-            (action.name, motion.name)
+            (action.name, motion.name, ee)
             for action in self.task.actions
             for motion in action.motion_list
-            if motion_pose_target(motion) is not None
+            for ee in _motion_pose_targets(motion)
         }
-        actual = {(item.action_name, item.motion_name) for item in self.pose_sets}
+        actual = {(item.action_name, item.motion_name, item.ee) for item in self.pose_sets}
         if actual != expected:
             raise ValueError(
                 "AdmittedTask pose_sets must contain exactly one entry per Motion pose target"
@@ -80,17 +91,20 @@ class AdmittedTask:
         self,
         action_name: str,
         motion_name: str,
+        *,
+        ee: str | None = None,
     ) -> Result[tuple[PoseEntry, ...], AdmissionError]:
         for pose_set in self.pose_sets:
             if (
                 pose_set.action_name == action_name
                 and pose_set.motion_name == motion_name
+                and pose_set.ee == ee
             ):
                 return Ok(pose_set.entries)
         return Err(
             AdmissionError(
                 f"no admitted pose candidates for Action {action_name!r}, "
-                f"Motion {motion_name!r}"
+                f"Motion {motion_name!r}, end effector {ee!r}"
             )
         )
 
@@ -166,18 +180,24 @@ def _entries_digest(entries: tuple[PoseEntry, ...]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _admit_pose_motion(
-    motion: PoseMotion | RevoluteDoorMotion,
+def _motion_pose_targets(motion: MotionConfig) -> dict[str | None, PoseTarget]:
+    if isinstance(motion, MultiPoseMotion):
+        return {ee: target for ee, target in motion.targets.items()}
+    target = motion_pose_target(motion)
+    return {None: target} if target is not None else {}
+
+
+def _admit_pose_target(
+    target: PoseTarget,
     *,
     action_name: str,
+    motion_name: str,
+    ee: str | None = None,
     base_path: str | Path | None = None,
     remote_loader: RemotePoseLoader | None = None,
 ) -> AdmittedPoseSet:
     """Freeze a Motion's shared PoseTarget independently of an Action recipe."""
 
-    target = motion_pose_target(motion)
-    if target is None:
-        raise AdmissionError("pose admission requires a Motion with a PoseTarget")
     if type(action_name) is not str or not action_name.strip():
         raise AdmissionError("pose admission requires a non-empty execution unit name")
     base = Path(base_path).resolve() if base_path is not None else None
@@ -213,27 +233,74 @@ def _admit_pose_motion(
                 f"cannot load remote pose source {origin}: {type(error).__name__}: {error}"
             ) from error
         entries = _parse_external_entries(remote_payload, origin=origin)
+    if ee is not None and len(entries) != 1:
+        raise AdmissionError("MultiPoseMotion requires exactly one final pose candidate per end effector")
     return AdmittedPoseSet(
         action_name=action_name,
-        motion_name=motion.name,
+        motion_name=motion_name,
         source=pose.source,
         origin=origin,
         entries=entries,
         sha256=_entries_digest(entries),
+        ee=ee,
     )
 
 
-def admit_pose_motion(
-    motion: PoseMotion | RevoluteDoorMotion,
+def _admit_pose_motion(
+    motion: PoseMotion | MultiPoseMotion | RevoluteDoorMotion,
     *,
     action_name: str,
+    ee: str | None = None,
+    base_path: str | Path | None = None,
+    remote_loader: RemotePoseLoader | None = None,
+) -> AdmittedPoseSet:
+    target = _motion_pose_targets(motion).get(ee)
+    if target is None:
+        raise AdmissionError("pose admission requires a Motion with a PoseTarget for the selected end effector")
+    return _admit_pose_target(target, action_name=action_name, motion_name=motion.name, ee=ee,
+                              base_path=base_path, remote_loader=remote_loader)
+
+
+def _admit_motion_pose_sets(
+    motion: MotionConfig,
+    *,
+    action_name: str,
+    base_path: str | Path | None = None,
+    remote_loader: RemotePoseLoader | None = None,
+) -> tuple[AdmittedPoseSet, ...]:
+    return tuple(_admit_pose_target(target, action_name=action_name, motion_name=motion.name, ee=ee,
+                                   base_path=base_path, remote_loader=remote_loader)
+                 for ee, target in _motion_pose_targets(motion).items())
+
+
+def admit_motion_pose_sets(
+    motion: MotionConfig,
+    *,
+    action_name: str,
+    base_path: str | Path | None = None,
+    remote_loader: RemotePoseLoader | None = None,
+) -> Result[tuple[AdmittedPoseSet, ...], AdmissionError]:
+    """Freeze all targets without combining or pairing Cartesian candidates."""
+    try:
+        return Ok(_admit_motion_pose_sets(motion, action_name=action_name, base_path=base_path,
+                                         remote_loader=remote_loader))
+    except AdmissionError as error:
+        return Err(error)
+
+
+def admit_pose_motion(
+    motion: PoseMotion | MultiPoseMotion | RevoluteDoorMotion,
+    *,
+    action_name: str,
+    ee: str | None = None,
     base_path: str | Path | None = None,
     remote_loader: RemotePoseLoader | None = None,
 ) -> Result[AdmittedPoseSet, AdmissionError]:
     """Freeze a standalone or recipe-owned PoseMotion through the same source boundary."""
 
     try:
-        return Ok(_admit_pose_motion(motion, action_name=action_name, base_path=base_path, remote_loader=remote_loader))
+        return Ok(_admit_pose_motion(motion, action_name=action_name, ee=ee,
+                                    base_path=base_path, remote_loader=remote_loader))
     except AdmissionError as error:
         return Err(error)
 
@@ -251,10 +318,8 @@ def _admit_task(
 
     for action in task.actions:
         for motion in action.motion_list:
-            if not isinstance(motion, (PoseMotion, RevoluteDoorMotion)) or motion_pose_target(motion) is None:
-                continue
-            pose_sets.append(
-                _admit_pose_motion(
+            pose_sets.extend(
+                _admit_motion_pose_sets(
                     motion,
                     action_name=action.name,
                     base_path=base_path,
@@ -263,7 +328,7 @@ def _admit_task(
             )
 
     lookup = {
-        (item.action_name, item.motion_name): item.entries for item in pose_sets
+        (item.action_name, item.motion_name): item.entries for item in pose_sets if item.ee is None
     }
     admitted_bindings: list[AdmittedPoseBinding] = []
     for action in task.actions:

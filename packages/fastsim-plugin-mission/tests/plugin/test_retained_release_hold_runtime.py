@@ -8,8 +8,9 @@ import pytest
 from fastsim.api.frames import FrameKind
 from fastsim.api.services import ControlAxisDescriptor
 from fastsim.control import ChunkStatus, ControlObservationRef
-from fastsim.plugins import PluginContractError
+from fastsim.plugins import PluginContractError, PluginRuntimeContext, PluginServices
 from fastsim.plugins.easy import PluginControlStatus
+from fastsim_plugin_mission_test_support.clock import RunClock
 
 from fastsim_plugin_mission import plugin as mission_module
 from fastsim_plugin_mission.task.motions import JointMotion, MotionKind, decode_motion, door_execution
@@ -21,9 +22,10 @@ from fastsim_plugin_mission.task.unisolver.wholebody import WholeBodyCommand, Wh
 
 from ..task.test_revolute_door_motion import document, secondary_document
 from .test_curobo_profile_runtime import _configured_plugin, _RevalidationLease
+from .test_fastsim_contract import _binding, _Scenario
 
 
-async def retained_run(monkeypatch, tmp_path, failure=None):
+async def retained_run(monkeypatch, tmp_path, failure=None, *, execution_hook=None, control_result_hook=None):
     plugin, jaw, template_lease, _, _ = await _configured_plugin(monkeypatch, tmp_path)
     names = jaw.joint_ids if failure == "overlap" else ("body1", "body2")
     space = replace(jaw.descriptor.command_spaces[0],
@@ -34,6 +36,11 @@ async def retained_run(monkeypatch, tmp_path, failure=None):
     plugin._validate_tree_holds = lambda *args: None
     plugin._pose_entity_ids = {"door": "doors.door"}
     template = template_lease.revalidation.validated_at
+    scenario = _Scenario(template.run_id, template.plan_digest)
+    plugin._timing_context = PluginRuntimeContext(
+        template.run_id, template.plan_digest, _binding(),
+        PluginServices({"run.info": RunClock(scenario, physics_hz=100.)}),
+    )
     body_views, leases, sources, paths, worker_failures = [], [], [], [], []
     session = plugin._session
 
@@ -86,13 +93,31 @@ async def retained_run(monkeypatch, tmp_path, failure=None):
         steps = 0
         closed = False
 
+        def _bind_owned_captured_holds(self, **kwargs):
+            self.owned_hold_binding = kwargs
+
+        def _canonicalize_owned_physical_holds(self, positions):
+            return dict(positions)
+
         def _enable_entry_command_transactions(self):
             pass
+
+        def _enable_reference_windows(self, *, frame_period_s, max_window_s):
+            self.window_frame_period_s = frame_period_s
+            self.max_window_s = max_window_s
+
+        def _set_entry_reference_period(self, period_s, *, legacy_reference_period_s):
+            self.reference_period_s = period_s
+            self.legacy_reference_period_s = legacy_reference_period_s
+
+        def _requires_grasp_drive_reference(self):
+            return False
 
         def __init__(self):
             self.diagnostics = {}
             self.handoff = SimpleNamespace(primary_cleared=False, release_unloading=True,
                                            release_clearance_opening=True, door_stationary=True,
+                                           phase="release", _release_drive_preparation_enabled=False,
                                            release_targets={"joint1": .84, "joint2": .94})
         def step(self, state):
             self.steps += 1
@@ -109,6 +134,8 @@ async def retained_run(monkeypatch, tmp_path, failure=None):
             self.closed = True
 
     execution = Execution()
+    if execution_hook is not None:
+        execution_hook(execution, plugin, template)
     monkeypatch.setattr(mission_module, "WholeBodyCapture", Capture)
     monkeypatch.setattr(door_execution, "RevoluteDoorExecution", lambda *args, **kwargs: execution)
     plugin._capture_wholebody_step = body_capture
@@ -132,7 +159,6 @@ async def retained_run(monkeypatch, tmp_path, failure=None):
     release = JointMotion("release", MotionKind.JOINTS, motion.robot, {"joint1": .9, "joint2": 1.})
     plugin._external_door_release = lambda motion: release
     plugin._target_for_motion = lambda motion: jaw
-    plugin._physical_joint_clock = lambda: SimpleNamespace(physics_hz=100., rate_policy="exact")
     monkeypatch.setattr(mission_module, "physical_joint_path_timing", lambda *args, **kwargs: SimpleNamespace(
         scheduled_duration_s=.1, velocity_limited_interval_s=.1, interval_s=.1, missing_velocity_limits=()))
 
@@ -219,9 +245,12 @@ async def retained_run(monkeypatch, tmp_path, failure=None):
                                        diagnostics={"message": "partial jaw frame"}, final_observation=None,
                                    )))
         captured = source.view.planning
-        return SimpleNamespace(ok=True, status=PluginControlStatus.SUCCEEDED, raw=SimpleNamespace(
+        result = SimpleNamespace(ok=True, status=PluginControlStatus.SUCCEEDED, raw=SimpleNamespace(
             terminal=SimpleNamespace(status=ChunkStatus.SUCCEEDED, final_observation=observation(captured, 30)),
         ))
+        if control_result_hook is not None:
+            control_result_hook(result, captured)
+        return result
 
     plugin._client = SimpleNamespace(capture=acquire, control=SimpleNamespace(joints=control))
     error = None
@@ -232,6 +261,8 @@ async def retained_run(monkeypatch, tmp_path, failure=None):
     except (RuntimeError, PluginContractError, asyncio.CancelledError) as caught:
         result, error = None, caught
     assert execution.closed and all(lease.closed for lease in leases)
+    assert execution.reference_period_s == .1
+    assert execution.legacy_reference_period_s == .2
     references = plugin._control_references.positions(template.run_id, template.generation,
                                                       session.session_id, jaw.entity_id)
     return SimpleNamespace(result=result, error=error, plugin=plugin, execution=execution,

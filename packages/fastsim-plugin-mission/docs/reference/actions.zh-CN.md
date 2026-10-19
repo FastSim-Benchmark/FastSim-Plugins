@@ -10,7 +10,7 @@
 
 | type | 必填参数 | 展开的 Motion |
 | --- | --- | --- |
-| `move` | `pose` | `PoseMotion(move)` |
+| `move` | `ee` + `pose`，或 `targets` | `PoseMotion(move)` 或 `MultiPoseMotion(move)` |
 | `navigate` | `position: [x, y]` / `goalset` | `NavigationMotion(navigate)` |
 | `move_to_joint_state` | `joints` / `goalset` | `JointMotion(move)` |
 | `retreat` | `directions`, `distance` | `PoseMotion(retreat)` |
@@ -33,6 +33,41 @@
 `pull_and_push_revolute` 不再是 Blueprint 标准 Action。
 独立 attachment 操作通过 custom 中的 attachment Motion 表达。
 入口明确拒绝这些类型和标准动作中的 `motions`、`special`、`lift_distance` 等额外字段。
+
+## 多末端同时目标
+
+`move` 可使用 `targets: {tool_frame: PoseTarget, ...}` 同时指定同一机器人至少两个
+末端的目标。参见[双末端 Blueprint 示例](../../examples/blueprint/dual-ee-move.yaml)。
+将其放入现有 Run 的 `scenario.behavior.task`，再通过 `fastsim run` 执行该 Run。
+示例只提供目标，不包含机器人资产，也不证明实际场景可行。机器人须声明两个 tool frame，
+所选 cuRobo motion 配置须允许相应双臂关节参与规划。
+
+每个值沿用单末端 `pose` 的 `name`、`pose` 和 `trans` 结构；无额外变换时填写
+`trans: []`。每个末端必须恰好解析出一个冻结候选。生产 Mission 路径支持 inline 与准入时冻结的外部来源、world、
+robot、EE、object、object-link 坐标系、常量变换和捕获到的 attachment 关系查找。
+候选备选集和采样变换会明确拒绝，不隐式配对或做笛卡尔积。EE 相对目标分别使用各自
+末端的捕获坐标系。四元数顺序仍为 `[w, x, y, z]`。
+
+全部目标使用同一次一致规划捕获，并组成一个同时满足的 `EndEffectorGoal`。一次
+有碰撞检查的 cuRobo 求解生成一条完整关节轨迹，复用现有过期捕获重验证、封口提交和
+取消生命周期。控制器收敛后，Motion 还须在同一次已提交的后处理捕获中验证全部末端
+到达各自冻结的世界目标。位置距离使用 `postprocess.position_tolerance_m`，四元数
+角距离使用 `postprocess.position_tolerance_rad`；同状态捷径也验证全部末端。
+只读 Action graph 评估器在同一快照判断全部末端，并逐项报告误差。
+
+`targets` 与 `ee`、`pose`、`hold_axis`、边界接触选项和 withdrawal 互斥。它仅用于
+标准 `move`，或声明 `kind: multi_pose`、`robot`、`solver_profile`、`targets` 的
+custom Motion。未知末端、缺少多末端联合规划能力的求解器会在控制前被拒绝；生产路径
+目前要求 cuRobo，不会退化成两次单臂规划。原有单末端 Action 写法不变。
+
+该接口约束终点位姿，不保证整条路径中的双手相对变换固定，也不增加力控制或双手独立
+持物能力。现有单负载限制继续生效。关节锁定约束的是关节坐标，共用底盘或躯干移动仍
+可能改变末端的世界位姿。
+
+保留的同步 Task ports 仅支持已准入、每末端一个候选、world 坐标且没有 `trans` 的
+目标，通过 `MultiEEPoseSolverPort.solve_multi_ee_pose` 联合求解。动态目标须使用
+已安装的 Mission capture 路径。旧异步 Task runtime 与自动原子指标拆解明确拒绝
+此 Motion；请使用原生 Mission 执行和 Action graph 评估器，或显式编写原子指标。
 
 ## 边界接触默认值
 

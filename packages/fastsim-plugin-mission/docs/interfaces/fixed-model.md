@@ -156,7 +156,12 @@ multiple EEs requires named goals. Use `FkRequest.link_names` / `FkResult.link_p
 to request and identify multiple FK outputs.
 
 QP uses `WholeBodyProblem(q=..., frame_targets={frame: target, ...}, obstacles=...)`.
-Targets are native `SE3` or `AxialGraspTarget` values. `point_tasks` supplies
+Targets are native `SE3`, `PoseTarget` or `AxialGraspTarget` values. In WholeBodyQP
+0.2.2, `PoseTarget.twist` supplies linear/angular reference velocity in the same
+model chart as its pose, with linear velocity evaluated at the target pose origin.
+`AxialGraspTarget.point_velocity` separately differentiates its contact point;
+`axis_rate` remains the derivative of its unit direction. All default to zero.
+`point_tasks` supplies
 orientation-free point targets on other admitted frames. No primary target is
 required. All objectives enter the same QP and collision constraints. Pull/push
 roles, completion criteria and force-control semantics are not part of this API.
@@ -188,6 +193,10 @@ native cuRobo goalset. `CuroboConfig.max_goalset` reserves 256 candidates by
 default (valid range 1–256). Standalone multi-EE alternative bundles retain
 ordered bundle attempts because native cuRobo chooses candidates independently
 per tool; mixing targets from different bundles would change that API contract.
+Native `move` Actions additionally accept a `targets` mapping, compiled to one
+`MultiPoseMotion` with one candidate per tool. It uses the same simultaneous
+bundle API and one sealed trajectory. See [Action authoring](../reference/actions.md#simultaneous-end-effector-targets)
+for supported target frames, completion checks and the retained Task-port limits.
 
 Captured Lula distinguishes a measured start from future command targets. A movable
 coordinate at most `1e-5` SI units outside its effective interval may recover to

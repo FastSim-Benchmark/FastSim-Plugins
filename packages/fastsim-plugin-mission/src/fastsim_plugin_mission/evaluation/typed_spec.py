@@ -11,7 +11,7 @@ import copy
 import json
 from pathlib import Path
 
-from .atomic_spec import compile_spec, graph
+from .atomic_spec import compile_spec, graph, reject_multi_pose_lowering
 
 
 def compile_typed(
@@ -20,6 +20,7 @@ def compile_typed(
     raw = copy.deepcopy(source)
     task = raw["scenario"]["behavior"]["task"]
     nodes, forward, _ = graph(task)
+    reject_multi_pose_lowering(nodes)
     ordered = []
     cursor = task["entry"]
     while cursor:
@@ -86,9 +87,12 @@ def compile_typed(
         action = nodes[key]["action"]
         if action["type"] == "navigate":
             from ..task.actions.authoring import compile_action
+            from ..task.motions import NavigationMotion
 
             compiled = compile_action(action, name=key, path="scenario.behavior.task." + key + ".action")
             motion = compiled.motion_list[0]
+            if not isinstance(motion, NavigationMotion):
+                raise ValueError("navigate Action must compile to a NavigationMotion")
             robot = robot_entity(action["robot"])
             semantics = robot_manifests.get(robot, {}).get("semantics", {})
             declaration = semantics.get("embedded_base_joints")

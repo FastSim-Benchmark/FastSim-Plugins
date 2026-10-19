@@ -44,6 +44,7 @@ def controller(shared_carrier_scene, monkeypatch):
     monkeypatch.setattr(execution._prepared_solver, "step", step)
     execution.step(observed)
     policy.carrier_positions = {name: observed.positions[name] for name in policy.carrier_joints}
+    policy._carrier_measured_positions = dict(policy.carrier_positions)
     policy.hold = robot.pose(policy.pull.frame).copy()
     policy.certified_angle = observed.measured_angle
     execution.command_q = robot.configuration(observed.positions)

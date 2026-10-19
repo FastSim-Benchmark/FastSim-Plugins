@@ -605,6 +605,7 @@ def install_timed_route(policy, monkeypatch, *, withdrawal_steps=7, entry_steps=
     target.translation[0] += .1
     monkeypatch.setattr(door_entry_routes, "entry_routes", lambda *args, **kwargs: ((target,),))
     monkeypatch.setattr(door_entry_routes, "route_clear", lambda *args, **kwargs: True)
+    monkeypatch.setattr(door_entry_routes, "_route_clear_failure", lambda *args: None)
     calls = []
 
     def plan(start_q, targets, obstacles, held_positions):

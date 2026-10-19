@@ -37,6 +37,7 @@ from fastsim_plugin_mission.task.motions.models import (
     JointMotion,
     MotionConfig,
     MotionKind,
+    MultiPoseMotion,
     NavigationMotion,
     NavigationPose,
     PhysicalAttachmentMotion,
@@ -125,7 +126,7 @@ def decode_motion(value: object, path: str) -> MotionConfig:
     constraints = raw.pop("constraints", None)
     motion = _decode_motion(raw, path)
     if "constraints" in as_mapping(value, path):
-        if not isinstance(motion, (PoseMotion, JointMotion, NavigationMotion, RevoluteDoorMotion)):
+        if not isinstance(motion, (PoseMotion, MultiPoseMotion, JointMotion, NavigationMotion, RevoluteDoorMotion)):
             raise ConfigurationError(path, "constraints require a solver-driven Motion")
         try:
             motion = replace(motion, constraints=MotionConstraints(as_mapping(constraints, f"{path}.constraints")))
@@ -151,6 +152,19 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
         solver_profile = as_non_empty_string(mapping["solver_profile"], child_path(path, "solver_profile"))
 
     try:
+        if motion_kind is MotionKind.MULTI_POSE:
+            reject_unknown_fields(mapping, {"name", "kind", "robot", "targets", "solver_profile"}, path)
+            require_fields(mapping, {"name", "kind", "robot", "targets", "solver_profile"}, path)
+            targets = as_mapping(mapping["targets"], child_path(path, "targets"))
+            assert solver_profile is not None
+            return MultiPoseMotion(
+                name=name,
+                kind=motion_kind,
+                robot=robot,
+                targets={ee: decode_target(target, child_path(child_path(path, "targets"), ee))
+                         for ee, target in targets.items()},
+                solver_profile=solver_profile,
+            )
         if motion_kind is MotionKind.REVOLUTE_DOOR:
             allowed = {field.name for field in fields(RevoluteDoorMotion)} - {"secondary_frame"}
             required = {"name", "kind", "robot", "solver_profile", "ee", "door", "contact"}
@@ -182,6 +196,9 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 ee=as_non_empty_string(mapping["ee"], child_path(path, "ee")),
                 handoff=_decode_handoff(mapping["handoff"], child_path(path, "handoff"))
                 if "handoff" in mapping else None,
+                active_hand_speed_rad_s=as_finite_float(
+                    mapping["active_hand_speed_rad_s"], child_path(path, "active_hand_speed_rad_s"),
+                ) if "active_hand_speed_rad_s" in mapping else None,
             )
         if motion_kind is MotionKind.POSE:
             reject_unknown_fields(
@@ -379,13 +396,22 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             del door["handoff"]
         elif value.handoff.order == "support_then_release":
             del door["handoff"]["order"]
+        if value.active_hand_speed_rad_s is None:
+            del door["active_hand_speed_rad_s"]
         if value.secondary_ee is None:
             del door["secondary_ee"]
         else:
             door["secondary_ee"] = {"ee": value.secondary_frame, "target": encode_target(value.secondary_ee)}
         return door
-    if isinstance(value, PoseMotion):
+    if isinstance(value, MultiPoseMotion):
         result: dict[str, object] = {
+            "name": value.name,
+            "kind": value.kind.value,
+            "robot": value.robot,
+            "targets": {ee: encode_target(target) for ee, target in value.targets.items()},
+        }
+    elif isinstance(value, PoseMotion):
+        result = {
             "name": value.name,
             "kind": value.kind.value,
             "robot": value.robot,

@@ -41,13 +41,13 @@ See [configuration](docs/reference/configuration.md#navigation-projection-budget
 
 ## Solver version contract
 
-Mission 0.1.24 requires these minimum installed distribution versions (`>=`):
+Mission 0.1.27 requires these minimum installed distribution versions (`>=`):
 
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
 | Navigation | `fastsim-navigation` | `0.1.7` |
 | Captured Lula kinematics and point-closure release prediction | `fastsim-kinematics` | `0.1.3` |
-| Whole-body QP (CPU/GPU) | `fastsim-wholebody-qp` | `0.2.1` |
+| Whole-body QP (CPU/GPU) | `fastsim-wholebody-qp` | `0.2.2` |
 | cuRobo project fork | `nvidia-curobo` | `0.8.0.post1.dev58` |
 | Native Lula host | `isaacsim` | `6.0.1.0` |
 
@@ -63,7 +63,7 @@ an editable source tree or proof that a cuRobo installation came from our fork.
 
 The `navigation`, `kinematics`, `wholebody`, `wholebody-gpu` and `curobo` extras
 also declare their solver minimum with `>=`. Install only the extras you use,
-for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.24'`.
+for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.27'`.
 Install the cuRobo project fork and Isaac Sim through their documented setup;
 Mission does not install Isaac Sim automatically. The cuRobo development version
 is derived from the project fork's Git history and may require a local build.
@@ -148,7 +148,10 @@ subsequent path validation and task acceptance remain unchanged.
 
 The [fixed-model numerical API](docs/interfaces/fixed-model.md) supports named
 single/dual EE goals, full-coordinate joint holds and speed updates on one solver
-instance. Task authoring and profile assets retain their existing contract.
+instance. Native `move` Actions also accept simultaneous `targets` for multiple
+tools; see [the Action contract](docs/reference/actions.md#simultaneous-end-effector-targets)
+and [dual-EE example](examples/blueprint/dual-ee-move.yaml). Profile assets retain
+their existing contract; independent payloads in both hands remain unsupported.
 
 See [robot configuration assets](docs/reference/robot-configuration.md) for three-layer inputs and the shared cuRobo lifecycle.
 

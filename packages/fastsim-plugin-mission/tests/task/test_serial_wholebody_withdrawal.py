@@ -240,6 +240,8 @@ def timed_wholebody(policy, observed, robot, *, phase="withdraw"):
     policy.withdrawal_strategy = "whole_body"
     policy.wholebody_withdrawal_certified = True
     policy.carrier_positions.clear()
+    policy._carrier_measured_positions.clear()
+    assert not policy.carrier_positions and not policy._carrier_measured_positions
     policy.primary_cleared = True
     robot.update(robot.configuration(observed.positions))
     policy.waiting_world = observed.world_from_model*robot.pose(policy.push.frame)

@@ -342,3 +342,72 @@ def test_curobo_fixed_dual_ee_model_reuses_all_native_solvers(dual):
         assert planner.kinematics.get_joint_limits().position.tolist() == defaults.tolist()
     finally:
         backend.close()
+
+
+@pytest.mark.skipif(not os.environ.get("FASTSIM_TEST_FIXED_MODEL_NATIVE"), reason="requires native cuRobo and CUDA")
+def test_curobo_dual_ee_shared_base_moves_once_and_rejects_conflicting_goals(dual):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend, CuroboConfig
+
+    names = ("base", "left", "right")
+    tools = ("left_ee", "right_ee")
+    model = {
+        "urdf_path": str(dual), "base_link": "world", "tool_frames": list(tools),
+        "collision_link_names": list(tools),
+        "collision_spheres": {
+            frame: [{"center": [0, 0, 0], "radius": 0.04}] for frame in tools
+        },
+        "self_collision_ignore": {}, "self_collision_buffer": {},
+        "cspace": {
+            "joint_names": list(names), "retract_config": [0, 0, 0],
+            "null_space_weight": [1, 1, 1], "cspace_distance_weight": [1, 1, 1],
+            "max_acceleration": [1, 1, 1], "max_jerk": [4, 4, 4],
+        },
+    }
+    backend = CuroboBackend.from_model(CuroboConfig(
+        {"robot_cfg": {"kinematics": model}}, joint_velocity_limits=dict.fromkeys(names, 0.3),
+        use_cuda_graph=True, max_goalset=1, motion_plan_max_attempts=1,
+        collision_cache={"obb": 8, "mesh": 8},
+    ))
+    options = MotionPlanOptions(max_attempts=1, timeout_s=20.0)
+    state = JointState("dual", FrameId.world(), names, (0.1, 0.0, 0.0))
+    goal = EndEffectorGoal({"left_ee": pose(0.13, 1), "right_ee": pose(0.13, -1)})
+    try:
+        backend.prepare()
+        backend.configure_motion(MotionConfiguration(
+            held_positions={"left": 0.0, "right": 0.0}, velocity_limits=dict.fromkeys(names, 0.1),
+        ))
+        ik = backend.solve_ik(IkRequest((goal,), state))
+        assert ik.status is PlanStatus.SUCCESS, ik
+        assert ik.solution.joint_names == names
+        assert ik.solution.position[0] == pytest.approx(0.13, abs=1e-3)
+        np.testing.assert_allclose(ik.solution.position[1:], (0.0, 0.0), atol=1e-6, rtol=0)
+        ik_fk = backend.solve_fk(FkRequest(replace(state, position=ik.solution.position), tools))
+        for ee, target in goal.poses.items():
+            np.testing.assert_allclose(ik_fk.link_poses[ee].position, target.position, atol=1e-3, rtol=0)
+
+        planned = backend.plan_to_pose(PosePlanRequest(state, (goal,), options))
+        assert planned.status is PlanStatus.SUCCESS, planned
+        assert planned.trajectory is not None and planned.trajectory.joint_names == names
+        positions = np.asarray(planned.trajectory.position)
+        assert positions[0, 0] == pytest.approx(0.1, abs=1e-6)
+        assert positions[-1, 0] == pytest.approx(0.13, abs=1e-3)
+        assert positions[-1, 0] - positions[0, 0] > 0.02
+        np.testing.assert_allclose(positions[:, 1:], 0.0, atol=1e-6, rtol=0)
+        planned_fk = backend.solve_fk(FkRequest(
+            replace(state, position=planned.trajectory.position[-1]), tools,
+        ))
+        for ee, target in goal.poses.items():
+            np.testing.assert_allclose(planned_fk.link_poses[ee].position, target.position, atol=1e-3, rtol=0)
+
+        conflicting = EndEffectorGoal({"left_ee": pose(0.13, 1), "right_ee": pose(0.2, -1)})
+        rejected_ik = backend.solve_ik(IkRequest((conflicting,), state))
+        assert rejected_ik.status is PlanStatus.INFEASIBLE, rejected_ik
+        assert rejected_ik.solution is None
+        rejected_plan = backend.plan_to_pose(PosePlanRequest(state, (conflicting,), options))
+        assert rejected_plan.status is PlanStatus.INFEASIBLE, rejected_plan
+        assert rejected_plan.trajectory is None
+    finally:
+        backend.close()

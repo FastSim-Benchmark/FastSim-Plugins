@@ -226,16 +226,27 @@ def test_shortest_continuous_arc_crossing_pi_is_kept_when_its_winding_is_unchang
 def test_final_complete_revalidation_failure_cannot_publish_a_simplified_prefix(factory, monkeypatch):
     _, planner = setup(factory, monkeypatch)
     original = cartesian._checked_path
+    original_simplify = cartesian._simplify_path
     calls = []
+    simplifier_finished = False
+
+    def simplifying(*args):
+        nonlocal simplifier_finished
+        result = original_simplify(*args)
+        simplifier_finished = True
+        return result
 
     def checking(*args):
         result = original(*args)
-        calls.append(len(args[1]))
-        return ("final_future_park", result[1]) if len(calls) == 3 else result
+        calls.append((len(args[1]), simplifier_finished, result[0]))
+        return ("final_future_park", result[1]) if simplifier_finished else result
 
+    monkeypatch.setattr(cartesian, "_simplify_path", simplifying)
     monkeypatch.setattr(cartesian, "_checked_path", checking)
     result = checked(planner, ({"tool_a": pose(.03)},))
-    assert len(calls) == 3 and calls[0] > calls[1] == calls[2] == 2
+    assert calls[0][0] > calls[-1][0] == 2
+    assert all(not finished and reason is None for _, finished, reason in calls[:-1])
+    assert calls[-1][1] and calls[-1][2] is None
     assert not result.success and result.status == "final_future_park" and not result.configurations
     np.testing.assert_array_equal(planner.robot.pose("tool_a").translation, np.zeros(3))
 

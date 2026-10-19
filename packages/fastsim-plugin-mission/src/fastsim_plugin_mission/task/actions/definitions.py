@@ -15,6 +15,7 @@ from fastsim_plugin_mission.task.motions.models import (
     JointMotion,
     MotionConfig,
     MotionKind,
+    MultiPoseMotion,
     PoseMotion,
     RevoluteDoorMotion,
 )
@@ -86,6 +87,9 @@ class ActionDefinition:
                 f"{path}.type",
                 f"definition {self.type.value!r} cannot validate {action.type.value!r}",
             )
+        if (any(isinstance(motion, MultiPoseMotion) for motion in action.motion_list)
+                and _withdrawal_suffix(action.motion_list, path)):
+            raise ConfigurationError(path, "MultiPoseMotion does not support Action withdrawal")
         if action.type is not ActionType.CUSTOM:
             self._validate_recipe(action, path)
         self._validate_pose_bindings(action, path)
@@ -299,7 +303,8 @@ class ActionDefinition:
         step: RecipeStep,
         motion_path: str,
     ) -> None:
-        if isinstance(motion, RevoluteDoorMotion) and step.name == "move" and step.motion_kind is MotionKind.POSE:
+        if (isinstance(motion, (RevoluteDoorMotion, MultiPoseMotion))
+                and step.name == "move" and step.motion_kind is MotionKind.POSE):
             return
         if motion.kind is not step.motion_kind:
             raise ConfigurationError(

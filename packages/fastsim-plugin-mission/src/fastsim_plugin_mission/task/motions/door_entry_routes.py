@@ -162,6 +162,24 @@ def route_clear(
     robot self-collision, or future motion of the scene. No spatial center filter
     is used, so a distant obstacle origin cannot hide a nearby part of its mesh.
     """
+    return _route_clear_failure(robot, hand_frame, hand_geometry, route, obstacles, clearance) is None
+
+
+def _route_clear_failure(
+    robot: Any,
+    hand_frame: str,
+    hand_geometry: Any,
+    route: Any,
+    obstacles: Any,
+    clearance: float,
+) -> dict[str, Any] | None:
+    """Return the first rejection from the same certificate, without rechecking.
+
+    Indices are zero-based. The reported gap is distance minus clearance, and
+    the sample pose belongs to the collider rather than the hand frame. Values
+    are detached JSON primitives; a nonfinite numeric value is represented by
+    None. A missing rejection has exactly the meaning of route_clear's True.
+    """
     import numpy as np
 
     if not np.isfinite(clearance) or clearance <= 0:
@@ -175,41 +193,102 @@ def route_clear(
             raise ValueError("entry route poses must be finite")
         if not np.allclose(target.rotation, measured.rotation, rtol=0., atol=1e-10):
             raise ValueError("entry route clearance supports fixed-orientation translations only")
-    pairs: list[tuple[Any, Any, Any]] = []
+    pairs: list[tuple[Any, Any, Any, Any, Any]] = []
     for geometry in hand_geometry:
         frame = robot.model.frames[geometry.parentFrame].name
         pose = robot.data.oMi[geometry.parentJoint] * geometry.placement
-        pairs.extend((geometry.geometry, pose, obstacle) for obstacle in obstacles
+        pairs.extend((geometry.geometry, pose, obstacle, frame, geometry) for obstacle in obstacles
                      if frame not in obstacle.allowed_frames)
     previous = measured.translation
-    for target in route or (measured,):
+    for segment_index, target in enumerate(route or (measured,)):
         displacement = target.translation - previous
-        for shape, pose, obstacle in pairs:
+        for shape, pose, obstacle, frame, geometry in pairs:
             start = pose.copy()
             start.translation += previous - measured.translation
-            if not _translation_clear(shape, start, obstacle, displacement, clearance):
-                return False
+            failure = _translation_failure(shape, start, obstacle, displacement, clearance)
+            if failure is not None:
+                failure.update(
+                    hand_frame=hand_frame,
+                    geometry_frame=frame if isinstance(frame, str) else None,
+                    geometry_name=_available_name(geometry),
+                    obstacle_name=_available_name(obstacle),
+                    segment_index=segment_index,
+                    segment_endpoint=_pose_primitives(target),
+                )
+                return failure
         previous = target.translation
-    return True
+    return None
 
 
 def _translation_clear(shape: Any, pose: Any, obstacle: Any, displacement: Any, clearance: float) -> bool:
+    return _translation_failure(shape, pose, obstacle, displacement, clearance) is None
+
+
+def _translation_failure(
+    shape: Any, pose: Any, obstacle: Any, displacement: Any, clearance: float,
+) -> dict[str, Any] | None:
     import numpy as np
     from fastsim_wholebody_qp.model import distance
 
     length = float(np.linalg.norm(displacement))
     direction = displacement / length if length > 1e-12 else np.zeros(3)
     travelled = 0.
-    for _ in range(256):
+    for sample_index in range(256):
         candidate = pose.copy()
         candidate.translation += direction * travelled
-        gap = distance(shape, candidate, obstacle.shape, obstacle.pose)[0] - clearance
-        if not np.isfinite(gap) or gap < 0:
-            return False
+        measured_distance = distance(shape, candidate, obstacle.shape, obstacle.pose)[0]
+        gap = measured_distance - clearance
+        finite = np.isfinite(gap)
+        if not finite or gap < 0:
+            return _translation_rejection(
+                "collision" if finite else "nonfinite", candidate, sample_index,
+                travelled, length, measured_distance, gap, clearance,
+            )
         remaining = length - travelled
         if remaining <= gap:
-            return True
+            return None
         if gap <= 1e-9:
-            return False
+            return _translation_rejection(
+                "no_progress", candidate, sample_index, travelled, length, measured_distance, gap, clearance,
+            )
+        sampled_travelled = travelled
         travelled += .9 * gap
-    return False
+    return _translation_rejection(
+        "budget", candidate, sample_index, sampled_travelled, length, measured_distance, gap, clearance,
+    )
+
+
+def _translation_rejection(
+    reason: str, candidate: Any, sample_index: int, travelled: float, length: float,
+    measured_distance: float, gap: float, clearance: float,
+) -> dict[str, Any]:
+    return {
+        "reason": reason,
+        "sample_index": sample_index,
+        "sample_count": sample_index + 1,
+        "travelled_m": _finite_number(travelled),
+        "length_m": _finite_number(length),
+        "distance_m": _finite_number(measured_distance),
+        "gap_m": _finite_number(gap),
+        "clearance_m": _finite_number(clearance),
+        "sample_pose": _pose_primitives(candidate),
+    }
+
+
+def _finite_number(value: Any) -> float | None:
+    import math
+
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _pose_primitives(pose: Any) -> dict[str, Any]:
+    return {
+        "rotation": [[_finite_number(value) for value in row] for row in pose.rotation],
+        "translation": [_finite_number(value) for value in pose.translation],
+    }
+
+
+def _available_name(value: Any) -> str | None:
+    name = getattr(value, "name", None)
+    return name if isinstance(name, str) else None

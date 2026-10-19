@@ -6,8 +6,11 @@ checks the full robot, and transfer executes its timed joint path with fresh che
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import product
+from types import MappingProxyType
 from typing import Any
 
 
@@ -32,6 +35,52 @@ class _EntryCommandCheckpoint:
     last_progress: float
     best_error: float
     deadline_s: float
+    full_reference_q: Any = None
+
+
+@dataclass(slots=True)
+class _NominalTransferGuardReceipt:
+    """One worker's successful nominal subcheck; never controller history."""
+
+    context: tuple[Any, ...] | None = None
+    checks: int = 0
+    reuses: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _GraspDriveWorld:
+    poses: tuple[tuple[float, ...], ...]
+    corners: tuple[tuple[float, ...], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _GraspDoorWorld:
+    geometry: tuple[tuple[Any, ...], ...]
+    poses: tuple[tuple[float, ...], ...]
+    corners: tuple[tuple[float, ...], ...]
+    hinge: tuple[float, ...]
+    axis: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _GraspDriveWindow:
+    started_s: float
+    last_s: float
+    samples: int
+    raw: _GraspDriveWorld
+    issued: _GraspDriveWorld
+    door: _GraspDoorWorld | None = None
+    first_angle: float | None = None
+    min_angle: float | None = None
+    max_angle: float | None = None
+    angular_room: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _EntryRouteObservation:
+    points_world: tuple[tuple[float, ...], ...]
+    rotations_world: tuple[tuple[float, ...], ...]
+    geometry: tuple[Any, ...]
 
 
 class SerialDoorHandoff:
@@ -77,16 +126,22 @@ class SerialDoorHandoff:
         self.frame_targets: dict[str, Any] = {}
         self.planner: Any = None
         self.transfer_factory: Any = None
+        self._entry_transfer_factory: Any = None
+        self._exit_transfer_factory: Any = None
         self.transfer_path: Any = None
         self.entry_transfer_path: Any = None
         self.transfer_command_q: Any = None
         self.transfer_reference_world: Any = None
         self.held_positions: dict[str, float] = {}
+        self._owned_joint_ids: tuple[str, ...] | None = None
+        self._owned_captured_hold_positions: Mapping[str, float] = MappingProxyType({})
+        self._owned_hold_canonicalizer: Callable[[Mapping[str, float]], dict[str, float]] | None = None
         # The ordinary branch holds the carrier until measured withdrawal.
         # A complete checked whole-body alternative can free authored axes
         # while preserving the waiting tool's physical world pose.
         self.carrier_joints = self._shared_ancestors()
         self.carrier_positions: dict[str, float] = {}
+        self._carrier_measured_positions: dict[str, float] = {}
         self.withdrawal_strategy = "carrier_held"
         self.wholebody_withdrawal_certified = False
         self._body_withdrawal_path: Any = None
@@ -101,6 +156,10 @@ class SerialDoorHandoff:
         self.certified_angle: float | None = None
         self.last_attempt_angle: float | None = None
         self.last_attempt_positions: Any = None
+        self._entry_route_observation: _EntryRouteObservation | None = None
+        self._last_entry_route_observation: _EntryRouteObservation | None = None
+        self.entry_route_retry_reason: str | None = None
+        self._entry_geometry_retry_active = False
         self.withdrawal: Any = None
         self._release_exit_failure: Any = None
         self._release_search_positions: Any = None
@@ -134,8 +193,34 @@ class SerialDoorHandoff:
         self._parking_window_samples = 0
         self._parking_last_observation_s: float | None = None
         self._entry_command_checkpoint: _EntryCommandCheckpoint | None = None
+        self._entry_full_reference_q: Any = None
+        self._entry_geometry_reference_mode = False
         self._entry_deferred_deadline_s: float | None = None
         self._entry_command_transactions = False
+        self._reference_window_configuration: Any = None
+        self._reference_window_preview: Any = None
+        self._reference_window_progress: Any = None
+        self._release_drive_preparation_enabled = False
+        self._grasp_drive_preparing = False
+        self._grasp_drive_release_transition = False
+        self.grasp_drive_ready = False
+        self.grasp_drive_bias_position_m: float | None = None
+        self.grasp_drive_bias_rotation_rad: float | None = None
+        self.grasp_drive_bias_geometry_m: float | None = None
+        self.grasp_drive_bias_observed_s: float | None = None
+        self.grasp_drive_ready_observed_s: float | None = None
+        self._grasp_drive_limit_recovery: tuple[tuple[str, float, float, float, float], ...] = ()
+        self._grasp_drive_limit_recovery_observed_s: float | None = None
+        self._grasp_drive_held_quiet_waiting = False
+        self._grasp_drive_pause_admission: Callable[[Any], bool] | None = None
+        self._release_observation_admission: Callable[[Any], bool] | None = None
+        self._release_observation_waiting = False
+        self._release_observation_limits: tuple[tuple[str, float, float, float, float], ...] = ()
+        self._carrier_capture_admission: Callable[[Any], bool] | None = None
+        self._grasp_drive_window: _GraspDriveWindow | None = None
+        self._grasp_drive_window_checkpoint: tuple[
+            float, _GraspDriveWindow | None, bool, float | None
+        ] | None = None
         self.push_start_angle: float | None = None
         self.primary_cleared = False
         self.release_positions: dict[str, float] = {}
@@ -208,15 +293,26 @@ class SerialDoorHandoff:
 
     def _transition(self, phase: str, time: float) -> None:
         self.phase, self.stage_started, self.last_progress = phase, time, time
+        self._grasp_drive_held_quiet_waiting = False
         self._entry_command_checkpoint = None
+        self._entry_full_reference_q = None
+        self._entry_geometry_reference_mode = False
         self._entry_deferred_deadline_s = None
         self._reset_parking()
+        if phase not in {"pull", "settle"}:
+            self._entry_geometry_retry_active = False
+        if phase in {"pull", "settle"}:
+            self._grasp_drive_window = None
+            self._grasp_drive_window_checkpoint = None
+            self.grasp_drive_ready = False
+            self.grasp_drive_ready_observed_s = None
         if phase != "release":
             self.release_clearance_opening = False
             self._release_route_proposal_pending = False
         self.best_error = float("inf")
         if phase in {"pull", "enter", "contact", "push", "finish"}:
             self.carrier_positions.clear()
+            self._carrier_measured_positions.clear()
 
     def _shared_ancestors(self) -> tuple[str, ...]:
         model = self.robot.model
@@ -232,8 +328,15 @@ class SerialDoorHandoff:
         common = ancestors(self.pull.frame) & ancestors(self.push.frame)
         return tuple(name for name in self.robot.independent if model.getJointId(name) in common)
 
+    def _carrier_observation_targets(self) -> dict[str, float]:
+        if self._release_drive_preparation_enabled:
+            if self.carrier_positions.keys() != self._carrier_measured_positions.keys():
+                raise RuntimeError("physical carrier hold lost its measured capture anchor")
+            return self._carrier_measured_positions
+        return self.carrier_positions
+
     def _check_carrier(self, state: Any) -> None:
-        for name, target in self.carrier_positions.items():
+        for name, target in self._carrier_observation_targets().items():
             joint = self.robot.model.joints[self.robot.model.getJointId(name)]
             error = float(state.positions[name]) - target
             if joint.nq == 2:
@@ -251,7 +354,73 @@ class SerialDoorHandoff:
             carrier = (self.phase in {"settle", "release", "withdraw"}
                        and not (self.phase == "withdraw" and self.wholebody_withdrawal_certified))
         names = (*self.held_positions, *(self.carrier_joints if carrier else ()))
-        return {name: state.positions[name] for name in names}
+        positions = self._owned_hold_positions(state.positions)
+        result = {name: positions[name] for name in names}
+        result.update({name: positions[name] for name in self._owned_captured_hold_positions})
+        return result
+
+    def _bind_owned_captured_holds(
+        self, *, owned_joint_ids: tuple[str, ...], captured_hold_positions: Mapping[str, float],
+        canonicalize_positions: Callable[[Mapping[str, float]], dict[str, float]] | None = None,
+    ) -> None:
+        """Latch the host-owned scalar holds once, before this policy starts."""
+        if self.started is not None or self._owned_joint_ids is not None:
+            raise RuntimeError("owned captured holds must be bound once before the serial Motion")
+        if (type(owned_joint_ids) is not tuple or not owned_joint_ids
+                or len(set(owned_joint_ids)) != len(owned_joint_ids)
+                or any(type(name) is not str or not name or name != name.strip() for name in owned_joint_ids)
+                or set(owned_joint_ids)-set(self.robot.independent)
+                or set(self.motion.free_joints)-set(owned_joint_ids)
+                or set(captured_hold_positions)-set(self.robot.independent)
+                or (canonicalize_positions is not None and not callable(canonicalize_positions))
+                or any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                       for value in captured_hold_positions.values())):
+            raise ValueError("owned captured holds require unique independent owned axes and finite capture values")
+        jaws = set(self.pull.open_joints) | set(self.push.open_joints)
+        selected: dict[str, float] = {}
+        for name in owned_joint_ids:
+            if name not in captured_hold_positions or name in jaws:
+                continue
+            joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+            if joint.nv != 1 or joint.nq not in (1, 2) or self.robot.model.effortLimit[joint.idx_v] == 0.:
+                continue
+            value = float(captured_hold_positions[name])
+            if joint.nq == 1:
+                low = float(self.robot.model.lowerPositionLimit[joint.idx_q])
+                high = float(self.robot.model.upperPositionLimit[joint.idx_q])
+                if not low-1e-10 <= value <= high+1e-10:
+                    raise ValueError(f"owned captured hold exceeds its model position bounds: {name}")
+            selected[name] = value
+        self._owned_joint_ids = owned_joint_ids
+        self._owned_captured_hold_positions = MappingProxyType(selected)
+        self._owned_hold_canonicalizer = canonicalize_positions
+
+    def _owned_hold_positions(self, positions: Mapping[str, float]) -> dict[str, float]:
+        """Canonicalize proposed geometry only; a raw/start input is never rewritten."""
+        if self._owned_captured_hold_positions and self._owned_hold_canonicalizer is not None:
+            return self._owned_hold_canonicalizer(dict(positions))
+        result = dict(positions)
+        result.update(self._owned_captured_hold_positions)
+        return result
+
+    def _owned_planning_start(self, state: Any, start_q: Any, obstacles: Any, held: Any,
+                              steady: Any, *, state_guard: Any = None) -> tuple[Any, str | None]:
+        """Admit a separate owned-hold proposal without relabeling the measured start."""
+        if not self._owned_captured_hold_positions:
+            return start_q, None
+        from .cartesian_frame_plan import validate_cartesian_path
+
+        raw_positions = state.positions if self._release_search_positions is None else self._release_search_positions
+        raw_q = self.robot.configuration(raw_positions)
+        try:
+            proposed = self.robot.configuration(self._owned_hold_positions(self.robot.positions(start_q)))
+            failure = validate_cartesian_path(
+                self.planner, (raw_q, proposed), obstacles, held,
+                steady_targets=steady, strict_tool_frames=self._strict_tool_frames(), state_guard=state_guard,
+            )
+            return proposed, failure
+        finally:
+            self.robot.update(start_q)
 
     def _moving_door(self, obstacles: Any) -> tuple[Any, ...]:
         names = tuple(self.swept_obstacle_names)
@@ -375,6 +544,8 @@ class SerialDoorHandoff:
         from .door_entry_routes import route_clear
         from .door_exit_routes import parked_tool_clear
 
+        q = self.robot.configuration(state.positions)
+        self.robot.update(q)
         angle = self.motion.door.target_angle_rad-state.measured_angle
         clearance = self.config.safe_distance+self.config.alignment_tolerance_m
         if self.withdrawal is not None:
@@ -394,16 +565,25 @@ class SerialDoorHandoff:
         if self._same_failed_release_search(state, obstacles):
             return None
         alternatives = self._exit_routes(state, panel, hinge, axis, obstacles)[:4]
-        q = self.robot.configuration(state.positions)
         held = {**self._transfer_holds(state), **{name: state.positions[name] for name in self.pull.open_joints}}
         planned = False
         try:
+            planning_q, failure = self._owned_planning_start(
+                state, q, obstacles, held, {self.push.frame: waiting},
+            )
+            if failure is not None:
+                self.plan_status = "release_exit_start_"+failure
+                return None
             for route in alternatives:
+                # Numerical rollouts restore their own admitted planning start,
+                # which can differ from this capture's translation-ray basis.
+                self.robot.update(q)
                 if not route_clear(self.robot, self.pull.frame, self.pull_body_geometry, route,
                                    obstacles, self.config.safe_distance):
                     continue
                 planned = True
-                plan = self.planner.plan(q, ({self.pull.frame: route[-1], self.push.frame: waiting},), obstacles, held)
+                plan = self.planner.plan(planning_q, ({self.pull.frame: route[-1], self.push.frame: waiting},),
+                                         obstacles, held)
                 self.plan_status = "release_exit_"+plan.status
                 if plan.success:
                     self._release_exit_failure = None
@@ -450,18 +630,33 @@ class SerialDoorHandoff:
             self.waypoints = [{frame: change*pose for frame, pose in goals.items()} for goals in self.waypoints]
         self.reference_world = world_from_model.copy()
 
-    def _time_plan(self, plan: Any) -> Any:
+    def _time_plan(self, plan: Any, *, purpose: str = "transfer") -> Any:
         if not plan.success:
             raise RuntimeError("a rejected transfer prefix cannot be timed for execution")
+        if purpose not in {"transfer", "body_entry", "body_exit"}:
+            raise ValueError("unknown serial transfer timing purpose")
+        if purpose == "body_entry" and self._entry_transfer_factory is not None:
+            return self._entry_transfer_factory(plan)
+        if purpose == "body_exit" and self._exit_transfer_factory is not None:
+            return self._exit_transfer_factory(plan)
         if self.transfer_factory is None:
             raise RuntimeError("serial handoff requires a timed transfer factory")
         return self.transfer_factory(plan)
+
+    @staticmethod
+    def _certificate_steps(path: Any) -> int:
+        from .timed_joint_path import TimedJointPath
+
+        return path._certificate_motion_steps if isinstance(path, TimedJointPath) else path.sample_count
 
     def _body_holds(self, positions: Any) -> dict[str, float]:
         # Only the author's explicitly free coordinates may enter this branch.
         # Configured locks and physical inactive closure coordinates stay held.
         free = set(self.motion.free_joints)-set(self.config.held_joints)-set(self.held_positions)
-        return {name: positions[name] for name in self.robot.independent if name not in free}
+        canonical = self._owned_hold_positions(positions)
+        result = {name: canonical[name] for name in self.robot.independent if name not in free}
+        result.update({name: canonical[name] for name in self._owned_captured_hold_positions})
+        return result
 
     def _strict_tool_frames(self) -> tuple[str, ...]:
         return tuple(sorted({self.robot.model.frames[item.parentFrame].name
@@ -522,21 +717,8 @@ class SerialDoorHandoff:
         if failure is not None:
             raise RuntimeError(failure)
 
-    def _transfer_command_failure(self, state: Any, start_q: Any, end_q: Any,
-                                  hinge: Any, axis: Any, obstacles: Any, *,
-                                  reference_q: Any = None, previous_command_q: Any = None) -> str | None:
-        """Check nominal holds, absolute geometry and new drive displacement.
-
-        Existing drive preload is not the measured tool pose. Its change is
-        budgeted relative to the previous issued target and this raw capture;
-        measured and nominal world holds retain their original tolerances.
-        This local setpoint budget does not predict physical servo response.
-        """
-        from .cartesian_frame_plan import validate_cartesian_path
+    def _transfer_parked_guard(self, state: Any, hinge: Any, axis: Any, obstacles: Any) -> Callable[[Any], str | None]:
         from .door_exit_routes import parked_tool_clear
-
-        if not self.wholebody_withdrawal_certified or self.phase not in {"withdraw", "enter"}:
-            return None
 
         def parked(q: Any) -> str | None:
             self.robot.update(q)
@@ -547,10 +729,46 @@ class SerialDoorHandoff:
                 support_direction=self.withdrawal,
             ) else "parked_tool_path_uncertified"
 
+        return parked
+
+    def _transfer_nominal_failure(self, start_q: Any, reference_q: Any, obstacles: Any,
+                                  held: Any, steady: Any, frames: Any, guard: Any, *,
+                                  _segment_check: Any = None) -> str | None:
+        from .cartesian_frame_plan import _validate_cartesian_path, validate_cartesian_path
+
+        options = {} if _segment_check is None else {"_segment_check": _segment_check}
+        validate = validate_cartesian_path if _segment_check is None else _validate_cartesian_path
+
+        return validate(
+            self.planner, (start_q, reference_q), obstacles, held, steady_targets=steady,
+            strict_tool_frames=frames, state_guard=guard, **options,
+        )
+
+    def _transfer_command_failure(self, state: Any, start_q: Any, end_q: Any,
+                                  hinge: Any, axis: Any, obstacles: Any, *,
+                                  reference_q: Any = None, previous_command_q: Any = None,
+                                  _nominal_receipt: _NominalTransferGuardReceipt | None = None,
+                                  _nominal_context: Callable[[], tuple[Any, ...] | None] | None = None,
+                                  _segment_check: Any = None, _drive_step_start_q: Any = None) -> str | None:
+        """Check nominal holds, absolute geometry and new drive displacement.
+
+        Existing drive preload is not the measured tool pose. Its change is
+        budgeted relative to the previous issued target and this raw capture;
+        measured and nominal world holds retain their original tolerances.
+        This local setpoint budget does not predict physical servo response.
+        """
+        from .cartesian_frame_plan import _validate_cartesian_path, validate_cartesian_path
+
+        options = {} if _segment_check is None else {"_segment_check": _segment_check}
+        validate = validate_cartesian_path if _segment_check is None else _validate_cartesian_path
+        if not self.wholebody_withdrawal_certified or self.phase not in {"withdraw", "enter"}:
+            return None
+
         held = self._body_holds(self.robot.positions(start_q))
         steady = self._steady_transfer_targets(state)
         frames = self._strict_tool_frames()
-        guard = parked if self.phase == "enter" or self.retreat_complete or self._parking_pending else None
+        guard = (self._transfer_parked_guard(state, hinge, axis, obstacles)
+                 if self.phase == "enter" or self.retreat_complete or self._parking_pending else None)
         try:
             if (reference_q is None) != (previous_command_q is None):
                 raise ValueError("serial transfer requires both nominal and previous drive references")
@@ -566,10 +784,23 @@ class SerialDoorHandoff:
 
                 reference = synchronized(reference_q)
                 previous = synchronized(previous_command_q)
-                failure = validate_cartesian_path(
-                    self.planner, (start_q, reference), obstacles, held, steady_targets=steady,
-                    strict_tool_frames=frames, state_guard=guard,
-                )
+                cached = None if _nominal_receipt is None else _nominal_receipt.context
+                if _nominal_receipt is not None:
+                    _nominal_receipt.context = None
+                context = None if _nominal_context is None else _nominal_context()
+                if (_nominal_receipt is not None and context is not None
+                        and cached == context):
+                    failure = None
+                    _nominal_receipt.context = context
+                    _nominal_receipt.reuses += 1
+                else:
+                    if _nominal_receipt is not None:
+                        _nominal_receipt.checks += 1
+                    failure = self._transfer_nominal_failure(start_q, reference, obstacles, held, steady, frames, guard,
+                                                             **options)
+                    if (failure is None and _nominal_receipt is not None and context is not None
+                            and _nominal_context is not None and context == _nominal_context()):
+                        _nominal_receipt.context = context
                 if failure is not None:
                     return f"serial whole-body transfer reference rejected: {failure}"
                 self.robot.update(start_q)
@@ -577,15 +808,16 @@ class SerialDoorHandoff:
                 self.robot.update(previous)
                 drive_targets = {frame: self.robot.pose(frame)*measured[frame].inverse()*target
                                  for frame, target in steady.items()}
-                failure = validate_cartesian_path(
+                failure = validate(
                     self.planner, (previous, end_q), obstacles, held, steady_targets=drive_targets,
-                    strict_tool_frames=frames, state_guard=guard,
+                    strict_tool_frames=frames, state_guard=guard, **options,
                 )
                 if failure is not None:
                     return f"serial whole-body transfer command rejected: {failure} (previous drive segment)"
-            failure = validate_cartesian_path(
+            failure = validate(
                 self.planner, (start_q, end_q), obstacles, held,
-                steady_targets=steady if reference_q is None else {}, strict_tool_frames=frames, state_guard=guard,
+                steady_targets=steady if reference_q is None else {}, strict_tool_frames=frames,
+                state_guard=guard, **options,
             )
             if failure is not None:
                 return f"serial whole-body transfer command rejected: {failure} (raw absolute segment)"
@@ -619,6 +851,15 @@ class SerialDoorHandoff:
                     if (not admitted or (np.any(outside)
                                          and not np.any(outside & (after < before-roundoff)))):
                         return "serial whole-body transfer command rejected: entry_steady_drive_reserve"
+                    # Bound only the new setpoint's complete model endpoint
+                    # displacement, preserving existing preload and the full
+                    # nominal reference. This does not bound servo dynamics.
+                    step_start = previous if _drive_step_start_q is None else _drive_step_start_q
+                    step = float(self.planner.geometry_deviation(step_start, end_q))
+                    if not math.isfinite(step) or step < 0.:
+                        return "serial whole-body transfer command rejected: invalid_entry_drive_geometry_step"
+                    if step > self.config.alignment_tolerance_m:
+                        return "serial whole-body transfer command rejected: entry_drive_geometry_step"
             if self.phase == "withdraw" and not self.retreat_complete and reference_q is not None:
                 import numpy as np
                 import pinocchio as pin
@@ -638,6 +879,70 @@ class SerialDoorHandoff:
         finally:
             self.robot.update(start_q)
 
+    def _reference_window_failure(self, state: Any, raw_q: Any, samples: Any, hinge: Any, axis: Any,
+                                  obstacles: Any, *, reference_q: Any, previous_command_q: Any,
+                                  velocity_limits: Any, _segment_check: Any = None,
+                                  _nominal_receipt: _NominalTransferGuardReceipt | None = None,
+                                  _nominal_context: Callable[[Any], tuple[Any, ...] | None] | None = None,
+                                  ) -> str | None:
+        """Certify every physical frame, retaining the original C0/C1 anchors.
+
+        Only the issued geometric increment is adjacent-frame bounded. Nominal,
+        measured absolute geometry and servo-equivalent holds still use this
+        real capture and its actual previously applied command throughout.
+        """
+        import numpy as np
+        import pinocchio as pin
+
+        if (self._reference_window_configuration is None or not self.wholebody_withdrawal_certified
+                or self.phase not in {"withdraw", "enter"} or self.carrier_positions):
+            raise RuntimeError("reference windows require certified carrier-free body transfer")
+        if len(samples) < 2 or samples[0][0] != 0. or not np.array_equal(samples[0][1], previous_command_q):
+            raise ValueError("reference window must start at the true applied command")
+        held = self._body_holds(self.robot.positions(raw_q))
+        previous_time, previous_frame = samples[0]
+        try:
+            for index, (time_s, q) in enumerate(samples):
+                tracking = pin.difference(self.robot.model, raw_q, q)
+                for name in held:
+                    joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+                    tracking[joint.idx_v:joint.idx_v+joint.nv] = 0.
+                if (not np.isfinite(tracking).all()
+                        or np.max(np.abs(tracking), initial=0.) > self.config.max_tracking_error_si):
+                    return "serial reference window tracking bound"
+                if index:
+                    interval = time_s-previous_time
+                    if not math.isfinite(interval) or interval <= 0.:
+                        raise ValueError("reference window frame times must strictly increase")
+                    delta = pin.difference(self.robot.model, previous_frame, q)
+                    for name in self.robot.independent:
+                        joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+                        if name not in held and abs(float(delta[joint.idx_v])) > velocity_limits[name]*interval:
+                            return "serial reference window physical velocity bound"
+                    step = float(self.planner.geometry_deviation(previous_frame, q))
+                    if not math.isfinite(step) or step < 0.:
+                        return "serial reference window invalid geometry step"
+                    if step > self.config.alignment_tolerance_m:
+                        return "serial reference window physical geometry step"
+                    failure = (self.planner.validate_segment if _segment_check is None else _segment_check)(
+                        previous_frame, q, obstacles, held, measured_start=False,
+                    )
+                    if failure is not None:
+                        return f"serial reference window chord rejected: {failure}"
+                failure = self._transfer_command_failure(
+                    state, raw_q, q, hinge, axis, obstacles, reference_q=reference_q,
+                    previous_command_q=previous_command_q, _drive_step_start_q=previous_frame,
+                    _nominal_receipt=_nominal_receipt,
+                    _nominal_context=(None if _nominal_context is None else partial(_nominal_context, q)),
+                    **({} if _segment_check is None else {"_segment_check": _segment_check}),
+                )
+                if failure is not None:
+                    return failure
+                previous_time, previous_frame = time_s, q
+            return None
+        finally:
+            self.robot.update(raw_q)
+
     def _compound_attempt(self, stage: str, index: int, goals: Any, state: Any) -> dict[str, Any]:
         attempt = {
             "stage": stage, "candidate_index": index,
@@ -653,7 +958,7 @@ class SerialDoorHandoff:
 
     def _cartesian_plan(self, q: Any, goals: Any, obstacles: Any, held: Any, steady: Any,
                         *, state: Any = None, hinge: Any = None, axis: Any = None,
-                        attempt: dict[str, Any] | None = None) -> Any:
+                        attempt: dict[str, Any] | None = None, purpose: str = "transfer") -> Any:
         import numpy as np
         import pinocchio as pin
 
@@ -696,7 +1001,10 @@ class SerialDoorHandoff:
         if not plan.success:
             return None
         try:
-            timed = self._time_plan(plan)
+            timed = (self._time_plan(plan, purpose=purpose)
+                     if ((purpose == "body_entry" and self._entry_transfer_factory is not None)
+                         or (purpose == "body_exit" and self._exit_transfer_factory is not None))
+                     else self._time_plan(plan))
         except TrajectoryError as error:
             if error.code != "BUDGET_EXCEEDED":
                 raise
@@ -739,8 +1047,11 @@ class SerialDoorHandoff:
                 attempt["status"] = "timed_"+failure
             return None
         if attempt is not None:
+            from .timed_joint_path import TimedJointPath
+
             attempt.update(timed_sample_count=timed.sample_count,
-                           timed_duration_s=timed.sample_count*self.config.dt)
+                           timed_duration_s=(timed._reference_duration_s if isinstance(timed, TimedJointPath)
+                                             else timed.sample_count*self.config.dt))
         return plan, timed
 
     def _body_entry(self, state: Any, panel: Any, normal: Any, hinge: Any, axis: Any,
@@ -757,6 +1068,7 @@ class SerialDoorHandoff:
                 q, goals,
                 obstacles, held, {self.pull.frame: parked}, state=state, hinge=hinge, axis=axis,
                 attempt=self._compound_attempt("body_entry", index, goals, state),
+                purpose="body_entry",
             )
             if candidate is not None:
                 return candidate, route
@@ -837,6 +1149,12 @@ class SerialDoorHandoff:
         q = self.robot.configuration(raw)
         previous_withdrawal = self.withdrawal
         try:
+            planning_q, failure = self._owned_planning_start(
+                state, q, obstacles, held, {self.push.frame: waiting},
+            )
+            if failure is not None:
+                self.plan_status = "body_transfer_start_"+failure
+                return None
             self.robot.update(q)
             routes = self._exit_routes(state, panel, hinge, axis, obstacles)[:4] if exits is None else exits
             pending = [(index, route, False) for index, route in enumerate(routes)]
@@ -879,9 +1197,9 @@ class SerialDoorHandoff:
                     attempt["exit_refinement"] = refinement
                 numeric_runs += 1
                 candidate = self._cartesian_plan(
-                    q, goals,
+                    planning_q, goals,
                     obstacles, held, {self.push.frame: waiting},
-                    attempt=attempt,
+                    attempt=attempt, purpose="body_exit",
                 )
                 if candidate is None:
                     if (exits is None and not shortening and numeric_runs < 4
@@ -914,7 +1232,7 @@ class SerialDoorHandoff:
                 self.entry_transfer_path = entry_timed
                 self.entry_route = tuple(pose.copy() for pose in entry_route)
                 self.inside_path_clear = True
-                self.certified_motion_steps = timed.sample_count+entry_timed.sample_count
+                self.certified_motion_steps = self._certificate_steps(timed)+self._certificate_steps(entry_timed)
                 self.certified_release_steps = 0
                 self._release_compound_capture_time = state.timestamp
                 self._refresh_horizon()
@@ -924,6 +1242,492 @@ class SerialDoorHandoff:
             self._compound_exit_candidate = None
             self.withdrawal = previous_withdrawal
             self.robot.update(q)
+
+    def _enable_release_drive_preparation(self) -> None:
+        """Require an explicitly captured applied reference before releasing."""
+        self._release_drive_preparation_enabled = True
+
+    def _carrier_capture_positions(self, state: Any) -> dict[str, float] | None:
+        """Defer a new dynamic hold while its writable measured axis recovers."""
+        captured = (set(self.config.held_joints) | set(self.held_positions)
+                    | set(self._owned_captured_hold_positions))
+        positions = {name: state.positions[name] for name in self.carrier_joints if name not in captured}
+        writable = (set(self.motion.free_joints)-set(self._body_holds(state.positions))
+                    -set(self.carrier_positions)-set(self.pull.open_joints)-set(self.push.open_joints))
+        deferred = False
+        for name, value in positions.items():
+            joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+            if joint.nq != 1:
+                continue
+            low = float(self.robot.model.lowerPositionLimit[joint.idx_q])
+            high = float(self.robot.model.upperPositionLimit[joint.idx_q])
+            if low-1e-10 <= value <= high+1e-10:
+                continue
+            measured = self._release_search_positions[name]
+            tolerance = (self.config.alignment_tolerance_m if joint.shortname().startswith("JointModelP")
+                         else self.config.alignment_tolerance_rad)
+            if (name not in writable or self.robot.model.effortLimit[joint.idx_v] == 0.
+                    or not math.isfinite(value) or not math.isfinite(measured)
+                    or not low-tolerance-1e-10 <= value <= high+tolerance+1e-10
+                    or not low-tolerance-1e-10 <= measured <= high+tolerance+1e-10):
+                raise RuntimeError(
+                    f"serial carrier capture rejected: joint_limit:{name}:{value} outside [{low},{high}]",
+                )
+            deferred = True
+        if deferred:
+            self.plan_status = "carrier_capture_limit_recovery"
+            return None
+        admission = self._carrier_capture_admission
+        if admission is None or not admission(state):
+            self.plan_status = "carrier_capture_applied_reference_pending"
+            return None
+        if self._owned_joint_ids is None or not positions.keys() <= set(self._owned_joint_ids):
+            raise RuntimeError("serial carrier applied reference requires its SDK owned axes")
+        applied = {name: self._issued_positions[name] for name in positions}
+        for name, value in applied.items():
+            joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+            if not math.isfinite(value):
+                raise RuntimeError(f"serial carrier applied reference rejected: nonfinite:{name}")
+            if joint.nq != 1:
+                continue
+            low = float(self.robot.model.lowerPositionLimit[joint.idx_q])
+            high = float(self.robot.model.upperPositionLimit[joint.idx_q])
+            if not low-1e-10 <= value <= high+1e-10:
+                raise RuntimeError(
+                    f"serial carrier applied reference rejected: joint_limit:{name}:{value} outside [{low},{high}]",
+                )
+        return applied
+
+    def _door_angular_room(self, panel: Any, hinge: Any, axis: Any) -> float:
+        """Bound the displacement of the complete captured panel, not its contact point."""
+        from itertools import product
+
+        import numpy as np
+
+        panel.shape.computeLocalAABB()
+        lower, upper = np.asarray(panel.shape.aabb_local.min_), np.asarray(panel.shape.aabb_local.max_)
+        if (lower.shape != (3,) or upper.shape != (3,) or not np.isfinite((lower, upper)).all()
+                or np.any(lower > upper)):
+            raise ValueError("door angle admission requires finite ordered panel bounds")
+        radii = tuple(float(np.linalg.norm(np.cross(
+            axis, panel.pose.act(np.asarray(point))-hinge.translation)))
+            for point in product(*zip(lower, upper, strict=True)))
+        if not all(math.isfinite(value) for value in radii):
+            raise ValueError("door angle admission requires a finite panel radius")
+        radius = max(self.config.alignment_tolerance_m, *radii)
+        return float(min(self.config.alignment_tolerance_rad, self.config.alignment_tolerance_m/radius))
+
+    def _grasp_drive_failure(self, state: Any, raw_q: Any, reference_q: Any, command_q: Any,
+                             previous_q: Any, obstacles: Any) -> str | None:
+        """Validate a held-grasp correction without granting a new contact pair."""
+        import numpy as np
+        import pinocchio as pin
+        from fastsim_wholebody_qp.model import distance
+
+        from .cartesian_frame_plan import validate_cartesian_path
+
+        if self.hold is None or self.waiting_world is None:
+            raise RuntimeError("grasp drive preparation requires its original world holds")
+        names = set(self._body_holds(state.positions)) | set(self.carrier_positions)
+        reference_positions, command_positions = self.robot.positions(reference_q), self.robot.positions(command_q)
+        previous_positions = self.robot.positions(previous_q)
+        # Only uncommanded geometry follows the current capture. Controlled
+        # carrier and configured-held targets remain their original references.
+        inactive = names-set(self.motion.free_joints if self._owned_joint_ids is None else self._owned_joint_ids)
+        inactive.difference_update(self.carrier_positions)
+        previous_positions.update({name: command_positions[name] for name in inactive})
+        previous = self.robot.configuration(previous_positions)
+        held = {name: command_positions[name] for name in names}
+        steady = {self.pull.frame: self.hold,
+                  self.push.frame: state.world_from_model.inverse()*self.waiting_world}
+        handle, = [item for item in obstacles if item.name == self.motion.contact.geometry]
+
+        def contact_floor(q: Any) -> str | None:
+            self.robot.update(q)
+            for geometry in self.pull_body_geometry:
+                frame = self.robot.model.frames[geometry.parentFrame].name
+                if frame not in self.pull.contact_frames or frame not in handle.allowed_frames:
+                    continue
+                pose = self.robot.data.oMi[geometry.parentJoint]*geometry.placement
+                gap = float(distance(geometry.geometry, pose, handle.shape, handle.pose)[0])
+                if not math.isfinite(gap) or gap < -self.config.alignment_tolerance_m:
+                    return f"grasp_drive_contact_floor:{frame}"
+            return None
+
+        try:
+            for q, label in ((previous, "previous"), (command_q, "candidate")):
+                tracking = pin.difference(self.robot.model, raw_q, q)
+                active = [tracking[self.robot.model.joints[self.robot.model.getJointId(name)].idx_v]
+                          for name in self.robot.independent if name not in names]
+                if (not np.isfinite(active).all()
+                        or max(map(abs, active), default=0.) > self.config.max_tracking_error_si):
+                    return f"grasp_drive_{label}_tracking"
+            nominal_held = {name: reference_positions[name] for name in names}
+            frames = tuple(self.planner.frames)
+            failure = validate_cartesian_path(
+                self.planner, (raw_q, reference_q), obstacles, nominal_held,
+                steady_targets=steady, strict_tool_frames=frames, state_guard=contact_floor,
+            )
+            if failure is not None:
+                return f"grasp_drive_nominal:{failure}"
+            self.robot.update(raw_q)
+            actual = {name: self.robot.pose(name).copy() for name in steady}
+            self.robot.update(previous)
+            drive = {name: self.robot.pose(name)*actual[name].inverse()*target for name, target in steady.items()}
+            for start, targets, label in ((previous, drive, "increment"), (raw_q, {}, "absolute")):
+                failure = validate_cartesian_path(
+                    self.planner, (start, command_q), obstacles, held,
+                    steady_targets=targets, strict_tool_frames=frames, state_guard=contact_floor,
+                )
+                if failure is not None:
+                    return f"grasp_drive_{label}:{failure}"
+            step = float(self.planner.geometry_deviation(previous, command_q))
+            if not math.isfinite(step) or step < 0. or step > self.config.alignment_tolerance_m:
+                return "grasp_drive_geometry_step"
+            if self._grasp_drive_release_transition and not self._grasp_drive_quarter(
+                self._grasp_drive_bias(previous, command_q),
+            ):
+                return "grasp_drive_transition_bias"
+            return None
+        finally:
+            self.robot.update(raw_q)
+
+    def _grasp_drive_bias(self, raw: Any, previous: Any) -> tuple[float, float, float]:
+        """Measure model offsets without changing readiness or applied authority."""
+        from itertools import product
+
+        import numpy as np
+        import pinocchio as pin
+
+        raw_data, issued_data = self.robot.model.createData(), self.robot.model.createData()
+        pin.framesForwardKinematics(self.robot.model, raw_data, raw)
+        pin.framesForwardKinematics(self.robot.model, issued_data, previous)
+        frame = self.robot.model.getFrameId(self.pull.frame)
+        actual, issued = raw_data.oMf[frame], issued_data.oMf[frame]
+        position = float(np.linalg.norm(actual.translation-issued.translation))
+        rotation = float(np.linalg.norm(pin.log3(actual.rotation.T@issued.rotation)))
+        geometry_error = 0.
+        for geometry in self.release.geometry:
+            geometry.geometry.computeLocalAABB()
+            lower, upper = np.asarray(geometry.geometry.aabb_local.min_), np.asarray(geometry.geometry.aabb_local.max_)
+            if (lower.shape != (3,) or upper.shape != (3,) or not np.isfinite((lower, upper)).all()
+                    or np.any(lower > upper)):
+                raise ValueError("grasp drive preparation requires finite ordered tool bounds")
+            corners = np.asarray(tuple(product(*zip(lower, upper, strict=True))))
+            poses = [data.oMi[geometry.parentJoint]*geometry.placement for data in (raw_data, issued_data)]
+            first, second = [corners@pose.rotation.T+pose.translation for pose in poses]
+            displacement = float(np.max(np.linalg.norm(first-second, axis=1)))
+            if not math.isfinite(displacement):
+                raise RuntimeError("grasp drive preparation received a nonfinite bias")
+            geometry_error = max(geometry_error, displacement)
+        values = position, rotation, geometry_error
+        if not all(math.isfinite(value) for value in values):
+            raise RuntimeError("grasp drive preparation received a nonfinite bias")
+        return values
+
+    def _grasp_drive_quarter(self, values: tuple[float, float, float]) -> bool:
+        return bool(values[0] <= .25*self.config.alignment_tolerance_m
+                and values[1] <= .25*self.config.alignment_tolerance_rad
+                and values[2] <= .25*self.config.alignment_tolerance_m)
+
+    def _grasp_drive_world(self, q: Any, root: Any) -> _GraspDriveWorld:
+        """Detach complete world observations; no mutable pose escapes this sample."""
+        import numpy as np
+        import pinocchio as pin
+
+        data = self.robot.model.createData()
+        pin.framesForwardKinematics(self.robot.model, data, q)
+        poses = tuple(tuple(float(value) for value in (
+            root*data.oMf[self.robot.model.getFrameId(frame)]
+        ).homogeneous.ravel()) for frame in (self.pull.frame, self.push.frame))
+        corners: list[tuple[float, ...]] = []
+        for geometry in self.release.geometry:
+            geometry.geometry.computeLocalAABB()
+            lower, upper = np.asarray(geometry.geometry.aabb_local.min_), np.asarray(geometry.geometry.aabb_local.max_)
+            if (lower.shape != (3,) or upper.shape != (3,) or not np.isfinite((lower, upper)).all()
+                    or np.any(lower > upper)):
+                raise ValueError("grasp drive preparation requires finite ordered tool bounds")
+            pose = root*data.oMi[geometry.parentJoint]*geometry.placement
+            corners.extend(tuple(float(value) for value in pose.act(np.asarray(point)))
+                           for point in product(*zip(lower, upper, strict=True)))
+        snapshot = _GraspDriveWorld(poses, tuple(corners))
+        if not all(math.isfinite(value) for row in (*snapshot.poses, *snapshot.corners) for value in row):
+            raise RuntimeError("grasp drive preparation received a nonfinite world observation")
+        return snapshot
+
+    def _grasp_drive_world_stable(self, first: _GraspDriveWorld, current: _GraspDriveWorld) -> bool:
+        import numpy as np
+        import pinocchio as pin
+
+        if len(first.corners) != len(current.corners):
+            return False
+        for a, b in zip(first.poses, current.poses, strict=True):
+            left, right = np.asarray(a).reshape(4, 4), np.asarray(b).reshape(4, 4)
+            if (np.linalg.norm(left[:3, 3]-right[:3, 3]) > .25*self.config.alignment_tolerance_m
+                    or np.linalg.norm(pin.log3(left[:3, :3].T@right[:3, :3]))
+                    > .25*self.config.alignment_tolerance_rad):
+                return False
+        return bool(all(np.linalg.norm(np.asarray(a)-b) <= .25*self.config.alignment_tolerance_m
+                        for a, b in zip(first.corners, current.corners, strict=True)))
+
+    def _observe_grasp_drive(self, state: Any, obstacles: Any) -> bool:
+        admission = self._grasp_drive_pause_admission
+        observed_window = (self.phase == "settle" and self._release_drive_preparation_enabled
+                           and admission is not None)
+        try:
+            if observed_window and admission is not None and not admission(state):
+                raise RuntimeError("held stability observation requires its admitted settling capture")
+            window = self._grasp_drive_window
+            if window is not None and (window.door is not None) != observed_window:
+                self._clear_observed_grasp_drive_window()
+            return self._observe_grasp_drive_sample(state, obstacles, observed_window=observed_window)
+        except BaseException:
+            if observed_window:
+                self._clear_observed_grasp_drive_window()
+            raise
+
+    def _clear_observed_grasp_drive_window(self) -> None:
+        self._grasp_drive_window = self._grasp_drive_window_checkpoint = None
+        self.grasp_drive_ready = False
+        self.grasp_drive_ready_observed_s = None
+        self.door_stationary = False
+        self.stationary_since = self.stationary_angle = None
+
+    def _grasp_door_world(self, state: Any, obstacles: Any) -> tuple[_GraspDoorWorld, float]:
+        """Detach the complete captured moving door in the physical world chart."""
+        from itertools import product
+
+        import numpy as np
+
+        geometry: list[tuple[Any, ...]] = []
+        poses: list[tuple[float, ...]] = []
+        corners: list[tuple[float, ...]] = []
+        for item in self._moving_door(obstacles):
+            item.shape.computeLocalAABB()
+            lower, upper = np.asarray(item.shape.aabb_local.min_), np.asarray(item.shape.aabb_local.max_)
+            if (lower.shape != (3,) or upper.shape != (3,) or not np.isfinite((lower, upper)).all()
+                    or np.any(lower > upper)):
+                raise ValueError("held stability requires finite ordered moving-door bounds")
+            # This describes observed geometry, not a collision PASS receipt.
+            geometry.append((item.name, type(item.shape), tuple(map(float, lower)), tuple(map(float, upper))))
+            pose = state.world_from_model*item.pose
+            poses.append(tuple(map(float, pose.homogeneous.ravel())))
+            corners.extend(tuple(map(float, pose.act(np.asarray(point))))
+                           for point in product(*zip(lower, upper, strict=True)))
+        hinge = tuple(map(float, state.hinge_pose.homogeneous.ravel()))
+        axis = tuple(map(float, state.hinge_axis))
+        if (len(axis) != 3 or not np.isclose(np.linalg.norm(axis), 1.)
+                or not all(math.isfinite(value) for row in (*poses, *corners, hinge, axis) for value in row)):
+            raise ValueError("held stability requires finite world door observations")
+        panel, = [item for item in obstacles if item.name == self.motion.handoff.push_geometry]
+        root = state.world_from_model
+        room = self._door_angular_room(panel, root.inverse()*state.hinge_pose, root.rotation.T@state.hinge_axis)
+        if not math.isfinite(state.measured_angle) or not math.isfinite(room) or room <= 0.:
+            raise ValueError("held stability requires a finite door angle and angular room")
+        return _GraspDoorWorld(tuple(geometry), tuple(poses), tuple(corners), hinge, axis), room
+
+    def _grasp_door_world_stable(self, first: _GraspDoorWorld, current: _GraspDoorWorld) -> bool:
+        return bool(first.geometry == current.geometry and first.hinge == current.hinge and first.axis == current.axis
+                    and self._grasp_drive_world_stable(
+                        _GraspDriveWorld(first.poses, first.corners), _GraspDriveWorld(current.poses, current.corners),
+                    ))
+
+    def _observe_grasp_drive_sample(self, state: Any, obstacles: Any, *, observed_window: bool) -> bool:
+        window = self._grasp_drive_window
+        if ((window is not None and state.timestamp <= window.last_s)
+                or (self._grasp_drive_limit_recovery_observed_s is not None
+                    and state.timestamp <= self._grasp_drive_limit_recovery_observed_s)):
+            raise ValueError("grasp drive preparation requires distinct fresh observations")
+        self._grasp_drive_window_checkpoint = (
+            state.timestamp, window, self.grasp_drive_ready, self.grasp_drive_ready_observed_s,
+        )
+        self.grasp_drive_ready = False
+        self.grasp_drive_ready_observed_s = None
+        self.grasp_drive_bias_position_m = None
+        self.grasp_drive_bias_rotation_rad = None
+        self.grasp_drive_bias_geometry_m = None
+        self.grasp_drive_bias_observed_s = None
+        self._grasp_drive_limit_recovery = ()
+        if self._issued_positions is None:
+            raise RuntimeError("physical grasp drive preparation requires its applied reference")
+        raw = self.robot.configuration(self._release_search_positions)
+        nominal = self.robot.configuration(state.positions)
+        previous = self.robot.configuration(self._issued_positions)
+        nominal_failure = (self.planner.joint_limit_status(nominal)
+                           if self.phase == "settle" and self._release_drive_preparation_enabled else None)
+        if (nominal_failure is not None and self.phase == "settle"
+                and self._release_drive_preparation_enabled):
+            previous_failure = self.planner.joint_limit_status(previous)
+            if previous_failure is not None:
+                raise RuntimeError(f"grasp drive previous command rejected: {previous_failure}")
+            writable = (set(self.motion.free_joints)-set(self._body_holds(state.positions))
+                        -set(self.carrier_positions)-set(self.pull.open_joints)-set(self.push.open_joints))
+            raw_positions = self.robot.positions(raw)
+            recovery: list[tuple[str, float, float, float, float]] = []
+            for name in self.robot.independent:
+                joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+                if joint.nq != 1:
+                    continue
+                low = float(self.robot.model.lowerPositionLimit[joint.idx_q])
+                high = float(self.robot.model.upperPositionLimit[joint.idx_q])
+                model_value = float(nominal[joint.idx_q])
+                if low-1e-10 <= model_value <= high+1e-10:
+                    continue
+                tolerance = (self.config.alignment_tolerance_m if joint.shortname().startswith("JointModelP")
+                             else self.config.alignment_tolerance_rad)
+                measured = raw_positions[name]
+                if (name not in writable or self.robot.model.effortLimit[joint.idx_v] == 0.
+                        or not math.isfinite(model_value) or not math.isfinite(measured)
+                        or not low-tolerance-1e-10 <= measured <= high+tolerance+1e-10
+                        or not low-tolerance-1e-10 <= model_value <= high+tolerance+1e-10):
+                    raise RuntimeError(
+                        f"serial grasp drive preparation rejected: grasp_drive_nominal:{nominal_failure}",
+                    )
+                recovery.append((name, measured, model_value, low, high))
+            if recovery:
+                # This is only a request for the normal QP path. It grants no
+                # command admission or release permission: its legal nominal
+                # and candidate must still pass every original three-path gate.
+                self._grasp_drive_limit_recovery = tuple(recovery)
+                self._grasp_drive_limit_recovery_observed_s = state.timestamp
+                self._grasp_drive_window = None
+                # A real unsafe observation invalidates the former readiness;
+                # a later command-free planning discard cannot restore it.
+                self._grasp_drive_window_checkpoint = None
+                if observed_window:
+                    self._clear_observed_grasp_drive_window()
+                return False
+        failure = self._grasp_drive_failure(state, raw, nominal, previous, previous, obstacles)
+        if failure is not None:
+            raise RuntimeError(f"serial grasp drive preparation rejected: {failure}")
+        values = self._grasp_drive_bias(raw, previous)
+        (self.grasp_drive_bias_position_m, self.grasp_drive_bias_rotation_rad,
+         self.grasp_drive_bias_geometry_m) = values
+        self.grasp_drive_bias_observed_s = state.timestamp
+        self.grasp_drive_ready_observed_s = state.timestamp
+        if not observed_window and (not self.door_stationary or not self.door_quiet):
+            self._grasp_drive_window = None
+            return False
+        raw_world = self._grasp_drive_world(raw, state.world_from_model)
+        issued_world = self._grasp_drive_world(previous, state.world_from_model)
+        door, room = self._grasp_door_world(state, obstacles) if observed_window else (None, None)
+        current_room = room
+        low = high = state.measured_angle
+        if observed_window and window is not None and window.door is not None:
+            assert room is not None
+            assert window.min_angle is not None and window.max_angle is not None and window.angular_room is not None
+            low, high = min(low, window.min_angle), max(high, window.max_angle)
+            room = min(room, window.angular_room)
+        stable = (window is not None and self._grasp_drive_world_stable(window.raw, raw_world)
+                  and self._grasp_drive_world_stable(window.issued, issued_world))
+        if observed_window:
+            assert door is not None and room is not None
+            stable = (stable and window is not None and window.door is not None
+                      and self._grasp_door_world_stable(window.door, door)
+                      and high-low <= .25*room)
+        if not stable:
+            window = _GraspDriveWindow(
+                state.timestamp, state.timestamp, 1, raw_world, issued_world,
+                door, state.measured_angle if observed_window else None,
+                state.measured_angle if observed_window else None,
+                state.measured_angle if observed_window else None,
+                current_room,
+            )
+        else:
+            assert window is not None
+            window = replace(window, last_s=state.timestamp, samples=window.samples+1,
+                             min_angle=low if observed_window else None, max_angle=high if observed_window else None,
+                             angular_room=room)
+        self._grasp_drive_window = window
+        qualified = window.samples >= 3 and window.last_s-window.started_s >= max(.2, 2*self.config.dt)
+        self.grasp_drive_ready = bool(qualified and (not observed_window or self.door_quiet))
+        if observed_window:
+            self.door_stationary = self.grasp_drive_ready
+            self.stationary_since, self.stationary_angle = window.started_s, window.first_angle
+        return self.grasp_drive_ready
+
+    def _pause_held_grasp_quiet(self, state: Any) -> None:
+        """Keep an already checked applied hold while fresh readiness is rebuilt.
+
+        The caller has just passed every original grasp-drive guard at this
+        capture. This does not admit a released path or advance its controller.
+        """
+        if (self.phase != "settle" or not self._release_drive_preparation_enabled
+                or self._issued_positions is None or self._grasp_drive_limit_recovery
+                or self.last_progress is None or self._grasp_drive_pause_admission is None
+                or not self._grasp_drive_pause_admission(state)):
+            raise RuntimeError("held quiet waiting requires its admitted settling capture")
+        deadline = self.last_progress+max(5., 100*self.config.dt)
+        if state.timestamp > deadline:
+            raise RuntimeError("serial grasp drive preparation stalled")
+        self._grasp_drive_held_quiet_waiting = True
+        # The previous command-free numerical interval was credited once at
+        # _update entry. Raising bypasses the ordinary wrapper's flag refresh;
+        # this state-only capture must never inherit that planning credit.
+        self._previous_capture_planned = self._previous_capture_holding_plan = False
+        self._release_planning_capture = False
+        raise _SerialDoorQuietPause("settle", state.timestamp, deadline, None)
+
+    def _pause_release_observation(self, state: Any, obstacles: Any) -> None:
+        """Observe a small measured excursion under an already applied inward drive.
+
+        No new reference, path or certificate is admitted. The original current
+        geometry checks run again at each committed tick, within the unchanged
+        hard door-angle and mechanical progress budgets checked by the caller.
+        """
+        raw = self.robot.configuration(self._release_search_positions)
+        model = self.robot.configuration(state.positions)
+        if self.planner.joint_limit_status(raw) is None and self.planner.joint_limit_status(model) is None:
+            return
+        if self._issued_positions is None:
+            raise RuntimeError("release observation requires its applied body reference")
+        if (self.phase != "release" or not self._release_drive_preparation_enabled
+                or self.primary_cleared or self.release_unloading or self._release_reserve_pending
+                or self._release_observation_admission is None or not self._release_observation_admission(state)):
+            raise RuntimeError("release observation requires its admitted release capture")
+        previous = self.robot.configuration(self._issued_positions)
+        failure = self.planner.joint_limit_status(previous)
+        if failure is not None:
+            raise RuntimeError(f"release observation applied reference rejected: {failure}")
+        writable = (set(self.motion.free_joints)-set(self._body_holds(state.positions))
+                    -set(self.carrier_positions)-set(self.pull.open_joints)-set(self.push.open_joints))
+        actual = self.robot.positions(raw)
+        violations = []
+        for name in self.robot.independent:
+            joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+            if joint.nq != 1:
+                continue
+            low = float(self.robot.model.lowerPositionLimit[joint.idx_q])
+            high = float(self.robot.model.upperPositionLimit[joint.idx_q])
+            measured, numerical = actual[name], float(model[joint.idx_q])
+            if low-1e-10 <= measured <= high+1e-10 and low-1e-10 <= numerical <= high+1e-10:
+                continue
+            tolerance = (self.config.alignment_tolerance_m if joint.shortname().startswith("JointModelP")
+                         else self.config.alignment_tolerance_rad)
+            acknowledged = float(previous[joint.idx_q])
+            if (name not in writable or self._owned_joint_ids is None or name not in self._owned_joint_ids
+                    or joint.nv != 1 or self.robot.model.effortLimit[joint.idx_v] == 0.
+                    or not all(math.isfinite(value) for value in (low, high, measured, numerical, acknowledged))
+                    or not low-tolerance-1e-10 <= measured <= high+tolerance+1e-10
+                    or not low-tolerance-1e-10 <= numerical <= high+tolerance+1e-10
+                    or not low <= acknowledged <= high
+                    or not ((measured > high and acknowledged < measured)
+                            or (measured < low and acknowledged > measured))):
+                raise RuntimeError(f"release observation cannot retain its applied drive for {name}")
+            violations.append((name, measured, numerical, low, high))
+        if not violations:
+            raise RuntimeError("release observation requires finite active scalar excursions")
+        failure = self._grasp_drive_failure(state, raw, previous, previous, previous, obstacles)
+        if failure is not None:
+            raise RuntimeError(f"release observation applied hold rejected: {failure}")
+        deadline = self.release.progress_time+max(5., 100*self.config.dt)
+        if state.timestamp > deadline:
+            raise RuntimeError("serial handoff gradual release stalled")
+        self._release_observation_waiting = True
+        self._release_observation_limits = tuple(violations)
+        self._previous_capture_planned = self._previous_capture_holding_plan = False
+        self._release_planning_capture = False
+        raise _SerialDoorQuietPause("release", state.timestamp, deadline, None)
 
     def _issued_release_handle_ready(self, q: Any, obstacles: Any) -> bool:
         """Use the same issued endpoint reserve at preparation and jaw admission."""
@@ -1008,7 +1812,8 @@ class SerialDoorHandoff:
             raise RuntimeError("serial release local unloading requires its original quiet angle budget")
         panel, = [item for item in obstacles if item.name == self.motion.handoff.push_geometry]
         speed = float(np.linalg.norm(panel.angular_velocity))
-        if not math.isfinite(speed) or speed*max(.2, 2*self.config.dt) > angular_room:
+        if (not math.isfinite(speed)
+                or abs(state.measured_angle-self.certified_angle)+speed*max(.2, 2*self.config.dt) > angular_room):
             raise RuntimeError("serial release local unloading requires a quiet captured door")
         raw_positions = self._release_search_positions
         raw = replace(state, positions=raw_positions)
@@ -1094,6 +1899,43 @@ class SerialDoorHandoff:
         retreat = current.copy()
         retreat.translation += self.withdrawal
         return (retreat,)
+
+    def _release_angle_budget(self, state: Any, panel: Any) -> tuple[float, float]:
+        """Keep accumulated drift and the original short-window prediction additive."""
+        import numpy as np
+
+        used = math.inf if self.certified_angle is None else abs(state.measured_angle-self.certified_angle)
+        speed = float(np.linalg.norm(panel.angular_velocity))
+        if (not math.isfinite(used) or not math.isfinite(speed) or not math.isfinite(self.config.dt)
+                or self.config.dt <= 0.):
+            raise ValueError("serial release angle budget requires finite angle, speed and positive dt")
+        predicted = speed*max(.2, 2*self.config.dt)
+        if not math.isfinite(predicted):
+            raise ValueError("serial release angle prediction must be finite")
+        return used, predicted
+
+    def _renew_release_certificate(self, state: Any, panel: Any, normal: Any, hinge: Any,
+                                   axis: Any, direction: float, obstacles: Any) -> None:
+        """Build the original held-grasp compound proof, without authorizing a jaw."""
+        fields = ("certificate", "entry_transfer_path", "entry_route", "transfer_reference_world",
+                  "certified_angle", "inside_path_clear", "certified_motion_steps", "certified_release_steps",
+                  "withdrawal", "predicted_duration_s", "_release_compound_capture_time", "_body_withdrawal_path",
+                  "stationary_since", "stationary_angle", "door_stationary", "door_quiet")
+        previous = tuple(getattr(self, name) for name in fields)
+        committed = False
+        try:
+            if not self._plan_entry(state, panel, normal, hinge, axis, direction, self.hold, obstacles):
+                self._preflight_rejected = True
+                raise RuntimeError(f"serial release certificate renewal rejected: {self.plan_status}")
+            # A new geometric proof cannot inherit time spent near an old angle.
+            # The normal fresh-capture release window must establish itself again.
+            self._reset_stationary()
+            self.plan_status = "release_certificate_renewed"
+            committed = True
+        finally:
+            if not committed:
+                for name, value in zip(fields, previous, strict=True):
+                    setattr(self, name, value)
 
     def _observe_release_reserve(self, state: Any, obstacles: Any) -> None:
         """Observe current whole-tool gaps without advancing release history."""
@@ -1312,7 +2154,7 @@ class SerialDoorHandoff:
         self.stationary_since = self.stationary_angle = None
         self.door_stationary = self.door_quiet = False
 
-    def _stationary(self, state: Any, panel: Any, radius: float) -> None:
+    def _stationary(self, state: Any, panel: Any, radius: float, *, angular_room: float | None = None) -> None:
         import numpy as np
 
         window = max(.2, 2 * self.config.dt)
@@ -1321,7 +2163,8 @@ class SerialDoorHandoff:
         # a still-held door cannot certify its future unrestrained motion.
         horizon = (max(window, self.predicted_duration_s)
                    if self.phase in {"withdraw", "enter"} else window)
-        angular_room = min(self.config.alignment_tolerance_rad, self.config.alignment_tolerance_m / radius)
+        if angular_room is None:
+            angular_room = min(self.config.alignment_tolerance_rad, self.config.alignment_tolerance_m / radius)
         self.quiet_horizon_s = horizon
         self.quiet_speed_limit_rad_s = angular_room/horizon
         quiet = np.linalg.norm(panel.angular_velocity) * horizon <= angular_room
@@ -1361,7 +2204,8 @@ class SerialDoorHandoff:
         previous_positions = dict(self._issued_positions)
         # Uncommanded coordinates describe this capture's geometry. Authored
         # free axes retain their applied drive even when configured as held.
-        inactive = set(self._body_holds(state.positions))-set(self.motion.free_joints)
+        inactive = set(self._body_holds(state.positions))-set(
+            self.motion.free_joints if self._owned_joint_ids is None else self._owned_joint_ids)
         previous_positions.update({name: state.positions[name] for name in inactive})
         previous = self.robot.configuration(previous_positions)
         tracking = pin.difference(self.robot.model, raw_q, previous)
@@ -1416,11 +2260,74 @@ class SerialDoorHandoff:
         self.region_distance, self.contact_frame, tip, surface = min(eligible or contacts, key=lambda item: item[0])
         return tip, surface
 
+    def _observe_entry_route_inputs(self, state: Any, normal: Any, hinge: Any,
+                                    axis: Any, obstacles: Any) -> _EntryRouteObservation:
+        """Snapshot measured world geometry, never a proposed actuator target."""
+        import coal
+        import numpy as np
+
+        points: list[tuple[float, ...]] = []
+        rotations: list[tuple[float, ...]] = []
+        geometry: list[Any] = []
+        root = state.world_from_model
+        restore = self.robot.configuration(state.positions)
+        raw = state.positions if self._release_search_positions is None else self._release_search_positions
+
+        def pose_points(pose: Any, shape: Any = None) -> None:
+            points.append(tuple(float(value) for value in pose.translation))
+            rotations.append(tuple(float(value) for value in pose.rotation.ravel()))
+            if shape is not None:
+                shape.computeLocalAABB()
+                lower = np.asarray(shape.aabb_local.min_, dtype=float)
+                upper = np.asarray(shape.aabb_local.max_, dtype=float)
+                geometry.append((shape, lower.tobytes(), upper.tobytes()))
+                # Unbounded primitives retain their pose and exact bounds. No
+                # infinite corner is invented for their supported scene check.
+                if (not isinstance(shape, (coal.Plane, coal.Halfspace))
+                        and np.all(np.isfinite(lower)) and np.all(np.isfinite(upper))):
+                    for corner in product(*zip(lower, upper, strict=True)):
+                        points.append(tuple(float(value) for value in pose.act(np.asarray(corner))))
+
+        try:
+            self.robot.update(self.robot.configuration(raw))
+            pose_points(root*self.robot.pose(self.push.frame))
+            for item in self.push_body_geometry:
+                geometry.append((item.name, item.parentFrame, item.parentJoint))
+                pose_points(root*(self.robot.data.oMi[item.parentJoint]*item.placement), item.geometry)
+            for obstacle in obstacles:
+                geometry.append((obstacle.name, tuple(sorted(obstacle.allowed_frames))))
+                pose_points(root*obstacle.pose, obstacle.shape)
+            points.extend(tuple(float(value) for value in point) for point in (
+                root.act(hinge.translation), root.act(hinge.translation+axis),
+                root.act(hinge.translation+normal),
+            ))
+            if not np.all(np.isfinite(points)) or not np.all(np.isfinite(rotations)):
+                raise ValueError("entry route observation requires finite world geometry")
+            return _EntryRouteObservation(tuple(points), tuple(rotations), tuple(geometry))
+        finally:
+            self.robot.update(restore)
+
+    def _entry_route_inputs_changed(self, observed: _EntryRouteObservation) -> bool:
+        import numpy as np
+
+        previous = self._last_entry_route_observation
+        if previous is None or observed.geometry != previous.geometry:
+            return True
+        if (len(observed.points_world) != len(previous.points_world)
+                or len(observed.rotations_world) != len(previous.rotations_world)):
+            return True
+        return bool(
+            np.max(np.linalg.norm(np.asarray(observed.points_world)-previous.points_world, axis=1))
+            >= self.config.alignment_tolerance_m
+            or np.max(np.linalg.norm(np.asarray(observed.rotations_world)-previous.rotations_world, axis=1))
+            >= self.config.alignment_tolerance_rad
+        )
+
     def _clear_entry_routes(self, panel: Any, normal: Any, hinge: Any, axis: Any,
                             direction: float, obstacles: Any) -> Any:
         import numpy as np
 
-        from .door_entry_routes import entry_routes, route_clear
+        from .door_entry_routes import _route_clear_failure, entry_routes
 
         center = self.robot.pose(self.push.frame).translation
         footprint = 2*float(np.max(np.linalg.norm(self._points(self.push_body_geometry)-center, axis=1)))
@@ -1432,28 +2339,50 @@ class SerialDoorHandoff:
             if self.robot.model.frames[geometry.parentFrame].name in self.push.contact_frames
         )
         obstacles = tuple(obstacles)
+        self._last_entry_route_observation = self._entry_route_observation
 
-        def propose(margin: float) -> tuple[Any, Any]:
+        def propose(margin: float) -> tuple[Any, Any, Any]:
             routes = entry_routes(self.robot, self.push.frame, self.push_body_geometry, panel,
                                   self.region, normal, hinge, axis, direction, margin,
                                   contact_geometry=contact_geometry)
-            clear = tuple(route for route in routes if route_clear(
-                self.robot, self.push.frame, self.push_body_geometry, route, obstacles, self.config.safe_distance
-            ))
-            return routes, clear
+            clear: list[Any] = []
+            rejected: list[dict[str, Any]] = []
+            for index, route in enumerate(routes):
+                failure = _route_clear_failure(
+                    self.robot, self.push.frame, self.push_body_geometry, route, obstacles, self.config.safe_distance
+                )
+                if failure is None:
+                    clear.append(route)
+                elif len(rejected) < 20:
+                    # Fixed-orientation proposals need one observed collider
+                    # point, not two repeated SE3 matrices per rejection. These
+                    # are model-chart facts from this check, never world poses.
+                    row = {name: failure[name] for name in (
+                        "reason", "geometry_frame", "geometry_name", "obstacle_name",
+                        "segment_index", "sample_index", "sample_count", "travelled_m", "length_m",
+                        "distance_m", "gap_m", "clearance_m",
+                    )}
+                    row["candidate_index"] = index
+                    row["sample_position_model"] = list(failure["sample_pose"]["translation"])
+                    rejected.append(row)
+            return routes, tuple(clear), rejected
 
-        routes, clear = propose(primary)
+        routes, clear, rejected = propose(primary)
         self.entry_route_proposal = {
             "primary_margin_m": primary, "primary_proposal_count": len(routes),
             "primary_clear_count": len(clear), "selected_margin_m": primary,
             "selected_proposal_count": len(routes), "selected_clear_count": len(clear),
             "fallback_used": False,
+            "rejection_coordinate_system": "current_model_chart",
+            "retry_trigger": self.entry_route_retry_reason if self.phase == "pull" else "held_preflight",
+            "primary_rejections": rejected,
+            "selected_rejections": [],
         }
         if not clear and fallback < primary:
-            routes, clear = propose(fallback)
+            routes, clear, rejected = propose(fallback)
             self.entry_route_proposal.update(
                 selected_margin_m=fallback, selected_proposal_count=len(routes), selected_clear_count=len(clear),
-                fallback_used=True,
+                fallback_used=True, selected_rejections=rejected,
             )
         return clear
 
@@ -1477,7 +2406,16 @@ class SerialDoorHandoff:
                 if failure is not None:
                     self.plan_status = "cartesian_entry_start_recovery_"+failure
                     return False
-                entry = self._body_entry(state, panel, normal, hinge, axis, direction, q, obstacles, parked_hold=hold)
+                planning_q, failure = self._owned_planning_start(
+                    state, q, obstacles, self._body_holds(state.positions),
+                    {self.pull.frame: hold, self.push.frame: state.world_from_model.inverse()*self.waiting_world},
+                    state_guard=self._transfer_parked_guard(state, hinge, axis, obstacles),
+                )
+                if failure is not None:
+                    self.plan_status = "cartesian_entry_owned_start_"+failure
+                    return False
+                entry = self._body_entry(state, panel, normal, hinge, axis, direction,
+                                         planning_q, obstacles, parked_hold=hold)
                 if entry is None:
                     return False
                 (self.certificate, self.entry_transfer_path), route = entry
@@ -1485,7 +2423,7 @@ class SerialDoorHandoff:
                 self.transfer_reference_world = state.world_from_model.copy()
                 self.certified_angle = state.measured_angle
                 self.inside_path_clear = True
-                self.certified_motion_steps = self.entry_transfer_path.sample_count
+                self.certified_motion_steps = self._certificate_steps(self.entry_transfer_path)
                 self.certified_release_steps = 0
                 self._refresh_horizon()
                 return True
@@ -1506,6 +2444,15 @@ class SerialDoorHandoff:
             return self.planner.plan(start, goals, obstacles, holds)
 
         try:
+            planning_q = q
+            if self._owned_captured_hold_positions:
+                planning_q, failure = self._owned_planning_start(
+                    state, q, obstacles, held,
+                    {self.pull.frame: hold, self.push.frame: state.world_from_model.inverse()*self.waiting_world},
+                )
+                if failure is not None:
+                    self.plan_status = "withdrawal_start_"+failure
+                    return False
             # Before releasing, also check carrier/arm feasibility of withdrawal
             # and insertion from its endpoint. Fingers retain their existing
             # grasp exemption only for this kinematic preflight. Actual opened
@@ -1522,7 +2469,7 @@ class SerialDoorHandoff:
             if not exits:
                 self.plan_status = "no_clear_exit_route"
             for exit_route in exits:
-                start, withdrawal_plan = q, None
+                start, withdrawal_plan = planning_q, None
                 retreat = exit_route[-1]
                 self.robot.update(q)
                 if not self.retreat_complete:
@@ -1530,7 +2477,7 @@ class SerialDoorHandoff:
                                        obstacles, self.config.safe_distance):
                         continue
                     waiting = state.world_from_model.inverse() * self.waiting_world
-                    preflight = plan(q, ({self.pull.frame: retreat, self.push.frame: waiting},), held)
+                    preflight = plan(planning_q, ({self.pull.frame: retreat, self.push.frame: waiting},), held)
                     if preflight is None:
                         return False
                     if not preflight.success:
@@ -1621,7 +2568,8 @@ class SerialDoorHandoff:
         model_q = self.robot.configuration(state.positions)
         raw_q = self.robot.configuration(self._release_search_positions)
         previous_positions = dict(self._issued_positions)
-        inactive = set(self._body_holds(state.positions))-set(self.motion.free_joints)
+        inactive = set(self._body_holds(state.positions))-set(
+            self.motion.free_joints if self._owned_joint_ids is None else self._owned_joint_ids)
         previous_positions.update({name: state.positions[name] for name in inactive})
         previous = self.robot.configuration(previous_positions)
         hinge = state.world_from_model.inverse()*state.hinge_pose
@@ -1697,16 +2645,58 @@ class SerialDoorHandoff:
             actual = self.robot.pose(self.pull.frame)
             position = float(np.linalg.norm(actual.translation-self.hold.translation))
             rotation = float(np.linalg.norm(pin.log3(self.hold.rotation.T@actual.rotation)))
-            geometry = float(self.planner.geometry_deviation(raw, current))
-            if not all(math.isfinite(value) and value >= 0. for value in (position, rotation, geometry)):
+            # The parked tool keeps its complete quarter-budget geometry
+            # reserve. Moving bodies follow TimedJointPath's original whole-
+            # robot tracking gate; they do not inherit the parked tool's pace.
+            geometry = float(self.planner._geometry_subset_deviation(
+                raw, current, tuple(item.name for item in self.pull_body_geometry),
+            ))
+            tracking_geometry = float(self.planner.geometry_deviation(raw, current))
+            if not all(math.isfinite(value) and value >= 0.
+                       for value in (position, rotation, geometry, tracking_geometry)):
                 raise RuntimeError("serial entry received a nonfinite measured reference residual")
             if position > self.config.alignment_tolerance_m or rotation > self.config.alignment_tolerance_rad:
                 self._check_measured_transfer_hold(state)
             return bool(position <= .25*self.config.alignment_tolerance_m
                         and rotation <= .25*self.config.alignment_tolerance_rad
-                        and geometry <= .25*self.config.alignment_tolerance_m)
+                        and geometry <= .25*self.config.alignment_tolerance_m
+                        and tracking_geometry <= 2*self.config.alignment_tolerance_m)
         finally:
             self.robot.update(model_q)
+
+    def _entry_full_reference_failure(self, state: Any, raw_q: Any, hinge: Any, axis: Any,
+                                      obstacles: Any, *,
+                                      _nominal_receipt: _NominalTransferGuardReceipt | None = None,
+                                      _full_nominal_context: Callable[[Any, Any], tuple[Any, ...] | None] | None = None,
+                                      _segment_check: Any = None) -> str | None:
+        """Admit the original full target independently of a partial reference."""
+        if _nominal_receipt is not None:
+            _nominal_receipt.context = None
+        windowed = self._reference_window_configuration is not None and self.phase in {"withdraw", "enter"}
+        if (not self.wholebody_withdrawal_certified
+                or not (windowed or (self.phase == "enter" and self._entry_geometry_reference_mode))):
+            return None
+        if self._entry_full_reference_q is None:
+            return "serial whole-body entry full reference is missing"
+        held = self._body_holds(state.positions)
+        positions = self.robot.positions(self._entry_full_reference_q)
+        positions.update(held)
+        full = self.robot.configuration(positions)
+
+        try:
+            context = None if _full_nominal_context is None else _full_nominal_context(full, held)
+            failure = self._transfer_nominal_failure(
+                raw_q, full, obstacles, held, self._steady_transfer_targets(state), self._strict_tool_frames(),
+                (self._transfer_parked_guard(state, hinge, axis, obstacles)
+                 if self.phase == "enter" or self.retreat_complete or self._parking_pending else None),
+                **({} if _segment_check is None else {"_segment_check": _segment_check}),
+            )
+            if (failure is None and context is not None and _nominal_receipt is not None
+                    and _full_nominal_context is not None and context == _full_nominal_context(full, held)):
+                _nominal_receipt.context = context
+            return None if failure is None else f"serial whole-body entry full reference rejected: {failure}"
+        finally:
+            self.robot.update(raw_q)
 
     def _enable_entry_command_transactions(self) -> None:
         self._entry_command_transactions = True
@@ -1728,6 +2718,7 @@ class SerialDoorHandoff:
         self._entry_command_checkpoint = _EntryCommandCheckpoint(
             self, self.transfer_path, self.transfer_path._command_checkpoint(), timestamp,
             self.last_progress, self.best_error, deadline,
+            None if self._entry_full_reference_q is None else self._entry_full_reference_q.copy(),
         )
 
     def _restore_unapplied_entry_command(self, checkpoint: _EntryCommandCheckpoint, timestamp: float) -> None:
@@ -1744,6 +2735,7 @@ class SerialDoorHandoff:
             else min(self._entry_deferred_deadline_s, checkpoint.deadline_s)
         )
         self.transfer_command_q = None
+        self._entry_full_reference_q = checkpoint.full_reference_q
         self._entry_command_checkpoint = None
 
     def _acknowledge_entry_command(self, checkpoint: _EntryCommandCheckpoint) -> None:
@@ -1755,7 +2747,34 @@ class SerialDoorHandoff:
         self._entry_command_checkpoint = None
         self._entry_deferred_deadline_s = None
 
-    def _follow(self, state: Any, obstacles: tuple[Any, ...]) -> dict[str, Any]:
+    def _acknowledge_reference_window(self, preview: Any, *, command_advanced: bool) -> None:
+        import numpy as np
+        import pinocchio as pin
+
+        if self._reference_window_preview is not preview or self.transfer_path is not preview.owner:
+            raise RuntimeError("serial reference window is not the pending owner")
+        delta = pin.difference(self.robot.model, preview.start_q, preview.target_q)
+        if command_advanced and np.max(np.abs(delta), initial=0.) > 1e-12 and not self._parking_pending:
+            self.last_progress = preview.basis_timestamp_s
+        self.transfer_command_q = preview.target_q.copy()
+        self._reference_window_preview = self._reference_window_progress = None
+        self._entry_deferred_deadline_s = None
+
+    def _restore_reference_window(self, preview: Any, timestamp: float) -> None:
+        if (self._reference_window_preview is not preview or self._reference_window_progress is None
+                or self.transfer_path is not preview.owner):
+            raise RuntimeError("serial reference window is not the pending owner")
+        progress, best_error = self._reference_window_progress
+        deadline = progress+max(5., 100*self.config.dt)
+        if not math.isfinite(timestamp) or timestamp < preview.basis_timestamp_s or timestamp > deadline:
+            raise RuntimeError("unapplied reference window exhausted its original phase deadline")
+        self.last_progress, self.best_error = progress, best_error
+        self._entry_deferred_deadline_s = (deadline if self._entry_deferred_deadline_s is None
+                                           else min(deadline, self._entry_deferred_deadline_s))
+        self.transfer_command_q = None
+        self._reference_window_preview = self._reference_window_progress = None
+
+    def _follow(self, state: Any, obstacles: tuple[Any, ...], *, _segment_check: Any = None) -> dict[str, Any]:
         import numpy as np
         import pinocchio as pin
 
@@ -1763,16 +2782,46 @@ class SerialDoorHandoff:
             return {}
         if self.transfer_path is None:
             raise RuntimeError("serial transfer requires its checked timed joint path")
-        self._checkpoint_entry_command(state.timestamp)
+        windowed = bool(self._reference_window_configuration is not None
+                        and self.wholebody_withdrawal_certified and not self.carrier_positions
+                        and self.phase in {"withdraw", "enter"})
+        if not windowed:
+            self._checkpoint_entry_command(state.timestamp)
         q = self.robot.configuration(state.positions)
         previous = self.transfer_path.current_q.copy()
+        if self.phase == "enter" and self.wholebody_withdrawal_certified:
+            self._entry_geometry_reference_mode = True
+            self.transfer_path._enable_geometry_reference_steps()
         allow_advance = self._entry_reference_ready(state)
         advance_options = ({"allow_advance": allow_advance}
                            if self.phase == "enter" and self.wholebody_withdrawal_certified else {})
-        self.transfer_command_q = self.transfer_path.advance(
-            q, obstacles, self._transfer_holds(state), self.planner, state.timestamp,
-            **advance_options,
-        )
+        from .timed_joint_path import _BASIC_TIMED_FUNCTIONS, TimedJointPath
+
+        if windowed:
+            if self._reference_window_preview is not None:
+                raise RuntimeError("serial reference window awaits application or discard")
+            self._reference_window_progress = (self.last_progress, self.best_error)
+            self._reference_window_preview = self.transfer_path._preview_reference_window(
+                q, obstacles, self._transfer_holds(state), self.planner, state.timestamp,
+                duration_s=self._reference_window_configuration.duration_s, allow_advance=allow_advance,
+                _segment_check=_segment_check,
+            )
+            self.transfer_command_q = self._reference_window_preview.target_q.copy()
+        elif (_segment_check is not None and type(self.transfer_path) is TimedJointPath
+                and (getattr(self.transfer_path.advance, "__func__", None),
+                     getattr(self.transfer_path._advance, "__func__", None)) == _BASIC_TIMED_FUNCTIONS):
+            self.transfer_command_q = self.transfer_path._advance(
+                q, obstacles, self._transfer_holds(state), self.planner, state.timestamp,
+                _segment_check=_segment_check, **advance_options,
+            )
+        else:
+            self.transfer_command_q = self.transfer_path.advance(
+                q, obstacles, self._transfer_holds(state), self.planner, state.timestamp, **advance_options,
+            )
+        if windowed or (self.phase == "enter" and self.wholebody_withdrawal_certified):
+            self._entry_full_reference_q = (self._reference_window_preview.full_reference_q.copy() if windowed
+                                            else self.transfer_path.full_reference_q.copy())
+            self._entry_full_reference_q.setflags(write=False)
         self.robot.update(q)
         goals = self.waypoints[-1]
         errors = [(np.linalg.norm(self.robot.pose(frame).translation - pose.translation),
@@ -1780,14 +2829,26 @@ class SerialDoorHandoff:
                   for frame, pose in goals.items()]
         score = max(max(p / self.config.alignment_tolerance_m,
                         r / self.config.alignment_tolerance_rad) for p, r in errors)
+        if (windowed and self._reference_window_preview.complete_after
+                and self._reference_window_preview.index_before == self._reference_window_preview.index_after
+                and np.array_equal(self._reference_window_preview.start_q, self._reference_window_preview.target_q)):
+            self.transfer_path._commit_observed_reference_completion(self._reference_window_preview)
+            self._reference_window_preview = None
+            self._reference_window_progress = None
         start_parking = (self.phase == "withdraw" and self.withdrawal_strategy == "whole_body"
                          and self.wholebody_withdrawal_certified and not self.retreat_complete
                          and self.transfer_path.complete and score <= 1)
-        if allow_advance and not self._parking_pending and not start_parking and np.linalg.norm(
-            pin.difference(self.robot.model, previous, self.transfer_command_q),
-        ) > 1e-12:
+        increment = pin.difference(self.robot.model, previous, self.transfer_command_q)
+        if self.phase == "enter" and self.wholebody_withdrawal_certified:
+            for name in self._transfer_holds(state):
+                joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+                increment[joint.idx_v:joint.idx_v+joint.nv] = 0.
+        if (not windowed and allow_advance and not self._parking_pending and not start_parking
+                and np.linalg.norm(increment) > 1e-12):
             self.last_progress = state.timestamp
-        if allow_advance and not self._parking_pending and not start_parking and score < self.best_error - .1:
+        if (not windowed and allow_advance and not self._parking_pending and not start_parking
+                and not (self.phase == "enter" and self.wholebody_withdrawal_certified)
+                and score < self.best_error - .1):
             self.best_error, self.last_progress = score, state.timestamp
         parking_ready = True
         if start_parking or self._parking_pending:
@@ -1835,12 +2896,22 @@ class SerialDoorHandoff:
 
     def update(self, state: Any, goal: Any, current: Any, axis: Any, hinge: Any, delta: float,
                *, measured_positions: Any = None, issued_positions: Any = None) -> tuple[Any, Any, Any]:
+        return self._update_with_segment_check(
+            state, goal, current, axis, hinge, delta,
+            measured_positions=measured_positions, issued_positions=issued_positions,
+        )
+
+    def _update_with_segment_check(
+        self, state: Any, goal: Any, current: Any, axis: Any, hinge: Any, delta: float, *,
+        measured_positions: Any = None, issued_positions: Any = None, _segment_check: Any = None,
+    ) -> tuple[Any, Any, Any]:
         self._preflight_rejected = False
         attempts = self.plan_attempts
         runs = self.planner.planning_runs if self.planner is not None else 0
         phase = self.phase
         result = self._update(state, goal, current, axis, hinge, delta,
-                              measured_positions=measured_positions, issued_positions=issued_positions)
+                              measured_positions=measured_positions, issued_positions=issued_positions,
+                              **({} if _segment_check is None else {"_segment_check": _segment_check}))
         # The next capture follows a planning-only observation, not a physical
         # command. Its interval must not become the duration of every future
         # command. Freshness, actual door drift and phase deadlines still apply.
@@ -1865,6 +2936,22 @@ class SerialDoorHandoff:
         """
         if not math.isfinite(timestamp) or timestamp != self.last_time:
             raise ValueError("held planning requires the current capture timestamp")
+        checkpoint = self._grasp_drive_window_checkpoint
+        if checkpoint is not None and checkpoint[0] == timestamp:
+            observed_window = any(window is not None and window.door is not None
+                                  for window in (self._grasp_drive_window, checkpoint[1]))
+            (_, self._grasp_drive_window, self.grasp_drive_ready,
+             self.grasp_drive_ready_observed_s) = checkpoint
+            self._grasp_drive_window_checkpoint = None
+            window = self._grasp_drive_window
+            if observed_window and window is not None and window.door is not None:
+                self.grasp_drive_ready = bool(self.grasp_drive_ready and self.door_quiet)
+                self.door_stationary = self.grasp_drive_ready
+                self.stationary_since, self.stationary_angle = window.started_s, window.first_angle
+            elif observed_window:
+                self.grasp_drive_ready = False
+                self.door_stationary = False
+                self.stationary_since = self.stationary_angle = None
         if self._release_planning_capture and self.phase == "release":
             marker = (*tuple(sorted(self.release._progress_positions.items())),
                       ("__release_unload_progress", self._release_unload_progress_distance))
@@ -1879,7 +2966,8 @@ class SerialDoorHandoff:
             self._pending_held_transfer_plan = timestamp, self.phase
 
     def _update(self, state: Any, goal: Any, current: Any, axis: Any, hinge: Any, delta: float,
-                *, measured_positions: Any = None, issued_positions: Any = None) -> tuple[Any, Any, Any]:
+                *, measured_positions: Any = None, issued_positions: Any = None,
+                _segment_check: Any = None) -> tuple[Any, Any, Any]:
         import numpy as np
         import pinocchio as pin
         from fastsim_wholebody_qp import PointTarget, RevolutePath
@@ -1887,6 +2975,12 @@ class SerialDoorHandoff:
         self.transfer_command_q = None
         self._measured_transfer_hold_failure = None
         self._release_reserve_opening = False
+        self._grasp_drive_preparing = False
+        self._grasp_drive_release_transition = False
+        self._release_observation_waiting = False
+        self._release_observation_limits = ()
+        self._grasp_drive_window_checkpoint = None
+        self._entry_route_observation = None
         if self.last_time is not None and state.timestamp <= self.last_time:
             raise ValueError("serial handoff requires fresh measured states")
         transfer_plan = self._pending_held_transfer_plan
@@ -1951,17 +3045,41 @@ class SerialDoorHandoff:
         radius = max(self.config.alignment_tolerance_m,
                      float(np.linalg.norm(np.cross(axis, surface-hinge.translation))))
         angular_room = min(self.config.alignment_tolerance_rad, self.config.alignment_tolerance_m/radius)
-        self._stationary(state, panel, radius)
+        if self._release_drive_preparation_enabled and self.phase in {"settle", "release"}:
+            angular_room = self._door_angular_room(panel, hinge, axis)
+            self._stationary(state, panel, radius, angular_room=angular_room)
+        else:
+            self._stationary(state, panel, radius)
         obstacles = tuple(state.obstacles)
         if self.primary_cleared:
             obstacles = self._without_grasp(obstacles)
         tasks: tuple[Any, ...] = ()
         self.frame_targets = {self.push.frame: waiting}
         self.hold_helper = self.phase in {"pull", "settle", "release", "withdraw"}
+        if self.phase == "pull" and self._entry_geometry_retry_active:
+            self._entry_route_observation = self._observe_entry_route_inputs(state, normal, hinge, axis, obstacles)
         if self.phase == "pull":
+            if direction*(state.measured_angle-self.progress_angle) > self.goal_tolerance:
+                self.progress_angle, self.last_progress = state.measured_angle, state.timestamp
+            carrier_positions = None
+            if self._release_drive_preparation_enabled:
+                carrier_positions = self._carrier_capture_positions(state)
+                if carrier_positions is None:
+                    if state.timestamp-self.last_progress > max(5., 100*self.config.dt):
+                        raise RuntimeError("serial pull stalled before an executable transfer was found")
+                    # No route or hold was captured. A fresh legal observation
+                    # must still run the original route search, even at this angle.
+                    return None, (), obstacles
             travel = (float("inf") if self.last_attempt_angle is None else
                       abs(state.measured_angle-self.last_attempt_angle)*radius)
-            if travel >= max(self.config.safe_distance, self.config.alignment_tolerance_m):
+            door_moved = travel >= max(self.config.safe_distance, self.config.alignment_tolerance_m)
+            geometry_changed = (self._entry_geometry_retry_active and self._entry_route_observation is not None
+                                and self._entry_route_inputs_changed(self._entry_route_observation))
+            if door_moved or geometry_changed:
+                if (self._entry_geometry_retry_active
+                        and state.timestamp-self.last_progress > max(5., 100*self.config.dt)):
+                    raise RuntimeError("serial pull stalled before an executable transfer was found")
+                self.entry_route_retry_reason = "door_travel" if door_moved else "measured_world_inputs_changed"
                 self.plan_attempts += 1
                 routes = self._clear_entry_routes(panel, normal, hinge, axis, direction, obstacles)
                 self.last_attempt_angle = state.measured_angle
@@ -1973,26 +3091,65 @@ class SerialDoorHandoff:
                     # next captures must observe the physical hold and stillness
                     # before any complete transfer certificate is requested.
                     self.hold = current.copy()
-                    self.carrier_positions = {name: state.positions[name] for name in self.carrier_joints}
+                    if carrier_positions is None:
+                        captured_holds = (set(self.config.held_joints) | set(self.held_positions)
+                                          | set(self._owned_captured_hold_positions))
+                        carrier_positions = {name: state.positions[name] for name in self.carrier_joints
+                                             if name not in captured_holds}
+                    self.carrier_positions = carrier_positions
+                    self._carrier_measured_positions = {name: state.positions[name] for name in carrier_positions}
                     self.certificate = None
                     self.certified_angle = None
+                    stage, progress = self.stage_started, self.last_progress
                     self._transition("settle", state.timestamp)
+                    if self._entry_geometry_retry_active:
+                        self.stage_started, self.last_progress = stage, progress
                     self._reset_stationary()
                     self.frame_targets = {self.pull.frame: self.hold, self.push.frame: waiting}
                     return self.hold, (), obstacles
             if self.phase == "pull":
-                if direction*(state.measured_angle-self.progress_angle) > self.goal_tolerance:
-                    self.progress_angle, self.last_progress = state.measured_angle, state.timestamp
                 if state.timestamp-self.last_progress > max(5., 100*self.config.dt):
                     raise RuntimeError("serial pull stalled before an executable transfer was found")
                 return None, (), obstacles
         if self.phase == "settle":
+            if (self._entry_geometry_retry_active
+                    and state.timestamp-self.last_progress > max(5., 100*self.config.dt)):
+                raise RuntimeError("serial handoff door did not settle before preflight")
+            if self._release_drive_preparation_enabled:
+                if state.timestamp-self.last_progress > max(5., 100*self.config.dt):
+                    raise RuntimeError("serial grasp drive preparation stalled")
+                if not self._observe_grasp_drive(state, obstacles):
+                    certificate_current = (
+                        self.inside_path_clear and self.certificate is not None and self.certificate.success
+                        and self.entry_transfer_path is not None and self.certified_angle is not None
+                        and abs(state.measured_angle-self.certified_angle) <= angular_room
+                    )
+                    if (certificate_current and not self._grasp_drive_limit_recovery
+                            and self._grasp_drive_pause_admission is not None):
+                        self._pause_held_grasp_quiet(state)
+                    self._grasp_drive_held_quiet_waiting = False
+                    self._grasp_drive_preparing = True
+                    self.frame_targets = {self.pull.frame: self.hold, self.push.frame: waiting}
+                    return self.hold, (), obstacles
+                self._grasp_drive_held_quiet_waiting = False
+            certificate_room = (angular_room if self._release_drive_preparation_enabled else
+                                self.config.alignment_tolerance_m/radius)
             needs_plan = (self.certified_angle is None
-                          or abs(state.measured_angle-self.certified_angle)*radius > self.config.alignment_tolerance_m)
+                          or abs(state.measured_angle-self.certified_angle) > certificate_room)
             if needs_plan and self.door_stationary:
+                self._entry_route_observation = self._observe_entry_route_inputs(state, normal, hinge, axis, obstacles)
+                previous_proposal = self.entry_route_proposal
                 if not self._plan_entry(state, panel, normal, hinge, axis, direction, self.hold, obstacles):
+                    proposal = self.entry_route_proposal
+                    if (self.plan_status == "no_clear_tool_route" and proposal is not None
+                            and proposal is not previous_proposal and proposal["selected_clear_count"] == 0
+                            and self._last_entry_route_observation is self._entry_route_observation):
+                        self._entry_geometry_retry_active = True
                     self.hold = None
+                    stage, progress = self.stage_started, self.last_progress
                     self._transition("pull", state.timestamp)
+                    if self._entry_geometry_retry_active:
+                        self.stage_started, self.last_progress = stage, progress
                     return None, (), obstacles
                 # A model rollout does not supply a new physical observation.
                 # Retain the previous hold through the required recapture.
@@ -2011,6 +3168,7 @@ class SerialDoorHandoff:
                 self._release_exit_failure = None
                 self._release_planning_credit_marker = None
                 self._transition("release", state.timestamp)
+                self._grasp_drive_release_transition = self._release_drive_preparation_enabled
             elif state.timestamp-self.last_progress > max(5., 100*self.config.dt):
                 raise RuntimeError("serial handoff door did not settle before release")
         if self.phase == "release":
@@ -2022,6 +3180,25 @@ class SerialDoorHandoff:
             self.release.observe_progress(state, measured_positions=measured_positions)
             if not self.release_unloading and state.timestamp-self.release.progress_time > max(5., 100*self.config.dt):
                 raise RuntimeError("serial handoff gradual release stalled")
+            used, predicted = self._release_angle_budget(state, panel)
+            if (self._release_drive_preparation_enabled and not self.primary_cleared
+                    and not self.release_unloading and not self._release_reserve_pending):
+                self._pause_release_observation(state, obstacles)
+            if (self._release_drive_preparation_enabled and not self.primary_cleared
+                    and not self.release_unloading and not self._release_reserve_pending
+                    and (used >= angular_room*.5 or used+predicted > angular_room)):
+                self.release_targets = {name: state.positions[name] for name in self.pull.open_joints}
+                self.frame_targets = {self.pull.frame: self.hold, self.push.frame: waiting}
+                if self.door_stationary and self.door_quiet:
+                    self._renew_release_certificate(state, panel, normal, hinge, axis, direction, obstacles)
+                else:
+                    self.plan_status = "release_certificate_waiting"
+                # Execution discards a successful planning capture before QP or
+                # body/jaw submission. No physical permission comes from planning.
+                return self.hold, (), obstacles
+            if (self._release_drive_preparation_enabled and (self.release_unloading or self._release_reserve_pending)
+                    and used+predicted > angular_room):
+                raise RuntimeError("serial release remaining quiet angle budget exhausted")
             if self.release_unloading:
                 available_exit = self._continue_release_unload(
                     state, panel, normal, hinge, axis, direction, current, waiting, obstacles,
@@ -2173,17 +3350,25 @@ class SerialDoorHandoff:
                     self.waypoints = [{self.pull.frame: route[-1], self.push.frame: waiting}]
                     self.withdrawal = route[-1].translation-current.translation
                     self.carrier_positions.clear()
+                    self._carrier_measured_positions.clear()
                     self.wholebody_withdrawal_certified = True
                 else:
-                    certificate = self.planner.plan(self.robot.configuration(state.positions), tuple(self.waypoints),
-                                                    obstacles, self._transfer_holds(state))
+                    start = self.robot.configuration(state.positions)
+                    held = self._transfer_holds(state)
+                    planning_q, failure = self._owned_planning_start(
+                        state, start, obstacles, held, {self.push.frame: waiting},
+                    )
+                    if failure is not None:
+                        raise RuntimeError(f"serial handoff withdrawal start rejected: {failure}")
+                    certificate = self.planner.plan(planning_q, tuple(self.waypoints), obstacles, held)
                     if not certificate.success:
                         raise RuntimeError(f"serial handoff withdrawal rejected: {certificate.status}")
                     self.transfer_path = self._time_plan(certificate)
                 self.transfer_reference_world = state.world_from_model.copy()
                 if self.entry_transfer_path is None:
                     raise RuntimeError("serial withdrawal requires the timed entry certificate")
-                self.certified_motion_steps = self.entry_transfer_path.sample_count+self.transfer_path.sample_count
+                self.certified_motion_steps = (self._certificate_steps(self.entry_transfer_path)
+                                               + self._certificate_steps(self.transfer_path))
                 self.certified_release_steps = 0
                 self._refresh_horizon()
                 self.withdrawal_plan_pending = False
@@ -2203,7 +3388,9 @@ class SerialDoorHandoff:
                 self.withdrawal_started = True
             if self.withdrawal_started and not self.door_quiet:
                 raise RuntimeError("released door moved during checked withdrawal")
-            self.frame_targets = self._follow(state, obstacles)
+            self.frame_targets = self._follow(state, obstacles,
+                                               **({} if _segment_check is None else
+                                                  {"_segment_check": _segment_check}))
             self.retreat_error = (None if not self.waypoints else float(np.linalg.norm(
                 current.translation-self.waypoints[-1][self.pull.frame].translation)))
             if self.waypoints:
@@ -2232,6 +3419,8 @@ class SerialDoorHandoff:
                 return self.hold, (), obstacles
             self.waypoints = [{self.pull.frame: self.hold, self.push.frame: pose} for pose in self.entry_route]
             self.transfer_path = self.entry_transfer_path
+            if self._entry_transfer_factory is not None and self.wholebody_withdrawal_certified:
+                self.transfer_path._activate(state.timestamp)
             self._transition("enter", state.timestamp)
         if self.phase == "enter":
             if abs(state.measured_angle-self.certified_angle) > angular_room:
@@ -2250,7 +3439,9 @@ class SerialDoorHandoff:
                     raise RuntimeError("released door did not settle during checked entry")
                 return self.hold, (), obstacles
             self.entry_waiting_world = None
-            self.frame_targets = self._follow(state, obstacles)
+            self.frame_targets = self._follow(state, obstacles,
+                                               **({} if _segment_check is None else
+                                                  {"_segment_check": _segment_check}))
             if self.waypoints:
                 return self.hold, (), obstacles
             self.inside_complete = True
@@ -2301,3 +3492,15 @@ class SerialDoorHandoff:
             if self.phase == "contact" and state.timestamp-self.last_progress > max(5., 100*self.config.dt):
                 raise RuntimeError("serial handoff failed to establish a measured inside contact")
         return self.hold, tasks, obstacles
+
+
+_BASIC_SERIAL_FUNCTIONS = tuple((name, getattr(SerialDoorHandoff, name)) for name in
+                                ("update", "_update_with_segment_check", "_update", "_follow",
+                                 "_transfer_command_failure", "_transfer_nominal_failure",
+                                 "_entry_full_reference_failure", "_transfer_parked_guard",
+                                 "_body_holds", "_owned_hold_positions", "_owned_planning_start",
+                                 "_carrier_capture_positions",
+                                 "_carrier_observation_targets", "_check_carrier",
+                                 "_release_angle_budget", "_renew_release_certificate", "_pause_release_observation",
+                                 "_steady_transfer_targets", "_pause_held_grasp_quiet",
+                                 "_strict_tool_frames", "_moving_door"))

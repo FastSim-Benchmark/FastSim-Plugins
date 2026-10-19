@@ -1,0 +1,34 @@
+# Embed this Blueprint under scenario.behavior.task in a FastSim Run.
+# Declare both tool_frames in plugins.mission.config.robots and keep both arms
+# available in the selected curobo motion profile. Replace these world goals
+# with reachable, collision-free poses for the actual scene.
+schema: mission-blueprint/3
+name: dual-ee-move
+entry: move_both
+move_both:
+  kind: action
+  action:
+    type: move
+    robot: g2
+    solver_profile: curobo
+    targets:
+      left_gripper_center:
+        name: world_to_left_gripper_center
+        trans: []
+        pose:
+          source: inline
+          frame: world
+          data:
+            - name: left-goal
+              position: [0.55, 0.25, 1.0]
+              quaternion: [1.0, 0.0, 0.0, 0.0]
+      right_gripper_center:
+        name: world_to_right_gripper_center
+        trans: []
+        pose:
+          source: inline
+          frame: world
+          data:
+            - name: right-goal
+              position: [0.55, -0.25, 1.0]
+              quaternion: [1.0, 0.0, 0.0, 0.0]

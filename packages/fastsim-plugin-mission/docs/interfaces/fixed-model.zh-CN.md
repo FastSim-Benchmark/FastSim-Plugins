@@ -125,7 +125,10 @@ plan = backend.plan_to_pose(PosePlanRequest(current_state, (goal,)))
 通过 `FkRequest.link_names` 和 `FkResult.link_poses` 指定并识别多个 FK 输出。
 
 QP 使用 `WholeBodyProblem(q=..., frame_targets={frame: target, ...}, obstacles=...)`，
-目标为原生 `SE3` 或 `AxialGraspTarget`。`point_tasks` 可为其他已注册末端指定方向自由
+目标为原生 `SE3`、`PoseTarget` 或 `AxialGraspTarget`。WholeBodyQP 0.2.2 中，
+`PoseTarget.twist` 在与位姿相同的模型坐标系内提供线／角参考速度，线速度对应目标
+位姿原点。`AxialGraspTarget.point_velocity` 单独给出接触点导数；`axis_rate` 仍为单位
+方向的导数，速度默认均为零。`point_tasks` 可为其他已注册末端指定方向自由
 的位置目标，不要求存在主目标。所有目标与碰撞约束进入同一个 QP。拉/推角色、任务
 完成条件和力控语义不属于此数值接口。
 
@@ -152,6 +155,10 @@ Mission PoseMotion 只指定一个 EE，全部候选一次传入原生 cuRobo go
 `CuroboConfig.max_goalset` 默认预留 256 个候选，合法范围为 1–256。独立数值 API
 中的多 EE 备选目标组保留按组尝试，因为原生 cuRobo 对各工具独立选候选；
 从不同组混合目标会改变该 API 的契约。
+原生 `move` Action 还可接收 `targets` 映射，编译为每个末端恰好一个候选的
+`MultiPoseMotion`，通过同一同时目标组 API 生成一条封口轨迹。
+支持的目标坐标系、完成检查与保留 Task port 的边界见
+[Action 配置](../reference/actions.zh-CN.md#多末端同时目标)。
 
 Captured Lula 区分实际测量起点与后续命令目标。可动坐标超出有效范围不超过
 `1e-5` SI 单位时，可以先恢复到同一工具姿态的合法区间解（IK 容差为 10 微米、

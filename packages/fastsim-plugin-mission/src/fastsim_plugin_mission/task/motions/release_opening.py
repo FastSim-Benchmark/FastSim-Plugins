@@ -127,8 +127,8 @@ class ReleaseOpening:
         pin.forwardKinematics(self.robot.model, self._data, self.robot.configuration(positions))
         return tuple(self._data.oMi[item.parentJoint]*item.placement for item in self.geometries)
 
-    def _motion_bound(self, index: int, first: Any, second: Any) -> float:
-        """Bound all points on one collider along a scalar joint interpolation."""
+    def _motion_geometry(self, index: int) -> tuple[float, tuple[tuple[str, str | None, float], ...]]:
+        """Detach geometry-only scalars for one interval and its refinements."""
         import numpy as np
 
         item = self.geometries[index]
@@ -136,12 +136,21 @@ class ReleaseOpening:
         box = item.geometry.aabb_local
         corners = np.array(tuple(product(*zip(box.min_, box.max_, strict=True))))
         radius = float(np.max(np.linalg.norm(corners, axis=1)))+float(np.linalg.norm(item.placement.translation))
-        first = self.robot.positions(self.robot.configuration(first))
-        second = self.robot.positions(self.robot.configuration(second))
-        total, joint = 0., item.parentJoint
+        ancestors = []
+        joint = item.parentJoint
         while joint:
             name = self.robot.model.names[joint]
-            kind = self._types[name]
+            ancestors.append((name, self._types[name],
+                              float(np.linalg.norm(self.robot.model.jointPlacements[joint].translation))))
+            joint = self.robot.model.parents[joint]
+        return radius, tuple(ancestors)
+
+    @staticmethod
+    def _motion_bound_values(geometry: Any, first: Any, second: Any) -> float:
+        """Use the original scalar sum, with already normalized complete endpoints."""
+        radius, ancestors = geometry
+        total = 0.
+        for name, kind, length in ancestors:
             change = abs(second[name]-first[name])
             if kind == "prismatic":
                 total += change
@@ -150,11 +159,17 @@ class ReleaseOpening:
                 total += change*radius
             else:
                 raise ValueError("release sweep supports scalar URDF joints only")
-            radius += float(np.linalg.norm(self.robot.model.jointPlacements[joint].translation))
-            joint = self.robot.model.parents[joint]
+            radius += length
         if not math.isfinite(total):
             raise ValueError("release sweep requires finite geometry motion bounds")
         return total
+
+    def _motion_bound(self, index: int, first: Any, second: Any) -> float:
+        """Bound all points on one collider along a scalar joint interpolation."""
+        geometry = self._motion_geometry(index)
+        first = self.robot.positions(self.robot.configuration(first))
+        second = self.robot.positions(self.robot.configuration(second))
+        return self._motion_bound_values(geometry, first, second)
 
     @staticmethod
     def _obstacle_motion(obstacle: Any, duration: float) -> float:
@@ -175,18 +190,28 @@ class ReleaseOpening:
         from fastsim_wholebody_qp.model import distance
 
         pending = [(first, second, previous, current)]
+        geometry: dict[int, Any] = {}
+        obstacle_padding: dict[int, float] = {}
         while pending:
             start, end, start_poses, end_poses = pending.pop()
-            bounds = tuple(self._motion_bound(index, start, end) for index in range(len(self.geometries)))
+            start_values = self.robot.positions(self.robot.configuration(start))
+            end_values = self.robot.positions(self.robot.configuration(end))
+            bounds = []
+            for index in range(len(self.geometries)):
+                if index not in geometry:
+                    geometry[index] = self._motion_geometry(index)
+                bounds.append(self._motion_bound_values(geometry[index], start_values, end_values))
             affected = set(self.tool_indices) | {index for index, bound in enumerate(bounds) if bound > 1e-12}
             refine = False
             for index in affected:
-                for obstacle in obstacles:
+                for obstacle_index, obstacle in enumerate(obstacles):
                     handle = obstacle.name == self.handle
                     if not handle and self.frames[index] in obstacle.allowed_frames:
                         continue
                     threshold = floors.get(index, self.config.safe_distance) if handle else self.config.safe_distance
-                    obstacle_motion = self._obstacle_motion(obstacle, duration_s)
+                    if obstacle_index not in obstacle_padding:
+                        obstacle_padding[obstacle_index] = self._obstacle_motion(obstacle, duration_s)
+                    obstacle_motion = obstacle_padding[obstacle_index]
                     gaps = tuple(distance(self.geometries[index].geometry, pose, obstacle.shape, obstacle.pose)[0]
                                  for pose in (start_poses[index], end_poses[index]))
                     gap = min(gaps)
@@ -233,10 +258,21 @@ class ReleaseOpening:
         A cleared hand uses retain_grasp_contact=False to preserve the strict
         handle clearance over every interval, including declared finger frames.
         """
+        return self._admit(measured, targets, obstacles, duration_s, retain_grasp_contact=retain_grasp_contact)
+
+    def _admit_reference_path(self, measured: Any, previous: Any, targets: Any, obstacles: Any, duration_s: float,
+                              *, retain_grasp_contact: bool = True) -> bool:
+        """Certify three paths against one raw branch and its original contact floor."""
+        return self._admit(measured, targets, obstacles, duration_s,
+                           retain_grasp_contact=retain_grasp_contact, reference_start=previous)
+
+    def _admit(self, measured: Any, targets: Any, obstacles: Any, duration_s: float,
+               *, retain_grasp_contact: bool, reference_start: Any = None) -> bool:
         import numpy as np
         from fastsim_wholebody_qp.model import distance
 
         self.refinement_count = 0
+        self._reference_path_index = 0
         if not math.isfinite(duration_s) or duration_s <= 0:
             raise ValueError("release requires a positive physical duration")
         if not isinstance(retain_grasp_contact, bool):
@@ -269,21 +305,25 @@ class ReleaseOpening:
         if sum(item.name == self.handle for item in obstacles) != 1:
             raise ValueError("release requires exactly one captured handle")
         self.status, self.minimum_clearance_m, self.sample_count = "predicting", None, 0
-        rows = [dict(measured)]
-        # A fixed, bounded continuation is fine-grained relative to the existing
-        # measured increment. Missing/failed projection never freezes passives.
-        for fraction in np.linspace(0., 1., 17):
-            driven = {name: measured[name]+float(fraction)*(value-measured[name]) for name, value in targets.items()}
-            if self.projector is not None:
-                result = self.projector.project(rows[-1], driven)
-                if not result.success:
-                    self.status = "projection_"+result.status
-                    return False
-                row = dict(result.positions)
-            else:
-                row = {**measured, **driven}
-            rows.append(row)
-        initial = self._poses(rows[0])
+
+        def continuation(initial: Any, start: Any, end: Any) -> list[Any] | None:
+            rows = [dict(initial)]
+            # Continue from this branch; never replace the captured closure
+            # anchors or interpret a projected reference as a new measurement.
+            for fraction in np.linspace(0., 1., 17):
+                driven = {name: start[name]+float(fraction)*(value-start[name]) for name, value in end.items()}
+                if self.projector is not None:
+                    result = self.projector.project(rows[-1], driven)
+                    if not result.success:
+                        self.status = "projection_"+result.status
+                        return None
+                    row = dict(result.positions)
+                else:
+                    row = {**initial, **driven}
+                rows.append(row)
+            return rows
+
+        initial = self._poses(measured)
         floors = {}
         for index in self.tool_indices:
             for obstacle in obstacles:
@@ -296,11 +336,39 @@ class ReleaseOpening:
                     # The explicit model alignment budget covers captured
                     # contact and projection error; it is not a scene exemption.
                     floors[index] = -self.config.alignment_tolerance_m
-        previous = initial
-        for first, second in pairwise(rows):
-            current = self._poses(second)
-            if not self._certify_interval(first, second, previous, current, obstacles, floors, duration_s):
+        def certify(path: list[Any] | None) -> bool:
+            if path is None:
                 return False
-            previous = current
+            previous = self._poses(path[0])
+            for first, second in pairwise(path):
+                current = self._poses(second)
+                if not self._certify_interval(first, second, previous, current, obstacles, floors, duration_s):
+                    return False
+                previous = current
+            return True
+
+        if not certify(continuation(measured, measured, targets)):
+            return False
+        if reference_start is not None:
+            # The original measured-to-end proof retains rejection priority.
+            # Only its successful fresh result admits an additional reference.
+            self._reference_path_index = 1
+            if (set(reference_start) != set(targets)
+                    or any(isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value)
+                           for value in reference_start.values())):
+                raise ValueError("release reference requires the complete finite opening layout")
+            for name, value in reference_start.items():
+                joint = self.robot.model.joints[self.robot.model.getJointId(name)]
+                lower = self.robot.model.lowerPositionLimit[joint.idx_q]
+                upper = self.robot.model.upperPositionLimit[joint.idx_q]
+                if not lower <= value <= upper:
+                    raise ValueError("release reference exceeds its scalar model limit")
+            to_reference = continuation(measured, measured, reference_start)
+            if not certify(to_reference):
+                return False
+            assert to_reference is not None
+            self._reference_path_index = 2
+            if not certify(continuation(to_reference[-1], reference_start, targets)):
+                return False
         self.status = "admitted_model_path"
         return True

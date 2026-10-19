@@ -20,8 +20,13 @@ from fastsim_plugin_mission.task.config.admission import (
 )
 from fastsim_plugin_mission.task.config.models import ActionConfig, TaskConfig
 from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationError
-from fastsim_plugin_mission.task.motions.models import PoseMotion, RevoluteDoorMotion, motion_pose_target
-from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource
+from fastsim_plugin_mission.task.motions.models import (
+    MultiPoseMotion,
+    PoseMotion,
+    RevoluteDoorMotion,
+    motion_pose_target,
+)
+from fastsim_plugin_mission.task.pose.models import PoseEntry, PoseSource, PoseTarget
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
 ExecutionUnit: TypeAlias = ActionConfig
@@ -37,9 +42,10 @@ class AdmittedExecutionUnit:
     pose_sets: tuple[AdmittedPoseSet, ...] = ()
     pose_bindings: tuple[AdmittedPoseBinding, ...] = ()
 
-    def candidates_for(self, action_name: str, motion_name: str) -> Result[tuple[PoseEntry, ...], AdmissionError]:
+    def candidates_for(self, action_name: str, motion_name: str, *,
+                       ee: str | None = None) -> Result[tuple[PoseEntry, ...], AdmissionError]:
         for pose_set in self.pose_sets:
-            if (pose_set.action_name, pose_set.motion_name) == (action_name, motion_name):
+            if (pose_set.action_name, pose_set.motion_name, pose_set.ee) == (action_name, motion_name, ee):
                 return Ok(pose_set.entries)
         return Err(
             AdmissionError(f"no admitted pose candidates for execution unit {action_name!r}, Motion {motion_name!r}")
@@ -121,28 +127,39 @@ def _rebind(entry: AdmittedExecutionUnit, node: BlueprintNode, config: Mapping[s
         raise BlueprintCompileError("ACTION_REQUIRED", f"{path}.kind", "physical execution requires an Action")
     unit = _decode_action(config["action"], name=entry.unit.name, path=f"{path}.action")
     original_motions = {motion.name: motion for motion in entry.unit.motion_list}
-    frozen_sets = {pose_set.motion_name: pose_set for pose_set in entry.pose_sets}
+    frozen_sets = {(pose_set.motion_name, pose_set.ee): pose_set for pose_set in entry.pose_sets}
     updated: list[AdmittedPoseSet] = []
     for motion in unit.motion_list:
-        if not isinstance(motion, (PoseMotion, RevoluteDoorMotion)) or motion_pose_target(motion) is None:
+        if not isinstance(motion, (PoseMotion, MultiPoseMotion, RevoluteDoorMotion)):
+            continue
+        target = motion_pose_target(motion)
+        targets: dict[str | None, PoseTarget | None] = (
+            {ee: value for ee, value in motion.targets.items()}
+            if isinstance(motion, MultiPoseMotion) else {None: target}
+        )
+        if target is None and not isinstance(motion, MultiPoseMotion):
             continue
         original = original_motions[motion.name]
-        target = motion_pose_target(motion)
-        original_target = motion_pose_target(original)
-        assert target is not None and original_target is not None
-        if target.pose.source is not PoseSource.INLINE:
-            if target.pose != original_target.pose:
-                raise BlueprintCompileError(
-                    "BINDING_AUTHORITY_CHANGE",
-                    f"{path}.action.motions.{motion.name}",
-                    "external pose source and target identity are frozen at admission",
-                )
-            updated.append(frozen_sets[motion.name])
-            continue
-        frozen = admit_pose_motion(motion, action_name=unit.name)
-        if isinstance(frozen, Err):
-            raise _configuration_error(frozen.error, path)
-        updated.append(frozen.value)
+        original_targets: dict[str | None, PoseTarget | None] = (
+            {ee: value for ee, value in original.targets.items()} if isinstance(original, MultiPoseMotion)
+            else {None: motion_pose_target(original)}
+        )
+        for ee, target in targets.items():
+            original_target = original_targets[ee]
+            assert target is not None and original_target is not None
+            if target.pose.source is not PoseSource.INLINE:
+                if target.pose != original_target.pose:
+                    raise BlueprintCompileError(
+                        "BINDING_AUTHORITY_CHANGE",
+                        f"{path}.action.motions.{motion.name}",
+                        "external pose source and target identity are frozen at admission",
+                    )
+                updated.append(frozen_sets[(motion.name, ee)])
+                continue
+            frozen = admit_pose_motion(motion, action_name=unit.name, ee=ee)
+            if isinstance(frozen, Err):
+                raise _configuration_error(frozen.error, path)
+            updated.append(frozen.value)
     # Named pose bindings keep exactly the admitted candidate-name intersection;
     # only scalar coordinates may change, never the recipe or candidate names.
     return replace(entry, unit=unit, pose_sets=tuple(updated))
@@ -183,10 +200,11 @@ class AdmittedBlueprint:
                 return entry
         raise BlueprintCompileError("EXECUTION_UNIT_NOT_FOUND", "$", f"execution unit {name!r} was not admitted")
 
-    def candidates_for(self, action_name: str, motion_name: str) -> Result[tuple[PoseEntry, ...], AdmissionError]:
+    def candidates_for(self, action_name: str, motion_name: str, *,
+                       ee: str | None = None) -> Result[tuple[PoseEntry, ...], AdmissionError]:
         for entry in self.entries:
             if entry.unit.name == action_name:
-                return entry.candidates_for(action_name, motion_name)
+                return entry.candidates_for(action_name, motion_name, ee=ee)
         return Err(AdmissionError(f"execution unit {action_name!r} was not admitted"))
 
     def binding_for_motion(self, action_name: str, motion_name: str) -> AdmittedPoseBinding | None:

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from itertools import product
 from typing import Any
 
 
-def _corners(shape: Any, pose: Any) -> Any:
+def _local_bounds(shape: Any) -> Any:
     import numpy as np
 
     shape.computeLocalAABB()
@@ -15,7 +16,17 @@ def _corners(shape: Any, pose: Any) -> Any:
     if (low.shape != (3,) or high.shape != (3,) or not np.all(np.isfinite((low, high)))
             or np.any(low > high) or np.max(np.abs((low, high))) >= 1e100):
         raise ValueError("door exit geometry requires finite local bounds")
-    return np.asarray(tuple(product(*zip(low, high, strict=True)))) @ pose.rotation.T + pose.translation
+    return low, high
+
+
+def _bounds_corners(bounds: Any, pose: Any) -> Any:
+    import numpy as np
+
+    return np.asarray(tuple(product(*zip(*bounds, strict=True)))) @ pose.rotation.T + pose.translation
+
+
+def _corners(shape: Any, pose: Any) -> Any:
+    return _bounds_corners(_local_bounds(shape), pose)
 
 
 def _axis(axis: Any) -> Any:
@@ -46,6 +57,21 @@ def _future_support(points: Any, hinge: Any, axis: Any, angle: float, direction:
         in_arc = critical + turns * (2 * math.pi) <= high
         maximum = np.where(in_arc, np.hypot(a, b) + c, maximum)
     return float(np.max(maximum))
+
+
+def _future_radius(points: Any, hinge: Any, axis: Any) -> float:
+    import numpy as np
+
+    return float(np.max(np.linalg.norm(np.cross(axis, points - hinge.translation), axis=1)))
+
+
+@dataclass(slots=True)
+class _ParkedDoorMath:
+    inputs: tuple[Any, ...]
+    shape: Any
+    points: Any
+    support: float | None = None
+    radius: float | None = None
 
 
 def parked_tool_clear(
@@ -90,18 +116,48 @@ def parked_tool_clear(
         # A remembered exit direction accelerates the same support proof at
         # the measured parking pose. It never displaces measured geometry.
         direction = _axis(support_direction)
+
+    # Share only mathematical door inputs within this call. Refresh the native
+    # local bounds and current placements on every pair, including after an
+    # exact-distance callback mutates scene data. No gap or pass is memoized.
+    door_math: dict[int, _ParkedDoorMath] = {}
+
+    def array(value: Any) -> Any:
+        values = np.asarray(value)
+        return values.shape, values.dtype.str, values.tobytes()
+
     for geometry in hand_geometry:
         pose = robot.data.oMi[geometry.parentJoint] * geometry.placement
         pose = pose.copy()
         pose.translation += displacement
         hand_points = _corners(geometry.geometry, pose)
-        for obstacle in moving_geometry:
-            points = _corners(obstacle.shape, obstacle.pose)
+        for index, obstacle in enumerate(moving_geometry):
+            shape = obstacle.shape
+            bounds = _local_bounds(shape)
+            if type(obstacle.pose) is pin.SE3 and type(hinge) is pin.SE3:
+                inputs = (id(shape), array(bounds[0]), array(bounds[1]),
+                          array(obstacle.pose.rotation), array(obstacle.pose.translation),
+                          array(hinge.translation), array(axis), angle,
+                          None if direction is None else array(direction),
+                          _bounds_corners, _future_support, _future_radius, pin.SE3.act)
+                saved = door_math.get(index)
+                if saved is None or saved.inputs != inputs:
+                    saved = _ParkedDoorMath(inputs, shape, _bounds_corners(bounds, obstacle.pose))
+                    door_math[index] = saved
+            else:
+                # Other supported pose types retain their original per-pair
+                # math; never keep their result for another hand collider.
+                saved = _ParkedDoorMath((), shape, _bounds_corners(bounds, obstacle.pose))
+            points = saved.points
             if direction is not None:
-                support = _future_support(points, hinge, axis, angle, direction)
+                if saved.support is None:
+                    saved.support = _future_support(points, hinge, axis, angle, direction)
+                support = saved.support
                 if float(np.min(hand_points @ direction)) - support >= clearance:
                     continue
-            radius = float(np.max(np.linalg.norm(np.cross(axis, points - hinge.translation), axis=1)))
+            if saved.radius is None:
+                saved.radius = _future_radius(points, hinge, axis)
+            radius = saved.radius
             travelled = 0.
             for _ in range(256):
                 rotation = pin.exp3(axis * math.copysign(travelled, angle))

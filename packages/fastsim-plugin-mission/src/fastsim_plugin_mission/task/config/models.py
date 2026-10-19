@@ -38,6 +38,7 @@ class ActionConfig:
             CuroboAttachmentMotion,
             FluidMotion,
             JointMotion,
+            MultiPoseMotion,
             NavigationMotion,
             PhysicalAttachmentMotion,
             PoseMotion,
@@ -46,6 +47,7 @@ class ActionConfig:
 
         motion_types = (
             PoseMotion,
+            MultiPoseMotion,
             RevoluteDoorMotion,
             JointMotion,
             NavigationMotion,

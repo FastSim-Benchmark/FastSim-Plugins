@@ -35,10 +35,12 @@ from fastsim_plugin_mission.task.errors import AdmissionError, ConfigurationErro
 from fastsim_plugin_mission.task.motions import (
     CuroboAttachmentMotion,
     JointMotion,
+    MultiPoseMotion,
     NavigationMotion,
     PhysicalAttachmentMotion,
     PoseMotion,
 )
+from fastsim_plugin_mission.task.motions.models import motion_pose_target, motion_pose_targets
 from fastsim_plugin_mission.task.result import Err, Ok, Result
 
 
@@ -89,12 +91,16 @@ def _task_object_names(task: TaskConfig) -> frozenset[str]:
     names: set[str] = set()
     for action in task.actions:
         for motion in action.motion_list:
-            if isinstance(motion, PoseMotion) and motion.target.pose.object is not None:
-                names.add(motion.target.pose.object)
-            if isinstance(motion, PoseMotion):
+            targets = tuple(motion_pose_targets(motion).values())
+            if not targets:
+                single = motion_pose_target(motion)
+                targets = () if single is None else (single,)
+            for target in targets:
+                if target.pose.object is not None:
+                    names.add(target.pose.object)
                 names.update(
                     item.from_object
-                    for item in motion.target.trans
+                    for item in target.trans
                     if item.from_object is not None
                 )
             if isinstance(motion, (PhysicalAttachmentMotion, CuroboAttachmentMotion)):
@@ -255,7 +261,8 @@ def _check_planner_dependencies(
     task: TaskConfig,
 ) -> Result[None, PluginCompileError]:
     requires_manipulation = any(
-        isinstance(motion, (JointMotion, PoseMotion, CuroboAttachmentMotion)) and motion.solver_profile is not None
+        isinstance(motion, (JointMotion, PoseMotion, MultiPoseMotion, CuroboAttachmentMotion))
+        and motion.solver_profile is not None
         for action in task.actions
         for motion in action.motion_list
     )
