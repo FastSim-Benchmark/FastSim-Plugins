@@ -144,8 +144,8 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
             if episode["specification"].get("source_action_audit"):
                 write_json(target / "admission/decomposition.json", episode["specification"]["source_action_audit"])
             write_json(target / "admission/episode.json", episode)
-            if episode.get("asset_preparation"):
-                atomic_bytes(target / "admission/asset-preparation.json", Path(episode["asset_preparation"]).read_bytes())
+            if episode.get("native_binding"):
+                write_json(target / "admission/native-binding.json", episode["native_binding"])
             samples.append(dict(sample_id=episode["id"], episode_id=index))
             specs[episode["id"]] = episode["specification"]
         module = Path(__file__).parent

@@ -4,13 +4,13 @@
 
 ## 控制与评分
 
-`model-adapter://fastsim/configured-sdk@0.1.0` 把配置授权的观测转成标准 SDK 推理请求，并把响应转成无控制权限的 `ControlIntentBatch`。只有既有 Model Host 负责授权、构造和提交控制。Model Host 会核验配置要求的观测没有超过该实例授权范围，投影必需通道，同时保留旧适配器行为。
+`model-adapter://fastsim/configured-sdk@0.1.2` 把配置授权的观测转成标准 SDK 推理请求，并把响应转成无控制权限的 `ControlIntentBatch`。只有既有 Model Host 负责授权、构造和提交控制。Model Host 会核验配置要求的观测没有超过该实例授权范围，投影必需通道，同时保留旧适配器行为。
 
 `fsr_inputs.admit_controls()` 校验 FSR SHA256，读取选定终端分支的初始状态、控制轴、单位和观测元信息，并从机器人组件声明里求互不重叠的控制资源覆盖。当前 FSR 假推理支持单个机器人的关节位置命令；不支持的命令形式或缺失资源立即报错，不猜测轴顺序。其他机器人只需提供其组件声明和配置。
 
 `python -m fastsim_plugin_mission.evaluation.fsr_policy policy.json --port 9027` 启动标准 SDK 假推理服务。根据当前新仿真的时间，返回 FSR 的后续关节命令。审计记录含新 Run ID、观测 ID、源 FSR 指纹、选中源时间和输出指纹。初始状态只在建世界时恢复一次；执行期间不恢复录制物体位置，不重放物理 attachment，不以参考标签决定成功。这是接口和轨迹重执行评测，不是学习模型自主性能；原录制使用物理辅助时，重执行结果可以与录制标签不同。
 
-默认语义解析器 `yaml_semantic_tasks/1` 由 `compile_spec()` 在读取生产 YAML 时调用，运行在 Plugin 内，不调用大模型。它保留每个 `navigate` 导航和 `pick` 抓取，把物体目标与后续 detach/open 的完成证据组合成放置任务。中间控制动作不作为额外评分项。外部目标 JSON 必须提前缓存，多个目标作为候选集合，相对活动部件的目标每次由实测位姿转换。
+默认语义解析器 `yaml_semantic_tasks/1` 由 `compile_spec()` 在读取生产 YAML 时调用，运行在 Plugin 内，不调用大模型。它保留每个 `navigate` 导航和 `pick` 抓取，把物体目标与后续 detach/open 的完成证据组合成放置任务。中间控制动作不作为额外评分项。机器人语义从同一 FastSim ProjectContext 的组件声明读取；外部目标 JSON 只在任务拆解实际需要时交由 Core 原生库解析器与资源解析器读取。多个目标作为候选集合，相对活动部件的目标每次由实测位姿转换。
 
 任务数量由源任务图决定。比如一个源 YAML 有4次导航、2次抓取、2次放置，就得到8项；另一个 YAML 没有导航，就不生成导航项。代码没有 move_box、1a、1b、1e 分支，也不匹配节点名字中的“navigate/pick/place”单词。位姿调整、关节调整、规划/物理附件、开爪准备和重复等待是生产辅助节点；若它们提供放置的目标或松爪证据，则合并进放置任务。每个源节点的 `task`、`merged_into_task` 或 `production_auxiliary` 处理结果写入拆解审计，不静默遗漏未支持的任务类型。
 
@@ -26,13 +26,19 @@
 
 已有模型或假推理都走同一入口：`fastsim-mission-evaluate run batch.yaml`。断点恢复必须使用原批次、原配置，并显式传入 `--resume`。
 
-批次使用 `fastsim-evaluation-batch/1`，必填 `project`、`output_directory`、非空 `episodes`。每条指定唯一 `id`、`run_yaml`、`source_yaml`、`duration_s`；必要时提供 `robot_manifests`、`initial_snapshot`、`fsr`。本地或 S3 输入可以使用 `{uri, local, sha256}`，本地缓存同样核对指纹。S3 凭据走运行环境，不写进配置或报告。
+批次使用 `fastsim-evaluation-batch/1`，指定普通 FastSim `project`（或已部署服务的 `data_service`）、`output_directory` 和非空 `episodes`。可用 `asset_library` 指定 Core 原生本机库路径，或配合 `data_service` 指定服务中的库 ID。每条指定唯一 `id`、`source_yaml` 和 `duration_s`；默认按批次的 `model_plugin` 或 `model_deployment` 派生模型 Run，也可显式提供已有 `run_yaml`。本地或 S3 任务输入使用 `{uri, local, sha256}`，任务输入与模型资源的下载/指纹校验仍在 Mission 中保留。S3 凭据通过顶层 `oss` 连接配置与运行环境提供，不写进报告。
+
+Mission 不扫描 OSS 仿真资产、不枚举 USD/纹理依赖、不补齐机器人或传感器组件，也不生成或复制仿真 registry/project。普通项目直接交给 Core 编译；原生库模式调用 FastSim 自己的 `bind_assets`，由 Core 负责资源存在、路径及完整性检查。生产 YAML 的专家执行图先从模型 Run 中移除，未参与模型运行的专家 IK/规划配置不成为新增依赖。原始 source YAML 保留，评分仅读取它的目标语义。
+
+云端 `data_service` 绑定由 Core 创建并准备一次不可变资产快照；真实 `fastsim run` 使用同一快照的本机 `--asset-library` 与 `--project`，不二次解析 latest。服务地址、库 ID、版本、原生项目和 Core 收据保存在 `admission/native-binding.json`；令牌不写入结果。Mission 不隐式启用服务默认的结果上传。`asset_source`/`asset_root` 和旧 `prepare-assets`/`init-project` 入口已移除，请使用正常 FastSim 项目/原生资产库。
+
+公共 CLI 入口要求初态已经在生产 YAML 中声明；`initial_snapshot` 的后台恢复不属于当前 `fastsim run` 入口，传入会明确拒绝。FSR 控制与快照读取工具保留供已有适配流程使用，不代表原始 FSR 物体轨迹在模型执行期间被恢复。
 
 `source_yaml` 保留原始生产任务，`evaluation_yaml` 可单独提供 `atomic_tasks` 或已编译原子规格，避免把派生规则当成原始 YAML。两者的指纹与来源分别进入报告，原始任务副本、规则副本和最终规格分别保存在 `admission`。
 
-通用自动拆解应设置 `scoring.decomposition: semantic_tasks`，按需要提供 `asset_root`，直接传入原始 `source_yaml`。该模式拒绝用固定 `atomic_tasks` 文件替换源任务，`evaluation_yaml` 只能提供 `semantic_tasks` 补充绑定。可选 `atomic_namespace` 用于分组统计，源节点指针始终保留。
+通用自动拆解应设置 `scoring.decomposition: semantic_tasks`，提供正常 FastSim 项目/原生库并直接传入原始 `source_yaml`。该模式拒绝用固定 `atomic_tasks` 文件替换源任务，`evaluation_yaml` 只能提供 `semantic_tasks` 补充绑定。可选 `atomic_namespace` 用于分组统计，源节点指针始终保留。
 
-在云上可先运行 `fastsim-mission-evaluate analyze batch.yaml --output analysis`：与正式 `run` 共用同一个入批解析入口，只读取配置和资产，不启动仿真、模型或大模型服务。每条输出拆解 JSON、规格 YAML、节点归并/排除说明，整批输出 `analysis.json`。正式运行将同一份拆解审计存入 `episode-NNN/admission/decomposition.json`。
+在云上可先运行 `fastsim-mission-evaluate analyze batch.yaml --output analysis`：与正式 `run` 共用同一个入批解析入口，解析任务声明，所需原生资源由 Core 接入，不启动仿真、模型或大模型服务。可加 `--compile-runtime` 让 Core 执行实际运行配置的编译检查。每条输出拆解 JSON、规格 YAML、节点归并/排除说明，整批输出 `analysis.json`。正式运行将同一份拆解审计存入 `episode-NNN/admission/decomposition.json`。
 
 `evaluation_mode: fsr_mock_inference` 标记假推理；默认 `model_inference`。假推理服务和批次应使用同一份配置，输出帧数与 Host 的 `horizon_frames` 必须一致。后台 `headless` 相机渲染可实时提供画面；冻结推理模式需要每个推理边界都有完整新观测，应配置相机采样周期与控制块长度对齐。物理频率、动作时间和渲染频率分别记录。
 
@@ -44,7 +50,7 @@
 
 ```yaml
 policy:
-  use: model-adapter://fastsim/configured-sdk@0.1.0
+  use: model-adapter://fastsim/configured-sdk@0.1.2
   config:
     required_channels:
       - sensors.overhead.rgb
@@ -68,7 +74,7 @@ FSR 假推理准备顺序：
 2. 调用 `fsr_inputs.admit_controls(fsr, sha256, robot_manifest_dict, output_directory)`，取得初始快照、轴、单位、观测通道和不重叠资源组。
 3. 用这些返回值生成运行 YAML 与假推理服务的 `samples` 配置。服务配置每个样本包含 `fsr`、`sha256`、`robot_entity_id`、`axes`、`initial_positions`、`physics_hz`、`horizon_frames`、`targets` 与 `audit`；每个目标声明 `axes` 和逐轴 `units`。样本键对应 SDK 观测的 `instruction`。服务不读取评分规则或参考标签。
 4. 设置 `scoring.decomposition: semantic_tasks`，让 Plugin 直接读取源 YAML 生成导航/抓取/放置规格。无法从生产原语确定的语义通过 `evaluation.semantic_tasks` 提供绑定。当前自动解析适用于线性任务，分支/循环需明确激活绑定，缺失时立即报错。
-5. 启动 SDK 服务，再运行批次。初始快照只在创建世界时恢复一次。源 FSR 的录制成功与新仿真成功分开记录。
+5. 启动 SDK 服务。当前公共 CLI 仅接受生产 YAML 声明的初态；需要恢复 FSR 初始快照的旧集成必须另行使用支持该能力的原生入口，不能把 `initial_snapshot` 交给当前 CLI 批次。源 FSR 的录制成功与新仿真成功分开记录。
 
 源清单的成功标签、FSR 的 `mission_completion.outcome: succeeded` 和
 `MISSION_COMPLETED` 表示原运行上报任务图完成，不等于使用当前物理指标重新验收通过。
@@ -81,9 +87,9 @@ FSR 假推理准备顺序：
 
 ```yaml
 schema: fastsim-evaluation-batch/1
-evaluation_mode: fsr_mock_inference
-project: project.yaml
-asset_root: assets
+evaluation_mode: model_inference
+project: native.project.yaml
+asset_library: ../cache/assets-library
 output_directory: results/run-001
 scoring:
   decomposition: semantic_tasks
@@ -103,7 +109,6 @@ episodes:
     run_yaml: inputs/model-run.yaml
     robot_manifests:
       robots.manipulator: inputs/robot.yaml
-    initial_snapshot: inputs/snapshot.json
     duration_s: 300
 ```
 
@@ -111,7 +116,7 @@ episodes:
 
 ## 输出与判定
 
-每条：原始任务、原子规则、实际运行配置、评分 JSON、物理证据、实时 RGB、页面 PNG/HTML、带评分视频及视频审计。整批：summary.json、逐条与逐原子 CSV、报告、汇总图和拼接视频。源码指纹写入批次清单；已入批期间不得修改评测源码。
+每条：原始任务、原子规则、实际运行配置、Core 原生绑定收据（使用库时）、评分 JSON、物理证据、实时 RGB、页面 PNG/HTML、带评分视频及视频审计。整批：summary.json、逐条与逐原子 CSV、报告、汇总图和拼接视频。源码指纹写入批次清单；已入批期间不得修改评测源码。
 
 单条总分是本条所有原子任务得分的平均；单条成功要求所有原子任务达标，且无控制器执行失败或仿真超时。单条最多300秒仿真。控制器失败/超时时已完成原子任务锁存，其他项按实际已有得分结算；系统或证据异常保留未知。
 

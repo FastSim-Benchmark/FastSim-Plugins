@@ -43,27 +43,8 @@ def model_run(source, configuration, output):
         if name in sensors and sensors[name] != definition:
             raise ValueError("Model sensor definition conflicts with the production sensor: " + name)
         sensors[name] = copy.deepcopy(definition)
-    asset_root = configuration.get("asset_root")
-
-    def relocate(value):
-        if isinstance(value, dict):
-            return {k: relocate(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [relocate(v) for v in value]
-        if isinstance(value, str) and value.startswith("asset://"):
-            if asset_root is None:
-                raise ValueError("Production asset:// references require asset_root or a staged asset bundle")
-            root = Path(asset_root).resolve()
-            resource, separator, fragment = value.removeprefix("asset://").partition("#")
-            path = (root / resource).resolve()
-            if not path.is_relative_to(root) or not path.is_file():
-                raise ValueError("Production dependency is unavailable: " + value)
-            # A solver/config section is selected after file resolution. It is
-            # not part of the asset's filesystem name.
-            return str(path) + (separator + fragment if separator else "")
-        return value
-
-    runtime = relocate(runtime)
+    # Keep native asset references unchanged. FastSim owns asset binding and
+    # resource availability checks for the selected project/library.
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(yaml.safe_dump(runtime, sort_keys=False, allow_unicode=True))

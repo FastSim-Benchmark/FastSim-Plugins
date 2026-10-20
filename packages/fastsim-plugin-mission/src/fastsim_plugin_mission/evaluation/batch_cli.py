@@ -15,10 +15,6 @@ def main():
     analysis.add_argument("config", type=Path)
     analysis.add_argument("--output", type=Path, required=True)
     analysis.add_argument("--compile-runtime", action="store_true", help="Also check runtime registry/dependency compatibility without starting the simulator")
-    prepare = commands.add_parser("prepare-assets", help="Prepare OSS assets, exact component registries and semantic targets")
-    prepare.add_argument("config", type=Path)
-    prepare.add_argument("--output", type=Path, required=True)
-    prepare.add_argument("--compile-runtime", action="store_true")
     for name in ("split-groups", "run-groups"):
         grouped = commands.add_parser(name, help="Keep each task family in an independent batch")
         grouped.add_argument("config", type=Path)
@@ -47,10 +43,6 @@ def main():
     upload.add_argument("batch", type=Path)
     upload.add_argument("--destination", required=True)
     upload.add_argument("--endpoint")
-    project = commands.add_parser("init-project", help="Resolve installed plugin catalogs and a configured asset volume")
-    project.add_argument("--output", type=Path, required=True)
-    project.add_argument("--asset-root", type=Path, required=True)
-    project.add_argument("--asset-index", type=Path, action="append", required=True)
     args = parser.parse_args()
     if args.command == "resettle":
         from .resettle import resettle
@@ -61,10 +53,6 @@ def main():
 
         summary = rebuild(args.batch)
         print("EXPORTS_COMPLETE", summary["mean_score"], summary["success_rate"])
-    elif args.command == "init-project":
-        from .project import create_project
-
-        print("EVALUATION_PROJECT", create_project(args.output, args.asset_root, args.asset_index))
     elif args.command == "serve-results":
         from .result_portal import serve
 
@@ -82,7 +70,7 @@ def main():
         else:
             result = split_groups(args.config, args.output, field=args.field)
             print("TASK_GROUPS", [(g["task"], g["planned_count"]) for g in result["groups"]])
-    elif args.command in {"analyze", "prepare-assets"}:
+    elif args.command == "analyze":
         from .analyze import analyze_batch
 
         report = analyze_batch(args.config, args.output, compile_runtime=args.compile_runtime)

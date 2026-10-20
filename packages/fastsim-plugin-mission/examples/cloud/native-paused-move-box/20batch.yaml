@@ -1,81 +1,12 @@
 schema: fastsim-evaluation-batch/1
 evaluation_mode: model_inference
+project: native.project.yaml
+asset_library: ../cache/assets-library
 output_directory: ../results/move-box-20
 results_root: ../results
-asset_source:
-  root_uri: s3://jdcloud-embody-data/assets/benchmark-assets/data/
-  cache_directory: ../cache/scenes
-  listing_prefixes:
-  - .objects/movebox300-replay-20261013/edeffef52f93337bcee171df60f2bd92e2c84fbc46c28573ed7ffc6d5f6e8cf5/run_configs/replay/qiaoning-movebox-success300/20261013-v1/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/06dfe9d3b107ba6061540777d6d528c74b6dfd1ca09bf28327107c35625d0756/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/
-  - .objects/qiaoning-movebox-20261013/08369199a9020be52e2dd3757cb3f1af403791a265219be5108fe245e0baa154/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/08caef5a33ca59d3626782a5928fb17020e12fd424f3b00ddeb06a555dc60f75/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/12152da29777efb7baddb5ba41e0704d70cf338687169a2f231d1a875990042e/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/fruit/
-  - .objects/qiaoning-movebox-20261013/14bb1ecd512f5e083f3a74ebddc659f6d59734eeff971a499e7993454565327c/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/
-  - .objects/qiaoning-movebox-20261013/21ef2ae09df6ab08454d2cb6e746e9a27e9d70e8114d02e7f6889e4f60f75625/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/fruit/
-  - .objects/qiaoning-movebox-20261013/22e46d7b254466cdd284c59572b29836658f7c3009ca24d0835ff1bebbe4d1a2/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/2e89c8aa500bc9bb99b2c161aaaf979a47b49cbb49a554af075905b8c436f62f/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/3213cff5c7dd1f24cfc02ea8465cf7beab4635358714ddd544e6873df80b4b6a/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/33834170dee8cbef180c93ae927f62ac0c8e687b3e353e2b348e96ef95111aca/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/
-  - .objects/qiaoning-movebox-20261013/35de7eac60778b09f4cbe5c54be0214f92230f8a4fb5877e5cfd0a22c3213d4d/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/4a552819077d90d3e7ba1a00c79758fd8c90f304c360f88edac0663a784fadc6/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/
-  - .objects/qiaoning-movebox-20261013/4c1f79a17552d43c3f635dc81ae8efe251ab04c3401138923401f80d970e866b/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/move_box/
-  - .objects/qiaoning-movebox-20261013/4d2e2426ce866d9cd17306a8ac9b730dcca369a28effb2724ff662195c8f328f/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/50630313e99c4605649953f0404e2d7106686091f0c6fdccd6cacf6f0b579d15/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/57f8ae85ca899839d2932f666b96dbb28df73878c24d17da0eab721230569cca/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/move_box/
-  - .objects/qiaoning-movebox-20261013/5e9608f12f25f4de1b520e134e094d2a412bae0499d573e2d56027d40690f761/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/fruit/
-  - .objects/qiaoning-movebox-20261013/61985c82347463262ee24d6bfc9b0d28685e2df77edee2aac3cdc2af69080a48/
-  - .objects/qiaoning-movebox-20261013/66d5e2faf7728afb60f7ad0ebb4fb434477c46ede70cd6fcf00ae5ad0b7b4a10/task-specializations/qiaoning-station-native/20261013-movebox-v1/assets/robots/g2-op3e-planning-margin/
-  - .objects/qiaoning-movebox-20261013/6a3c47bf931693c41bc97dc43e5a97a622aadda35d93ae56c38d89861613ccbe/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/
-  - .objects/qiaoning-movebox-20261013/70cc2f832f7f68fbb089ed2b4a576feed6dca837c4e03a7cd62bb4a45f30bdc1/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/731b85e7e0fe58fe44111a466e7fec0747da0dd18969c6619bfa9828f53b8d2b/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/fruit/
-  - .objects/qiaoning-movebox-20261013/747afd70c38a439ec54011ad682ae12457befeff9a089374522563f5474d7cfd/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/7502b17a489ef9d9ca9535cd7a3b83c04142f36fe663d589c36ed2326b57a0aa/task-specializations/qiaoning-station-native/20261013-movebox-v1/assets/robots/g2-op3e-planning-margin/
-  - .objects/qiaoning-movebox-20261013/820b62645d8a2cfc9e264b45e47bbb26dd8dab1371ed357b8228bcb6c4223291/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/8deab960d484da762324a7b23ee2d27379843c6fb799de9432d42ed44185cffe/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/
-  - .objects/qiaoning-movebox-20261013/8f523eed2a906daa9bdc354c56bc4e8b0021da3e4292b342fb6b98361ca9783a/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/robots/
-  - .objects/qiaoning-movebox-20261013/9a7e9b450805bf7b61fd6f9778c0543612ab50d81f1087214475b6807cbe27bc/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/9cd75e644ffba2b356990b4969a3c6590917f5dd260bda5afd72b29d3e8b88fc/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/a10fb194dad1c7dcb36a5623394e37eadf77edf7bfd12ee08676fb53f21ef755/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/fruit/
-  - .objects/qiaoning-movebox-20261013/ac3f3cfb1f62c00df11e219adc879b307947591d0c330d993ffb8d86bd843e84/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/b36a42263dde2e4997e7be5cf75d7d994a38fda173f65464954cc29f247053e5/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/
-  - .objects/qiaoning-movebox-20261013/d4367459f90e0d7a228f88c579b6a919b5e05c6634186f45da7a6f94cac52b8b/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/
-  - .objects/qiaoning-movebox-20261013/d76169587a27f08b5d1cd4adec59b600b764f38cb234896129362741f671bc0b/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/de604a411d5026e982c748ac0f3141290b7a4ad1b7ea99dd854e64ebab3aaa5a/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/deefcc7025b127e5e82eeb4a3b340637b37f2ece8b8f7d6e9974ce519ca32c6f/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/f6e40bb84193aff473038919df021edcff67d25a6d752a065a73e847312451c7/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/f73e922389d1749e023fdd75610129808bcb927e7e4ba25430663d00f063c0c2/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/fac3ad97fef549ee9cf8b2aba84bd18b85cee89b20fa1eb45c9cad72276e52ba/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/
-  - .objects/qiaoning-movebox-20261013/ff6497d104356b0745882555bcc13ab30495f4cfc9781cd489614be3a6df9751/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/fruit/
-  - .objects/qiaoning-publication-20261008/3a7e9e0bd653bfb086f69c8a7fbf174936aff046cdf76f0cfbf9b4bb65f9a33a/task-specializations/qiaoning-station-native/20261008T-production/assets/robots/
-  - .objects/qiaoning-publication-20261008/6ef4f2c9d987c6a15dc54823c782e889760b5999dc887b27df81a03469059c11/task-specializations/qiaoning-station-native/current/assets/objects/move_box/box/
-  - .objects/qiaoning-publication-20261008/f03de9b49b7ed67878ab06486fb0d17fd3ddce156fd27cdb2c689d1a87f0a946/task-specializations/qiaoning-station-native/current/assets/objects/move_box/shelf/
-  - .objects/qiaoning-remaining1200-20261009/99c71e71689256812996cbe84f189a95e5310312eb97ad5f8e7fddf624d90d1d/task-specializations/qiaoning-station-native/current/assets/scenes/scene002/table735/
-  - robots/G2/g2_crsb_op3_e/assets/urdf/
-  - robots/G2/g2_crsb_op3_e/configs/
-  - robots/G2/g2_crsb_op3_e/configs/solvers/
-  - task-specializations/qiaoning-station-native/current/assets/objects/move_box/box/textures/
-  - task-specializations/qiaoning-station-native/current/assets/scenes/scene002/table735/
-  - task-specializations/qiaoning-station-native/current/assets/scenes/scene002/table735/textures/
-  - task-specializations/type1-2000/20260924T-usb/production/v1/assets/benchmark-assets-r62/data/robots/G2/g2_crsb_op3_e/assets/usd/
-  - task-specializations/type1-2000/20260924T-usb/production/v1/assets/work/type1-layoutgen-20260921/generations/scene-scale-1p3/assets/robots/
-  - task-specializations/type1-3000/20260923T-delivery/production/v1/components/
-  registry_indexes:
-  - path: task-specializations/qiaoning-station-native/20261013-movebox-v1/components/index.yaml
-    sha256: d4367459f90e0d7a228f88c579b6a919b5e05c6634186f45da7a6f94cac52b8b
-  - path: task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-head-rgb-1.0.0.yaml
-    sha256: 37fbd469ac2528fcdc28308642a0fad8f7510344fb2b73330e9aa502889508e6
-  - path: task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-left-hand-rgb-1.0.0.yaml
-    sha256: d477dd07b8cbd28960826c36b264db62c42f389003f14c436b0e64a2ea4ff776
-  - path: task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-right-hand-rgb-1.0.0.yaml
-    sha256: a086b3103d40cb4183b87e9c4ef538ea57f5cda17c4902f919f2e28b98860f59
-  require_sha256: false
-  connection:
-    endpoint_url: https://s3.cn-north-1.jdcloud-oss.com
-    region_name: cn-north-1
 model_deployment:
   uri: model-deployment.yaml
-  sha256: 5a00b44ce5b2117d03ad74a96f51d42d249a8e714551dbfefcfa5682946771e5
+  sha256: d9f5116d89e7112fd78b2bf615003e956b134e01eb5ba342a05309c68f26f231
 record_plugin:
   use: plugin://fastsim/record
   config:
@@ -237,3 +168,6 @@ software_versions:
   plugins_base: ccb9ffe4b5c0216c068d96bb830f765d6b20b262
   sdk: 95359194e99a0286891701f20b947b02504d5d8d
   rpl: 50d2dc43d5926390d801511d8ade275a9632875e
+oss:
+  endpoint_url: https://s3.cn-north-1.jdcloud-oss.com
+  region_name: cn-north-1

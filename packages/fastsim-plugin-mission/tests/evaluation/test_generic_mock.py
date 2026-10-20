@@ -70,7 +70,7 @@ def test_typed_goals_retain_candidate_set_and_source_binding(tmp_path):
     )
     robot = {"semantics": {"planning_frames": {"entries": {"tool": {"owner_link": "physical_tool"}}}}}
     spec = compile_typed(
-        source, sample_id="generic", duration_s=1, robot_manifests={"robots.other_robot": robot}, asset_root=tmp_path
+        source, sample_id="generic", duration_s=1, robot_manifests={"robots.other_robot": robot}
     )
     assert [a["kind"] for a in spec["atoms"]] == ["grasp", "place"]
     assert len(spec["atoms"][1]["goal_candidates"]) == 2

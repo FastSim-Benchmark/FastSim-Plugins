@@ -12,7 +12,7 @@ def config(tmp_path):
         schema="fastsim-evaluation-batch/1",
         project="project.yaml",
         output_directory="mixed",
-        asset_root="assets",
+        asset_library="assets",
         episodes=[],
     )
     for index, group in enumerate(["arbitrary_A", "arbitrary_B", "arbitrary_A"]):
@@ -41,7 +41,7 @@ def test_groups_keep_every_episode_and_independent_counts_and_paths(tmp_path):
     a, b = [yaml.safe_load(Path(g["config"]).read_text()) for g in result["groups"]]
     assert [e["id"] for e in a["episodes"]] == ["sample0", "sample2"]
     assert a["output_directory"] != b["output_directory"]
-    assert a["asset_root"] == str(tmp_path / "assets")
+    assert a["asset_library"] == str(tmp_path / "assets")
     assert a["episodes"][0]["source_yaml"]["local"] == str(tmp_path / "input/source.yaml")
     assert a["episodes"][0]["source_yaml"]["uri"] == "s3://bucket/source.yaml"
     assert split_groups(source, root) == result

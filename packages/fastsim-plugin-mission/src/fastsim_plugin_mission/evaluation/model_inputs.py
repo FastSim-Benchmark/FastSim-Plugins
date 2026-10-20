@@ -5,11 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import tempfile
 from pathlib import Path
 
 from .artifacts import sha256, write_json
-from .asset_catalog import logical_path
+
+
+def model_resource_path(value):
+    """Keep model manifest downloads inside their destination directory."""
+    if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
+        raise ValueError("Invalid model resource path")
+    value = posixpath.normpath(value)
+    if value in {".", ".."} or value.startswith(("/", "../")):
+        raise ValueError("Model resource path escapes its worker cache")
+    return value
 
 
 def serving_checkpoint_view(source, destination):
@@ -73,7 +83,7 @@ def download_model_manifest(manifest, destination, *, connection=None):
     root = document.get("root_uri", document.get("checkpoint_uri", ""))
     receipts = []
     for row in document["files"]:
-        relative = logical_path(row["path"])
+        relative = model_resource_path(row["path"])
         uri = row.get("uri") or root.rstrip("/") + "/" + relative
         if not row.get("sha256"):
             raise ValueError("Model resource manifest must pin SHA256")

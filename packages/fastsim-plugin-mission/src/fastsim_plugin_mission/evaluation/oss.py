@@ -75,26 +75,6 @@ def access_error(error, operation, uri):
     return OSSAccessError(f"OSS {operation} failed for {uri}: {code}{hint}")
 
 
-def list_objects(client, uri, *, max_objects=2000000):
-    bucket, prefix = split_uri(uri)
-    count = 0
-    try:
-        for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
-            for item in page.get("Contents", []):
-                if item["Key"].endswith("/"):
-                    continue
-                count += 1
-                if count > max_objects:
-                    raise ValueError("Asset listing limit exceeded; use a narrower prefix or a release manifest")
-                yield dict(uri="s3://" + bucket + "/" + item["Key"], bytes=item["Size"], etag=item.get("ETag"))
-    except OSSAccessError:
-        raise
-    except Exception as error:
-        if getattr(error, "response", None):
-            raise access_error(error, "list", uri) from None
-        raise
-
-
 def download(client, uri, destination, *, expected_sha256=None, expected_bytes=None, etag=None):
     """Replace a cache entry only after a complete size/hash-checked download."""
     bucket, key = split_uri(uri)

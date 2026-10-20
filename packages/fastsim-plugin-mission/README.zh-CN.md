@@ -12,6 +12,10 @@
 从[完整 Move Box 示例](examples/cloud/native-paused-move-box/)开始配置。
 `fastsim-model serve` 启动模型服务，Mission 批次逐条调用公共 `fastsim run` CLI，
 只读评测物理状态，并统一保存 Record 证据、实时画面、指标、图片和视频。
+仿真资产的存在检查、原生库绑定和加载由 FastSim 负责；批次使用普通 `project`，
+按需提供 Core 的 `asset_library` 或 `data_service`。Mission 不扫描/下载场景库、
+不生成 registry，也不再接受旧 `asset_source` 准备配置；任务语义解析、模型资源准备、
+评分及结果导出保留，原生绑定收据记录同次 Core 资产快照。
 此入口显式选择 `plugin://fastsim/model-paused@0.1.0` 与 Core 公开 `physics.pause@1` 服务，
 不要求旧的私有暂停接口，也不改变普通 Model Host 默认行为。
 [早期通用 OSS 指南](docs/oss-model-evaluation.zh-CN.md)保留供已有集成参考，新部署以原生暂停说明为准。
@@ -113,7 +117,7 @@ plugins:
 
 ## 求解器版本契约
 
-Mission 0.1.28 要求以下已安装 distribution 最低版本（`>=`）：
+Mission 0.1.29 要求以下已安装 distribution 最低版本（`>=`）：
 
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
@@ -133,7 +137,7 @@ Captured Lula 同时检查原生宿主和运动学 Provider。这是 distributio
 
 `navigation`、`kinematics`、`wholebody`、`wholebody-gpu`、`curobo` extras
 同时使用 `>=` 声明求解器最低版本。只安装需要的 extra，例如
-`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.28'`。
+`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.29'`。
 cuRobo 项目 fork 和 Isaac Sim 仍按各自安装流程配置；Mission 不自动安装 Isaac Sim。
 cuRobo 开发版本来自项目 fork 的 Git 历史，可能需要本地构建。
 

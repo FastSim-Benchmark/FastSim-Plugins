@@ -16,11 +16,11 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
     assert manifest["schema"] == "fastsim-component/2"
     assert manifest["id"] == "plugin://fastsim/mission"
-    assert manifest["version"] == "0.1.28"
+    assert manifest["version"] == "0.1.29"
     assert manifest["semantics"]["plugin"]["role"] == "control_producer"
     runtime = manifest["semantics"]["plugin"]["runtime"]
     assert runtime["distribution"] == "fastsim-plugin-mission"
-    assert runtime["distribution_version"] == "0.1.28"
+    assert runtime["distribution_version"] == "0.1.29"
     assert runtime["entry_point"] == "fastsim.mission"
     assert runtime["value"] == "fastsim_plugin_mission.factory:plugin_factory"
     assert "floor" not in manifest["config_schema"]["properties"]
@@ -42,7 +42,7 @@ def test_plugin_manifest_declares_the_deployment_boundary() -> None:
 
 def test_distribution_publishes_navigation_extra_and_configured_evaluation_adapter() -> None:
     project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["project"]["version"] == "0.1.28"
+    assert project["project"]["version"] == "0.1.29"
     assert project["project"]["dependencies"] == [
         "fastsim>=0.1.0a44,<0.2",
         "fastsim-control-producer-kit>=0.2.8,<0.3",
@@ -63,7 +63,7 @@ def test_distribution_publishes_navigation_extra_and_configured_evaluation_adapt
     }
 
 
-def test_catalog_preserves_released_manifests_and_publishes_0_1_28() -> None:
+def test_catalog_preserves_released_manifests_and_publishes_0_1_29() -> None:
     catalog = PROJECT_ROOT / "src" / "fastsim_plugin_mission" / "catalog"
     legacy_digest = hashlib.sha256((catalog / "mission-0.1.2.yaml").read_bytes()).hexdigest()
     previous_digest = hashlib.sha256((catalog / "mission-0.1.3.yaml").read_bytes()).hexdigest()
@@ -104,7 +104,7 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_28() -> None:
     index = yaml.safe_load((catalog / "index.yaml").read_text(encoding="utf-8"))
     component = index["components"]["plugin://fastsim/mission"]
     releases = component["releases"]
-    assert component["stable"] == "0.1.28"
+    assert component["stable"] == "0.1.29"
     assert releases["0.1.9"] == {
         "manifest": "mission-0.1.9.yaml",
         "sha256": a13_archive_digest,
@@ -159,6 +159,11 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_28() -> None:
         "sha256": "a62267f32f244425c9c2988d2788bbbb1c7399131b25c72b0622b723d292d0b5",
     }
     assert releases["0.1.28"] == {
+        "manifest": "mission-0.1.28.yaml",
+        "sha256": "4bb5e4b7b079deb1103636bd8bf6eec1a81afa9d19afa3cd2f4b363b3d26eecf",
+    }
+    assert hashlib.sha256((catalog / "mission-0.1.28.yaml").read_bytes()).hexdigest() == releases["0.1.28"]["sha256"]
+    assert releases["0.1.29"] == {
         "manifest": "mission.yaml",
         "sha256": current_digest,
     }
@@ -183,6 +188,15 @@ def test_catalog_preserves_released_manifests_and_publishes_0_1_28() -> None:
             current_digest,
         )
     )
+    evaluation = index["components"]["plugin://fastsim/mission-evaluation"]["releases"]
+    assert evaluation["0.1.28"] == {
+        "manifest": "mission-evaluation-0.1.28.yaml",
+        "sha256": "091434eba05c14a2f495b4a0c2aa122dd7d6bd979893ea9cd52877240c181528",
+    }
+    assert hashlib.sha256((catalog / evaluation["0.1.28"]["manifest"]).read_bytes()).hexdigest() == evaluation["0.1.28"]["sha256"]
+    adapter = index["components"]["model-adapter://fastsim/configured-sdk"]["releases"]
+    assert adapter["0.1.1"]["sha256"] == "72585d13ac00f5ccdb6f5fbe8ffc4af7901fddfe1ee4a0324c53d599d5d85dbc"
+    assert hashlib.sha256((catalog / adapter["0.1.1"]["manifest"]).read_bytes()).hexdigest() == adapter["0.1.1"]["sha256"]
     archived_manifest = yaml.safe_load((catalog / "mission-0.1.14.yaml").read_text(encoding="utf-8"))
     assert archived_manifest["version"] == "0.1.14"
     assert archived_manifest["semantics"]["plugin"]["runtime"]["distribution_version"] == "0.1.14"

@@ -1,0 +1,9 @@
+schema: fastsim-project/1
+installed_packages: true
+offline: true
+cache_dir: cache/fastsim
+trusted_roots:
+- cache/assets-library
+registries:
+- name: move-box-oss-components
+  path: configs/native-assets.index.yaml

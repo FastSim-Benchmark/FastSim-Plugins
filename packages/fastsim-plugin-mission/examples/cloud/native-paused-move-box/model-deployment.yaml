@@ -12,7 +12,7 @@ model_plugin:
       max_observation_age_sim_s: 0.25
   config:
     policy:
-      use: model-adapter://fastsim/configured-sdk@0.1.1
+      use: model-adapter://fastsim/configured-sdk@0.1.2
       config:
         required_channels:
         - robot.joint_position.joint_mobile_forward

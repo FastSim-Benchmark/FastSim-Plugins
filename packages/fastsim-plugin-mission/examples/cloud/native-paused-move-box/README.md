@@ -1,49 +1,83 @@
-# Move Box 原生暂停评测配置示例
+# Move Box：使用 FastSim 原生资产库评测
 
-这组配置使用 OSS 上 20 份独立生产 YAML 初始化仿真，以真实模型输出驱动机器人，接入 Mission 评测、Record 留存和在线三视角展示。原子任务由每条源 YAML 解析；不读取 FSR 中的动作作为模型输出。
+将本目录文件复制到运行机的 `worker/configs/`，按[完整使用说明](../../../docs/native-paused-model-evaluation.md)安装固定代码和模型依赖。示例使用 OSS 上20份独立生产 YAML、真实模型输出、Mission物理评分、原有Record和实时三视角，不使用FSR中的专家动作。
 
-将此目录内的文件复制到运行机的 `worker/configs/`。运行机目录约定如下；`worker` 可以位于任意可写位置：
+## 职责
+
+**仿真资产由 FastSim 原生资产库、项目配置和编译器处理。Mission 不列举 OSS 仿真资产、不检查依赖图、不准备 USD/纹理、不改写组件 variants。** Mission 只下载明确给定的源任务文档以解析评测目标，将资产库绑定委托给 Core，并保留 Core 返回的项目及不可变库身份。
+
+模型权重与模型后端专用 URDF/IK 输入仍可按本目录的明确清单从 OSS 下载；这与仿真场景资产准备是不同职责。
+
+## 运行机布局
 
 ```text
 worker/
-  configs/
-    20batch.yaml
-    model-deployment.yaml
-    model-service.yaml
-    checkpoint-files.json
-    model-assets.json
-    move-box-20-sources.json
+  configs/                       本目录中的配置与清单
   repos/
     FastSim/
     FastSim-Plugins/
     FastSim-Model/
     robot-policy-lab/
   cache/
-    scenes/
-    model-assets/
-    checkpoint/25000/
-    checkpoint-serving/25000/
+    assets-library/              原生资产库：运行机自己的OSS挂载/发布库
+    fastsim/                     Core资源缓存
+    model-assets/                模型侧URDF/IK
+    checkpoint/25000/            原始OSS权重
+    checkpoint-serving/25000/    本运行机的服务视图
+    hf/                          本运行机官方tokenizer缓存
   services/sdk-audit/
   results/move-box-20/
 ```
 
-`repos/` 中的代码从对应远端仓库获取，Python 环境中安装这些仓库及仿真依赖。示例配置只引用运行机自己的相对目录，不依赖开发机文件或额外运行包。
+`cache/assets-library/` 是**接收方运行机自己从权威OSS提供的原生资产库**，不是交付前需要复制的开发机缓存。其根对应 `s3://jdcloud-embody-data/assets/benchmark-assets/data/`，保持该根下 `task-specializations/`、`robots/` 等逻辑路径及 USD 相对引用。云端已有 OSS 挂载、镜像层或标准资产同步机制均可提供此库；本示例不实现另一套资产下载器。
+
+## 默认：原生挂载/本机库
+
+`20batch.yaml` 使用：
+
+```yaml
+project: native.project.yaml
+asset_library: ../cache/assets-library
+```
+
+`native.project.yaml` 是标准 `fastsim-project/1`，由 Core 读取。它启用安装包组件、指定本机缓存和信任根，并读取 `native-assets.index.yaml` 中7项原始组件发布声明。索引中的 manifest 和 SHA256 对应 OSS 原始组件；相机的通配 `'*'` variant 由 Core 自己选择。这里没有复制、改写或生成组件内容。
+
+所有路径相对于各自配置的标准基准解析：batch 相对于 `configs/`；Core project 的 root 是配置文件所在目录的上一级，即 `worker/`；组件 manifest 相对于 `native-assets.index.yaml` 所在目录。调整布局时同步调整这三处声明。
+
+Core可直接验证/运行一个模型派生Run：
+
+```bash
+fastsim run RUN.yaml --project "$WORKER_ROOT/configs/native.project.yaml" --asset-library "$WORKER_ROOT/cache/assets-library" --timeout 600
+```
+
+正式20条由 Mission batch 调用该原生CLI，完整命令及模型服务启动见主说明。没有 `prepare-assets` 步骤，也没有 `asset_source` 配置。
+
+## 可选：现有 FastSim 数据服务
+
+若运行环境已部署 OSS-backed FastSim-Assets，使用该服务实际的地址和库ID配置 `data_service` / `asset_library`，替换默认本机库设置。不能把 `s3://...` 填成 `data_service`；此字段是元数据服务的HTTP(S)地址。本文不提供未经确认的示例服务地址。
+
+Core的原生 `create_run_binding` / `bind_assets` 负责作用域凭据、获取已发布snapshot、直连OSS下载并校验、缓存和 `asset://` 绑定。Mission读取Core提供的项目进行任务语义解析；最终运行使用同一不可变库快照，防止再次选择latest产生版本漂移。
+
+服务运营方需要提供：真实服务地址、可读资产库ID、受控服务凭据、已发布snapshot以及库内的有效 `project.yaml`。参考[官方FastSim-Assets](https://github.com/FastSim-Benchmark/FastSim-Assets)的 README/API 配置。现有库可按官方命令登记：
+
+```bash
+fastsim-assets --config "$NATIVE_SERVICE_CONFIG" index --library "$NATIVE_LIBRARY_ID" --source "$NATIVE_LIBRARY_ROOT"
+fastsim-assets --config "$NATIVE_SERVICE_CONFIG" serve --host 0.0.0.0 --port "$NATIVE_SERVICE_PORT"
+```
+
+这是资产服务运营操作，不是 Mission 评测步骤。`index`针对已准备且明确指定的库计算SHA并发布；S3模式要求对象已存在且有可固定的VersionId。`sync-s3`只同步对象元信息，不能替代缺失SHA的snapshot发布。不能将任意OSS目录直接宣称为已发布原生库；若尚未登记，由云端运营按原生服务流程完成，不修改Mission或生产资产。
+
+## 文件
 
 | 文件 | 用途 |
 | --- | --- |
-| `20batch.yaml` | 20 份 OSS 源 YAML 的 URI/SHA256、OSS 资产目录发现配置、300 秒单条仿真时限、评测规则、Record 和展示设置。 |
-| `model-deployment.yaml` | 独立 `model-paused@0.1.0` 组件、SDK 适配器、动作协议、三相机和传感器频率。模型调用及解码期间保持原生物理暂停，执行已提交的动作块后再次暂停。 |
-| `model-service.yaml` | `fastsim-model serve` 回调使用的模型后端配置；将 SDK 观测转换为此 Move Box 模型的输入，并把真实模型输出转换为仿真动作。 |
-| `checkpoint-files.json` | OSS 模型权重及配套配置文件的完整 URI、字节数和 SHA256。 |
-| `model-assets.json` | OSS 上模型运动学所需 URDF 和 IK 配置的完整 URI/SHA256。仿真场景的完整依赖由 batch 的 OSS 资产准备自动解析。 |
-| `move-box-20-sources.json` | 20 条源 YAML 的可审计清单，与 batch 中的选择一致。 |
+| `20batch.yaml` | 20条源任务OSS URI/SHA、原生project/库选择、300秒仿真上限、评分与展示。 |
+| `native.project.yaml` | Core原生项目、registry、信任根和缓存。 |
+| `native-assets.index.yaml` | 7项原始OSS组件发布声明；实际内容由原生库提供。 |
+| `model-deployment.yaml` | `model-paused@0.1.0`、SDK适配、三相机、控制目标。 |
+| `model-service.yaml` | 当前权重的RPL hybrid SDK后端；50315为模型端口。 |
+| `checkpoint-files.json` | 14个OSS权重/配套文件URI、字节数和SHA。 |
+| `model-assets.json` | 4个模型侧URDF/IK输入的OSS URI/SHA。 |
+| `move-box-20-sources.json` | 与batch一致的20条生产源文档身份。 |
 
-所有路径相对于配置文件所在目录解析。配置中 `127.0.0.1:50315` 是当前模型的推理服务地址，`http://127.0.0.1:9035` 是 `fastsim-model serve` 的 SDK 服务地址；服务分布到不同主机时分别修改这两个地址。在线展示端口为 `8776`，可通过运行机端口转发访问。
-
-先用 Mission 自带的 `evaluation.model_inputs download` 按两个清单将权重下载到 `cache/checkpoint/25000/`、模型资产下载到 `cache/model-assets/`，下载过程校验字节数和 SHA256。按运行机的安全配置提供 OSS 凭据；示例不保存任何访问密钥。OSS endpoint 为 `https://s3.cn-north-1.jdcloud-oss.com`，区域为 `cn-north-1`。
-
-使用 `evaluation.model_inputs serving-view` 从已校验权重生成 `cache/checkpoint-serving/25000/`；此视图只移除推理不需要的训练数据加载器选择字段，权重仍链接到运行机自己的已校验缓存，原始文件保留。模型服务加载此 serving 视图；SDK 后端读取原始 `cache/checkpoint/25000/inference.yaml`。
-
-`model-service.yaml` 的 `execution_yaml` 来自运行机克隆的 `robot-policy-lab` 仓库，版本应与其固定 SHA256 一致。`20batch.yaml` 中 `software_versions` 的 `*_base` 表示这组代码适配的基础提交；完整运行还需要同时安装包含原生暂停服务、独立 Model Host 和 Mission CLI 的对应实现，不应把基础提交单独当作本组新增功能的发布版本。
-
-运行时由 Mission batch 准备 OSS 场景资产和项目配置，再逐条调用标准 `fastsim run`。评测输出位于 `results/move-box-20/`，SDK 模型调用审计位于 `services/sdk-audit/`。每条结果、原子任务指标、整条分数与成功率、累计统计、结果页面、图片、视频，以及 Record 文件均按批次保留；具体文件说明及完整启动顺序见 Mission 配套的云端评测使用文档。
+SDK端口9035、在线面板8776。结果统一保存 `results/move-box-20/`，SDK调用审计保存 `services/sdk-audit/`。每条分数、原子/整条成功率、FSR、页面截图和MP4均在同批结果下；读取位置和完整操作顺序见主说明。

@@ -39,37 +39,21 @@ def test_production_input_remains_immutable_and_only_model_owns_control(tmp_path
     assert actual["plugins"]["record"]["use"] == "plugin://fastsim/record"
 
 
-def test_production_dependency_must_not_escape_asset_volume(tmp_path):
-    source = dict(schema="fastsim/2", scenario=dict(behavior=dict(task=dict(entry="end"))), value="asset://../secret")
-    with pytest.raises(ValueError, match="dependency"):
-        model_run(source, dict(model_plugin=dict(use="plugin://fastsim/model"), asset_root=str(tmp_path)), tmp_path/"run.yaml")
+def test_production_preserves_native_assets_without_checking_or_relocating(tmp_path, monkeypatch):
+    from pathlib import Path
 
-
-def test_production_solver_section_resolves_file_and_preserves_selector(tmp_path):
-    asset_root = tmp_path / "assets"
-    resource = asset_root / "configs/solvers.yaml"
-    resource.parent.mkdir(parents=True)
-    resource.write_text("button: {type: lula}\ncoffee: {type: navigation}\n")
     source = dict(schema="fastsim/2", scenario=dict(behavior=dict(task=dict(entry="end"))),
-                  solvers=dict(button="asset://configs/solvers.yaml#button",
-                               navigation="asset://configs/solvers.yaml#coffee"))
+                  solvers=dict(button="asset://missing/solvers.yaml#button"),
+                  scene_resource="asset://../invalid-native-reference")
     before = copy.deepcopy(source)
-    path = model_run(source, dict(model_plugin=dict(use="plugin://fastsim/model"),
-                                 asset_root=str(asset_root)), tmp_path / "run.yaml")
+    def forbidden_check(self):
+        raise AssertionError("Mission must leave simulation asset checks to FastSim")
+    monkeypatch.setattr(Path, "is_file", forbidden_check)
+    path = model_run(source, dict(model_plugin=dict(use="plugin://fastsim/model")), tmp_path / "run.yaml")
     actual = yaml.safe_load(path.read_text())
     assert source == before
-    assert actual["solvers"] == dict(button=str(resource) + "#button", navigation=str(resource) + "#coffee")
-
-
-def test_production_solver_section_does_not_bypass_asset_boundary(tmp_path):
-    asset_root = tmp_path / "assets"
-    asset_root.mkdir()
-    (tmp_path / "secret.yaml").write_text("button: {}\n")
-    source = dict(schema="fastsim/2", scenario=dict(behavior=dict(task=dict(entry="end"))),
-                  solver="asset://../secret.yaml#button")
-    with pytest.raises(ValueError, match="dependency"):
-        model_run(source, dict(model_plugin=dict(use="plugin://fastsim/model"),
-                               asset_root=str(asset_root)), tmp_path / "run.yaml")
+    assert actual["solvers"] == source["solvers"]
+    assert actual["scene_resource"] == source["scene_resource"]
 
 
 def test_final_result_is_idempotent_and_rejects_overwrite(tmp_path):

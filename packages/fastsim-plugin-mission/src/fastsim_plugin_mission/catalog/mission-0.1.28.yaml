@@ -1,0 +1,198 @@
+schema: fastsim-component/2
+id: plugin://fastsim/mission
+version: 0.1.28
+kind: plugin
+capabilities: [plugin.control_producer]
+defaults:
+  motion_duration_s: 0.1
+  motion_timeout_s: 30.0
+  solvers: {}
+  navigation_projection:
+    max_polygons: 500000
+  checkpoint:
+    enabled: false
+  world_capture:
+    enabled: false
+    geometry: false
+  postprocess:
+    position_tolerance_m: 0.001
+    position_tolerance_rad: 0.05
+    accept_controller_settle_timeout: false
+semantics:
+  plugin:
+    role: control_producer
+    runtime:
+      api_version: fastsim-plugin-runtime/1
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.28
+      entry_point: fastsim.mission
+      value: fastsim_plugin_mission.factory:plugin_factory
+    bindings:
+      allowed_entity_kinds: [articulation, robot]
+      implicit: scenario_aliases
+      mode: dynamic
+    control:
+      target_discovery: bound_entities
+    scenario_inputs:
+      scene: required
+      behavior: required
+      evaluation: optional
+    services:
+      required:
+        - control
+        - control.targets
+        - event.publish
+        - run.lifecycle
+        - scenario.read
+        - run.info
+      optional:
+        - checkpoint
+        - scene.query
+        - observations
+        - fluid.emitters
+        - service: planning.capture
+          when: {path: world_capture.enabled, equals: true}
+        - scene.command
+        - visualization
+    session:
+      defaults:
+        freshness: {max_observation_age_sim_s: 0.25}
+        heartbeat: {timeout_s: 2.0}
+        lease: {timeout_s: 5.0}
+config_schema:
+  type: object
+  properties:
+    stage_recognition:
+      type: object
+      required: [stages]
+      properties:
+        stages: {type: object, additionalProperties: true}
+        observations: {type: object, additionalProperties: true}
+        task_scoring: {type: object, additionalProperties: true}
+        poll_s: {type: number, exclusiveMinimum: 0}
+        max_gap_s: {type: number, exclusiveMinimum: 0}
+        required_stages: {type: array, items: {type: string}}
+        final_metrics: {type: array, items: {type: string}}
+      additionalProperties: false
+    blueprint:
+      type: object
+      properties:
+        inputs: {type: object}
+        require_evaluation_pass: {type: boolean}
+        control_enabled: {type: boolean}
+        artifact_directory: {type: string}
+      additionalProperties: false
+    motion_duration_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 60
+    motion_timeout_s:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 3600
+    trajectory_limits:
+      type: object
+      additionalProperties:
+        type: object
+        required: [joints]
+        properties:
+          max_samples: {type: integer, minimum: 2, maximum: 4096}
+          joints:
+            type: object
+            additionalProperties:
+              type: object
+              required: [position_unit, max_velocity, max_acceleration, max_jerk, stationary_velocity_tolerance]
+              properties:
+                position_unit: {type: string, enum: [m, rad]}
+                max_velocity: {type: number, exclusiveMinimum: 0}
+                max_acceleration: {type: number, exclusiveMinimum: 0}
+                max_jerk: {type: number, exclusiveMinimum: 0}
+                min_position: {type: number}
+                max_position: {type: number}
+                stationary_velocity_tolerance: {type: number, minimum: 0}
+              additionalProperties: false
+        additionalProperties: false
+    robots:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          model: {}
+          tool_frames:
+            type: array
+            minItems: 1
+            items:
+              type: string
+          limits:
+            type: object
+            properties:
+              acceleration: {}
+              jerk: {}
+            required: [acceleration, jerk]
+            additionalProperties: false
+        required:
+        - model
+        - tool_frames
+        - limits
+        additionalProperties: false
+    solvers:
+      type: object
+      additionalProperties:
+        type: object
+        properties:
+          robot:
+            type: string
+          solver: {}
+          motion: {}
+        required:
+        - robot
+        - solver
+        - motion
+        additionalProperties: false
+    debug_draw: {type: boolean}
+    world_capture:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        geometry: {type: boolean}
+      additionalProperties: false
+    navigation_projection:
+      type: object
+      properties:
+        max_polygons: {type: integer, minimum: 1, maximum: 5000000}
+      additionalProperties: false
+    checkpoint:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        before_node: {type: string}
+        path: {type: string}
+        additional:
+          type: array
+          items:
+            type: object
+            properties:
+              before_node: {type: string}
+              path: {type: string}
+            required: [before_node, path]
+            additionalProperties: false
+      required: [enabled]
+      additionalProperties: false
+    settling:
+      type: object
+      properties:
+        window_s: {type: number, exclusiveMinimum: 0}
+        linear_m: {type: number, exclusiveMinimum: 0}
+        angular_rad: {type: number, exclusiveMinimum: 0}
+        timeout_s: {type: number, exclusiveMinimum: 0}
+      additionalProperties: false
+    postprocess:
+      type: object
+      properties:
+        position_tolerance_m: {type: number, exclusiveMinimum: 0, maximum: 1}
+        position_tolerance_rad: {type: number, exclusiveMinimum: 0, maximum: 3.141592653589793}
+        accept_controller_settle_timeout: {type: boolean}
+      additionalProperties: false
+  additionalProperties: false
+variants:
+  "*": {}

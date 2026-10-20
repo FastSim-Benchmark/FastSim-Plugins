@@ -42,6 +42,7 @@ def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
         package_root / "evaluation" / "camera_capture.py",
         package_root / "evaluation" / "episode_runner.py",
         package_root / "evaluation" / "cli_runner.py",
+        package_root / "evaluation" / "native_binding.py",
         package_root / "evaluation" / "atomic_observer.py",
     }
     paths = tuple(package_root.rglob("*.py"))

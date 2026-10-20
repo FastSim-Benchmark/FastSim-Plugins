@@ -15,6 +15,11 @@ and the [complete Move Box example](examples/cloud/native-paused-move-box/).
 Models are served through `fastsim-model serve`; Mission batches launch the public
 `fastsim run` CLI, collect read-only physical scores and retain Record evidence,
 live camera views, statistics, images and videos in one results directory.
+Simulation asset discovery, availability checks and loading belong to FastSim, not Mission.
+Use a normal FastSim `project` and, when needed, its native `asset_library` or `data_service` binding.
+Mission does not scan/download scene libraries, generate registries or accept the removed
+`asset_source` preparation configuration. It retains source-task semantics, model-resource
+staging, scoring and result export; native binding receipts identify the exact Core snapshot.
 This opt-in path selects `plugin://fastsim/model-paused@0.1.0` with Core's public
 `physics.pause@1` service. It does not require the legacy private physics-hold build
 or change the ordinary Model Host defaults. The [earlier generic OSS guide](docs/oss-model-evaluation.zh-CN.md)
@@ -45,7 +50,7 @@ See [configuration](docs/reference/configuration.md#navigation-projection-budget
 
 ## Solver version contract
 
-Mission 0.1.28 requires these minimum installed distribution versions (`>=`):
+Mission 0.1.29 requires these minimum installed distribution versions (`>=`):
 
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
@@ -67,7 +72,7 @@ an editable source tree or proof that a cuRobo installation came from our fork.
 
 The `navigation`, `kinematics`, `wholebody`, `wholebody-gpu` and `curobo` extras
 also declare their solver minimum with `>=`. Install only the extras you use,
-for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.28'`.
+for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.29'`.
 Install the cuRobo project fork and Isaac Sim through their documented setup;
 Mission does not install Isaac Sim automatically. The cuRobo development version
 is derived from the project fork's Git history and may require a local build.

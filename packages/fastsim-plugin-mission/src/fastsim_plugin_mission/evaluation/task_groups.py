@@ -63,8 +63,6 @@ def split_groups(config_path, output, *, field="task_family"):
             episode["robot_manifests"] = {
                 name: _reference(ref, base) for name, ref in episode.get("robot_manifests", {}).items()
             }
-            if episode.get("asset_root"):
-                episode["asset_root"] = str((base / episode["asset_root"]).resolve())
         child.update(episodes=episodes, output_directory=str(root / folder))
         child["display"] = dict(child.get("display", {}))
         child["display"]["title"] = (

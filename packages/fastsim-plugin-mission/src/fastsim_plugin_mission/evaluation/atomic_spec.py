@@ -350,7 +350,7 @@ def parse_document(raw, robot_manifests):
     )
 
 
-def compile_spec(source, *, sample_id, duration_s, robot_manifests=None, grasp_overrides=None, asset_root=None):
+def compile_spec(source, *, sample_id, duration_s, robot_manifests=None, grasp_overrides=None, read_goal=None):
     """Compile staged YAML or a mapping; the caller owns URI access and integrity checks."""
     if not isinstance(sample_id, str) or not sample_id:
         raise ValueError("sample_id must be nonempty")
@@ -377,7 +377,7 @@ def compile_spec(source, *, sample_id, duration_s, robot_manifests=None, grasp_o
             sample_id=sample_id,
             duration_s=duration_s,
             robot_manifests=robots,
-            asset_root=asset_root,
+            read_goal=read_goal,
             extra_atoms=evaluation.get("semantic_tasks", []),
             grasp_overrides=grasp_overrides,
         )

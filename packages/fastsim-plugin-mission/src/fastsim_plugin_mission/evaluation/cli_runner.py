@@ -42,6 +42,9 @@ def prepare_episode_run(episode):
     output.mkdir(parents=True, exist_ok=True)
     (output / "recordings").mkdir(mode=0o700, exist_ok=True)
     source = Path(episode["run_yaml"])
+    from .native_binding import bind_runtime
+
+    source = bind_runtime(source, episode)
     context = load_project(source, project_file=episode.get("project"))
     cfg = resolve_model_selectors(yaml.safe_load(source.read_text()), context)
     check_model_runtime(cfg)
@@ -65,6 +68,9 @@ def prepare_episode_run(episode):
     # Provenance can contain shared Python dicts (source and derived_from).
     # Core authoring YAML forbids anchors: copy the value tree without sharing.
     path.write_text(yaml.safe_dump(plain(cfg), sort_keys=False, allow_unicode=True))
+    native_path = bind_runtime(path, episode)
+    if native_path != path:
+        path.write_bytes(native_path.read_bytes())
     compiled = load_project(path, project_file=episode.get("project")).compiler().compile_file(path)
     plan = compiled.execution_plan
     bindings = plain(plan.plugins)
@@ -111,6 +117,10 @@ def command_for(path, episode):
     ]
     if episode.get("project"):
         command.extend(["--project", str(episode["project"])])
+    binding = episode.get("native_binding")
+    library = binding["asset_library"] if binding else episode.get("asset_library")
+    if library:
+        command.extend(["--asset-library", str(library)])
     # --duration is wall time. Simulation time is owned by the observer.
     return command
 

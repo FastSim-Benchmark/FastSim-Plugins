@@ -1,6 +1,6 @@
 """Lower source navigation and manipulation goals into the atomic contract.
 
-External goal poses must already be staged locally. Auxiliary control motions
+External goal poses use the caller's native FastSim resource reader. Auxiliary control motions
 are not scored as additional manipulation tasks. Other task goals must have
 explicit evaluation atoms; their success cannot be inferred from action names.
 """
@@ -8,14 +8,12 @@ explicit evaluation atoms; their success cannot be inferred from action names.
 from __future__ import annotations
 
 import copy
-import json
-from pathlib import Path
 
 from .atomic_spec import compile_spec, graph, reject_multi_pose_lowering
 
 
 def compile_typed(
-    source, *, sample_id, duration_s, robot_manifests, asset_root=None, extra_atoms=(), grasp_overrides=None
+    source, *, sample_id, duration_s, robot_manifests, read_goal=None, extra_atoms=(), grasp_overrides=None
 ):
     raw = copy.deepcopy(source)
     task = raw["scenario"]["behavior"]["task"]
@@ -35,7 +33,6 @@ def compile_typed(
     scene = raw["scenario"]["scene"]
     atoms = []
     pairs = []
-    asset_root = Path(asset_root).resolve() if asset_root is not None else None
 
     def robot_entity(alias):
         name = raw.get("plugins", {}).get("mission", {}).get("bindings", {}).get(alias, alias)
@@ -64,14 +61,9 @@ def compile_typed(
     def goal_data(pose):
         data = pose["data"]
         if isinstance(data, str):
-            if not data.startswith("asset://"):
-                raise ValueError("External goal must use a staged asset URI")
-            if asset_root is None:
-                raise ValueError("External goal requires configured asset_root: " + data)
-            path = (asset_root / data.removeprefix("asset://")).resolve()
-            if not path.is_relative_to(asset_root):
-                raise ValueError("Goal escapes asset root")
-            data = json.loads(path.read_text())
+            if read_goal is None:
+                raise ValueError("External task goal requires a FastSim resource reader: " + data)
+            data = read_goal(data)
             if isinstance(data, dict):
                 data = data.get("poses", data.get("data", data))
         if not isinstance(data, list) or not data:

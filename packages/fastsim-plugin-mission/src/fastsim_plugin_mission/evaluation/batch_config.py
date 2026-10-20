@@ -61,14 +61,16 @@ def load_config(path):
     cfg["output_directory"] = str((base / output).resolve())
     if cfg.get("project"):
         cfg["project"] = str((base / Path(cfg["project"])).resolve())
-    elif not cfg.get("asset_source"):
-        raise ValueError("Provide asset_source for OSS preparation or an explicit prepared project")
+    elif not cfg.get("data_service"):
+        raise ValueError("Provide a normal FastSim project or data_service native binding")
     if cfg.get("results_root"):
         cfg["results_root"] = str((base / Path(cfg["results_root"])).resolve())
-    if cfg.get("asset_root"):
-        cfg["asset_root"] = str((base / Path(cfg["asset_root"])).resolve())
+    if "asset_source" in cfg or "asset_root" in cfg:
+        raise ValueError("Mission no longer prepares simulation assets; use FastSim project/data_service/asset_library")
+    if cfg.get("asset_library") and not cfg.get("data_service"):
+        cfg["asset_library"] = str((base / Path(cfg["asset_library"]).expanduser()).resolve())
     if cfg.get("model_deployment"):
-        connection = dict(cfg.get("asset_source", {}).get("connection", cfg.get("oss", {})))
+        connection = dict(cfg.get("oss", {}))
         if connection.get("credentials_file"):
             connection["credentials_file"] = str((base / Path(connection["credentials_file"]).expanduser()).resolve())
         model_path, reference = resolve_artifact(cfg["model_deployment"], base, Path(cfg["output_directory"]) / "cache",
@@ -115,7 +117,7 @@ def admit(episode, cfg):
     refs = {}
 
     def artifact(key, value):
-        connection = dict(cfg.get("asset_source", {}).get("connection", cfg.get("oss", {})))
+        connection = dict(cfg.get("oss", {}))
         if connection.get("credentials_file"):
             connection["credentials_file"] = str((base / Path(connection["credentials_file"]).expanduser()).resolve())
         path, ref = resolve_artifact(value, base, cache, s3_endpoint=cfg.get("s3_endpoint"), connection=connection)
@@ -127,32 +129,24 @@ def admit(episode, cfg):
     if episode.get("fsr"):
         artifact("fsr", episode["fsr"])
     source_document = load_document(source)
-    prepared = {}
-    if cfg.get("asset_source"):
-        from .asset_prepare import prepare_assets
+    from .native_binding import bind_source, semantic_inputs
 
-        prepared = prepare_assets(source_document, refs["source_yaml"], cfg, episode)
-        cfg.update(asset_root=prepared["asset_root"], project=prepared["project"])
-        robots = prepared["robot_manifests"]
-        for key, value in episode.get("robot_manifests", {}).items():
-            supplied = artifact("robot:" + key, value)
-            if key not in robots or sha256(supplied) != sha256(robots[key]):
-                raise ValueError("Robot manifest override differs from the selected OSS release: " + key)
-        for key, path in robots.items():
-            refs["robot:" + key] = dict(local=str(path), sha256=sha256(path),
-                                       prepared_by=prepared["asset_preparation"])
-        refs["asset_preparation"] = dict(local=prepared["asset_preparation"],
-                                          sha256=prepared["asset_preparation_sha256"])
-    else:
-        robots = {key: artifact("robot:" + key, value) for key, value in episode.get("robot_manifests", {}).items()}
     if episode.get("run_yaml"):
         run = artifact("run_yaml", episode["run_yaml"])
     else:
         from .production import model_run
 
-        # Keep the downloaded production document byte-for-byte in admission.
+        # Do not bind/download the expert graph's discarded controller inputs.
+        # The original production document remains byte-for-byte in admission.
         run = model_run(source_document, cfg, cache / "derived" / (sha256(source) + "-model.yaml"))
         refs["run_yaml"] = dict(uri=str(run), local=str(run), sha256=sha256(run), derived_from=refs["source_yaml"])
+    run, project, native_binding = bind_source(run, cfg)
+    robots = {key: artifact("robot:" + key, value) for key, value in episode.get("robot_manifests", {}).items()}
+    robots, read_goal, robot_references = semantic_inputs(
+        source_document, project, robots, source_path=source,
+        asset_library=native_binding["asset_library"] if native_binding else cfg.get("asset_library"),
+    )
+    refs.update({"robot:" + key: value for key, value in robot_references.items()})
     if episode.get("evaluation_yaml"):
         rules_path = artifact("evaluation_yaml", episode["evaluation_yaml"])
         rules = load_document(rules_path)
@@ -178,7 +172,7 @@ def admit(episode, cfg):
         duration_s=episode["duration_s"],
         robot_manifests=robots,
         grasp_overrides=cfg.get("scoring", {}).get("grasp_overrides"),
-        asset_root=episode.get("asset_root", cfg.get("asset_root")),
+        read_goal=read_goal,
     )
     namespace = episode.get("atomic_namespace")
     if namespace:
@@ -195,7 +189,8 @@ def admit(episode, cfg):
     )
     return dict(
         episode,
-        **prepared,
+        project=project,
+        native_binding=native_binding,
         run_yaml=str(run),
         source_yaml=str(source),
         evaluation_yaml=str(rules_path) if episode.get("evaluation_yaml") else None,

@@ -1,0 +1,44 @@
+schema: fastsim-registry-index/1
+components:
+  object://qiaoning-station-native-20261013-movebox-v1/move_box-station-move-cardboard-box-midwidth-mesh:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: ../cache/assets-library/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/move_box/box.yaml
+        sha256: 57f8ae85ca899839d2932f666b96dbb28df73878c24d17da0eab721230569cca
+  object://qiaoning-station-native-20261013-movebox-v1/move_box-station-move-cardboard-shelf-planner-compatible:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: ../cache/assets-library/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/objects/move_box/shelf.yaml
+        sha256: 4c1f79a17552d43c3f635dc81ae8efe251ab04c3401138923401f80d970e866b
+  robot://qiaoning-station-native-20261013-movebox-v1/g2-op3e-oss-standard:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: ../cache/assets-library/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/robots/g2-op3e.yaml
+        sha256: 8f523eed2a906daa9bdc354c56bc4e8b0021da3e4292b342fb6b98361ca9783a
+  scene://qiaoning-station-native-20261013-movebox-v1/scene002-table735-household-portable:
+    stable: 1.0.1
+    releases:
+      1.0.1:
+        manifest: ../cache/assets-library/task-specializations/qiaoning-station-native/20261013-movebox-v1/components/scenes/scene002-table735-1.0.1.yaml
+        sha256: 14bb1ecd512f5e083f3a74ebddc659f6d59734eeff971a499e7993454565327c
+  sensor://fastsim-demo/g2-official-head-rgb:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: ../cache/assets-library/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-head-rgb-1.0.0.yaml
+        sha256: 37fbd469ac2528fcdc28308642a0fad8f7510344fb2b73330e9aa502889508e6
+  sensor://fastsim-demo/g2-official-left-hand-rgb:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: ../cache/assets-library/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-left-hand-rgb-1.0.0.yaml
+        sha256: d477dd07b8cbd28960826c36b264db62c42f389003f14c436b0e64a2ea4ff776
+  sensor://fastsim-demo/g2-official-right-hand-rgb:
+    stable: 1.0.0
+    releases:
+      1.0.0:
+        manifest: ../cache/assets-library/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-right-hand-rgb-1.0.0.yaml
+        sha256: a086b3103d40cb4183b87e9c4ef538ea57f5cda17c4902f919f2e28b98860f59

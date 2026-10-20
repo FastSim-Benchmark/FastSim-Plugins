@@ -30,7 +30,7 @@ def analyze_batch(config_path, output, *, compile_runtime=False):
             atoms=spec["atoms"],
             source_action_audit=audit,
             project=admitted.get("project", cfg.get("project")),
-            asset_preparation=admitted.get("asset_preparation"),
+            native_binding=admitted.get("native_binding"),
             runtime_compiled=compile_runtime,
         )
         write_json(output / f"{index:03d}-decomposition.json", row)
@@ -65,7 +65,7 @@ def analyze_batch(config_path, output, *, compile_runtime=False):
                 task_kind_counts=audit["task_kind_counts"] if audit else {},
                 source_action_node_count=audit["source_action_node_count"] if audit else None,
                 project=admitted.get("project", cfg.get("project")),
-                asset_preparation=admitted.get("asset_preparation"),
+                native_binding=admitted.get("native_binding"),
                 runtime_compiled=compile_runtime,
             )
         )
