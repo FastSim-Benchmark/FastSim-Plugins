@@ -18,7 +18,7 @@
 | IsaacLab | `2e44ddb2e19536579140496023b5ccb060bc4152` | source 3.0.0-beta2 / distribution 6.1.17，应用 adapter 自带的运行时依赖补丁 |
 | cuRobo | `f7d2df102d34011879b7df500a91772fb71c20f6` | 公开标准依赖，distribution `nvidia-curobo==0.8.0.post1.dev67` |
 
-此处登记的是已本地验收的发布候选版本，远端发布由交付方完成。待提交在远端可取得后，接收方按固定 SHA 检出；本文不表示已经推送。
+表中功能版本已完成两条真实模型评测，并发布至 FastSim 与 FastSim-Plugins 的远端 main。接收方可直接从远端取得代码，按固定 SHA 检出；Plugins 的操作说明随后以文档提交更新，模型评测实现保持同一功能版本。
 
 环境分为两套，不能混用解释器：
 
@@ -398,4 +398,4 @@ Record 接口不改。它录制生命周期、真实控制、render state 和公
 
 本轮结果目录名为 `results/move-box-native-cli-2-run004/`，保留两条 `scoring-final.json`、Record FSR、截图、CSV和逐条视频；最终截图为 `dashboard.png`，合并视频为 `all-episodes.mp4`，时长68.3秒，完整解码通过。验收审计为 `validation/final-native-cli-acceptance.json`。这些是交付方验收证据的位置说明，不是接收方启动时要引用的开发机资源。接收方运行20条后在自己的 `results/move-box-20/` 得到同样结构的结果。
 
-功能版本已固定为 FastSim `b7e9da8a1736610bf76284a1878cc6226405c0b7` 和 Plugins `cbec97cffb287278df72f712e19c72b26a130cae`。远端发布由交付方按本次版本登记执行；本文不声称已推送。本轮2条验收结果不导入后续20条批次，20条命令会全部重新进行真实模型推理。
+功能版本已固定为 FastSim `b7e9da8a1736610bf76284a1878cc6226405c0b7` 和 Plugins `cbec97cffb287278df72f712e19c72b26a130cae`。上述两个功能提交均已发布至各仓库 main，可从远端直接获取。本轮2条验收结果不导入后续20条批次，20条命令会全部重新进行真实模型推理。
