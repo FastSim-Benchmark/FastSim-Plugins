@@ -2,10 +2,12 @@
 
 import os
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
 from tests.task.unisolver.test_fixed_model import dual  # noqa: F401
 
+from fastsim_plugin_mission.task.solver.robot_models import compile_fixed_model, decode_robot_models
 from fastsim_plugin_mission.task.unisolver import (
     ArmPlanningContext,
     AttachedObject,
@@ -29,29 +31,31 @@ from fastsim_plugin_mission.task.unisolver.backends.curobo import CuroboBackend,
 
 
 @pytest.mark.skipif(not os.environ.get("FASTSIM_TEST_FIXED_MODEL_NATIVE"), reason="requires native cuRobo and CUDA")
-@pytest.mark.parametrize("collision", [None, "phone_world", "charger_world", "payload_pair", "payload_robot"])
+@pytest.mark.parametrize("collision", [
+    None, "phone_world", "charger_world", "cable_world", "payload_pair", "payload_robot",
+])
 def test_native_single_arm_planning_checks_both_payloads(dual, collision):  # noqa: F811
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA")
     names = ("base", "left", "right")
-    model = {
-        "urdf_path": str(dual), "base_link": "world", "tool_frames": ["left_ee", "right_ee"],
-        "collision_link_names": ["left_ee", "right_ee", "attached_object_left", "attached_object_right"],
-        "collision_spheres": {frame: [{"center": [0, 0, 0], "radius": .04}]
-                              for frame in ("left_ee", "right_ee")},
-        "self_collision_ignore": {}, "self_collision_buffer": {},
-        "extra_links": {
-            "attached_object_" + hand: {
-                "parent_link_name": hand + "_ee", "link_name": "attached_object_" + hand,
-                "fixed_transform": [0, 0, 0, 1, 0, 0, 0], "joint_type": "FIXED",
-                "joint_name": hand + "_payload_joint",
-            } for hand in ("left", "right")
+    robot = decode_robot_models({"dual": {
+        "model": {"schema": "fastsim-robot/2", "id": "dual", "urdf": str(dual),
+                  "urdf_sha256": sha256(dual.read_bytes()).hexdigest(),
+                  "joints": {name: {"default": 0., "weight": 1.} for name in names},
+                  "fixed_joints": [], "mimic_joints": {}},
+        "tool_frames": ["left_ee", "right_ee"], "limits": {"acceleration": 1., "jerk": 4.},
+    }})["dual"]
+    compiled = compile_fixed_model(robot, {
+        "schema": "fastsim-solver/1", "backend": "curobo", "config": {},
+        "attachments": {"left_ee": [], "right_ee": []},
+        "kinematics": {
+            "collision_link_names": ["left_ee", "right_ee"],
+            "collision_spheres": {frame: [{"center": [0, 0, 0], "radius": .04}]
+                                  for frame in ("left_ee", "right_ee")},
+            "self_collision_ignore": {}, "self_collision_buffer": {},
         },
-        "cspace": {"joint_names": list(names), "retract_config": [0, 0, 0],
-                   "null_space_weight": [1, 1, 1], "cspace_distance_weight": [1, 1, 1],
-                   "max_acceleration": [1, 1, 1], "max_jerk": [4, 4, 4]},
-    }
+    })
     frame = FrameId.world()
     root = RobotRootState("dual", Pose(frame, (0, 0, .5), (1, 0, 0, 0)), revision=1)
 
@@ -68,9 +72,17 @@ def test_native_single_arm_planning_checks_both_payloads(dual, collision):  # no
         charger_offset = (0, 2., 0)
     payloads = (box("phone", (phone_offset[0], 1 + phone_offset[1], .5)),
                 box("charger", (charger_offset[0], -1 + charger_offset[1], .5)))
-    obstacles = () if collision not in {"phone_world", "charger_world"} else (
-        box("obstacle", payloads[0 if collision == "phone_world" else 1].pose.position),
-    )
+    charger = replace(payloads[1], links=(*payloads[1].links, CollisionLink(
+        "charger/cable", (CollisionElement("charger/cable/collision", Cuboid((.02, .5, .02))),),
+        object_from_link=Transform((0, .3, 0)),
+    )))
+    payloads = (payloads[0], charger)
+    if collision == "cable_world":
+        obstacles = (box("obstacle", (.3, -.5, .5)),)
+    elif collision in {"phone_world", "charger_world"}:
+        obstacles = (box("obstacle", payloads[0 if collision == "phone_world" else 1].pose.position),)
+    else:
+        obstacles = ()
     context = ArmPlanningContext(
         1, CollisionWorld(frame, 1, (*payloads, *obstacles)), root,
         RobotAttachmentState("dual", 1, (
@@ -79,8 +91,8 @@ def test_native_single_arm_planning_checks_both_payloads(dual, collision):  # no
         )),
     )
     backend = CuroboBackend.from_model(CuroboConfig(
-        {"robot_cfg": {"kinematics": model}}, device="cuda", warmup=False, use_cuda_graph=False,
-        joint_velocity_limits=dict.fromkeys(names, .3), collision_cache={"obb": 4, "mesh": 4},
+        **compiled.config, device="cuda", warmup=False, use_cuda_graph=False,
+        collision_cache={"obb": 4, "mesh": 4},
         motion_plan_max_attempts=1,
     ))
     try:

@@ -15,8 +15,32 @@ used to plan this robot, including profiles controlling only one arm. A profile
 without the other hand's slot rejects the full context; it cannot discard that
 payload. Extra links are numerical model topology, not simulator attachments.
 
-Merge these extra links into the solver's existing `robot_cfg.kinematics`; retain
-its full robot collision geometry and self-collision configuration:
+The public Run YAML uses `plugins.mission.config.solvers.<profile>.solver` with
+`schema: fastsim-solver/1`. Merge this fragment into **each** existing solver
+asset, keeping its complete `kinematics` geometry and self-collision mapping:
+
+```yaml
+schema: fastsim-solver/1
+backend: curobo
+config:
+  attached_object_sphere_budget: 16
+attachments:
+  left_gripper_center: []
+  right_gripper_center: []
+```
+
+`attachments` maps exact URDF anchor names to lists of intentional grasp-contact
+links. Empty lists keep all hand/payload pairs enabled; add only the real gripping
+contact links when needed. It does not request physical attachment. The compiler
+emits `attached_object_<anchor>` for multiple anchors, independent of the selected
+EE or mapping order. One anchor retains the legacy `attached_object` name. Both
+anchor paths and their captured inactive-joint locks survive reduced-tree pruning.
+Complete robot models also retain existing collision spheres when adding branches.
+
+For explicit slot names, the same public **`solver.kinematics`** mapping accepts
+the following `extra_links`. Keep the robot collision geometry and self-collision
+configuration alongside them; `robot_cfg` is generated output, not a public solver
+asset field:
 
 ```yaml
 extra_links:
@@ -33,6 +57,14 @@ extra_links:
     joint_type: FIXED
     fixed_transform: [0, 0, 0, 1, 0, 0, 0]
 ```
+
+Explicit slots must have distinct URDF parents below the selected model root,
+unique joint names and identity `FIXED` transforms. Optional
+`extra_collision_spheres` must name declared slots and match
+`config.attached_object_sphere_budget` per slot. If `attachments` also names an
+explicit slot's parent, its contact exclusions are merged into that slot rather
+than creating or replacing another one. Unknown anchors, movable links, slot
+collisions and inconsistent capacities fail before native solver construction.
 
 Mission allocates `attached_object_sphere_budget` spheres **per slot** (default
 16), adds these slots to configured collision links and native FK tool frames,
@@ -85,6 +117,15 @@ other payload remains active, and the unregistered object's captured geometry
 returns to the environment subject to the existing collision/floor/radius filters.
 This does not open a gripper or alter physical constraints. Withdrawal recipe
 `payload` mappings also accept `link`. Checkpoints retain each explicit anchor.
+
+Register the charger as the entity containing **all** its collision geometry,
+including every cable link or collider, rather than selecting a head-only proxy.
+Mission fits the complete captured object's link geometry and checks both objects
+against each other, the robot and the environment. Long thin cables can require
+more spheres; use the existing `bounded` fit policy and explicit protrusion limits
+when complete-volume coverage is required. An insufficient fit budget must be
+resolved without discarding the cable. Captured geometry is a planning snapshot;
+it does not predict flexible-cable deformation during physical motion.
 
 The synchronized attachment manager belongs to MotionPlanner. Standalone IK and
 MPC retain their existing refusal while planning payloads are active. This

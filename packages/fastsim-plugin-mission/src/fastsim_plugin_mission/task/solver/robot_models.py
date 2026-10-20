@@ -188,7 +188,7 @@ def compile_fixed_model(robot: RobotModelDefinition, solver: object) -> Compiled
         for child in robot.joint_children.values():
             if child not in model["collision_link_names"]:
                 model["collision_link_names"].append(child)
-                model["collision_spheres"][child] = []
+                model["collision_spheres"].setdefault(child, [])
     elif backend in {"lula", "wholebody_qp"}:
         config["tool_frames"] = robot.tool_frames
         if backend == "lula":

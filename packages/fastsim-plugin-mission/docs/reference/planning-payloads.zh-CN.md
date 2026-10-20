@@ -12,8 +12,29 @@
 包括只控制单臂的 profile。缺少另一侧槽时拒绝整个上下文，不会丢弃对侧负载。
 这些 extra link 属于数值模型拓扑，不是仿真物理附着。
 
-把下面的 extra link 合入 solver 现有 `robot_cfg.kinematics`，保留完整机器人碰撞
-几何与自碰撞配置：
+公开 Run YAML 的入口为 `plugins.mission.config.solvers.<profile>.solver`，采用
+`schema: fastsim-solver/1`。把以下片段合入每个现有 solver 资产，保留其完整的
+`kinematics` 几何与自碰撞映射：
+
+```yaml
+schema: fastsim-solver/1
+backend: curobo
+config:
+  attached_object_sphere_budget: 16
+attachments:
+  left_gripper_center: []
+  right_gripper_center: []
+```
+
+`attachments` 将精确 URDF 锚点名映射到有意豁免的夹持接触连杆列表。空列表保留所有
+手部与负载的碰撞检查；需要时只填写真正夹持接触的连杆。它不请求物理附着。
+多锚点生成 `attached_object_<锚点名>`，不受当前末端或映射顺序影响；单锚点保留旧的
+`attached_object` 名称。裁剪原生运动学树时保留两侧锚点路径和对侧非活动关节的实测
+锁定。完整机器人模型补齐分支时，也保留已有碰撞球。
+
+需要显式槽名时，同一公开 **`solver.kinematics`** 映射也接受下面的 `extra_links`。
+完整机器人碰撞几何和自碰撞配置与其并列；`robot_cfg` 是编译输出，不是 solver
+资产的公开输入字段：
 
 ```yaml
 extra_links:
@@ -30,6 +51,12 @@ extra_links:
     joint_type: FIXED
     fixed_transform: [0, 0, 0, 1, 0, 0, 0]
 ```
+
+显式槽的父节点必须是模型根下的不同 URDF 连杆，关节名唯一，且变换为单位 `FIXED`。
+可选 `extra_collision_spheres` 只能引用已声明槽，每槽容量须与
+`config.attached_object_sphere_budget` 一致。`attachments` 同时声明某显式槽的父节点时，
+只合并其接触豁免，不重复生成或覆盖其他槽。未知锚点、可动槽、槽位冲突及容量不一致
+均在原生求解器创建前拒绝。
 
 Mission 为**每个槽**分配 `attached_object_sphere_budget` 个球，默认 16；自动把槽
 加入已配置的碰撞连杆和原生 FK 工具帧，但不作为可选任务末端。每个物体分别执行球
@@ -72,6 +99,12 @@ register_charger:
 设为 `detach`。仅移除该登记，另一侧保持有效；移除物体的捕获几何按原有碰撞、地板
 和半径过滤规则回到环境障碍集。此操作不张开夹爪、不改变物理约束。withdrawal recipe
 的 `payload` 映射也支持 `link`，checkpoint 保存并恢复每个显式锚点。
+
+充电头应登记为包含**全部碰撞几何**的实体，包括每段线缆连杆或碰撞体，不得只选头部
+代理。Mission 对捕获物体的完整连杆几何拟合，并检查两物体、机器人和环境碰撞。
+细长线缆可能需要更多球；需要完整体积覆盖时，使用现有 `bounded` 拟合策略及显式外扩
+界限，不能通过丢弃线缆来解决预算不足。捕获几何是规划快照，不预测真实运动期间柔性
+线缆的变形。
 
 负载碰撞同步由 MotionPlanner 持有；独立 IK、MPC 在存在规划负载时继续按原有行为
 拒绝。这是碰撞规划能力，不证明真实夹持稳定性，也不提供力控制。实际手机、充电头

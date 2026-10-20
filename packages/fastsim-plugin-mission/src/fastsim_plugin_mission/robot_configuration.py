@@ -276,6 +276,95 @@ def _limits(
     return result
 
 
+def _curobo_payload_slots(
+    kinematics: dict[str, Any], attachments: dict[str, Any], *,
+    links: set[str], below: Callable[[str], bool], budget: object,
+) -> tuple[str, ...]:
+    """Compile robot-wide payload topology before pruning inactive joint paths."""
+    path = "solver.kinematics"
+    slots = _object(kinematics.get("extra_links", {}), f"{path}.extra_links")
+    anchors: dict[str, str] = {}
+    identity = [0, 0, 0, 1, 0, 0, 0]
+    for name, raw in slots.items():
+        slot_path = f"{path}.extra_links.{name}"
+        if (name != "attached_object" and not name.startswith("attached_object_")) or name in links:
+            raise ConfigurationError(
+                slot_path, "only distinct attached_object or attached_object_* payload slots allowed"
+            )
+        slot = _object(raw, slot_path, {
+            "link_name", "parent_link_name", "joint_name", "joint_type", "fixed_transform",
+        })
+        anchor = _text(slot.get("parent_link_name"), slot_path)
+        transform = slot.get("fixed_transform")
+        if (slot.get("link_name") != name or slot.get("joint_type") != "FIXED"
+                or not isinstance(transform, list) or len(transform) != 7
+                or [_number(value, slot_path) for value in transform] != identity):
+            raise ConfigurationError(slot_path, "payload slot must be an identity FIXED link with its declared name")
+        _text(slot.get("joint_name"), slot_path)
+        if anchor not in links or not below(anchor):
+            raise ConfigurationError(slot_path, "payload anchor must be a URDF link descending from base_link")
+        if anchor in anchors:
+            raise ConfigurationError(slot_path, "each payload anchor requires exactly one collision slot")
+        anchors[anchor] = name
+        slots[name] = slot
+    contacts: dict[str, list[str]] = {}
+    for anchor, ignored in attachments.items():
+        if anchor not in links or not below(anchor):
+            raise ConfigurationError(
+                "solver.attachments", "payload anchor must be a URDF link descending from base_link"
+            )
+        if (not isinstance(ignored, list) or any(not isinstance(name, str) or name not in links for name in ignored)
+                or len(set(ignored)) != len(ignored) or any(not below(name) for name in ignored)):
+            raise ConfigurationError("solver.attachments", "expected an anchor-to-unique-contact-link list mapping")
+        contacts[anchor] = ignored
+    for anchor in sorted(contacts):
+        if anchor in anchors:
+            continue
+        name = "attached_object" if len(set(contacts) | set(anchors)) == 1 else f"attached_object_{anchor}"
+        if name in slots or name in links:
+            raise ConfigurationError("solver.attachments", f"generated payload slot {name!r} conflicts with a link")
+        slots[name] = {
+            "parent_link_name": anchor, "link_name": name, "joint_type": "FIXED",
+            "fixed_transform": identity.copy(), "joint_name": f"{name}_joint",
+        }
+        anchors[anchor] = name
+    joint_names = [slot["joint_name"] for slot in slots.values()]
+    if len(set(joint_names)) != len(joint_names):
+        raise ConfigurationError(path, "payload slot joint names must be unique")
+    allocations = _object(kinematics.get("extra_collision_spheres", {}), f"{path}.extra_collision_spheres")
+    if set(allocations) - set(slots):
+        raise ConfigurationError(path, "extra_collision_spheres must name declared payload slots")
+    if slots and (type(budget) is not int or budget < 1):
+        raise ConfigurationError("solver.config.attached_object_sphere_budget", "expected a positive integer")
+    for name, capacity in allocations.items():
+        if type(capacity) is not int or capacity != budget:
+            raise ConfigurationError(path, f"payload slot {name!r} capacity must equal attached_object_sphere_budget")
+    if not slots:
+        return ()
+    spheres = _object(kinematics.get("collision_spheres", {}), f"{path}.collision_spheres")
+    ignores = _object(kinematics.get("self_collision_ignore", {}), f"{path}.self_collision_ignore")
+    collision_links = kinematics.setdefault("collision_link_names", [])
+    if not isinstance(collision_links, list):
+        raise ConfigurationError(path, "collision_link_names must be a list")
+    for anchor, name in anchors.items():
+        if spheres.get(name, []) != []:
+            raise ConfigurationError(
+                path, "payload slot spheres are populated from captured geometry, not static proxies"
+            )
+        ignored = ignores.get(name, [])
+        if (not isinstance(ignored, list)
+                or any(not isinstance(contact, str) or contact not in links for contact in ignored)):
+            raise ConfigurationError(path, "payload contact exclusions must name URDF links, not other payload slots")
+        ignores[name] = list(dict.fromkeys((*ignored, *contacts.get(anchor, []))))
+        spheres[name] = []
+        allocations[name] = budget
+        if name not in collision_links:
+            collision_links.append(name)
+    kinematics.update(extra_links=slots, extra_collision_spheres=allocations,
+                      collision_spheres=spheres, self_collision_ignore=ignores)
+    return tuple(anchors)
+
+
 def compile_solver_assets(value: object) -> CompiledRobotSolver:
     """Validate and adapt a frozen three-layer declaration to one native backend."""
     assets = load_solver_assets(value)
@@ -407,6 +496,8 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
                 "mesh_link_names",
                 "load_meshes",
                 "use_global_cumul",
+                "extra_links",
+                "extra_collision_spheres",
             },
         )
         kinematics.setdefault("self_collision_buffer", {})
@@ -430,10 +521,17 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
                 },
             }
         )
+        attachment_anchors = _curobo_payload_slots(
+            kinematics, _object(solver.get("attachments", {}), "solver.attachments"),
+            links=links, below=below, budget=config.get("attached_object_sphere_budget", 16),
+        )
         # cuRobo constructs only the paths needed by tools/collision/mesh links.
         # Locks outside that reduced tree (e.g. wheels represented by chassis
         # spheres) have no native coordinate and must not be sent as cuRobo locks.
-        retained_links = {ee, *kinematics.get("collision_link_names", []), *kinematics.get("mesh_link_names", [])}
+        slots = kinematics.get("extra_links", {})
+        retained_links = {ee, *attachment_anchors,
+                          *(name for name in kinematics.get("collision_link_names", []) if name not in slots),
+                          *kinematics.get("mesh_link_names", [])}
         for link in tuple(retained_links):
             if link not in links or not below(link):
                 raise ConfigurationError("solver.kinematics", "collision/mesh links must descend from base_link")
@@ -443,26 +541,6 @@ def compile_solver_assets(value: object) -> CompiledRobotSolver:
         kinematics["lock_joints"] = {
             n: v for n, v in locks.items() if joints[n].child in retained_links and below(joints[n].parent)
         }
-        attachments = _object(solver.get("attachments", {}), "solver.attachments")
-        if ee in attachments:
-            ignored = attachments[ee]
-            if not isinstance(ignored, list) or any(n not in links for n in ignored):
-                raise ConfigurationError("solver.attachments", "expected an EE-to-contact-link list mapping")
-            kinematics["extra_links"] = {
-                "attached_object": {
-                    "parent_link_name": ee,
-                    "link_name": "attached_object",
-                    "joint_type": "FIXED",
-                    "fixed_transform": [0, 0, 0, 1, 0, 0, 0],
-                    "joint_name": "attached_object_joint",
-                }
-            }
-            kinematics.setdefault("collision_link_names", []).append("attached_object")
-            kinematics["extra_collision_spheres"] = {
-                "attached_object": config.get("attached_object_sphere_budget", 16),
-            }
-            kinematics.setdefault("collision_spheres", {})["attached_object"] = []
-            kinematics.setdefault("self_collision_ignore", {})["attached_object"] = ignored
         config["physical_hold_positions"] = dict(locks)
         config["robot_config"] = {"robot_cfg": {"kinematics": kinematics}}
         config["joint_velocity_limits"] = limits["velocity"]

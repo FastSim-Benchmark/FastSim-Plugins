@@ -1,5 +1,12 @@
 # Robot configuration assets
 
+Public cuRobo solver assets declare `attachments` for every planning payload
+anchor, including the non-current hand. Multiple anchors produce stable,
+independent `attached_object_<anchor>` slots. Explicit
+`solver.kinematics.extra_links` and `extra_collision_spheres` are also accepted
+for identity fixed payload slots with validated parents and capacities. These
+declarations do not create physical attachments; see [public YAML examples](planning-payloads.md).
+
 [English](robot-configuration.md) | [简体中文](robot-configuration.zh-CN.md)
 
 ## Mission uses one complete robot model

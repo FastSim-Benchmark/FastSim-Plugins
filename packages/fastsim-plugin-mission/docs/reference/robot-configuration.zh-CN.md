@@ -1,5 +1,10 @@
 # 机器人配置资产
 
+公开 cuRobo solver 资产可在 `attachments` 中声明所有规划负载锚点，包括非当前手。
+多锚点生成稳定独立的 `attached_object_<锚点>` 槽。也可使用
+`solver.kinematics.extra_links` 与 `extra_collision_spheres`，但仅接受父节点和容量
+已验证的单位固定负载槽。这些声明不创建物理 attach，详见[公开 YAML 示例](planning-payloads.zh-CN.md)。
+
 [English](robot-configuration.md) | [简体中文](robot-configuration.zh-CN.md)
 
 ## Mission 使用一个完整机器人模型
