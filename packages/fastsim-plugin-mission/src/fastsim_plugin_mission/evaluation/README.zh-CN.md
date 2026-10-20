@@ -30,7 +30,7 @@
 
 Mission 不扫描 OSS 仿真资产、不枚举 USD/纹理依赖、不补齐机器人或传感器组件，也不生成或复制仿真 registry/project。普通项目直接交给 Core 编译；原生库模式调用 FastSim 自己的 `bind_assets`，由 Core 负责资源存在、路径及完整性检查。生产 YAML 的专家执行图先从模型 Run 中移除，未参与模型运行的专家 IK/规划配置不成为新增依赖。原始 source YAML 保留，评分仅读取它的目标语义。
 
-云端 `data_service` 绑定由 Core 创建并准备一次不可变资产快照；真实 `fastsim run` 使用同一快照的本机 `--asset-library` 与 `--project`，不二次解析 latest。服务地址、库 ID、版本、原生项目和 Core 收据保存在 `admission/native-binding.json`；令牌不写入结果。Mission 不隐式启用服务默认的结果上传。`asset_source`/`asset_root` 和旧 `prepare-assets`/`init-project` 入口已移除，请使用正常 FastSim 项目/原生资产库。
+云端 `data_service` 绑定由 Core 创建并准备一次不可变资产快照；Core 先将原生 URI 绑定到同一快照；真实 `fastsim run` 使用固定的已绑定文档与同一 `--project`，不再传 `--asset-library`/`--data-service` 触发二次绑定，保持预编译与运行的路径来源和计划指纹一致。服务地址、库 ID、版本、原生项目和 Core 收据保存在 `admission/native-binding.json`；令牌不写入结果。Mission 不隐式启用服务默认的结果上传。`asset_source`/`asset_root` 和旧 `prepare-assets`/`init-project` 入口已移除，请使用正常 FastSim 项目/原生资产库。
 
 公共 CLI 入口要求初态已经在生产 YAML 中声明；`initial_snapshot` 的后台恢复不属于当前 `fastsim run` 入口，传入会明确拒绝。FSR 控制与快照读取工具保留供已有适配流程使用，不代表原始 FSR 物体轨迹在模型执行期间被恢复。
 

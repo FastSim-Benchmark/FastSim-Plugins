@@ -117,10 +117,10 @@ def command_for(path, episode):
     ]
     if episode.get("project"):
         command.extend(["--project", str(episode["project"])])
-    binding = episode.get("native_binding")
-    library = binding["asset_library"] if binding else episode.get("asset_library")
-    if library:
-        command.extend(["--asset-library", str(library)])
+    # Core has already bound every native URI into this exact input file.
+    # Repeating --asset-library would create a new random Run-copy path and
+    # change source provenance/plan identity after the precompile. The native
+    # binding receipt still identifies the immutable library and project.
     # --duration is wall time. Simulation time is owned by the observer.
     return command
 

@@ -91,7 +91,8 @@ def test_remote_core_binding_pins_one_snapshot_and_never_leaks_tokens_or_rebinds
     assert token not in json.dumps(receipt) and "default-recording-destination" not in json.dumps(receipt)
     assert receipt["version"] == "version-1" and receipt["asset_library_id"] == "scene-assets"
     command = command_for(path, dict(output=str(tmp_path / "episode"), project=native_project, native_binding=receipt))
-    assert command[command.index("--asset-library") + 1] == str(snapshot)
+    assert "--asset-library" not in command
+    assert receipt["asset_library"] == str(snapshot)
     assert command[command.index("--project") + 1] == str(project)
     assert "--data-service" not in command and "--result-library" not in command
 
@@ -139,3 +140,32 @@ def test_core_binds_only_model_run_and_does_not_require_discarded_expert_inputs(
     assert yaml.safe_load(Path(admitted["source_yaml"]).read_text()) == raw
     assert admitted["native_binding"]["owner"] == "fastsim"
     assert admitted["specification"]["atomic_task_count"] == 1
+
+
+def test_real_core_cli_compiles_the_same_bound_document_without_random_rebinding(tmp_path, monkeypatch):
+    from fastsim.cli import _compile_for_command, _parser
+    from fastsim.config import load_project
+    from fastsim.integrations.data_service.client import bind_assets
+
+    monkeypatch.setenv("FASTSIM_ASSETS_CACHE", str(tmp_path / "core-cache"))
+    project = tmp_path / "project.yaml"
+    project.write_text(yaml.safe_dump(dict(
+        schema="fastsim-project/1", installed_packages=False, trusted_roots=[str(tmp_path)],
+    )))
+    fixed = tmp_path / "model-evaluation.yaml"
+    fixed.write_text(yaml.safe_dump(dict(
+        schema="fastsim/2", name="fixed-native-plan", backend="isaaclab",
+        scenario=dict(scene={}, behavior={}), plugins={},
+    )))
+    expected = load_project(fixed, project_file=project).compiler().compile_file(fixed).execution_plan.digest
+    rebound, _, _ = bind_assets(
+        fixed, service_url=None, asset_library=str(tmp_path), project_file=project,
+    )
+    changed = load_project(rebound, project_file=project).compiler().compile_file(rebound).execution_plan.digest
+    assert changed != expected  # A random source-copy path changes native provenance.
+    episode = dict(output=str(tmp_path), project=str(project), native_binding=dict(asset_library=str(tmp_path)))
+    command = command_for(fixed, episode)
+    assert "asset://" not in fixed.read_text()
+    assert not {"--asset-library", "--data-service", "--result-library"} & set(command)
+    args = _parser().parse_args(command[3:])
+    assert _compile_for_command(args).digest == expected

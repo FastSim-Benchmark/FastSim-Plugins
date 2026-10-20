@@ -41,7 +41,7 @@ def bind_source(source, configuration):
         raise ValueError("A local FastSim asset library requires its normal project configuration")
     native_project = Path(native_project).resolve()
     # A remote binding already identifies one immutable snapshot. Hand that
-    # exact library to the child CLI, without resolving a newer remote version.
+    # exact library to final binding, without resolving a newer remote version.
     native_library = str(Path(library).resolve()) if library and not service else str(native_project.parent)
     receipt = dict(
         schema="mission-native-binding/1",
@@ -57,7 +57,7 @@ def bind_source(source, configuration):
         bound_source=str(bound),
         bound_source_sha256=sha256(bound),
         report=report,
-        runtime_binding="same_snapshot_local_library",
+        runtime_binding="same_snapshot_bound_document",
     )
     return Path(bound), str(native_project), receipt
 

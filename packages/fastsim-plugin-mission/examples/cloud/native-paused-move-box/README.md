@@ -44,19 +44,21 @@ asset_library: ../cache/assets-library
 
 所有路径相对于各自配置的标准基准解析：batch 相对于 `configs/`；Core project 的 root 是配置文件所在目录的上一级，即 `worker/`；组件 manifest 相对于 `native-assets.index.yaml` 所在目录。调整布局时同步调整这三处声明。
 
-Core可直接验证/运行一个模型派生Run：
+批次在准备模型Run时委托Core完成原生绑定，将结果保存到固定的 `episode-NNN/model-evaluation.yaml`，再使用同一项目预编译并运行：
 
 ```bash
-fastsim run RUN.yaml --project "$WORKER_ROOT/configs/native.project.yaml" --asset-library "$WORKER_ROOT/cache/assets-library" --timeout 600
+fastsim run EPISODE/model-evaluation.yaml --project NATIVE_PROJECT --timeout 600 --output-root EPISODE/recordings --backend-output quiet --json
 ```
 
-正式20条由 Mission batch 调用该原生CLI，完整命令及模型服务启动见主说明。没有 `prepare-assets` 步骤，也没有 `asset_source` 配置。
+最终文件已经由Core绑定，不再包含 `asset://`；最终CLI不再传 `--asset-library` 或 `--data-service`，避免第二次绑定产生随机副本路径而改变预编译身份。原库、服务及snapshot版本仍保存在 `admission/native-binding.json`。手工首次运行尚未绑定的普通Run时，仍可正常使用Core的 `--asset-library` / `--data-service`；这与批次中已绑定文件的最终执行阶段不同。
+
+正式20条由Mission batch调用该原生CLI，完整命令及模型服务启动见主说明。没有 `prepare-assets` 步骤，也没有 `asset_source` 配置。
 
 ## 可选：现有 FastSim 数据服务
 
 若运行环境已部署 OSS-backed FastSim-Assets，使用该服务实际的地址和库ID配置 `data_service` / `asset_library`，替换默认本机库设置。不能把 `s3://...` 填成 `data_service`；此字段是元数据服务的HTTP(S)地址。本文不提供未经确认的示例服务地址。
 
-Core的原生 `create_run_binding` / `bind_assets` 负责作用域凭据、获取已发布snapshot、直连OSS下载并校验、缓存和 `asset://` 绑定。Mission读取Core提供的项目进行任务语义解析；最终运行使用同一不可变库快照，防止再次选择latest产生版本漂移。
+Core的原生 `create_run_binding` / `bind_assets` 负责作用域凭据、获取已发布snapshot、直连OSS下载并校验、缓存和 `asset://` 绑定。Mission读取Core提供的项目进行任务语义解析；最终运行同一固定的已绑定文件和项目，不再次传资产绑定参数，防止再次选择latest或生成新副本改变计划身份。原生库及snapshot版本保存在绑定审计中。
 
 服务运营方需要提供：真实服务地址、可读资产库ID、受控服务凭据、已发布snapshot以及库内的有效 `project.yaml`。参考[官方FastSim-Assets](https://github.com/FastSim-Benchmark/FastSim-Assets)的 README/API 配置。现有库可按官方命令登记：
 

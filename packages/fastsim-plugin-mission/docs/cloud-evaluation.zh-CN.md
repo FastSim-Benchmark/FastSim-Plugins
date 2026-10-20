@@ -16,7 +16,7 @@
 | 生命周期、真实命令、渲染状态、公开评测事件 | 原有Record |
 | 完整结果目录、实时三视角、截图与MP4 | Mission结果和媒体输出 |
 
-Mission不再提供仿真资产目录扫描/准备步骤。云端配置使用现有 `project` 和 `asset_library`；远端资产服务场景再提供实际 `data_service` 地址及库ID，不将 `s3://` 当成数据服务URL。接收方使用自己运行机的原生OSS库，不复制开发机缓存或 `.pth`。
+Mission不再提供仿真资产目录扫描/准备步骤。云端配置使用现有 `project` 和 `asset_library`；远端资产服务场景再提供实际 `data_service` 地址及库ID，不将 `s3://` 当成数据服务URL。接收方使用自己运行机的原生OSS库，不复制开发机缓存或 `.pth`。Core在模型Run准备阶段完成绑定并保存固定 `model-evaluation.yaml`；最终CLI只使用该文件和同一 `--project`，不再传资产绑定参数，原库/snapshot版本留在 `native-binding.json`，保证预编译与运行身份一致。手工首次运行未绑定Run仍可使用Core原生资产参数。
 
 ## 批次操作
 
