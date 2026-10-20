@@ -12,8 +12,11 @@ from .artifacts import plain
 def resolve_model_selectors(configuration, context):
     cfg = deepcopy(configuration)
     for binding in cfg.get("plugins", {}).values():
-        if binding.get("use", "").split("@")[0] != "plugin://fastsim/model":
+        if binding.get("use", "").split("@")[0] not in {"plugin://fastsim/model", "plugin://fastsim/model-paused"}:
             continue
+        host = context.registry.resolve(binding["use"], cfg["backend"])
+        declaration = plain(host.manifest.semantics).get("plugin", {}).get("configuration", {})
+        automatic = set(declaration.get("components", []))
         private = binding.get("config", {})
         for field, prefix, api in (
             ("policy", "model-adapter://", "fastsim-model-adapter/1"),
@@ -21,6 +24,11 @@ def resolve_model_selectors(configuration, context):
         ):
             selector = private.get(field)
             if not isinstance(selector, dict) or "use" not in selector:
+                continue
+            # New Host manifests delegate these authoring selectors to Core's
+            # generic config-component compiler. A pre-expanded lock is not
+            # valid authoring input and would be rejected on the next compile.
+            if field in automatic:
                 continue
             if set(selector) - {"use", "config"} or not selector["use"].startswith(prefix):
                 raise ValueError("Invalid portable model selector: " + field)

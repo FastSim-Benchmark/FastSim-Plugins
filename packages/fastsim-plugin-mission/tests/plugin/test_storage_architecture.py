@@ -36,11 +36,13 @@ def test_async_runtime_depends_only_on_runtime_storage_boundary() -> None:
 
 def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
     package_root = PROJECT_ROOT / "src" / "fastsim_plugin_mission"
-    # Evaluation is intentionally hosted in Mission. These two modules are its
+    # Evaluation is intentionally hosted in Mission. These modules are its
     # explicit runtime I/O boundary; scoring and YAML interpretation stay pure.
     evaluation_adapters = {
         package_root / "evaluation" / "camera_capture.py",
         package_root / "evaluation" / "episode_runner.py",
+        package_root / "evaluation" / "cli_runner.py",
+        package_root / "evaluation" / "atomic_observer.py",
     }
     paths = tuple(package_root.rglob("*.py"))
     for path in paths:

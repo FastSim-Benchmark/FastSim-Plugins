@@ -9,7 +9,7 @@ import yaml
 
 from fastsim_plugin_mission.evaluation.asset_catalog import AssetCatalog
 from fastsim_plugin_mission.evaluation.asset_dependencies import Dependencies
-from fastsim_plugin_mission.evaluation.asset_prepare import prepare_assets
+from fastsim_plugin_mission.evaluation.asset_prepare import discover, prepare_assets
 from fastsim_plugin_mission.evaluation.batch_config import load_config, resolve_artifact
 from fastsim_plugin_mission.evaluation.oss import OSSAccessError, download
 from fastsim_plugin_mission.evaluation.production import model_run
@@ -120,6 +120,41 @@ def test_asset_manifest_pins_plain_directory_without_listing(tmp_path):
     store.get_paginator = lambda _: pytest.fail("Manifest mode must not require ListBucket")
     assets = catalog(tmp_path, store, manifest=dict(uri="s3://bucket/store/manifest.json", sha256=digest(manifest)))
     assert assets.stage("models/plain.bin", tmp_path / "assets").read_bytes() == b"plain"
+
+
+def test_explicit_plain_registry_manifest_pin_is_used_without_mutating_inventory(tmp_path):
+    store = Store()
+    data = b"schema: fastsim-component/1\nid: sensor://example/head\nversion: 1.0.0\n"
+    store.objects["store/cameras/head.yaml"] = data
+    assets = catalog(tmp_path, store, registry_indexes=[dict(path="cameras/head.yaml", sha256=digest(data))])
+    assert assets.records[0]["sha256"] is None
+    found = discover(assets, {"sensor://example/head@1.0.0"})
+    row, pin = found[("sensor://example/head", "1.0.0")]
+    assert pin == digest(data) and row["sha256"] == digest(data)
+    assert row is not assets.records[0] and assets.records[0]["sha256"] is None
+    assert store.reads == ["store/cameras/head.yaml"]
+
+
+def test_wrong_explicit_plain_registry_pin_is_rejected_during_read(tmp_path):
+    store = Store()
+    store.objects["store/components/camera.yaml"] = b"schema: fastsim-component/1\nid: sensor://example/head\nversion: 1.0.0\n"
+    assets = catalog(tmp_path, store, registry_indexes=[dict(path="components/camera.yaml", sha256="0" * 64)])
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        discover(assets, {"sensor://example/head@1.0.0"})
+    assert assets.records[0]["sha256"] is None
+
+
+def test_explicit_plain_index_pin_survives_through_component_discovery(tmp_path):
+    store = Store()
+    component = b"schema: fastsim-component/1\nid: sensor://example/head\nversion: 1.0.0\n"
+    index = yaml.safe_dump(dict(schema="fastsim-registry-index/1", components={
+        "sensor://example/head": dict(releases={"1.0.0": dict(manifest="head.yaml", sha256=digest(component))})
+    })).encode()
+    store.objects.update({"store/cameras/index.yaml": index, "store/cameras/head.yaml": component})
+    assets = catalog(tmp_path, store, registry_indexes=[dict(path="cameras/index.yaml", sha256=digest(index))])
+    found = discover(assets, {"sensor://example/head@1.0.0"})
+    assert found[("sensor://example/head", "1.0.0")][1] == digest(component)
+    assert all(row["sha256"] is None for row in assets.records)
 
 
 @pytest.mark.parametrize("path", ["../escape", "/absolute", "a/../../escape", "a\\escape"])

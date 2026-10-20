@@ -1,0 +1,249 @@
+schema: fastsim-model-evaluation-deployment/1
+model_plugin:
+  use: plugin://fastsim/model-paused@0.1.0
+  bindings:
+    robot: g2
+  session:
+    heartbeat:
+      timeout_s: 120.0
+    lease:
+      timeout_s: 600.0
+    freshness:
+      max_observation_age_sim_s: 0.25
+  config:
+    policy:
+      use: model-adapter://fastsim/configured-sdk@0.1.1
+      config:
+        required_channels:
+        - robot.joint_position.joint_mobile_forward
+        - robot.joint_position.joint_mobile_side
+        - robot.joint_position.joint_mobile_yaw
+        - robot.joint_position.idx01_body_joint1
+        - robot.joint_position.idx02_body_joint2
+        - robot.joint_position.idx03_body_joint3
+        - robot.joint_position.idx04_body_joint4
+        - robot.joint_position.idx05_body_joint5
+        - robot.joint_position.idx11_head_joint1
+        - robot.joint_position.idx12_head_joint2
+        - robot.joint_position.idx13_head_joint3
+        - robot.joint_position.idx21_arm_l_joint1
+        - robot.joint_position.idx22_arm_l_joint2
+        - robot.joint_position.idx23_arm_l_joint3
+        - robot.joint_position.idx24_arm_l_joint4
+        - robot.joint_position.idx25_arm_l_joint5
+        - robot.joint_position.idx26_arm_l_joint6
+        - robot.joint_position.idx27_arm_l_joint7
+        - robot.joint_position.idx61_arm_r_joint1
+        - robot.joint_position.idx62_arm_r_joint2
+        - robot.joint_position.idx63_arm_r_joint3
+        - robot.joint_position.idx64_arm_r_joint4
+        - robot.joint_position.idx65_arm_r_joint5
+        - robot.joint_position.idx66_arm_r_joint6
+        - robot.joint_position.idx67_arm_r_joint7
+        - robot.joint_position.op3_e_joint1
+        - robot.joint_position.op3_e_joint12
+        - robot.joint_position.op3_e_joint22
+        - robot.joint_position.op3_e_joint14
+        - robot.joint_position.op3_e_joint16
+        - robot.joint_position.op3_e_joint24
+        - robot.joint_position.op3_e_joint26
+        - robot.joint_position.op3_e_joint17
+        - robot.joint_position.op3_e_joint27
+        - robot.joint_position.op3_e_r_joint1
+        - robot.joint_position.op3_e_r_joint12
+        - robot.joint_position.op3_e_r_joint22
+        - robot.joint_position.op3_e_r_joint14
+        - robot.joint_position.op3_e_r_joint16
+        - robot.joint_position.op3_e_r_joint24
+        - robot.joint_position.op3_e_r_joint26
+        - robot.joint_position.op3_e_r_joint17
+        - robot.joint_position.op3_e_r_joint27
+        - sensors.head.camera.rgb
+        - sensors.left_hand.camera.rgb
+        - sensors.right_hand.camera.rgb
+        targets:
+          left:
+            binding_role: robot
+            resource_group: left_curobo
+            controller_id: joint.passthrough@1
+            command_space_id: joint.position@1
+            space: joint.position
+          right:
+            binding_role: robot
+            resource_group: right_curobo
+            controller_id: joint.passthrough@1
+            command_space_id: joint.position@1
+            space: joint.position
+        instruction: Move the two cardboard boxes onto the upper shelf.
+    transport:
+      use: model-transport://fastsim/sdk-websocket@0.1.0
+      config:
+        endpoint: http://127.0.0.1:9035
+        timeout_s: 180
+    observations:
+      mode: explicit
+      channels:
+        c0: robot.joint_position.joint_mobile_forward
+        c1: robot.joint_position.joint_mobile_side
+        c2: robot.joint_position.joint_mobile_yaw
+        c3: robot.joint_position.idx01_body_joint1
+        c4: robot.joint_position.idx02_body_joint2
+        c5: robot.joint_position.idx03_body_joint3
+        c6: robot.joint_position.idx04_body_joint4
+        c7: robot.joint_position.idx05_body_joint5
+        c8: robot.joint_position.idx11_head_joint1
+        c9: robot.joint_position.idx12_head_joint2
+        c10: robot.joint_position.idx13_head_joint3
+        c11: robot.joint_position.idx21_arm_l_joint1
+        c12: robot.joint_position.idx22_arm_l_joint2
+        c13: robot.joint_position.idx23_arm_l_joint3
+        c14: robot.joint_position.idx24_arm_l_joint4
+        c15: robot.joint_position.idx25_arm_l_joint5
+        c16: robot.joint_position.idx26_arm_l_joint6
+        c17: robot.joint_position.idx27_arm_l_joint7
+        c18: robot.joint_position.idx61_arm_r_joint1
+        c19: robot.joint_position.idx62_arm_r_joint2
+        c20: robot.joint_position.idx63_arm_r_joint3
+        c21: robot.joint_position.idx64_arm_r_joint4
+        c22: robot.joint_position.idx65_arm_r_joint5
+        c23: robot.joint_position.idx66_arm_r_joint6
+        c24: robot.joint_position.idx67_arm_r_joint7
+        c25: robot.joint_position.op3_e_joint1
+        c26: robot.joint_position.op3_e_joint12
+        c27: robot.joint_position.op3_e_joint22
+        c28: robot.joint_position.op3_e_joint14
+        c29: robot.joint_position.op3_e_joint16
+        c30: robot.joint_position.op3_e_joint24
+        c31: robot.joint_position.op3_e_joint26
+        c32: robot.joint_position.op3_e_joint17
+        c33: robot.joint_position.op3_e_joint27
+        c34: robot.joint_position.op3_e_r_joint1
+        c35: robot.joint_position.op3_e_r_joint12
+        c36: robot.joint_position.op3_e_r_joint22
+        c37: robot.joint_position.op3_e_r_joint14
+        c38: robot.joint_position.op3_e_r_joint16
+        c39: robot.joint_position.op3_e_r_joint24
+        c40: robot.joint_position.op3_e_r_joint26
+        c41: robot.joint_position.op3_e_r_joint17
+        c42: robot.joint_position.op3_e_r_joint27
+        c43: sensors.head.camera.rgb
+        c44: sensors.left_hand.camera.rgb
+        c45: sensors.right_hand.camera.rgb
+    scheduling:
+      mode: sequential
+      horizon_frames: 2
+      max_requests: null
+      inference_timeout_s: 120.0
+      observation_timeout_s: 60.0
+      execution_timeout_s: null
+      poll_interval_s: 0.001
+      trigger_after_applied_frames: 2
+sensor_definitions:
+  head:
+    use: sensor://fastsim-demo/g2-official-head-rgb@1.0.0
+    mount: robots.g2.links.head_link3
+    pose:
+      xyz_m:
+      - 0.11293541142400727
+      - 0
+      - 0.11042737219770393
+      quat_xyzw:
+      - 0.43717463151461206
+      - -0.4291059153492638
+      - -0.5592734221595486
+      - 0.5585335211411049
+    params: {}
+  left_hand:
+    use: sensor://fastsim-demo/g2-official-left-hand-rgb@1.0.0
+    mount: robots.g2.links.flange_link
+    pose:
+      xyz_m:
+      - 0.060449759
+      - 0
+      - 0.060028718
+      quat_xyzw:
+      - 0.5
+      - -0.5
+      - -0.5
+      - 0.5
+    params:
+      render_exclude_meshes:
+      - entity: robots.g2
+        relative_prim_path: Geometry/base_link/base_x_link/base_y_link/base_yaw_link/mobile_base_link/body_link1/body_link2/body_link3/body_link4/body_link5/arm_base_link/arm_l_link1/arm_l_link2/arm_l_link3/arm_l_link4/arm_l_link5/arm_l_link6/arm_l_link7/arm_l_end_link/flange_link/tn__OP3G02flange_zH7/tn__OP3G02flange_zH7
+  right_hand:
+    use: sensor://fastsim-demo/g2-official-right-hand-rgb@1.0.0
+    mount: robots.g2.links.flange_r_link
+    pose:
+      xyz_m:
+      - 0.060449759
+      - 0
+      - 0.060028718
+      quat_xyzw:
+      - 0.5
+      - -0.5
+      - -0.5
+      - 0.5
+    params:
+      render_exclude_meshes:
+      - entity: robots.g2
+        relative_prim_path: Geometry/base_link/base_x_link/base_y_link/base_yaw_link/mobile_base_link/body_link1/body_link2/body_link3/body_link4/body_link5/arm_base_link/arm_r_link1/arm_r_link2/arm_r_link3/arm_r_link4/arm_r_link5/arm_r_link6/arm_r_link7/arm_r_end_link/flange_r_link/tn__OP3G02flangeright_cP7E/tn__OP3G02flangeright_cP7E
+runtime_overrides:
+  launch_profile: headless
+  physics_hz: 60
+  control_hz: 60
+  sensor_hz:
+    robot.joint_position.joint_mobile_forward: 60
+    robot.joint_position.joint_mobile_side: 60
+    robot.joint_position.joint_mobile_yaw: 60
+    robot.joint_position.idx01_body_joint1: 60
+    robot.joint_position.idx02_body_joint2: 60
+    robot.joint_position.idx03_body_joint3: 60
+    robot.joint_position.idx04_body_joint4: 60
+    robot.joint_position.idx05_body_joint5: 60
+    robot.joint_position.idx11_head_joint1: 60
+    robot.joint_position.idx12_head_joint2: 60
+    robot.joint_position.idx13_head_joint3: 60
+    robot.joint_position.idx21_arm_l_joint1: 60
+    robot.joint_position.idx22_arm_l_joint2: 60
+    robot.joint_position.idx23_arm_l_joint3: 60
+    robot.joint_position.idx24_arm_l_joint4: 60
+    robot.joint_position.idx25_arm_l_joint5: 60
+    robot.joint_position.idx26_arm_l_joint6: 60
+    robot.joint_position.idx27_arm_l_joint7: 60
+    robot.joint_position.idx61_arm_r_joint1: 60
+    robot.joint_position.idx62_arm_r_joint2: 60
+    robot.joint_position.idx63_arm_r_joint3: 60
+    robot.joint_position.idx64_arm_r_joint4: 60
+    robot.joint_position.idx65_arm_r_joint5: 60
+    robot.joint_position.idx66_arm_r_joint6: 60
+    robot.joint_position.idx67_arm_r_joint7: 60
+    robot.joint_position.op3_e_joint1: 60
+    robot.joint_position.op3_e_joint12: 60
+    robot.joint_position.op3_e_joint22: 60
+    robot.joint_position.op3_e_joint14: 60
+    robot.joint_position.op3_e_joint16: 60
+    robot.joint_position.op3_e_joint24: 60
+    robot.joint_position.op3_e_joint26: 60
+    robot.joint_position.op3_e_joint17: 60
+    robot.joint_position.op3_e_joint27: 60
+    robot.joint_position.op3_e_r_joint1: 60
+    robot.joint_position.op3_e_r_joint12: 60
+    robot.joint_position.op3_e_r_joint22: 60
+    robot.joint_position.op3_e_r_joint14: 60
+    robot.joint_position.op3_e_r_joint16: 60
+    robot.joint_position.op3_e_r_joint24: 60
+    robot.joint_position.op3_e_r_joint26: 60
+    robot.joint_position.op3_e_r_joint17: 60
+    robot.joint_position.op3_e_r_joint27: 60
+    sensors.head.camera.rgb: 30
+    sensors.left_hand.camera.rgb: 30
+    sensors.right_hand.camera.rgb: 30
+cameras:
+  head: sensors.head.camera.rgb
+  left_hand: sensors.left_hand.camera.rgb
+  right_hand: sensors.right_hand.camera.rgb
+model_provenance:
+  model_name: pi05-move-box-step25000-real
+  checkpoint_uri: s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/
+  rpl_commit: 50d2dc43d5926390d801511d8ade275a9632875e
+  execution_contract: g2-hybrid-desired-reference-held-base-32rows

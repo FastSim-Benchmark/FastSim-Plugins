@@ -1,0 +1,147 @@
+{
+  "schema": "move-box-yaml-selection/1",
+  "count": 20,
+  "selection": "20 distinct production YAMLs, ordered by layout_00 through layout_19; original OSS URI and SHA256 pinned for every sample",
+  "samples": [
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_00",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/4d2e2426ce866d9cd17306a8ac9b730dcca369a28effb2724ff662195c8f328f/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_00.yaml",
+      "sha256": "4d2e2426ce866d9cd17306a8ac9b730dcca369a28effb2724ff662195c8f328f",
+      "atoms": 4,
+      "bytes": 216384
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_01",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/9cd75e644ffba2b356990b4969a3c6590917f5dd260bda5afd72b29d3e8b88fc/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_01.yaml",
+      "sha256": "9cd75e644ffba2b356990b4969a3c6590917f5dd260bda5afd72b29d3e8b88fc",
+      "atoms": 4,
+      "bytes": 216372
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_02",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/deefcc7025b127e5e82eeb4a3b340637b37f2ece8b8f7d6e9974ce519ca32c6f/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_02.yaml",
+      "sha256": "deefcc7025b127e5e82eeb4a3b340637b37f2ece8b8f7d6e9974ce519ca32c6f",
+      "atoms": 4,
+      "bytes": 216378
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_03",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/ac3f3cfb1f62c00df11e219adc879b307947591d0c330d993ffb8d86bd843e84/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_03.yaml",
+      "sha256": "ac3f3cfb1f62c00df11e219adc879b307947591d0c330d993ffb8d86bd843e84",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_04",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/747afd70c38a439ec54011ad682ae12457befeff9a089374522563f5474d7cfd/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_04.yaml",
+      "sha256": "747afd70c38a439ec54011ad682ae12457befeff9a089374522563f5474d7cfd",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_05",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/d76169587a27f08b5d1cd4adec59b600b764f38cb234896129362741f671bc0b/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_05.yaml",
+      "sha256": "d76169587a27f08b5d1cd4adec59b600b764f38cb234896129362741f671bc0b",
+      "atoms": 4,
+      "bytes": 216372
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_06",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/f73e922389d1749e023fdd75610129808bcb927e7e4ba25430663d00f063c0c2/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_06.yaml",
+      "sha256": "f73e922389d1749e023fdd75610129808bcb927e7e4ba25430663d00f063c0c2",
+      "atoms": 4,
+      "bytes": 216384
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_07",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/35de7eac60778b09f4cbe5c54be0214f92230f8a4fb5877e5cfd0a22c3213d4d/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_07.yaml",
+      "sha256": "35de7eac60778b09f4cbe5c54be0214f92230f8a4fb5877e5cfd0a22c3213d4d",
+      "atoms": 4,
+      "bytes": 216378
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_08",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/2e89c8aa500bc9bb99b2c161aaaf979a47b49cbb49a554af075905b8c436f62f/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_08.yaml",
+      "sha256": "2e89c8aa500bc9bb99b2c161aaaf979a47b49cbb49a554af075905b8c436f62f",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_09",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/820b62645d8a2cfc9e264b45e47bbb26dd8dab1371ed357b8228bcb6c4223291/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_09.yaml",
+      "sha256": "820b62645d8a2cfc9e264b45e47bbb26dd8dab1371ed357b8228bcb6c4223291",
+      "atoms": 4,
+      "bytes": 216384
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_10",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/70cc2f832f7f68fbb089ed2b4a576feed6dca837c4e03a7cd62bb4a45f30bdc1/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_10.yaml",
+      "sha256": "70cc2f832f7f68fbb089ed2b4a576feed6dca837c4e03a7cd62bb4a45f30bdc1",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_11",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/50630313e99c4605649953f0404e2d7106686091f0c6fdccd6cacf6f0b579d15/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_11.yaml",
+      "sha256": "50630313e99c4605649953f0404e2d7106686091f0c6fdccd6cacf6f0b579d15",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_12",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/22e46d7b254466cdd284c59572b29836658f7c3009ca24d0835ff1bebbe4d1a2/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_12.yaml",
+      "sha256": "22e46d7b254466cdd284c59572b29836658f7c3009ca24d0835ff1bebbe4d1a2",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_13",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/3213cff5c7dd1f24cfc02ea8465cf7beab4635358714ddd544e6873df80b4b6a/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_13.yaml",
+      "sha256": "3213cff5c7dd1f24cfc02ea8465cf7beab4635358714ddd544e6873df80b4b6a",
+      "atoms": 4,
+      "bytes": 216372
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_14",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/08369199a9020be52e2dd3757cb3f1af403791a265219be5108fe245e0baa154/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_14.yaml",
+      "sha256": "08369199a9020be52e2dd3757cb3f1af403791a265219be5108fe245e0baa154",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_15",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/de604a411d5026e982c748ac0f3141290b7a4ad1b7ea99dd854e64ebab3aaa5a/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_15.yaml",
+      "sha256": "de604a411d5026e982c748ac0f3141290b7a4ad1b7ea99dd854e64ebab3aaa5a",
+      "atoms": 4,
+      "bytes": 216381
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_16",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/9a7e9b450805bf7b61fd6f9778c0543612ab50d81f1087214475b6807cbe27bc/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_16.yaml",
+      "sha256": "9a7e9b450805bf7b61fd6f9778c0543612ab50d81f1087214475b6807cbe27bc",
+      "atoms": 4,
+      "bytes": 216378
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_17",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/f6e40bb84193aff473038919df021edcff67d25a6d752a065a73e847312451c7/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_17.yaml",
+      "sha256": "f6e40bb84193aff473038919df021edcff67d25a6d752a065a73e847312451c7",
+      "atoms": 4,
+      "bytes": 216375
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_18",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/08caef5a33ca59d3626782a5928fb17020e12fd424f3b00ddeb06a555dc60f75/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_18.yaml",
+      "sha256": "08caef5a33ca59d3626782a5928fb17020e12fd424f3b00ddeb06a555dc60f75",
+      "atoms": 4,
+      "bytes": 216375
+    },
+    {
+      "id": "move_box-scene002_clear-ws_00-layout_19",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-movebox-20261013/fac3ad97fef549ee9cf8b2aba84bd18b85cee89b20fa1eb45c9cad72276e52ba/run_configs/production/qiaoning-station-native/20261013-movebox-v1/move_box/scene002_clear/ws_00/layout_19.yaml",
+      "sha256": "fac3ad97fef549ee9cf8b2aba84bd18b85cee89b20fa1eb45c9cad72276e52ba",
+      "atoms": 4,
+      "bytes": 216375
+    }
+  ]
+}

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — optional native-paused Host
+
+- Add `plugin://fastsim/model-paused@0.1.0` with a separate factory and execution
+  module; preserve the default Host implementation and released manifests.
+- Freeze physics through the scoped public `physics.pause@1` service while
+  encoding observations, waiting for inference, decoding and admitting actions.
+- Prepare lower-rate observations explicitly through native alignment steps and
+  stop each admitted action chunk using `pause_at_boundary`.
+- Publish pause/alignment evidence as public events, handle cancellation and
+  failure cleanup, and support explicitly configured named camera channels.
+
+
 ## 0.2.9 - 2026-09-10
 
 - Wait for complete, fresh required observations before every inference, including

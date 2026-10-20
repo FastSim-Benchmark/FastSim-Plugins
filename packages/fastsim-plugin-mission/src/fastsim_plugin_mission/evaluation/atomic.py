@@ -206,9 +206,9 @@ class AtomicEvaluator:
             self.first_time = now
         self.previous = snapshot
         self.count += 1
-        # The runner can observe the boundary one physics tick late. Keep that
-        # physical timestamp for coverage, but never credit a late completion.
-        if now > MAX_SIM_DURATION_S + 1e-9:
+        # A lifecycle completion request can finish after the scoring boundary.
+        # Keep actual timestamps for coverage, but never credit late completion.
+        if now > evaluation_deadline_s(self.spec) + 1e-9:
             return self.report()
         for identity, watch in self.gripper_attempts.items():
             value = next(
@@ -499,10 +499,25 @@ class AtomicEvaluator:
 
     def report(self, result=None):
         final = result is not None
+        verified_early_completion = bool(
+            final
+            and result.get("status") == "mission.completed"
+            and self.states
+            and all(
+                state["completion"] is not None
+                and state["completion"]["completed_at_sim_time_s"] <= evaluation_deadline_s(self.spec) + 1e-9
+                for state in self.states.values()
+            )
+        )
         normal = bool(
             final
-            and result.get("status") in {"simulation_budget_exhausted", "mission.completed", "simulation_time_limit"}
-            and result.get("sim_duration_s", 0) + 1 / 60 >= evaluation_deadline_s(self.spec)
+            and (
+                verified_early_completion
+                or (
+                    result.get("status") in {"simulation_budget_exhausted", "simulation_time_limit"}
+                    and result.get("sim_duration_s", 0) + 1 / 60 >= evaluation_deadline_s(self.spec)
+                )
+            )
             and not result.get("error")
             and not result.get("close_error")
         )

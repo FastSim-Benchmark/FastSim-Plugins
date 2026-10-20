@@ -194,3 +194,62 @@ claim that a real learned model or model runtime has been validated.
 
 See [Model Host conformance](docs/model-host-conformance.md) or the
 [简体中文版本](docs/model-host-conformance.zh-CN.md) for the evidence boundary.
+
+## Optional native-paused inference Host
+
+`plugin://fastsim/model-paused@0.1.0` is a separate, opt-in Host in this package.
+Selecting it does not replace `plugin://fastsim/model`, its factory, or its
+`plugin.py` implementation. It requires a Core build exposing the public scoped
+`fastsim.physics.pause@1` service and accepts only sequential scheduling.
+
+Keep the same explicitly configured Adapter, Transport, observations and bindings,
+then select the new component and scheduling mode:
+
+```yaml
+plugins:
+  model:
+    use: plugin://fastsim/model-paused@0.1.0
+    # Retain this run's robot bindings and policy/transport configuration.
+    config:
+      scheduling:
+        mode: sequential
+        inference_timeout_s: 180.0
+        observation_timeout_s: 30.0
+        execution_timeout_s: 300.0
+        poll_interval_s: 0.001
+        trigger_after_applied_frames: 1
+        horizon_frames: 40  # Must match the configured model action horizon.
+        max_requests: null
+```
+
+This is a configuration fragment, not a standalone Run. The Run must also declare
+its policy, transport, explicit observation channels and control targets. The
+Host passes every explicitly authorized channel to a configurable Adapter,
+including named cameras such as `camera.rgb.head`, `camera.rgb.left_hand` and
+`camera.rgb.right_hand`. Names must match the channels declared by the actual Run.
+
+The Host acquires its own native pause lease. At the start of each inference
+cycle, an explicit `align` stage uses Core's normal single-step operation to
+prepare a complete fresh observation when sensor rates are below the physics
+rate. These preparation steps are reported separately, with ticks before and
+after alignment. Once aligned, the Host verifies the generation, tick and
+simulation time of the model input. Physics
+stays paused through request encoding, model inference, response decoding and
+control admission. The Host gives the admitted chunk the native
+`pause_at_boundary` idle policy, executes it, and waits for the next paused
+terminal boundary before obtaining the next model input. A changed generation
+invalidates the old response. Stop, model errors, timeouts and admission failures
+cancel Host-owned work and release the lease. Core owns pause restoration rules,
+so releasing this lease cannot resume a separately requested manual pause.
+
+The inference and execution timeouts in this block are wall-clock deadlines. A
+Mission evaluation's maximum simulation time is configured separately. A null
+execution timeout uses a 300-second wall-clock safety budget for each chunk in
+this optional Host.
+
+The public `pause_status` property contains lease, execution and cleanup counts.
+The `model.inference.pause` event topic publishes held ticks and simulation times
+at `aligning`, `aligned`, `before_inference`, `after_inference`, `executing`, `boundary` and `released`
+stages, using schema `fastsim-model-inference-pause/1`. Record can retain these
+public events together with the normal simulation output. No Record interface or
+scoring rules are changed by selecting this Host.

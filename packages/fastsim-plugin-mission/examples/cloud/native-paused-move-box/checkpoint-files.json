@@ -1,0 +1,89 @@
+{
+  "checkpoint_uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/",
+  "files": [
+    {
+      "path": "INFERENCE_README.txt",
+      "bytes": 521,
+      "sha256": "d96dd228f2fcc6aa03b3ff3ef6c3f931ccd2f2af849bee02bf822befbe03f7b6",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/INFERENCE_README.txt"
+    },
+    {
+      "path": "_SUCCESS.json",
+      "bytes": 147,
+      "sha256": "58fe7afe31d236224d30611180792086f734a9da637a5ff26a8b00f199f6a488",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/_SUCCESS.json"
+    },
+    {
+      "path": "dataset-meta/READY.json",
+      "bytes": 202472,
+      "sha256": "613a7de4c538749eee1ecdac11d4e3ddc0f322f77ec399147e5df43c57639aec",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/dataset-meta/READY.json"
+    },
+    {
+      "path": "dataset-meta/ee_manifest.json",
+      "bytes": 2482,
+      "sha256": "a29ade6939f517cf63dfee1dfb7c547a6042639a6108293a3d831d442b550dee",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/dataset-meta/ee_manifest.json"
+    },
+    {
+      "path": "dataset-meta/groot_stats.json",
+      "bytes": 11223,
+      "sha256": "285f11d3b75d58ac1bd89c8a376977b7f8c41ed6497ed88ba2d3d17251f217dc",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/dataset-meta/groot_stats.json"
+    },
+    {
+      "path": "dataset-meta/info.json",
+      "bytes": 4069,
+      "sha256": "554d64c001cd65ab88be06d5c558e96d079fbfd5bc99d1deb9c4c84a85e3879c",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/dataset-meta/info.json"
+    },
+    {
+      "path": "dataset-meta/pi05_stats.json",
+      "bytes": 11224,
+      "sha256": "0e4a73c0ba1f61744a526d99be9bec15e8a23a30636040ae7611b6ddf6313098",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/dataset-meta/pi05_stats.json"
+    },
+    {
+      "path": "export-manifest.json",
+      "bytes": 2052,
+      "sha256": "b84a3b6b39b72809e4352642976e900bd259385145e667ce9aa12d9fd34e7814",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/export-manifest.json"
+    },
+    {
+      "path": "inference.yaml",
+      "bytes": 1139,
+      "sha256": "2b212a8c94e729d078cbff822f643c04d94711379cd8ae69bb686b51f45ba61c",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/inference.yaml"
+    },
+    {
+      "path": "model.safetensors",
+      "bytes": 6723790632,
+      "sha256": "33898028ff77a003f1640b7e04f2431a2f3d3f55c9339cee3de115372041d82a",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/model.safetensors"
+    },
+    {
+      "path": "run-manifest.json",
+      "bytes": 10137,
+      "sha256": "79655c66a30545939f8809cb6c6aadeaa481fe2baf08a0aeeb679cf98ff2859b",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/run-manifest.json"
+    },
+    {
+      "path": "run-train.json",
+      "bytes": 2446,
+      "sha256": "79b6c581d8afad20ba0c831dea99f2d3e022ac6906fac0cb924727ca1b20e9ab",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/run-train.json"
+    },
+    {
+      "path": "train_config.json",
+      "bytes": 10930,
+      "sha256": "770980cbae48de3f7b87e68453b8f14901115a72d2212a66861f7ad89141aef7",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/train_config.json"
+    },
+    {
+      "path": "training_step.json",
+      "bytes": 21,
+      "sha256": "42b2bddc3a7a637a88b84a517798f1c65e4d573fc4899f355435be5bdf408445",
+      "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/move-box-20261013-local-eval-20261014/pi05/move-box-20261013-v32-pi05-50k-2node-b128/25000/training_step.json"
+    }
+  ]
+}

@@ -14,6 +14,7 @@ from .artifacts import atomic_bytes, sha256, write_json
 from .asset_catalog import AssetCatalog, logical_path
 from .asset_dependencies import Dependencies, asset_strings
 from .atomic_spec import compile_spec
+from .oss import pinned_digest
 from .project import create_project
 
 ASSET_KINDS = ("robot://", "scene://", "object://", "sensor://")
@@ -50,7 +51,17 @@ def discover(catalog, selectors):
     if explicit:
         for value in explicit:
             value = value if isinstance(value, dict) else dict(path=value)
-            candidates.append(catalog.find(value["path"].removeprefix("asset://"), value.get("sha256")))
+            expected = value.get("sha256")
+            # A directory listing knows ETag/size, but not the externally
+            # published hash. Carry that pin into the read without mutating
+            # shared inventory rows or silently replacing a conflicting pin.
+            row = dict(catalog.find(value["path"].removeprefix("asset://"), expected))
+            if expected is not None:
+                expected = pinned_digest(row["uri"], expected)
+                if row.get("sha256") not in {None, expected}:
+                    raise ValueError("Explicit registry SHA256 conflicts with the asset catalog")
+                row["sha256"] = expected
+            candidates.append(row)
     else:
         # Native catalogs and generated component documents are discoverable;
         # production run graphs are not component manifests and are not fetched.
@@ -70,7 +81,9 @@ def discover(catalog, selectors):
         previous = found.get(key)
         if previous is not None and previous[1] != digest:
             raise ValueError("Conflicting manifests for the same component/version: " + str(key))
-        if previous is None or (row.get("namespace") == catalog.scope and previous[0].get("namespace") != catalog.scope):
+        if previous is None or (
+            row.get("namespace") == catalog.scope and previous[0].get("namespace") != catalog.scope
+        ):
             found[key] = (row, digest)
 
     for row in candidates:
@@ -94,7 +107,7 @@ def discover(catalog, selectors):
         elif schema == "fastsim-component/1":
             key = (document.get("id"), str(document.get("version")))
             if key in needed:
-                blob, receipt = catalog.read(row)
+                _blob, receipt = catalog.read(row)
                 add(key, row, receipt["sha256"])
         # All exact definitions are found. Their hashes remain pinned in the
         # generated registry and the preparation receipt.

@@ -1,0 +1,25 @@
+schema: fastsim-evaluation-model-service/1
+backend: fastsim_plugin_mission.evaluation.model_backends.rpl_hybrid:create_backend
+config:
+  repository_root: ../repos/robot-policy-lab
+  model_endpoint: 127.0.0.1:50315
+  output_directory: ../services/sdk-audit
+  urdf: ../cache/model-assets/robots/G2/g2_crsb_op3_e/assets/urdf/g2_crsB_op3_e.urdf
+  ik_config_directory: ../cache/model-assets/robots/G2/g2_crsb_op3_e/configs
+  inference_yaml: ../cache/checkpoint/25000/inference.yaml
+  execution_yaml: ../repos/robot-policy-lab/configs/inference/move-box-20261013-v32.yaml
+  predicted_rows: 50
+  executed_rows: 32
+  ticks_per_row: 2
+  physics_hz: 60
+  seed: 42
+  camera_channels:
+  - sensors.head.camera.rgb
+  - sensors.left_hand.camera.rgb
+  - sensors.right_hand.camera.rgb
+  targets:
+    left: left
+    right: right
+  urdf_sha256: 9a34473e0349e6cbab611b25c9b7983a8510b526060f7c451268ef9d1b93f855
+  inference_yaml_sha256: 2b212a8c94e729d078cbff822f643c04d94711379cd8ae69bb686b51f45ba61c
+  execution_yaml_sha256: 7290561291709f7420d66fe4ca7fcdc4a1c23d4660e679b274e78524719d2514

@@ -206,7 +206,7 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
                     [
                         sys.executable,
                         "-m",
-                        "fastsim_plugin_mission.evaluation.episode_runner",
+                        "fastsim_plugin_mission.evaluation.cli_runner",
                         "--episode",
                         str(folder / "admission/episode.json"),
                     ],

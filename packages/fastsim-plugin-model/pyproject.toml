@@ -26,6 +26,7 @@ dev = ["build>=1.2,<2", "mypy>=1.11", "pytest>=8,<10", "ruff>=0.12,<1"]
 
 [project.entry-points."fastsim.plugins"]
 "fastsim.model" = "fastsim_plugin_model.factory:plugin_factory"
+"fastsim.model-paused" = "fastsim_plugin_model.paused_factory:plugin_factory"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fastsim_plugin_model"]

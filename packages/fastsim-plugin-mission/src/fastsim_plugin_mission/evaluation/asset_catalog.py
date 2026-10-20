@@ -36,7 +36,7 @@ class AssetCatalog:
     def __init__(self, settings, *, source_uri, base, client=None):
         allowed = {"root_uri", "search_roots", "cache_directory", "manifest", "registry_indexes", "connection",
                    "max_objects", "max_manifest_documents", "require_sha256", "offline", "package_roots",
-                   "component_modules"}
+                   "component_modules", "listing_prefixes"}
         if set(settings) - allowed:
             raise ValueError("Unknown asset_source settings: " + ", ".join(sorted(set(settings) - allowed)))
         self.settings = settings
@@ -44,6 +44,20 @@ class AssetCatalog:
         self.roots = [uri.rstrip("/") + "/" for uri in self.roots]
         for uri in self.roots:
             split_uri(uri)
+        self.listing_prefixes = None
+        if "listing_prefixes" in settings:
+            prefixes = settings["listing_prefixes"]
+            if not isinstance(prefixes, list) or not prefixes:
+                raise ValueError("listing_prefixes must be a nonempty list of relative directories")
+            self.listing_prefixes = []
+            for prefix in prefixes:
+                if (not isinstance(prefix, str) or not prefix or prefix.startswith("/")
+                        or any(part in {".", ".."} for part in prefix.split("/"))
+                        or urlsplit(prefix).scheme or urlsplit(prefix).query or urlsplit(prefix).fragment):
+                    raise ValueError("listing_prefixes must remain within the configured OSS root")
+                normalized = logical_path(prefix).rstrip("/") + "/"
+                if normalized not in self.listing_prefixes:
+                    self.listing_prefixes.append(normalized)
         self.cache = (Path(base) / Path(settings["cache_directory"]).expanduser()).resolve()
         self.cache.mkdir(parents=True, exist_ok=True)
         self.client = client
@@ -55,7 +69,10 @@ class AssetCatalog:
         self._seen = set()
         self._records_by_path = {}
         self._records_by_hash = {}
-        identity = hashlib.sha256(json.dumps(dict(roots=self.roots, manifest=settings.get("manifest")),
+        identity_fields = dict(roots=self.roots, manifest=settings.get("manifest"))
+        if self.listing_prefixes is not None:
+            identity_fields["listing_prefixes"] = self.listing_prefixes
+        identity = hashlib.sha256(json.dumps(identity_fields,
                                             sort_keys=True).encode()).hexdigest()
         self.inventory = self.cache / "catalogs" / identity / "inventory.json"
         if settings.get("offline"):
@@ -75,15 +92,27 @@ class AssetCatalog:
         else:
             rows = []
             limit = settings.get("max_objects", 2000000)
+            if type(limit) is not int or limit <= 0:
+                raise ValueError("max_objects must be a positive integer")
+            listed_uris = set()
             for root in self.roots:
-                for record in list_objects(self.get_client(), root, max_objects=limit):
-                    match = CONTENT_OBJECT.search(urlsplit(record["uri"]).path)
-                    relative = match[3] if match else record["uri"][len(root):]
-                    rows.append(dict(record, path=relative,
-                                     sha256=match[2] if match else None,
-                                     namespace=match[1] if match else None))
-                    if len(rows) > limit:
-                        raise ValueError("Asset listing limit exceeded across configured roots")
+                for prefix in self.listing_prefixes or [""]:
+                    listing_root = root + prefix
+                    for record in list_objects(self.get_client(), listing_root, max_objects=limit):
+                        if not record["uri"].startswith(listing_root):
+                            raise ValueError("OSS listing returned an object outside its configured prefix")
+                        if record["uri"] in listed_uris:
+                            continue
+                        listed_uris.add(record["uri"])
+                        match = CONTENT_OBJECT.search(urlsplit(record["uri"]).path)
+                        # The query prefix narrows discovery only. Plain asset
+                        # paths remain relative to the original library root.
+                        relative = match[3] if match else record["uri"][len(root):]
+                        rows.append(dict(record, path=relative,
+                                         sha256=match[2] if match else None,
+                                         namespace=match[1] if match else None))
+                        if len(rows) > limit:
+                            raise ValueError("Asset listing limit exceeded across configured roots and prefixes")
         for item in rows:
             row = dict(item)
             row["path"] = logical_path(row["path"])
@@ -104,7 +133,8 @@ class AssetCatalog:
             if digest:
                 self._records_by_hash.setdefault(digest, []).append(row)
         if not settings.get("offline"):
-            write_json(self.inventory, dict(schema="fastsim-oss-asset-catalog/1", roots=self.roots, files=self.records))
+            write_json(self.inventory, dict(schema="fastsim-oss-asset-catalog/1", roots=self.roots,
+                                           listing_prefixes=self.listing_prefixes, files=self.records))
 
     def get_client(self):
         if self.settings.get("offline"):

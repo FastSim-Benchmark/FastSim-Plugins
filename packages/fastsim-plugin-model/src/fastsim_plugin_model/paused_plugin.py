@@ -1,0 +1,1008 @@
+"""Explicitly selected native-paused Model Host; the default Host is unchanged."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import threading
+import time
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass, replace
+from typing import TypeVar, cast
+
+from fastsim.control import ChunkResult, ChunkStatus, ControlContext
+from fastsim.plugins import PluginBinding, PluginContractError, PluginRuntimeContext, PluginStopReason
+from fastsim.runtime import Freshness
+from fastsim_control_producer import (
+    ControlProducerKernel,
+    ExecutionHandle,
+    GenerationToken,
+    ProducerKernelOptions,
+    ProducerLifecycle,
+    ProducerState,
+)
+from fastsim_control_source_spi import ControlIntentBatch, ObservationView
+from fastsim_model_adapter_spi import ModelSemanticAdapter, negotiate_model_components
+from fastsim_model_transport_spi import InferenceRequest, InferenceResponse, ModelTransport, validate_response_basis
+
+from .config import ModelHostConfig
+from .discovery import (
+    InstalledModelComponentLoader,
+    ModelComponentLoader,
+    verify_adapter_lock,
+    verify_transport_lock,
+)
+from .paused_contract import PLUGIN_ID, PLUGIN_VERSION
+from .paused_inference import PausedInferenceCoordinator
+from .projection import lower_intent_batch, project_observation_view
+
+_TRANSPORT_LIFECYCLE_TIMEOUT_S = 5.0
+_TRANSPORT_CANCEL_TIMEOUT_S = 1.0
+_TASK_CANCEL_GRACE_S = 0.05
+
+_T = TypeVar("_T")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelHostStatus:
+    lifecycle: str
+    configured: bool
+    connection: str
+    generation: int | None
+    last_observation_id: str | None
+    last_request_id: str | None
+    last_response_id: str | None
+    last_response_request_id: str | None
+    last_remote_produced_monotonic_ns: int | None
+    last_transport_received_monotonic_ns: int | None
+    active_chunk_id: str | None
+    requests: int
+    responses: int
+    submitted_chunks: int
+    admitted_chunks: int
+    preempted_chunks: int
+    completed_chunks: int
+    rejected_chunks: int
+    stale_responses: int
+    progress_overruns: int
+    max_inflight_requests: int
+    inflight_requests: int
+    last_inference_latency_ms: float | None
+    last_error_code: str | None
+    last_terminal_status: str | None
+    last_terminal_applied_frames: int | None
+    last_preempted_chunk_id: str | None
+    last_preempted_applied_frames: int | None
+    last_preempted_planned_frames: int | None
+    active_orphaned_tasks: int
+    orphaned_tasks_total: int
+    cleanup_failures: tuple[str, ...]
+
+
+@dataclass(slots=True)
+class _MutableStatus:
+    connection: str = "disconnected"
+    generation: int | None = None
+    last_observation_id: str | None = None
+    last_request_id: str | None = None
+    last_response_id: str | None = None
+    last_response_request_id: str | None = None
+    last_remote_produced_monotonic_ns: int | None = None
+    last_transport_received_monotonic_ns: int | None = None
+    active_chunk_id: str | None = None
+    requests: int = 0
+    responses: int = 0
+    submitted_chunks: int = 0
+    admitted_chunks: int = 0
+    preempted_chunks: int = 0
+    completed_chunks: int = 0
+    rejected_chunks: int = 0
+    stale_responses: int = 0
+    progress_overruns: int = 0
+    inflight_requests: int = 0
+    last_inference_latency_ms: float | None = None
+    last_error_code: str | None = None
+    last_terminal_status: str | None = None
+    last_terminal_applied_frames: int | None = None
+    last_preempted_chunk_id: str | None = None
+    last_preempted_applied_frames: int | None = None
+    last_preempted_planned_frames: int | None = None
+    orphaned_tasks_total: int = 0
+    cleanup_failures: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _InferenceCycle:
+    basis: ControlContext
+    generation_token: GenerationToken
+    batch: ControlIntentBatch
+    latest_context: ControlContext
+
+
+@dataclass(frozen=True, slots=True)
+class _GenerationReset:
+    context: ControlContext
+    generation_token: GenerationToken
+
+
+class ModelObservationTimeout(TimeoutError):
+    """Required observations did not become usable within the configured budget."""
+
+
+class _LateResultDisposed(RuntimeError):
+    pass
+
+
+class _LateResultDisposalFailed(RuntimeError):
+    pass
+
+
+class PausedModelPlugin:
+    """Opt-in sequential Host with public native pause and normal Chunk lowering."""
+
+    __slots__ = (
+        "_active",
+        "_adapter",
+        "_adapter_closed",
+        "_binding",
+        "_config",
+        "_kernel",
+        "_legacy_lifecycle",
+        "_loader",
+        "_optional_observation_channels",
+        "_orphaned_tasks",
+        "_owned_tasks",
+        "_pause",
+        "_request_codec",
+        "_response_codec",
+        "_status",
+        "_stop_requested",
+        "_sync_executor",
+        "_transport",
+        "_worker",
+    )
+
+    def __init__(self, binding: PluginBinding, *, loader: ModelComponentLoader | None = None) -> None:
+        if not isinstance(binding, PluginBinding):
+            raise PluginContractError("Model plugin requires a canonical PluginBinding")
+        if (binding.plugin_id, binding.plugin_version, binding.role) != (
+            PLUGIN_ID,
+            PLUGIN_VERSION,
+            "control_producer",
+        ):
+            raise PluginContractError("Model plugin binding does not match its component contract")
+        try:
+            config = ModelHostConfig.from_mapping(binding.config)
+        except ValueError as error:
+            raise PluginContractError(f"invalid Model Host config: {error}") from error
+        if config is None or config.scheduling.mode != "sequential":
+            raise PluginContractError("native-paused Model Host requires configured sequential scheduling")
+        self._binding = binding
+        self._pause: PausedInferenceCoordinator | None = None
+        self._config = config
+        self._loader = InstalledModelComponentLoader() if loader is None else loader
+        if not isinstance(self._loader, ModelComponentLoader):
+            raise PluginContractError("Model plugin component loader is invalid")
+        self._legacy_lifecycle = ProducerLifecycle()
+        self._kernel: ControlProducerKernel | None = None
+        self._adapter: ModelSemanticAdapter | None = None
+        self._transport: ModelTransport | None = None
+        self._worker: asyncio.Task[None] | None = None
+        self._stop_requested = asyncio.Event()
+        self._status = _MutableStatus()
+        self._adapter_closed = False
+        self._active: ExecutionHandle | None = None
+        self._request_codec: str | None = None
+        self._response_codec: str | None = None
+        self._optional_observation_channels: tuple[str, ...] = ()
+        self._owned_tasks: set[asyncio.Task[object]] = set()
+        self._orphaned_tasks: set[asyncio.Task[object]] = set()
+        self._sync_executor: ThreadPoolExecutor | None = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix=f"fastsim-model-sync-{binding.instance}",
+        )
+
+    @property
+    def state(self) -> ProducerState:
+        kernel = self._kernel
+        return self._legacy_lifecycle.snapshot.state if kernel is None else kernel.state
+
+    @property
+    def status(self) -> ModelHostStatus:
+        status = self._status
+        return ModelHostStatus(
+            lifecycle=self.state.value,
+            configured=self._config is not None,
+            connection=status.connection,
+            generation=status.generation,
+            last_observation_id=status.last_observation_id,
+            last_request_id=status.last_request_id,
+            last_response_id=status.last_response_id,
+            last_response_request_id=status.last_response_request_id,
+            last_remote_produced_monotonic_ns=status.last_remote_produced_monotonic_ns,
+            last_transport_received_monotonic_ns=status.last_transport_received_monotonic_ns,
+            active_chunk_id=status.active_chunk_id,
+            requests=status.requests,
+            responses=status.responses,
+            submitted_chunks=status.submitted_chunks,
+            admitted_chunks=status.admitted_chunks,
+            preempted_chunks=status.preempted_chunks,
+            completed_chunks=status.completed_chunks,
+            rejected_chunks=status.rejected_chunks,
+            stale_responses=status.stale_responses,
+            progress_overruns=status.progress_overruns,
+            max_inflight_requests=1,
+            inflight_requests=status.inflight_requests,
+            last_inference_latency_ms=status.last_inference_latency_ms,
+            last_error_code=status.last_error_code,
+            last_terminal_status=status.last_terminal_status,
+            last_terminal_applied_frames=status.last_terminal_applied_frames,
+            last_preempted_chunk_id=status.last_preempted_chunk_id,
+            last_preempted_applied_frames=status.last_preempted_applied_frames,
+            last_preempted_planned_frames=status.last_preempted_planned_frames,
+            active_orphaned_tasks=len(self._orphaned_tasks),
+            orphaned_tasks_total=status.orphaned_tasks_total,
+            cleanup_failures=status.cleanup_failures,
+        )
+
+    async def wait_finished(self, timeout_s: float) -> None:
+        worker = self._worker
+        if worker is None:
+            raise RuntimeError("Model Host has no active worker")
+        await asyncio.wait_for(asyncio.shield(worker), timeout_s)
+
+    async def prepare(self, context: PluginRuntimeContext) -> None:
+        if not isinstance(context, PluginRuntimeContext) or context.binding != self._binding:
+            raise PluginContractError("Model runtime context differs from the factory binding")
+        if self._config is None:
+            self._legacy_lifecycle.prepared()
+            return
+        config = self._config
+        self._pause = PausedInferenceCoordinator.from_context(context)
+        adapter_factory = self._loader.load_adapter(config.policy)
+        transport_factory = self._loader.load_transport(config.transport)
+        verify_adapter_lock(config.policy, adapter_factory.descriptor)
+        verify_transport_lock(config.transport, transport_factory.descriptor)
+        negotiate_model_components(
+            adapter_factory.descriptor,
+            transport_factory.descriptor.request_codecs,
+            transport_factory.descriptor.response_codecs,
+        )
+        adapter = await self._await_sync_external(
+            lambda: adapter_factory.create(config.policy.config),
+            name=f"fastsim-model-adapter-create:{self._binding.instance}",
+            timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+            late_result_disposer=_dispose_unopened_component,
+        )
+        transport: ModelTransport | None = None
+        kernel: ControlProducerKernel | None = None
+        try:
+            transport = await self._await_sync_external(
+                lambda: transport_factory.create(config.transport.config),
+                name=f"fastsim-model-transport-create:{self._binding.instance}",
+                timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+                late_result_disposer=_dispose_unopened_component,
+            )
+            if not isinstance(adapter, ModelSemanticAdapter) or not isinstance(transport, ModelTransport):
+                raise PluginContractError("selected Model subcomponents do not implement their locked SPI")
+            verify_adapter_lock(config.policy, adapter.descriptor)
+            verify_transport_lock(config.transport, transport.descriptor)
+            request_codec, response_codec = negotiate_model_components(
+                adapter.descriptor,
+                transport.descriptor.request_codecs,
+                transport.descriptor.response_codecs,
+            )
+            if transport.descriptor.max_inflight < 1:
+                raise PluginContractError("selected model transport cannot satisfy max_inflight=1")
+            if not transport.descriptor.supports_cancel:
+                raise PluginContractError("selected model transport cannot satisfy Host reset/stop cancellation")
+            authorized_channels = frozenset(config.observation_channels)
+            if not set(adapter.descriptor.required_observation_channels).issubset(authorized_channels):
+                raise PluginContractError("Model adapter requires observations outside the expanded Host authorization")
+            kernel = ControlProducerKernel(
+                binding_instance=self._binding.instance,
+                options=ProducerKernelOptions(
+                    execution_timeout_s=config.scheduling.execution_timeout_s,
+                    max_inflight=1,
+                ),
+            )
+            kernel.prepare(context)
+        except BaseException:
+            failures: list[str] = []
+            if transport is not None and isinstance(transport, ModelTransport):
+                try:
+                    await self._close_transport_instance(transport)
+                except BaseException as error:
+                    failures.append(f"prepare_transport_close:{type(error).__name__}")
+            if isinstance(adapter, ModelSemanticAdapter):
+                try:
+                    await self._close_adapter_instance(adapter)
+                except BaseException as error:
+                    failures.append(f"prepare_adapter_close:{type(error).__name__}")
+            if kernel is not None:
+                try:
+                    await kernel.close()
+                except BaseException as error:
+                    failures.append(f"prepare_kernel_close:{type(error).__name__}")
+            self._record_cleanup_failures(failures)
+            raise
+        assert transport is not None and kernel is not None
+        self._adapter = adapter
+        self._transport = transport
+        self._kernel = kernel
+        self._request_codec = request_codec
+        self._response_codec = response_codec
+        # The configured SDK adapter declares its concrete channels in policy
+        # config. The Host's explicit channel authorization is the runtime
+        # authority, including camera.rgb.<name> and custom named observations.
+        self._optional_observation_channels = tuple(
+            channel
+            for channel in config.observation_channels
+            if channel not in adapter.descriptor.required_observation_channels
+        )
+
+    async def start(self) -> None:
+        if self._config is None:
+            self._legacy_lifecycle.started()
+            return
+        kernel = self._required_kernel()
+        transport = self._required_transport()
+        await kernel.start()
+        try:
+            await self._await_external(
+                transport.open(),
+                name=f"fastsim-model-transport-open:{self._binding.instance}",
+                timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+            )
+        except BaseException:
+            cleanup_failures: list[str] = []
+            try:
+                await self._close_transport()
+            except BaseException as error:
+                cleanup_failures.append(f"transport_close:{type(error).__name__}")
+            try:
+                await kernel.stop()
+            except BaseException as error:
+                cleanup_failures.append(f"kernel_stop:{type(error).__name__}")
+            self._record_cleanup_failures(cleanup_failures)
+            raise
+        self._status.connection = "connected"
+        self._worker = self._create_owned_task(
+            self._run(),
+            name=f"fastsim-model:{self._binding.instance}",
+        )
+        self._worker.add_done_callback(self._worker_done)
+
+    async def stop(self, reason: PluginStopReason) -> None:
+        if not isinstance(reason, PluginStopReason):
+            raise PluginContractError("Model stop reason is invalid")
+        if self._config is None:
+            if self.state is ProducerState.STARTED:
+                self._legacy_lifecycle.stopped()
+            return
+        if self.state is ProducerState.CLOSED:
+            return
+        failures: list[str] = []
+        self._stop_requested.set()
+        worker = self._worker
+        if worker is not None and not worker.done():
+            worker.cancel()
+            if not await self._settle_cancelled_task(worker, timeout_s=5.0):
+                failures.append("worker:TimeoutError")
+        if worker is None or worker.done():
+            self._worker = None
+        try:
+            await self._close_transport()
+        except BaseException as error:
+            failures.append(f"transport_close:{type(error).__name__}")
+        self._status.connection = "disconnected"
+        kernel = self._kernel
+        if kernel is not None and kernel.state in {ProducerState.STARTED, ProducerState.STOPPING}:
+            try:
+                await kernel.stop()
+            except BaseException as error:
+                failures.append(f"kernel_stop:{type(error).__name__}")
+        self._record_cleanup_failures(failures)
+        if failures:
+            raise RuntimeError(f"Model Host stop cleanup failed: {', '.join(failures)}") from None
+
+    async def close(self) -> None:
+        if self.state is ProducerState.CLOSED:
+            return
+        if self._config is None:
+            if self.state is ProducerState.STARTED:
+                self._legacy_lifecycle.stopped()
+            self._legacy_lifecycle.closed()
+            self._shutdown_sync_executor()
+            return
+        failures: list[str] = []
+        if self.state in {ProducerState.STARTED, ProducerState.STOPPING}:
+            try:
+                await self.stop(PluginStopReason.RUNTIME_STOPPED)
+            except BaseException as error:
+                failures.append(f"stop:{type(error).__name__}")
+        try:
+            await self._close_transport()
+        except BaseException as error:
+            failures.append(f"transport_close:{type(error).__name__}")
+        adapter = self._adapter
+        if adapter is not None and not self._adapter_closed:
+            try:
+                await self._close_adapter_instance(adapter)
+            except BaseException as error:
+                failures.append(f"adapter_close:{type(error).__name__}")
+            else:
+                self._adapter_closed = True
+        kernel = self._kernel
+        if kernel is not None:
+            try:
+                await kernel.close()
+            except BaseException as error:
+                failures.append(f"kernel_close:{type(error).__name__}")
+        else:
+            try:
+                self._legacy_lifecycle.closed()
+            except BaseException as error:
+                failures.append(f"lifecycle_close:{type(error).__name__}")
+        self._status.connection = "closed"
+        self._shutdown_sync_executor()
+        self._record_cleanup_failures(failures)
+        if failures:
+            raise RuntimeError(f"Model Host close cleanup failed: {', '.join(failures)}") from None
+
+    @property
+    def pause_status(self):
+        """Immutable public evidence for held intervals and final cleanup."""
+        return None if self._pause is None else self._pause.status
+
+    async def _run(self) -> None:
+        try:
+            context, update = await self._required_kernel().observe()
+            await self._reset_adapter(context)
+            await self._run_sequential(context, update.token)
+        except BaseException as error:
+            cancellation_error = await self._cancel_owned_after_worker_exit()
+            self._status.last_error_code = type(error).__name__
+            if cancellation_error is not None:
+                self._status.last_error_code += f";cancel_failed:{cancellation_error}"
+                await self._stop_kernel_after_cancel_failure()
+            raise
+        finally:
+            if self._pause is not None:
+                await self._pause.release()
+
+    async def _run_sequential(self, context: ControlContext, generation_token: GenerationToken) -> None:
+        pause = self._required_pause()
+        kernel = self._required_kernel()
+        while not self._stop_requested.is_set():
+            await pause.acquire(
+                self._required_config().observation_channels,
+                generation=context.generation,
+                timeout_s=self._required_config().scheduling.observation_timeout_s,
+            )
+            await pause.align(timeout_s=self._required_config().scheduling.observation_timeout_s)
+            context, update = await kernel.observe()
+            await pause.validate(context)
+            generation_token = update.token
+            if update.changed:
+                await self._reset_adapter(context)
+            cycle = await self._infer(context, generation_token)
+            if isinstance(cycle, _GenerationReset):
+                # Reset revokes the old lease. Reacquire only after generation
+                # and adapter have been updated; never submit the old response.
+                await pause.release()
+                context, generation_token = cycle.context, cycle.generation_token
+                await self._reset_adapter(context)
+                continue
+            await pause.validate(cycle.latest_context)
+            hints = replace(cycle.batch.intents[0].execution, idle="pause_at_boundary", continue_valid_for_sim_s=None)
+            if any(intent.execution != cycle.batch.intents[0].execution for intent in cycle.batch.intents):
+                raise ValueError("one paused chunk requires identical execution hints")
+            batch = replace(
+                cycle.batch, intents=tuple(replace(intent, execution=hints) for intent in cycle.batch.intents)
+            )
+            handle = await self._submit_cycle(replace(cycle, batch=batch), replaced=None)
+            timeout_s = self._required_config().scheduling.execution_timeout_s
+            await pause.execute(handle.session_id, handle.chunk_id, timeout_s=300.0 if timeout_s is None else timeout_s)
+            result = await kernel.wait_terminal(handle)
+            self._record_terminal(result)
+            if result.status is not ChunkStatus.SUCCEEDED:
+                raise RuntimeError(f"paused model chunk failed: {result.status.value}")
+            if self._limit_reached():
+                return
+            context, update = await kernel.observe()
+            await pause.validate(context)
+            generation_token = update.token
+            if update.changed:
+                await self._reset_adapter(context)
+            # Keep the lease through the terminal boundary and the following
+            # inference. acquire() is idempotent for the same generation.
+
+    def _required_pause(self) -> PausedInferenceCoordinator:
+        if self._pause is None:
+            raise RuntimeError("native-paused Model Host has no physics.pause service")
+        return self._pause
+
+    async def _infer(
+        self,
+        context: ControlContext,
+        generation_token: GenerationToken,
+    ) -> _InferenceCycle | _GenerationReset:
+        ready = await self._wait_for_observation(context, generation_token)
+        if isinstance(ready, _GenerationReset):
+            return ready
+        context, generation_token = ready
+        adapter = self._required_adapter()
+        transport = self._required_transport()
+        kernel = self._required_kernel()
+        descriptor = adapter.descriptor
+        await self._required_pause().validate(context, stage="before_inference")
+        view = project_observation_view(
+            context,
+            required_channels=descriptor.required_observation_channels,
+            optional_channels=self._optional_observation_channels,
+        )
+        ordinal = self._status.requests + 1
+        request_id = f"{self._binding.instance}-g{context.generation}-r{ordinal}"
+        trace_id = f"model-{self._binding.instance}-g{context.generation}-r{ordinal}"
+        created = time.monotonic_ns()
+        deadline = created + int(self._required_config().scheduling.inference_timeout_s * 1_000_000_000)
+        request = await self._await_sync_external(
+            lambda: adapter.build_request(
+                view,
+                request_id=request_id,
+                trace_id=trace_id,
+                created_monotonic_ns=created,
+                deadline_monotonic_ns=deadline,
+            ),
+            name=f"fastsim-model-adapter-build-request:{request_id}",
+            timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+        )
+        self._validate_request(
+            request,
+            view,
+            request_id=request_id,
+            trace_id=trace_id,
+            created_monotonic_ns=created,
+            deadline_monotonic_ns=deadline,
+        )
+        self._status.requests += 1
+        self._status.last_request_id = request.request_id
+        self._status.inflight_requests = 1
+        started = time.monotonic_ns()
+        task = self._create_owned_task(
+            transport.infer(request),
+            name=f"fastsim-model-infer:{request.request_id}",
+        )
+        try:
+            remaining_s = (request.deadline_monotonic_ns - time.monotonic_ns()) / 1_000_000_000
+            if remaining_s <= 0.0:
+                await self._cancel_inference_task(task, request.request_id)
+                raise TimeoutError("model inference exceeded its canonical deadline")
+            done, _ = await asyncio.wait((task,), timeout=remaining_s)
+            if task not in done:
+                await self._cancel_inference_task(task, request.request_id)
+                raise TimeoutError("model inference exceeded its canonical deadline")
+            response = task.result()
+            response.require_success()
+            received_monotonic_ns = time.monotonic_ns()
+            if received_monotonic_ns > request.deadline_monotonic_ns:
+                self._status.stale_responses += 1
+                raise TimeoutError("model inference response arrived after its canonical deadline")
+            validate_response_basis(request, response)
+            if response.payload_codec != self._required_response_codec():
+                raise ValueError("model response codec differs from the Host-negotiated codec")
+            latest, update = await kernel.observe()
+            if update.changed or latest.generation != context.generation:
+                self._status.stale_responses += 1
+                return _GenerationReset(latest, update.token)
+            batch = await self._await_sync_external(
+                lambda: adapter.decode_response(response, observation=view),
+                name=f"fastsim-model-adapter-decode-response:{request.request_id}",
+                timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+            )
+            batch = replace(
+                batch,
+                produced_at_monotonic_ns=received_monotonic_ns,
+                details={
+                    **dict(batch.details),
+                    "remote_produced_monotonic_ns": response.produced_monotonic_ns,
+                    "transport_received_monotonic_ns": received_monotonic_ns,
+                },
+            )
+            self._validate_batch(batch, view)
+            post_decode, post_decode_update = await kernel.observe()
+            await self._required_pause().validate(post_decode, stage="after_inference")
+            if post_decode_update.changed or post_decode.generation != context.generation:
+                self._status.stale_responses += 1
+                return _GenerationReset(post_decode, post_decode_update.token)
+            self._status.responses += 1
+            self._status.last_observation_id = view.observation_id
+            self._status.last_response_id = response.response_id
+            self._status.last_response_request_id = response.request_id
+            self._status.last_remote_produced_monotonic_ns = response.produced_monotonic_ns
+            self._status.last_transport_received_monotonic_ns = received_monotonic_ns
+            self._status.last_inference_latency_ms = (received_monotonic_ns - started) / 1_000_000
+            return _InferenceCycle(context, generation_token, batch, post_decode)
+        except BaseException:
+            if not task.done():
+                await self._cancel_inference_task(task, request.request_id)
+            raise
+        finally:
+            self._status.inflight_requests = 0
+            if not task.done():
+                await self._settle_cancelled_task(task, timeout_s=_TRANSPORT_CANCEL_TIMEOUT_S)
+
+    async def _wait_for_observation(
+        self,
+        context: ControlContext,
+        generation_token: GenerationToken,
+    ) -> tuple[ControlContext, GenerationToken] | _GenerationReset:
+        """Alignment must finish before inference; never wait for ticks held here."""
+        if self._stop_requested.is_set():
+            raise asyncio.CancelledError
+        pending: list[str] = []
+        for key in self._required_config().observation_channels:
+            sample = context.observation.values.get(key)
+            if sample is None:
+                pending.append(f"{key}=absent")
+            elif sample.freshness is Freshness.ERROR:
+                raise ValueError(f"required model observation provider failed: {key} ({sample.error_code})")
+            elif sample.freshness is not Freshness.FRESH or sample.value is None:
+                pending.append(f"{key}={sample.freshness.value}")
+        if pending:
+            raise ModelObservationTimeout(
+                "native observation alignment did not produce complete fresh input: " + ", ".join(pending)
+            )
+        return context, generation_token
+
+    async def _cancel_inference_task(
+        self,
+        task: asyncio.Task[InferenceResponse],
+        request_id: str,
+    ) -> None:
+        cancel_timeout_s = _TRANSPORT_CANCEL_TIMEOUT_S
+        with suppress(asyncio.CancelledError, TimeoutError, Exception):
+            await self._await_external(
+                self._required_transport().cancel(request_id, cancel_timeout_s),
+                name=f"fastsim-model-transport-cancel:{request_id}",
+                timeout_s=cancel_timeout_s,
+            )
+        await self._settle_cancelled_task(task, timeout_s=cancel_timeout_s)
+
+    async def _submit_cycle(
+        self,
+        cycle: _InferenceCycle,
+        *,
+        replaced: ExecutionHandle | None,
+    ) -> ExecutionHandle:
+        if replaced is not None:
+            raise ValueError("native-paused Host does not support receding-horizon replacement")
+        kernel = self._required_kernel()
+        candidate = lower_intent_batch(
+            cycle.batch,
+            basis=cycle.basis,
+            producer="fastsim.model-paused",
+            producer_version=PLUGIN_VERSION,
+        )
+        chunk = kernel.build(candidate, generation_token=cycle.generation_token)
+        self._status.submitted_chunks += 1
+        try:
+            handle = await kernel.submit(chunk)
+        except BaseException:
+            self._status.rejected_chunks += 1
+            raise
+        self._status.admitted_chunks += 1
+        self._active = handle
+        self._status.active_chunk_id = handle.chunk_id
+        return handle
+
+    async def _cancel_active(self, handle: ExecutionHandle) -> None:
+        result = await self._required_kernel().cancel(handle)
+        self._record_terminal(result)
+
+    async def _cancel_owned_after_worker_exit(self) -> str | None:
+        handle = self._active
+        if handle is None:
+            return None
+        try:
+            await self._cancel_active(handle)
+        except Exception as error:
+            return type(error).__name__
+        return None
+
+    async def _stop_kernel_after_cancel_failure(self) -> str | None:
+        kernel = self._required_kernel()
+        try:
+            if kernel.state in {ProducerState.STARTED, ProducerState.STOPPING}:
+                await kernel.stop()
+        except BaseException as error:
+            failure = type(error).__name__
+            self._record_cleanup_failures([f"fault_kernel_stop:{failure}"])
+            return failure
+        self._active = None
+        self._status.active_chunk_id = None
+        return None
+
+    def _record_terminal(self, result: ChunkResult) -> None:
+        self._status.last_terminal_status = result.status.value
+        self._status.last_terminal_applied_frames = result.applied_frames
+        if result.status is ChunkStatus.PREEMPTED:
+            self._status.preempted_chunks += 1
+            self._status.last_preempted_chunk_id = result.chunk_id
+            self._status.last_preempted_applied_frames = result.applied_frames
+            self._status.last_preempted_planned_frames = result.planned_frames
+        elif result.status is ChunkStatus.SUCCEEDED:
+            self._status.completed_chunks += 1
+        else:
+            self._status.rejected_chunks += 1
+        if self._status.active_chunk_id == result.chunk_id:
+            self._status.active_chunk_id = None
+        if self._active is not None and self._active.chunk_id == result.chunk_id:
+            self._active = None
+
+    async def _reset_adapter(self, context: ControlContext) -> None:
+        adapter = self._required_adapter()
+        await self._await_sync_external(
+            lambda: adapter.reset(run_id=context.run_id, generation=context.generation),
+            name=f"fastsim-model-adapter-reset:{self._binding.instance}",
+            timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+        )
+        self._status.generation = context.generation
+
+    def _validate_request(
+        self,
+        request: InferenceRequest,
+        view: ObservationView,
+        *,
+        request_id: str,
+        trace_id: str,
+        created_monotonic_ns: int,
+        deadline_monotonic_ns: int,
+    ) -> None:
+        if not isinstance(request, InferenceRequest):
+            raise TypeError("model adapter returned a non-canonical inference request")
+        actual = (
+            request.request_id,
+            request.trace_id,
+            request.run_id,
+            request.generation,
+            request.observation_id,
+            request.created_monotonic_ns,
+            request.deadline_monotonic_ns,
+            request.payload_codec,
+        )
+        expected = (
+            request_id,
+            trace_id,
+            view.run_id,
+            view.generation,
+            view.observation_id,
+            created_monotonic_ns,
+            deadline_monotonic_ns,
+            self._required_request_codec(),
+        )
+        if actual != expected:
+            raise ValueError("model adapter request differs from Host-owned identity, deadline, codec, or basis")
+
+    def _validate_batch(self, batch: ControlIntentBatch, view: ObservationView) -> None:
+        if not isinstance(batch, ControlIntentBatch):
+            raise TypeError("model adapter returned a non-canonical intent batch")
+        if (batch.run_id, batch.generation, batch.observation_id) != (
+            view.run_id,
+            view.generation,
+            view.observation_id,
+        ):
+            raise ValueError("model adapter intent differs from its ObservationView basis")
+        horizon = self._required_config().scheduling.horizon_frames
+        if any(len(intent.frames) != horizon for intent in batch.intents):
+            raise ValueError("model intent horizon differs from the expanded scheduling lock")
+
+    def _limit_reached(self) -> bool:
+        maximum = self._required_config().scheduling.max_requests
+        return maximum is not None and self._status.responses >= maximum
+
+    def _worker_done(self, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None and self._status.last_error_code is None:
+            self._status.last_error_code = type(error).__name__
+
+    def _required_config(self) -> ModelHostConfig:
+        if self._config is None:
+            raise RuntimeError("Model Host is not configured")
+        return self._config
+
+    def _required_kernel(self) -> ControlProducerKernel:
+        if self._kernel is None:
+            raise RuntimeError("Model Host control kernel is unavailable")
+        return self._kernel
+
+    def _required_adapter(self) -> ModelSemanticAdapter:
+        if self._adapter is None:
+            raise RuntimeError("Model Host semantic adapter is unavailable")
+        return self._adapter
+
+    def _required_transport(self) -> ModelTransport:
+        if self._transport is None:
+            raise RuntimeError("Model Host transport is unavailable")
+        return self._transport
+
+    def _required_request_codec(self) -> str:
+        if self._request_codec is None:
+            raise RuntimeError("Model Host request codec is unavailable")
+        return self._request_codec
+
+    def _required_response_codec(self) -> str:
+        if self._response_codec is None:
+            raise RuntimeError("Model Host response codec is unavailable")
+        return self._response_codec
+
+    def _create_owned_task(self, awaitable: Awaitable[_T], *, name: str) -> asyncio.Task[_T]:
+        task: asyncio.Task[_T] = asyncio.create_task(_consume(awaitable), name=name)
+        owned = cast(asyncio.Task[object], task)
+        self._owned_tasks.add(owned)
+        owned.add_done_callback(self._owned_task_done)
+        return task
+
+    def _owned_task_done(self, task: asyncio.Task[object]) -> None:
+        was_orphaned = task in self._orphaned_tasks
+        self._owned_tasks.discard(task)
+        self._orphaned_tasks.discard(task)
+        try:
+            error = task.exception()
+        except asyncio.CancelledError:
+            return
+        if was_orphaned and isinstance(error, _LateResultDisposalFailed):
+            failure = str(error)
+            self._record_cleanup_failures([failure])
+            if self._status.last_error_code is None:
+                self._status.last_error_code = failure
+
+    def _mark_orphaned(self, task: asyncio.Task[object]) -> None:
+        if task in self._orphaned_tasks:
+            return
+        self._orphaned_tasks.add(task)
+        self._status.orphaned_tasks_total += 1
+
+    async def _await_external(
+        self,
+        awaitable: Awaitable[_T],
+        *,
+        name: str,
+        timeout_s: float,
+        cancel_on_timeout: bool = True,
+    ) -> _T:
+        task = self._create_owned_task(awaitable, name=name)
+        try:
+            done, _ = await asyncio.wait((task,), timeout=timeout_s)
+        except BaseException:
+            if cancel_on_timeout:
+                await self._settle_cancelled_task(task, timeout_s=_TASK_CANCEL_GRACE_S)
+            else:
+                self._mark_orphaned(cast(asyncio.Task[object], task))
+            raise
+        if task in done:
+            return task.result()
+        if cancel_on_timeout:
+            await self._settle_cancelled_task(task, timeout_s=_TASK_CANCEL_GRACE_S)
+        else:
+            self._mark_orphaned(cast(asyncio.Task[object], task))
+        raise TimeoutError(f"{name} exceeded its Host-owned deadline")
+
+    async def _settle_cancelled_task(self, task: asyncio.Task[_T], *, timeout_s: float) -> bool:
+        owned = cast(asyncio.Task[object], task)
+        if task.done():
+            return True
+        task.cancel()
+        try:
+            done, _ = await asyncio.wait((task,), timeout=timeout_s)
+        except asyncio.CancelledError:
+            self._mark_orphaned(owned)
+            raise
+        if task not in done:
+            self._mark_orphaned(owned)
+            return False
+        return True
+
+    async def _await_sync_external(
+        self,
+        operation: Callable[[], _T],
+        *,
+        name: str,
+        timeout_s: float,
+        late_result_disposer: Callable[[_T], None] | None = None,
+    ) -> _T:
+        executor = self._sync_executor
+        if executor is None:
+            raise RuntimeError("Model Host synchronous subcomponent executor is closed")
+        if late_result_disposer is None:
+            future = asyncio.get_running_loop().run_in_executor(executor, operation)
+            return await self._await_external(
+                future,
+                name=name,
+                timeout_s=timeout_s,
+                cancel_on_timeout=False,
+            )
+        decision_lock = threading.Lock()
+        state = {"abandoned": False, "result_ready": False}
+
+        def guarded_operation() -> _T:
+            value = operation()
+            with decision_lock:
+                abandoned = state["abandoned"]
+                if not abandoned:
+                    state["result_ready"] = True
+            if abandoned:
+                try:
+                    late_result_disposer(value)
+                except BaseException as error:
+                    raise _LateResultDisposalFailed(f"late_result_dispose:{type(error).__name__}") from error
+                raise _LateResultDisposed(f"late result for {name} was closed")
+            return value
+
+        future = asyncio.get_running_loop().run_in_executor(executor, guarded_operation)
+        task = self._create_owned_task(future, name=name)
+        done, _ = await asyncio.wait((task,), timeout=timeout_s)
+        if task in done or task.done():
+            return task.result()
+        with decision_lock:
+            if state["result_ready"]:
+                accept_ready_result = True
+            else:
+                state["abandoned"] = True
+                accept_ready_result = False
+        if accept_ready_result:
+            return await asyncio.shield(task)
+        self._mark_orphaned(cast(asyncio.Task[object], task))
+        raise TimeoutError(f"{name} exceeded its Host-owned deadline")
+
+    def _shutdown_sync_executor(self) -> None:
+        executor, self._sync_executor = self._sync_executor, None
+        if executor is None:
+            return
+        executor.shutdown(wait=not self._orphaned_tasks, cancel_futures=True)
+
+    async def _close_transport(self) -> None:
+        transport = self._transport
+        if transport is None:
+            return
+        await self._close_transport_instance(transport)
+
+    async def _close_transport_instance(self, transport: ModelTransport) -> None:
+        await self._await_external(
+            transport.close(),
+            name=f"fastsim-model-transport-close:{self._binding.instance}",
+            timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+        )
+
+    async def _close_adapter_instance(self, adapter: ModelSemanticAdapter) -> None:
+        await self._await_sync_external(
+            adapter.close,
+            name=f"fastsim-model-adapter-close:{self._binding.instance}",
+            timeout_s=_TRANSPORT_LIFECYCLE_TIMEOUT_S,
+        )
+
+    def _record_cleanup_failures(self, failures: list[str]) -> None:
+        if not failures:
+            return
+        self._status.cleanup_failures = (*self._status.cleanup_failures, *failures)
+
+
+async def _consume(awaitable: Awaitable[_T]) -> _T:
+    return await awaitable
+
+
+def _dispose_unopened_component(component: object) -> None:
+    close = getattr(component, "close", None)
+    if not callable(close):
+        return
+    result = close()
+    if inspect.isawaitable(result):
+        asyncio.run(_consume(result))
+
+
+__all__ = ("ModelHostStatus", "ModelObservationTimeout", "PausedModelPlugin")

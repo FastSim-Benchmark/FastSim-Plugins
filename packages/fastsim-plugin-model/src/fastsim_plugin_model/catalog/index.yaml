@@ -36,3 +36,9 @@ components:
       0.2.9:
         manifest: model.yaml
         sha256: c00ba56212fced0b6377bb45c452bd51251912dff7dcc178bfc87be489c7f5a3
+  plugin://fastsim/model-paused:
+    stable: 0.1.0
+    releases:
+      0.1.0:
+        manifest: model-paused.yaml
+        sha256: cf82fa067094ac8f073d34d95608461b1610575a11c969f137a55cc1ab5b6048

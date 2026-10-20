@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -11,9 +12,10 @@ from fastsim_plugin_mission.evaluation.models import EvaluationReadError
 from fastsim_plugin_mission.evaluation.snapshot_log import encode_catalog, encode_snapshot
 from fastsim_plugin_mission.evaluation_scene import SceneQueryEvaluationSource
 
-from .artifacts import atomic_bytes, write_json
+from .artifacts import atomic_bytes, plain, write_json
 from .atomic import AtomicEvaluator
 from .camera_capture import CameraCapture, camera_map
+from .time_budget import evaluation_deadline_s, simulation_terminal_status
 
 
 class AtomicEvaluationObserver:
@@ -32,6 +34,11 @@ class AtomicEvaluationObserver:
         self.errors = []
         self.result_events = None
         self.publishing = False
+        self.lifecycle = None
+        self.lifecycle_document = None
+        self.completion_requested = False
+        self.complete_run = bool(self.config.get("complete_run_at_deadline", False))
+        self.started_wall = time.monotonic()
         self.poll_s = float(self.config.get("poll_s", 0.005))
         if not 0 < self.poll_s <= 0.1:
             raise ValueError("poll_s must be within (0, 0.1]")
@@ -45,11 +52,25 @@ class AtomicEvaluationObserver:
         atomic_bytes(self.output / "scene-catalog.json", encode_catalog(catalog).encode())
         self.engine = AtomicEvaluator(dict(self.config["specification"]), catalog)
         self.source = SceneQueryEvaluationSource(scene, expected_run_id=context.run_id)
+        if self.complete_run:
+            self.lifecycle = context.services.require("run.lifecycle")
+            identity = self.lifecycle.snapshot
+            if identity.run_id != context.run_id or identity.plan_digest != context.plan_digest:
+                raise ValueError("Evaluation lifecycle identity disagrees with plugin context")
+            self.lifecycle_document = dict(
+                schema="mission-evaluation-cli-lifecycle/1",
+                run_id=context.run_id,
+                plan_digest=context.plan_digest,
+                initial_snapshot=plain(identity),
+                evaluation_deadline_s=evaluation_deadline_s(self.config["specification"]),
+            )
+            write_json(self.output / "evaluation-lifecycle.json", self.lifecycle_document)
         from .result_events import EvaluationEvents
 
         self.result_events = EvaluationEvents(context, self.output)
-        self.result_events.publish("started", dict(specification=self.config["specification"],
-                                                    catalog=json.loads(encode_catalog(catalog))))
+        self.result_events.publish(
+            "started", dict(specification=self.config["specification"], catalog=json.loads(encode_catalog(catalog)))
+        )
         self.publishing = True
         cameras = camera_map(dict(self.config.get("cameras", {})))
         if cameras:
@@ -90,6 +111,59 @@ class AtomicEvaluationObserver:
             stream.write(json.dumps(point, ensure_ascii=False, allow_nan=False) + "\n")
         write_json(self.output / "scoring-live.json", point)
         write_json(self.output / "stage-events.json", self.engine.events)
+        if self.complete_run:
+            write_json(
+                self.output / "run-live.json",
+                dict(
+                    sample_id=self.config["specification"]["sample_id"],
+                    status="running",
+                    run_id=stamp.run_id,
+                    sim_duration_s=stamp.sim_time_s,
+                    wall_duration_s=time.monotonic() - self.started_wall,
+                ),
+            )
+            if not self.stopped:
+                self._complete_at_deadline(stamp, point)
+
+    def _complete_at_deadline(self, stamp, point):
+        status = simulation_terminal_status(self.config["specification"], stamp.sim_time_s)
+        if self.completion_requested:
+            return
+        from fastsim.api.recording import RunCompletionOutcome, RunCompletionRequest
+
+        completed = bool(point["actions"]) and all(a.get("status") == "completed" for a in point["actions"].values())
+        early_success = completed and stamp.sim_time_s <= evaluation_deadline_s(self.config["specification"]) + 1e-9
+        if not early_success and status is None:
+            return
+        if early_success:
+            status = "mission.completed"
+        request = RunCompletionRequest(
+            request_id="mission-evaluation:tasks-completed"
+            if early_success
+            else "mission-evaluation:simulation-deadline",
+            outcome=RunCompletionOutcome.SUCCEEDED if completed else RunCompletionOutcome.FAILED,
+            reason_code="EVALUATION_TASKS_COMPLETED"
+            if early_success
+            else "EVALUATION_BUDGET_COMPLETED"
+            if completed
+            else "EVALUATION_SIMULATION_BUDGET_EXHAUSTED",
+            summary=dict(
+                sample_id=self.config["specification"]["sample_id"],
+                status=status,
+                deadline_s=evaluation_deadline_s(self.config["specification"]),
+                observed_sim_time_s=stamp.sim_time_s,
+                observed_sim_tick=stamp.sim_tick,
+            ),
+        )
+        self.completion_requested = True
+        self.lifecycle_document.update(completion_request=plain(request), request_stamp=plain(stamp))
+        write_json(self.output / "evaluation-lifecycle.json", self.lifecycle_document)
+        # Publication must precede completion: Core may seal Record as soon as
+        # this call is admitted. Subsequent physical samples remain sidecars.
+        self.publishing = False
+        receipt = self.lifecycle.request_completion(request)
+        self.lifecycle_document["completion_receipt"] = plain(receipt)
+        write_json(self.output / "evaluation-lifecycle.json", self.lifecycle_document)
 
     async def _loop(self):
         try:
@@ -119,6 +193,9 @@ class AtomicEvaluationObserver:
         self.publishing = False
         if self.source is not None:
             await self._sample(force=True)
+        if self.lifecycle is not None:
+            self.lifecycle_document["terminal_snapshot"] = plain(self.lifecycle.snapshot)
+            write_json(self.output / "evaluation-lifecycle.json", self.lifecycle_document)
 
     async def close(self):
         # Core revokes consumer services after stop. Close may also follow a
