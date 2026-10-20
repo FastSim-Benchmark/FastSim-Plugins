@@ -9,7 +9,7 @@
 | 仓库 | 使用提交 | 作用 |
 | --- | --- | --- |
 | FastSim | `b7e9da8a1736610bf76284a1878cc6226405c0b7` | 0.1.0a55 基础上的公开原生 `physics.pause` 服务 |
-| FastSim-Plugins | `ac93450826c91b60d238bac9a01fd313a1e84eb6` | Mission 0.1.29、独立 `model-paused@0.1.0`；保留普通 Model 0.2.9 和 Record 0.3.22 接口 |
+| FastSim-Plugins | `ab2de54c9155bab2a6f9c5adb06a3cb613e78f83` | Mission 0.1.29、独立 `model-paused@0.1.0`；保留普通 Model 0.2.9 和 Record 0.3.22 接口 |
 | FastSim-Model | `95359194e99a0286891701f20b947b02504d5d8d` | 原 SDK/bridge 0.1.0，无源码修改 |
 | robot-policy-lab | `50d2dc43d5926390d801511d8ade275a9632875e` | 当前 Move Box 模型的加载、客户端和动作解码，无源码修改 |
 | OpenTau | `64544b98711534f14c1ba714672e0c490e589063` | π0.5 模型实现，无源码修改 |
@@ -18,7 +18,7 @@
 | IsaacLab | `2e44ddb2e19536579140496023b5ccb060bc4152` | source 3.0.0-beta2 / distribution 6.1.17，应用 adapter 自带的运行时依赖补丁 |
 | cuRobo | `f7d2df102d34011879b7df500a91772fb71c20f6` | 公开标准依赖，distribution `nvidia-curobo==0.8.0.post1.dev67` |
 
-表中版本用于本轮单条真实模型验收，FastSim 与 FastSim-Plugins 的代码均从远端 main 获取。接收方可直接从远端取得代码，按固定 SHA 检出；Plugins 的操作说明随后以文档提交更新，模型评测实现保持同一功能版本。
+Plugins 固定检出完整发布提交 `ab2de54c9155bab2a6f9c5adb06a3cb613e78f83`，其中包含已验收的功能提交 `ac93450826c91b60d238bac9a01fd313a1e84eb6` 以及配套的仓库说明。两者的运行源码和示例配置完全相同。以下命令检出完整发布版本，让接收方同时取得相匹配的代码、配置和说明。FastSim 与 FastSim-Plugins 的这些提交均已发布至远端 main。
 
 环境分为两套，不能混用解释器：
 
@@ -44,7 +44,7 @@ git clone https://github.com/isaac-sim/IsaacLab.git
 git clone https://github.com/duudual/robot-policy-lab.git
 git clone https://github.com/FastSim-Benchmark/curobo.git
 git -C FastSim checkout b7e9da8a1736610bf76284a1878cc6226405c0b7
-git -C FastSim-Plugins checkout ac93450826c91b60d238bac9a01fd313a1e84eb6
+git -C FastSim-Plugins checkout ab2de54c9155bab2a6f9c5adb06a3cb613e78f83
 git -C FastSim-Model checkout 95359194e99a0286891701f20b947b02504d5d8d
 git -C UniRoboSim checkout ad816b410ce3dabdf8c4585712436bf77f00defd
 git -C UniRoboSim-isaaclab checkout 6e8ddd88714deaa5935d17d9e9be14cc070b48bd
@@ -199,13 +199,14 @@ asset_library: ../cache/assets-library
 
 已有 OSS-backed FastSim 数据服务时，用其真实地址和库 ID 替换默认本机库设置：`data_service` 填 HTTP(S) 元数据服务地址，`asset_library` 填该服务已发布的库 ID，此模式由服务返回 snapshot 内的 `project.yaml`，无需本机 `project`。服务地址和库身份是部署环境配置，不能用 OSS bucket URI 代替。
 
-原生数据服务模式使用 Core 现成的作用域绑定、snapshot、OSS下载校验及缓存。Mission 仅委托该原生入口，并读取其返回的机器人语义与任务目标；Core 先把运行引用绑定到同一不可变 snapshot，并生成固定的模型运行文件。最终 CLI 使用该固定文件和同一项目，不再次传资产库参数，避免重复绑定改变配置来源和 plan 身份。绑定来源和库版本保存在 `admission/native-binding.json`，不保存服务令牌。服务运营与库登记方法见仓库示例 README 和官方 FastSim-Assets 文档，评测不运行自有资产准备命令。
+原生数据服务模式使用 Core 现成的作用域绑定、snapshot、OSS下载校验及缓存。Mission 先生成移除专家控制图的中间模型 Run，由 Core 绑定实际运行引用并返回原生项目和库快照；Mission 使用同一项目读取原任务的机器人语义和评分目标。每条启动前，Mission 加入只读评测 observer，写出固定的 `episode-NNN/model-evaluation.yaml` 并交 Core 预编译。最终 CLI 使用该固定文件和同一项目，不再次传资产库参数，保证配置来源和 plan 身份一致。绑定来源和库版本保存在 `admission/native-binding.json`，不保存服务令牌。服务运营与库登记方法见仓库示例 README 和官方 FastSim-Assets 文档。
 
 生产 YAML 同时描述场景、任务目标和生产数据时使用的专家控制步骤。模型评测使用同一份任务题目，让模型实际执行，按以下顺序运行：
 
-1. 完整保存原 YAML，读取其中的抓取、放置、导航目标及判据，作为 Mission 的评分依据。
-2. 生成 `model-evaluation.yaml`：保留场景、机器人、物体和初始位置，移除自动执行的专家控制图，接入模型服务。被移除的专家控制器专用规划/IK文件不再是本次模型运行的依赖；模型自己的动作转换/IK输入仍保留。
-3. FastSim 原生加载实际运行需要的资产，模型接收实时观测并输出动作；Mission 只读同一 Run 的物理状态来判分，Record保存实际执行证据。
+1. 完整保存原 YAML，保留原任务图与抓取/放置/导航的目标和语义。
+2. Mission 生成中间模型 Run：保留场景、机器人、物体和初始位置，移除专家自动控制图并接入模型服务。Core 随后绑定真实运行需要的资产。被移除的专家控制器专用规划/IK文件不进入本次模型运行依赖；模型自己的动作转换/IK输入仍保留。
+3. Mission 根据原 YAML 目标、同一 Core 项目的机器人语义、Mission 默认指标及批次 `scoring` 阈值覆盖编译评分规格，在每条启动前加入只读 observer，写出固定的 `episode-NNN/model-evaluation.yaml`。Core 预编译后，真实 `fastsim run` 启动同一文件和同一项目。
+4. 模型接收实时观测并输出动作，FastSim 推进物理执行；Mission 只读同一 Run 的物理状态判分，Record 保存实际执行证据。
 
 源 YAML 的 URI/SHA 是任务输入身份；权重及模型 URDF/IK清单是模型服务输入。对这些明确文件的下载和完整性核验保留，不承担仿真场景资产检查。原生产 YAML 不会被覆盖，也不会把专家轨迹当作模型输出。
 
@@ -380,7 +381,7 @@ Record 接口不改。它录制生命周期、真实控制、render state 和公
 | `all-episodes.mp4`、`video-delivery.json` | 全批合并视频、覆盖信息和完整解码校验 |
 | `artifact-manifest.json` | 交付文件字节数与SHA |
 
-`services/checkpoint.log` 是权重服务日志，`services/sdk.log` 是 SDK 日志；`services/sdk-audit/requests.jsonl` 保存模型输入身份、action chunk、IK/控制行和错误。`initial-inputs/<run_id>/camera-{0,1,2}.png` 是实际模型输入图。服务健康、action输出、IK检查均不等于任务成功，任务指标以批次正式结果为准。
+`services/checkpoint.log` 是权重服务日志，`services/sdk.log` 是 SDK 日志；`services/sdk-audit/requests.jsonl` 保存模型输入身份、action chunk、IK/控制行和错误。`services/sdk-audit/initial-inputs/<run_id>/camera-{0,1,2}.png` 是实际模型输入图。服务健康、action输出、IK检查均不等于任务成功，任务指标以批次正式结果为准。
 
 ## 13. 历史查看、恢复与导出
 
@@ -416,6 +417,6 @@ Record 接口不改。它录制生命周期、真实控制、render state 和公
 
 本次验收均分95，成功率1/1=100%，未知、控制失败与超时均为0。成功不要求每项都满分：右侧放置80分且实际判据达标，因此整条成功。此处是单条功能验收结果，不代表20条批次统计；示例20条命令会在接收方运行机全部重新推理。
 
-本轮结果目录为 `results/move-box-native-assets-1-run006/`，保存 `scoring-final.json`、Record FSR、CSV、三视角截图和全程MP4；最终截图为 `dashboard.png`，合并视频为 `all-episodes.mp4`，完整解码通过。原始生产 YAML 与任务判据保留；仿真资产解析、组件选择和存在性检查由 Core 完成，Mission 自有的仿真资产准备模块和命令已移除。Record与普通Model插件原执行文件未修改。
+本轮结果目录为 `results/move-box-native-assets-1-run006/`，保存 `scoring-final.json`、Record FSR、CSV、三视角截图和全程MP4；最终截图为 `dashboard.png`，合并视频为 `all-episodes.mp4`，完整解码通过。原始生产 YAML 完整保留，每条最终评分规则保存于评测 spec；仿真资产解析、组件选择和存在性检查由 Core 完成，Mission 自有的仿真资产准备模块和命令已移除。Record与普通Model插件原执行文件未修改。
 
-功能版本固定为 FastSim `b7e9da8a1736610bf76284a1878cc6226405c0b7` 和 Plugins `ac93450826c91b60d238bac9a01fd313a1e84eb6`，发布至各仓库 main；操作说明随后以文档提交更新，功能源码相同。独立验收审计位于 `validation/final-native-assets-single-acceptance.json`。这些是交付方验收证据，不是接收方启动时要引用的开发机资源。接收方按本说明运行20条后，在自己的 `results/move-box-20/` 得到同样结构的完整结果。
+交付检出版本固定为 FastSim `b7e9da8a1736610bf76284a1878cc6226405c0b7` 和 Plugins `ab2de54c9155bab2a6f9c5adb06a3cb613e78f83`，均可从各仓库 main 获取。Plugins 完整发布版本包含已验收的功能源码及配套说明。独立验收审计位于 `validation/final-native-assets-single-acceptance.json`。这些是交付方验收证据，不是接收方启动时要引用的开发机资源。接收方按本说明运行20条后，在自己的 `results/move-box-20/` 得到同样结构的完整结果。
