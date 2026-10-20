@@ -8,11 +8,13 @@
 
 ## 从 OSS 生产场景运行模型评测
 
-云端资产配置、发布清单、凭据、任务拆解、真实模型接口、预检、在线展示、Record 和结果目录见
-[OSS 模型评测使用说明](docs/oss-model-evaluation.zh-CN.md)。
-示例位于 [OSS 批次配置](examples/cloud/oss-assets.batch.example.yaml) 和
-[RPL G2 模型部署配置](examples/cloud/rpl-g2-model-deployment.example.yaml)。
-该部署示例使用 Model Host 0.2.11 与提供 `physics.hold@1` 的 Core；完整版本表和模型输入输出约定见使用说明。
+新部署请使用[原生暂停与标准 CLI 模型评测说明](docs/native-paused-model-evaluation.md)，
+从[完整 Move Box 示例](examples/cloud/native-paused-move-box/)开始配置。
+`fastsim-model serve` 启动模型服务，Mission 批次逐条调用公共 `fastsim run` CLI，
+只读评测物理状态，并统一保存 Record 证据、实时画面、指标、图片和视频。
+此入口显式选择 `plugin://fastsim/model-paused@0.1.0` 与 Core 公开 `physics.pause@1` 服务，
+不要求旧的私有暂停接口，也不改变普通 Model Host 默认行为。
+[早期通用 OSS 指南](docs/oss-model-evaluation.zh-CN.md)保留供已有集成参考，新部署以原生暂停说明为准。
 
 导航 yaw 请求使用物理路径检查中已有的 `1e-6` SI 数值精度规则。在此规则内的实测
 起点保持原值，只调整为包含它而必需的请求区间端点；更大的起点越界在规划前拒绝。
@@ -111,7 +113,7 @@ plugins:
 
 ## 求解器版本契约
 
-Mission 0.1.27 要求以下已安装 distribution 最低版本（`>=`）：
+Mission 0.1.28 要求以下已安装 distribution 最低版本（`>=`）：
 
 | 求解器 / Provider | Distribution | 最低版本 |
 | --- | --- | --- |
@@ -131,7 +133,7 @@ Captured Lula 同时检查原生宿主和运动学 Provider。这是 distributio
 
 `navigation`、`kinematics`、`wholebody`、`wholebody-gpu`、`curobo` extras
 同时使用 `>=` 声明求解器最低版本。只安装需要的 extra，例如
-`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.27'`。
+`python -m pip install 'fastsim-plugin-mission[navigation]==0.1.28'`。
 cuRobo 项目 fork 和 Isaac Sim 仍按各自安装流程配置；Mission 不自动安装 Isaac Sim。
 cuRobo 开发版本来自项目 fork 的 Git 历史，可能需要本地构建。
 

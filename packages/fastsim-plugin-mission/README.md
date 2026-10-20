@@ -10,16 +10,20 @@ then recapture and replan after intermediate completion. Existing motions retain
 
 ## Evaluate production scenes from OSS
 
-See the [OSS evaluation guide](docs/oss-model-evaluation.zh-CN.md) for asset preparation,
-release manifests, worker credentials, model deployment, preflight checks, live views,
-Record evidence and durable results. Start with the [batch example](examples/cloud/oss-assets.batch.example.yaml).
-The [RPL deployment example](examples/cloud/rpl-g2-model-deployment.example.yaml) requires
-Model Host 0.2.11 and Core physics.hold@1. The guide includes source alignment, runtime versions, model input/output contracts and result locations.
+Start with the [native-paused CLI evaluation guide](docs/native-paused-model-evaluation.md)
+and the [complete Move Box example](examples/cloud/native-paused-move-box/).
+Models are served through `fastsim-model serve`; Mission batches launch the public
+`fastsim run` CLI, collect read-only physical scores and retain Record evidence,
+live camera views, statistics, images and videos in one results directory.
+This opt-in path selects `plugin://fastsim/model-paused@0.1.0` with Core's public
+`physics.pause@1` service. It does not require the legacy private physics-hold build
+or change the ordinary Model Host defaults. The [earlier generic OSS guide](docs/oss-model-evaluation.zh-CN.md)
+remains available for existing integrations; use the native-paused guide for new deployments.
 
 ## Evaluate generated Action YAMLs
 
 Inference-aligned frozen physics requires a compatible Model Host and Core service;
-see the version requirements in the OSS guide. The read-only evaluator remains required.
+see the version requirements in the native-paused CLI guide. The read-only evaluator remains required.
 
 For manually configured graph evaluation, keep the upstream task graph and model configuration,
 then add a read-only `plugins.mission_evaluation` instance and `scenario.evaluation`.
@@ -41,7 +45,7 @@ See [configuration](docs/reference/configuration.md#navigation-projection-budget
 
 ## Solver version contract
 
-Mission 0.1.27 requires these minimum installed distribution versions (`>=`):
+Mission 0.1.28 requires these minimum installed distribution versions (`>=`):
 
 | Solver / provider | Distribution | Minimum version |
 | --- | --- | --- |
@@ -63,7 +67,7 @@ an editable source tree or proof that a cuRobo installation came from our fork.
 
 The `navigation`, `kinematics`, `wholebody`, `wholebody-gpu` and `curobo` extras
 also declare their solver minimum with `>=`. Install only the extras you use,
-for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.27'`.
+for example `python -m pip install 'fastsim-plugin-mission[navigation]==0.1.28'`.
 Install the cuRobo project fork and Isaac Sim through their documented setup;
 Mission does not install Isaac Sim automatically. The cuRobo development version
 is derived from the project fork's Git history and may require a local build.
