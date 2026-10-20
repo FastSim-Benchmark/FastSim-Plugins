@@ -2,14 +2,14 @@
 
 本文以 Move Box 为例，说明从远端源码、OSS 场景与模型资源开始，使用 `fastsim-model serve` → `fastsim run` → Mission 评测，得到实时三视角、逐任务分数、成功率、Record 和视频的完整流程。任务由源 YAML 在代码内解析，不需要大模型拆解，也不以专家 FSR 动作替代模型输出。
 
-配置使用仓库自带的[完整示例](../examples/cloud/native-paused-move-box/README.md)。同事只需取得对应源码、安装依赖并从 OSS/官方模型源准备资源，不需要开发机目录、site-packages、`.pth` 或本地运行包。
+配置使用仓库自带的[完整示例](https://github.com/FastSim-Benchmark/FastSim-Plugins/tree/main/packages/fastsim-plugin-mission/examples/cloud/native-paused-move-box)。同事只需取得对应源码、安装依赖并从 OSS/官方模型源准备资源，不需要开发机目录、site-packages、`.pth` 或本地运行包。
 
 ## 1. 固定版本与运行范围
 
 | 仓库 | 使用提交 | 作用 |
 | --- | --- | --- |
 | FastSim | `b7e9da8a1736610bf76284a1878cc6226405c0b7` | 0.1.0a55 基础上的公开原生 `physics.pause` 服务 |
-| FastSim-Plugins | `cbec97cffb287278df72f712e19c72b26a130cae` | Mission 0.1.28、独立 `model-paused@0.1.0`；保留普通 Model 0.2.9 和 Record 0.3.22 接口 |
+| FastSim-Plugins | `ac93450826c91b60d238bac9a01fd313a1e84eb6` | Mission 0.1.29、独立 `model-paused@0.1.0`；保留普通 Model 0.2.9 和 Record 0.3.22 接口 |
 | FastSim-Model | `95359194e99a0286891701f20b947b02504d5d8d` | 原 SDK/bridge 0.1.0，无源码修改 |
 | robot-policy-lab | `50d2dc43d5926390d801511d8ade275a9632875e` | 当前 Move Box 模型的加载、客户端和动作解码，无源码修改 |
 | OpenTau | `64544b98711534f14c1ba714672e0c490e589063` | π0.5 模型实现，无源码修改 |
@@ -18,14 +18,14 @@
 | IsaacLab | `2e44ddb2e19536579140496023b5ccb060bc4152` | source 3.0.0-beta2 / distribution 6.1.17，应用 adapter 自带的运行时依赖补丁 |
 | cuRobo | `f7d2df102d34011879b7df500a91772fb71c20f6` | 公开标准依赖，distribution `nvidia-curobo==0.8.0.post1.dev67` |
 
-表中功能版本已完成两条真实模型评测，并发布至 FastSim 与 FastSim-Plugins 的远端 main。接收方可直接从远端取得代码，按固定 SHA 检出；Plugins 的操作说明随后以文档提交更新，模型评测实现保持同一功能版本。
+表中版本用于本轮单条真实模型验收，FastSim 与 FastSim-Plugins 的代码均从远端 main 获取。接收方可直接从远端取得代码，按固定 SHA 检出；Plugins 的操作说明随后以文档提交更新，模型评测实现保持同一功能版本。
 
 环境分为两套，不能混用解释器：
 
 - **仿真/SDK：Python 3.12**，Isaac Sim 6.0.1.0、IsaacLab 6.1.17/PhysX 1.1.3、Torch 2.11.0+cu128。
 - **原生 π0.5 服务：Python 3.10**，OpenTau 0.14.0、Torch 2.10.0+cu128、Transformers 4.57.6。
 
-以下操作在 Linux x86-64 NVIDIA GPU 主机执行，需可用驱动、CUDA 12.8 运行库、磁盘空间和 Git 访问权限；安装 `ffmpeg`、`ffprobe`、中文字体及 Playwright Chromium 所需系统库。可使用组织维护的对应 Isaac 镜像，不需重建整个操作系统。本轮已验证真实权重加载和两条完整评测；以下模型环境按 π0.5 推理用途安装。
+以下操作在 Linux x86-64 NVIDIA GPU 主机执行，需可用驱动、CUDA 12.8 运行库、磁盘空间和 Git 访问权限；安装 `ffmpeg`、`ffprobe`、中文字体及 Playwright Chromium 所需系统库。可使用组织维护的对应 Isaac 镜像，不需重建整个操作系统。本轮验证范围为真实权重加载与一条完整模型评测；以下模型环境按 π0.5 推理用途安装。
 
 ## 2. 运行机目录与源码
 
@@ -44,7 +44,7 @@ git clone https://github.com/isaac-sim/IsaacLab.git
 git clone https://github.com/duudual/robot-policy-lab.git
 git clone https://github.com/FastSim-Benchmark/curobo.git
 git -C FastSim checkout b7e9da8a1736610bf76284a1878cc6226405c0b7
-git -C FastSim-Plugins checkout cbec97cffb287278df72f712e19c72b26a130cae
+git -C FastSim-Plugins checkout ac93450826c91b60d238bac9a01fd313a1e84eb6
 git -C FastSim-Model checkout 95359194e99a0286891701f20b947b02504d5d8d
 git -C UniRoboSim checkout ad816b410ce3dabdf8c4585712436bf77f00defd
 git -C UniRoboSim-isaaclab checkout 6e8ddd88714deaa5935d17d9e9be14cc070b48bd
@@ -56,7 +56,7 @@ git clone https://github.com/TensorAuto/OpenTau.git robot-policy-lab/repos/OpenT
 git -C robot-policy-lab/repos/OpenTau checkout 64544b98711534f14c1ba714672e0c490e589063
 ```
 
-最终目录：`repos/` 保存源码；`configs/` 保存示例；`cache/scenes/` 保存 OSS 场景；`cache/checkpoint/25000/` 保存原始权重；`cache/checkpoint-serving/25000/` 保存服务视图；`cache/model-assets/` 保存模型 URDF/IK；`cache/hf/` 保存本机官方 tokenizer；`results/` 保存完整评测结果。
+最终目录：`repos/` 保存源码；`configs/` 保存示例；`cache/assets-library/` 是运行机自己的 FastSim 原生资产库挂载或发布快照；`cache/checkpoint/25000/` 保存原始权重；`cache/checkpoint-serving/25000/` 保存服务视图；`cache/model-assets/` 保存模型 URDF/IK；`cache/hf/` 保存本机官方 tokenizer；`results/` 保存完整评测结果。
 
 ## 3. 安装仿真与 SDK 环境
 
@@ -162,7 +162,7 @@ LOCK
 
 上述依赖对应本例 π0.5 推理服务，已用于完整模型加载、warmup、官方 tokenizer 离线加载和真实前向。需要 OpenTau 全量训练环境时，独立使用该提交的官方 `uv.lock` / `uv sync`，其中 NATTEN wheel 由 `uv.sources` 指定。
 
-## 5. 配置与 OSS 场景资产
+## 5. 配置与 FastSim 原生资产库
 
 复制仓库内示例，不需要另取开发机配套包：
 
@@ -172,22 +172,42 @@ cp "$WORKER_ROOT/repos/FastSim-Plugins/packages/fastsim-plugin-mission/examples/
 
 | 配置 | 内容 |
 | --- | --- |
-| `20batch.yaml` | 20 条独立生产 YAML 的 URI/SHA、完整 OSS 资产发现范围、Record、5 分钟限时和展示配置 |
+| `20batch.yaml` | 20 条独立生产 YAML 的 URI/SHA、Core 原生项目与资产库、Record、5 分钟限时和展示配置 |
+| `native.project.yaml`、`native-assets.index.yaml` | Core 项目和7项原始组件发布声明，由 FastSim 检查和加载 |
 | `model-deployment.yaml` | 独立暂停 Host、SDK adapter、三相机、43 个关节观测、控制目标和频率 |
 | `model-service.yaml` | 当前权重的 SDK 后端、原生模型地址、URDF/IK 和执行配置路径 |
 | `checkpoint-files.json` | 14 个模型文件的完整 OSS URI、字节数和 SHA256 |
 | `model-assets.json` | 模型侧 4 个 URDF/IK 配置文件的 URI/SHA256 |
 | `move-box-20-sources.json` | 与 batch 一致的 20 条生产源清单，布局00至19各一次 |
 
-所有路径相对于各配置所在目录解析。示例从 `configs/` 访问 `../repos/`、`../cache/` 和 `../results/`；`model_deployment` 的 SHA 已与相邻文件匹配。自定义修改部署文件后，需更新 batch 中该 SHA。
+Mission 配置的相对路径按配置文件所在目录解析，Core 项目及 registry 使用下述原生基准。示例从 `configs/` 访问 `../repos/`、`../cache/` 和 `../results/`；`model_deployment` 的 SHA 已与相邻文件匹配。自定义修改部署文件后，需更新 batch 中该 SHA。
 
 OSS 根为 `s3://jdcloud-embody-data/assets/benchmark-assets/data/`，endpoint 为 `https://s3.cn-north-1.jdcloud-oss.com`，region 为 `cn-north-1`，使用 S3v4/path style。凭据由运行机身份、环境或受保护的标准凭据文件提供，需要所选前缀 ListBucket/GetObject 权限。不要将密钥写入 YAML、源码或结果；连接不继承环境代理。
 
-`asset_source.listing_prefixes` 只扫描本例依赖目录；`registry_indexes` 包括 Move Box 与三相机组件。准入器按源 YAML 依赖图准备资产、生成项目配置，落到本机 `cache/scenes/prepared/<id>/`，保留内容指纹和准备收据。不会调用开发机资产。
+**仿真资产由 FastSim Core 负责解析、检查、缓存和加载。Mission 不扫描 OSS 目录、不遍历仿真依赖、不下载 USD/纹理、不检查后端 variants，也不生成资产项目。** Mission 读取源任务 YAML 以取得评测目标，评测过程只读当前 Run 的物理状态。
 
-源 YAML、索引、组件和模型文件使用明确 SHA 校验。旧资产普通路径未全部发布 SHA，示例 `require_sha256: false`，这些对象仍校验对象元信息并记录实际 SHA。若生产端发布完整 `fastsim-asset-manifest/1`，可改成有真实 URI/SHA 的 manifest 严格模式，不能编造不存在的清单。
+默认示例连接运行机自己的原生库：
 
-生产 YAML 可直接作为**评测准入输入**；Mission 保留目标语义并生成模型独占控制的运行 YAML，移除专家控制图。把原生产 YAML 原样 `fastsim run` 启动专家动作不等于模型评测。
+```yaml
+project: native.project.yaml
+asset_library: ../cache/assets-library
+```
+
+`cache/assets-library/` 对应权威 OSS 根 `s3://jdcloud-embody-data/assets/benchmark-assets/data/` 下的逻辑路径，由云端已有 OSS 挂载、标准资产库或资产同步服务提供；保持 USD 相对引用。它不是开发机目录，也不需要从交付方机器复制缓存。普通 Core 项目可以继续使用运行环境已有的 registry；本例的 `native-assets.index.yaml` 声明了 Move Box 与三相机的7项原始组件身份及 SHA，不修改组件。合法相机通配 `'*'` variant 由 Core 选择。
+
+示例路径基准为：batch 相对 `configs/`；Core project 的根是项目配置所在目录的上一级，即 `worker/`；registry manifest 相对索引所在目录。`native.project.yaml` 启用已安装组件，信任 `cache/assets-library/`，Core 缓存为 `cache/fastsim/`。运行机自己调整库挂载位置时，同步调整这几个正常 Core 配置。
+
+已有 OSS-backed FastSim 数据服务时，用其真实地址和库 ID 替换默认本机库设置：`data_service` 填 HTTP(S) 元数据服务地址，`asset_library` 填该服务已发布的库 ID，此模式由服务返回 snapshot 内的 `project.yaml`，无需本机 `project`。服务地址和库身份是部署环境配置，不能用 OSS bucket URI 代替。
+
+原生数据服务模式使用 Core 现成的作用域绑定、snapshot、OSS下载校验及缓存。Mission 仅委托该原生入口，并读取其返回的机器人语义与任务目标；Core 先把运行引用绑定到同一不可变 snapshot，并生成固定的模型运行文件。最终 CLI 使用该固定文件和同一项目，不再次传资产库参数，避免重复绑定改变配置来源和 plan 身份。绑定来源和库版本保存在 `admission/native-binding.json`，不保存服务令牌。服务运营与库登记方法见仓库示例 README 和官方 FastSim-Assets 文档，评测不运行自有资产准备命令。
+
+生产 YAML 同时描述场景、任务目标和生产数据时使用的专家控制步骤。模型评测使用同一份任务题目，让模型实际执行，按以下顺序运行：
+
+1. 完整保存原 YAML，读取其中的抓取、放置、导航目标及判据，作为 Mission 的评分依据。
+2. 生成 `model-evaluation.yaml`：保留场景、机器人、物体和初始位置，移除自动执行的专家控制图，接入模型服务。被移除的专家控制器专用规划/IK文件不再是本次模型运行的依赖；模型自己的动作转换/IK输入仍保留。
+3. FastSim 原生加载实际运行需要的资产，模型接收实时观测并输出动作；Mission 只读同一 Run 的物理状态来判分，Record保存实际执行证据。
+
+源 YAML 的 URI/SHA 是任务输入身份；权重及模型 URDF/IK清单是模型服务输入。对这些明确文件的下载和完整性核验保留，不承担仿真场景资产检查。原生产 YAML 不会被覆盖，也不会把专家轨迹当作模型输出。
 
 ## 6. 从 OSS 准备权重与模型资产
 
@@ -267,24 +287,25 @@ export FASTSIM_EVALUATION_MODEL_CONFIG="$WORKER_ROOT/configs/model-service.yaml"
 
 这段逻辑分别位于 Model 包的 `paused_plugin.py::_run_sequential`（暂停、观测、SDK请求和执行），Mission 的 `evaluation/model_service.py::infer`（标准 serve 入口）和 `evaluation/model_backends/rpl_hybrid.py::infer`（真实模型调用、解码、IK和 ActionBatch）。
 
-## 9. 准备场景并运行20条
+## 9. 运行20条模型评测
 
-本例必须安装并选择 `model-paused@0.1.0`、`configured-sdk@0.1.1`、`sdk-websocket@0.1.0`、`mission-evaluation@0.1.28`。配置已包含这些身份和三相机挂载，不用手工填写编译 lock。
+本例必须安装并选择 `model-paused@0.1.0`、`configured-sdk@0.1.2`、`sdk-websocket@0.1.0`、`mission-evaluation@0.1.29`。配置已包含这些身份和三相机挂载，不用手工填写编译 lock。
 
 在仿真终端执行：
 
 ```bash
 export PATH="$WORKER_ROOT/envs/sim/bin:$PATH"
-"$WORKER_ROOT/envs/sim/bin/fastsim-mission-evaluate" prepare-assets "$WORKER_ROOT/configs/20batch.yaml" --output "$WORKER_ROOT/results/preflight-move-box-20"
 "$WORKER_ROOT/envs/sim/bin/fastsim-mission-evaluate" analyze "$WORKER_ROOT/configs/20batch.yaml" --output "$WORKER_ROOT/results/preflight-move-box-20" --compile-runtime
 "$WORKER_ROOT/envs/sim/bin/fastsim-mission-evaluate" run "$WORKER_ROOT/configs/20batch.yaml"
 ```
 
-前两步校验 OSS 输入、准备资产、解析原子并编译，不调用模型或启动 GPU 仿真；正式 run 对全部20条重新推理。每条自动调用标准 CLI：
+analyze 读取任务输入、解析原子并调用 Core 编译，不调用模型或启动 GPU 仿真。Core 对所选项目和原生库执行自己的资产解析与检查；没有 Mission 的 prepare-assets 步骤。正式 run 对全部20条重新推理，每条自动调用标准 CLI：
 
 ```text
-python -m fastsim run EPISODE/model-evaluation.yaml --project PREPARED_PROJECT --timeout 600 --output-root EPISODE/recordings --backend-output quiet --json
+python -m fastsim run EPISODE/model-evaluation.yaml --project NATIVE_PROJECT --timeout 600 --output-root EPISODE/recordings --backend-output quiet --json
 ```
+
+该命令使用已由 Core 完成原生绑定并预编译的固定文件，因此不再添加 `--asset-library` 或 `--data-service`。库来源、snapshot/version 及项目 SHA 保存在 `admission/native-binding.json`；预编译、实际 CLI 和 observer 必须具有相同 plan digest。
 
 `--timeout` 是生命周期操作预算；`fastsim run --duration` 是墙钟预算，不能用 `--duration 300` 表示5分钟仿真。实际 argv/退出码保存在每条 `cli-invocation.json`。
 
@@ -344,7 +365,7 @@ Record 接口不改。它录制生命周期、真实控制、render state 和公
 | `atomic-results.csv`、`atomic-summary.csv` | 逐条原子分数/状态、累计均分/成功率/分母；完整物理指标见 scoring-final.json |
 | `report.md`、`summary.png` | 可读报告与简版图片 |
 | `dashboard.png/html`、`dashboard-image.json` | 与实时面板相同模板的最终完整截图/离线页面/审计 |
-| `episode-NNN/admission/` | 原始 source.yaml、解析 spec/依据、episode配置、资产准备收据 |
+| `episode-NNN/admission/` | 原始 source.yaml、解析 spec/依据、episode配置、Core 原生库绑定身份 |
 | `episode-NNN/model-evaluation.yaml` | 实际传给标准 CLI 的派生 Run |
 | `episode-NNN/cli-input.json`、`cli-invocation.json` | 计划身份、启动命令、退出码和时间 |
 | `episode-NNN/evaluation-lifecycle.json` | 同 Run completion 请求、receipt、终态 |
@@ -381,21 +402,20 @@ Record 接口不改。它录制生命周期、真实控制、render state 和公
 
 ## 14. 更换任务或模型
 
-更换任务时替换 source YAML 列表和对应资产发现范围/索引，复用准入、语义拆解、物理评分、Record 与展示链路。原子数量不固定，导航/抓取/放置按实际 YAML 和 spec 处理。场景机器人或相机变化时同步更新部署的通道、挂载和控制资源。
+更换任务时替换 source YAML 列表，并选择包含该任务资源的正常 Core 项目或原生资产库，复用任务解析、物理评分、Record 与展示链路。原子数量不固定，导航/抓取/放置按实际 YAML 和 spec 处理。场景机器人或相机变化时同步更新部署的通道、挂载和控制资源。
 
 更换模型时替换 SDK callable 或 `backend: module:factory`，明确训练一致的图像、状态、单位、动作维度和执行频率；同时记录权重 URI/SHA。当前50行预测/32行消费、23维状态、双臂IK属于此 Move Box 模型契约，不作为所有任务的硬编码。评分只读物理状态，模型后端不决定成功率。
 
 ## 15. 本轮验收与发布登记
 
-本轮使用表中功能版本完成了两条真实权重推理评测，均通过标准 `fastsim run` 启动，CLI 正常关闭，评分依据为同 Run 物理状态。实际验收如下：
+本轮按单条验收范围完成一条真实 Move Box 权重推理，使用本说明固定的 Mission 0.1.29 和 configured-sdk 0.1.2。FastSim 原生加载资产，标准 `fastsim run` 正常关闭，预编译、实际 CLI 与 observer 的 plan 身份严格一致；评分依据为同 Run 物理状态。全部任务达标后自动退出，未启动第二条。
 
 | 源 YAML 布局 | Run ID | 原子分数 | 总分 | 整条成功 | 仿真时间 |
 | --- | --- | --- | --- | --- | --- |
-| layout_00 | `c64113bf04624041ae0acc174d2a4f2c` | 100 / 80 / 100 / 100 | 95 | 是 | 31.2667 s |
-| layout_01 | `ce07c9415b2e40e4b942f6fb1b077266` | 100 / 80 / 100 / 80 | 90 | 是 | 36.9667 s |
+| layout_00 | `af0b012d08fe47a8aaa5bccd359b711a` | 100 / 100 / 100 / 80 | 95 | 是 | 33.3667 s |
 
-两条有效结果的平均分92.5，整条成功率2/2=100%；实际调用权重65次，返回并执行2045次SDK动作。FSR中2045组推理前后边界全部同tick、同仿真时间；左右各4090条真实关节命令已执行。Record的2044个评测事实与实时发布事实逐项一致，Record和普通Model原执行文件未修改。
+本次验收均分95，成功率1/1=100%，未知、控制失败与超时均为0。成功不要求每项都满分：右侧放置80分且实际判据达标，因此整条成功。此处是单条功能验收结果，不代表20条批次统计；示例20条命令会在接收方运行机全部重新推理。
 
-本轮结果目录名为 `results/move-box-native-cli-2-run004/`，保留两条 `scoring-final.json`、Record FSR、截图、CSV和逐条视频；最终截图为 `dashboard.png`，合并视频为 `all-episodes.mp4`，时长68.3秒，完整解码通过。验收审计为 `validation/final-native-cli-acceptance.json`。这些是交付方验收证据的位置说明，不是接收方启动时要引用的开发机资源。接收方运行20条后在自己的 `results/move-box-20/` 得到同样结构的结果。
+本轮结果目录为 `results/move-box-native-assets-1-run006/`，保存 `scoring-final.json`、Record FSR、CSV、三视角截图和全程MP4；最终截图为 `dashboard.png`，合并视频为 `all-episodes.mp4`，完整解码通过。原始生产 YAML 与任务判据保留；仿真资产解析、组件选择和存在性检查由 Core 完成，Mission 自有的仿真资产准备模块和命令已移除。Record与普通Model插件原执行文件未修改。
 
-功能版本已固定为 FastSim `b7e9da8a1736610bf76284a1878cc6226405c0b7` 和 Plugins `cbec97cffb287278df72f712e19c72b26a130cae`。上述两个功能提交均已发布至各仓库 main，可从远端直接获取。本轮2条验收结果不导入后续20条批次，20条命令会全部重新进行真实模型推理。
+功能版本固定为 FastSim `b7e9da8a1736610bf76284a1878cc6226405c0b7` 和 Plugins `ac93450826c91b60d238bac9a01fd313a1e84eb6`，发布至各仓库 main；操作说明随后以文档提交更新，功能源码相同。独立验收审计位于 `validation/final-native-assets-single-acceptance.json`。这些是交付方验收证据，不是接收方启动时要引用的开发机资源。接收方按本说明运行20条后，在自己的 `results/move-box-20/` 得到同样结构的完整结果。
