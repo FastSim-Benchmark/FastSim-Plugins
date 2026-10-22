@@ -128,7 +128,8 @@ def test_merge_rejects_missing_camera_frame():
         merge_retained_source(source, replay, io.BytesIO(), source_sha256="a" * 64, frames=frames)
 
 
-def test_record_worker_commits_merged_output_through_opaque_lease(tmp_path):
+@pytest.mark.parametrize("frozen_visibility", [False, True])
+def test_record_worker_commits_merged_output_through_opaque_lease(tmp_path, frozen_visibility):
     import importlib.util
     from pathlib import Path
 
@@ -143,6 +144,29 @@ def test_record_worker_commits_merged_output_through_opaque_lease(tmp_path):
 
     source, selected = build_source()
     replay, frames = build_replay(selected)
+    if frozen_visibility:
+        from itertools import count
+        from fastsim.application.services import _EventJournal
+        from fastsim_plugin_record.pumps import ReplayProvenanceTracker
+        tracker = ReplayProvenanceTracker({"plugins": [{"instance": "replay", "identity": "plugin://fastsim/replay"}]})
+        journal = _EventJournal(run_id="replay", plan_digest="a" * 64, capacity=16,
+                                committed=lambda: None, record_sequence_allocator=count(1).__next__)
+        journal.publish(instance="replay", topic="prepared", payload={
+            "schema": "fastsim-replay-provenance/1", "mode": "render",
+            "source_fsr_sha256": "a" * 64, "source_data": "retained_frames"})
+        request = {"entity_id": "environment", "relative_prim_path": "ceilings",
+                   "expected_visibility": "invisible", "visibility": "inherited"}
+        receipt = {**request, "native_prim_path": "/World/environment/ceilings",
+                   "before_visibility": "invisible", "before_effective_visibility": "invisible",
+                   "effective_visibility": "inherited"}
+        for index, frame in enumerate(frames):
+            payload = {**frame, "schema": "fastsim-replay-frame-map/1"}
+            if index == 0:
+                payload.update(render_visibility_requested=[request], render_visibility_applied=[receipt])
+            journal.publish(instance="replay", topic="frame_applied", payload=payload)
+        for envelope in journal._capture_history:
+            tracker.observe(envelope)
+        _, frames = tracker.merge_request()
     path = tmp_path / "source.fsr"
     path.write_bytes(source._port.getvalue())
     stream = StreamSpec(
@@ -204,6 +228,11 @@ def test_record_worker_commits_merged_output_through_opaque_lease(tmp_path):
     assert len(merged.records("control.applied")) == 4
     assert worker.summary.last_record_sequence == merged.footer.last_record_sequence
     assert not worker.summary.command_replayable
+    if frozen_visibility:
+        archived = json.loads(merged.read_asset("replay.frame_map")[1])
+        assert archived[0]["render_visibility_requested"] == [request]
+        assert archived[0]["render_visibility_applied"] == [receipt]
+        assert "render_visibility_applied" not in archived[1]
 
 
 @pytest.mark.parametrize("timeline", ["source", "compact"])

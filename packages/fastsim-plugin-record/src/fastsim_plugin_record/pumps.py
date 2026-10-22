@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast
 
 from fastsim.api.recording import TerminalSemanticCut
+from fastsim.plan import thaw
 from fastsim_recording_format import FSRGeometryTransform, FSRGeometryTransformSnapshot, GapRecord
 
 from .channels import (
@@ -147,7 +148,7 @@ class ReplayProvenanceTracker:
                 raise RuntimeError("invalid Replay frame mapping")
             with self._lock:
                 if self._merge_request is not None:
-                    self._frame_maps.append(dict(payload))
+                    self._frame_maps.append(thaw(payload))
             return
         with self._lock:
             self._prepared_seen = True

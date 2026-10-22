@@ -69,6 +69,6 @@ def test_current_catalog_compile_selects_actual_release_and_compression(tmp_path
     registry=ComponentRegistry();registry.load_index(index,resolver=resolver,provider='fastsim-plugin-record')
     compiled=ConfigCompiler(registry,resolver).compile_mapping({'schema':'fastsim/2','name':'compression-release','backend':'mujoco','scenario':{'scene':{}},'plugins':{'record':{'use':'plugin://fastsim/record','config':{'streams':{'observations':{'mode':'none'}}}}}})
     data=thaw(compiled.execution_plan.plugins)['record']
-    assert data['component']['version']=='0.3.22'
+    assert data['component']['version']=='0.3.23'
     assert data['config']['compression']=='auto'
     assert RecordConfig.from_mapping(data['config']).compression=='auto'
