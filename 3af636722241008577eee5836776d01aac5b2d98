@@ -1,0 +1,9 @@
+{
+  "tag": "fastsim-plugin-replay-v0.2.28",
+  "source_sha": "3af636722241008577eee5836776d01aac5b2d98",
+  "release_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/releases/tag/fastsim-plugin-replay-v0.2.28",
+  "assets_sha256": {
+    "fastsim_plugin_replay-0.2.28-py3-none-any.whl": "69dfa0583334e902525266960efa23935384f27dbdd7b78de2a3ef338dfb993d",
+    "fastsim_plugin_replay-0.2.28.tar.gz": "9511448ae934d4a15bcb0d061254265f5b821ce482a173e5f19e9c55345cbd0d"
+  }
+}
