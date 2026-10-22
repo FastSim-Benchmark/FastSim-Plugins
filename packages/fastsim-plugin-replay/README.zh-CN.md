@@ -250,3 +250,5 @@ payload及其中run/plan身份；容器序号重新连续编号，原身份写�
 ## 显式回放可见性（0.2.27）
 
 严格渲染回放可显示原环境中已有的图元，无需替换来源资产。`render.visibility_overrides` 接受精确请求列表，例如 `{entity_id: environment, relative_prim_path: ceilings, expected_visibility: invisible, visibility: inherited}`。目标必须公开 `supports_render_visibility` 能力；不支持时明确失败。第一帧在相机采集前校验并执行操作，只有收到匹配的原生回执后才发布 `render_visibility_applied` 事件。原场景身份与严格兼容检查保持不变，不修改物理、几何、源文件或历史 FSR。空列表保持原行为。
+
+The first authenticated `frame_applied` receipt carries `render_visibility_requested` and `render_visibility_applied`; Record source merging preserves these in `replay.frame_map`.

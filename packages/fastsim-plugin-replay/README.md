@@ -462,3 +462,5 @@ validation defaults.
 ## Declared replay visibility (0.2.27)
 
 Strict render replay can reveal an existing environment prim without replacing its source asset. Set `render.visibility_overrides` to a list of exact requests such as `{entity_id: environment, relative_prim_path: ceilings, expected_visibility: invisible, visibility: inherited}`. The target must advertise `supports_render_visibility`; unsupported backends fail explicitly. The first render frame validates and applies the operation before camera capture. A matching native receipt is required and recorded in the `render_visibility_applied` provenance event. Original scene identity and strict compatibility checks remain unchanged; no physics, geometry, source file, or historical FSR is edited. Empty requests retain previous behavior.
+
+The first authenticated `frame_applied` receipt carries `render_visibility_requested` and `render_visibility_applied`; Record source merging preserves these in `replay.frame_map`.

@@ -72,7 +72,13 @@ def setup(tmp_path, apply):
     path = write_recording(tmp_path / "source.fsr", render_state_frames=(_frame(1), _frame(2)))
     binding = replay_binding(path, replay_mode="render")
     binding.config["render"]["visibility_overrides"] = [REQUEST]
+    binding.config["render"]["source_data"] = "retained_frames"
     context, lifecycle, events = runtime_context(path, binding, FakeControl(FakeSession([])), render_state_apply=apply)
+    original_manifest = context.services.values["run.manifest"].get()
+    context.services.values["run.manifest"].get = lambda: SimpleNamespace(
+        simulation_contract_digest=original_manifest.simulation_contract_digest,
+        plugins=({"identity": "plugin://fastsim/record", "version": "0.3.22"},)
+    )
     return ReplayPlugin(binding), context, lifecycle, events, binding
 
 
@@ -91,6 +97,10 @@ async def test_first_frame_only_and_verified_provenance(tmp_path):
         "render_visibility_applied",
         {"source_fsr_sha256": binding.config["source"]["sha256"], "overrides": [RECEIPT]},
     ) in events.values
+    frames = [payload for name, payload in events.values if name == "frame_applied"]
+    assert frames[0]["render_visibility_requested"] == [REQUEST]
+    assert frames[0]["render_visibility_applied"] == [RECEIPT]
+    assert "render_visibility_applied" not in frames[1]
     assert life.requests[-1].outcome == "succeeded"
     assert life.requests[-1].summary["render_visibility_requested"] == (REQUEST,)
     assert life.requests[-1].summary["render_visibility_applied"] == (RECEIPT,)

@@ -444,6 +444,10 @@ class ReplayPlugin:
                         "source_sim_time_s": frame.sim_time_s,
                         "target_generation": getattr(result, "target_generation"),
                         "target_tick": getattr(result, "target_sim_tick"),
+                        **({
+                            "render_visibility_requested": [dict(v) for v in config.visibility_overrides],
+                            "render_visibility_applied": receipts,
+                        } if applied == 1 and config.visibility_overrides else {}),
                     })
         except asyncio.CancelledError:
             raise
