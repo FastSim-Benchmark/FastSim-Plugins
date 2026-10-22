@@ -457,3 +457,8 @@ production preparation reuses the artifact service's verified identity instead o
 repeating the full content scan/hash; checkpoint branch resolution and selected
 frame semantics remain intact. Independent offline opening retains its strict
 validation defaults.
+
+
+## Declared replay visibility (0.2.27)
+
+Strict render replay can reveal an existing environment prim without replacing its source asset. Set `render.visibility_overrides` to a list of exact requests such as `{entity_id: environment, relative_prim_path: ceilings, expected_visibility: invisible, visibility: inherited}`. The target must advertise `supports_render_visibility`; unsupported backends fail explicitly. The first render frame validates and applies the operation before camera capture. A matching native receipt is required and recorded in the `render_visibility_applied` provenance event. Original scene identity and strict compatibility checks remain unchanged; no physics, geometry, source file, or historical FSR is edited. Empty requests retain previous behavior.

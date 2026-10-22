@@ -41,6 +41,7 @@ from .model import RecordedRenderStateFrame, ReplayCompletionRequest
 from .offline import ReplayReader
 from .render_contract import verify_render_contract, verify_structural_render_contract
 from .render_state import load_render_state_schedule, to_core_render_state_envelope
+from .visibility import visibility_receipts
 
 CompletionOutcome = Literal["succeeded", "failed", "cancelled"]
 
@@ -202,6 +203,9 @@ class ReplayPlugin:
                 raise ReplayCompatibilityError("target render.state.apply service has no asynchronous load port")
             if getattr(render_apply, "supports_render_quality", False) is not True:
                 raise ReplayCompatibilityError("target render.state.apply service does not support explicit GI/AO render quality")
+            if (config.render.visibility_overrides
+                    and getattr(render_apply, "supports_render_visibility", False) is not True):
+                raise ReplayCompatibilityError("target render.state.apply does not support render visibility")
             if loaded.appearance_assets is not None:
                 self._appearance_directory = tempfile.TemporaryDirectory(prefix="fastsim-replay-appearance-")
                 index, resources = loaded.appearance_assets
@@ -210,6 +214,11 @@ class ReplayPlugin:
             self._render_schedule = cast(tuple[RecordedRenderStateFrame, ...], loaded.render_state_schedule)
             self._render_config = config.render
             self._render_selection = loaded.render_selection or {}
+            if config.render.visibility_overrides:
+                self._render_selection = {
+                    **self._render_selection,
+                    "render_visibility_requested": [dict(v) for v in config.render.visibility_overrides],
+                }
             if config.render.component_overrides:
                 self._render_selection = {
                     **self._render_selection,
@@ -397,6 +406,8 @@ class ReplayPlugin:
                     quality["appearance"] = self._appearance
                     if config.compatibility == "structural":
                         quality["structural_compatibility"] = True
+                if applied == 0 and config.visibility_overrides:
+                    quality["visibility_overrides"] = config.visibility_overrides
                 result = await service.load_async(to_core_render_state_envelope(frame), remaining, **quality)
                 status = getattr(result, "status", None)
                 status_value = getattr(status, "value", status)
@@ -407,6 +418,14 @@ class ReplayPlugin:
                     if type(message) is str and message:
                         detail = f"{detail}: {message}"
                     raise ReplayCompatibilityError(f"target rejected render-state frame: {detail}")
+                if applied == 0 and config.visibility_overrides:
+                    receipts = visibility_receipts(
+                        config.visibility_overrides, getattr(result, "render_visibility_overrides", None)
+                    )
+                    self._render_selection = {**self._render_selection, "render_visibility_applied": receipts}
+                    self._publish("render_visibility_applied", {
+                        "source_fsr_sha256": source_sha256, "overrides": receipts,
+                    })
                 if applied == 0 and self._appearance is not None:
                     self._publish("appearance_restored", {
                         "source_fsr_sha256": source_sha256,

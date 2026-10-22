@@ -9,6 +9,7 @@ from typing import Any, Literal, cast
 
 from ._contract import ARTIFACT_ID, MAX_INPUT_BYTES_HARD
 from .command import ReplayExecutionConfig
+from .visibility import visibility_requests
 
 ReplayMode = Literal["render", "resimulate"]
 MAX_RENDER_FRAMES_HARD = 10_000_000
@@ -27,6 +28,7 @@ class RenderExecutionConfig:
     enable_global_illumination: bool = True
     enable_ambient_occlusion: bool = True
     compatibility: str = "strict"
+    visibility_overrides: tuple[Mapping[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +57,7 @@ class ReplayConfig:
         if not isinstance(render, Mapping) or not render_fields <= render.keys() <= render_fields | {
             "control_only",
             "component_overrides",
+            "visibility_overrides",
             "source_data",
             "compatibility",
             "timeline",
@@ -65,6 +68,7 @@ class ReplayConfig:
         compatibility = render.get("compatibility", "strict")
         if compatibility not in {"strict", "structural"} or (compatibility != "strict" and mode != "render"):
             raise ValueError("Replay structural compatibility is only valid in render mode")
+        visibility = visibility_requests(render.get("visibility_overrides", ()), mode=mode, compatibility=compatibility)
         source_data = render.get("source_data", "none")
         if source_data not in {"none", "retained_frames"} or (source_data != "none" and mode != "render"):
             raise ValueError("Replay render.source_data must be none or retained_frames in render mode")
@@ -127,6 +131,7 @@ class ReplayConfig:
             component_overrides=tuple(pairs),
             source_data=source_data,
             compatibility=compatibility,
+            visibility_overrides=visibility,
             timeline=timeline,
             enable_global_illumination=quality["enable_global_illumination"],
             enable_ambient_occlusion=quality["enable_ambient_occlusion"],

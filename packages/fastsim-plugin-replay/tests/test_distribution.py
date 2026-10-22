@@ -53,7 +53,7 @@ def test_wheel_offline_reader_installs_without_fastsim_or_backend_sdk(tmp_path: 
         assert "fastsim_plugin_replay/catalog/replay-0.2.16.yaml" in names
         assert "fastsim_plugin_replay/catalog/index.yaml" in names
         assert "fastsim_plugin_replay/py.typed" in names
-        assert "Version: 0.2.26" in metadata
+        assert "Version: 0.2.27" in metadata
     runtime_requirements = [line for line in metadata.splitlines() if line.startswith("Requires-Dist:")]
     assert "Requires-Dist: fastsim-recording-format[images]==0.3.6" in runtime_requirements
     assert any(
@@ -85,7 +85,7 @@ from fastsim_plugin_replay import ReplayReader, __version__
 
 assert "fastsim" not in sys.modules
 assert "unirobosim" not in sys.modules
-assert __version__ == "0.2.26"
+assert __version__ == "0.2.27"
 path = Path("recording.fsr")
 with path.open("w+b") as port:
     writer = FSRWriter(port)

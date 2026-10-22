@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/replay
-version: 0.2.26
+version: 0.2.27
 kind: plugin
 capabilities:
 - plugin.control_producer
@@ -23,6 +23,7 @@ defaults:
     timeline: source
     enable_global_illumination: true
     enable_ambient_occlusion: true
+    visibility_overrides: []
   input:
     max_bytes: 1099511627776
 semantics:
@@ -31,7 +32,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-replay
-      distribution_version: 0.2.26
+      distribution_version: 0.2.27
       entry_point: fastsim.replay
       value: fastsim_plugin_replay.factory:plugin_factory
     bindings:
@@ -195,6 +196,32 @@ config_schema:
           enum:
           - none
           - retained_frames
+        visibility_overrides:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            properties:
+              entity_id:
+                type: string
+                enum:
+                - environment
+              relative_prim_path:
+                type: string
+              expected_visibility:
+                type: string
+                enum:
+                - invisible
+              visibility:
+                type: string
+                enum:
+                - inherited
+            required:
+            - entity_id
+            - relative_prim_path
+            - expected_visibility
+            - visibility
+            additionalProperties: false
       required:
       - max_frames
       - max_bytes
