@@ -159,12 +159,22 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     m = a.get("metrics", {})
                     v = m.get("position", {}).get("value")
                     err = "—" if v is None else f"{v * 100:.2f} cm"
+                    if a.get("placement_policy") == "root_distance_only/2":
+                        tolerance = a.get("rule", {}).get("position_tolerance_m", 0.10)
+                        text = f"物体根位置3D误差 {err} / {tolerance * 100:g} cm"
+                    else:
+                        text = ("位置误差 " + err + "；"
+                                + ("已松爪" if m.get("released", {}).get("passed") is True else "未确认松爪"))
                     draw.text(
                         (x, y + 31),
-                        "位置误差 "
-                        + err
-                        + "；"
-                        + ("已松爪" if m.get("released", {}).get("passed") is True else "未确认松爪"),
+                        text,
+                        font=small,
+                        fill="white",
+                    )
+                elif a.get("kind") == "grasp" and a.get("success_basis") == "placement_confirmation":
+                    draw.text(
+                        (x, y + 31),
+                        f"由 {a['confirmed_by_place_id']} 放置成功确认：抓取100分",
                         font=small,
                         fill="white",
                     )
