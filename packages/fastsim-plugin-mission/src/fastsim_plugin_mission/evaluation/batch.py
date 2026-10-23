@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import fcntl
+import json
 import subprocess
 import sys
 import time
@@ -77,6 +78,13 @@ def publish(output, manifest):
                 "settlement_reason",
                 "goal_source",
                 "goal_derived",
+                "placement_policy",
+                "placement_grasp_binding",
+                "success_basis",
+                "confirmed_by_place_id",
+                "placement_confirmation",
+                "independent_grasp_metrics",
+                "independent_grasp_evidence_errors",
             ],
             [
                 dict(episode_id=r["episode_id"], sample_id=r["sample_id"], **a)
@@ -90,7 +98,10 @@ def publish(output, manifest):
         stream = io.StringIO(newline="")
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
-        writer.writerows(data)
+        writer.writerows(
+            {key: json.dumps(value, ensure_ascii=False, allow_nan=False) if isinstance(value, (dict, list))
+             else value for key, value in row.items()} for row in data
+        )
         atomic_bytes(output / (name + ".csv"), stream.getvalue().encode())
     write_json(output / "summary.json", summary)
     from .report import export_report

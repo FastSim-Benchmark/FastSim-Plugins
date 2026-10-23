@@ -1,5 +1,8 @@
 # 使用标准 FastSim CLI 进行模型在线评测
 
+> 历史固定版本复现说明：本文保留 Mission 0.1.29 / configured-sdk 0.1.2 与旧25000模型配置及历史验证口径。当前四任务交付使用 Mission 0.1.32、configured-sdk 0.1.4，入口见[四任务云端操作示例](../examples/cloud/four-tasks/README.zh-CN.md)。当前抓取为5cm/30°、0.75秒；通用放置仅检查3D距离≤10cm，不要求开爪或稳定等待，同物体配对放置成功可按 `placement` 来源补记抓取100分。不要用本文历史结果证明新规则下的模型效果。
+
+
 本文以 Move Box 为例，说明从远端源码、OSS 场景与模型资源开始，使用 `fastsim-model serve` → `fastsim run` → Mission 评测，得到实时三视角、逐任务分数、成功率、Record 和视频的完整流程。任务由源 YAML 在代码内解析，不需要大模型拆解，也不以专家 FSR 动作替代模型输出。
 
 配置使用仓库自带的[完整示例](https://github.com/FastSim-Benchmark/FastSim-Plugins/tree/main/packages/fastsim-plugin-mission/examples/cloud/native-paused-move-box)。同事只需取得对应源码、安装依赖并从 OSS/官方模型源准备资源，不需要开发机目录、site-packages、`.pth` 或本地运行包。
@@ -324,8 +327,8 @@ python -m fastsim run EPISODE/model-evaluation.yaml --project NATIVE_PROJECT --t
 
 | 原子 | 当前默认判据；每条实际 spec 为准 |
 | --- | --- |
-| 抓取 | 检测物体随夹爪运动；触发运动5mm、过渡1s；相对位移变化≤10mm、相对转角变化≤5°、持续0.75s |
-| 放置 | `position_only/1`：目标位置≤10cm、开爪误差≤0.005m，稳定释放0.1s；≤5/≤8/≤10cm对应100/80/60分，超过10cm为0分；物体朝向不参与判定 |
+| 抓取（历史冻结规格） | 检测物体随夹爪运动；触发运动5mm、过渡1s；相对位移变化≤10mm、相对转角变化≤5°、持续0.75s；当前规则见上文0.1.32入口 |
+| 放置（历史冻结规格） | `position_only/1`：目标位置≤10cm、开爪误差≤0.005m，稳定释放0.1s；≤5/≤8/≤10cm对应100/80/60分，超过10cm为0分；当前规则已取消开爪和稳定等待，见0.1.32入口 |
 | 导航 | 平面位置≤0.15m、航向≤0.2rad，连续稳定0.1s；依据源 YAML 目标和真实机器人状态 |
 
 单条总分为全部声明原子的分数算术平均；单条成功要求全部原子达标且没有控制执行失败。成功状态、完成时间和分数锁存。每个原子独立累计均分、成功率、成功数/有效分母、未知及待评；批次统计随每条结算更新。

@@ -183,3 +183,31 @@ def test_browser_displays_current_fruit_containment_metrics_and_revocable_scores
         assert "四个水果当前在盘贡献" in page.locator("#scorepolicy").inner_text()
         assert "出盘立即撤销" in page.locator("#successpolicy").inner_text()
         assert "不锁存曾经到达" in page.locator("#completionpolicy").inner_text()
+
+
+def test_browser_distinguishes_root_distance_placement_and_confirmed_grasp():
+    pytest.importorskip("playwright.sync_api")
+    executable = shutil.which("google-chrome") or shutil.which("chromium")
+    if not executable:
+        pytest.skip("Optional dashboard browser is not installed")
+    template = Path(dashboard.__file__).with_name("web").joinpath("dashboard.html").read_text()
+    with dashboard_capture.renderer(dict(browser_executable=executable, browser_sandbox=False)) as page:
+        page.set_content(template)
+        text = page.evaluate("a => metricText(a)", dict(
+            kind="place", placement_policy="root_distance_only/2",
+            metrics=dict(position=dict(value=.071, passed=True),
+                         released=dict(passed=False), orientation=dict(value=3.14, passed=False)),
+            rule=dict(position_tolerance_m=.1),
+        ))
+        assert "物体根位置三维距离 7.10 cm / 10.00 cm" in text
+        assert "≤8cm 80分" in text
+        assert all(word not in text for word in ["松爪", "稳定", "角度", "undefined"])
+        text = page.evaluate("a => metricText(a)", dict(
+            kind="grasp", success_basis="placement_confirmation", confirmed_by_place_id="box_place_1",
+            metrics=dict(state="failed", relative_position_error_m=.4, relative_rotation_error_rad=2),
+            rule=dict(position_tolerance_m=.05, rotation_tolerance_rad=.5235987755982988,
+                      stability_duration_s=.75),
+        ))
+        assert "对应放置 box_place_1 成功确认，抓取计100分" in text
+        assert "保留独立抓取诊断" in text
+        assert "稳定性未通过" not in text and "400.000" not in text

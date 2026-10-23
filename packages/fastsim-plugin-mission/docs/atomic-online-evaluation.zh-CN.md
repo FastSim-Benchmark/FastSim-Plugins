@@ -1,13 +1,13 @@
 # YAML 原子任务在线评测、实时画面和批次交付
 
 本功能在 `fastsim_plugin_mission.evaluation` 内实现，通过已有的只读
-`plugin://fastsim/mission-evaluation@0.1.26` 接入。模型继续由 `plugins.model` 控制。
+`plugin://fastsim/mission-evaluation@0.1.32` 接入。模型继续由 `plugins.model` 控制。
 评测器只读取公开 `scene.query` 和配置的 `observations`，不运行专家动作，不创建控制会话。
 
 ## 安装与启动
 
 使用具备对应 FastSim Core、场景后端、Model Adapter、Transport 和模型服务的 Python 环境。
-批次启动器使用 FastSim Core 0.1.0a45 的应用接口。安装本仓库 Mission 包及媒体依赖：
+批次启动器使用与发布版本锁一致的 FastSim Core 公开接口。安装本仓库 Mission 包及媒体依赖：
 
 ```bash
 python -m pip install './packages/fastsim-plugin-mission[evaluation-video,evaluation-dashboard]'
@@ -78,7 +78,7 @@ FSR不是完整任务YAML的替代品。若数据发布者提供FSR与源配置�
 优先读取源YAML中的 `evaluation.atomic_tasks`。可声明任意数量的以下类型：
 
 - `grasp`：物体相对真实夹爪link的运动稳定性。
-- `place`：物体世界坐标目标、朝向、松爪和稳定释放。
+- `place`：物体根位置到世界坐标目标的三维距离；当前通用规则不以朝向、开爪或稳定等待作为达标条件。
 - `metrics`：组合已有Mission物理指标，包括位置、朝向、关节、附件和速度等。
 
 `examples/atomic-tasks.example.yaml` 给出显式声明。原子ID必须唯一，`after` 只能引用前面已声明的原子。
@@ -94,11 +94,11 @@ FSR不是完整任务YAML的替代品。若数据发布者提供FSR与源配置�
 原子首次完整达标后锁存完成时刻、得分和成功状态；之后的物理指标放在 `current_metrics`，
 不会把已完成任务退回“进行中”。抓取与放置仍调用Mission原有物理判据。
 
-抓取默认相对位置变化容差为0.01米（10毫米）、相对转角容差为5度、连续稳定0.75秒；移动触发距离仍为5毫米、过渡时间仍为1秒。批配置中的 `scoring.grasp_overrides` 使用 `position_tolerance_m: 0.01`、`rotation_tolerance_rad: 0.08726646259971647`、`stability_duration_s: 0.75` 显式声明同一标准。
-新编译的通用放置采用 `position_only/1`，成功位置误差不超过10厘米，物体朝向不参与目标达标和评分；
-开爪关节误差不超过0.005米，并观测到位置和松爪同时稳定0.1秒。
-位置误差≤5/≤8/≤10厘米分别给100/80/60分，超过10厘米给0分。
-因此9厘米放置可得60分且成功。历史冻结规格或显式 `position_only: false` 保留其原姿态规则。
+抓取默认相对位置变化容差为0.05米（5厘米）、相对转角容差为30度、连续稳定0.75秒；移动触发距离仍为5毫米、过渡时间仍为1秒。批配置中的 `scoring.grasp_overrides` 使用 `position_tolerance_m: 0.05`、`rotation_tolerance_rad: 0.5235987755982988`、`stability_duration_s: 0.75` 显式声明同一标准。这些评分参数不放宽模型控制器或IK的可执行性门槛。
+
+当前新编译的通用放置声明 `placement_policy: root_distance_only/2`，只检查物体根位置到目标的三维距离，误差不超过10厘米即达标，不检查物体朝向、夹爪是否张开或额外稳定等待。位置误差≤5/≤8/≤10厘米分别给100/80/60分，超过10厘米给0分。因此9厘米放置可得60分且成功。源目标四元数仍用于坐标变换与来源解释，源开合声明仍可用于确定配对任务，它们不构成当前位置判定的附加条件。
+
+同一Run中，同物体配对的放置成功后，对应尚未成功的抓取（包括已失败的独立抓取检测）补为成功、100分，报告通过 `success_basis: placement_confirmation` 标明来源为放置，`confirmed_by_place_id` 指向对应放置原子，`placement_confirmation` 保存配对、距离及时间证据，`independent_grasp_metrics` 保留独立抓取的原始检测状态与误差。关联按物体、机器人、末端、尝试序号和源任务匹配，并写入 `placement_grasp_binding`；缺少匹配不补分，歧义明确拒绝。不能把该补记写成独立观测到稳定夹持；也不能由另一物体的放置或历史轨迹标签触发。水果和翻箱仍用专用规则。历史冻结规格缺少新 `placement_policy` 时保留原位置/姿态及松爪/稳定判据和原结果，不静默重评分。
 
 单条总分是本条全部原子分数的平均。整条成功要求全部原子成功且没有控制器执行失败。
 每条长任务仿真最多5分钟（300秒），这个硬上限不能通过配置放宽。

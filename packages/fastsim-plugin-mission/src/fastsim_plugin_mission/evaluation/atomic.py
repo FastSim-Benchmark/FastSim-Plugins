@@ -9,6 +9,7 @@ from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig, Gr
 from fastsim_plugin_mission.evaluation.stages import StageTracker
 
 from .completion_policy import any_flip_success, current_fruit_scoring, physical_completion
+from .placement_policy import compile_bindings, distance_only
 from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
 
 
@@ -54,6 +55,13 @@ class AtomicEvaluator:
         ):
             raise ValueError("Unsupported controller failure policy")
         fruit_geometry = None
+        # A frozen new-policy specification must carry the compiler's exact
+        # source-attempt binding. Never trust an arbitrary object-name pointer.
+        expected_atoms = deepcopy(spec["atoms"])
+        compile_bindings(expected_atoms)
+        for actual, expected in zip(spec["atoms"], expected_atoms):
+            if distance_only(actual) and actual.get("placement_grasp_binding") != expected["placement_grasp_binding"]:
+                raise ValueError("Placement source-attempt binding is missing or inconsistent: " + actual["id"])
         if any(a.get("kind") == "containment" and "geometry_ref" in a for a in spec["atoms"]):
             from .fruit import hydrate_shared_geometry
 
@@ -80,7 +88,7 @@ class AtomicEvaluator:
                 state["navigation"] = NavigationDetector(atom, catalog)
                 continue
             attempt = atom.get("gripper_attempt")
-            if attempt:
+            if attempt and not distance_only(atom):
                 identity = (atom["robot_entity_id"], attempt["joint"])
                 matches = [
                     j
@@ -126,6 +134,8 @@ class AtomicEvaluator:
                 )
                 continue
             if atom["kind"] == "grasp":
+                import math
+
                 links = [
                     link
                     for link in catalog.links
@@ -133,9 +143,17 @@ class AtomicEvaluator:
                 ]
                 if len(links) != 1:
                     raise ValueError("Physical gripper link unavailable: " + key)
+                rule = dict(atom["grasp_rule"])
+                if "grasp_policy" not in atom:
+                    # Older explicit frozen specs could serialize a partial
+                    # rule. Missing values must retain the former defaults.
+                    rule.setdefault("position_tolerance_m", .010)
+                    rule.setdefault("rotation_tolerance_rad", math.radians(5))
+                elif atom["grasp_policy"] != "relative_stability/2":
+                    raise ValueError("Unsupported grasp policy: " + key)
                 state["detector"] = GraspMotionDetector(
                     GraspMotionConfig(
-                        atom["object_entity_id"], atom["robot_entity_id"], links[0].link_id, **atom["grasp_rule"]
+                        atom["object_entity_id"], atom["robot_entity_id"], links[0].link_id, **rule
                     )
                 )
                 continue
@@ -150,14 +168,14 @@ class AtomicEvaluator:
                     if atom.get("goal_reference_link") and len(links) != 1:
                         raise ValueError("Placement reference link unavailable: " + key)
                     state["goal_reference_link_id"] = links[0].link_id if links else None
-                joints = [
+                joints = [] if distance_only(atom) else [
                     j
                     for art in catalog.articulations
                     if art.entity_id == atom["robot_entity_id"]
                     for j in art.joints
                     if j.authored_name == atom["release_joint"]
                 ]
-                if len(joints) != 1 or joints[0].position_unit != "m":
+                if not distance_only(atom) and (len(joints) != 1 or joints[0].position_unit != "m"):
                     raise ValueError("Physical release joint unavailable: " + key)
                 metrics = dict(
                     position=dict(
@@ -166,30 +184,27 @@ class AtomicEvaluator:
                         target=atom["goal_xyz_m"],
                         tolerance=atom["position_tolerance_m"],
                     ),
-                    released=dict(
-                        kind="joint_error",
-                        entity_id=atom["robot_entity_id"],
-                        joint_id=joints[0].joint_id,
-                        unit="m",
-                        target=atom["release_position_m"],
-                        tolerance=atom["release_tolerance_m"],
-                    ),
                 )
+                if not distance_only(atom):
+                    metrics["released"] = dict(
+                        kind="joint_error", entity_id=atom["robot_entity_id"], joint_id=joints[0].joint_id,
+                        unit="m", target=atom["release_position_m"], tolerance=atom["release_tolerance_m"],
+                    )
                 metrics["place_region"] = dict(
                     metrics["position"], tolerance=max(atom["position_tolerance_m"], atom["place_tiers_m"][-1][0])
                 )
                 # Missing mode in a historical frozen specification retains
                 # its original pose rule. Newly compiled placements declare
                 # position_only explicitly and never evaluate orientation.
-                finish = ["place_region", "released"]
+                finish = ["place_region"] if distance_only(atom) else ["place_region", "released"]
                 if not atom.get("position_only", False):
                     metrics["orientation"] = dict(
                         kind="orientation_error", entity_id=atom["object_entity_id"],
                         target=atom["goal_quat_xyzw"], tolerance=atom["angle_tolerance_rad"],
                     )
                     finish.insert(1, "orientation")
-                hold = atom["stable_release_hold_s"]
-                transition = True
+                hold = 0.0 if distance_only(atom) else atom["stable_release_hold_s"]
+                transition = not distance_only(atom)
             elif atom["kind"] == "metrics":
                 metrics = {k: dict(v) for k, v in atom["metrics"].items()}
                 for metric in metrics.values():
@@ -225,6 +240,14 @@ class AtomicEvaluator:
                 dict(stages={"atom": dict(finish=finish, hold_s=hold, transition=transition)}),
                 links=catalog.links,
             )
+        last_place = {}
+        for key, state in self.states.items():
+            atom = state["atom"]
+            if distance_only(atom):
+                identity = (atom["object_entity_id"], atom["robot_entity_id"])
+                state["previous_source_place_id"] = last_place.get(identity)
+                state["placement_cycle_eligible"] = identity not in last_place
+                last_place[identity] = key
         containment = [state["containment"] for state in self.states.values() if "containment" in state]
         if any(d.rule.get("support_policy") == "plate_connected_collision_surfaces/1" for d in containment):
             from .fruit import PlateSupportScene
@@ -273,7 +296,7 @@ class AtomicEvaluator:
             watch["closed"] = closed
         for key, state in self.states.items():
             atom = state["atom"]
-            if atom.get("gripper_attempt"):
+            if atom.get("gripper_attempt") and not distance_only(atom):
                 watch = self.gripper_attempts[state["attempt_identity"]]
                 if not watch["available"]:
                     if state["completion"] is None:
@@ -285,7 +308,7 @@ class AtomicEvaluator:
                 if watch["ordinal"] > expected or (atom["kind"] == "grasp" and not watch["closed"]):
                     state["attempt_ended"] = True
                     continue
-            if any(self.states[d]["status"] != "completed" for d in atom.get("after", [])):
+            if not distance_only(atom) and any(self.states[d]["status"] != "completed" for d in atom.get("after", [])):
                 continue
             if atom["kind"] == "containment":
                 reading = state["containment"].update(snapshot)
@@ -410,6 +433,8 @@ class AtomicEvaluator:
                         state["errors"].add(m.metric_id + ":" + str(m.error))
                 for event in state["tracker"].update(snapshot):
                     self.events.append(dict(event, atomic_task_id=key))
+            if distance_only(atom):
+                self._update_placement_cycle(state, now)
             reading = self._action(state, False, True)
             if self.current_state_scoring and reading["status"] != "completed":
                 if state["completion"] is not None:
@@ -421,7 +446,51 @@ class AtomicEvaluator:
                 state["completion"]["completed_at_sim_time_s"] = now
                 self.events.append(dict(event="atomic.completed", atomic_task_id=key, t=now, score=reading["score"]))
             state["status"] = "completed" if state["completion"] is not None else reading["status"]
+            if distance_only(atom) and state["completion"] is not None:
+                self._confirm_grasp_from_placement(state, now)
         return self.report()
+
+    def _update_placement_cycle(self, state, now):
+        """Read every distance, but do not credit a future repeated source use."""
+        if state["placement_cycle_eligible"]:
+            return
+        atom = state["atom"]
+        attempt = atom.get("gripper_attempt")
+        watch = self.gripper_attempts.get((atom["robot_entity_id"], attempt["joint"])) if attempt else None
+        if watch and watch["available"] and watch["ordinal"] >= attempt["ordinal"]:
+            state["placement_cycle_eligible"] = True
+            return
+        previous = self.states[state["previous_source_place_id"]]
+        completed = previous["completion"]
+        position = previous["values"].get("position")
+        if (completed is not None and completed["completed_at_sim_time_s"] < now
+                and position is not None and position.validity == "valid"
+                and position.value > previous["atom"]["position_tolerance_m"]):
+            state["placement_cycle_eligible"] = True
+
+    def _confirm_grasp_from_placement(self, state, now):
+        binding = state["atom"]["placement_grasp_binding"]
+        if binding["status"] != "bound":
+            return
+        grasp = self.states[binding["grasp_atomic_id"]]
+        if grasp["completion"] is not None:
+            return
+        position = state["completion"]["metrics"]["position"]
+        grasp["placement_confirmation"] = dict(
+            binding, place_id=state["atom"]["id"], confirmed_at_sim_time_s=now,
+            distance_m=position["value"], position_tolerance_m=state["atom"]["position_tolerance_m"],
+        )
+        # Placement supplies an alternative physical proof. Preserve failed or
+        # unavailable independent grasp evidence as diagnostics, without making
+        # that unused proof a validity gate on this explicit confirmation.
+        grasp["independent_grasp_evidence_errors"] = sorted(grasp["errors"])
+        grasp["errors"].clear()
+        action = self._action(grasp, False, True)
+        grasp["completion"] = deepcopy(action)
+        grasp["completion"]["completed_at_sim_time_s"] = now
+        grasp["status"] = "completed"
+        self.events.append(dict(event="atomic.grasp_confirmed_by_placement", atomic_task_id=grasp["atom"]["id"],
+                                place_id=state["atom"]["id"], t=now, score=100.0))
 
     def _action(self, state, final, complete):
         atom = state["atom"]
@@ -471,19 +540,28 @@ class AtomicEvaluator:
             )
             score = 100.0 if passed else 0.0 if failed else None
             status = "completed" if passed else "failed" if failed else "pending"
-            detail = dict(rule=asdict(detector.config))
+            detail = dict(rule=asdict(detector.config), grasp_policy=atom.get("grasp_policy", "relative_stability/1"))
             reason = (
                 None
                 if passed
                 else metrics.get("reason")
                 or ("relative_pose_stability_not_met" if failed else "awaiting_motion_and_relative_stability")
             )
+            confirmation = state.get("placement_confirmation")
+            if confirmation:
+                detail.update(success_basis="placement_confirmation", confirmed_by_place_id=confirmation["place_id"],
+                              placement_confirmation=deepcopy(confirmation), independent_grasp_metrics=deepcopy(metrics),
+                              independent_grasp_evidence_errors=state["independent_grasp_evidence_errors"])
+                passed, score, status, reason = True, 100.0, "completed", None
+            else:
+                detail["success_basis"] = "independent_relative_pose_stability"
         elif kind == "place":
             position_only = atom.get("position_only", False)
-            pose_metrics = ("position", "released") if position_only else ("position", "orientation", "released")
-            region_metrics = ("place_region", "released") if position_only else ("place_region", "orientation", "released")
+            root_only = distance_only(atom)
+            pose_metrics = ("position",) if root_only else ("position", "released") if position_only else ("position", "orientation", "released")
+            region_metrics = ("place_region",) if root_only else ("place_region", "released") if position_only else ("place_region", "orientation", "released")
             available = all(k in values for k in (*pose_metrics, "place_region"))
-            released = "atom" in state["tracker"].completed
+            released = state.get("placement_cycle_eligible", True) if root_only else "atom" in state["tracker"].completed
             pose_valid = available and all(
                 values[k].passed is True for k in region_metrics
             )
@@ -496,13 +574,13 @@ class AtomicEvaluator:
                 score = float(
                     next((s for threshold, s in atom["place_tiers_m"] if values["position"].value <= threshold), 0)
                 )
-            elif (final and complete) or state.get("attempt_ended"):
+            elif (final and complete) or (not root_only and state.get("attempt_ended")):
                 score = 0.0
             status = (
-                "completed" if passed else "failed" if (final and complete) or state.get("attempt_ended") else "pending"
+                "completed" if passed else "failed" if (final and complete) or (not root_only and state.get("attempt_ended")) else "pending"
             )
             metrics = {k: asdict(v) for k, v in values.items()}
-            reason = None if passed else (
+            reason = None if passed else "awaiting_source_placement_cycle" if root_only and not released else "goal_root_distance_not_met" if root_only else (
                 "goal_position_or_stable_release_not_met" if position_only else "goal_pose_or_stable_release_not_met"
             )
             detail = dict(
@@ -527,6 +605,12 @@ class AtomicEvaluator:
                 },
             )
             detail["rule"]["position_only"] = position_only
+            if root_only:
+                detail.pop("stable_release_observed")
+                detail.update(placement_policy=atom["placement_policy"], place_goal_criteria="object_root_3d_distance_only",
+                              placement_grasp_binding=deepcopy(atom["placement_grasp_binding"]),
+                              placement_cycle_eligible=released,
+                              rule=dict(position_only=True, position_tolerance_m=atom["position_tolerance_m"]))
         else:
             passed = bool(
                 "atom" in state["tracker"].completed and values and all(m.passed is True for m in values.values())
@@ -692,6 +776,10 @@ class AtomicEvaluator:
                 + ("Controller failure or simulation budget end settles the current valid containment scores."
                    if self.current_state_scoring else "Controller failure or 300s simulation timeout "
                    "preserves earned scores and fails unfinished atoms")
+                + (" New root-distance placement uses only object-root 3D distance, without orientation, "
+                   "release or hold predicates; a source-attempt-matched successful placement can confirm "
+                   "its grasp at 100, with the independent grasp diagnostics retained."
+                   if any(distance_only(a) for a in self.spec["atoms"]) else "")
             ),
             score_aggregation=self.score_aggregation,
             success_policy=self.spec.get("aggregation", {}).get("success", "all_atoms_pass"),

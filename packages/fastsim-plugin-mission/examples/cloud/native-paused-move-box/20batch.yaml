@@ -1,3 +1,5 @@
+# Historical pinned example; explicit old scoring retained for reproducibility.
+# Current Mission 0.1.32 defaults and example: ../four-tasks/README.zh-CN.md
 schema: fastsim-evaluation-batch/1
 evaluation_mode: model_inference
 project: native.project.yaml

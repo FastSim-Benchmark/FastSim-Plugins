@@ -103,6 +103,20 @@ class GeneratorTest(unittest.TestCase):
             self.assertEqual((path.parent / row["local"]).read_bytes(), self.objects[row["uri"]])
             self.assertEqual(row["sha256"], generator.digest(self.objects[row["uri"]]))
 
+    def test_generated_batch_declares_current_grasp_scoring_without_changing_model_entry(self):
+        model, selection = generator.model_selection("cosmetics", self.rpl)
+        entry_before = (self.rpl / selection["uri"]).read_bytes()
+        batch = yaml.safe_load(generator.generate(self.args(), client=self.client).read_bytes())
+        self.assertEqual(batch["scoring"]["decomposition"], "semantic_tasks")
+        self.assertEqual(batch["scoring"]["grasp_overrides"], {
+            "position_tolerance_m": 0.05,
+            "rotation_tolerance_rad": 0.5235987755982988,
+            "stability_duration_s": 0.75,
+        })
+        self.assertEqual((self.rpl / selection["uri"]).read_bytes(), entry_before)
+        self.assertEqual(batch["rpl_inference"], selection)
+        self.assertNotIn("ik_position_tolerance_m", batch["rpl_runtime"])
+
     def test_sampling_is_sorted_seeded_without_replacement(self):
         rows = generator.inventory(self.client, "s3://example/source/")
         first = generator.select(rows, 5, 20261023, "cosmetics", explicit_list=False)

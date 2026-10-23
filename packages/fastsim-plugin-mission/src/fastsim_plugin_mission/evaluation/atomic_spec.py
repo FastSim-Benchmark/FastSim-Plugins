@@ -246,6 +246,18 @@ def parse_document(raw, robot_manifests):
         for dep in atom.get("after", []):
             if dep not in ids[:-1]:
                 raise ValueError("after must refer to an earlier declared atomic id")
+        if atom["kind"] == "place":
+            from .placement_policy import ROOT_DISTANCE_POLICY
+
+            for name, value in rules.items():
+                atom.setdefault(name, copy.deepcopy(value))
+            if type(atom["position_only"]) is not bool:
+                raise ValueError("Placement position_only must be a boolean")
+            atom.setdefault("placement_policy", ROOT_DISTANCE_POLICY if atom["position_only"] else "pose_and_release/1")
+            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, "position_only/1", "pose_and_release/1"}:
+                raise ValueError("Unsupported placement policy")
+            if atom["placement_policy"] == ROOT_DISTANCE_POLICY and not atom["position_only"]:
+                raise ValueError("Root-distance placement cannot require orientation")
         if atom["kind"] == "navigation":
             if not atom.get("robot_entity_id"):
                 raise ValueError("Navigation atom requires a robot")
@@ -295,13 +307,20 @@ def parse_document(raw, robot_manifests):
         entity = atom.get("robot_entity_id")
         robot = robot_manifests.get(entity)
         if not atom.get("gripper_owner_link"):
-            if robot is None:
+            from .placement_policy import distance_only
+
+            if robot is None and distance_only(atom):
+                # Position-only standalone tasks need no gripper resources.
+                # Without an EE identity their grasp binding remains unbound.
+                pass
+            elif robot is None:
                 raise ValueError("Missing robot component manifest for " + str(entity))
-            frames = robot["semantics"]["planning_frames"]["entries"]
-            ee = atom.get("ee_frame")
-            if ee not in frames:
-                raise ValueError("Unbound gripper frame: " + str(ee))
-            atom["gripper_owner_link"] = frames[ee]["owner_link"]
+            else:
+                frames = robot["semantics"]["planning_frames"]["entries"]
+                ee = atom.get("ee_frame")
+                if ee not in frames:
+                    raise ValueError("Unbound gripper frame: " + str(ee))
+                atom["gripper_owner_link"] = frames[ee]["owner_link"]
         if not atom.get("object_entity_id"):
             raise ValueError("Atomic object binding is required")
         attempt = atom.get("gripper_attempt")
@@ -329,15 +348,20 @@ def parse_document(raw, robot_manifests):
                 for k, p in inspect.signature(GraspMotionConfig).parameters.items()
                 if p.default is not inspect.Parameter.empty
             }
-            atom.setdefault("grasp_rule", config_defaults)
-            if set(atom["grasp_rule"]) - set(config_defaults):
+            authored_rule = atom.get("grasp_rule", {})
+            if set(authored_rule) - set(config_defaults):
                 raise ValueError("Unknown grasp rule field")
+            atom["grasp_rule"] = dict(config_defaults, **authored_rule)
+            atom.setdefault("grasp_policy", "relative_stability/2")
+            if atom["grasp_policy"] != "relative_stability/2":
+                raise ValueError("Unsupported newly compiled grasp policy")
         if atom["kind"] == "place":
-            for k, v in rules.items():
-                atom.setdefault(k, copy.deepcopy(v))
-            if type(atom["position_only"]) is not bool:
-                raise ValueError("Placement position_only must be a boolean")
-            for field in ("goal_xyz_m", "goal_quat_xyzw", "release_joint", "release_position_m"):
+            from .placement_policy import distance_only
+
+            if distance_only(atom):
+                atom.setdefault("goal_quat_xyzw", [0, 0, 0, 1])
+            required = ("goal_xyz_m",) if distance_only(atom) else ("goal_xyz_m", "goal_quat_xyzw", "release_joint", "release_position_m")
+            for field in required:
                 if field not in atom:
                     raise ValueError("Placement missing " + field)
         for dep in atom.get("after", []):
@@ -430,6 +454,9 @@ def compile_spec(
                 value = atom[key]
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ValueError("Invalid placement threshold " + key)
+    from .placement_policy import compile_bindings
+
+    compile_bindings(spec["atoms"])
     spec.update(
         sample_id=sample_id,
         expected_duration_s=float(duration_s),

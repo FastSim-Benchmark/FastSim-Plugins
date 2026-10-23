@@ -86,10 +86,14 @@ def export_report(output, summary, manifest):
         for atom in spec["atoms"] if atom.get("goal_provenance")
     ]
     if goals:
-        if any(atom.get("position_only") is True for _, atom in goals):
-            lines += ["", "放置目标按位置误差评分，物体姿态误差不参与判定；"
+        if any(atom.get("placement_policy") == "root_distance_only/2" for _, atom in goals):
+            lines += ["", "通用放置只判物体根位置到目标的三维距离≤10cm；不检查朝向、松爪或稳定时长。"
                       "≤5cm/≤8cm/≤10cm分别为100/80/60分，超过10cm为0分。"
-                      "仍需实测稳定松爪。翻箱和水果入盘按各自专用物理规则评测。"]
+                      "对应放置成功时，同源匹配的抓取补记成功、100分，并保留独立抓取诊断。"
+                      "翻箱和水果入盘按各自专用物理规则评测。"]
+        if any(atom.get("position_only") is True and atom.get("placement_policy") != "root_distance_only/2"
+               for _, atom in goals):
+            lines += ["", "历史冻结规则：放置按位置误差评分，不检查物体姿态，仍需实测稳定松爪。"]
         lines += ["", "放置目标优先采用源 YAML 显式物体目标；缺少时按源机器人运动学和固定抓取关系推导。"
                   "推导采用刚性抓取假设，不把模型实际执行结果反写为目标。"
                   "完整来源节点、Motion 索引和模型 SHA 保存在每条 admission/evaluation-spec.yaml 中。",
@@ -97,6 +101,17 @@ def export_report(output, summary, manifest):
         for sample_id, atom in goals:
             source = "运动学推导（derived）" if atom["goal_provenance"]["derived"] else "源YAML显式物体目标"
             lines.append(f"| {sample_id} | {atom['label']} | {source} |")
+    confirmations = [
+        (row, action) for row in summary["episodes"] for action in row["actions"].values()
+        if action.get("success_basis") == "placement_confirmation"
+    ]
+    if confirmations:
+        lines += ["", "抓取补判依据：下列抓取由同源、同物体的对应放置成功确认，计成功及100分；"
+                  "不代表独立抓取稳定性指标通过。完整配对与原独立诊断见逐原子CSV及scoring-final.json。",
+                  "", "| 样本 | 抓取 | 确认放置 | 得分 |", "| --- | --- | --- | --- |"]
+        for row, action in confirmations:
+            lines.append(f"| {row['sample_id']} | {action['label']} | "
+                         f"{action['confirmed_by_place_id']} | {number(action['score'])} |")
     groups = summary.get("reference_comparison", {}).get("groups", {})
     if groups:
         lines += ["", "| 数据组 | 已结算/计划 | 平均分 | 成功率 | 与参考标签吻合率 |",

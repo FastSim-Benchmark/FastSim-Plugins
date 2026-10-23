@@ -1,5 +1,8 @@
 # Move Box：使用 FastSim 原生资产库评测
 
+> 本目录为固定旧版本的历史复现实例，其模型、显式评分阈值和验证结果保留。当前 Mission 0.1.32 的5cm/30°抓取、仅位置放置及 `placement` 来源补记规则，请使用[四任务公共示例](../four-tasks/README.zh-CN.md)；历史批次不重评分。
+
+
 将本目录文件复制到运行机的 `worker/configs/`，按[完整使用说明](../../../docs/native-paused-model-evaluation.md)安装固定代码和模型依赖。示例使用 OSS 上20份独立生产 YAML、真实模型输出、Mission物理评分、原有Record和实时三视角，不使用FSR中的专家动作。
 
 ## 职责

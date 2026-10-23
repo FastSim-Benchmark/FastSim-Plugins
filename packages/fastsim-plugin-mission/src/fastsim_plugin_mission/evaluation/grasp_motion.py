@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from .models import EvaluationSnapshot, PoseFact
 
 
-DEFAULT_GRASP_POSITION_TOLERANCE_M = 0.010
-DEFAULT_GRASP_ROTATION_TOLERANCE_RAD = math.radians(5.0)
+DEFAULT_GRASP_POSITION_TOLERANCE_M = 0.050
+DEFAULT_GRASP_ROTATION_TOLERANCE_RAD = math.radians(30.0)
 
 
 @dataclass(frozen=True, slots=True)

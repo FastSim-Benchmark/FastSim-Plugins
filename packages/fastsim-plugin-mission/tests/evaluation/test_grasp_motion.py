@@ -39,17 +39,17 @@ def test_position_trigger_and_relative_pose_stability_ignore_velocity():
     assert result["passed"] is True
 
 
-def test_default_grasp_rule_is_ten_mm_five_degrees_and_three_quarter_second():
+def test_default_grasp_rule_is_fifty_mm_thirty_degrees_and_three_quarter_second():
     config = GraspMotionConfig("objects.plate", "robots.g2", "right-gripper")
-    assert config.position_tolerance_m == 0.010
-    assert config.rotation_tolerance_rad == pytest.approx(math.radians(5))
+    assert config.position_tolerance_m == 0.050
+    assert config.rotation_tolerance_rad == pytest.approx(math.radians(30))
     assert config.stability_duration_s == 0.75
 
 
 @pytest.mark.parametrize("drift_m,degrees,passed", [
-    (0.00999, 4.99, True),
-    (0.01001, 0, False),
-    (0, 5.01, False),
+    (0.04999, 29.99, True),
+    (0.05001, 0, False),
+    (0, 30.01, False),
 ])
 def test_default_grasp_rule_checks_both_tolerances_and_full_stability_interval(drift_m, degrees, passed):
     detector = GraspMotionDetector(GraspMotionConfig("objects.plate", "robots.g2", "right-gripper"))

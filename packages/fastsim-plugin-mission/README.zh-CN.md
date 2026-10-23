@@ -50,7 +50,9 @@ Mission 的阶段评测可将抓取作为一种状态观察（`kind: grasp_motio
 4. **建立夹爪坐标系下的位姿基准。** 过渡时间结束的当前快照定义为 `t0`。将物体根位姿变换到所配置夹爪链接的坐标系，保存相对平移和相对旋转作为参考。夹爪和物体可共同平移或旋转；检测比较的是相对位姿，而不是世界坐标中的朝向或两者间距离的单一标量。
 5. **持续检测稳定性。** 从 `t0` 起，每个新 tick 都计算当前相对位姿与 `t0` 参考位姿的差。只要相对平移误差大于 `position_tolerance_m`，或最短角距离大于 `rotation_tolerance_deg`，立即判为失败。若两项误差在连续 `stability_duration_s` 内始终不超过阈值，则判为通过。夹爪与物体的相对旋转允许变化，但变化量必须在角度阈值内。
 
-默认配置为：移动触发 `5 mm`、过渡时间 `1 s`、稳定观察时长 `0.75 s`、相对平移容差 `10 mm`、相对旋转容差 `5°`。实验可在 YAML 中显式覆盖这些值。`max_gap_s`（默认 `0.25 s`）限制相邻物理样本之间的最大仿真时间间隔，避免样本缺失时把未观察到的时间误算为持续稳定。
+默认配置为：移动触发 `5 mm`、过渡时间 `1 s`、稳定观察时长 `0.75 s`、相对平移容差 `5 cm`、相对旋转容差 `30°`。实验可在 YAML 中显式覆盖这些值。`max_gap_s`（默认 `0.25 s`）限制相邻物理样本之间的最大仿真时间间隔，避免样本缺失时把未观察到的时间误算为持续稳定。
+
+通用原子任务评测还支持由放置完成补记对应抓取：同一 Run 中，同物体配对的放置原子成功后，尚未通过或已失败的对应抓取可补为成功、100分。报告以 `success_basis: placement_confirmation` 标注来源为放置，保存 `confirmed_by_place_id`、`placement_confirmation`，并用 `independent_grasp_metrics` 保留独立抓取检测的原始状态和误差，不能称为独立观测到稳定夹持。该补记不改写 `grasp_motion` 检测器本身的历史样本。当前通用放置采用 `placement_policy: root_distance_only/2`，只检查物体根位置到目标的三维距离≤10cm，不检查朝向、开爪或稳定等待；≤5/≤8/≤10cm分别计100/80/60分，超过10cm计0分。水果与翻箱继续使用各自专用判据。
 
 ### YAML 配置
 
@@ -69,8 +71,8 @@ stage_recognition:
       motion_position_threshold_m: 0.005
       tau_s: 1.0
       stability_duration_s: 0.75
-      position_tolerance_m: 0.01
-      rotation_tolerance_deg: 5.0
+      position_tolerance_m: 0.05
+      rotation_tolerance_deg: 30.0
       max_gap_s: 0.25
   stages:
     pick_plate:
@@ -87,8 +89,8 @@ stage_recognition:
 | `motion_position_threshold_m` | `0.005` | 物体根位置相对初始位置的三维位移触发阈值，单位 m |
 | `tau_s` | `1.0` | 运动触发后、设置相对位姿参考前的过渡时间，单位 s |
 | `stability_duration_s` | `0.75` | 相对位姿需连续满足容差的时间，单位 s |
-| `position_tolerance_m` | `0.01` | 相对平移相对于 `t0` 参考值的最大误差，单位 m |
-| `rotation_tolerance_deg` | `5.0` | 相对旋转相对于 `t0` 参考值的最大角误差，单位度 |
+| `position_tolerance_m` | `0.05` | 相对平移相对于 `t0` 参考值的最大误差，单位 m |
+| `rotation_tolerance_deg` | `30.0` | 相对旋转相对于 `t0` 参考值的最大角误差，单位度 |
 | `max_gap_s` | `0.25` | 检测器相邻样本允许的最大仿真时间间隔，单位 s |
 
 所有判定都以仿真时间和新物理 tick 为准；重复的同 tick 快照不会推进计时。样本间隔超过 `max_gap_s` 会失败。过渡或稳定性检测期间缺少物体/夹爪位姿、出现非有限位姿或无效四元数也会失败；等待物体移动时若位姿暂时不可用，则检测器继续等待有效样本。通过或失败后检测器进入终态，不再改变结果。

@@ -131,6 +131,14 @@ EXAMPLES="$RPL_ROOT/repos/FastSim-Plugins/packages/fastsim-plugin-mission/exampl
 
 导航、抓取、放置由 Mission 的通用生产 YAML 解析器确定数量与目标；放置优先读物体目标，缺失时按源机器人运动学及抓取关系推导并保存依据。水果、翻箱沿用当前 Mission 的任务物理规则。批次按任务分别统计。
 
+## 当前通用评分标准（Mission 0.1.32）
+
+抓取保持物体移动触发5mm、过渡1秒、相对位姿连续稳定0.75秒；默认相对位置变化容差为5cm，旋转变化容差为30°。生成器在 `scoring.grasp_overrides` 中显式写入 `position_tolerance_m: 0.05`、`rotation_tolerance_rad: 0.5235987755982988` 与 `stability_duration_s: 0.75`。这些是评分容差，不改变模型动作、机器人控制或IK门槛。
+
+新编译的通用放置声明 `placement_policy: root_distance_only/2`，仅判断物体根位置到目标的三维距离≤10cm，不要求物体朝向、开爪或稳定等待。≤5cm得100分，超过5cm至8cm得80分，超过8cm至10cm得60分，超过10cm得0分。源四元数及夹爪声明仍可用于坐标变换、任务配对和来源解释，不参与当前放置达标。
+
+同一物体配对的放置原子成功后，若对应抓取尚未通过或已失败，补记其成功、100分，报告以 `success_basis: placement_confirmation` 标明来源为放置，`confirmed_by_place_id` 指向达标放置，`placement_confirmation` 保存匹配身份、距离和时刻，`independent_grasp_metrics` 保留独立抓取的原始状态及误差。物体、机器人、末端、尝试及源任务必须匹配；缺少配对不补分、歧义拒绝。这不是独立测得的稳定抓取。单条总分仍为全部通用原子得分的平均；所有原子成功且没有控制执行失败或仿真超时才整条成功。水果四项在盘得分、翻箱角度及稳定时长继续沿用各自专用规则。旧规格没有新 `placement_policy` 时仍保留其旧位置/姿态及松爪/稳定规则。历史结果按其冻结规则读取，不覆盖或重新命名旧数据。
+
 ## Core project 与 OSS 目录结构
 
 Core 的本地 `asset_library` 没有另一套资产格式：它是保存官方相对路径的目录。例如，OSS 的 `assets/benchmark-assets/data/task-specializations/.../current/components/index.yaml` 对应 worker 资产根下的 `task-specializations/.../current/components/index.yaml`。组件里的相对 USD、纹理、机器人引用继续按原目录关系解析，不能只挂载 `current/assets/` 后丢掉组件或其他传递目录。

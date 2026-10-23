@@ -105,17 +105,17 @@ def test_position_only_keeps_goal_reference_rotation_for_converting_the_target_p
     assert report["actions"]["place"]["metrics"]["position"]["value"] == pytest.approx(.02)
 
 
-def test_being_inside_position_tolerance_while_still_gripping_is_not_a_placement():
+def test_being_inside_position_tolerance_while_still_gripping_is_a_new_policy_placement():
     _spec, engine = _place_engine()
     for t in (0, .1, .2, .3):
         engine.update(_place_snapshot(t, .01, degrees=180, opening=-.02))
     report = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=.3))
     assert report["validity"] == "valid"
-    assert report["total_score"] == 0 and report["success"] is False
+    assert report["total_score"] == 100 and report["success"] is True
 
 
-def test_a_short_release_inside_target_does_not_replace_continuous_release_hold():
-    _spec, engine = _place_engine()
+def test_historical_release_policy_still_requires_continuous_release_hold():
+    _spec, engine = _place_engine(placement_policy="position_only/1")
     engine.update(_place_snapshot(0, .01, degrees=180, opening=-.02))
     engine.update(_place_snapshot(.1, .01, degrees=180, opening=0))
     for t in (.15, .2, .3):
@@ -134,14 +134,14 @@ def _grasp_snapshot(time_s, drift_m=0, degrees=0):
     return EvaluationSnapshot(stamp, ("objects.item", "robots.arm"), (("tcp-link", "robots.arm"),), poses, (), ())
 
 
-@pytest.mark.parametrize("drift_m,degrees,passed", [(.00999, 4.99, True), (.01001, 0, False), (0, 5.01, False)])
-def test_position_only_place_change_preserves_ten_mm_five_degree_grasp_stability(drift_m, degrees, passed):
+@pytest.mark.parametrize("drift_m,degrees,passed", [(.04999, 29.99, True), (.05001, 0, False), (0, 30.01, False)])
+def test_new_grasp_policy_requires_fifty_mm_thirty_degree_full_stability(drift_m, degrees, passed):
     source = dict(evaluation=dict(atomic_tasks=[dict(id="grasp", kind="grasp", object_entity_id="objects.item",
         robot_entity_id="robots.arm", gripper_owner_link="tcp")]))
     spec = compile_spec(source, sample_id="grasp-policy", duration_s=2)
     atom = spec["atoms"][0]
-    assert atom["grasp_rule"]["position_tolerance_m"] == .010
-    assert atom["grasp_rule"]["rotation_tolerance_rad"] == pytest.approx(math.radians(5))
+    assert atom["grasp_rule"]["position_tolerance_m"] == .050
+    assert atom["grasp_rule"]["rotation_tolerance_rad"] == pytest.approx(math.radians(30))
     assert atom["grasp_rule"]["stability_duration_s"] == .75
     catalog = SimpleNamespace(links=[SimpleNamespace(entity_id="robots.arm", authored_name="tcp", link_id="tcp-link")], articulations=())
     engine = AtomicEvaluator(spec, catalog)

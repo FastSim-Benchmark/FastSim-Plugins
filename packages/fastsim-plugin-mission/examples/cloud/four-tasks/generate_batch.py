@@ -267,7 +267,7 @@ def generate(args, *, client=None) -> Path:
                      ik_config_directory=str(args.ik_config_directory.expanduser().resolve()),
                      binding_profile="g2-official@1", ports=dict(native=args.native_port, sdk=args.sdk_port)),
                  oss=oss, scoring=dict(decomposition="semantic_tasks", grasp_overrides=dict(
-                     position_tolerance_m=.01, rotation_tolerance_rad=.08726646259971647,
+                     position_tolerance_m=.05, rotation_tolerance_rad=.5235987755982988,
                      stability_duration_s=.75)),
                  capture_hz=10, video_fps=10, export_video=True, wall_timeout_s=7200,
                  dashboard=dict(enabled=True, port=args.dashboard_port, export_image=True,

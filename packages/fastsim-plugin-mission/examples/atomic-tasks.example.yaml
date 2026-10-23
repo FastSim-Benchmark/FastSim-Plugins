@@ -9,15 +9,19 @@ evaluation:
       robot_entity_id: robots.arm
       gripper_owner_link: gripper_base
       grasp_rule:
-        position_tolerance_m: 0.01
-        rotation_tolerance_rad: 0.08726646259971647
+        position_tolerance_m: 0.05
+        rotation_tolerance_rad: 0.5235987755982988
         stability_duration_s: 0.75
     - id: place_parcel
       kind: place
+      # Current generic placement: 3D root position only; no release/hold gate.
+      position_only: true
+      placement_policy: root_distance_only/2
       label: Parcel place
       object_entity_id: objects.parcel
       robot_entity_id: robots.arm
       gripper_owner_link: gripper_base
+      # Authored gripper fields retain semantic pairing, not a success gate.
       release_joint: finger_slide
       release_position_m: 0.0
       goal_xyz_m: [0.5, 0.2, 0.8]
