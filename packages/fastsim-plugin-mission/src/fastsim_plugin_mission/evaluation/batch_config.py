@@ -13,6 +13,7 @@ from .artifacts import sha256
 from .atomic_spec import compile_spec
 from .camera_capture import camera_map
 from .dashboard_service import settings as dashboard_settings
+from .grasp_motion import DEFAULT_GRASP_POSITION_TOLERANCE_M, DEFAULT_GRASP_ROTATION_TOLERANCE_RAD
 
 
 def load_document(path):
@@ -69,6 +70,9 @@ def load_config(path):
         raise ValueError("Mission no longer prepares simulation assets; use FastSim project/data_service/asset_library")
     if cfg.get("asset_library") and not cfg.get("data_service"):
         cfg["asset_library"] = str((base / Path(cfg["asset_library"]).expanduser()).resolve())
+    from .rpl_runtime import prepare_rpl_runtime
+
+    prepare_rpl_runtime(cfg, base=base)
     if cfg.get("model_deployment"):
         connection = dict(cfg.get("oss", {}))
         if connection.get("credentials_file"):
@@ -89,7 +93,9 @@ def load_config(path):
     cfg["config_path"] = str(path)
     cfg["config_sha256"] = sha256(path)
     cfg["cameras"] = camera_map(cfg.get("cameras", {}))
-    cfg.setdefault("scoring", {}).setdefault("grasp_overrides", {}).setdefault("position_tolerance_m", 0.003)
+    grasp = cfg.setdefault("scoring", {}).setdefault("grasp_overrides", {})
+    grasp.setdefault("position_tolerance_m", DEFAULT_GRASP_POSITION_TOLERANCE_M)
+    grasp.setdefault("rotation_tolerance_rad", DEFAULT_GRASP_ROTATION_TOLERANCE_RAD)
     cfg["dashboard"] = dashboard_settings(cfg.get("dashboard"))
     episodes = cfg.get("episodes")
     if not isinstance(episodes, list) or not episodes:
@@ -141,11 +147,28 @@ def admit(episode, cfg):
         run = model_run(source_document, cfg, cache / "derived" / (sha256(source) + "-model.yaml"))
         refs["run_yaml"] = dict(uri=str(run), local=str(run), sha256=sha256(run), derived_from=refs["source_yaml"])
     run, project, native_binding = bind_source(run, cfg)
-    robots = {key: artifact("robot:" + key, value) for key, value in episode.get("robot_manifests", {}).items()}
-    robots, read_goal, robot_references = semantic_inputs(
-        source_document, project, robots, source_path=source,
-        asset_library=native_binding["asset_library"] if native_binding else cfg.get("asset_library"),
-    )
+    from .flip_box import source_identity
+    from .fruit import source_identity as fruit_identity
+
+    geometry_inputs = None
+    if source_identity(source_document, refs["source_yaml"]["uri"]) is not None:
+        # The named physical flip rule needs object poses, not expert gripper
+        # frames, solver inputs or action-library targets.
+        robots, read_goal, robot_references = {}, None, {}
+    elif fruit_identity(source_document, refs["source_yaml"]["uri"]) is not None:
+        from .fruit_geometry import compile_geometry_inputs
+
+        geometry_inputs = compile_geometry_inputs(
+            source_document, project=project, source_path=source,
+            asset_library=native_binding["asset_library"] if native_binding else cfg.get("asset_library"),
+        )
+        robots, read_goal, robot_references = {}, None, {}
+    else:
+        robots = {key: artifact("robot:" + key, value) for key, value in episode.get("robot_manifests", {}).items()}
+        robots, read_goal, robot_references = semantic_inputs(
+            source_document, project, robots, source_path=source,
+            asset_library=native_binding["asset_library"] if native_binding else cfg.get("asset_library"),
+        )
     refs.update({"robot:" + key: value for key, value in robot_references.items()})
     if episode.get("evaluation_yaml"):
         rules_path = artifact("evaluation_yaml", episode["evaluation_yaml"])
@@ -173,6 +196,8 @@ def admit(episode, cfg):
         robot_manifests=robots,
         grasp_overrides=cfg.get("scoring", {}).get("grasp_overrides"),
         read_goal=read_goal,
+        source_uri=refs["source_yaml"]["uri"],
+        geometry_inputs=geometry_inputs,
     )
     namespace = episode.get("atomic_namespace")
     if namespace:

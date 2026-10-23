@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from fastsim_plugin_mission.evaluation import dashboard, dashboard_capture
+from fastsim_plugin_mission.evaluation.completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
 
 
 def test_template_version_exposes_server_updates_without_caching_stale_metrics(tmp_path, monkeypatch):
@@ -70,6 +71,40 @@ def test_browser_formats_real_navigation_and_primitive_metrics_without_undefined
         assert "[1.00, 2.00, 3.00]" in text
 
 
+@pytest.mark.parametrize("any_box", [True, False])
+def test_browser_displays_flip_contribution_and_sum_policy(any_box):
+    pytest.importorskip("playwright.sync_api")
+    executable = shutil.which("google-chrome") or shutil.which("chromium")
+    if not executable:
+        pytest.skip("Optional dashboard browser is not installed")
+    template = Path(dashboard.__file__).with_name("web").joinpath("dashboard.html").read_text()
+    action = dict(
+        label="box_left · 翻转", kind="flip", status="failed", score=25, max_score=50,
+        score_contribution=True, success=False,
+        metrics=dict(angle_deg=91.3, stable_90_s=.8, stable_180_s=0, earned_score=25),
+        rule=dict(angle_tolerance_deg=10, hold_s=.75),
+    )
+    payload = dict(status=dict(
+        sample_id="flip", score_aggregation="sum", actions={"left": action}, final=True,
+        total_score=25, atomic_task_count=2, validity="valid", coverage=dict(scored=2, eligible=2),
+    ), images={}, source="authored source", spec="flip specification", artifact_prefix="./")
+    if any_box:
+        payload["status"]["success_policy"] = ANY_FLIP_SUCCESS
+    data = json.dumps(payload, ensure_ascii=False)
+    template = template.replace(
+        "<script>", '<script id="snapshot-data" type="application/json">' + data + '</script><script>', 1,
+    )
+    with dashboard_capture.renderer(dict(browser_executable=executable, browser_sandbox=False)) as page:
+        page.set_content(template)
+        page.wait_for_function("document.documentElement.dataset.dashboardReady==='true'")
+        text = page.locator("#actions").inner_text()
+        assert "25.00 / 50.00" in text and "91.30°" in text and "0.80 s" in text
+        assert "2个箱体贡献之和" in page.locator("#scorepolicy").inner_text()
+        rule = page.locator("#successpolicy").inner_text()
+        assert ("任意一箱180°" in rule and "50分也可成功" in rule) if any_box else "历史规则" in rule
+        assert "undefined" not in text
+
+
 def test_live_page_renders_navigation_decision_metrics_and_refreshes_template(tmp_path, monkeypatch):
     pytest.importorskip("playwright.sync_api")
     executable = shutil.which("google-chrome") or shutil.which("chromium")
@@ -118,3 +153,33 @@ def test_live_page_renders_navigation_decision_metrics_and_refreshes_template(tm
         server.shutdown()
         server.server_close()
         worker.join(2)
+
+
+def test_browser_displays_current_fruit_containment_metrics_and_revocable_scores():
+    pytest.importorskip("playwright.sync_api")
+    executable = shutil.which("google-chrome") or shutil.which("chromium")
+    if not executable:
+        pytest.skip("Optional dashboard browser is not installed")
+    template = Path(dashboard.__file__).with_name("web").joinpath("dashboard.html").read_text()
+    action = dict(
+        label="apple · 在盘中", kind="containment", status="completed", score=25, max_score=25,
+        score_contribution=True, current_state_scoring=True, completion_locked=False, success=True,
+        metrics=dict(inside=True, boundary_clearance_m=.024, support_gap_m=.002, stable_s=1),
+        rule=dict(boundary_margin_m=.002, support_gap_min_m=-.005, support_gap_max_m=.010, hold_s=.75),
+    )
+    payload = dict(status=dict(
+        sample_id="fruit", score_aggregation="sum", success_policy=FRUIT_CURRENT_SUCCESS,
+        actions={"apple": action}, final=True, total_score=25, atomic_task_count=4, max_score=100,
+        validity="valid", coverage=dict(scored=4, eligible=4),
+    ), images={}, source="authored source", spec="fruit specification", artifact_prefix="./")
+    template = template.replace("<script>", '<script id="snapshot-data" type="application/json">'
+                                + json.dumps(payload, ensure_ascii=False) + '</script><script>', 1)
+    with dashboard_capture.renderer(dict(browser_executable=executable, browser_sandbox=False)) as page:
+        page.set_content(template)
+        page.wait_for_function("document.documentElement.dataset.dashboardReady==='true'")
+        text = page.locator("#actions").inner_text()
+        assert "25.00 / 25.00" in text and "24.00 mm / ≥2 mm" in text and "2.00 mm / [-5, 10] mm" in text
+        assert "undefined" not in text
+        assert "四个水果当前在盘贡献" in page.locator("#scorepolicy").inner_text()
+        assert "出盘立即撤销" in page.locator("#successpolicy").inner_text()
+        assert "不锁存曾经到达" in page.locator("#completionpolicy").inner_text()

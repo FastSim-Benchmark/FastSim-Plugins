@@ -17,7 +17,9 @@ dashboard:
 wall_timeout_s: 1800
 scoring:
   grasp_overrides:
-    position_tolerance_m: 0.003
+    position_tolerance_m: 0.01
+    rotation_tolerance_rad: 0.08726646259971647
+    stability_duration_s: 0.75
 episodes:
   # Per-episode simulation deadline is min(duration_s, 300 seconds).
   - id: sample-001

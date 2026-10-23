@@ -1,0 +1,22 @@
+{
+  "schema": "fastsim-official-camera-component-sources/1",
+  "files": [
+    {
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-head-rgb-1.0.0.yaml",
+      "sha256": "37fbd469ac2528fcdc28308642a0fad8f7510344fb2b73330e9aa502889508e6",
+      "bytes": 1443
+    },
+    {
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-left-hand-rgb-1.0.0.yaml",
+      "sha256": "d477dd07b8cbd28960826c36b264db62c42f389003f14c436b0e64a2ea4ff776",
+      "bytes": 1503
+    },
+    {
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-right-hand-rgb-1.0.0.yaml",
+      "sha256": "a086b3103d40cb4183b87e9c4ef538ea57f5cda17c4902f919f2e28b98860f59",
+      "bytes": 1501
+    }
+  ],
+  "owner": "Cloud FastSim asset library registration, never Mission asset preparation",
+  "qiaoning_current_component_index_contains_sensors": false
+}

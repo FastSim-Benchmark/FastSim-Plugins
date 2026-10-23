@@ -1,0 +1,78 @@
+{
+  "schema": "fastsim-four-task-model-examples/1",
+  "relative_model_reference_base": "rpl_runtime.repository_root",
+  "model_service_ownership": "Mission starts/stops actual native service and fastsim-model serve; real fastsim run executes simulation",
+  "models": {
+    "cosmetics": {
+      "entry": "models/cosmetics-025000.rpl.yaml",
+      "entry_sha256": "3311afb35f153b45293f7c6e47129ba5888e14e810ac614ab3453ddfa9e30fcb",
+      "instruction": "Organize the cosmetics.",
+      "instruction_evidence": {
+        "uri": "s3://jdcloud-embody-data/users/qiaoning/pi05-station-training/20261022-cosmetics-hybrid-multinode/code-v1.tar.gz",
+        "archive_sha256": "7a4ec8be663685af39037c0b54cd9111e77153f4adb00bf4df4c87fba40b9c17",
+        "archive_member": "deploy/prepare_stationary_hybrid.sh",
+        "member_sha256": "c67cd34a3acff82dfd545b2bc70a54b18007bb40ed4e651a7138c3dbd403d7b4",
+        "instruction_line": 35
+      },
+      "checkpoint_uri": "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/checkpoints/025000/",
+      "checkpoint_authority": "deployment_content_receipt",
+      "source_yaml_prefix": "s3://jdcloud-embody-data/assets/benchmark-assets/data/run_configs/production/qiaoning-station-native/20261001/cosmetics/",
+      "source_selection": "always explicit CLI --source-list or --source-prefix; no automatic source default",
+      "inference_sha256": "377440deb8a935cbec28e13c38a5b84d9fa2ffdaf9265be48e4e451b0aabdf68",
+      "execution_policy": "Original published measured-reference candidate; rc_v3, measured, hold_left=true, simple-ik-frozen-32. No deployment behavior overrides.",
+      "inference_uri": "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/inference-measured-reference-candidate.yaml",
+      "content_receipt_sha256": "961c08848d1fa11c17a66b0175491364e9c9bc978b49ed11d4551717b2a9e42a",
+      "original_execution_content_receipt_sha256": "f367c777189693c2172a1d15158b392c29995be2e524242ce750f27dafedff25"
+    },
+    "fruit": {
+      "entry": "models/fruit-025000.rpl.yaml",
+      "entry_sha256": "2830cae03beeb5ebc6a35b9e073dc5a924c0301640b286280c1b11f80da138bd",
+      "instruction": "Pick up the fruits and place them on the plate.",
+      "instruction_evidence": {
+        "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/fruit-refresh-20261022-desired-pi05-100k-3node-b96-aug/030000/dataset-meta.tar",
+        "archive_member": "meta/tasks.jsonl",
+        "member_sha256": "30d78c74f788559fe484965d36f1206c501601609df3db544abbc60596a9a1b5",
+        "authority": "member SHA matches selected checkpoint dataset-meta/READY.json"
+      },
+      "checkpoint_uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/fruit-refresh-20261022-desired-pi05-100k-3node-b96-aug/025000/",
+      "checkpoint_authority": "official_export_manifest",
+      "export_manifest_sha256": "a9c0a9bc9fe156103be8544687f4cda3843be0b2bf4946ddd01c33f84a219201",
+      "inference_sha256": "b544caf050d964f83ffaa02d831d4498093970eb946c8c31e1d56cd2eeb94037",
+      "source_yaml_prefix": "s3://jdcloud-embody-data/users/wangchenshuo/scenes/fruit-refresh-20261021/production/",
+      "source_selection": "Approved production prefix metadata; CLI still requires explicit --source-list or --source-prefix and never selects an implicit default."
+    },
+    "flip_box": {
+      "entry": "models/flip-box-060000.rpl.yaml",
+      "entry_sha256": "641f51d5abff164adb68ea421804060ca0d79e73b828d08361e8ab9b956552dc",
+      "instruction": "Flip the box.",
+      "instruction_evidence": {
+        "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/flipbox-refresh-20261021-desired-pi05-100k-3node-b96/030000/dataset-meta.tar",
+        "archive_member": "meta/tasks.jsonl",
+        "member_sha256": "fa5083d8c3b698e80a6f04fb219e9982c414a5928a9a75c1f13bc0c225bcb024",
+        "authority": "member SHA matches selected checkpoint dataset-meta/READY.json"
+      },
+      "checkpoint_uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/flipbox-refresh-20261021-desired-pi05-100k-3node-b96/060000/",
+      "checkpoint_authority": "official_export_manifest",
+      "export_manifest_sha256": "5bcd880db6ed083903792d1e98f11b824229493e830e6b78c5bd8c648702217d",
+      "inference_sha256": "e0640aaeb197e7635d44181b303f333822c4fd92d73815655350ffcab468b19c",
+      "source_yaml_prefix": "s3://jdcloud-embody-data/users/wangchenshuo/scenes/flipbox-refresh-20261021/production/",
+      "source_selection": "Approved production prefix metadata; CLI still requires explicit --source-list or --source-prefix and never selects an implicit default."
+    },
+    "move_box": {
+      "entry": "models/move-box-050000.rpl.yaml",
+      "entry_sha256": "8680853c06903a211d4148759febc5082042184de1b95b3a8080bb0592819863",
+      "instruction": "Move the two cardboard boxes onto the upper shelf.",
+      "instruction_evidence": {
+        "uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/movebox-20261022-desired-static-pi05-100k-3node-b96/050000/scene-config.yaml",
+        "sha256": "5997e14222ce117785c8b6817800cf56bfe5220eb357e6120a371f94995709eb",
+        "field": "prompt"
+      },
+      "checkpoint_uri": "s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/movebox-20261022-desired-static-pi05-100k-3node-b96/050000/",
+      "checkpoint_authority": "official_export_manifest",
+      "export_manifest_sha256": "a6ccd6ad171aa0dd5e26f5e3dcff315ec9426651abb2356c4a2a5c3f377f4d16",
+      "inference_sha256": "309597bee03a8f6c50ec2a276733ad86bcf48a8f9dca444969587449677cd067",
+      "source_yaml_prefix": "s3://jdcloud-embody-data/assets/benchmark-assets/data/run_configs/production/qiaoning-station-native/20261001/move_box/",
+      "source_selection": "Approved production prefix metadata; CLI still requires explicit --source-list or --source-prefix and never selects an implicit default."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 schema: fastsim-registry-index/1
 components:
   plugin://fastsim/mission:
-    stable: 0.1.29
+    stable: 0.1.31
     releases:
       0.1.2:
         manifest: mission-0.1.2.yaml
@@ -85,10 +85,16 @@ components:
         manifest: mission-0.1.28.yaml
         sha256: 4bb5e4b7b079deb1103636bd8bf6eec1a81afa9d19afa3cd2f4b363b3d26eecf
       0.1.29:
-        manifest: mission.yaml
+        manifest: mission-0.1.29.yaml
         sha256: e8a3396eb8f6b919d3889cba229a6fea0dee8408be8eb6dd4461e19a06607f2a
+      0.1.30:
+        manifest: mission-0.1.30.yaml
+        sha256: b677df3bc112c676816a41be603521f4162cef336d69908615f4ade3884dda7d
+      0.1.31:
+        manifest: mission.yaml
+        sha256: d56b1ad2024cf0433b72689b29e9b8b63a77ab0cc2de77e9048039c859534c13
   plugin://fastsim/mission-evaluation:
-    stable: 0.1.29
+    stable: 0.1.31
     releases:
       0.1.17:
         manifest: mission-evaluation-0.1.17.yaml
@@ -127,10 +133,16 @@ components:
         manifest: mission-evaluation-0.1.28.yaml
         sha256: 091434eba05c14a2f495b4a0c2aa122dd7d6bd979893ea9cd52877240c181528
       0.1.29:
-        manifest: mission-evaluation.yaml
+        manifest: mission-evaluation-0.1.29.yaml
         sha256: 57a940d2f7de44b671b1bafe8e3f1fb51a30d8ac9c4dbae7ba69986819ecb1eb
+      0.1.30:
+        manifest: mission-evaluation-0.1.30.yaml
+        sha256: 34d975675f85f60c83675b1cef9db83a6c59cd32621a629a3e75b31fe624a91b
+      0.1.31:
+        manifest: mission-evaluation.yaml
+        sha256: acee8f051927c14ceb8cdc8faf97547f28bf650e3dd295d3301b67a7c65255e0
   model-adapter://fastsim/configured-sdk:
-    stable: 0.1.2
+    stable: 0.1.4
     releases:
       0.1.0:
         manifest: ../evaluation/catalog/configured-sdk-0.1.0.yaml
@@ -139,5 +151,11 @@ components:
         manifest: ../evaluation/catalog/configured-sdk-0.1.1.yaml
         sha256: 72585d13ac00f5ccdb6f5fbe8ffc4af7901fddfe1ee4a0324c53d599d5d85dbc
       0.1.2:
-        manifest: ../evaluation/catalog/configured-sdk.yaml
+        manifest: ../evaluation/catalog/configured-sdk-0.1.2.yaml
         sha256: 50d7cf4dbf9aad7ec9206b34468439511e10e211951f13892668b58339f369a3
+      0.1.3:
+        manifest: ../evaluation/catalog/configured-sdk-0.1.3.yaml
+        sha256: 4f96e2661e107974fb0812ddf81ddc0a9987fa56863861b6101c230295d1363d
+      0.1.4:
+        manifest: ../evaluation/catalog/configured-sdk.yaml
+        sha256: a88f85199f85ba14afb3dcfb1699dc6d237e06fe81d30548ab59c2d5f913c365

@@ -1,0 +1,32 @@
+schema: rpl-infer/1
+name: movebox-static-20261023-desired-50000
+description: Real model inference from caller-selected production Run YAML; original
+  step 050000 action parameters, frozen32 IK and seed42.
+policy:
+  model: pi05
+  checkpoint: s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/movebox-20261022-desired-static-pi05-100k-3node-b96/050000/
+execution:
+  hold_left: false
+  hold_base_motion: true
+  arm_integral_enabled: false
+  execution_preset: simple-ik-frozen-32
+  latch_left_state: none
+  arm_deadband_mm: 0.3
+  arm_deadband_deg: 0.1
+  rendering_visibility_policy: camera-primary-ray-partition-post2
+defaults:
+  gt_state: reference-placeholder.npy
+  gt_times: reference-placeholder-times.npy
+  normalization_dataset_repo_id: local/movebox-20261022-desired-static-mode
+  evaluation_scope: production YAML initial state; no replay or reference state input
+  inference_config: s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/movebox-20261022-desired-static-pi05-100k-3node-b96/050000/inference.yaml
+  inference_config_sha256: 309597bee03a8f6c50ec2a276733ad86bcf48a8f9dca444969587449677cd067
+cases:
+- name: layout000-appearance00-full-seed42
+  label: Published model case metadata; evaluation source YAML supplied separately
+  sample: move_box-layout_000-appearance_00
+  frames: 1105
+  seed: 42
+  sim_timeout: 7200
+revision: movebox-static-20261023-50000-recorded-layout000-appearance00-frozen32-seed42-v1
+runtime: local

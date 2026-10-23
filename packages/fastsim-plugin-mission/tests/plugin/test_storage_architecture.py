@@ -44,6 +44,9 @@ def test_fastsim_sdk_imports_are_confined_to_adapter_package() -> None:
         package_root / "evaluation" / "cli_runner.py",
         package_root / "evaluation" / "native_binding.py",
         package_root / "evaluation" / "atomic_observer.py",
+        # Resolve declared collision geometry through Core's read-only project
+        # context before evaluating poses; this module never starts a scene.
+        package_root / "evaluation" / "fruit_geometry.py",
     }
     paths = tuple(package_root.rglob("*.py"))
     for path in paths:

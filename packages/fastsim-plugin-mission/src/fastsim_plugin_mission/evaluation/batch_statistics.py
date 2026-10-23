@@ -2,6 +2,7 @@
 
 import math
 
+from .completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
 from .time_budget import MAX_SIM_DURATION_S
 
 
@@ -26,8 +27,13 @@ def aggregate(samples, specs, records):
             key = atom["id"]
             if key in registry and registry[key]["kind"] != atom["kind"]:
                 raise ValueError("Atomic id changes semantic type across samples: " + key)
+            if key in registry and registry[key]["max_score"] != atom.get("max_score", 100):
+                raise ValueError("Atomic score scale changes across samples: " + key)
             if key not in registry:
-                registry[key] = dict(id=key, label=atom["label"], kind=atom["kind"], eligible_samples=[])
+                registry[key] = dict(
+                    id=key, label=atom["label"], kind=atom["kind"], max_score=atom.get("max_score", 100),
+                    eligible_samples=[],
+                )
             registry[key]["eligible_samples"].append(sample_id)
 
     def valid_result(score, success, validity):
@@ -42,7 +48,8 @@ def aggregate(samples, specs, records):
     atom_stats = {}
     for key, item in registry.items():
         attempted = [by_id[s]["actions"][key] for s in item["eligible_samples"] if s in by_id]
-        valid = [a for a in attempted if valid_result(a["score"], a.get("success"), a["validity"])]
+        valid = [a for a in attempted if valid_result(a["score"], a.get("success"), a["validity"])
+                 and a["score"] <= item["max_score"]]
         n = len(valid)
         total = len(item["eligible_samples"])
         successes = sum(a["success"] for a in valid)
@@ -65,6 +72,11 @@ def aggregate(samples, specs, records):
     n = len(valid)
     planned = len(samples)
     successes = sum(r["success"] for r in valid)
+    aggregations = {key: spec.get("aggregation", {}).get("score", "mean") for key, spec in specs.items()}
+    success_policies = {
+        key: spec.get("aggregation", {}).get("success", "all_atoms_pass") for key, spec in specs.items()
+    }
+    modes = set(aggregations.values())
     return dict(
         schema="atomic-task-batch/1",
         planned_count=planned,
@@ -82,13 +94,31 @@ def aggregate(samples, specs, records):
         final=n == planned,
         execution_complete=len(records) == planned,
         atomic_task_count_by_sample={k: len(s["atoms"]) for k, s in specs.items()},
+        score_aggregation_by_sample=aggregations,
+        max_score_by_sample={key: spec.get("aggregation", {}).get("max_score", 100) for key, spec in specs.items()},
+        success_policy_by_sample=success_policies,
         atomic_tasks=atom_stats,
         episodes=list(records),
         policy=dict(
             atomic_score="individual physical rule",
             atomic_success="individual pass predicate",
-            episode_score="arithmetic mean of all atoms declared for that episode",
-            episode_success="all declared atoms pass within simulation deadline and no controller failure",
+            episode_score=(
+                "sum of four current fruit-containment contributions, each maximum 25; episode maximum 100"
+                if set(success_policies.values()) == {FRUIT_CURRENT_SUCCESS} else
+                "sum of source box flip contributions; each box maximum 50; "
+                "episode maximum is source box count times 50"
+                if modes == {"sum"} else "arithmetic mean of all atoms declared for that episode"
+                if modes == {"mean"} else "per-episode aggregation declared in score_aggregation_by_sample"
+            ),
+            episode_success=(
+                "all four fruits currently satisfy stable plate containment; scores are revoked when a fruit leaves"
+                if set(success_policies.values()) == {FRUIT_CURRENT_SUCCESS} else
+                "any one box reaches stable 180 degrees within simulation deadline and no controller failure"
+                if set(success_policies.values()) == {ANY_FLIP_SUCCESS}
+                else "per-episode declared success policy; historical specifications default to all atoms"
+                if {ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS}.intersection(success_policies.values())
+                else "all declared atoms pass within simulation deadline and no controller failure"
+            ),
             max_sim_duration_s=MAX_SIM_DURATION_S,
             live_denominator="valid completed results; each atom reports its own denominator",
             unknown="preserved; never fabricated as zero",

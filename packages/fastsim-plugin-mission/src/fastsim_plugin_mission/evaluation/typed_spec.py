@@ -15,6 +15,14 @@ from .atomic_spec import compile_spec, graph, reject_multi_pose_lowering
 def compile_typed(
     source, *, sample_id, duration_s, robot_manifests, read_goal=None, extra_atoms=(), grasp_overrides=None
 ):
+    if source.get("schema") == "fastsim/2":
+        from .unified_spec import compile_unified
+
+        return compile_unified(
+            source, sample_id=sample_id, duration_s=duration_s, robot_manifests=robot_manifests,
+            read_goal=read_goal, read_resource=getattr(read_goal, "read_resource", None),
+            extra_atoms=extra_atoms, grasp_overrides=grasp_overrides,
+        )
     raw = copy.deepcopy(source)
     task = raw["scenario"]["behavior"]["task"]
     nodes, forward, _ = graph(task)

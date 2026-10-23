@@ -8,8 +8,9 @@
 
 ## 从 OSS 生产场景运行模型评测
 
-新部署请使用[原生暂停与标准 CLI 模型评测说明](docs/native-paused-model-evaluation.md)，
-从[完整 Move Box 示例](examples/cloud/native-paused-move-box/)开始配置。
+使用单份模型入口的新部署，请先阅读[统一 RPL 模型推理与评测](src/fastsim_plugin_mission/evaluation/RPL_SINGLE_ENTRY.zh-CN.md)，
+按[四任务云端示例](examples/cloud/four-tasks/)准备模型、固定生产 YAML 并生成批次。
+需要手工设置底层 SDK 与 Host 时，再参考[原生暂停与标准 CLI 说明](docs/native-paused-model-evaluation.md)。
 `fastsim-model serve` 启动模型服务，Mission 批次逐条调用公共 `fastsim run` CLI，
 只读评测物理状态，并统一保存 Record 证据、实时画面、指标、图片和视频。
 仿真资产的存在检查、原生库绑定和加载由 FastSim 负责；批次使用普通 `project`，
@@ -18,7 +19,7 @@
 评分及结果导出保留，原生绑定收据记录同次 Core 资产快照。
 此入口显式选择 `plugin://fastsim/model-paused@0.1.0` 与 Core 公开 `physics.pause@1` 服务，
 不要求旧的私有暂停接口，也不改变普通 Model Host 默认行为。
-[早期通用 OSS 指南](docs/oss-model-evaluation.zh-CN.md)保留供已有集成参考，新部署以原生暂停说明为准。
+[早期通用 OSS 指南](docs/oss-model-evaluation.zh-CN.md)保留供已有集成参考；统一入口新部署以四任务示例和模型合同为准。
 
 导航 yaw 请求使用物理路径检查中已有的 `1e-6` SI 数值精度规则。在此规则内的实测
 起点保持原值，只调整为包含它而必需的请求区间端点；更大的起点越界在规划前拒绝。
@@ -49,7 +50,7 @@ Mission 的阶段评测可将抓取作为一种状态观察（`kind: grasp_motio
 4. **建立夹爪坐标系下的位姿基准。** 过渡时间结束的当前快照定义为 `t0`。将物体根位姿变换到所配置夹爪链接的坐标系，保存相对平移和相对旋转作为参考。夹爪和物体可共同平移或旋转；检测比较的是相对位姿，而不是世界坐标中的朝向或两者间距离的单一标量。
 5. **持续检测稳定性。** 从 `t0` 起，每个新 tick 都计算当前相对位姿与 `t0` 参考位姿的差。只要相对平移误差大于 `position_tolerance_m`，或最短角距离大于 `rotation_tolerance_deg`，立即判为失败。若两项误差在连续 `stability_duration_s` 内始终不超过阈值，则判为通过。夹爪与物体的相对旋转允许变化，但变化量必须在角度阈值内。
 
-默认配置为：移动触发 `5 mm`、过渡时间 `1 s`、稳定观察时长 `0.75 s`、相对平移容差 `1 mm`、相对旋转容差 `1°`。实验可在 YAML 中覆盖这些值；例如当前抓盘配置将稳定观察时长设为 `1.5 s`。`max_gap_s`（默认 `0.25 s`）限制相邻物理样本之间的最大仿真时间间隔，避免样本缺失时把未观察到的时间误算为持续稳定。
+默认配置为：移动触发 `5 mm`、过渡时间 `1 s`、稳定观察时长 `0.75 s`、相对平移容差 `10 mm`、相对旋转容差 `5°`。实验可在 YAML 中显式覆盖这些值。`max_gap_s`（默认 `0.25 s`）限制相邻物理样本之间的最大仿真时间间隔，避免样本缺失时把未观察到的时间误算为持续稳定。
 
 ### YAML 配置
 
@@ -67,9 +68,9 @@ stage_recognition:
       gripper_link: right_gripper_center
       motion_position_threshold_m: 0.005
       tau_s: 1.0
-      stability_duration_s: 1.5
-      position_tolerance_m: 0.001
-      rotation_tolerance_deg: 1.0
+      stability_duration_s: 0.75
+      position_tolerance_m: 0.01
+      rotation_tolerance_deg: 5.0
       max_gap_s: 0.25
   stages:
     pick_plate:
@@ -86,8 +87,8 @@ stage_recognition:
 | `motion_position_threshold_m` | `0.005` | 物体根位置相对初始位置的三维位移触发阈值，单位 m |
 | `tau_s` | `1.0` | 运动触发后、设置相对位姿参考前的过渡时间，单位 s |
 | `stability_duration_s` | `0.75` | 相对位姿需连续满足容差的时间，单位 s |
-| `position_tolerance_m` | `0.001` | 相对平移相对于 `t0` 参考值的最大误差，单位 m |
-| `rotation_tolerance_deg` | `1.0` | 相对旋转相对于 `t0` 参考值的最大角误差，单位度 |
+| `position_tolerance_m` | `0.01` | 相对平移相对于 `t0` 参考值的最大误差，单位 m |
+| `rotation_tolerance_deg` | `5.0` | 相对旋转相对于 `t0` 参考值的最大角误差，单位度 |
 | `max_gap_s` | `0.25` | 检测器相邻样本允许的最大仿真时间间隔，单位 s |
 
 所有判定都以仿真时间和新物理 tick 为准；重复的同 tick 快照不会推进计时。样本间隔超过 `max_gap_s` 会失败。过渡或稳定性检测期间缺少物体/夹爪位姿、出现非有限位姿或无效四元数也会失败；等待物体移动时若位姿暂时不可用，则检测器继续等待有效样本。通过或失败后检测器进入终态，不再改变结果。

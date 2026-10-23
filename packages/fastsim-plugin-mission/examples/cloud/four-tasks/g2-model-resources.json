@@ -1,0 +1,29 @@
+{
+  "schema": "fastsim-asset-manifest/1",
+  "files": [
+    {
+      "path": "robots/G2/g2_crsb_op3_e/assets/urdf/g2_crsB_op3_e.urdf",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/robots/G2/g2_crsb_op3_e/assets/urdf/g2_crsB_op3_e.urdf",
+      "sha256": "9a34473e0349e6cbab611b25c9b7983a8510b526060f7c451268ef9d1b93f855",
+      "bytes": 71358
+    },
+    {
+      "path": "robots/G2/g2_crsb_op3_e/configs/robot.yaml",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/robots/G2/g2_crsb_op3_e/configs/robot.yaml",
+      "sha256": "a7966eb6da0ce298bd045803c54fe6d4efe827f6bc702bc5c45f437a81442a01",
+      "bytes": 3587
+    },
+    {
+      "path": "robots/G2/g2_crsb_op3_e/configs/profiles.yaml",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/robots/G2/g2_crsb_op3_e/configs/profiles.yaml",
+      "sha256": "239bf85de220725e452adda5e9cbb55c7ff8a00749638204c60a111c473bf9b3",
+      "bytes": 7326
+    },
+    {
+      "path": "robots/G2/g2_crsb_op3_e/configs/solvers/curobo.yaml",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/robots/G2/g2_crsb_op3_e/configs/solvers/curobo.yaml",
+      "sha256": "307ebf55910d9842f31e40b06b099a8c10e1de2005b5a42e3dc3ffab25715271",
+      "bytes": 24094
+    }
+  ]
+}

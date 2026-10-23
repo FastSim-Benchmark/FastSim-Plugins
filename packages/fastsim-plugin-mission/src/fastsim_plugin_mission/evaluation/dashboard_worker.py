@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import uuid
@@ -31,7 +32,15 @@ def _stop_owned_tree(process):
 def wait_for_render(command, target, receipt, log, *, timeout_s=75):
     """Accept only this job's verified output, even if browser close stalls."""
     with Path(log).open('wb') as stream:
-        process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        # Isaac/CUDA launchers may preload a private libstdc++. Chromium and
+        # Playwright's Node driver must use their normal loader environment;
+        # inheriting simulator libraries can crash Chrome before page creation.
+        # This changes only the short-lived renderer, never model/physics jobs.
+        environment = dict(os.environ)
+        for name in ('LD_PRELOAD', 'LD_LIBRARY_PATH'):
+            environment.pop(name, None)
+        process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
+                                   start_new_session=True, env=environment)
         timed_out = False
         try:
             process.wait(timeout=timeout_s)
@@ -45,7 +54,8 @@ def wait_for_render(command, target, receipt, log, *, timeout_s=75):
     data = target.read_bytes()
     if not data.startswith(b'\x89PNG\r\n\x1a\n'):
         raise RuntimeError('Dashboard browser output is not a PNG')
-    return data, dict(record, cleanup_timed_out=timed_out, worker_return_code=process.returncode, log=str(log))
+    return data, dict(record, cleanup_timed_out=timed_out, worker_return_code=process.returncode, log=str(log),
+                     renderer_dynamic_library_environment_isolated=True)
 
 
 def render_png(html, config):

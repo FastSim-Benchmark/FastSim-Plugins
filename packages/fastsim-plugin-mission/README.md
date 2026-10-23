@@ -10,8 +10,10 @@ then recapture and replan after intermediate completion. Existing motions retain
 
 ## Evaluate production scenes from OSS
 
-Start with the [native-paused CLI evaluation guide](docs/native-paused-model-evaluation.md)
-and the [complete Move Box example](examples/cloud/native-paused-move-box/).
+Start with the [unified RPL model entry guide](src/fastsim_plugin_mission/evaluation/RPL_SINGLE_ENTRY.zh-CN.md)
+and the [portable four-task examples](examples/cloud/four-tasks/). Mission reads one model entry and
+manages the inference services. The [native-paused CLI guide](docs/native-paused-model-evaluation.md)
+remains available for integrations that configure the lower-level SDK and Host manually.
 Models are served through `fastsim-model serve`; Mission batches launch the public
 `fastsim run` CLI, collect read-only physical scores and retain Record evidence,
 live camera views, statistics, images and videos in one results directory.
@@ -23,7 +25,7 @@ staging, scoring and result export; native binding receipts identify the exact C
 This opt-in path selects `plugin://fastsim/model-paused@0.1.0` with Core's public
 `physics.pause@1` service. It does not require the legacy private physics-hold build
 or change the ordinary Model Host defaults. The [earlier generic OSS guide](docs/oss-model-evaluation.zh-CN.md)
-remains available for existing integrations; use the native-paused guide for new deployments.
+remains available for existing integrations; use the unified entry and four-task examples for new deployments.
 
 ## Evaluate generated Action YAMLs
 

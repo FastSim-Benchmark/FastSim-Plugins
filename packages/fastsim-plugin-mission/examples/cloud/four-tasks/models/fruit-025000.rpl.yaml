@@ -1,0 +1,29 @@
+schema: rpl-infer/1
+name: fruit-025000-mission
+policy:
+  model: pi05
+  checkpoint: s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/fruit-refresh-20261022-desired-pi05-100k-3node-b96-aug/025000/
+execution:
+  hold_left: false
+  hold_base_motion: true
+  arm_integral_enabled: false
+  execution_preset: simple-ik-frozen-32
+  latch_left_state: none
+  arm_deadband_mm: 0.3
+  arm_deadband_deg: 0.1
+  rendering_visibility_policy: camera-primary-ray-partition-post2
+defaults:
+  gt_state: reference-placeholder.npy
+  gt_times: reference-placeholder-times.npy
+  inference_config: s3://jdcloud-embody-data/users/wangchenshuo/checkpoints/fruit-refresh-20261022-desired-pi05-100k-3node-b96-aug/025000/inference.yaml
+  inference_config_sha256: b544caf050d964f83ffaa02d831d4498093970eb946c8c31e1d56cd2eeb94037
+  normalization_dataset_repo_id: local/fruit-refresh-20261022-desired-mode
+  evaluation_scope: production-config-start; no recorded GT comparison; Mission never
+    reads GT or reference frames
+cases:
+- name: production-config-start-seed42
+  label: fruit production configuration initial state
+  sample: fruit-layout_000-appearance_00
+  frames: 9000
+  seed: 42
+runtime: local

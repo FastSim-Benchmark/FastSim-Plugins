@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from fastsim_plugin_mission.evaluation.action_graph import PLACE_TIERS_M, ActionGraphTracker
+from fastsim_plugin_mission.evaluation.action_graph import ActionGraphTracker
 from fastsim_plugin_mission.evaluation.config import EvaluationProgram
 from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig
 
@@ -23,10 +23,11 @@ SUPPORTED = {"grasp", "place", "metrics", "button", "navigation"}
 def defaults():
     p = inspect.signature(ActionGraphTracker).parameters
     return dict(
-        position_tolerance_m=p["position_tolerance_m"].default,
+        position_tolerance_m=0.10,
+        position_only=True,
         angle_tolerance_rad=p["angle_tolerance_rad"].default,
         release_tolerance_m=p["joint_tolerance"].default,
-        place_tiers_m=[list(x) for x in PLACE_TIERS_M],
+        place_tiers_m=[[0.05, 100], [0.08, 80], [0.10, 60]],
         stable_release_hold_s=0.1,
     )
 
@@ -334,6 +335,8 @@ def parse_document(raw, robot_manifests):
         if atom["kind"] == "place":
             for k, v in rules.items():
                 atom.setdefault(k, copy.deepcopy(v))
+            if type(atom["position_only"]) is not bool:
+                raise ValueError("Placement position_only must be a boolean")
             for field in ("goal_xyz_m", "goal_quat_xyzw", "release_joint", "release_position_m"):
                 if field not in atom:
                     raise ValueError("Placement missing " + field)
@@ -350,13 +353,29 @@ def parse_document(raw, robot_manifests):
     )
 
 
-def compile_spec(source, *, sample_id, duration_s, robot_manifests=None, grasp_overrides=None, read_goal=None):
+def compile_spec(
+    source, *, sample_id, duration_s, robot_manifests=None, grasp_overrides=None, read_goal=None,
+    source_uri=None, read_resource=None, geometry_inputs=None,
+):
     """Compile staged YAML or a mapping; the caller owns URI access and integrity checks."""
     if not isinstance(sample_id, str) or not sample_id:
         raise ValueError("sample_id must be nonempty")
     if type(duration_s) not in (int, float) or not math.isfinite(duration_s) or duration_s <= 0:
         raise ValueError("duration_s must be positive")
     raw = yaml.safe_load(Path(source).read_text()) if isinstance(source, (str, Path)) else source
+    from .flip_box import compile_flip_spec, source_identity
+
+    origin = source_uri if source_uri is not None else source if isinstance(source, (str, Path)) else None
+    identity = source_identity(raw, origin)
+    if identity is not None:
+        return compile_flip_spec(raw, sample_id=sample_id, duration_s=duration_s, identity=identity)
+    from .fruit import compile_fruit_spec
+    from .fruit import source_identity as fruit_identity
+
+    identity = fruit_identity(raw, origin)
+    if identity is not None:
+        return compile_fruit_spec(raw, sample_id=sample_id, duration_s=duration_s,
+                                  identity=identity, geometry_inputs=geometry_inputs)
     robots = {
         k: yaml.safe_load(Path(v).read_text()) if isinstance(v, (str, Path)) else v
         for k, v in (robot_manifests or {}).items()
@@ -365,6 +384,14 @@ def compile_spec(source, *, sample_id, duration_s, robot_manifests=None, grasp_o
 
     evaluation = semantic_settings(raw)
     nodes = raw.get("scenario", {}).get("behavior", {}).get("task", {})
+    if "atomic_tasks" not in evaluation and raw.get("schema") == "fastsim/2":
+        from .unified_spec import compile_unified
+
+        return compile_unified(
+            raw, sample_id=sample_id, duration_s=duration_s, robot_manifests=robots,
+            read_goal=read_goal, read_resource=read_resource or getattr(read_goal, "read_resource", None),
+            extra_atoms=evaluation.get("semantic_tasks", []), grasp_overrides=grasp_overrides,
+        )
     typed = any(
         isinstance(n, dict) and n.get("kind") == "action" and n.get("action", {}).get("type") in {"pick", "navigate"}
         for n in nodes.values()

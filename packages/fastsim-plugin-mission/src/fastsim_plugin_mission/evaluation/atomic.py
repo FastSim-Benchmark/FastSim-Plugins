@@ -8,6 +8,7 @@ from fastsim_plugin_mission.evaluation.engine import evaluate_all
 from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig, GraspMotionDetector
 from fastsim_plugin_mission.evaluation.stages import StageTracker
 
+from .completion_policy import any_flip_success, current_fruit_scoring, physical_completion
 from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
 
 
@@ -21,26 +22,58 @@ class AtomicEvaluator:
         self.events = []
         self.states = {}
         self.gripper_attempts = {}
+        self.score_aggregation = spec.get("aggregation", {}).get("score", "mean")
+        self.current_state_scoring = current_fruit_scoring(spec)
+        if self.score_aggregation not in {"mean", "sum"}:
+            raise ValueError("Unsupported atomic score aggregation")
+        flip_contract = (len(spec["atoms"]) in {1, 2}
+                         and all(a.get("kind") == "flip" and a.get("max_score") == 50 for a in spec["atoms"])
+                         and spec.get("aggregation", {}).get("max_score") == 50 * len(spec["atoms"]))
+        fruit_contract = (self.current_state_scoring and len(spec["atoms"]) == 4
+                          and all(a.get("kind") == "containment" and a.get("max_score") == 25 for a in spec["atoms"])
+                          and spec.get("aggregation", {}).get("max_score") == 100)
+        if self.score_aggregation == "sum" and not (flip_contract or fruit_contract):
+            raise ValueError("Sum aggregation requires declared box-flip or four-fruit containment contributions")
+        if any_flip_success(spec) and (self.score_aggregation != "sum" or not flip_contract):
+            raise ValueError("Any-box completion requires source-bound box flip sum aggregation")
+        if self.current_state_scoring and (self.score_aggregation != "sum" or not fruit_contract):
+            raise ValueError("Current fruit containment requires four 25-point physical atoms")
         if not spec["atoms"]:
             raise ValueError("No declared atomic tasks")
         if (
             spec.get("aggregation", {}).get("atomic_completion", "latch_first_verified_completion")
-            != "latch_first_verified_completion"
+            != ("current_physical_state" if self.current_state_scoring else "latch_first_verified_completion")
         ):
             raise ValueError("Unsupported atomic completion policy")
         if (
             spec.get("aggregation", {}).get(
                 "controller_failure", "preserve_completed_atoms_and_settle_unfinished_atoms_as_failed"
             )
-            != "preserve_completed_atoms_and_settle_unfinished_atoms_as_failed"
+            != ("preserve_current_containment_and_settle_other_atoms_as_failed" if self.current_state_scoring
+                else "preserve_completed_atoms_and_settle_unfinished_atoms_as_failed")
         ):
             raise ValueError("Unsupported controller failure policy")
+        fruit_geometry = None
+        if any(a.get("kind") == "containment" and "geometry_ref" in a for a in spec["atoms"]):
+            from .fruit import hydrate_shared_geometry
+
+            fruit_geometry = hydrate_shared_geometry(spec.get("shared_geometry"))
         for atom in spec["atoms"]:
             key = atom["id"]
             state = dict(atom=atom, errors=set(), values={}, status="pending", completion=None)
             if key in self.states:
                 raise ValueError("Duplicate atomic id")
             self.states[key] = state
+            if atom["kind"] == "containment":
+                from .fruit import ContainmentDetector
+
+                state["containment"] = ContainmentDetector(atom, fruit_geometry)
+                continue
+            if atom["kind"] == "flip":
+                from .flip_box import FlipDetector
+
+                state["flip"] = FlipDetector(atom)
+                continue
             if atom["kind"] == "navigation":
                 from .navigation import NavigationDetector
 
@@ -133,12 +166,6 @@ class AtomicEvaluator:
                         target=atom["goal_xyz_m"],
                         tolerance=atom["position_tolerance_m"],
                     ),
-                    orientation=dict(
-                        kind="orientation_error",
-                        entity_id=atom["object_entity_id"],
-                        target=atom["goal_quat_xyzw"],
-                        tolerance=atom["angle_tolerance_rad"],
-                    ),
                     released=dict(
                         kind="joint_error",
                         entity_id=atom["robot_entity_id"],
@@ -151,7 +178,16 @@ class AtomicEvaluator:
                 metrics["place_region"] = dict(
                     metrics["position"], tolerance=max(atom["position_tolerance_m"], atom["place_tiers_m"][-1][0])
                 )
-                finish = ["place_region", "orientation", "released"]
+                # Missing mode in a historical frozen specification retains
+                # its original pose rule. Newly compiled placements declare
+                # position_only explicitly and never evaluate orientation.
+                finish = ["place_region", "released"]
+                if not atom.get("position_only", False):
+                    metrics["orientation"] = dict(
+                        kind="orientation_error", entity_id=atom["object_entity_id"],
+                        target=atom["goal_quat_xyzw"], tolerance=atom["angle_tolerance_rad"],
+                    )
+                    finish.insert(1, "orientation")
                 hold = atom["stable_release_hold_s"]
                 transition = True
             elif atom["kind"] == "metrics":
@@ -189,6 +225,13 @@ class AtomicEvaluator:
                 dict(stages={"atom": dict(finish=finish, hold_s=hold, transition=transition)}),
                 links=catalog.links,
             )
+        containment = [state["containment"] for state in self.states.values() if "containment" in state]
+        if any(d.rule.get("support_policy") == "plate_connected_collision_surfaces/1" for d in containment):
+            from .fruit import PlateSupportScene
+
+            scene = PlateSupportScene(containment)
+            for detector in containment:
+                detector.support_scene = scene
 
     def update(self, snapshot):
         now = snapshot.evidence.sim_time_s
@@ -244,7 +287,15 @@ class AtomicEvaluator:
                     continue
             if any(self.states[d]["status"] != "completed" for d in atom.get("after", [])):
                 continue
-            if atom["kind"] == "navigation":
+            if atom["kind"] == "containment":
+                reading = state["containment"].update(snapshot)
+                if reading.get("passed") is None:
+                    state["errors"].add(reading["reason"])
+            elif atom["kind"] == "flip":
+                reading = state["flip"].update(snapshot)
+                if reading.get("passed") is None and state["completion"] is None:
+                    state["errors"].add(reading["reason"])
+            elif atom["kind"] == "navigation":
                 reading = state["navigation"].update(snapshot)
                 if reading.get("passed") is None and state["completion"] is None:
                     state["errors"].add(reading.get("reason", "navigation_evidence_unavailable"))
@@ -290,8 +341,9 @@ class AtomicEvaluator:
                     state["errors"].add(reading["reason"])
             else:
                 if atom["kind"] == "place" and (atom.get("goal_reference_entity_id") or atom.get("goal_candidates")):
-                    from .action_graph import _angle, _compose
                     from dataclasses import replace
+
+                    from .action_graph import _angle, _compose
 
                     base = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))
                     if atom.get("goal_reference_entity_id"):
@@ -332,7 +384,8 @@ class AtomicEvaluator:
                         min(
                             goals,
                             key=lambda goal: (
-                                _angle(actual.quat_xyzw, goal[1]) > atom["angle_tolerance_rad"],
+                                (not atom.get("position_only", False)
+                                 and _angle(actual.quat_xyzw, goal[1]) > atom["angle_tolerance_rad"]),
                                 math.dist(actual.xyz_m, goal[0]),
                             ),
                         )
@@ -358,6 +411,11 @@ class AtomicEvaluator:
                 for event in state["tracker"].update(snapshot):
                     self.events.append(dict(event, atomic_task_id=key))
             reading = self._action(state, False, True)
+            if self.current_state_scoring and reading["status"] != "completed":
+                if state["completion"] is not None:
+                    self.events.append(dict(event="atomic.no_longer_completed", atomic_task_id=key, t=now,
+                                            reason="fruit_no_longer_currently_contained"))
+                state["completion"] = None
             if state["completion"] is None and reading["status"] == "completed" and reading["validity"] == "valid":
                 state["completion"] = deepcopy(reading)
                 state["completion"]["completed_at_sim_time_s"] = now
@@ -371,7 +429,26 @@ class AtomicEvaluator:
         values = state["values"]
         score = None
         passed = False
-        if kind == "navigation":
+        if kind == "containment":
+            metrics = state["containment"].last_result
+            passed = metrics.get("passed") is True
+            score = float(atom["max_score"]) if passed else 0.
+            status = "completed" if passed else "failed" if final and complete else "pending"
+            detail = dict(rule=atom["rule"], max_score=atom["max_score"], score_contribution=True,
+                          current_state_scoring=True, completion_locked=False,
+                          completed_at_sim_time_s=(state["completion"] or {}).get("completed_at_sim_time_s"),
+                          plate_entity_id=atom["plate_entity_id"], geometry_provenance=dict(
+                              fruit=state["containment"].geometry["fruit"].get("provenance"),
+                              plate=state["containment"].geometry["plate"].get("provenance")))
+            reason = None if passed else metrics.get("reason", "fruit_not_currently_contained")
+        elif kind == "flip":
+            metrics = state["flip"].last_result
+            passed = metrics.get("passed") is True
+            score = float(metrics["earned_score"])
+            status = "completed" if passed else "failed" if final and complete else "pending"
+            detail = dict(rule=atom["rule"], max_score=atom["max_score"], score_contribution=True)
+            reason = None if passed else metrics.get("reason", "flip_180_degrees_and_stability_not_met")
+        elif kind == "navigation":
             metrics = state["navigation"].last_result
             passed = metrics.get("passed") is True
             score = 100.0 if passed else 0.0 if final and complete else None
@@ -390,7 +467,7 @@ class AtomicEvaluator:
             metrics = detector.last_result
             passed = metrics.get("state") == "passed"
             failed = metrics.get("state") == "failed" or (
-                (final and complete or state.get("attempt_ended")) and not passed
+                ((final and complete) or state.get("attempt_ended")) and not passed
             )
             score = 100.0 if passed else 0.0 if failed else None
             status = "completed" if passed else "failed" if failed else "pending"
@@ -402,32 +479,42 @@ class AtomicEvaluator:
                 or ("relative_pose_stability_not_met" if failed else "awaiting_motion_and_relative_stability")
             )
         elif kind == "place":
-            available = all(k in values for k in ("position", "orientation", "released", "place_region"))
+            position_only = atom.get("position_only", False)
+            pose_metrics = ("position", "released") if position_only else ("position", "orientation", "released")
+            region_metrics = ("place_region", "released") if position_only else ("place_region", "orientation", "released")
+            available = all(k in values for k in (*pose_metrics, "place_region"))
             released = "atom" in state["tracker"].completed
             pose_valid = available and all(
-                values[k].passed is True for k in ("place_region", "orientation", "released")
+                values[k].passed is True for k in region_metrics
             )
             passed = bool(
                 released
                 and available
-                and all(values[k].passed is True for k in ("position", "orientation", "released"))
+                and all(values[k].passed is True for k in pose_metrics)
             )
             if released and pose_valid:
                 score = float(
                     next((s for threshold, s in atom["place_tiers_m"] if values["position"].value <= threshold), 0)
                 )
-            elif final and complete or state.get("attempt_ended"):
+            elif (final and complete) or state.get("attempt_ended"):
                 score = 0.0
             status = (
-                "completed" if passed else "failed" if final and complete or state.get("attempt_ended") else "pending"
+                "completed" if passed else "failed" if (final and complete) or state.get("attempt_ended") else "pending"
             )
             metrics = {k: asdict(v) for k, v in values.items()}
-            reason = None if passed else "goal_pose_or_stable_release_not_met"
+            reason = None if passed else (
+                "goal_position_or_stable_release_not_met" if position_only else "goal_pose_or_stable_release_not_met"
+            )
             detail = dict(
                 stable_release_observed=released,
+                goal_provenance=atom.get("goal_provenance"),
+                goal_source=("kinematic_derived" if atom["goal_provenance"]["derived"] else "source_yaml_explicit")
+                if atom.get("goal_provenance") else None,
+                goal_derived=atom["goal_provenance"]["derived"] if atom.get("goal_provenance") else None,
                 goal_xyz_m=atom["goal_xyz_m"],
                 goal_quat_xyzw=atom["goal_quat_xyzw"],
                 distance_score_tiers_m=atom["place_tiers_m"],
+                place_goal_criteria="position_only" if position_only else "position_and_orientation",
                 rule={
                     k: atom[k]
                     for k in (
@@ -436,8 +523,10 @@ class AtomicEvaluator:
                         "release_tolerance_m",
                         "stable_release_hold_s",
                     )
+                    if not (position_only and k == "angle_tolerance_rad")
                 },
             )
+            detail["rule"]["position_only"] = position_only
         else:
             passed = bool(
                 "atom" in state["tracker"].completed and values and all(m.passed is True for m in values.values())
@@ -484,7 +573,7 @@ class AtomicEvaluator:
             reason=reason,
             **detail,
         )
-        if state["completion"] is not None and valid:
+        if state["completion"] is not None and valid and not self.current_state_scoring:
             action = deepcopy(state["completion"])
             action.update(
                 success=True,
@@ -499,15 +588,17 @@ class AtomicEvaluator:
 
     def report(self, result=None):
         final = result is not None
+        completed_within_deadline = physical_completion(self.spec, {
+            key: state["completion"]
+            if state["completion"] is not None
+            and state["completion"]["completed_at_sim_time_s"] <= evaluation_deadline_s(self.spec) + 1e-9
+            else {"status": "pending"}
+            for key, state in self.states.items()
+        })
         verified_early_completion = bool(
             final
             and result.get("status") == "mission.completed"
-            and self.states
-            and all(
-                state["completion"] is not None
-                and state["completion"]["completed_at_sim_time_s"] <= evaluation_deadline_s(self.spec) + 1e-9
-                for state in self.states.values()
-            )
+            and completed_within_deadline
         )
         normal = bool(
             final
@@ -544,7 +635,7 @@ class AtomicEvaluator:
             final
             and usable
             and result.get("sim_duration_s", 0) + 1e-9 >= MAX_SIM_DURATION_S
-            and any(state["completion"] is None for state in self.states.values())
+            and not completed_within_deadline
         )
         actions = {key: self._action(state, final, usable) for key, state in self.states.items()}
         if window_errors:
@@ -555,6 +646,9 @@ class AtomicEvaluator:
                 a["controller_terminated"] = controller_failed
                 a["time_limit_terminated"] = time_limit_exceeded
                 a["settlement_reason"] = (
+                    "current_containment_at_terminal_snapshot"
+                    if self.current_state_scoring and a["validity"] == "valid"
+                    else
                     "preserved_verified_completion"
                     if self.states[key]["completion"] is not None
                     else "simulation_time_limit_terminal_result"
@@ -566,11 +660,14 @@ class AtomicEvaluator:
         valid = not window_errors and all(a["validity"] == "valid" for a in actions.values())
         known = [a["score"] for a in actions.values() if a["score"] is not None]
         n = len(actions)
-        total = sum(known) / n if final and valid and len(known) == n else None
+        aggregate_score = sum(known) if self.score_aggregation == "sum" else sum(known) / n
+        total = aggregate_score if final and valid and len(known) == n else None
         success = (
-            False
+            None
+            if self.current_state_scoring and (not final or not valid)
+            else False
             if controller_failed or time_limit_exceeded
-            else all(a["success"] is True for a in actions.values())
+            else physical_completion(self.spec, actions)
             if final and valid
             else None
         )
@@ -579,16 +676,34 @@ class AtomicEvaluator:
             sample_id=self.spec["sample_id"],
             final=final,
             scoring_contract=(
-                "YAML atomic completion checkpoints; controller failure or 300s simulation timeout "
-                "preserves earned scores and fails unfinished atoms"
+                ("Four fruits: each currently inside the real plate for 0.75s earns 25; sum maximum 100. "
+                 "Scores are revoked on exit; all four must currently pass. Boundary margin 2mm; "
+                 + ("Direct plate support enters at -5 to +10mm and retains at -10 to +12mm; "
+                    "stacked fruit requires current upward collision-surface support connected to the plate. "
+                    "This is geometric support evidence, not contact-force measurement. "
+                    if self.spec.get("parser") == "fruit_plate_containment/2" else
+                    "support clearance -5 to +10mm in the live plate frame. ")
+                 if self.current_state_scoring else
+                 f"Source-bound relative flip: {n} boxes; each stable 90deg earns 25, stable 180deg earns 50; "
+                 f"sum max {self.spec['aggregation']['max_score']}. "
+                 + ("Any one box at stable 180deg succeeds; a successful episode may score 50. "
+                    if any_flip_success(self.spec) else "All source boxes must reach stable 180deg to succeed. ")
+                 if self.score_aggregation == "sum" else "YAML atomic completion checkpoints; arithmetic mean. ")
+                + ("Controller failure or simulation budget end settles the current valid containment scores."
+                   if self.current_state_scoring else "Controller failure or 300s simulation timeout "
+                   "preserves earned scores and fails unfinished atoms")
             ),
+            score_aggregation=self.score_aggregation,
+            success_policy=self.spec.get("aggregation", {}).get("success", "all_atoms_pass"),
+            task_completion_satisfied=bool(valid and completed_within_deadline),
+            max_score=self.spec.get("aggregation", {}).get("max_score", 100.0),
             parser=self.spec["parser"],
             source_action_audit=self.spec.get("source_action_audit") if final else None,
             atomic_task_count=n,
             actions=actions,
             total_score=total,
             success=success,
-            provisional_score=sum(known) / n if valid else None,
+            provisional_score=aggregate_score if valid else None,
             validity="valid" if valid else "invalid",
             window_complete=bool(normal and not window_errors),
             controller_failure=controller_failed,

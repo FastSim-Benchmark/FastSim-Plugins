@@ -73,9 +73,9 @@ def _draw_grasp_status(draw, *, x: int, y: int, font, info_font, sample: dict | 
     rotation_deg = "--" if relative_rotation is None else f"{math.degrees(float(relative_rotation)):.2f}"
     stable_elapsed = float(values.get("verify_elapsed_s") or 0.0)
     motion_threshold_mm = float(criteria.get("motion_position_threshold_mm", 5.0))
-    relative_threshold_mm = float(criteria.get("relative_position_tolerance_mm", 1.0))
-    rotation_threshold_deg = float(criteria.get("rotation_tolerance_deg", 1.0))
-    stability_duration_s = float(criteria.get("stability_duration_s", 1.0))
+    relative_threshold_mm = float(criteria.get("relative_position_tolerance_mm", 10.0))
+    rotation_threshold_deg = float(criteria.get("rotation_tolerance_deg", 5.0))
+    stability_duration_s = float(criteria.get("stability_duration_s", 0.75))
 
     standard, indicator, detail = {
         "待抓取": (

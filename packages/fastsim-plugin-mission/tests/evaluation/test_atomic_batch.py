@@ -107,6 +107,7 @@ def test_placement_never_regresses_after_full_stable_completion():
                     gripper_owner_link="tcp",
                     goal_xyz_m=[0, 0, 0],
                     goal_quat_xyzw=[0, 0, 0, 1],
+                    position_only=False,
                     release_joint="finger",
                     release_position_m=0,
                 )

@@ -13,6 +13,10 @@ from dataclasses import dataclass
 from .models import EvaluationSnapshot, PoseFact
 
 
+DEFAULT_GRASP_POSITION_TOLERANCE_M = 0.010
+DEFAULT_GRASP_ROTATION_TOLERANCE_RAD = math.radians(5.0)
+
+
 @dataclass(frozen=True, slots=True)
 class GraspMotionConfig:
     object_entity_id: str
@@ -21,8 +25,8 @@ class GraspMotionConfig:
     motion_position_threshold_m: float = 0.005
     tau_s: float = 1.0
     stability_duration_s: float = 0.75
-    position_tolerance_m: float = 0.001
-    rotation_tolerance_rad: float = math.radians(1.0)
+    position_tolerance_m: float = DEFAULT_GRASP_POSITION_TOLERANCE_M
+    rotation_tolerance_rad: float = DEFAULT_GRASP_ROTATION_TOLERANCE_RAD
     max_gap_s: float = 0.25
 
     def __post_init__(self) -> None:

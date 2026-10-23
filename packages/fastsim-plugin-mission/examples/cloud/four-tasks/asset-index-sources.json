@@ -1,0 +1,57 @@
+{
+  "schema": "fastsim-four-task-official-asset-index-sources/1",
+  "checked_at_utc": "2026-10-23T09:35:42.894325+00:00",
+  "official_indexes": [
+    {
+      "name": "qiaoning-current",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/qiaoning-station-native/current/components/index.yaml",
+      "sha256": "df1fb437f400f9709dcb97349016363c4b39a8e16105173534e50cc963085194",
+      "bytes": 23280,
+      "component_count": 88,
+      "library_relative_path": "task-specializations/qiaoning-station-native/current/components/index.yaml"
+    },
+    {
+      "name": "qiaoning-refresh",
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/.objects/qiaoning-four-task-refresh-20261021-v4/c0c948a7d88deaf4cfa22a22842214ed6d9004fa364eb945cfaeee669b255ffd",
+      "sha256": "c0c948a7d88deaf4cfa22a22842214ed6d9004fa364eb945cfaeee669b255ffd",
+      "bytes": 16185,
+      "component_count": 56,
+      "library_relative_path": "task-specializations/qiaoning-station-native/20261021-four-task-refresh-v1/components/index.yaml",
+      "publication_layout": "content-addressed object; manifest and resource locators retain original logical relative paths"
+    }
+  ],
+  "official_camera_components": [
+    {
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-head-rgb-1.0.0.yaml",
+      "sha256": "37fbd469ac2528fcdc28308642a0fad8f7510344fb2b73330e9aa502889508e6",
+      "bytes": 1443,
+      "etag": "f2d0f7dbb5ec70d1500c6a9058ea879a",
+      "last_modified": "2026-09-24T05:23:28+00:00",
+      "identity": "sensor://fastsim-demo/g2-official-head-rgb",
+      "version": "1.0.0"
+    },
+    {
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-left-hand-rgb-1.0.0.yaml",
+      "sha256": "d477dd07b8cbd28960826c36b264db62c42f389003f14c436b0e64a2ea4ff776",
+      "bytes": 1503,
+      "etag": "622aa1b7338c1abfdf4629d3a5f94f18",
+      "last_modified": "2026-09-24T05:23:28+00:00",
+      "identity": "sensor://fastsim-demo/g2-official-left-hand-rgb",
+      "version": "1.0.0"
+    },
+    {
+      "uri": "s3://jdcloud-embody-data/assets/benchmark-assets/data/task-specializations/type1-3000/20260923T-delivery/production/v1/components/g2-official-right-hand-rgb-1.0.0.yaml",
+      "sha256": "a086b3103d40cb4183b87e9c4ef538ea57f5cda17c4902f919f2e28b98860f59",
+      "bytes": 1501,
+      "etag": "bac0d682dd4305748cc2a672e7dfd11d",
+      "last_modified": "2026-09-24T05:23:28+00:00",
+      "identity": "sensor://fastsim-demo/g2-official-right-hand-rgb",
+      "version": "1.0.0"
+    }
+  ],
+  "asset_owner": "FastSim Core native project/library or deployed data service; Mission performs no asset preparation",
+  "worker_prerequisite": "A deployment-published complete logical asset library or Core DataService snapshot with original relative paths; raw hash objects alone do not supply this layout.",
+  "large_assets_downloaded": false,
+  "credentials_persisted": false,
+  "remote_modified": false
+}

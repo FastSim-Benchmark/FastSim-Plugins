@@ -1,0 +1,70 @@
+{
+  "schema": "fastsim-rpl-model-content/1",
+  "authority": "deployment_content_receipt",
+  "checkpoint_uri": "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/checkpoints/025000/",
+  "model": "pi05",
+  "step": 25000,
+  "source_run": "20261022-socket4-16gpu",
+  "instruction": "Organize the cosmetics.",
+  "instruction_evidence": {
+    "uri": "s3://jdcloud-embody-data/users/qiaoning/pi05-station-training/20261022-cosmetics-hybrid-multinode/code-v1.tar.gz",
+    "archive_sha256": "7a4ec8be663685af39037c0b54cd9111e77153f4adb00bf4df4c87fba40b9c17",
+    "archive_member": "deploy/prepare_stationary_hybrid.sh",
+    "member_sha256": "c67cd34a3acff82dfd545b2bc70a54b18007bb40ed4e651a7138c3dbd403d7b4",
+    "instruction_line": 35
+  },
+  "files": [
+    {
+      "path": "model.safetensors",
+      "sha256": "d7ac2a93fc4e7c1c0f94e22c9c5724d77fb89f3be0b5edd59fc323bc978bc757",
+      "size": 6723790632
+    },
+    {
+      "path": "train_config.json",
+      "sha256": "9784127030aebb654162b5e04de0ca695a4105dd66e85787189626d326d76f5e",
+      "size": 10877
+    },
+    {
+      "path": "training_step.json",
+      "sha256": "42b2bddc3a7a637a88b84a517798f1c65e4d573fc4899f355435be5bdf408445",
+      "size": 21
+    }
+  ],
+  "provenance": {
+    "official_export_manifest_published": false,
+    "receipt_basis": "SHA256 computed on this machine from files downloaded byte-for-byte from OSS; deployment verification, not a publisher export manifest",
+    "oss_objects": {
+      "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/checkpoints/025000/model.safetensors": {
+        "bytes": 6723790632,
+        "last_modified": "2026-10-23T07:47:53+00:00",
+        "etag": "\"c0c1e5cbc719d1935a4da785aa00a488\""
+      },
+      "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/checkpoints/025000/train_config.json": {
+        "bytes": 10877,
+        "last_modified": "2026-10-23T08:00:51+00:00",
+        "etag": "\"9a7a912602b4438902c6ebaf47b016ee\""
+      },
+      "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/checkpoints/025000/training_step.json": {
+        "bytes": 21,
+        "last_modified": "2026-10-23T08:00:51+00:00",
+        "etag": "\"67556368e4141f8386d6a95b2d1b0433\""
+      }
+    },
+    "author_semantics": {
+      "sha256": "c4fa139332b05d18261d7444247033fd70dd79a2972e4c7675265cb9801f789a"
+    },
+    "selected_inference": {
+      "authority": "explicit user-selected published candidate",
+      "uri": "s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/inference-measured-reference-candidate.yaml",
+      "sha256": "377440deb8a935cbec28e13c38a5b84d9fa2ffdaf9265be48e4e451b0aabdf68",
+      "etag": "\"ec56a6e92a0229d5c1a252aee590f706\"",
+      "last_modified": "2026-10-23T06:16:55+00:00",
+      "original_bytes_preserved": true,
+      "scene_reference_role": "publisher metadata only; actual simulation source is separately frozen production Run YAML",
+      "deployment_behavior_overrides": {}
+    },
+    "author_recipe_reconstruction": false,
+    "source_execution_receipt_sha256": "f367c777189693c2172a1d15158b392c29995be2e524242ce750f27dafedff25",
+    "portable_receipt_metadata": "Original model file URI/size/SHA and published inference provenance preserved; worker-local evidence paths omitted from deployment receipt."
+  }
+}

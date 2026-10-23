@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import mimetypes
 import os
 import re
+import time
 import urllib.parse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -16,6 +19,7 @@ from .artifacts import read_json
 from .camera_capture import camera_map
 
 DASHBOARD_SERVICE = "fastsim.mission-evaluation.dashboard/1"
+_RGB_TAIL_BYTES = 64 * 1024
 
 
 def template_bytes():
@@ -24,6 +28,98 @@ def template_bytes():
 
 def template_version():
     return hashlib.sha256(template_bytes()).hexdigest()
+
+
+def _updated(path, now):
+    try:
+        modified = path.stat().st_mtime
+    except OSError:
+        return dict(updated_at=None, updated_age_s=None)
+    return dict(updated_at=datetime.fromtimestamp(modified, timezone.utc).isoformat(),
+                updated_age_s=max(0.0, now - modified))
+
+
+def _recent_rgb_frames(run, run_id, cameras, now):
+    """Read a bounded JSONL tail; incomplete or different-run frames are ignored."""
+    if run_id is None:
+        return {}
+    try:
+        with (run / "rgb-timestamps.jsonl").open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            offset = max(0, size - _RGB_TAIL_BYTES)
+            stream.seek(offset)
+            data = stream.read(_RGB_TAIL_BYTES)
+    except OSError:
+        return {}
+    if offset:
+        data = data.partition(b"\n")[2]
+    frames = {}
+    for line in data.splitlines(keepends=True):
+        if not line.endswith(b"\n"):
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(row, dict) or row.get("run_id") != run_id:
+            continue
+        name = row.get("camera")
+        if not isinstance(name, str) or name not in cameras:
+            continue
+        tick, sim_time = row.get("tick"), row.get("sim_time_s")
+        if (type(tick) is not int or tick < 0 or type(sim_time) not in (int, float)
+                or not math.isfinite(sim_time) or sim_time < 0):
+            continue
+        if name in frames and tick < frames[name]["tick"]:
+            continue
+        value = dict(run_id=run_id, camera=name, tick=tick, sim_time_s=sim_time,
+                     generation=row.get("generation"), updated_at=None, updated_age_s=None)
+        # Only stat the recorded image within this run's known camera directory.
+        # The JSONL's absolute path never grants access outside the episode.
+        filename = Path(str(row.get("path", ""))).name
+        if re.fullmatch(r"[0-9]+\.jpg", filename):
+            image = (run / "rgb" / name / filename).resolve()
+            if image.is_relative_to((run / "rgb" / name).resolve()):
+                value.update(_updated(image, now))
+        frames[name] = value
+    return frames
+
+
+def _live_progress(run, base, report, runner, run_live):
+    now = time.time()
+    score_update = _updated(base / "scoring-live.json", now)
+    frames = _recent_rgb_frames(run, report.get("run_id"), report["cameras"], now)
+    latest = max(frames.values(), key=lambda frame: (frame["sim_time_s"], frame["tick"]), default=None)
+    return dict(
+        schema="mission-evaluation-live-progress/1", run_id=report.get("run_id"),
+        runner_status=runner.get("status"), run_status=run_live.get("status"),
+        runtime_status=report.get("runtime_status"), final=report.get("final"),
+        stop_reason=runner.get("stop_reason"),
+        sim_time_s=report.get("sim_time_s", run_live.get("sim_duration_s")),
+        score_updated_at=score_update["updated_at"], score_updated_age_s=score_update["updated_age_s"],
+        latest_frame_sim_time_s=latest["sim_time_s"] if latest else None,
+        latest_frame_tick=latest["tick"] if latest else None,
+        rgb_updated_at=latest["updated_at"] if latest else None,
+        rgb_updated_age_s=latest["updated_age_s"] if latest else None,
+        frames=frames,
+    )
+
+
+def _video_exports(root, batch):
+    """Report files that exist now; never infer export success from a score."""
+    def available(path):
+        try:
+            resolved = path.resolve()
+            return resolved.is_relative_to(root) and resolved.is_file() and resolved.stat().st_size > 0
+        except OSError:
+            return False
+
+    return dict(
+        batch=available(root / "all-episodes.mp4"),
+        episodes={str(row["episode_id"]): available(root / f"episode-{row['episode_id']:03d}" / "evaluation.mp4")
+                  for row in batch.get("episodes", ())
+                  if type(row.get("episode_id")) is int and row["episode_id"] > 0},
+    )
 
 
 def read_status(batch, *, runner=None):
@@ -47,8 +143,11 @@ def read_status(batch, *, runner=None):
         evaluation_mode=manifest.get("evaluation_mode", "model_inference"),
         dashboard_template_version=template_version(),
     )
+    run_live = read_json(run / "run-live.json", {})
     if report.get("run_id") is None:
-        report["run_id"] = read_json(run / "run-live.json", {}).get("run_id")
+        report["run_id"] = run_live.get("run_id")
+    report["video_exports"] = _video_exports(root, report["batch"])
+    report["live_progress"] = _live_progress(run, base, report, runner, run_live)
     return report
 
 

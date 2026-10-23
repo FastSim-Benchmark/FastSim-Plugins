@@ -15,6 +15,7 @@ from fastsim_plugin_mission.evaluation_scene import SceneQueryEvaluationSource
 from .artifacts import atomic_bytes, plain, write_json
 from .atomic import AtomicEvaluator
 from .camera_capture import CameraCapture, camera_map
+from .completion_policy import physical_completion
 from .time_budget import evaluation_deadline_s, simulation_terminal_status
 
 
@@ -131,7 +132,9 @@ class AtomicEvaluationObserver:
             return
         from fastsim.api.recording import RunCompletionOutcome, RunCompletionRequest
 
-        completed = bool(point["actions"]) and all(a.get("status") == "completed" for a in point["actions"].values())
+        completed = point.get("validity", "valid") == "valid" and physical_completion(
+            self.config["specification"], point["actions"]
+        )
         early_success = completed and stamp.sim_time_s <= evaluation_deadline_s(self.config["specification"]) + 1e-9
         if not early_success and status is None:
             return

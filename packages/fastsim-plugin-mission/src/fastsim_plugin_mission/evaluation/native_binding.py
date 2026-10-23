@@ -101,19 +101,31 @@ def semantic_inputs(source, project, robots, *, source_path, asset_library=None)
         if entity in robots or not definition.get("use"):
             continue
         selected = project_context().registry.resolve(definition["use"], source.get("backend", "isaaclab"))
-        robots[entity] = {"semantics": plain(selected.manifest.semantics)}
+        component_defaults = plain(getattr(selected.manifest, "defaults", {}))
+        robots[entity] = {"semantics": plain(selected.manifest.semantics),
+                         "initial_state": component_defaults.get("initial_state", {})}
         references[entity] = dict(
             owner="fastsim", component=selected.manifest.identity,
             version=str(selected.manifest.version), manifest_sha256=selected.manifest.digest,
         )
 
-    def read_goal(uri):
+    def read_resource(uri, *, base_uri=None):
+        original_uri = uri
         if uri.startswith("asset://"):
             from fastsim.integrations.data_service.client import resolve_asset_references
 
             library = Path(asset_library) if asset_library else Path(project).parent
             uri = resolve_asset_references(uri, library)
-        resource = project_context().resolver.resolve(uri, base_dir=Path(source_path).parent)
-        return json.loads(resource.local_path.read_text())
+        base = Path(base_uri).parent if base_uri else Path(source_path).parent
+        resource = project_context().resolver.resolve(uri, base_dir=base)
+        return dict(uri=str(resource.local_path), source_uri=original_uri, local_uri=str(resource.local_path),
+                    sha256=sha256(resource.local_path), text=resource.local_path.read_bytes().decode("utf-8"))
+
+    def read_goal(uri):
+        return json.loads(read_resource(uri)["text"])
+
+    # A callable goal reader remains backward compatible. New source-goal
+    # lowering can request text through the same normal Core resource context.
+    read_goal.read_resource = read_resource
 
     return robots, read_goal, references

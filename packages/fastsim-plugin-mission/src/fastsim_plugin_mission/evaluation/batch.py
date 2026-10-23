@@ -32,6 +32,9 @@ def publish(output, manifest):
                 "episode_id",
                 "sample_id",
                 "total_score",
+                "max_score",
+                "atomic_task_count",
+                "success_policy",
                 "success",
                 "validity",
                 "run_id",
@@ -48,6 +51,7 @@ def publish(output, manifest):
                 "id",
                 "label",
                 "kind",
+                "max_score",
                 "mean_score",
                 "success_rate",
                 "success_count",
@@ -66,10 +70,13 @@ def publish(output, manifest):
                 "label",
                 "kind",
                 "score",
+                "max_score",
                 "success",
                 "validity",
                 "completed_at_sim_time_s",
                 "settlement_reason",
+                "goal_source",
+                "goal_derived",
             ],
             [
                 dict(episode_id=r["episode_id"], sample_id=r["sample_id"], **a)
@@ -167,7 +174,7 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
             model_provenance=cfg.get("model_provenance", {}),
             software_versions=cfg.get("software_versions", {}),
             prior_imports=0,
-            sources={str(p.relative_to(module)): sha256(p) for p in module.rglob("*") if p.suffix in {".py", ".html"}},
+            sources={str(p.relative_to(module)): sha256(p) for p in module.rglob("*") if p.suffix in {".py", ".html", ".yaml", ".yml"}},
             created_wall_s=time.time(),
         )
         write_json(manifest_path, manifest)
@@ -178,7 +185,11 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
         service = ensure_dashboard(output, cfg["dashboard"])
         print("LIVE_DASHBOARD", service["url"], flush=True)
     status = output / "runner-status.json"
+    from .rpl_runtime import ManagedRPLRuntime
+
+    model_runtime = ManagedRPLRuntime(cfg)
     try:
+        model_runtime.start()
         for episode in manifest["episodes"]:
             index = episode["episode_id"]
             folder = Path(episode["output"])
@@ -268,3 +279,5 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
     except BaseException as exc:
         write_json(status, dict(read_json(status, {}), status="stopped_for_diagnosis", error=repr(exc)))
         raise
+    finally:
+        model_runtime.close()

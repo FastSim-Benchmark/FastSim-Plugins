@@ -133,6 +133,20 @@ def test_generic_model_and_record_errors_are_unknown_not_controller_failure(tmp_
         assert terminal["status"] == "error" and "controller_failure" not in terminal
 
 
+def test_same_task_revocation_after_proven_ik_error_is_controller_failure(tmp_path):
+    episode, identity, lifecycle, raw = fixtures(tmp_path)
+    raw["failures"] = [
+        dict(source="plugin", instance="policy", phase="task", fatal=True,
+             error_type="ModelServiceError", message=LEGACY_IK_MESSAGE),
+        dict(source="plugin", instance="policy", phase="task", fatal=True,
+             error_type="PluginServiceRevokedError",
+             message="plugin service 'fastsim.event.publish@1' denied instance 'policy': plugin background task failed"),
+    ]
+    terminal = normalize_terminal(episode, raw, identity, lifecycle, return_code=3)
+    assert terminal["status"] == "failed"
+    assert terminal["controller_failure"]["kind"] == "controller_failure"
+
+
 def test_external_signal_or_lost_completion_cannot_be_a_model_zero(tmp_path):
     episode, identity, lifecycle, raw = fixtures(tmp_path)
     assert "error" in normalize_terminal(episode, raw, identity, lifecycle, return_code=-9)
@@ -240,7 +254,7 @@ def test_configured_adapter_manifest_matches_installed_distribution_and_loader()
     )
     factory = InstalledModelComponentLoader().load_adapter(reference)
     assert factory.descriptor.distribution_version == metadata.version("fastsim-plugin-mission") == PLUGIN_VERSION
-    assert factory.descriptor.component_version == ADAPTER_VERSION == "0.1.2"
+    assert factory.descriptor.component_version == ADAPTER_VERSION == "0.1.4"
     index = yaml.safe_load((package / "catalog/index.yaml").read_text())
     releases = index["components"][document["id"]]["releases"]
     old = package / "evaluation/catalog/configured-sdk-0.1.0.yaml"

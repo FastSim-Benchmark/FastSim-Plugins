@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .artifacts import sha256
 from .artifacts import write_json as atomic_json
+from .completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
 from .video_sampling import capture_gap_audit
 
 
@@ -90,7 +91,10 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
             mode = "FSR轨迹假推理" if result.get("evaluation_mode") == "fsr_mock_inference" else "模型在线评测"
             draw.text((20, 12), f"{result['sample_id']}   仿真 {t:.2f} s   {mode}", font=font, fill="white")
             draw.text(
-                (20, 52), "Mission Evaluation · YAML原子任务 / 完成结果锁存 / 真实观测视频", font=small, fill="#a8d8ff"
+                (20, 52), "Mission Evaluation · YAML原子任务 / "
+                + ("水果当前状态计分，出盘撤分"
+                   if final.get("success_policy") == FRUIT_CURRENT_SUCCESS else "完成结果锁存")
+                + " / 真实观测视频", font=small, fill="#a8d8ff"
             )
             for j, c in enumerate(cameras):
                 k = max(0, bisect.bisect_right(ticks[c], tick) - 1)
@@ -129,7 +133,29 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     font=font,
                     fill=color,
                 )
-                if a.get("kind") == "place":
+                if a.get("kind") == "containment":
+                    m = a.get("metrics", {})
+                    gap = m.get("support_gap_m")
+                    text = ("当前在盘内" if m.get("inside") is True else "当前未在盘内"
+                            if m.get("inside") is False else "等待物理证据")
+                    if m.get("support_mode") == "stacked_fruit":
+                        chain = "→".join(v.removeprefix("objects.") for v in m.get("support_path", ()))
+                        contact_gap = (m.get("support_contact") or {}).get("gap_m")
+                        text += f"；叠放 {chain}"
+                        if contact_gap is not None:
+                            text += f" 接触间隙 {contact_gap*1000:.1f}mm"
+                    else:
+                        text += "；支撑间隙 —" if gap is None else f"；盘面间隙 {gap*1000:.1f} mm"
+                    text += f"；连续 {m.get('stable_s', 0):.2f} / 0.75 s"
+                    draw.text((x, y + 31), text, font=small, fill="white")
+                elif a.get("kind") == "flip":
+                    m = a.get("metrics", {})
+                    angle = m.get("angle_deg")
+                    angle_text = "—" if angle is None else f"{angle:.1f}°"
+                    text = (f"相对翻转 {angle_text}；90°稳定 {m.get('stable_90_s', 0):.2f}s；"
+                            f"180°稳定 {m.get('stable_180_s', 0):.2f}s")
+                    draw.text((x, y + 31), text, font=small, fill="white")
+                elif a.get("kind") == "place":
                     m = a.get("metrics", {})
                     v = m.get("position", {}).get("value")
                     err = "—" if v is None else f"{v * 100:.2f} cm"
@@ -160,7 +186,7 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     if final["success"]
                     else "未成功"
                 )
-                text = f"本条已结束 · 最终平均分 {label} · {status}"
+                text = f"本条已结束 · 最终总分 {label} · {status}"
             else:
                 value = point.get("provisional_score")
                 label = "待定" if value is None else f"{value:.2f}"
@@ -172,7 +198,14 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
             draw.text((20, height - 101), text, font=font, fill="white")
             draw.text(
                 (20, height - 49),
-                "每个原子任务按 YAML 指标评分；本条总分为原子分的平均，全部达标才成功；单条最多300秒仿真。",
+                ("水果：每个当前在盘内得25分；内缘裕量2mm、支撑间隙-5至+10mm、连续0.75秒；掉出撤分，四个同时达标才成功。"
+                 if final.get("success_policy") == FRUIT_CURRENT_SUCCESS else
+                 f"翻箱：源{len(final['actions'])}箱，最高{final.get('max_score', 100):.0f}分；"
+                 "每箱90°稳定0.75秒得25分、180°得50分，容差±10°；贡献相加，"
+                 + ("任一箱180°即成功，50分也可成功。" if final.get("success_policy") == ANY_FLIP_SUCCESS
+                    else "按历史规则全部源箱体180°才成功。")
+                 if final.get("score_aggregation") == "sum"
+                 else "每个原子任务按 YAML 指标评分；本条总分为原子分的平均，全部达标才成功；单条最多300秒仿真。"),
                 font=small,
                 fill="#adbed2",
             )

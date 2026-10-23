@@ -1,0 +1,22 @@
+schema: rpl-infer/1
+name: cosmetics-hybrid24-025000-measured-mission
+policy:
+  model: pi05
+  checkpoint: s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/checkpoints/025000/
+model_artifacts:
+  uri: repos/FastSim-Plugins/packages/fastsim-plugin-mission/examples/cloud/four-tasks/models/cosmetics-025000.content.json
+  sha256: 961c08848d1fa11c17a66b0175491364e9c9bc978b49ed11d4551717b2a9e42a
+defaults:
+  gt_state: reference-placeholder.npy
+  gt_times: reference-placeholder-times.npy
+  inference_config: s3://jdcloud-embody-data/users/qiaoning/models/cosmetics/pi05/v002-hybrid24/20261022-socket4-16gpu/inference-measured-reference-candidate.yaml
+  inference_config_sha256: 377440deb8a935cbec28e13c38a5b84d9fa2ffdaf9265be48e4e451b0aabdf68
+  normalization_dataset_repo_id: local/hybrid
+  evaluation_scope: production YAML initial state; no replay or GT input
+cases:
+- name: production-config-start-seed42
+  label: Production YAML initial state
+  sample: cosmetics-production
+  frames: 9000
+  seed: 42
+runtime: local

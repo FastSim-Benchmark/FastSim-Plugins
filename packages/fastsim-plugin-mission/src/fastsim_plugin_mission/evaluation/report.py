@@ -8,6 +8,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from .artifacts import atomic_bytes
+from .completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
 
 
 def number(value):
@@ -20,6 +21,9 @@ def percent(value):
 
 def export_report(output, summary, manifest):
     output = Path(output)
+    fruit = set(summary.get("success_policy_by_sample", {}).values()) == {FRUIT_CURRENT_SUCCESS}
+    stack_support = any(a.get("rule", {}).get("support_policy") == "plate_connected_collision_surfaces/1"
+                        for spec in manifest.get("specs", {}).values() for a in spec.get("atoms", ()))
     lines = [
         "# Mission FSR轨迹假推理评测结果" if manifest.get("evaluation_mode") == "fsr_mock_inference"
         else "# Mission 模型评测结果",
@@ -29,18 +33,38 @@ def export_report(output, summary, manifest):
         f"成功 {summary['success_count']}；失败 {summary['failure_count']}；"
         f"仿真超时 {summary.get('time_limit_failure_count', 0)}；证据异常 {summary['invalid_count']}。",
         "",
-        "任务数量及指标来自YAML。单条仿真最多300秒，达到上限仍未完成则失败。已完成原子任务锁存得分；"
-        "控制器失败或仿真超时时保留已完成项，未完成项结算失败，无得分项计0。系统/证据故障不伪造为模型0分。",
+        "任务数量及指标来自YAML。单条仿真最多300秒，达到上限仍未完成则失败。"
+        + ("水果按最后有效物理状态计分，掉出盘子撤销该项得分；控制器失败保留当前仍在盘内的有效得分。"
+           if fruit else "已完成原子任务锁存得分；控制器失败或超时时保留已完成项，其余结算失败，无分计0。")
+        + "系统/证据故障不伪造为模型0分。",
+        ("水果专用规则：4个水果当前全部在盘内才成功，每个25分，总分100。"
+         "基于实时盘坐标及源真实碰撞几何：整个水果投影在内缘内且保留2毫米裕量，"
+         + ("直接盘面支撑进入为-5至+10毫米、保持为-10至+12毫米；"
+            "允许当前碰撞表面相接且向上连通盘子的水果叠放，果间间隙-10至+3毫米。"
+            "支撑路径与接触位置写入原子metrics；属于几何证据，不代表测得接触力。"
+            if stack_support else "对实际盘面支撑间隙为-5至+10毫米，")
+         + "连续满足0.75秒。掉出立即撤分，不锁存历史到达；"
+         "4项同时达标即正常提前结束。源USD、碰撞近似方式和几何SHA记录在每条admission/evaluation-spec.yaml。"
+         if fruit else
+         "翻箱专用规则：每箱相对本次仿真初始姿态翻转90°±10°稳定0.75秒得25分，180°±10°稳定0.75秒得50分；"
+         "源YAML中实际箱体贡献相加：单箱最高50分、双箱最高100分；"
+         + ("任意一箱180°达标即整条成功并提前结束，因此50分也可成功。"
+            if set(summary.get("success_policy_by_sample", {}).values()) == {ANY_FLIP_SUCCESS}
+            else "依该批次源配置，历史规则要求全部源箱体180°达标才成功。")
+         + "纯平面转向不计翻转，角度不按行程累加。"
+         if fruit or set(summary.get("score_aggregation_by_sample", {}).values()) == {"sum"}
+         else "单条按源YAML声明的原子任务评分；通用任务总分为全部原子分数平均。"),
         "",
         "| 原子任务 | 平均分 | 成功率 | 成功/已结算 | 未知/待评 |",
         "| --- | --- | --- | --- | --- |",
     ]
     for a in summary["atomic_tasks"].values():
         lines.append(
-            f"| {a['label']} | {number(a['mean_score'])} | {percent(a['success_rate'])} | "
+            f"| {a['label']} | {number(a['mean_score'])} / {number(a.get('max_score', 100))} | "
+            f"{percent(a['success_rate'])} | "
             f"{a['success_count']}/{a['valid_completed_count']} | {a['unknown_count']}/{a['pending_count']} |"
         )
-    lines += ["", "| 序号 | 原子分数 | 总分 | 整条结论 |", "| --- | --- | --- | --- |"]
+    lines += ["", "| 序号 | 源原子数 | 原子分数 | 总分 / 上限 | 整条结论 |", "| --- | --- | --- | --- | --- |"]
     for r in summary["episodes"]:
         conclusion = (
             "未知"
@@ -53,8 +77,26 @@ def export_report(output, summary, manifest):
             if r.get("controller_failure")
             else "未成功"
         )
-        scores = " / ".join(number(a["score"]) for a in r["actions"].values())
-        lines.append(f"| {r['episode_id']} | {scores} | {number(r['total_score'])} | {conclusion} |")
+        separator = " + " if r.get("score_aggregation") == "sum" else " / "
+        scores = separator.join(number(a["score"]) for a in r["actions"].values())
+        lines.append(f"| {r['episode_id']} | {r['atomic_task_count']} | {scores} | "
+                     f"{number(r['total_score'])} / {number(r.get('max_score', 100))} | {conclusion} |")
+    goals = [
+        (sample_id, atom) for sample_id, spec in manifest.get("specs", {}).items()
+        for atom in spec["atoms"] if atom.get("goal_provenance")
+    ]
+    if goals:
+        if any(atom.get("position_only") is True for _, atom in goals):
+            lines += ["", "放置目标按位置误差评分，物体姿态误差不参与判定；"
+                      "≤5cm/≤8cm/≤10cm分别为100/80/60分，超过10cm为0分。"
+                      "仍需实测稳定松爪。翻箱和水果入盘按各自专用物理规则评测。"]
+        lines += ["", "放置目标优先采用源 YAML 显式物体目标；缺少时按源机器人运动学和固定抓取关系推导。"
+                  "推导采用刚性抓取假设，不把模型实际执行结果反写为目标。"
+                  "完整来源节点、Motion 索引和模型 SHA 保存在每条 admission/evaluation-spec.yaml 中。",
+                  "", "| 样本 | 放置任务 | 目标来源 |", "| --- | --- | --- |"]
+        for sample_id, atom in goals:
+            source = "运动学推导（derived）" if atom["goal_provenance"]["derived"] else "源YAML显式物体目标"
+            lines.append(f"| {sample_id} | {atom['label']} | {source} |")
     groups = summary.get("reference_comparison", {}).get("groups", {})
     if groups:
         lines += ["", "| 数据组 | 已结算/计划 | 平均分 | 成功率 | 与参考标签吻合率 |",
