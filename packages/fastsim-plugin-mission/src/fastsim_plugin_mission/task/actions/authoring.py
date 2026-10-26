@@ -199,7 +199,7 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
         optional |= {"joints", "goalset", "hold_axis", "allow_boundary_collision", "tolerance",
                      "max_initial_penetration", "contact_scope"}
     elif kind == "navigate":
-        optional |= {"yaw", "goalset"}
+        optional |= {"yaw", "goalset", "entry_recovery"}
     elif kind == "retreat":
         optional |= {"hold_axis", "allow_boundary_collision"}
     elif kind == "move":
@@ -259,7 +259,8 @@ def compile_action(value: object, *, name: str, path: str) -> ActionConfig:
             "kind": "navigation",
             "robot": body["robot"],
             "solver_profile": body["solver_profile"],
-            **{key: body[key] for key in ("free_joints", "unspecified_joints", "goalset") if key in body},
+            **{key: body[key] for key in ("free_joints", "unspecified_joints", "goalset", "entry_recovery")
+               if key in body},
         }
         if "position" in body:
             xy = as_sequence(body["position"], f"{path}.position")

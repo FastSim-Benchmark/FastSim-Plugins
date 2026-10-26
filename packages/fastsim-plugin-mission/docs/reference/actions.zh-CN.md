@@ -131,6 +131,31 @@ open:
 EE 候选。候选交给一次原生规划调用选取可行结果，Motion 结束后不再添加任务评测。
 详见 [GoalSet](goalsets.zh-CN.md)。
 
+## 导航入口恢复
+
+带求解器配置的 `navigate` Action 和 navigation Motion 支持可选的 `entry_recovery`。
+仅在导航求解器明确返回 `no_path`、且尚未提交导航控制时尝试恢复。`free_joints` 必须
+恰好声明机器人的三个 embedded base 轴，`unspecified_joints` 保持 `hold_current`。
+
+```yaml
+entry_recovery:
+  solver_profile: curobo
+  offsets: [[-0.3, 0.0], [0.0, 0.4]]
+  timeout_s: 180.0
+```
+
+恢复求解配置必须支持同一机器人的带碰撞检查的关节撤离；即使最终没有触发恢复，也会在
+准备阶段检查该能力。偏移按顺序解释为捕获的底座坐标系中的 XY 平移，以世界 yaw 旋转，
+不归一化关节的累计转角。需要 1–16 个不同偏移，每个长度大于 0 且不超过 1 m。
+整个恢复过程的超时默认为 60 s，必须大于 0 且不超过 300 s。
+
+对每个候选，Mission 先保持捕获的场景及持物 footprint，规划从候选入口到目标的导航路径，
+并独立检查碰撞；再由 cuRobo 规划并执行底座撤离，保持其余关节。只有 `no_path` 或
+尚未执行控制、且已完整清理的撤离规划不可行，才允许换下一个候选。控制失败、缺失完成
+证据、超时、取消及清理失败均终止恢复。撤离完成后读取实测位置并提交目标状态，重新捕获
+场景，再执行一次禁用恢复的普通导航规划；预检路径从不直接执行。整个过程保持逻辑持物
+所有权的 fence。候选耗尽时明确失败，不改变碰撞容差，也不启用倒车。
+
 ## 关节衔接路径
 
 `move_to_joint_state` 和 custom 中的关节 Motion 可选配置 `transition`，用于后撤、

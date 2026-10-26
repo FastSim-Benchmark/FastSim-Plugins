@@ -358,6 +358,12 @@ physical pose is rejected; a reconstructed virtual root cannot substitute for it
 
 ### Captured attachment anchors
 
+When a solver declares multiple named payload collision slots, an attachment Motion
+without `link` uses the robot model's sole declared `tool_frames` entry if that
+frame has a declared payload slot. Multiple robot tool frames or a tool without a
+payload slot require an explicit `link`; slot order never selects a hand. Existing
+single-slot default anchors remain unchanged.
+
 An attachment EE can be a physical link or a declared robot TCP frame. Mission uses the anchor world pose from the same planning capture, preserving the TCP offset and orientation when converting payload geometry and checking solver alignment. Missing or ambiguous frames, foreign link ownership, and missing world transforms are rejected. Physical attachment and cuRobo payload selection remain separate operations.
 
 Target transform chains such as `from_object: mug, to_link: right_gripper_center` also include the captured physical-parent-to-TCP transform. The physical attachment relation alone maps to its rigid parent, not to an offset TCP.

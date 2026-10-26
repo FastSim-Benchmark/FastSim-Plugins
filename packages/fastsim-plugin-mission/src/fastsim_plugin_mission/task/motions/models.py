@@ -18,6 +18,7 @@ from fastsim_plugin_mission.task.effects import (
 from fastsim_plugin_mission.task.goals import JointGoalSet, PlanarGoalSet, PlanarPose, finite
 from fastsim_plugin_mission.task.motions.axis_hold import AxisHold
 from fastsim_plugin_mission.task.motions.constraints import MotionConstraints, validate_constraints
+from fastsim_plugin_mission.task.motions.navigation_entry import NavigationEntryRecovery
 from fastsim_plugin_mission.task.motions.transition import JointTransition
 from fastsim_plugin_mission.task.pose.models import PoseTarget
 
@@ -268,6 +269,7 @@ class NavigationMotion:
     free_joints: tuple[str, ...] = ()
     unspecified_joints: str = "hold_current"
     goalset: PlanarGoalSet | None = None
+    entry_recovery: NavigationEntryRecovery | None = field(default=None, kw_only=True)
 
     constraints: MotionConstraints | None = field(default=None, kw_only=True)
 
@@ -285,6 +287,11 @@ class NavigationMotion:
             _validate_name(self.solver_profile, "NavigationMotion solver_profile")
         if self.goalset is not None and (not isinstance(self.goalset, PlanarGoalSet) or self.solver_profile is None):
             raise ValueError("navigation goalset requires a planar goalset and solver profile")
+        if self.entry_recovery is not None:
+            if type(self.entry_recovery) is not NavigationEntryRecovery or self.solver_profile is None:
+                raise ValueError("entry_recovery requires a profiled navigation Motion")
+            if len(self.free_joints) != 3 or self.unspecified_joints != "hold_current":
+                raise ValueError("entry_recovery requires exactly three explicit free base axes and hold_current")
 
     @property
     def goals(self) -> tuple[PlanarPose, ...]:

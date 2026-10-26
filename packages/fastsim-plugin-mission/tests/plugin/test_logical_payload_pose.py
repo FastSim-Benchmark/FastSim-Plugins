@@ -81,6 +81,41 @@ def _fixture():
     return plugin, target, planning, motion, root
 
 
+@pytest.mark.parametrize("tools, expected", [
+    (("tcp",), "tcp"),
+    (("other_tcp",), "other_tcp"),
+    (("tcp", "other_tcp"), None),
+    (("undeclared_tcp",), None),
+    ((), None),
+])
+def test_named_payload_slots_use_only_the_single_declared_robot_tool(tools, expected):
+    plugin, target, planning, _motion, _root = _fixture()
+    model = plugin._solver_configuration.solvers[0].robot_model
+    model.tool_frames = tools
+    source = RobotAlignmentSource(
+        "b" * 64, "c" * 64, "tool", ("joint",), (),
+        attachment_links=("other_tcp", "tcp"),
+    )
+    plugin._solver_session.arm_alignment_source = lambda _profile: Ok(source)
+    resolved = plugin._arm_alignment_source("curobo")
+    assert resolved.attachment_link == expected
+    assert resolved.attachment_links == source.attachment_links
+    assert source.attachment_link is None
+    if expected == "tcp":
+        bindings = plugin._logical_payload_bindings(planning, target)
+        assert len(bindings) == 1
+        assert bindings[0].anchor == "tcp"
+    elif expected is None:
+        with pytest.raises(PluginContractError, match="attachment anchor"):
+            plugin._logical_payload_bindings(planning, target)
+
+
+def test_legacy_payload_anchor_is_preserved_with_multiple_robot_tools():
+    plugin, _target, _planning, _motion, _root = _fixture()
+    plugin._solver_configuration.solvers[0].robot_model.tool_frames = ("tcp", "other_tcp")
+    assert plugin._arm_alignment_source("curobo").attachment_link == "tcp"
+
+
 def _evaluate(plugin, target, planning, motion, root):
     return plugin._apply_pose_target_trans(
         planning, target, motion, (Transform(root.position, root.quaternion),),

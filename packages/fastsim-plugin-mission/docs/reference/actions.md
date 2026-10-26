@@ -158,6 +158,38 @@ conversion, constraints and examples. Insert supplies a
 PoseMotion target without adding force control or straight-line insertion
 guarantees. Such process constraints belong to Motion/solver capabilities.
 
+## Navigation entry recovery
+
+Profiled `navigate` Actions and navigation Motions accept optional `entry_recovery`.
+It is attempted only when the navigation solver reports `no_path`, before any
+navigation control is submitted. Declare exactly the robot's three embedded base
+axes in `free_joints` and keep `unspecified_joints: hold_current`.
+
+```yaml
+entry_recovery:
+  solver_profile: curobo
+  offsets: [[-0.3, 0.0], [0.0, 0.4]]
+  timeout_s: 180.0
+```
+
+The recovery profile must support collision-aware joint withdrawal for the same
+robot and is checked during preparation even if recovery is never needed.
+Offsets are ordered XY translations in the captured base frame, rotated by its
+world yaw without normalizing the joint's winding. Supply 1–16 distinct offsets,
+each with a nonzero length at most 1 m. The total recovery timeout defaults to
+60 s and must be positive and at most 300 s.
+
+For each candidate, Mission plans and independently collision-checks a navigation
+path from the proposed entry, retaining the captured world and payload footprint.
+cuRobo then plans and executes the base withdrawal with other joints held. Only
+`no_path` or an unexecuted, cleanly closed infeasible withdrawal permits another
+candidate. Control failures, missing completion evidence, timeouts, cancellation,
+and cleanup failures terminate recovery. After measured withdrawal completion,
+Mission commits the measured positions, recaptures the scene and replans ordinary
+navigation once with recovery disabled. The speculative path is never executed.
+Logical payload ownership remains fenced throughout. Exhaustion is an explicit
+failure. Recovery does not change collision tolerances or enable reverse driving.
+
 ## Joint transition routes
 
 `move_to_joint_state` and custom joint Motions accept an optional `transition`.

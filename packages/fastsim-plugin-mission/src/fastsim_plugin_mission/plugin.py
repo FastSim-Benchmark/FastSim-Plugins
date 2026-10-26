@@ -882,6 +882,27 @@ class _NavigationSamePlanRetry(RuntimeError):
     """Officially unexecuted strict handoff became stale before admission."""
 
 
+class _NavigationPlanningFailure(PluginContractError):
+    def __init__(self, message: str, backend_code: str | None) -> None:
+        super().__init__(message)
+        self.backend_code = backend_code
+
+
+class _NavigationEntryNeeded(RuntimeError):
+    def __init__(self, world: NavigationWorld, request: NavigationPlanRequest,
+                 current_positions: tuple[float, ...], error: Exception) -> None:
+        super().__init__(str(error))
+        self.world = world
+        self.request = request
+        self.current_positions = current_positions
+        for note in getattr(error, "__notes__", ()):
+            self.add_note(note)
+
+
+class _ArmPlanInfeasible(PluginContractError):
+    """An infeasible arm plan has not submitted any control."""
+
+
 class _LockedJointPositionChanged(PluginContractError):
     """A non-carrier physical position no longer matches its captured model."""
 
@@ -1333,6 +1354,28 @@ def _program_units(task: AdmittedBlueprint) -> tuple[ExecutionUnit, ...]:
     """Static capability inventory; Blueprint control flow remains in its runtime."""
 
     return task.units
+
+
+def _navigation_entry_motion(motion: NavigationMotion, positions: Mapping[str, float] | None = None) -> JointMotion:
+    from .task.motions.models import MotionKind
+
+    recovery = motion.entry_recovery
+    if recovery is None:
+        raise PluginContractError("navigation entry recovery is not configured")
+    return JointMotion(
+        name=f"{motion.name}-entry", kind=MotionKind.JOINTS, robot=motion.robot,
+        solver_profile=recovery.solver_profile,
+        joints=dict.fromkeys(motion.free_joints, 0.0) if positions is None else positions,
+        withdrawal=True,
+    )
+
+
+def _capability_motions(action: ExecutionUnit) -> tuple[MotionConfig, ...]:
+    """Inventory conditional recovery capabilities without executing extra effects."""
+    return (*action.motion_list, *(
+        _navigation_entry_motion(motion) for motion in action.motion_list
+        if isinstance(motion, NavigationMotion) and motion.entry_recovery is not None
+    ))
 
 
 def _blueprint_requires_tick_notifications(blueprint: CompiledBlueprint) -> bool:
@@ -2251,7 +2294,7 @@ class MissionPlugin:
     def _solver_profile_roles(task: AdmittedBlueprint) -> dict[str, TaskSolverRole]:
         roles: dict[str, TaskSolverRole] = {}
         for action in _program_units(task):
-            for motion in action.motion_list:
+            for motion in _capability_motions(action):
                 profile = getattr(motion, "solver_profile", None)
                 if profile is None:
                     continue
@@ -3295,7 +3338,7 @@ class MissionPlugin:
         profile_targets: dict[tuple[str, str], _MissionTargetState] = {}
         planned_carrier_joints: dict[tuple[str, str, str], tuple[str, str, str]] = {}
         for action in _program_units(task):
-            for motion in action.motion_list:
+            for motion in _capability_motions(action):
                 profile = getattr(motion, "solver_profile", None)
                 if profile is None or isinstance(motion, NavigationMotion):
                     continue
@@ -7405,7 +7448,7 @@ class MissionPlugin:
                         else " targeting pose candidates "
                         + repr(tuple(candidate.name for candidate in selected_candidates))
                     )
-                    failure = PluginContractError(
+                    failure = (_ArmPlanInfeasible if plan.status is PlanStatus.INFEASIBLE else PluginContractError)(
                         f"Mission arm solver {profile!r} for motion {motion.name!r} "
                         f"failed with status {plan.status.value}{pose_detail}"
                     )
@@ -7968,7 +8011,15 @@ class MissionPlugin:
             raise PluginContractError(
                 f"Mission arm solver {solver_profile!r} has no valid alignment source: {result.error.message}"
             )
-        return result.value
+        source = result.value
+        if source.attachment_link is None and source.attachment_links:
+            declaration = next(item for item in self._solver_configuration.solvers if item.key == solver_profile)
+            model = declaration.robot_model
+            if model is not None and len(model.tool_frames) == 1:
+                anchor = model.tool_frames[0]
+                if anchor in source.attachment_links:
+                    source = replace(source, attachment_link=anchor)
+        return source
 
     def _captured_locked_joint_evidence(
         self,
@@ -9822,9 +9873,120 @@ class MissionPlugin:
     ) -> tuple[tuple[float, ...], ControlObservationRef]:
         self._retain_logical_payload_fence(target)
         try:
-            return await self._submit_profiled_navigation_fenced(target=target, motion=motion, ordinal=ordinal)
+            try:
+                return await self._submit_profiled_navigation_fenced(target=target, motion=motion, ordinal=ordinal)
+            except _NavigationEntryNeeded as failed:
+                if getattr(failed, "__notes__", ()):
+                    raise PluginContractError(
+                        "navigation entry recovery cannot follow failed capture cleanup"
+                    ) from failed
+                recovery = motion.entry_recovery
+                if recovery is None:
+                    raise AssertionError("unconfigured navigation entry recovery") from failed
+                async with asyncio.timeout(recovery.timeout_s):
+                    await self._recover_navigation_entry(target, motion, ordinal, failed)
+                # The preflight path is never submitted. Rebuild from measured
+                # completion, including fresh payload witnesses and footprint.
+                return await self._submit_profiled_navigation_fenced(
+                    target=target, motion=replace(motion, entry_recovery=None), ordinal=ordinal,
+                )
         finally:
             self._release_logical_payload_fence(target)
+
+    async def _recover_navigation_entry(
+        self, target: _MissionTargetState, motion: NavigationMotion, ordinal: int,
+        failed: _NavigationEntryNeeded,
+    ) -> None:
+        from .task.motions.navigation_entry import translated_start
+
+        recovery = motion.entry_recovery
+        assert recovery is not None
+        client = self._client
+        if client is None:
+            raise PluginContractError("navigation entry recovery requires live completion observations")
+        solver = self._solver_session
+        if solver is None:
+            raise PluginContractError("navigation entry recovery lost its owned solver")
+        start = failed.request.start
+        for index, offset in enumerate(recovery.offsets):
+            x, y, yaw = translated_start(start.x, start.y, start.yaw, offset)
+            request = replace(failed.request, start=NavigationPose2D(start.frame_id, x, y, yaw))
+            path, error = await self._run_retained_thread(
+                f"navigation-entry-preflight:{ordinal:08d}:{index:04d}",
+                self._plan_navigation_outcome, motion.solver_profile, failed.world, request,
+                on_cancel=partial(self._cancel_active_solver, motion.solver_profile),
+            )
+            if error is not None:
+                if isinstance(error, _NavigationPlanningFailure) and error.backend_code == "no_path":
+                    self._publish("mission.navigation.entry.rejected", {
+                        "ordinal": ordinal, "candidate": index, "stage": "navigation", "reason": str(error),
+                    })
+                    continue
+                raise error
+            if path is None or not path.poses or len(path.poses) > 4096:
+                raise PluginContractError("navigation entry preflight returned no bounded path")
+            if type(path.goal_index) is not int or not 0 <= path.goal_index < len(request.candidates):
+                raise PluginContractError("navigation entry preflight returned an invalid goal")
+            if any(p.frame_id != start.frame_id or not all(math.isfinite(v) for v in (p.x, p.y, p.yaw))
+                   for p in path.poses):
+                raise PluginContractError("navigation entry preflight returned invalid world-frame poses")
+            goal = request.candidates[path.goal_index]
+            for observed, expected in ((path.poses[0], request.start), (path.poses[-1], goal)):
+                yaw_error = math.atan2(math.sin(observed.yaw - expected.yaw), math.cos(observed.yaw - expected.yaw))
+                if (observed.frame_id != expected.frame_id
+                        or math.hypot(observed.x - expected.x, observed.y - expected.y) > 1e-6
+                        or abs(yaw_error) > 1e-6):
+                    raise PluginContractError("navigation entry preflight path endpoints differ")
+            validation = await self._run_retained_thread(
+                f"navigation-entry-path:{ordinal:08d}:{index:04d}",
+                solver.validate_navigation_path, motion.solver_profile,
+                NavigationPathValidationRequest(costmap=failed.world.costmap, poses=path.poses,
+                                                footprint=failed.world.footprint),
+                on_cancel=partial(self._cancel_active_solver, motion.solver_profile),
+            )
+            if isinstance(validation, SolverErr):
+                raise PluginContractError(f"navigation entry path validation failed: {validation.error.message}")
+            checked = validation.value
+            if (checked.collision or checked.outside_map or checked.map_revision != failed.world.costmap.revision):
+                raise PluginContractError("navigation entry preflight path failed collision validation")
+            wrapped = self._navigation_joint_positions_for_pose(target, x, y, yaw)
+            positions = self._continuous_navigation_joint_positions(failed.current_positions, (wrapped,))[0]
+            recovery_motion = _navigation_entry_motion(motion, dict(zip(target.joint_ids, positions, strict=True)))
+            recovery_target = self._target_for_motion(recovery_motion)
+            self._motion_ordinal += 1
+            recovery_ordinal = self._motion_ordinal
+            self._publish("mission.navigation.entry.planned", {
+                "ordinal": ordinal, "recovery_ordinal": recovery_ordinal, "candidate": index,
+                "offset_base_xy_m": offset, "world_pose": (x, y, yaw), "goal_index": path.goal_index,
+                "preflight_capture_id": failed.world.provenance.capture_id,
+            })
+            try:
+                result = await self._submit_profiled_arm_bounded(
+                    target=recovery_target, motion=recovery_motion, ordinal=recovery_ordinal,
+                )
+            except _ArmPlanInfeasible as error:
+                if getattr(error, "__notes__", ()):
+                    raise PluginContractError(
+                        "navigation entry recovery cannot retry an incomplete planning attempt"
+                    ) from error
+                self._publish("mission.navigation.entry.rejected", {
+                    "ordinal": ordinal, "candidate": index, "stage": "withdrawal", "reason": str(error),
+                })
+                continue
+            if result.control_observation is None:
+                raise PluginContractError("navigation entry recovery omitted controller completion evidence")
+            measured, evidence = await self._postprocess_captured_motion(
+                client, target=recovery_target, commanded_positions=result.positions,
+                control_observation=result.control_observation, motion_name=recovery_motion.name,
+            )
+            self._commit_target_positions(recovery_target, measured)
+            self._publish("mission.navigation.entry.completed", {
+                "ordinal": ordinal, "recovery_ordinal": recovery_ordinal, "candidate": index,
+                "next_entry": "requires_fresh_planning", "postprocess": evidence,
+                "positions_sha256": _sha256_json(measured),
+            })
+            return
+        raise PluginContractError("navigation entry recovery exhausted its collision-planned candidates")
 
     async def _submit_profiled_navigation_fenced(
         self,
@@ -11114,6 +11276,9 @@ class MissionPlugin:
                 planning_error.add_note(
                     f"additional Mission navigation failure-debug error: {type(debug_error).__name__}: {debug_error}"
                 )
+            if (motion.entry_recovery is not None and isinstance(planning_error, _NavigationPlanningFailure)
+                    and planning_error.backend_code == "no_path"):
+                raise _NavigationEntryNeeded(world, request, current_positions, planning_error) from planning_error
             raise planning_error
         if path is None:
             raise AssertionError("successful Mission navigation planning outcome omitted its path")
@@ -11355,7 +11520,9 @@ class MissionPlugin:
         if isinstance(planned, SolverErr):
             error = planned.error
             suffix = "" if error.backend_code is None else f" ({error.backend_code})"
-            raise PluginContractError(f"Mission navigation planning failed{suffix}: {error.message}")
+            raise _NavigationPlanningFailure(
+                f"Mission navigation planning failed{suffix}: {error.message}", error.backend_code,
+            )
         path = planned.value
         if (
             path.map_revision != world.costmap.revision
@@ -12469,7 +12636,7 @@ class MissionPlugin:
         used: dict[tuple[str, str], ControlTargetDescriptor] = {}
         for action in _program_units(task):
             action_joint_names: dict[tuple[str, str], frozenset[str]] = {}
-            for motion in action.motion_list:
+            for motion in _capability_motions(action):
                 if isinstance(motion, FluidMotion):
                     continue
                 descriptor = self._motion_descriptor(motion, tuple(targets.descriptors))
@@ -12491,6 +12658,9 @@ class MissionPlugin:
                 if isinstance(motion, NavigationMotion):
                     embedded = descriptor.embedded_base_joints
                     assert embedded is not None
+                    if (motion.entry_recovery is not None
+                            and set(motion.free_joints) != set(embedded.physical_joint_names)):
+                        raise PluginContractError("navigation entry recovery requires exactly the declared base axes")
                     if "holonomic" not in embedded.supported_models:
                         raise PluginContractError("navigation requires holonomic embedded-base motion")
                     space = self._joint_space(descriptor)

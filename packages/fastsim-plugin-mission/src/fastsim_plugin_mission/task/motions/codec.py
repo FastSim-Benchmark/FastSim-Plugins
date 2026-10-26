@@ -337,8 +337,10 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                 link=link,
             )
         reject_unknown_fields(mapping, {"name", "kind", "robot", "pose", "goalset", "solver_profile",
-                                        "free_joints", "unspecified_joints"}, path)
+                                        "free_joints", "unspecified_joints", "entry_recovery"}, path)
         require_fields(mapping, {"name", "kind"} | ({"pose"} if "goalset" not in mapping else set()), path)
+        from .navigation_entry import decode_entry_recovery
+
         navigation_goals = decode_planar_goalset(mapping["goalset"]) if "goalset" in mapping else None
         if "pose" in mapping:
             navigation_pose = _decode_navigation_pose(mapping["pose"], child_path(path, "pose"))
@@ -356,6 +358,7 @@ def _decode_motion(value: object, path: str) -> MotionConfig:
                                                    child_path(path, "unspecified_joints")),
             solver_profile=solver_profile,
             goalset=navigation_goals,
+            entry_recovery=decode_entry_recovery(mapping["entry_recovery"]) if "entry_recovery" in mapping else None,
         )
     except (TypeError, ValueError) as error:
         if isinstance(error, ConfigurationError):
@@ -457,6 +460,8 @@ def encode_motion(value: MotionConfig) -> dict[str, object]:
             result["unspecified_joints"] = value.unspecified_joints
         if value.goalset is not None:
             result["goalset"] = encode_planar_goalset(value.goalset)
+        if value.entry_recovery is not None:
+            result["entry_recovery"] = value.entry_recovery.to_dict()
     elif isinstance(value, FluidMotion):
         result = {
             "name": value.name,
