@@ -189,3 +189,18 @@ are required. Structural open still does not read/verify every payload.
 Readers before 0.3.5 explicitly reject binary 1.3. Upgrade consumers before enabling
 compressed producers. `read_finalization` and both full/finalized reader modes
 support 1.3 as well as previous versions; index/footer checks remain unchanged.
+
+### Reader allocation policy (0.3.7 candidate)
+
+`FSRLimits()` retains its 256 MiB index cap, including the default `FSRWriter`.
+The public `FSRLimits.for_reading()` factory changes only `max_index_bytes` to a
+bounded 1 GiB. `FSRReader` and `read_finalization` use this factory only when their
+`limits` argument is omitted/None. Explicit caller limits are never widened.
+All frame, payload, metadata, JSON, file-size and frame-count bounds, integrity
+checks and on-disk formats are unchanged. Readers still verify index/footer
+checksums, structure, references and the selected integrity profile.
+
+Large JSON indexes can use much more RAM than their serialized bytes. Callers
+with a lower allocation budget should pass `FSRLimits(max_index_bytes=...)`
+explicitly; do not derive an unbounded limit from an untrusted recording itself.
+Writers producing a larger index must independently opt in to a larger limit.

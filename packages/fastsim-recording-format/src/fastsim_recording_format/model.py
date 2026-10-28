@@ -58,6 +58,15 @@ class FSRLimits:
     max_json_depth: int = 64
     io_chunk_bytes: int = 1 << 20
 
+    @classmethod
+    def for_reading(cls) -> FSRLimits:
+        """Default reader allocation policy; writer defaults stay at 256 MiB.
+
+        Only the index bound differs. Explicit caller-supplied limits always
+        replace this default without being widened.
+        """
+        return cls(max_index_bytes=1 << 30)
+
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
             value = getattr(self, name)

@@ -43,7 +43,7 @@ from .reader import validate_footer
 
 def read_finalization(port: BinaryReadPort, *, limits: FSRLimits | None = None) -> dict[str, Any]:
     """Return file_size, footer and sha256-prefixed footer_identity with bounded I/O."""
-    limits = limits or FSRLimits()
+    limits = FSRLimits.for_reading() if limits is None else limits
     size = port_size(port)
     if size < HEADER_STRUCT.size + FRAME_STRUCT.size * 2 + TRAILER_STRUCT.size:
         raise FSRFormatError("input is too small to contain a finalized FSR file")

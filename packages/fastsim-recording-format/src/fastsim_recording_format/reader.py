@@ -328,7 +328,7 @@ class FSRReader:
             raise ValueError("validation must be full or finalized")
         self._validation_scope = validation
         self._port = port
-        self._limits = limits or FSRLimits()
+        self._limits = FSRLimits.for_reading() if limits is None else limits
         self._reader_token = object()
         self._validated = False
         self._file_size = port_size(port)

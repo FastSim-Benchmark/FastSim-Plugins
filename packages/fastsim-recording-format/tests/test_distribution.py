@@ -30,7 +30,7 @@ def test_wheel_is_sdk_free_and_imports_in_an_isolated_environment(tmp_path: Path
         metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = archive.read(metadata_name).decode()
         assert "fastsim_recording_format/py.typed" in names
-    assert "Version: 0.3.6" in metadata
+    assert "Version: 0.3.7" in metadata
     runtime_requirements = [
         line for line in metadata.splitlines() if line.startswith("Requires-Dist:") and "extra ==" not in line
     ]
@@ -58,7 +58,7 @@ from fastsim_recording_format import __version__
 
 assert "fastsim" not in sys.modules
 assert "unirobosim" not in sys.modules
-assert __version__ == "0.3.6"
+assert __version__ == "0.3.7"
 port = BytesIO()
 writer = FSRWriter(port)
 writer.write_manifest({"run_id": "wheel"})
