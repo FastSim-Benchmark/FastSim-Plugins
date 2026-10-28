@@ -32,6 +32,12 @@ def repository(tmp_path):
     preset = root / "integrations/fastsim_models/run_hybrid_rollout_chunked.py"
     preset.parent.mkdir(parents=True)
     shutil.copy(upstream / "integrations/fastsim_models/run_hybrid_rollout_chunked.py", preset)
+    for relative in ("integrations/fastsim_models/mobile_ik.py", "integrations/fastsim_models/posture_ik.py",
+                     "integrations/fastsim_models/run_rollout.py", "src/robot_policy_lab/rollout/planners.py",
+                     "src/robot_policy_lab/rollout/servo.py", "src/robot_policy_lab/rollout/config.py"):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(upstream / relative, target)
     runtime = root / "configs/runtime/local.yaml"
     runtime.parent.mkdir(parents=True)
     runtime.write_text(yaml.safe_dump(dict(model_python={"pi05": "python-model"}, sim_python="python-sim",
@@ -99,6 +105,61 @@ def test_official_preset_is_read_as_data_without_running_rollout(tmp_path):
                     "PRESETS['simple'] = dict(PRESETS['parent'], chunk_steps=29)\nDEFAULT_PRESET = 'simple'\n")
     presets, default = _preset_data(path)
     assert default == "simple" and presets[default]["chunk_steps"] == 29
+
+
+def test_official_preset_can_refer_to_a_static_path_without_importing_rollout(tmp_path):
+    path = tmp_path / "scripts/rollout.py"
+    path.parent.mkdir()
+    path.write_text("raise RuntimeError('must never run')\n"
+                    "PRESETS = {'base': dict(chunk_steps=32)}\n"
+                    "_TABLE = Path(__file__).resolve().parents[1] / 'cache/table.npz'\n"
+                    "PRESETS['lookup'] = dict(PRESETS['base'], table=_TABLE)\n"
+                    "DEFAULT_PRESET = 'base'\n")
+    presets, default = _preset_data(path)
+    assert default == "base"
+    assert presets["lookup"]["table"] == tmp_path / "cache/table.npz"
+
+
+def test_preset_data_cannot_execute_arbitrary_named_expression(tmp_path):
+    path = tmp_path / "rollout.py"
+    marker = tmp_path / "must-not-exist"
+    path.write_text("PRESETS = {'base': dict(chunk_steps=32)}\n"
+                    f"_VALUE = Path({str(marker)!r}).write_text('unsafe')\n"
+                    "PRESETS['bad'] = dict(value=_VALUE)\nDEFAULT_PRESET = 'base'\n")
+    with pytest.raises(ValueError, match="Unsupported official preset expression"):
+        _preset_data(path)
+    assert not marker.exists()
+
+
+def test_c4_contract_reads_actual_official_curobo_both_elbow_hold120_preset(case):
+    case["entry"]["execution"]["execution_preset"] = "simple-ik-frozen-32-curobo-elbow-both-hold120"
+    result = case["resolve"]()
+    effective = result["effective_execution"]
+    assert effective["left_curobo"] is True and effective["both_elbow_cap"] is True
+    assert effective["ik_hold_max"] == 120
+    assert effective["torso_ik"] == "frozen" and effective["arm_planning"] == "per_target"
+    assert result["timing"] == dict(predicted_rows=50, executed_rows=32, ticks_per_row=2,
+                                   physics_hz=60, source_hz=30)
+    assert effective["action_profile"] == case["inference"]["action_profile"]
+    for name in ("mobile_ik", "posture_ik", "run_rollout", "planners", "servo", "rollout_config"):
+        reference = result["provenance"]["official_semantics"][name]
+        assert reference["sha256"] == digest(reference["local"])
+
+
+def test_c4_name_cannot_hide_a_changed_official_hold_budget(case):
+    source = case["root"] / "integrations/fastsim_models/run_hybrid_rollout_chunked.py"
+    case["entry"]["execution"]["execution_preset"] = "simple-ik-frozen-32-curobo-elbow-both-hold120"
+    source.write_text(source.read_text() + "\nPRESETS['simple-ik-frozen-32-curobo-elbow-both-hold120'] = dict("
+                      "PRESETS['simple-ik-frozen-32-curobo-elbow-both-hold120'], ik_hold_max=121)\n")
+    with pytest.raises(ValueError, match="unsupported execution behavior"):
+        case["resolve"]()
+
+
+def test_unknown_nested_preset_mutation_fails_closed(case):
+    source = case["root"] / "integrations/fastsim_models/run_hybrid_rollout_chunked.py"
+    source.write_text(source.read_text() + "\nPRESETS['simple-ik-frozen-32']['chunk_steps'] = 121\n")
+    with pytest.raises(ValueError, match="Unsupported official preset assignment"):
+        case["resolve"]()
 
 
 def test_resolves_one_source_of_behavior_using_official_priority(case):

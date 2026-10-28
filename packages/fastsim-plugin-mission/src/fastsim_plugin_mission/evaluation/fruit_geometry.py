@@ -262,7 +262,7 @@ def _logical_path(path, library):
 
 
 def compile_geometry_inputs(source, *, project, source_path, asset_library=None):
-    """Return plate inner boundary/support and four source fruit collision hulls."""
+    """Return plate inner boundary/support and all declared source fruit hulls."""
     from fastsim.config import load_project
     from pxr import Usd, UsdGeom
     from scipy.spatial import ConvexHull
@@ -275,8 +275,8 @@ def compile_geometry_inputs(source, *, project, source_path, asset_library=None)
                 for name, definition in definitions.items()}
     plate_names = [name for name, selected in resolved.items()
                    if "plate" in re.split(r"[^a-z0-9]+", selected.manifest.identity.lower())]
-    if len(plate_names) != 1 or len(resolved) != 5:
-        raise ValueError("Fruit evaluation needs one source-declared plate component and four fruit objects")
+    if len(plate_names) != 1 or len(resolved) < 2:
+        raise ValueError("Fruit evaluation needs one source-declared plate component and at least one fruit")
     plate_name, result = plate_names[0], dict(schema="mission-fruit-collision-geometry/1", fruits={})
     for name, selected in resolved.items():
         definition = definitions[name]
@@ -287,7 +287,10 @@ def compile_geometry_inputs(source, *, project, source_path, asset_library=None)
         resource = variant.get("resources", {}).get("model")
         if not resource or not resource.get("sha256"):
             raise ValueError("Fruit geometry requires the source component's SHA-pinned model resource")
-        model = context.resolver.resolve(resource["uri"], base_dir=Path(selected.resource_source).parent,
+        owner = Path(selected.resource_source)
+        if not owner.is_absolute():
+            owner = Path(selected.manifest.source)
+        model = context.resolver.resolve(resource["uri"], base_dir=owner.parent,
                                          expected_sha256=resource["sha256"])
         pinned_layers = {Path(model.local_path).resolve(): resource["sha256"]}
         # Only this component's declared USD semantic inputs are read. This is
@@ -296,7 +299,7 @@ def compile_geometry_inputs(source, *, project, source_path, asset_library=None)
             if name_or_dependency == "model" or dependency.get("format") != "model/vnd.usd":
                 continue
             resolved_dependency = context.resolver.resolve(
-                dependency["uri"], base_dir=Path(selected.resource_source).parent,
+                dependency["uri"], base_dir=owner.parent,
                 expected_sha256=dependency.get("sha256"),
             )
             if not dependency.get("sha256"):

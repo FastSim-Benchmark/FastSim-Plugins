@@ -3,11 +3,13 @@
 
 import csv
 import json
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from place_surface_fixtures import surface_fact
 
 from fastsim_plugin_mission.evaluation import dashboard, dashboard_capture
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
@@ -16,8 +18,7 @@ from fastsim_plugin_mission.evaluation.batch import publish
 from fastsim_plugin_mission.evaluation.models import EvaluationSnapshot, EvidenceStamp, JointFact, PoseFact
 
 
-@pytest.mark.parametrize("derived", [False, True])
-def test_goal_provenance_survives_physical_score_batch_csv_report_and_place_display(tmp_path, derived):
+def _physical_case(tmp_path, derived):
     provenance = dict(derived=derived,
                       method="source_urdf_fk_and_rigid_grasp" if derived else "explicit_source_object_target",
                       close_source_pointer="source.close", release_source_pointer="source.release")
@@ -25,6 +26,7 @@ def test_goal_provenance_survives_physical_score_batch_csv_report_and_place_disp
         id="place", kind="place", label="payload placement", object_entity_id="objects.payload",
         robot_entity_id="robots.unit", gripper_owner_link="tcp", goal_xyz_m=[0, 0, 0],
         goal_quat_xyzw=[0, 0, 0, 1], release_joint="jaw", release_position_m=0, goal_provenance=provenance,
+        support_surface=dict(support_entity_id="objects.support", binding_source="explicit_evaluation_binding"),
     )])), sample_id="source-goal", duration_s=.3)
     catalog = SimpleNamespace(links=(), articulations=[SimpleNamespace(
         entity_id="robots.unit", joints=[SimpleNamespace(authored_name="jaw", joint_id="jaw-id", position_unit="m")],
@@ -33,9 +35,10 @@ def test_goal_provenance_survives_physical_score_batch_csv_report_and_place_disp
     for time, opening in ((0, -.02), (.1, 0), (.2, 0), (.3, 0)):
         stamp = EvidenceStamp("goal-run", 1, round(time*60), time, round(time*60)+1, 1, 1, "a"*64, 1, 0)
         engine.update(EvaluationSnapshot(
-            stamp, ("objects.payload", "robots.unit"), (),
+            stamp, ("objects.payload", "robots.unit", "objects.support"), (),
             (PoseFact("objects.payload", None, "world", (.09, 0, 0), (0, 0, 0, 1), (0, 0, 0)),),
             (JointFact("robots.unit", "jaw-id", opening, "m"),), (),
+            surface_evidence=(surface_fact(stamp, "place", "objects.payload", "objects.support"),),
         ))
     result = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=.3))
     assert result["total_score"] == 60 and result["success"] is True
@@ -57,6 +60,20 @@ def test_goal_provenance_survives_physical_score_batch_csv_report_and_place_disp
     assert "运动学推导（derived）" in text if derived else "源YAML显式物体目标" in text
     assert "admission/evaluation-spec.yaml" in text
 
+    return action
+
+
+@pytest.mark.parametrize("derived", [False, True])
+def test_goal_provenance_survives_surface_score_batch_csv_and_report(tmp_path, derived):
+    action = _physical_case(tmp_path, derived)
+    assert action["metrics"]["surface_proximity"]["passed"] is True
+
+
+@pytest.mark.skipif(os.environ.get("FASTSIM_TEST_BROWSER") != "1",
+                    reason="Optional DOM check requires FASTSIM_TEST_BROWSER=1 in a browser-enabled environment")
+@pytest.mark.parametrize("derived", [False, True])
+def test_goal_provenance_display_keeps_source_and_derived_labels(tmp_path, derived):
+    action = _physical_case(tmp_path, derived)
     pytest.importorskip("playwright.sync_api")
     executable = shutil.which("google-chrome") or shutil.which("chromium")
     if not executable:

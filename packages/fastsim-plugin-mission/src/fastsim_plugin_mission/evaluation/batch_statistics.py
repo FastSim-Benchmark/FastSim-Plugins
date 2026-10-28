@@ -10,6 +10,10 @@ def aggregate(samples, specs, records):
     expected = {s["sample_id"] for s in samples}
     if len(expected) != len(samples) or set(specs) != expected:
         raise ValueError("Sample/spec registry mismatch")
+    fruit_counts = {len(s["atoms"]) for s in specs.values()
+                    if s.get("aggregation", {}).get("success") == FRUIT_CURRENT_SUCCESS}
+    if len(fruit_counts) > 1:
+        raise ValueError("Fruit counts differ across samples; use a separate batch for each source fruit count")
     by_id = {}
     for row in records:
         key = row["sample_id"]
@@ -97,13 +101,18 @@ def aggregate(samples, specs, records):
         score_aggregation_by_sample=aggregations,
         max_score_by_sample={key: spec.get("aggregation", {}).get("max_score", 100) for key, spec in specs.items()},
         success_policy_by_sample=success_policies,
+        fruit_count_by_sample={key: len(spec["atoms"]) for key, spec in specs.items()
+                               if success_policies[key] == FRUIT_CURRENT_SUCCESS},
+        fruit_score_contract_by_sample={key: spec["fruit_score_contract"] for key, spec in specs.items()
+                                        if spec.get("fruit_score_contract") is not None},
         atomic_tasks=atom_stats,
         episodes=list(records),
         policy=dict(
             atomic_score="individual physical rule",
             atomic_success="individual pass predicate",
             episode_score=(
-                "sum of four current fruit-containment contributions, each maximum 25; episode maximum 100"
+                "100 times currently contained source-fruit count divided by declared source-fruit count; "
+                "each contribution is 100/N, episode maximum 100, display rounding never enters scoring"
                 if set(success_policies.values()) == {FRUIT_CURRENT_SUCCESS} else
                 "sum of source box flip contributions; each box maximum 50; "
                 "episode maximum is source box count times 50"
@@ -111,7 +120,7 @@ def aggregate(samples, specs, records):
                 if modes == {"mean"} else "per-episode aggregation declared in score_aggregation_by_sample"
             ),
             episode_success=(
-                "all four fruits currently satisfy stable plate containment; scores are revoked when a fruit leaves"
+                "all source fruits currently satisfy stable plate containment; scores are revoked when a fruit leaves"
                 if set(success_policies.values()) == {FRUIT_CURRENT_SUCCESS} else
                 "any one box reaches stable 180 degrees within simulation deadline and no controller failure"
                 if set(success_policies.values()) == {ANY_FLIP_SUCCESS}

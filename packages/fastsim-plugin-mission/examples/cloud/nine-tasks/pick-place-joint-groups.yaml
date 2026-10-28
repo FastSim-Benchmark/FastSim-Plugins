@@ -1,0 +1,14 @@
+# Explicit group aliases in the selected source robot component manifest.
+# Commands remain the RPL 7 arm axes + 1 gripper axis for each side.
+rpl_runtime:
+  # Official flange camera extrinsics expressed in the source's declared OP3-E base links.
+  camera_mount_bindings:
+    left_hand:
+      mount: robots.g2.links.op3_e_base_link
+      pose: {xyz_m: [0.0, 0.060028718, 0.040449759], quat_xyzw: [0.0, -1.0, 0.0, 0.0]}
+    right_hand:
+      mount: robots.g2.links.op3_e_r_base_link
+      pose: {xyz_m: [0.0, 0.060028718, 0.040449759], quat_xyzw: [0.0, -1.0, 0.0, 0.0]}
+  joint_target_bindings:
+    left: {arm: left_arm, gripper: left_gripper}
+    right: {arm: right_arm, gripper: right_gripper}

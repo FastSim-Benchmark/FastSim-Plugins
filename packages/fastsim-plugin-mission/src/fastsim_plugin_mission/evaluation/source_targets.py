@@ -21,9 +21,11 @@ import yaml
 
 from ..task.motions.models import (
     CuroboAttachmentMotion,
+    FluidMotion,
     JointMotion,
     MultiPoseMotion,
     NavigationMotion,
+    PhysicalAttachmentMotion,
     PoseMotion,
 )
 from ..task.pose.models import PoseEntry, PoseTarget
@@ -196,6 +198,7 @@ class SourceTargetResolver:
         self.models = {}
         self.model_aliases = {}
         self.object_timeline = {}
+        self.static_frames = {}
         self.source_sha256 = hashlib.sha256(
             json.dumps(source, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         ).hexdigest()
@@ -356,13 +359,19 @@ class SourceTargetResolver:
         )
 
     def _world_ee(self, alias, ee, state):
+        values = self._world_ee_candidates(alias, ee, state)
+        if len(values) != 1:
+            raise ValueError("Source EE pose is ambiguous: " + ee)
+        return values[0]
+
+    def _world_ee_candidates(self, alias, ee, state):
         model = self._model(alias)
         if ee in state.overrides:
             pose = state.overrides[ee]
             if pose is None:
                 raise ValueError("Source EE pose is ambiguous: " + ee)
-            return pose
-        return model["root"].compose(model["tree"].pose(ee, state.positions))
+            return pose if isinstance(pose, tuple) else (pose,)
+        return (model["root"].compose(model["tree"].pose(ee, state.positions)),)
 
     def _object(self, alias, ordinal, held=None):
         if held and held[0] == alias:
@@ -379,7 +388,29 @@ class SourceTargetResolver:
                 return _scene_pose(self.scene[group][alias].get("pose"))
         raise ValueError("Unbound source object: " + alias)
 
+    def _static_link(self, alias, link):
+        reader = getattr(self.read_goal, "read_static_frame", None)
+        if not callable(reader):
+            raise ValueError("Source object-link frame requires the native static-frame semantic reader")
+        identities = [group+"."+alias for group in ("objects", "articulations")
+                      if alias in self.scene.get(group, {})]
+        if len(identities) != 1:
+            raise ValueError("Source static frame has an ambiguous entity")
+        receipt = reader(identities[0], link)
+        if (not isinstance(receipt, Mapping) or receipt.get("entity_id") != identities[0]
+                or receipt.get("link") != link or receipt.get("live_physical_evidence") is not False):
+            raise ValueError("Native source static-frame semantic identity differs")
+        value = receipt["pose_world"]
+        self.static_frames[(identities[0], link)] = dict(receipt)
+        return _scene_pose(value)
+
     def _roots(self, target, alias, ee, state, ordinal, held=None):
+        values = self._root_candidates(target, alias, ee, state, ordinal, held)
+        if len(values) != 1:
+            raise ValueError("Source Cartesian target must have one unambiguous candidate")
+        return values[0]
+
+    def _root_candidates(self, target, alias, ee, state, ordinal, held=None):
         data = target.pose.data
         if not isinstance(data, tuple):
             if self.read_goal is None:
@@ -387,31 +418,47 @@ class SourceTargetResolver:
             data = self.read_goal(data)
             if isinstance(data, Mapping):
                 data = data.get("poses", data.get("data", data))
-        if not isinstance(data, (tuple, list)) or len(data) != 1:
-            raise ValueError("Source Cartesian target must have one unambiguous candidate")
+        if not isinstance(data, (tuple, list)) or not data:
+            raise ValueError("Source Cartesian target has no authored candidates")
         frame = target.pose.frame.value
         if frame == "world":
             base = Transform()
         elif frame == "object":
             base = self._object(target.pose.object, ordinal, held)
+        elif frame == "object_link":
+            base = self._static_link(target.pose.object, target.pose.link)
         elif frame == "ee":
-            base = self._world_ee(alias, ee, state)
+            return tuple(base.compose(_entry(value))
+                         for base in self._world_ee_candidates(alias, ee, state) for value in data)
         elif frame == "robot":
             model = self._model(alias)
             base = model["root"].compose(model["tree"].pose(model["reference_link"], state.positions))
         else:
             raise ValueError("Source frame requires unavailable authored link pose: " + frame)
-        return base.compose(_entry(data[0]))
+        return tuple(base.compose(_entry(value)) for value in data)
 
     def _pose_target(self, target, alias, ee, state, ordinal, held=None):
-        if target.variants_per_root != 1:
+        values = self._pose_target_candidates(target, alias, ee, state, ordinal, held)
+        if len(values) != 1:
             raise ValueError("Source Cartesian target has multiple relation variants")
-        result = self._roots(target, alias, ee, state, ordinal, held)
-        for relation in target.trans:
-            if relation.quaternion is None:
-                raise ValueError("Source target relation needs a captured runtime binding")
-            result = result.compose(Transform(relation.position, relation.quaternion))
-        return result
+        return values[0]
+
+    def _pose_target_candidates(self, target, alias, ee, state, ordinal, held=None):
+        from ..task.pose.evaluation import evaluate_target_chain
+
+        def relations_for(relation):
+            if relation.quaternion is not None:
+                return (Transform(relation.position, relation.quaternion),)
+            if relation.rotation_axis == "z":
+                return tuple(Transform(relation.position, (
+                    math.cos(math.pi * index / relation.samples), 0., 0.,
+                    math.sin(math.pi * index / relation.samples),
+                )) for index in range(relation.samples))
+            raise ValueError("Source target relation needs a captured runtime binding")
+
+        return evaluate_target_chain(
+            target, self._root_candidates(target, alias, ee, state, ordinal, held), relations_for,
+        )
 
     def _unlocked(self, motion, model):
         allnames = set(model["initial"])
@@ -463,6 +510,13 @@ class SourceTargetResolver:
                     values[name] = None
             for name in motion.free_joints:
                 values[name] = None
+            # A conditional adjustment and its bypass reach the same source
+            # join. Their joint values cannot be serialized as if both paths
+            # executed. Preserve unknown until a common goal overwrites it.
+            conditional = set(getattr(item, "conditional_joints", ()))
+            if conditional - set(values):
+                raise ValueError("Conditional source joint merge names a joint outside its motion")
+            values.update({name: None for name in conditional})
             if set(values) - set(state.positions):
                 raise ValueError("Source joint goal names unavailable joints")
             self._invalidate(state, model["tree"], changed)
@@ -475,7 +529,8 @@ class SourceTargetResolver:
             results = {}
             for ee, target in motion.targets.items():
                 try:
-                    results[ee] = self._pose_target(target, alias, ee, state, item.ordinal, held)
+                    values = self._pose_target_candidates(target, alias, ee, state, item.ordinal, held)
+                    results[ee] = values[0] if len(values) == 1 else values
                 except ValueError:
                     results[ee] = None
             changed = self._unlocked(motion, model)
@@ -484,19 +539,34 @@ class SourceTargetResolver:
             state.overrides.update(results)
         elif isinstance(motion, PoseMotion):
             try:
-                result = self._pose_target(motion.target, alias, motion.ee, state, item.ordinal, held)
+                values = self._pose_target_candidates(motion.target, alias, motion.ee, state, item.ordinal, held)
+                result = values[0] if len(values) == 1 else values
             except ValueError:
                 result = None
             changed = self._unlocked(motion, model)
             self._invalidate(state, model["tree"], changed)
             state.positions.update({name: None for name in changed})
             state.overrides[motion.ee] = result
-        elif not isinstance(motion, CuroboAttachmentMotion):
+        elif not isinstance(motion, (CuroboAttachmentMotion, PhysicalAttachmentMotion, FluidMotion)):
             raise ValueError("Source motion has no deterministic FK state transition: " + type(motion).__name__)
 
     def _explicit(self, target, object_alias, robot_alias, place, by_ordinal, close_ordinal, release_ordinal):
+        prefix = []
         if target.name != "world_to_" + object_alias:
-            raise ValueError("Explicit source target must name this object, not an EE")
+            # Production goals can author goal -> object -> captured EE. Only
+            # the explicit static prefix up to that object boundary is an
+            # object goal; the captured object-to-EE suffix is never scored.
+            place_motion = by_ordinal[place].motion
+            expected_ee = getattr(place_motion, "ee", None)
+            boundaries = [index for index, relation in enumerate(target.trans)
+                          if relation.from_object == object_alias
+                          and expected_ee is not None and relation.to_link == expected_ee]
+            if len(boundaries) != 1:
+                raise ValueError("Explicit source target must name this object or bind its object-to-EE relation")
+            prefix = list(target.trans[:boundaries[0]])
+            if any(relation.quaternion is None or relation.from_object is not None
+                   or relation.to_link is not None for relation in prefix):
+                raise ValueError("Source object target prefix must contain explicit rigid transforms")
         frame = target.pose.frame.value
         if frame not in {"world", "object", "object_link"}:
             return None
@@ -509,7 +579,13 @@ class SourceTargetResolver:
                 data = data.get("poses", data.get("data", data))
         if not isinstance(data, (tuple, list)) or not data:
             raise ValueError("Explicit source object target has no candidates")
-        poses = [_output_pose(_entry(value)) for value in data]
+        def object_goal(value):
+            pose = _entry(value)
+            for relation in prefix:
+                pose = pose.compose(Transform(relation.position, relation.quaternion))
+            return pose
+
+        poses = [_output_pose(object_goal(value)) for value in data]
         reference = None
         if frame in {"object", "object_link"}:
             names = [
@@ -527,7 +603,8 @@ class SourceTargetResolver:
             goal_candidates=poses,
             goal_provenance=dict(
                 derived=False,
-                method="explicit_source_object_target",
+                method="explicit_source_object_relation_target" if prefix or target.name != "world_to_" + object_alias
+                else "explicit_source_object_target",
                 source_document_semantic_sha256=self.source_sha256,
                 source_pose_frame=frame,
                 source_target_name=target.name,
@@ -538,8 +615,12 @@ class SourceTargetResolver:
                 release_source_pointer=by_ordinal[release_ordinal].source_pointer,
                 place_source_pointer=by_ordinal[place].source_pointer,
                 object_target_policy=(
+                    "Compose authored goal-to-object prefix; exclude captured object-to-EE suffix"
+                    if target.name != "world_to_" + object_alias else
                     "Preserve authored root object candidates and reference frame; EE trans are not object goals"
                 ),
+                explicit_goal_to_object_prefix=[dict(name=relation.name, position=list(relation.position),
+                    quaternion=list(relation.quaternion)) for relation in prefix],
             ),
         )
         # Internal source-state propagation is separate from the evaluation
@@ -547,10 +628,13 @@ class SourceTargetResolver:
         world = None
         if len(data) == 1:
             if frame == "world":
-                world = _entry(data[0])
+                world = object_goal(data[0])
             elif frame == "object" and target.pose.object != object_alias:
                 with suppress(ValueError):
-                    world = self._object(target.pose.object, place).compose(_entry(data[0]))
+                    world = self._object(target.pose.object, place).compose(object_goal(data[0]))
+            elif frame == "object_link" and target.pose.object != object_alias:
+                with suppress(ValueError):
+                    world = self._static_link(target.pose.object, target.pose.link).compose(object_goal(data[0]))
         self.object_timeline.setdefault(object_alias, []).append((release_ordinal, world))
         if reference is not None:
             result["goal_reference_entity_id"] = reference
@@ -582,6 +666,7 @@ class SourceTargetResolver:
             if explicit is not None:
                 return explicit
         states, grasp_ee, grasp_object, place_state, final_ee = {}, None, None, None, None
+        final_candidates = ()
         model, entity = self._model(robot_alias), self._entity(robot_alias)
         steps, state_trace, close_state, used_place_state = [], [], None, None
         for item in self.tape:
@@ -609,7 +694,8 @@ class SourceTargetResolver:
             if item.ordinal == place:
                 place_state = state.clone()
                 if place == release_ordinal and explicit_target is None:
-                    final_ee = self._world_ee(robot_alias, ee_frame, state)
+                    final_candidates = self._world_ee_candidates(robot_alias, ee_frame, state)
+                    final_ee = final_candidates[0] if len(final_candidates) == 1 else None
                     used_place_state = state.clone()
             before = dict(state.positions)
             self._advance(item, states, held)
@@ -623,26 +709,31 @@ class SourceTargetResolver:
             )
             steps.append(item.source_pointer)
             if item.ordinal == place and place != release_ordinal and explicit_target is None:
-                final_ee = self._world_ee(robot_alias, ee_frame, states[entity])
+                final_candidates = self._world_ee_candidates(robot_alias, ee_frame, states[entity])
+                final_ee = final_candidates[0] if len(final_candidates) == 1 else None
                 used_place_state = states[entity].clone()
         if (grasp_ee is None and explicit_target is None) or grasp_object is None or place_state is None:
             raise ValueError("Source grasp/place state could not be reconstructed")
         if explicit_target is not None:
             if explicit_target.name != "world_to_" + object_alias:
                 raise ValueError("Explicit source target must name this object, not an EE")
-            goal = self._roots(explicit_target, robot_alias, ee_frame, place_state, place)
+            goals = self._root_candidates(explicit_target, robot_alias, ee_frame, place_state, place)
             method, derived = "explicit_source_object_target", False
         else:
-            if final_ee is None:
+            if not final_candidates:
                 raise ValueError("Source release EE pose is unknown")
-            goal = final_ee.compose(grasp_ee.inverse().compose(grasp_object))
+            relation = grasp_ee.inverse().compose(grasp_object)
+            goals = tuple(candidate.compose(relation) for candidate in final_candidates)
             method, derived = "source_urdf_fk_and_rigid_grasp", True
-        self.object_timeline.setdefault(object_alias, []).append((release_ordinal, goal))
-        pose = _output_pose(goal)
+        self.object_timeline.setdefault(object_alias, []).append(
+            (release_ordinal, goals[0] if len(goals) == 1 else None)
+        )
+        poses = [_output_pose(goal) for goal in goals]
+        pose = poses[0]
         return dict(
             goal_xyz_m=pose["xyz_m"],
             goal_quat_xyzw=pose["quat_xyzw"],
-            goal_candidates=[pose],
+            goal_candidates=poses,
             goal_provenance=dict(
                 model["provenance"],
                 derived=derived,
@@ -667,6 +758,8 @@ class SourceTargetResolver:
                 ),
                 source_release_joint_positions=(used_place_state.positions if used_place_state is not None else None),
                 source_release_ee=_output_pose(final_ee) if final_ee is not None else None,
+                source_release_ee_candidates=[_output_pose(value) for value in final_candidates],
+                source_goal_candidate_policy="preserve_all_authored_finite_candidates",
                 source_grasp_ee_to_object=_output_pose(grasp_ee.inverse().compose(grasp_object))
                 if grasp_ee is not None
                 else None,
@@ -683,6 +776,7 @@ class SourceTargetResolver:
                 if used_place_state is not None and ee_frame in used_place_state.overrides
                 else "source_urdf_fk",
                 source_joint_state_trace=state_trace,
+                source_static_frames=list(self.static_frames.values()),
                 source_grasp_ee=_output_pose(grasp_ee) if grasp_ee is not None else None,
                 source_grasp_object=_output_pose(grasp_object),
             ),

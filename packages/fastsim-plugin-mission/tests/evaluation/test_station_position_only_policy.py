@@ -6,6 +6,7 @@ import math
 from types import SimpleNamespace
 
 import pytest
+from place_surface_fixtures import surface_fact
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.atomic_spec import compile_spec
@@ -19,7 +20,8 @@ def _quaternion(degrees):
 def _place_source(**overrides):
     atom = dict(id="place", kind="place", object_entity_id="objects.item", robot_entity_id="robots.arm",
                 gripper_owner_link="tcp", goal_xyz_m=[0, 0, 0], goal_quat_xyzw=[0, 0, 0, 1],
-                release_joint="finger", release_position_m=0)
+                release_joint="finger", release_position_m=0,
+                support_surface=dict(support_entity_id="objects.support", binding_source="explicit_evaluation_binding"))
     atom.update(overrides)
     return dict(evaluation=dict(atomic_tasks=[atom]))
 
@@ -32,9 +34,10 @@ def _catalog():
 def _place_snapshot(time_s, distance, *, degrees=0, opening=0):
     tick = round(time_s*60)
     stamp = EvidenceStamp("position-only-place-run", 1, tick, time_s, tick+1, 1, 1, "a"*64, 1, 0)
-    return EvaluationSnapshot(stamp, ("objects.item", "robots.arm"), (),
+    return EvaluationSnapshot(stamp, ("objects.item", "robots.arm", "objects.support"), (),
         (PoseFact("objects.item", None, "world", (distance, 0, 0), _quaternion(degrees), (0, 0, 0)),),
-        (JointFact("robots.arm", "grip", opening, "m"),), ())
+        (JointFact("robots.arm", "grip", opening, "m"),), (),
+        surface_evidence=(surface_fact(stamp, "place", "objects.item", "objects.support"),))
 
 
 def _place_engine(**overrides):
@@ -66,7 +69,7 @@ def test_new_placements_score_only_distance_with_valid_arbitrary_orientation(dis
 
 
 @pytest.mark.parametrize("legacy_spec", [False, True])
-def test_explicit_pose_policy_and_historical_specs_keep_their_original_orientation_requirement(legacy_spec):
+def test_new_evaluations_apply_surface_and_distance_without_legacy_orientation_gate(legacy_spec):
     spec, _engine = _place_engine(position_only=False)
     if legacy_spec:
         spec = deepcopy(spec)
@@ -74,8 +77,8 @@ def test_explicit_pose_policy_and_historical_specs_keep_their_original_orientati
     engine = AtomicEvaluator(spec, _catalog())
     report = _released_report(engine, .01, 180)
     assert report["validity"] == "valid"
-    assert report["total_score"] == 0 and report["success"] is False
-    assert "orientation" in engine.states["place"]["program"].metrics
+    assert report["total_score"] == 100 and report["success"] is True
+    assert "orientation" not in engine.states["place"]["program"].metrics
 
 
 def test_position_only_goal_candidates_choose_nearest_position_even_when_far_goal_has_matching_angle():
@@ -114,7 +117,7 @@ def test_being_inside_position_tolerance_while_still_gripping_is_a_new_policy_pl
     assert report["total_score"] == 100 and report["success"] is True
 
 
-def test_historical_release_policy_still_requires_continuous_release_hold():
+def test_new_evaluation_uses_surface_gate_without_legacy_release_hold_requirement():
     _spec, engine = _place_engine(placement_policy="position_only/1")
     engine.update(_place_snapshot(0, .01, degrees=180, opening=-.02))
     engine.update(_place_snapshot(.1, .01, degrees=180, opening=0))
@@ -122,7 +125,7 @@ def test_historical_release_policy_still_requires_continuous_release_hold():
         engine.update(_place_snapshot(t, .01, degrees=180, opening=-.02))
     report = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=.3))
     assert report["validity"] == "valid"
-    assert report["total_score"] == 0 and report["success"] is False
+    assert report["total_score"] == 100 and report["success"] is True
 
 
 def _grasp_snapshot(time_s, drift_m=0, degrees=0):

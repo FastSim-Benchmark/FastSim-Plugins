@@ -11,8 +11,12 @@ from .artifacts import atomic_bytes
 from .completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
 
 
-def number(value):
-    return "—" if value is None else f"{value:.2f}"
+def number(value, decimals=2):
+    return "—" if value is None else f"{value:.{decimals}f}"
+
+
+def contribution(value, atom):
+    return number(value, 1 if atom.get("kind") == "containment" else 2)
 
 
 def percent(value):
@@ -22,6 +26,12 @@ def percent(value):
 def export_report(output, summary, manifest):
     output = Path(output)
     fruit = set(summary.get("success_policy_by_sample", {}).values()) == {FRUIT_CURRENT_SUCCESS}
+    fruit_counts = set(summary.get("fruit_count_by_sample", {}).values())
+    if not fruit_counts and fruit:
+        fruit_counts = {len(spec["atoms"]) for spec in manifest.get("specs", {}).values()}
+    fruit_count = next(iter(fruit_counts)) if len(fruit_counts) == 1 else None
+    fruit_rule = (f"水果专用规则：{fruit_count}个源水果当前全部在盘内才成功，每个{100/fruit_count:.1f}分，总分100。"
+                  if fruit_count else "水果专用规则：源YAML的全部水果当前在盘内才成功，每个100/N分，总分100。")
     stack_support = any(a.get("rule", {}).get("support_policy") == "plate_connected_collision_surfaces/1"
                         for spec in manifest.get("specs", {}).values() for a in spec.get("atoms", ()))
     lines = [
@@ -37,14 +47,15 @@ def export_report(output, summary, manifest):
         + ("水果按最后有效物理状态计分，掉出盘子撤销该项得分；控制器失败保留当前仍在盘内的有效得分。"
            if fruit else "已完成原子任务锁存得分；控制器失败或超时时保留已完成项，其余结算失败，无分计0。")
         + "系统/证据故障不伪造为模型0分。",
-        ("水果专用规则：4个水果当前全部在盘内才成功，每个25分，总分100。"
-         "基于实时盘坐标及源真实碰撞几何：整个水果投影在内缘内且保留2毫米裕量，"
+        (fruit_rule
+         + "基于实时盘坐标及源真实碰撞几何：整个水果投影在内缘内且保留2毫米裕量，"
          + ("直接盘面支撑进入为-5至+10毫米、保持为-10至+12毫米；"
             "允许当前碰撞表面相接且向上连通盘子的水果叠放，果间间隙-10至+3毫米。"
             "支撑路径与接触位置写入原子metrics；属于几何证据，不代表测得接触力。"
             if stack_support else "对实际盘面支撑间隙为-5至+10毫米，")
          + "连续满足0.75秒。掉出立即撤分，不锁存历史到达；"
-         "4项同时达标即正常提前结束。源USD、碰撞近似方式和几何SHA记录在每条admission/evaluation-spec.yaml。"
+         "全部源水果同时达标即正常提前结束。单项显示四舍五入不参与总分计算，全部达标精确100分。"
+         "源USD、碰撞近似方式和几何SHA记录在每条admission/evaluation-spec.yaml。"
          if fruit else
          "翻箱专用规则：每箱相对本次仿真初始姿态翻转90°±10°稳定0.75秒得25分，180°±10°稳定0.75秒得50分；"
          "源YAML中实际箱体贡献相加：单箱最高50分、双箱最高100分；"
@@ -60,7 +71,7 @@ def export_report(output, summary, manifest):
     ]
     for a in summary["atomic_tasks"].values():
         lines.append(
-            f"| {a['label']} | {number(a['mean_score'])} / {number(a.get('max_score', 100))} | "
+            f"| {a['label']} | {contribution(a['mean_score'], a)} / {contribution(a.get('max_score', 100), a)} | "
             f"{percent(a['success_rate'])} | "
             f"{a['success_count']}/{a['valid_completed_count']} | {a['unknown_count']}/{a['pending_count']} |"
         )
@@ -78,20 +89,68 @@ def export_report(output, summary, manifest):
             else "未成功"
         )
         separator = " + " if r.get("score_aggregation") == "sum" else " / "
-        scores = separator.join(number(a["score"]) for a in r["actions"].values())
+        scores = separator.join(contribution(a["score"], a) for a in r["actions"].values())
         lines.append(f"| {r['episode_id']} | {r['atomic_task_count']} | {scores} | "
                      f"{number(r['total_score'])} / {number(r.get('max_score', 100))} | {conclusion} |")
+    position_rows = [(row, action) for row in summary["episodes"] for action in row["actions"].values()
+                     if action.get("kind") == "place" and action.get("placement_policy") == "position_only/2"]
+    if position_rows:
+        lines += ["", "## 仅位置放置实测指标", "",
+                  "| 样本 | 放置任务 | 物体根位置三维误差 | 分数 |",
+                  "| --- | --- | --- | --- |"]
+        for row, action in position_rows:
+            position = action.get("metrics", {}).get("position", {}).get("value")
+            lines.append(f"| {row['episode_id']} | {action['label']} | "
+                         f"{number(None if position is None else position * 100)} cm | {number(action['score'])} |")
+    surface_rows = [(row, action) for row in summary["episodes"] for action in row["actions"].values()
+                    if action.get("kind") == "place" and action.get("placement_policy") != "position_only/2" and (
+                        action.get("placement_policy") == "root_distance_and_surface_gap/3"
+                        or "surface_proximity" in action.get("metrics", {}))]
+    if surface_rows:
+        lines += ["", "## 放置表面与位置实测指标", "",
+                  "| 样本 | 放置任务 | 承接对象 | 目标位置误差 | 表面间隙 / 阈值 | 几何判定 |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for row, action in surface_rows:
+            metrics = action.get("metrics", {})
+            surface = metrics.get("surface_proximity", {})
+            position, gap = metrics.get("position", {}).get("value"), surface.get("gap_m")
+            threshold = surface.get("threshold_m", .005)
+            error = "未知" if surface.get("validity") != "valid" else (
+                "已贴近" if surface.get("passed") else "未贴近")
+            if surface.get("reason"):
+                error += "：" + str(surface["reason"]).replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| {row['episode_id']} | {action['label']} | {surface.get('support_entity_id') or '未知'} | "
+                         f"{number(None if position is None else position * 100)} cm | "
+                         f"{number(None if gap is None else gap * 1000, 3)} mm / "
+                         f"{number(threshold * 1000, 3)} mm | {error} |")
+    if any(atom.get("kind") == "coffee" for spec in manifest.get("specs", {}).values() for atom in spec["atoms"]):
+        lines += ["", "接咖啡：真实按钮关节沿配置方向位移达到阈值即成功、100分，不要求回弹。"
+                  "过程自然结束另须观测到杯内液体实际增长、当前非零，随后连续1秒不再增长。"
+                  "杯内量以源杯碰撞内腔中的实测粒子数表示，不冒充毫升。"
+                  "按钮评分和流体结束条件独立，证据及配置保存在scoring-final.json与原生Record。"]
     goals = [
         (sample_id, atom) for sample_id, spec in manifest.get("specs", {}).items()
         for atom in spec["atoms"] if atom.get("goal_provenance")
     ]
     if goals:
+        if any(atom.get("placement_policy") == "position_only/2" for _, atom in goals):
+            lines += ["", "显式配置 position_only/2 的放置仅按物体根位置到目标的三维距离评分："
+                      "≤5cm/≤8cm/≤10cm分别为100/80/60分，超过10cm为0分。"
+                      "不读取承接面几何，不要求表面间隙、姿态、松爪或稳定时长；"
+                      "该位置判定不会反向补判抓取。其他放置仍保留其原有承接面判据。"]
+        if any(atom.get("placement_policy") == "root_distance_and_surface_gap/3" for _, atom in goals):
+            lines += ["", "通用放置先判断物体碰撞表面到指定目标承接面的几何间隙≤5mm，"
+                      "再按物体根位置三维误差≤5cm/≤8cm/≤10cm给100/80/60分；不额外要求姿态、松爪或稳定时长。"
+                      "承接面由源目标对象/明确评测绑定及目标位置确定并固定，不随实际物体切换到最近表面。"
+                      "未贴近承接面不得提前锁分或确认对应抓取；承接对象、碰撞几何或同刻证据缺失时显示未知。"
+                      "这是几何贴近判断，不是物理接触力测量。"]
         if any(atom.get("placement_policy") == "root_distance_only/2" for _, atom in goals):
             lines += ["", "通用放置只判物体根位置到目标的三维距离≤10cm；不检查朝向、松爪或稳定时长。"
                       "≤5cm/≤8cm/≤10cm分别为100/80/60分，超过10cm为0分。"
                       "对应放置成功时，同源匹配的抓取补记成功、100分，并保留独立抓取诊断。"
                       "翻箱和水果入盘按各自专用物理规则评测。"]
-        if any(atom.get("position_only") is True and atom.get("placement_policy") != "root_distance_only/2"
+        if any(atom.get("position_only") is True and atom.get("placement_policy") not in {
+                   "root_distance_only/2", "root_distance_and_surface_gap/3", "position_only/2"}
                for _, atom in goals):
             lines += ["", "历史冻结规则：放置按位置误差评分，不检查物体姿态，仍需实测稳定松爪。"]
         lines += ["", "放置目标优先采用源 YAML 显式物体目标；缺少时按源机器人运动学和固定抓取关系推导。"
@@ -178,7 +237,7 @@ def export_image(output, summary, manifest):
     for a in summary["atomic_tasks"].values():
         draw.text(
             (24, y),
-            f"{a['label']}   平均分 {number(a['mean_score'])}   成功率 {percent(a['success_rate'])}   "
+            f"{a['label']}   平均分 {contribution(a['mean_score'], a)}   成功率 {percent(a['success_rate'])}   "
             f"{a['success_count']}/{a['valid_completed_count']}",
             font=font,
             fill="#83d9b5",
@@ -187,7 +246,7 @@ def export_image(output, summary, manifest):
     for r in rows:
         text = (
             f"{r['episode_id']:02d}   "
-            + " / ".join(number(a["score"]) for a in r["actions"].values())
+            + " / ".join(contribution(a["score"], a) for a in r["actions"].values())
             + f"   总分 {number(r['total_score'])}   "
             + (
                 "未知"

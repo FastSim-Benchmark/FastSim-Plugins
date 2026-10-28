@@ -1,8 +1,10 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from place_surface_fixtures import surface_fact
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.atomic_spec import compile_spec
@@ -115,6 +117,7 @@ def test_relative_placement_accepts_second_authored_candidate(tmp_path):
         goal_quat_xyzw=[0, 0, 0, 1],
         goal_candidates=[dict(xyz_m=[1, 0, 0], quat_xyzw=[0, 0, 0, 1]), dict(xyz_m=[2, 0, 0], quat_xyzw=[0, 0, 0, 1])],
         goal_reference_entity_id="rack",
+        support_surface=dict(support_entity_id="rack", binding_source="explicit_evaluation_binding"),
         release_joint="finger",
         release_position_m=0,
     )
@@ -127,11 +130,10 @@ def test_relative_placement_accepts_second_authored_candidate(tmp_path):
         poses = tuple(
             PoseFact(e, None, "world", (v, 0, 0), (0, 0, 0, 1), (0, 0, 0)) for e, v in [("rack", 5), ("payload", x)]
         )
-        engine.update(
-            EvaluationSnapshot(
-                stamp(t), ("rack", "payload", "arm"), (), poses, (JointFact("arm", "finger-id", 0, "m"),), ()
-            )
+        point = EvaluationSnapshot(
+            stamp(t), ("rack", "payload", "arm"), (), poses, (JointFact("arm", "finger-id", 0, "m"),), ()
         )
+        engine.update(replace(point, surface_evidence=(surface_fact(point.evidence, "place", "payload", "rack"),)))
     report = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=0.3))
     assert report["success"] is True and report["total_score"] == 100
 
@@ -202,9 +204,11 @@ def test_later_grasp_is_independent_of_failed_earlier_attempt():
 
 def test_sdk_adapter_accepts_arbitrary_authorized_channel_and_robot_group():
     import time
+
     from fastsim_control_source_spi import ObservationChannel, ObservationView
-    from fastsim_plugin_mission.evaluation.sdk_adapter import adapter_factory
     from fastsim_model.wire import observation_from_wire, unpack
+
+    from fastsim_plugin_mission.evaluation.sdk_adapter import adapter_factory
 
     name = "custom_robot.sensor.encoder"
     channel = ObservationChannel(
@@ -263,7 +267,8 @@ def test_original_source_and_explicit_evaluation_rules_are_separate(tmp_path):
     run.write_text("runtime: {physics_hz: 60}\n")
     rules = tmp_path / "rules.yaml"
     rules.write_text(
-        "atomic_tasks:\n- id: goal\n  kind: metrics\n  metrics:\n    reached: {kind: position_error, entity_id: payload, target: [1, 0, 0], tolerance: 0.05}\n"
+        "atomic_tasks:\n- id: goal\n  kind: metrics\n  metrics:\n"
+        "    reached: {kind: position_error, entity_id: payload, target: [1, 0, 0], tolerance: 0.05}\n"
     )
     cfg = dict(
         config_path=str(tmp_path / "batch.yaml"), config_sha256="a" * 64, output_directory=str(tmp_path / "output")

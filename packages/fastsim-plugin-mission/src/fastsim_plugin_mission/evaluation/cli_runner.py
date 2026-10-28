@@ -23,6 +23,7 @@ from .._contract import PLUGIN_VERSION
 from .artifacts import plain, read_json, sha256, write_json
 from .atomic_finalize import finalize
 from .failure_classification import controller_failure
+from .observer_instance import OBSERVER_INSTANCE, OBSERVER_INSTANCES
 from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s
 
 
@@ -50,8 +51,14 @@ def prepare_episode_run(episode):
     check_model_runtime(cfg)
     plugins = cfg.setdefault("plugins", {})
     plugins.pop("mission", None)
-    plugins["mission_evaluation"] = dict(
+    for name in OBSERVER_INSTANCES:
+        plugins.pop(name, None)
+    plugins[OBSERVER_INSTANCE] = dict(
         use=f"plugin://fastsim/mission-evaluation@{PLUGIN_VERSION}",
+        # This read-only observer evaluates the whole declared task, not a
+        # control actor. Explicit emptiness disables Core's implicit robot
+        # aliases and keeps scene/frame/geometry catalogs in the same scope.
+        bindings={},
         config=dict(
             blueprint={"control_enabled": False},
             atomic_evaluation=dict(
@@ -64,6 +71,20 @@ def prepare_episode_run(episode):
             ),
         ),
     )
+    special = {atom.get("kind") for atom in episode["specification"].get("atoms", [])}
+    if special & {"coffee", "place"}:
+        services = ["event.publish", "run.lifecycle", "scenario.read", "scene.query"]
+        if "coffee" in special:
+            services.append("render.state.capture")
+        if "place" in special:
+            services.extend(("frame.query", "scene.geometry"))
+        access = dict(services=services)
+        if episode.get("cameras"):
+            services.append("observations")
+            # Selecting the service does not grant observation channels. With
+            # explicit service access Core defaults observe to an empty scope.
+            access["observe"] = sorted(set(episode["cameras"].values()))
+        plugins[OBSERVER_INSTANCE]["access"] = access
     path = output / "model-evaluation.yaml"
     # Provenance can contain shared Python dicts (source and derived_from).
     # Core authoring YAML forbids anchors: copy the value tree without sharing.

@@ -69,6 +69,26 @@ def test_generated_service_has_one_contract_and_no_model_timing_overrides(setup,
     assert "fruit" not in (folder / "deployment.yaml").read_text().lower()
 
 
+def test_builtin_robot_profile_selects_this_distributions_current_adapter(setup, monkeypatch):
+    from fastsim_plugin_mission.evaluation import sdk_adapter
+
+    # Simulate a subsequent release without changing the historical robot profile.
+    # Generation must follow the installed factory, preserving the robot bindings.
+    monkeypatch.setattr(sdk_adapter, "ADAPTER_VERSION", "9.8.7")
+    cfg = prepare(setup)
+    folder = Path(cfg["rpl_runtime_resolved"]["directory"])
+    deployment = yaml.safe_load((folder / "deployment.yaml").read_text())
+    policy = deployment["model_plugin"]["config"]["policy"]
+    assert policy["use"] == sdk_adapter.ADAPTER_ID + "@9.8.7"
+    assert policy["config"]["required_channels"]
+    assert policy["config"]["targets"]
+    assert deployment["cameras"] == {
+        "head": "sensors.head.camera.rgb",
+        "left_hand": "sensors.left_hand.camera.rgb",
+        "right_hand": "sensors.right_hand.camera.rgb",
+    }
+
+
 def test_real_symlink_venv_interpreters_preserve_their_environment(setup):
     environment = setup.root / "machine-env"
     venv.EnvBuilder(with_pip=False, symlinks=True).create(environment)

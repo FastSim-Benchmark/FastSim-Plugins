@@ -1,0 +1,56 @@
+schema: fastsim-component/1
+id: model-adapter://fastsim/configured-sdk
+version: 0.1.9
+kind: config_component
+capabilities: []
+defaults: {}
+semantics:
+  config_component:
+    schema: fastsim-config-component/1
+    api_version: fastsim-model-adapter/1
+    capability_digest: sha256:fbf3e7f186fdcd7c1d85cd18fd017fc16ebfb4e2f745dd2b70b3717effc70a9f
+    runtime:
+      distribution: fastsim-plugin-mission
+      distribution_version: 0.1.38
+      entry_point_group: fastsim.model_adapters
+      entry_point_name: model-adapter://fastsim/configured-sdk
+      entry_point_value: fastsim_plugin_mission.evaluation.sdk_adapter:adapter_factory
+config_schema:
+  type: object
+  additionalProperties: false
+  required:
+  - required_channels
+  - targets
+  properties:
+    required_channels:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items:
+        type: string
+    targets:
+      type: object
+      additionalProperties:
+        type: object
+        additionalProperties: false
+        required:
+        - binding_role
+        - command_space_id
+        - controller_id
+        - resource_group
+        - space
+        properties:
+          binding_role:
+            type: string
+          command_space_id:
+            type: string
+          controller_id:
+            type: string
+          resource_group:
+            type: string
+          space:
+            type: string
+    instruction:
+      type: string
+variants:
+  '*': {}

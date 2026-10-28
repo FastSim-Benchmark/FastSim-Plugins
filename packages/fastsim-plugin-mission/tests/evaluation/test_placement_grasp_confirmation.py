@@ -4,6 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from place_surface_fixtures import surface_fact
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.atomic_spec import compile_spec
@@ -19,7 +20,8 @@ def grasp(key="g1", *, obj="item", ordinal=None, robot="robot", ee="tcp"):
 
 def place(key="p1", *, obj="item", goal=1, ordinal=None, robot="robot", ee="tcp", **extra):
     atom = dict(id=key, kind="place", object_entity_id=obj, robot_entity_id=robot,
-                gripper_owner_link=ee, goal_xyz_m=[goal, 0, 0], **extra)
+                gripper_owner_link=ee, goal_xyz_m=[goal, 0, 0],
+                support_surface=dict(support_entity_id="support", binding_source="explicit_evaluation_binding"), **extra)
     if ordinal:
         atom["gripper_attempt"] = dict(joint="finger", ordinal=ordinal, open_position_m=0, tolerance_m=.005)
     return atom
@@ -33,28 +35,31 @@ def engine(atoms, *, duration=.3):
     return spec, AtomicEvaluator(spec, catalog)
 
 
-def point(t, x, *, opening=-.02, missing_tcp=False, other=0):
+def point(t, x, *, opening=-.02, missing_tcp=False, other=0, second_place_object="item"):
     stamp = EvidenceStamp("confirmation", 1, round(t*60), t, round(t*60)+1, 1, 1, "a"*64, 1, 0)
     poses = [PoseFact("item", None, "world", (x, 0, 0), (0, 0, 1, 0), (0, 0, 0)),
              PoseFact("other", None, "world", (other, 0, 0), (0, 0, 0, 1), (0, 0, 0))]
     if not missing_tcp:
         poses.append(PoseFact("robot", "tcp-id", "world", (0, 0, 0), (0, 0, 0, 1), (0, 0, 0)))
-    return EvaluationSnapshot(stamp, ("item", "other", "robot"), (("tcp-id", "robot"),), tuple(poses),
-                              (JointFact("robot", "finger-id", opening, "m"),), ())
+    return EvaluationSnapshot(stamp, ("item", "other", "robot", "support"), (("tcp-id", "robot"),), tuple(poses),
+                              (JointFact("robot", "finger-id", opening, "m"),), (), surface_evidence=tuple(
+                                  surface_fact(stamp, key, obj, "support")
+                                  for key, obj in (("p", "item"), ("p1", "item"), ("p2", second_place_object))))
 
 
 @pytest.mark.parametrize("distance,score,passed", [(.05,100,True), (.08,80,True), (.10,60,True), (.10001,0,False)])
 def test_root_distance_needs_no_gripper_catalog_joint_release_orientation_or_hold(distance, score, passed):
     spec = compile_spec(dict(evaluation=dict(atomic_tasks=[dict(id="p", kind="place", object_entity_id="item",
-                       robot_entity_id="robot", goal_xyz_m=[0,0,0])])), sample_id="root-only", duration_s=.1)
+                       robot_entity_id="robot", goal_xyz_m=[0,0,0], support_surface=dict(
+                           support_entity_id="support", binding_source="explicit_evaluation_binding"))])), sample_id="root-only", duration_s=.1)
     evaluator = AtomicEvaluator(spec, SimpleNamespace(links=(), articulations=()))
     evaluator.update(point(0, distance))
     evaluator.update(point(.1, distance))
     result = evaluator.report(dict(status="simulation_budget_exhausted", sim_duration_s=.1))
     action = result["actions"]["p"]
     assert action["score"] == score and action["success"] is passed
-    assert action["placement_policy"] == "root_distance_only/2"
-    assert set(action["metrics"]) == {"position", "place_region"}
+    assert action["placement_policy"] == "root_distance_and_surface_gap/3"
+    assert set(action["metrics"]) == {"position", "place_region", "surface_proximity"}
     assert "stable_release_observed" not in action
 
 
@@ -137,15 +142,15 @@ def test_ambiguous_and_tampered_source_bindings_fail_closed():
 
 def test_controller_failure_preserves_confirmed_pair_and_fails_unfinished_pair():
     _spec, evaluator = engine([grasp(), place(), grasp("g2", obj="other"), place("p2", obj="other")])
-    evaluator.update(point(0, 0))
-    evaluator.update(point(.1, 1))
+    evaluator.update(point(0, 0, second_place_object="other"))
+    evaluator.update(point(.1, 1, second_place_object="other"))
     result = evaluator.report(dict(status="failed", sim_duration_s=.1, controller_failure=dict(kind="ik_rejection")))
     assert [a["score"] for a in result["actions"].values()] == [100,100,0,0]
     assert result["total_score"] == 50 and result["success"] is False
     assert result["actions"]["g1"]["settlement_reason"] == "preserved_verified_completion"
 
 
-def test_frozen_placement_without_new_policy_retains_release_requirement():
+def test_new_runtime_requires_surface_and_distance_even_if_spec_omits_old_policy_tag():
     spec, _evaluator = engine([place(release_joint="finger", release_position_m=0)])
     frozen = deepcopy(spec)
     frozen["atoms"][0].pop("placement_policy")
@@ -156,7 +161,7 @@ def test_frozen_placement_without_new_policy_retains_release_requirement():
     evaluator.update(point(.1,1))
     evaluator.update(point(.3,1))
     result = evaluator.report(dict(status="simulation_budget_exhausted", sim_duration_s=.3))
-    assert result["actions"]["p1"]["score"] == 0 and result["success"] is False
+    assert result["actions"]["p1"]["score"] == 100 and result["success"] is True
 
 
 def test_new_partial_grasp_rule_is_fully_serialized_but_old_frozen_partial_rule_keeps_five_degrees():
@@ -209,6 +214,6 @@ def test_canonical_confirmation_roundtrips_through_csv_summary_and_readable_repo
     assert confirmation["gripper_owner_link"] == "tcp" and confirmation["attempt_ordinal"] == 1
     assert json.loads(pick["independent_grasp_metrics"])["state"] != "passed"
     assert json.loads(rows["p1"]["placement_grasp_binding"])["grasp_atomic_id"] == "g1"
-    assert rows["p1"]["placement_policy"] == "root_distance_only/2"
+    assert rows["p1"]["placement_policy"] == "root_distance_and_surface_gap/3"
     report = (tmp_path / "report.md").read_text()
     assert "抓取补判依据" in report and "p1" in report and "100.00" in report

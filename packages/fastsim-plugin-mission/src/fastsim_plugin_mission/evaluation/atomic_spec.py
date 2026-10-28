@@ -17,7 +17,7 @@ from fastsim_plugin_mission.evaluation.grasp_motion import GraspMotionConfig
 
 from .time_budget import MAX_SIM_DURATION_S
 
-SUPPORTED = {"grasp", "place", "metrics", "button", "navigation"}
+SUPPORTED = {"grasp", "place", "metrics", "button", "navigation", "coffee"}
 
 
 def defaults():
@@ -217,7 +217,7 @@ def lower_legacy(raw):
     return atoms, "legacy_custom_structural_lowering", len(nodes)
 
 
-def parse_document(raw, robot_manifests):
+def parse_document(raw, robot_manifests, *, place_overrides=None):
     from .source_actions import semantic_settings
 
     evaluation = semantic_settings(raw)
@@ -231,6 +231,12 @@ def parse_document(raw, robot_manifests):
         atoms, mode, nodecount = lower_legacy(raw)
     if not atoms:
         raise ValueError("An evaluation must declare at least one atomic task")
+    if place_overrides is not None:
+        if not isinstance(place_overrides, dict) or set(place_overrides) - {"placement_policy", "position_only"}:
+            raise ValueError("place_overrides allows only placement_policy and position_only")
+        for atom in atoms:
+            if atom.get("kind") == "place":
+                atom.update(copy.deepcopy(place_overrides))
     ids = []
     rules = defaults()
     for atom in atoms:
@@ -246,18 +252,52 @@ def parse_document(raw, robot_manifests):
         for dep in atom.get("after", []):
             if dep not in ids[:-1]:
                 raise ValueError("after must refer to an earlier declared atomic id")
+        if atom["kind"] == "coffee":
+            from .coffee import validate_atom
+
+            atom.update(validate_atom(atom))
+            continue
         if atom["kind"] == "place":
-            from .placement_policy import ROOT_DISTANCE_POLICY
+            from .placement_policy import ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, requires_surface
 
             for name, value in rules.items():
                 atom.setdefault(name, copy.deepcopy(value))
             if type(atom["position_only"]) is not bool:
                 raise ValueError("Placement position_only must be a boolean")
             atom.setdefault("placement_policy", ROOT_DISTANCE_POLICY if atom["position_only"] else "pose_and_release/1")
-            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, "position_only/1", "pose_and_release/1"}:
+            if atom["placement_policy"] not in {ROOT_DISTANCE_POLICY, LEGACY_ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY, "position_only/1", "pose_and_release/1"}:
                 raise ValueError("Unsupported placement policy")
-            if atom["placement_policy"] == ROOT_DISTANCE_POLICY and not atom["position_only"]:
+            if atom["placement_policy"] in {ROOT_DISTANCE_POLICY, POSITION_ONLY_POLICY} and not atom["position_only"]:
                 raise ValueError("Root-distance placement cannot require orientation")
+            surface = atom.get("support_surface")
+            if not requires_surface(atom):
+                atom.pop("support_surface", None)
+                surface = None
+            elif surface is None:
+                reference = atom.get("goal_reference_entity_id")
+                surface = dict(
+                    support_entity_id=reference,
+                    support_link_id=atom.get("goal_reference_link") if reference else None,
+                    binding_source="source_goal_reference" if reference else "support_target_unavailable",
+                )
+            if requires_surface(atom) and (not isinstance(surface, dict) or set(surface) - {
+                "support_entity_id", "support_link_id", "binding_source", "threshold_m",
+            }):
+                raise ValueError("Placement support_surface must declare a target entity/link and SI gap")
+            if requires_surface(atom):
+                surface = copy.deepcopy(surface)
+                surface.setdefault("threshold_m", .005)
+                surface.setdefault("binding_source", "explicit_evaluation_binding")
+                for name in ("support_entity_id", "support_link_id"):
+                    if surface.get(name) is not None and (type(surface[name]) is not str or not surface[name]):
+                        raise ValueError("Placement support identifiers must be nonempty strings")
+                if (type(surface["threshold_m"]) not in (int, float)
+                        or not math.isfinite(surface["threshold_m"]) or surface["threshold_m"] <= 0
+                        or type(surface["binding_source"]) is not str or not surface["binding_source"]):
+                    raise ValueError("Placement support gap requires finite positive metres and provenance")
+                if surface.get("support_entity_id") == atom.get("object_entity_id"):
+                    raise ValueError("A placed object cannot be its own support")
+                atom["support_surface"] = surface
         if atom["kind"] == "navigation":
             if not atom.get("robot_entity_id"):
                 raise ValueError("Navigation atom requires a robot")
@@ -379,7 +419,7 @@ def parse_document(raw, robot_manifests):
 
 def compile_spec(
     source, *, sample_id, duration_s, robot_manifests=None, grasp_overrides=None, read_goal=None,
-    source_uri=None, read_resource=None, geometry_inputs=None,
+    source_uri=None, read_resource=None, geometry_inputs=None, place_overrides=None,
 ):
     """Compile staged YAML or a mapping; the caller owns URI access and integrity checks."""
     if not isinstance(sample_id, str) or not sample_id:
@@ -415,6 +455,7 @@ def compile_spec(
             raw, sample_id=sample_id, duration_s=duration_s, robot_manifests=robots,
             read_goal=read_goal, read_resource=read_resource or getattr(read_goal, "read_resource", None),
             extra_atoms=evaluation.get("semantic_tasks", []), grasp_overrides=grasp_overrides,
+            place_overrides=place_overrides,
         )
     typed = any(
         isinstance(n, dict) and n.get("kind") == "action" and n.get("action", {}).get("type") in {"pick", "navigate"}
@@ -431,8 +472,9 @@ def compile_spec(
             read_goal=read_goal,
             extra_atoms=evaluation.get("semantic_tasks", []),
             grasp_overrides=grasp_overrides,
+            place_overrides=place_overrides,
         )
-    spec = parse_document(raw, robots)
+    spec = parse_document(raw, robots, place_overrides=place_overrides)
     for atom in spec["atoms"]:
         if atom["kind"] == "grasp":
             atom["grasp_rule"].update(grasp_overrides or {})

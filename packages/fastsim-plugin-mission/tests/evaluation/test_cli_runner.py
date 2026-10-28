@@ -14,6 +14,7 @@ from fastsim_plugin_mission.evaluation.cli_runner import (
     prepare_episode_run,
 )
 from fastsim_plugin_mission.evaluation.failure_classification import LEGACY_IK_MESSAGE
+from fastsim_plugin_mission.evaluation.observer_instance import OBSERVER_INSTANCE
 
 
 def fixtures(tmp_path, *, completed=False, duration=300):
@@ -186,6 +187,80 @@ def test_cli_yaml_expands_shared_provenance_without_forbidden_aliases(tmp_path, 
     assert "&id" not in path.read_text() and "*id" not in path.read_text()
 
 
+@pytest.mark.parametrize("kind", ["place", "coffee"])
+@pytest.mark.parametrize("with_cameras", [False, True])
+def test_special_observer_compiles_exact_camera_channel_grants_in_real_core(tmp_path, kind, with_cameras):
+    import hashlib
+    from pathlib import Path
+
+    import yaml
+    from fastsim.config import load_project
+    from fastsim_plugin_mission import PLUGIN_VERSION
+
+    package = Path(__file__).resolve().parents[2]
+    record_package = package.parent / "fastsim-plugin-record/src/fastsim_plugin_record"
+    mission_catalog = package / "src/fastsim_plugin_mission/catalog/index.yaml"
+    camera = tmp_path / "camera.yaml"
+    camera.write_text(yaml.safe_dump(dict(
+        schema="fastsim-component/1", id="sensor://tests/grant-camera", version="1.0.0", kind="sensor",
+        semantics=dict(channels={"camera.rgb": dict(dtype="uint8", shape=[4, 4, 3], frame="sensor", unit="pixel")}),
+        variants={"*": {}},
+    )))
+    robot = tmp_path / "robot.yaml"
+    robot.write_text(yaml.safe_dump(dict(
+        schema="fastsim-component/1", id="robot://tests/grant-robot", version="1.0.0", kind="robot",
+        semantics=dict(groups={}, joints=[], links=[]), variants={"*": {}},
+    )))
+    index = tmp_path / "camera.index.yaml"
+    index.write_text(yaml.safe_dump(dict(schema="fastsim-registry-index/1", components={
+        "sensor://tests/grant-camera": dict(stable="1.0.0", releases={"1.0.0": dict(
+            manifest=camera.name, sha256=hashlib.sha256(camera.read_bytes()).hexdigest())}),
+        "robot://tests/grant-robot": dict(stable="1.0.0", releases={"1.0.0": dict(
+            manifest=robot.name, sha256=hashlib.sha256(robot.read_bytes()).hexdigest())}),
+    })))
+    project = tmp_path / "project.yaml"
+    project.write_text(yaml.safe_dump(dict(
+        schema="fastsim-project/1", installed_packages=False, offline=True,
+        cache_dir=str(tmp_path / "cache"),
+        trusted_roots=[str(tmp_path), str(package / "src"), str(record_package)],
+        registries=[dict(name="mission", path=str(mission_catalog)),
+                    dict(name="record", path=str(record_package / "catalog/index.yaml")),
+                    dict(name="camera", path=str(index))],
+    )))
+    names = ("head", "left_hand", "right_hand") if with_cameras else ()
+    cameras = {name: "sensors."+name+".camera.rgb" for name in names}
+    source = tmp_path / "source.yaml"
+    source.write_text(yaml.safe_dump(dict(
+        schema="fastsim/2", name="observer-camera-grant", backend="isaaclab",
+        runtime=dict(physics_hz=60, control_hz=60),
+        scenario=dict(scene=dict(robots=dict(actor=dict(use="robot://tests/grant-robot@1.0.0")),
+                                 sensors={name: dict(use="sensor://tests/grant-camera@1.0.0")
+                                          for name in names}), behavior={}),
+        plugins=dict(record=dict(use="plugin://fastsim/record",
+            config=dict(streams=dict(observations=dict(mode="none", include={}))))),
+    )))
+    path, _identity = prepare_episode_run(dict(
+        run_yaml=str(source), output=str(tmp_path / "episode"), project=str(project),
+        specification=dict(atoms=[dict(id="task", kind=kind)], sample_id="grant", expected_duration_s=1),
+        cameras=cameras,
+    ))
+    plan = load_project(path, project_file=project).compiler().compile_file(path).execution_plan
+    binding = plan.plugins[OBSERVER_INSTANCE]
+    assert binding["component"]["version"] == PLUGIN_VERSION
+    assert binding["role"] == "data_consumer"
+    assert not binding["bindings"]
+    assert not binding["access"]["control"]
+    access = binding["access"]
+    assert set(access["observe"]) == set(cameras.values())
+    assert set(binding["requirements"]["observation_channels"]) == set(cameras.values())
+    assert ("observations" in access["services"]) is with_cameras
+    assert "scene.query" in access["services"]
+    if kind == "place":
+        assert {"frame.query", "scene.geometry"}.issubset(access["services"])
+    else:
+        assert "render.state.capture" in access["services"]
+
+
 def test_observer_requests_deadline_once_and_latches_boundary_stamp(tmp_path):
     @dataclass
     class Stamp:
@@ -254,7 +329,7 @@ def test_configured_adapter_manifest_matches_installed_distribution_and_loader()
     )
     factory = InstalledModelComponentLoader().load_adapter(reference)
     assert factory.descriptor.distribution_version == metadata.version("fastsim-plugin-mission") == PLUGIN_VERSION
-    assert factory.descriptor.component_version == ADAPTER_VERSION == "0.1.4"
+    assert factory.descriptor.component_version == ADAPTER_VERSION == document["version"]
     index = yaml.safe_load((package / "catalog/index.yaml").read_text())
     releases = index["components"][document["id"]]["releases"]
     old = package / "evaluation/catalog/configured-sdk-0.1.0.yaml"

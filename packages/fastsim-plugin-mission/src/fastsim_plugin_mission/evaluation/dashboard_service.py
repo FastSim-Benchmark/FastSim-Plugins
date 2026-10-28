@@ -43,7 +43,7 @@ def _health(url):
         return None
 
 
-def ensure_dashboard(output, config):
+def ensure_dashboard(output, config, *, adopt_member_outputs=None):
     output = Path(output).resolve()
     port = config["port"]
     url = f"http://127.0.0.1:{port}"
@@ -60,7 +60,18 @@ def ensure_dashboard(output, config):
                 raise RuntimeError(f"Port {port} belongs to another service; choose dashboard.port")
             previous = Path(health["batch_directory"])
             status = read_json(previous / "runner-status.json", {})
-            if previous != output and status.get("status") in {"running", "exporting"}:
+            adopted = False
+            if adopt_member_outputs is not None:
+                manifest = read_json(output / "manifest.json", {})
+                declared = {str(Path(item["output"]).resolve()): item for item in manifest.get("series_members", [])}
+                requested = {str(Path(item).resolve()) for item in adopt_member_outputs}
+                if manifest.get("series_schema") != "fastsim-evaluation-series/1" or not requested <= set(declared):
+                    raise ValueError("Dashboard adoption is limited to this series' configured members")
+                selected = declared.get(str(previous.resolve())) if str(previous.resolve()) in requested else None
+                if selected is not None:
+                    child = read_json(previous / "manifest.json", {})
+                    adopted = child.get("configuration_sha256") == selected["config_sha256"]
+            if previous != output and status.get("status") in {"running", "exporting"} and not adopted:
                 raise RuntimeError(f"Port {port} is displaying an active evaluation; choose dashboard.port")
             write_json(state, dict(batch_directory=str(output)))
             pid = health["pid"]

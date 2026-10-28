@@ -1,16 +1,29 @@
-"""One-box success is independent of the two-box contribution sum."""
+"""Historical two-box specifications remain readable; new tasks select one box."""
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_flip_box import engine, feed, snapshot, source, spec
+from test_flip_box import feed, snapshot, source
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.atomic_observer import AtomicEvaluationObserver
 from fastsim_plugin_mission.evaluation.atomic_spec import compile_spec
 from fastsim_plugin_mission.evaluation.batch_statistics import aggregate
 from fastsim_plugin_mission.evaluation.completion_policy import ANY_FLIP_SUCCESS
+
+
+def spec(duration=300):
+    path = Path(__file__).parent / "fixtures/flip_box_two_box_v1.json"
+    result = json.loads(path.read_text())
+    result.update(expected_duration_s=duration, evaluation_deadline_s=min(duration, 300))
+    return result
+
+
+def engine(duration=300):
+    return AtomicEvaluator(spec(duration), SimpleNamespace(links=(), articulations=()))
 
 
 @pytest.mark.parametrize("left,right,total", [(180, 0, 50), (0, 180, 50), (180, 90, 75)])
@@ -104,17 +117,17 @@ def test_one_box_verified_at_deadline_does_not_fail_due_to_other_box():
     assert result["time_limit_exceeded"] is False
 
 
-@pytest.mark.parametrize("angle,total,success", [(90, 25, False), (180, 50, True)])
-def test_single_source_box_keeps_50_point_scale_without_invented_second_box(angle, total, success):
+@pytest.mark.parametrize("angle,total,success", [(90, 50, False), (180, 100, True)])
+def test_new_single_source_box_uses_full_100_point_scale_without_invented_second_box(angle, total, success):
     raw = source()
     del raw["scenario"]["scene"]["objects"]["box_right"]
     single = compile_spec(raw, sample_id="single", duration_s=1)
     assert len(single["atoms"]) == single["atomic_task_count"] == 1
-    assert single["aggregation"]["max_score"] == 50
+    assert single["aggregation"]["max_score"] == 100
     assert single["source_action_audit"]["task_kind_counts"] == {"flip": 1}
     evaluator = AtomicEvaluator(single, SimpleNamespace(links=(), articulations=()))
     feed(evaluator, angle, 0)
     report = evaluator.report(dict(status="mission.completed" if success else "simulation_budget_exhausted",
                                   sim_duration_s=1))
     assert report["total_score"] == total and report["success"] is success
-    assert report["max_score"] == 50 and list(report["actions"]) == ["flip.box_left"]
+    assert report["max_score"] == 100 and list(report["actions"]) == ["flip.box_left"]

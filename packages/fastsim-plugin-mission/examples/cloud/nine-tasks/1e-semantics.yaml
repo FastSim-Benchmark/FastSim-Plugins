@@ -1,0 +1,30 @@
+# Bind additional coffee semantics; source pick/place tasks remain authoritative.
+# Mission reads cup collision geometry through the native Core project at admission.
+evaluation:
+  semantic_tasks:
+  - id: receive_coffee
+    kind: coffee
+    label: 接咖啡
+    entity_id: articulations.coffee_machine_a
+    joint_id: CoffeeMachine003_Button06_PrismaticJoint
+    object_entity_id: objects.water_cup_a
+    fluid_entity_id: fluids.coffee
+    press_threshold_m: 0.0002
+    plateau_hold_s: 1.0
+    min_growth_particles: 1
+    source_nodes:
+    - switch-coffee-machine-on-and-wait-left-close
+    - switch-coffee-machine-on-and-wait-left-approach
+    - switch-coffee-machine-on-and-wait-left-press
+    - dispense-coffee-after-button
+    press_direction: 1
+  place_supports:
+    place-cup-below-coffee-outlet-release:
+      support_entity_id: articulations.coffee_machine_a
+      support_link_id: CoffeeMachine003_Body
+      threshold_m: 0.005
+      binding_source: source_object_link_tray_target
+    return-cup-to-initial-table-contact-release:
+      support_entity_id: environment
+      threshold_m: 0.005
+      binding_source: source_return_to_initial_table_world_target

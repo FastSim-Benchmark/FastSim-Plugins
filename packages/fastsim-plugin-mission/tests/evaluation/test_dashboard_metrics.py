@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 import hashlib
 import json
 import shutil
@@ -155,21 +156,23 @@ def test_live_page_renders_navigation_decision_metrics_and_refreshes_template(tm
         worker.join(2)
 
 
-def test_browser_displays_current_fruit_containment_metrics_and_revocable_scores():
+@pytest.mark.parametrize("count", [3, 4, 7])
+def test_browser_displays_current_fruit_containment_metrics_and_revocable_scores(count):
     pytest.importorskip("playwright.sync_api")
     executable = shutil.which("google-chrome") or shutil.which("chromium")
     if not executable:
         pytest.skip("Optional dashboard browser is not installed")
     template = Path(dashboard.__file__).with_name("web").joinpath("dashboard.html").read_text()
     action = dict(
-        label="apple · 在盘中", kind="containment", status="completed", score=25, max_score=25,
+        label="apple · 在盘中", kind="containment", status="completed", score=100/count, max_score=100/count,
         score_contribution=True, current_state_scoring=True, completion_locked=False, success=True,
         metrics=dict(inside=True, boundary_clearance_m=.024, support_gap_m=.002, stable_s=1),
         rule=dict(boundary_margin_m=.002, support_gap_min_m=-.005, support_gap_max_m=.010, hold_s=.75),
     )
     payload = dict(status=dict(
         sample_id="fruit", score_aggregation="sum", success_policy=FRUIT_CURRENT_SUCCESS,
-        actions={"apple": action}, final=True, total_score=25, atomic_task_count=4, max_score=100,
+        actions={"apple": action}, final=True, total_score=100/count, atomic_task_count=count, max_score=100,
+        fruit_score_contract=dict(fruit_count=count, points_per_fruit=100/count),
         validity="valid", coverage=dict(scored=4, eligible=4),
     ), images={}, source="authored source", spec="fruit specification", artifact_prefix="./")
     template = template.replace("<script>", '<script id="snapshot-data" type="application/json">'
@@ -178,9 +181,11 @@ def test_browser_displays_current_fruit_containment_metrics_and_revocable_scores
         page.set_content(template)
         page.wait_for_function("document.documentElement.dataset.dashboardReady==='true'")
         text = page.locator("#actions").inner_text()
-        assert "25.00 / 25.00" in text and "24.00 mm / ≥2 mm" in text and "2.00 mm / [-5, 10] mm" in text
+        score = f"{100/count:.2f}" if count == 4 else f"{100/count:.1f}"
+        assert score+" / "+score in text
+        assert "24.00 mm / ≥2 mm" in text and "2.00 mm / [-5, 10] mm" in text
         assert "undefined" not in text
-        assert "四个水果当前在盘贡献" in page.locator("#scorepolicy").inner_text()
+        assert f"源YAML中{count}个水果当前在盘贡献" in page.locator("#scorepolicy").inner_text()
         assert "出盘立即撤销" in page.locator("#successpolicy").inner_text()
         assert "不锁存曾经到达" in page.locator("#completionpolicy").inner_text()
 

@@ -21,6 +21,7 @@ from fastsim_plugin_mission.evaluation.models import (
     PoseFact,
 )
 from fastsim_plugin_mission.evaluation.snapshot_log import decode_catalog, decode_snapshot
+from fastsim_plugin_mission.evaluation.observer_instance import action_evaluation_settings
 
 
 def _entity_id(path):
@@ -42,7 +43,7 @@ def evaluate_action_recording(folder: Path, yaml_path: Path, output: Path):
             for art in raw_catalog["articulations"]
         ),
     )
-    settings = authored.get("plugins", {}).get("mission_evaluation", {}).get("config", {}).get("action_evaluation", {})
+    settings = action_evaluation_settings(authored)
     settings = {key: value for key, value in settings.items() if key != "poll_s"}
     tracker = ActionGraphTracker(blueprint, scene, catalog, **settings)
     entity_ids = tuple(entity["entity_id"] for entity in raw_catalog["entities"])
@@ -172,7 +173,7 @@ def evaluate_action_snapshot_log(folder: Path, yaml_path: Path, output: Path):
     scene = authored["scenario"]["scene"]
     blueprint = compile_blueprint(expand_actors(authored["scenario"]["behavior"]["task"]))
     catalog = decode_catalog((folder / "action-scene-catalog.json").read_text(encoding="utf-8"))
-    settings = authored.get("plugins", {}).get("mission_evaluation", {}).get("config", {}).get("action_evaluation", {})
+    settings = action_evaluation_settings(authored)
     settings = {key: value for key, value in settings.items() if key != "poll_s"}
     tracker = ActionGraphTracker(blueprint, scene, catalog, **settings)
     source = folder / "action-state-snapshots.jsonl"

@@ -1,12 +1,15 @@
 # 通用在线评测与 FSR 假推理
 
+云端批量部署请使用 [九任务模型评测云端部署与运行说明](CLOUD_NINE_TASKS.zh-CN.md)。统一模型入口使用 RPL 配套配置，由 Mission 管理真实模型服务与 FastSim CLI。
+
+
 通用实现位于本目录。任务、机器人、关节名、控制资源组、相机通道、FSR、源 YAML 和输出位置均来自配置或组件声明；代码不按数据集名称选择动作接口。
 
 RPL 模型通过一份标准推理入口接入，Mission 自动解析其引用并生成内部服务配置。配置、云端部署与四任务示例见 [统一 RPL 推理入口](RPL_SINGLE_ENTRY.zh-CN.md)。
 
 ## 控制与评分
 
-`model-adapter://fastsim/configured-sdk@0.1.4` 把配置授权的观测转成标准 SDK 推理请求，并把响应转成无控制权限的 `ControlIntentBatch`。只有既有 Model Host 负责授权、构造和提交控制。Model Host 会核验配置要求的观测没有超过该实例授权范围，投影必需通道，同时保留旧适配器行为。
+`model-adapter://fastsim/configured-sdk@0.1.6` 把配置授权的观测转成标准 SDK 推理请求，并把响应转成无控制权限的 `ControlIntentBatch`。只有既有 Model Host 负责授权、构造和提交控制。Model Host 会核验配置要求的观测没有超过该实例授权范围，投影必需通道，同时保留旧适配器行为。
 
 `fsr_inputs.admit_controls()` 校验 FSR SHA256，读取选定终端分支的初始状态、控制轴、单位和观测元信息，并从机器人组件声明里求互不重叠的控制资源覆盖。当前 FSR 假推理支持单个机器人的关节位置命令；不支持的命令形式或缺失资源立即报错，不猜测轴顺序。其他机器人只需提供其组件声明和配置。
 
@@ -58,7 +61,7 @@ Mission 不扫描 OSS 仿真资产、不枚举 USD/纹理依赖、不补齐机�
 
 ```yaml
 policy:
-  use: model-adapter://fastsim/configured-sdk@0.1.4
+  use: model-adapter://fastsim/configured-sdk@0.1.6
   config:
     required_channels:
       - sensors.overhead.rgb
@@ -126,10 +129,10 @@ episodes:
 
 每条：原始任务、原子规则、实际运行配置、Core 原生绑定收据（使用库时）、评分 JSON、物理证据、实时 RGB、页面 PNG/HTML、带评分视频及视频审计。整批：summary.json、逐条与逐原子 CSV、报告、汇总图和拼接视频。源码指纹写入批次清单；已入批期间不得修改评测源码。
 
-通用任务的单条总分是本条所有原子任务得分的平均；单条成功要求所有原子任务达标，且无控制器执行失败或仿真超时。语义放置默认位置误差 ≤10cm 达标，≤5cm/≤8cm/≤10cm 分别得100/80/60分，超过10cm得0分；新编译的通用放置显式声明 `placement_policy: root_distance_only/2`（目标部分仍为 `position_only: true`）：只以物体根位置到目标的三维距离判定达标，不要求物体姿态对齐、开爪或稳定等待。目标四元数仍保留用于参考坐标变换和运动学溯源，不作为成功或评分门槛。页面仅将位置误差列为当前放置的判定指标。历史冻结规格没有 `placement_policy: root_distance_only/2` 时仍按其旧 `position_only/1` 或位置/姿态及松爪/稳定判据读取，不依据新默认值重解释旧规格。翻箱的180°翻转、抓取相对姿态、导航朝向和水果入盘几何规则不受此变更影响。源显式原子阈值覆盖会保留在规则中。达标不要求满分，例如9cm可得60分且该放置成功；所有原子均成功时整条仍可成功。旧动作图逐步骤评分规则不受此默认值影响。单条最多300秒仿真。控制器失败/超时时已完成原子任务锁存，其他项按实际已有得分结算；系统或证据异常保留未知。
+通用任务的单条总分是本条所有原子任务得分的平均；整条成功要求所有原子达标且无控制器失败或超时。本版通用放置统一采用 `root_distance_and_surface_gap/3`：先确认物体碰撞表面距指定承接面≤5mm，再按物体根位置误差≤5cm/≤8cm/≤10cm给100/80/60分；位置超过10cm为0分。表面仍悬空时不能提前锁分，也不能用该放置补判抓取成功。不额外要求姿态、松爪或稳定时长。承接对象/几何缺失、表面歧义或时刻不一致时显示未知，不退回仅位置评分。这是几何贴近，不是接触力测量。旧结果文件不重算；用本版重新执行的place同样需要表面证据。抓取、翻箱、水果、导航和接咖啡保持各自判据。单条最多300秒仿真；控制器失败/超时时保留已有有效得分，系统或证据异常保留未知。
 ### 通用抓取及放置补记
 
-独立抓取检测保持物体移动触发5mm、过渡1秒、连续稳定0.75秒；当前默认相对位移变化容差为5cm、相对转角变化容差为30°。公共批次示例显式声明 `position_tolerance_m: 0.05`、`rotation_tolerance_rad: 0.5235987755982988`。放置不再使用松爪/稳定等待门槛，分数仍按≤5/≤8/≤10cm为100/80/60分。
+独立抓取检测保持物体移动触发5mm、过渡1秒、连续稳定0.75秒；当前默认相对位移变化容差为5cm、相对转角变化容差为30°。公共批次示例显式声明 `position_tolerance_m: 0.05`、`rotation_tolerance_rad: 0.5235987755982988`。放置先通过5mm目标表面间隙门，不使用松爪/稳定等待门槛，再按≤5/≤8/≤10cm给100/80/60分。
 
 在同一Run的有效物理证据中，同物体配对的放置原子成功，可将对应尚未通过或已失败的抓取补记为成功、100分。结果以 `success_basis: placement_confirmation` 标注来源为放置，`confirmed_by_place_id` 指向实际达标的放置原子；`placement_confirmation` 保存配对身份、误差和时刻，`independent_grasp_metrics` 保留原独立抓取检测状态和误差。配对需要物体、机器人、末端、尝试序号和源任务关联一致，`placement_grasp_binding` 记录该关联；没有匹配项不补分，歧义明确拒绝。该来源是放置完成的推断，不是独立检测到稳定夹持。不会凭另一物体的放置、源成功标签或旧结果补分。系统/证据异常仍保留未知；控制失败或超时仍按既有整条失败口径处理。水果在盘和翻箱专用规则不应用这项通用抓取补记。
 
@@ -145,7 +148,9 @@ episodes:
 
 ### 水果在盘内专用规则
 
-原 Run `name` 为 `fruit` 或以 `fruit-` / `fruit_` 开头，或者源 YAML URI 有独立 `fruit/` 路径段时，确定性选择 `fruit_plate_containment/2`；名称和 URI 冲突即拒绝。四个源水果分别成为在盘原子，每项 25 分，整条最高 100 分，不再拆成八项抓取/放置。源中必须唯一声明一个盘子及四个水果，不能缺失几何或猜测盘半径。历史 `/1` 规格继续按其原规则读取，不能覆盖旧批次结果。
+原 Run `name` 为 `fruit` 或以 `fruit-` / `fruit_` 开头，或者源 YAML URI 有独立 `fruit/` 路径段时，确定性选择 `fruit_plate_containment/3`；名称和 URI 冲突即拒绝。该命名任务的源 `scenario.scene.objects` 中必须唯一声明一个盘子，其余对象为本任务声明的水果目标，数量为 N≥1；背景及装饰物应属于 scene 组件，不应混入水果目标表。每个源水果分别成为在盘原子，每项精确贡献 `100/N` 分，整条最高 100 分，不拆成抓取/放置。几何实体集合必须与源声明完整一致，不能漏掉水果、缺失几何或猜测盘半径。历史 `/1`、`/2` 冻结规格继续保持原四果每项 25 分，不覆盖旧批次结果。
+
+新规格用 `fruit_score_contract.policy=equal_share_100/1` 声明源水果清单、N、总分100及显示精度，各原子保留 `score_fraction={numerator:100, denominator:N}`。当前达标 k 个时总分按 `100*k/N` 计算；三果单项显示33.3分，三个同时达标精确100分，显示舍入不参与评分。不同水果数量的样本应分别建立批次，混N批次明确拒绝，避免同一水果原子在统计中混用不同分值上限。
 
 几何规格通过普通 FastSim Core 项目解析源组件的已声明 USD 资源，只读真实启用的碰撞网格、USD 子变换和 Run scale。原生资产可用性及加载仍由 Core 管理；Mission 不准备、下载或补齐资产。几何规格编译需要仿真环境中的 OpenUSD、NumPy、SciPy；在线评分只读取该规格和当前 Run 的 `scene.query` 物体根姿态。规格保留模型、组合 USD 层、组件 SHA 和碰撞近似方式；当前盘为 `physics:approximation=none` 的真实凹三角盘，不使用旧 customData 尺寸或外包围盒替代内缘。无法解析唯一闭合内缘、碰撞被凸包填平或缺少支撑面时明确报预检错误。
 
@@ -153,11 +158,11 @@ episodes:
 
 盘内判据全部在实时盘自身坐标中计算：盘沿最高处下方 5mm 的真实封闭内截面界定内区；水果真实碰撞几何的保守外包投影必须完整在该非凸内区，所有边及顶点离内缘至少 2mm。直接盘面支撑的进入间隙为 [-5mm,+10mm]，已经进入的水果采用 [-10mm,+12mm] 保持带，避免物理接触轻微穿透与栅格插值在临界值附近反复清空稳定计时。超过保持带、离盘或证据间隔大于 0.25 秒即重置；重新进入仍需按进入范围重新累计 0.75 秒。支撑面以 5mm 栅格由碰撞三角面求最高垂直交点，不重复应用 USD 米制元数据与 Run scale。
 
-允许盘内水果叠放：每个独立碰撞部件保存 `support_parts`，`convexHull` 只在该部件内构造外表面，`none`/`convexDecomposition` 使用源三角面；不将整个香蕉凸包或包围盒用于支撑。使用同一物理快照中的上下表面垂直交点建立向上支撑关系，果间接触间隙 [-10mm,+3mm]，必须连通当前直接受盘子支撑的水果。所有中间水果均须完整在盘内，悬空水果相互接触不能形成盘根，香蕉弯曲空隙不能桥接为支撑。支撑物移走即撤分，整个支撑关系连续成立 0.75 秒才得 25 分。
+允许盘内水果叠放：每个独立碰撞部件保存 `support_parts`，`convexHull` 只在该部件内构造外表面，`none`/`convexDecomposition` 使用源三角面；不将整个香蕉凸包或包围盒用于支撑。使用同一物理快照中的上下表面垂直交点建立向上支撑关系，果间接触间隙 [-10mm,+3mm]，必须连通当前直接受盘子支撑的水果。所有中间水果均须完整在盘内，悬空水果相互接触不能形成盘根，香蕉弯曲空隙不能桥接为支撑。支撑物移走即撤分，整个支撑关系连续成立 0.75 秒才取得该水果的 `100/N` 分。
 
 原子 `metrics` 给出 `support_mode`（直接盘面/水果叠放/无支撑）、`support_path`、实际支撑间隙、当前保持阈值和源碰撞表面接触位置。向上关系还要求上方水果整体碰撞范围中心比支撑者高至少 2mm，接触位于上部件中线之下、下部件中线之上，防止侧碰误计；该规则对弯曲物体低端的真实支撑可能保守拒绝。它们是源几何与物体实测位姿证据，没有读取接触力；明确仍连接外部机器人的物理附件会排除并沿附件链传递，但仅凭位姿不能完全证明真实接触夹持已松开。水果上空未接触的悬停、明显穿底或身体伸出盘外仍不达标。
 
-水果按**最终当前状态**计分：离盘、悬空或不再满足支撑条件立即撤销该项分数，不永久锁存“曾经到达”。四个水果同时连续达标才整条成功，并请求正常提前结束。控制器失败或预算结束时保留当前仍满足条件的有效 25 分，其余项 0 分；系统或证据异常保持未知。新策略在 `aggregation.success` 及 JSON、统计、页面和视频中明确记录；Move Box/cosmetics 的通用评分和翻箱策略不变。
+水果按**最终当前状态**计分：离盘、悬空或不再满足支撑条件立即撤销该项分数，不永久锁存“曾经到达”。全部源水果同时连续达标才整条成功，并请求正常提前结束，成功不由显示分数阈值决定。控制器失败或预算结束时保留当前仍满足条件的每项 `100/N` 分，其余项 0 分；系统或证据异常保持未知。新策略在 `aggregation.success`、`fruit_score_contract` 及 JSON、统计、页面和视频中明确记录；Move Box/cosmetics 的通用评分和翻箱策略不变。
 
 在线页面提供同 Run 最新评分及各相机帧的更新时间、仿真时间；用户停止批次时明确显示停止状态。画面中物体静止不等于仿真停止，页面不会据此自动改变评分或发送额外模型请求。混合控制后端的 `control_row` 审计同时保留实际提交与实测关节值，便于区分模型微动作、末端跟踪误差与显示中断。
 
@@ -170,3 +175,99 @@ episodes:
 `fastsim-mission-evaluate run-groups batch.yaml --field task_family --output task-results` 按每条数据的 `task_family` 自动拆成独立批次并依次运行。每个任务有自己的 planned count、原子统计、平均分、成功率、报告、页面图片和视频；不把不同任务的样本合成一个评分分母。实时端口跟随当前组，页面标题和进度显示本组任务名称及条数。任务名称和条数都来自输入，不写死1a等名称或20条数量。
 
 可先用 `split-groups`（同样参数）只生成分组配置与清单，再用 `analyze` 检查各组源YAML。`run-groups --only <任务名>` 可选择任务，`--resume` 按各组原有入批指纹恢复。分组结果目录包含 `groups-manifest.json`、`group-configs/`、各任务独立的输出目录；`groups-status.json` 仅记录调度及每组各自结果，不计算混合总分。输入缺失任务分组字段或请求不存在的任务，会报错，不替换成其他任务。
+
+
+## 定台 1a–1e 代表数据接入
+
+`fixed-1a-1e-groove-v2-20261027` 交付提供1a–1e各一组主Run YAML、配对FSR、原项目配置与完整资产闭包，共五组。每组`manifest.json`中的原1200份生产元数据不代表本轮运行1200次。下载整个OSS prefix并保留每个任务目录的相对结构：
+
+```text
+s3://jdcloud-embody-data/users/zhouwenshuo/fwx-evaluation/fixed-1a-1e-groove-v2-20261027/
+  CHECKSUMS.sha256
+  DELIVERY_MANIFEST.json
+  tasks/<task>/.fastsim/project.yaml
+  tasks/<task>/<source>.yaml
+  tasks/<task>/<source>.fsr
+  tasks/<task>/assets/
+```
+
+云端将闭包下载到worker任意工作目录或缓存，执行`sha256sum -c CHECKSUMS.sha256`，再用同任务项目索引和`assets/`绑定运行；无需拷贝开发机私有资产。资产检查及加载由FastSim负责，Mission不扫描、下载或补资产。执行project可登记已安装的Model、SDK、Record及本版本Mission，源场景组件身份、资源路径与SHA必须保持原样。
+
+1a–1d使用通用生产YAML解析器，将标准动作展开中的抓取、放置及源中明确的导航编译为原子任务，不按family名称硬编码数量。调整位姿、关节、规划附件和重复等待不独立计分；物体目标优先读源显式目标，缺失时经源机器人运动学及抓取关系推导并保存依据。本轮抓取配置显式采用50mm、30°、连续0.75秒：
+
+```yaml
+scoring:
+  decomposition: semantic_tasks
+  grasp_overrides:
+    position_tolerance_m: 0.05
+    rotation_tolerance_rad: 0.5235987755982988
+    stability_duration_s: 0.75
+```
+
+### 1e：显式接咖啡规则与独立出水机制
+
+1e通过`evaluation.semantic_tasks`声明`kind: coffee`原子，并由episode的`evaluation_yaml`引用该绑定文件及SHA。绑定字段如下；`cup_region`必须由`fastsim_plugin_mission.evaluation.coffee.compile_cup_region(source, project=project, source_path=source_path, cup_entity_id="objects.water_cup_a", asset_library=asset_library)`读取源杯的真实碰撞资源生成，再原样保存到规则文件，不手填半径或包围盒。
+
+| 字段 | 本交付值 |
+| --- | --- |
+| `id` / `kind` | `receive_coffee` / `coffee` |
+| `entity_id` | `articulations.coffee_machine_a` |
+| `joint_id` | `CoffeeMachine003_Button06_PrismaticJoint` |
+| `object_entity_id` / `fluid_entity_id` | `objects.water_cup_a` / `fluids.coffee` |
+| `press_threshold_m` / `press_direction` | `0.0002` / `1` |
+| `plateau_hold_s` / `min_growth_particles` | `1.0` / `1` |
+| `source_nodes` | `switch-coffee-machine-on-and-wait-left-close`、`switch-coffee-machine-on-and-wait-left-approach`、`switch-coffee-machine-on-and-wait-left-press`、`dispense-coffee-after-button` |
+
+真实按钮沿声明方向移动达标，该coffee原子即成功、100分；有效最终结算未按下为0分，不要求回弹。自然结束另外要求杯内实测粒子数在按键后增长、当前非零，随后连续1秒不再增长。按钮评分和液体结束条件分别保留证据，源成功标签不作为分数，粒子数不冒充毫升数。
+
+模型运行不执行原专家的FluidMotion。源`right_outlet`发射器是manual且初始关闭，因此在批配置中登记独立环境插件；它根据新Run中的真实按钮位移启用原发射器，不控制机器人、不修改评分，也不恢复录制的流体事件。配置片段如下，输出目录应为本次运行的新目录：
+
+```yaml
+environment_plugins:
+  button_fluid:
+    use: plugin://fastsim/button-fluid-environment
+    config:
+      entity_id: articulations.coffee_machine_a
+      joint_id: CoffeeMachine003_Button06_PrismaticJoint
+      emitter_id: right_outlet
+      press_threshold_m: 0.0002
+      press_direction: 1
+      poll_s: 0.005
+      output_directory: ./results/1e/environment
+```
+
+`right_outlet`是Core公共`fluid.emitters`服务的准确ID。环境插件只使用`scene.query`、`fluid.emitters`及`event.publish`；只读评分观察器通过公共`render.state.capture`取得当前粒子缓冲，并在源杯内腔坐标系计数。1e需要加载交付的`1e-trial.env`，Isaac provider使用`GitHofee/UniRoboSim-isaaclab`提交`b09006f7f246e00a74099bf0ca536a9cb6992f05`；该交付的生产版本记录说明此提交来自`fix/particle-fluid-managed-assets`，不能用未包含这些接口的版本冒充已对齐。
+
+Record继续使用现有接口。可在原`record_plugin.config.streams`中启用`lifecycle: true`、`events: true`、`control: true`及`render_state: {enabled: true, rate_hz: 10}`，并保留原结构性完整性设置。流体原生审计与评测事件进入新Run记录；评分JSON、`evaluation-result.json`、CSV和环境触发事件同时保存到任务结果目录。Record封存后的FSR不被回写。无相机或未启用图片/视频导出时，不承诺三视角、PNG或视频已生成。
+
+### 无render.state的FSR假推理
+
+五份代表FSR均为headless-physics录制，可合法不含`render.state`。公共`fsr_inputs.admit_controls(..., source_initial_positions=...)`在此情况下使用源YAML机器人显式关节初态和源组件`semantics.joint_units`，拒绝控制轴缺失、单位不一致、非有限初态、SHA不符或无法由声明资源组完整覆盖的输入；不会猜关节值或读取未来对象状态。动作时钟取`control.applied.apply_sim_time_s`，不拿缺失的画面时长截断轨迹。
+
+假推理仍通过真实SDK服务和Model Host在新仿真中执行机器人关节动作。录制对象姿态、物理附件、控制结果和成功标签均不恢复，也不启用`physical_grasp_assist`替代物理抓取。源FSR的正常终态只能作为参考数据来源；实际成功率、分数和未知项必须来自本次新Run的最终物理报告。本节记录接入方式和规则，不宣称五任务已经取得任何成功成绩。
+
+
+## 通用放置承接面与三相机（0.1.35）
+
+Mission 通过既有公开 `scene.geometry`、`frame.query` 和 `scene.query` 只读接口获取碰撞几何与同一物理时刻的变换；不会下载或准备仿真资产，也不会修改物理状态。只使用碰撞几何，不把视觉网格、物体中心或AABB作为表面。
+
+源放置目标明确参考某个对象/链接时，该引用作为承接对象候选，并在源目标位置下选取唯一向上的连通承接面后固定；不会随着实际物体移动切换到另一层或侧壁。没有明确对象引用的world/FK目标，可在评测规则中按编译出的放置原子ID声明：
+
+```yaml
+evaluation:
+  semantic_tasks: []
+  place_supports:
+    place-item-release:
+      support_entity_id: objects.target_table
+      support_link_id: null
+      threshold_m: 0.005
+      binding_source: explicit_evaluation_binding
+```
+
+显式 `atomic_tasks` 可直接在该place项中写相同结构的 `support_surface`。承接对象ID与可选链接必须来自源场景；不要用与当前物体最近的对象代替目标。未绑定、几何缺失/不支持、候选目标对应不同承接面、证据错时均明确为未知。几何间隙和位置误差同时达标才允许原子完成、整条提前结束或补判对应抓取。当前曲面表示未实现时也明确为未知，不以包围盒近似掩盖。
+
+页面、视频HUD与报告显示目标位置误差、表面间隙/5mm、承接对象及可判定状态；`state-snapshots.jsonl`与Record内现有评测事件保留几何ID/SHA、固定表面ID和物理时间戳。
+
+需要三视角时在批配置中提供三路 `sensor_definitions` 与 `cameras`，使用 `launch_profile: headless`，配置对应 `sensor_hz`、`capture_hz`、`video_fps`及 `export_video: true`。例如`cameras`将`head/left_hand/right_hand`分别映射到实际RGB观测通道。相机安装坐标必须按源机器人声明的frame配置；不能直接抄另一机器人frame名称。所有组件及资产依旧由FastSim原生加载。
+
+当前已对齐的Core/Record组合中，Mission读取raw RGB与Record同时声明相同camera编码流会产生重复描述符。保持Record现有events/control/render_state，将`record_plugin.config.streams.cameras`显式设为`{}`即可；Record接口代码不变。三路JPEG与时间戳、在线画面及`evaluation.mp4`由Mission保存，FSR继续保存物理状态和评测事件。这份配置尚需在恢复仿真后验证连续画面；只有启动初帧不算在线录像验证通过。

@@ -7,6 +7,7 @@ Mission consumes their immutable Run/project and declared task semantics only.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from .artifacts import plain, sha256
@@ -78,7 +79,7 @@ def bind_runtime(path, episode):
     return Path(bound)
 
 
-def semantic_inputs(source, project, robots, *, source_path, asset_library=None):
+def semantic_inputs(source, project, robots, *, source_path, asset_library=None, source_resource_base=None):
     """Read task bindings via the caller's ordinary Core ProjectContext.
 
     No registries are copied/generated, no resources are enumerated, and model
@@ -109,6 +110,8 @@ def semantic_inputs(source, project, robots, *, source_path, asset_library=None)
             version=str(selected.manifest.version), manifest_sha256=selected.manifest.digest,
         )
 
+    resource_reads = []
+
     def read_resource(uri, *, base_uri=None):
         original_uri = uri
         if uri.startswith("asset://"):
@@ -116,16 +119,117 @@ def semantic_inputs(source, project, robots, *, source_path, asset_library=None)
 
             library = Path(asset_library) if asset_library else Path(project).parent
             uri = resolve_asset_references(uri, library)
-        base = Path(base_uri).parent if base_uri else Path(source_path).parent
+        base = Path(base_uri).parent if base_uri else Path(source_resource_base or Path(source_path).parent)
         resource = project_context().resolver.resolve(uri, base_dir=base)
+        digest = sha256(resource.local_path)
+        receipt = dict(source_uri=original_uri, resolved_uri=str(resource.local_path), sha256=digest,
+                       base_uri=base_uri, source_resource_base=str(source_resource_base) if source_resource_base else None)
+        if receipt not in resource_reads:
+            resource_reads.append(receipt)
         return dict(uri=str(resource.local_path), source_uri=original_uri, local_uri=str(resource.local_path),
-                    sha256=sha256(resource.local_path), text=resource.local_path.read_bytes().decode("utf-8"))
+                    sha256=digest, text=resource.local_path.read_bytes().decode("utf-8"))
 
     def read_goal(uri):
         return json.loads(read_resource(uri)["text"])
 
+    static_frames = {}
+
+    def read_static_frame(entity_id, link):
+        """Source-only base-link semantics; never a live articulation estimate."""
+        key = entity_id, link
+        if key in static_frames:
+            return plain(static_frames[key])
+        from pxr import Usd, UsdGeom, UsdPhysics
+
+        from ..task.unisolver.core.models import Transform
+        from .source_targets import _output_pose, _scene_pose
+
+        group, name = entity_id.split(".", 1)
+        definition = source["scenario"]["scene"].get(group, {}).get(name)
+        if not definition or not definition.get("use"):
+            raise ValueError("Source static frame requires a declared component entity")
+        selected = project_context().registry.resolve(definition["use"], source.get("backend", "isaaclab"))
+        semantics = plain(selected.manifest.semantics)
+        if link not in semantics.get("links", ()):
+            raise ValueError("Source static frame is not a declared component link: " + str(link))
+        variant = plain(selected.manifest.variants[selected.variant_name])
+        model = variant.get("resources", {}).get("model")
+        if not model or not model.get("sha256"):
+            raise ValueError("Source static frame requires a SHA-pinned USD model")
+        owner = Path(selected.resource_source)
+        if not owner.is_absolute():
+            owner = Path(selected.manifest.source)
+        resolved = project_context().resolver.resolve(
+            model["uri"], base_dir=owner.parent, expected_sha256=model["sha256"],
+        )
+        stage = Usd.Stage.Open(str(resolved.local_path))
+        if stage is None or not stage.GetDefaultPrim():
+            raise ValueError("Source static frame USD has no default component root")
+        root = stage.GetDefaultPrim()
+        matches = [p for p in Usd.PrimRange(root) if p.GetName() == link]
+        if len(matches) != 1 or not matches[0].HasAPI(UsdPhysics.RigidBodyAPI):
+            raise ValueError("Source static link requires exactly one declared rigid body")
+        prim = matches[0]
+        # Any non-fixed incoming articulation edge can alter this frame. A
+        # default USD transform is not proof of its commanded joint position.
+        for candidate in stage.Traverse():
+            if candidate.IsA(UsdPhysics.Joint) and not candidate.IsA(UsdPhysics.FixedJoint):
+                targets = UsdPhysics.Joint(candidate).GetBody1Rel().GetTargets()
+                if any(prim.GetPath().HasPrefix(path) for path in targets):
+                    raise ValueError("Source static frame belongs to a movable articulation link")
+        current = prim
+        while current and current != stage.GetPseudoRoot():
+            transformable = UsdGeom.Xformable(current)
+            if (transformable.TransformMightBeTimeVarying()
+                    or any(op.GetAttr().GetNumTimeSamples() for op in transformable.GetOrderedXformOps())):
+                raise ValueError("Source static frame has time-varying authored transforms")
+            current = current.GetParent()
+        scale = definition.get("scale", (1., 1., 1.))
+        if (not isinstance(scale, (list, tuple)) or len(scale) != 3
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in scale)
+                or max(scale)-min(scale) > 1e-12):
+            raise ValueError("Source static frame requires a positive uniform entity scale")
+        cache = UsdGeom.XformCache()
+        matrix = cache.GetLocalToWorldTransform(prim) * cache.GetLocalToWorldTransform(root).GetInverse()
+        # Gf's source matrix has row-vector convention; the frame origin is
+        # scaled once by the authored Run instance scale before root rotation.
+        from pxr import Gf
+
+        decomposition = Gf.Transform(matrix)
+        local_scale = tuple(decomposition.GetScale())
+        rows = [tuple(float(matrix[i][j]) for j in range(3)) for i in range(3)]
+        gram = [[sum(a*b for a, b in zip(x, y, strict=True)) for y in rows] for x in rows]
+        if (min(local_scale) <= 0 or max(local_scale)-min(local_scale) > 1e-9
+                or any(abs(gram[i][j]-(gram[0][0] if i == j else 0.)) > 1e-9
+                       for i in range(3) for j in range(3))):
+            raise ValueError("Source static frame contains nonuniform scale or reflection")
+        quat = decomposition.GetRotation().GetQuat()
+        local = Transform(tuple(float(v)*scale[0] for v in matrix.ExtractTranslation()),
+                          (float(quat.GetReal()), *(float(v) for v in quat.GetImaginary())))
+        world = _scene_pose(definition.get("pose")).compose(local)
+        layers = []
+        for layer in sorted(stage.GetUsedLayers(), key=lambda value: value.identifier):
+            if not layer.realPath:
+                if layer == stage.GetSessionLayer() and layer.empty:
+                    continue
+                raise ValueError("Source static frame has an untraceable USD layer")
+            layers.append(dict(uri=str(Path(layer.realPath).resolve()), sha256=sha256(Path(layer.realPath))))
+        receipt = dict(
+            schema="mission-source-static-frame/1", entity_id=entity_id, link=link,
+            pose_world=_output_pose(world), component_reference=definition["use"],
+            manifest_sha256=selected.manifest.digest, model_sha256=model["sha256"],
+            model_uri=str(resolved.local_path), prim_path=str(prim.GetPath()),
+            source_entity_pose=plain(definition.get("pose", {})), source_entity_scale=list(scale),
+            component_relative_pose=_output_pose(local), composed_layers=layers,
+            authority="source_component_usd_static_base_link", live_physical_evidence=False,
+        )
+        static_frames[key] = receipt
+        return plain(receipt)
+
     # A callable goal reader remains backward compatible. New source-goal
     # lowering can request text through the same normal Core resource context.
     read_goal.read_resource = read_resource
+    read_goal.read_static_frame = read_static_frame
+    read_goal.resource_reads = resource_reads
 
     return robots, read_goal, references

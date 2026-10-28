@@ -30,12 +30,16 @@ RPL 入口 → 合同解析 → 原生 PI0.5 网络服务
 
 ## 模型与唯一执行合同
 
-当前实现 G2、PI0.5、23维状态、24维有效动作及底盘保持，执行官方 `simple-ik-frozen-32`。`hold_left: false` 执行双臂模型动作，`hold_left: true` 保持左臂与左夹爪、执行右臂模型动作；该字段必须是 YAML 布尔值，真实观测及原始双臂预测仍保留。每次预测50行，执行前32行；动作30Hz、物理60Hz，每行执行两帧。模型内部补齐32维不代表32个有效动作。
+当前实现 G2、PI0.5、23维状态、24维有效动作及底盘保持，支持官方 `simple-ik-frozen-32` 和 `simple-ik-frozen-32-curobo-elbow-both-hold120`，按所选入口执行。`hold_left: false` 执行双臂模型动作，`hold_left: true` 保持左臂与左夹爪、执行右臂模型动作；该字段必须是 YAML 布尔值，真实观测及原始双臂预测仍保留。每次预测50行，执行前32行；动作30Hz、物理60Hz，每行执行两帧。模型内部补齐32维不代表32个有效动作。
 
 - `mobile_dual_hybrid_body_velocity_rc_v3` 按官方模式选择实测参考，禁止 desired 重锚定。
 - `mobile_dual_hybrid_body_velocity_rc_v3_1` 使用 desired 参考；重锚定及关节插值读取该模型自己的发布配置。
 
 其他机器人、JOINT22 或不同动作语义会拒绝，不会被默认为上述合同。优先级沿用 RPL：选定 inference YAML → 入口 execution → defaults → case → 官方执行预设。SDK 直接消费 `generated-rpl/contract.json`；机器绑定不能重新定义执行行数、参考系、种子或归一化数据集。一个服务内的 case 必须有同质合同。
+
+`simple-ik-frozen-32-curobo-elbow-both-hold120` 使用所选 RPL 仓库的双臂 ContinuousPoseIK、双肘上界和 HoldOnFailureIK；连续求解失败最多保持120次，第121次作为控制失败结算，恢复成功会重置连续计数。保持动作不代表 IK 达标，原求解误差门槛不变。合同固定执行模块的 SHA256，运行审计保存各臂求解证据和保持计数。驱动、CUDA 或未知求解异常保留为系统异常，不计为已确认的任务失败。
+
+当已发布的机器人配置缺少 C4 所需的 `left_arm` 纯运动学 profile 时，接入层仅在运行派生目录补齐：活动关节和工具来自所选 RPL 的明确侧别定义，拓扑与速度上界由已校验 URDF 验证，加速度和 jerk 按源 `right_arm` 的明确关节顺序映射。已有 profile 不覆盖，原配置与 URDF 不改；所需 profile、URDF SHA、映射和派生文件 SHA 写入 `projection-audit.json`，该派生配置不标称为官方资产。
 
 指定新的 inference 文件时，保留其原字节和 SHA；若希望沿用文件中的 `hold_left`，入口的 `execution`、`defaults` 与 case 不应带入旧的同名覆盖。`joint_interpolation` 从所选 inference 文件读取。原始 `chunk_steps: 8` 与 `execution_preset: simple-ik-frozen-32` 同时存在时，按照上述官方预设优先级实际执行32行，原值与有效值分别进入来源和合同，不能称为8行运行。作者场景路径不是评测源；当该路径在部署机不存在时，可显式绑定有来源的模型指令，并使用独立的生产 Run YAML 和经验证的模型 URDF，不读取作者机器的场景文件。
 
@@ -90,7 +94,7 @@ fastsim-mission-evaluate run /deployment/batches/cosmetics.yaml
 
 - Move Box/Cosmetics：通用源 YAML 导航、抓取、放置。辅助姿态调整不独立计分。放置优先显式物体目标，缺失时使用源运动学和刚性抓取关系，报告标明 `derived` 和依据；原子数不写死。
 - 抓取：物体位移触发5mm、过渡1秒后，相对位置变化≤5cm、相对转角变化≤30°，连续稳定0.75秒，得100分。公共批次显式使用 `position_tolerance_m: 0.05`、`rotation_tolerance_rad: 0.5235987755982988`。该评分容差不修改模型动作或IK门槛。
-- 放置：新规格声明 `placement_policy: root_distance_only/2`，只检查物体根位置到目标的三维距离≤10cm；不检查朝向、开爪或稳定等待。≤5cm为100分、超过5至8cm为80分、超过8至10cm为60分，超过10cm为0。目标四元数及夹爪声明仍用于变换、来源及任务配对，不参与当前放置达标。历史冻结规格没有新policy时仍保留其旧判据。
+- 放置：`root_distance_and_surface_gap/3`先检查物体碰撞表面到指定承接面的间隙≤5mm，再按根位置误差≤5/≤8/≤10cm给100/80/60分；不增加姿态、松爪或稳定时长门。承接对象、几何或同刻证据缺失则未知，不只凭进入10cm范围提前完成。目标四元数仍用于坐标变换和溯源。详见同目录README的承接面配置。
 - 放置确认抓取：同一Run中，同物体配对的放置成功，可将对应未通过或已失败的抓取补为成功、100分。`success_basis: placement_confirmation` 标明来源为放置，`confirmed_by_place_id` 与 `placement_confirmation` 保存实际配对和证据，`independent_grasp_metrics` 保留原独立检测状态及误差。匹配要求物体、机器人、末端、尝试及源任务一致，无匹配不补、歧义拒绝；不能称为独立测得稳定夹持。水果与翻箱专用评分不应用此补记。
 - 导航：同一候选目标的二维位置≤0.15m、yaw≤0.20rad，稳定0.10s，达标100分，结束未达标0分。
 - Flip Box：每箱90°±10°稳定0.75s得25分、180°±10°得50分；任意一箱达180°即整条成功并提前结束，另一箱保留当前贡献。纯yaw不算翻转。

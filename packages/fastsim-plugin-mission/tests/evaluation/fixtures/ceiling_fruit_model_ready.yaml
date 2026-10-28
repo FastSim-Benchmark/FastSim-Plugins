@@ -1,0 +1,521 @@
+schema: fastsim/2
+name: fruit-fixed-grasp85-layout000-appearance01-visible-fixed-head-rearranged
+backend: isaaclab
+runtime:
+  launch_profile: headless
+  physics_hz: 60
+  control_hz: 60
+  physics_profile: accurate
+  seed: 42
+  sensor_hz:
+    robot.joint_position.joint_mobile_forward: 30
+    robot.joint_velocity.joint_mobile_forward: 30
+    robot.joint_position.joint_mobile_side: 30
+    robot.joint_velocity.joint_mobile_side: 30
+    robot.joint_position.joint_mobile_yaw: 30
+    robot.joint_velocity.joint_mobile_yaw: 30
+    robot.joint_position.idx01_body_joint1: 30
+    robot.joint_velocity.idx01_body_joint1: 30
+    robot.joint_position.idx02_body_joint2: 30
+    robot.joint_velocity.idx02_body_joint2: 30
+    robot.joint_position.idx03_body_joint3: 30
+    robot.joint_velocity.idx03_body_joint3: 30
+    robot.joint_position.idx04_body_joint4: 30
+    robot.joint_velocity.idx04_body_joint4: 30
+    robot.joint_position.idx05_body_joint5: 30
+    robot.joint_velocity.idx05_body_joint5: 30
+    robot.joint_position.idx11_head_joint1: 30
+    robot.joint_velocity.idx11_head_joint1: 30
+    robot.joint_position.idx12_head_joint2: 30
+    robot.joint_velocity.idx12_head_joint2: 30
+    robot.joint_position.idx13_head_joint3: 30
+    robot.joint_velocity.idx13_head_joint3: 30
+    robot.joint_position.idx21_arm_l_joint1: 30
+    robot.joint_velocity.idx21_arm_l_joint1: 30
+    robot.joint_position.idx22_arm_l_joint2: 30
+    robot.joint_velocity.idx22_arm_l_joint2: 30
+    robot.joint_position.idx23_arm_l_joint3: 30
+    robot.joint_velocity.idx23_arm_l_joint3: 30
+    robot.joint_position.idx24_arm_l_joint4: 30
+    robot.joint_velocity.idx24_arm_l_joint4: 30
+    robot.joint_position.idx25_arm_l_joint5: 30
+    robot.joint_velocity.idx25_arm_l_joint5: 30
+    robot.joint_position.idx26_arm_l_joint6: 30
+    robot.joint_velocity.idx26_arm_l_joint6: 30
+    robot.joint_position.idx27_arm_l_joint7: 30
+    robot.joint_velocity.idx27_arm_l_joint7: 30
+    robot.joint_position.idx61_arm_r_joint1: 30
+    robot.joint_velocity.idx61_arm_r_joint1: 30
+    robot.joint_position.idx62_arm_r_joint2: 30
+    robot.joint_velocity.idx62_arm_r_joint2: 30
+    robot.joint_position.idx63_arm_r_joint3: 30
+    robot.joint_velocity.idx63_arm_r_joint3: 30
+    robot.joint_position.idx64_arm_r_joint4: 30
+    robot.joint_velocity.idx64_arm_r_joint4: 30
+    robot.joint_position.idx65_arm_r_joint5: 30
+    robot.joint_velocity.idx65_arm_r_joint5: 30
+    robot.joint_position.idx66_arm_r_joint6: 30
+    robot.joint_velocity.idx66_arm_r_joint6: 30
+    robot.joint_position.idx67_arm_r_joint7: 30
+    robot.joint_velocity.idx67_arm_r_joint7: 30
+    robot.joint_position.op3_e_joint1: 30
+    robot.joint_velocity.op3_e_joint1: 30
+    robot.joint_position.op3_e_joint12: 30
+    robot.joint_velocity.op3_e_joint12: 30
+    robot.joint_position.op3_e_joint22: 30
+    robot.joint_velocity.op3_e_joint22: 30
+    robot.joint_position.op3_e_joint14: 30
+    robot.joint_velocity.op3_e_joint14: 30
+    robot.joint_position.op3_e_joint16: 30
+    robot.joint_velocity.op3_e_joint16: 30
+    robot.joint_position.op3_e_joint24: 30
+    robot.joint_velocity.op3_e_joint24: 30
+    robot.joint_position.op3_e_joint26: 30
+    robot.joint_velocity.op3_e_joint26: 30
+    robot.joint_position.op3_e_joint17: 30
+    robot.joint_velocity.op3_e_joint17: 30
+    robot.joint_position.op3_e_joint27: 30
+    robot.joint_velocity.op3_e_joint27: 30
+    robot.joint_position.op3_e_r_joint1: 30
+    robot.joint_velocity.op3_e_r_joint1: 30
+    robot.joint_position.op3_e_r_joint12: 30
+    robot.joint_velocity.op3_e_r_joint12: 30
+    robot.joint_position.op3_e_r_joint22: 30
+    robot.joint_velocity.op3_e_r_joint22: 30
+    robot.joint_position.op3_e_r_joint14: 30
+    robot.joint_velocity.op3_e_r_joint14: 30
+    robot.joint_position.op3_e_r_joint16: 30
+    robot.joint_velocity.op3_e_r_joint16: 30
+    robot.joint_position.op3_e_r_joint24: 30
+    robot.joint_velocity.op3_e_r_joint24: 30
+    robot.joint_position.op3_e_r_joint26: 30
+    robot.joint_velocity.op3_e_r_joint26: 30
+    robot.joint_position.op3_e_r_joint17: 30
+    robot.joint_velocity.op3_e_r_joint17: 30
+    robot.joint_position.op3_e_r_joint27: 30
+    robot.joint_velocity.op3_e_r_joint27: 30
+    robots.g2.frames.right_gripper_center.position: 30
+    robots.g2.frames.right_gripper_center.quaternion_xyzw: 30
+    robots.g2.frames.arm_base_link.position: 30
+    robots.g2.frames.arm_base_link.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_end_link.position: 30
+    robots.g2.frames.arm_l_end_link.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link1.position: 30
+    robots.g2.frames.arm_l_link1.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link2.position: 30
+    robots.g2.frames.arm_l_link2.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link3.position: 30
+    robots.g2.frames.arm_l_link3.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link4.position: 30
+    robots.g2.frames.arm_l_link4.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link5.position: 30
+    robots.g2.frames.arm_l_link5.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link6.position: 30
+    robots.g2.frames.arm_l_link6.quaternion_xyzw: 30
+    robots.g2.frames.arm_l_link7.position: 30
+    robots.g2.frames.arm_l_link7.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_end_link.position: 30
+    robots.g2.frames.arm_r_end_link.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link1.position: 30
+    robots.g2.frames.arm_r_link1.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link2.position: 30
+    robots.g2.frames.arm_r_link2.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link3.position: 30
+    robots.g2.frames.arm_r_link3.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link4.position: 30
+    robots.g2.frames.arm_r_link4.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link5.position: 30
+    robots.g2.frames.arm_r_link5.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link6.position: 30
+    robots.g2.frames.arm_r_link6.quaternion_xyzw: 30
+    robots.g2.frames.arm_r_link7.position: 30
+    robots.g2.frames.arm_r_link7.quaternion_xyzw: 30
+    robots.g2.frames.base_x_link.position: 30
+    robots.g2.frames.base_x_link.quaternion_xyzw: 30
+    robots.g2.frames.base_y_link.position: 30
+    robots.g2.frames.base_y_link.quaternion_xyzw: 30
+    robots.g2.frames.base_yaw_link.position: 30
+    robots.g2.frames.base_yaw_link.quaternion_xyzw: 30
+    robots.g2.frames.body_link1.position: 30
+    robots.g2.frames.body_link1.quaternion_xyzw: 30
+    robots.g2.frames.body_link2.position: 30
+    robots.g2.frames.body_link2.quaternion_xyzw: 30
+    robots.g2.frames.body_link3.position: 30
+    robots.g2.frames.body_link3.quaternion_xyzw: 30
+    robots.g2.frames.body_link4.position: 30
+    robots.g2.frames.body_link4.quaternion_xyzw: 30
+    robots.g2.frames.body_link5.position: 30
+    robots.g2.frames.body_link5.quaternion_xyzw: 30
+    robots.g2.frames.chassis_link.position: 30
+    robots.g2.frames.chassis_link.quaternion_xyzw: 30
+    robots.g2.frames.chassis_lwheel_front_link1.position: 30
+    robots.g2.frames.chassis_lwheel_front_link1.quaternion_xyzw: 30
+    robots.g2.frames.chassis_lwheel_front_link2.position: 30
+    robots.g2.frames.chassis_lwheel_front_link2.quaternion_xyzw: 30
+    robots.g2.frames.chassis_lwheel_rear_link1.position: 30
+    robots.g2.frames.chassis_lwheel_rear_link1.quaternion_xyzw: 30
+    robots.g2.frames.chassis_lwheel_rear_link2.position: 30
+    robots.g2.frames.chassis_lwheel_rear_link2.quaternion_xyzw: 30
+    robots.g2.frames.chassis_rwheel_front_link1.position: 30
+    robots.g2.frames.chassis_rwheel_front_link1.quaternion_xyzw: 30
+    robots.g2.frames.chassis_rwheel_front_link2.position: 30
+    robots.g2.frames.chassis_rwheel_front_link2.quaternion_xyzw: 30
+    robots.g2.frames.chassis_rwheel_rear_link1.position: 30
+    robots.g2.frames.chassis_rwheel_rear_link1.quaternion_xyzw: 30
+    robots.g2.frames.chassis_rwheel_rear_link2.position: 30
+    robots.g2.frames.chassis_rwheel_rear_link2.quaternion_xyzw: 30
+    robots.g2.frames.flange_link.position: 30
+    robots.g2.frames.flange_link.quaternion_xyzw: 30
+    robots.g2.frames.flange_r_link.position: 30
+    robots.g2.frames.flange_r_link.quaternion_xyzw: 30
+    robots.g2.frames.head_base_link.position: 30
+    robots.g2.frames.head_base_link.quaternion_xyzw: 30
+    robots.g2.frames.head_link1.position: 30
+    robots.g2.frames.head_link1.quaternion_xyzw: 30
+    robots.g2.frames.head_link2.position: 30
+    robots.g2.frames.head_link2.quaternion_xyzw: 30
+    robots.g2.frames.head_link3.position: 30
+    robots.g2.frames.head_link3.quaternion_xyzw: 30
+    robots.g2.frames.mobile_base_link.position: 30
+    robots.g2.frames.mobile_base_link.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_base_link.position: 30
+    robots.g2.frames.op3_e_base_link.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link1.position: 30
+    robots.g2.frames.op3_e_link1.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link12.position: 30
+    robots.g2.frames.op3_e_link12.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link14.position: 30
+    robots.g2.frames.op3_e_link14.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link15.position: 30
+    robots.g2.frames.op3_e_link15.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link16.position: 30
+    robots.g2.frames.op3_e_link16.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link17.position: 30
+    robots.g2.frames.op3_e_link17.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link22.position: 30
+    robots.g2.frames.op3_e_link22.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link24.position: 30
+    robots.g2.frames.op3_e_link24.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link25.position: 30
+    robots.g2.frames.op3_e_link25.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link26.position: 30
+    robots.g2.frames.op3_e_link26.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_link27.position: 30
+    robots.g2.frames.op3_e_link27.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_base_link.position: 30
+    robots.g2.frames.op3_e_r_base_link.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link1.position: 30
+    robots.g2.frames.op3_e_r_link1.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link12.position: 30
+    robots.g2.frames.op3_e_r_link12.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link14.position: 30
+    robots.g2.frames.op3_e_r_link14.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link15.position: 30
+    robots.g2.frames.op3_e_r_link15.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link16.position: 30
+    robots.g2.frames.op3_e_r_link16.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link17.position: 30
+    robots.g2.frames.op3_e_r_link17.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link22.position: 30
+    robots.g2.frames.op3_e_r_link22.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link24.position: 30
+    robots.g2.frames.op3_e_r_link24.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link25.position: 30
+    robots.g2.frames.op3_e_r_link25.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link26.position: 30
+    robots.g2.frames.op3_e_r_link26.quaternion_xyzw: 30
+    robots.g2.frames.op3_e_r_link27.position: 30
+    robots.g2.frames.op3_e_r_link27.quaternion_xyzw: 30
+    robots.g2.frames.left_gripper_center.position: 30
+    robots.g2.frames.left_gripper_center.relative_to.mobile_base_link.position: 30
+    robots.g2.frames.left_gripper_center.quaternion_xyzw: 30
+    robots.g2.frames.left_gripper_center.relative_to.mobile_base_link.quaternion_xyzw: 30
+    robots.g2.frames.right_gripper_center.relative_to.mobile_base_link.position: 30
+    robots.g2.frames.right_gripper_center.relative_to.mobile_base_link.quaternion_xyzw: 30
+    sensors.head.camera.rgb: 30
+    sensors.left_hand.camera.rgb: 30
+    sensors.right_hand.camera.rgb: 30
+scenario:
+  scene:
+    robots:
+      g2:
+        use: robot://qiaoning-station-native-20261022-three-task-full-recording-v1/g2-op3e-bilateral-compliant@1.0.1
+        pose:
+          xyz_m:
+          - 5.010561631869061
+          - 3.7249991449749302
+          - 0.04
+          quat_xyzw:
+          - 0.0
+          - 0.0
+          - 4.991134732179395e-07
+          - 0.9999999999998754
+        initial_state:
+          joints:
+            idx01_body_joint1:
+              position: -0.1280671358
+            idx02_body_joint2:
+              position: 0.7550784945
+            idx03_body_joint3:
+              position: -0.5649908185
+            idx04_body_joint4:
+              position: 0.0
+            idx05_body_joint5:
+              position: 0.0
+            idx11_head_joint1:
+              position: 0.0
+            idx12_head_joint2:
+              position: 0.0
+            idx13_head_joint3:
+              position: 0.4173685014
+            idx21_arm_l_joint1:
+              position: 1.6327448127029836
+            idx22_arm_l_joint2:
+              position: -0.9397482876115925
+            idx23_arm_l_joint3:
+              position: -1.3627328241708296
+            idx24_arm_l_joint4:
+              position: -1.744575619833291
+            idx25_arm_l_joint5:
+              position: 2.5370170453957774
+            idx26_arm_l_joint6:
+              position: 0.09036799452025839
+            idx27_arm_l_joint7:
+              position: -0.22671199418871865
+            idx61_arm_r_joint1:
+              position: -1.6788511783897007
+            idx62_arm_r_joint2:
+              position: -0.7625852398970359
+            idx63_arm_r_joint3:
+              position: 1.1477608339978584
+            idx64_arm_r_joint4:
+              position: -1.8359523929897088
+            idx65_arm_r_joint5:
+              position: -2.4607832019752127
+            idx66_arm_r_joint6:
+              position: 0.21465780264480766
+            idx67_arm_r_joint7:
+              position: 0.4284436741711769
+            op3_e_joint1:
+              position: -0.0005
+            op3_e_joint12:
+              position: 0.011302943589609865
+            op3_e_joint22:
+              position: -0.01130204122584009
+            op3_e_joint14:
+              position: 0.03839955042782253
+            op3_e_joint16:
+              position: -0.038407608298939425
+            op3_e_joint24:
+              position: -0.03839938223427579
+            op3_e_joint26:
+              position: -0.038407440121692324
+            op3_e_joint17:
+              position: 0.03848283160135253
+            op3_e_joint27:
+              position: 0.03848266304958232
+            op3_e_r_joint1:
+              position: -0.0005
+            op3_e_r_joint12:
+              position: 0.011302943589609865
+            op3_e_r_joint22:
+              position: -0.01130204122584009
+            op3_e_r_joint14:
+              position: 0.03839955042782253
+            op3_e_r_joint16:
+              position: -0.038407608298939425
+            op3_e_r_joint24:
+              position: -0.03839938223427579
+            op3_e_r_joint26:
+              position: -0.038407440121692324
+            op3_e_r_joint17:
+              position: 0.03848283160135253
+            op3_e_r_joint27:
+              position: 0.03848266304958232
+    environment:
+      use: scene://qiaoning-station-native-20261022-ceiling-visible-v2/fruit-station005-tabletop-warm-stone@1.0.0
+      static: true
+    objects:
+      plate:
+        use: object://qiaoning-station-native-20261022-three-task-full-recording-v1/fruit-plate-appearance-01@1.0.0
+        pose:
+          xyz_m:
+          - 5.9
+          - 3.7249991449749302
+          - 0.7350000004470348
+          quat_xyzw:
+          - 0.0
+          - 0.0
+          - 4.991134732179395e-07
+          - 0.9999999999998754
+        scale:
+        - 1
+        - 1
+        - 1
+      apple:
+        use: object://qiaoning-station-native-20261022-three-task-full-recording-v1/fruit-apple-solid-collision@1.0.0
+        scale:
+        - 0.001
+        - 0.001
+        - 0.001
+        pose:
+          xyz_m:
+          - 5.8879946685006
+          - 3.387210240510333
+          - 0.7391921429812419
+          quat_xyzw:
+          - 0.0007232012850774626
+          - -0.05117821980818615
+          - -0.011331343608007553
+          - 0.9986249883961464
+      pear:
+        use: object://qiaoning-station-native-20261022-three-task-full-recording-v1/fruit-local-type-3a-pear-flat70
+        scale:
+        - 0.001
+        - 0.001
+        - 0.001
+        pose:
+          xyz_m:
+          - 5.869831429336576
+          - 4.102206437954851
+          - 0.7391921429812419
+          quat_xyzw:
+          - 0.02025320768370063
+          - -0.0470057526410826
+          - 0.3716884417696945
+          - 0.9269455048987414
+      lemon:
+        use: object://qiaoning-station-native-20261022-three-task-full-recording-v1/fruit-lemon-exact-convex-parts@1.0.0
+        scale:
+        - 0.001
+        - 0.001
+        - 0.001
+        pose:
+          xyz_m:
+          - 5.812906531115804
+          - 3.9672064379548506
+          - 0.7396836076747514
+          quat_xyzw:
+          - 0.0007232012850774626
+          - -0.05117821980818615
+          - -0.011331343608007553
+          - 0.9986249883961464
+    sensors:
+      head:
+        use: sensor://fastsim-demo/g2-official-head-rgb@1.0.0
+        mount: robots.g2.links.head_link3
+        pose:
+          xyz_m:
+          - 0.11293541142400727
+          - 0
+          - 0.11042737219770393
+          quat_xyzw:
+          - 0.43717463151461206
+          - -0.4291059153492638
+          - -0.5592734221595486
+          - 0.5585335211411049
+        params: {}
+      left_hand:
+        use: sensor://fastsim-demo/g2-official-left-hand-rgb@1.0.0
+        mount: robots.g2.links.flange_link
+        pose:
+          xyz_m:
+          - 0.060449759
+          - 0
+          - 0.060028718
+          quat_xyzw:
+          - 0.5
+          - -0.5
+          - -0.5
+          - 0.5
+        params:
+          render_exclude_meshes:
+          - entity: robots.g2
+            relative_prim_path: Geometry/base_link/base_x_link/base_y_link/base_yaw_link/mobile_base_link/body_link1/body_link2/body_link3/body_link4/body_link5/arm_base_link/arm_l_link1/arm_l_link2/arm_l_link3/arm_l_link4/arm_l_link5/arm_l_link6/arm_l_link7/arm_l_end_link/flange_link/tn__OP3G02flange_zH7/tn__OP3G02flange_zH7
+      right_hand:
+        use: sensor://fastsim-demo/g2-official-right-hand-rgb@1.0.0
+        mount: robots.g2.links.flange_r_link
+        pose:
+          xyz_m:
+          - 0.060449759
+          - 0
+          - 0.060028718
+          quat_xyzw:
+          - 0.5
+          - -0.5
+          - -0.5
+          - 0.5
+        params:
+          render_exclude_meshes:
+          - entity: robots.g2
+            relative_prim_path: Geometry/base_link/base_x_link/base_y_link/base_yaw_link/mobile_base_link/body_link1/body_link2/body_link3/body_link4/body_link5/arm_base_link/arm_r_link1/arm_r_link2/arm_r_link3/arm_r_link4/arm_r_link5/arm_r_link6/arm_r_link7/arm_r_end_link/flange_r_link/tn__OP3G02flangeright_cP7E/tn__OP3G02flangeright_cP7E
+  evaluation:
+    schema: mission-evaluation/2
+    metrics:
+      apple_final_region:
+        kind: position_region
+        entity_id: objects.apple
+        target:
+        - 5.765778332748282
+        - 3.5849991599839837
+        - 0.7330000004470348
+        - 6.041995514780193
+        - 3.864999174288919
+        - 0.8750000028312206
+        tolerance: 0.0
+      pear_final_region:
+        kind: position_region
+        entity_id: objects.pear
+        target:
+        - 5.765778332748282
+        - 3.5849991599839837
+        - 0.7330000004470348
+        - 6.041995514780193
+        - 3.864999174288919
+        - 0.8750000028312206
+        tolerance: 0.0
+      lemon_final_region:
+        kind: position_region
+        entity_id: objects.lemon
+        target:
+        - 5.765778332748282
+        - 3.5849991599839837
+        - 0.7330000004470348
+        - 6.041995514780193
+        - 3.864999174288919
+        - 0.8750000028312206
+        tolerance: 0.0
+      plate_final_position:
+        kind: position_error
+        entity_id: objects.plate
+        target:
+        - 5.9
+        - 3.7249991449749302
+        - 0.7350000004470348
+        tolerance: 0.002
+      plate_final_orientation:
+        kind: orientation_error
+        entity_id: objects.plate
+        target:
+        - 0.0
+        - 0.0
+        - 4.991134732179395e-07
+        - 0.9999999999998754
+        tolerance: 0.005
+    report:
+      boundary: execution_end
+      metrics:
+      - apple_final_region
+      - pear_final_region
+      - lemon_final_region
+      - plate_final_position
+      - plate_final_orientation
+      aggregate:
+        weights: {}
+        require_pass:
+        - apple_final_region
+        - pear_final_region
+        - lemon_final_region
+        - plate_final_position
+        - plate_final_orientation
+        missing: error
