@@ -1,6 +1,6 @@
 schema: fastsim-component/2
 id: plugin://fastsim/replay
-version: 0.2.26
+version: 0.2.30
 kind: plugin
 capabilities:
 - plugin.control_producer
@@ -31,7 +31,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-replay
-      distribution_version: 0.2.26
+      distribution_version: 0.2.30
       entry_point: fastsim.replay
       value: fastsim_plugin_replay.factory:plugin_factory
     bindings:
