@@ -1489,6 +1489,9 @@ class MissionPlugin:
         self._carrier_observations: ScopedObservationService | None = None
         self._door_tick_observations: ScopedObservationService | None = None
         self._postprocess = postprocess
+        self._preserve_drive_reference = binding.config.get("preserve_drive_reference", False)
+        if type(self._preserve_drive_reference) is not bool:
+            raise PluginContractError("preserve_drive_reference must be a boolean")
         self._direct_capture_geometry = world_capture.geometry
         self._run_id: str | None = None
         self._plan_digest: str | None = None
@@ -7480,6 +7483,47 @@ class MissionPlugin:
                     planned_carrier_joint_ids=planned_carrier_joint_ids,
                     tolerance=tolerance,
                 )
+                reference_start: JointState | None = None
+                drive_references: dict[str, float] = {}
+                reference_evidence: dict[str, object] = {}
+                if self._preserve_drive_reference and any(
+                    abs(value - expected) > tolerance
+                    for row in solver_trajectory.position
+                    for value, expected in zip(row, start.position, strict=True)
+                ):
+                    if planned_carrier_joint_ids or (isinstance(motion, JointMotion) and motion.transition is not None):
+                        raise PluginContractError(
+                            "drive reference continuity requires an ordinary frozen-carrier arm motion"
+                        )
+                    continuation = self._arm_drive_reference_start(
+                        planning, target, start,
+                        frozenset(solver_backend.motion.lock_joints)
+                        | (frozenset(joint_policy.held_positions) if isinstance(motion, JointMotion) else frozenset()),
+                    )
+                    if continuation is not None:
+                        reference_start, drive_references = continuation
+                        reference_evidence = {
+                            "measured_start": start.position,
+                            "drive_start": reference_start.position,
+                            "measured_plan_sha256": _sha256_json(solver_trajectory.position),
+                        }
+                        request = replace(request, start_state=reference_start)
+                        plan = await self._run_retained_thread(
+                            f"curobo-reference-plan:{ordinal:08d}:{attempt:04d}",
+                            self._plan_profiled_arm, profile, request,
+                            on_cancel=partial(self._cancel_active_solver, profile),
+                        )
+                        if plan.status is not PlanStatus.SUCCESS or plan.trajectory is None:
+                            raise PluginContractError(
+                                f"drive reference continuity arm plan failed for {motion.name!r}: "
+                                f"{plan.status.value}; {plan.diagnostics!r}"
+                            )
+                        solver_trajectory = plan.trajectory
+                        self._validate_profiled_arm_trajectory(
+                            solver_trajectory, target=target, start=reference_start,
+                            goal=goal if posture_plan is None else None,
+                            solver_profile=profile, tolerance=tolerance,
+                        )
                 trajectory = (
                     self._restore_planar_base_trajectory(
                         solver_trajectory,
@@ -7527,8 +7571,13 @@ class MissionPlugin:
                     for waypoint in trajectory.position
                     for value, expected in zip(waypoint, physical_start.position, strict=True)
                 )
-                evidence = self._capture_evidence_from_view(planning, target, control_trajectory.position[0])
+                evidence = self._capture_evidence_from_view(
+                    planning, target,
+                    tuple(physical_start.position[physical_start.joint_names.index(name)] for name in target.joint_ids)
+                    if reference_start is not None else control_trajectory.position[0],
+                )
                 common_postprocess = {
+                    **({"drive_reference_continuity": reference_evidence} if reference_evidence else {}),
                     "transition": plan.diagnostics.get("transition"),
                     "collision_policy": self._collision_policy_evidence(request.collision_policy),
                     "allow_boundary_collision": request.allow_boundary_collision,
@@ -7729,7 +7778,7 @@ class MissionPlugin:
                 if any(
                     abs(actual - expected) > _CUROBO_TRAJECTORY_START_REVALIDATION_ABS_TOL_SI
                     for actual, expected in zip(
-                        trajectory.position[0],
+                        physical_start.position if reference_start is not None else trajectory.position[0],
                         validated_start.position,
                         strict=True,
                     )
@@ -7738,6 +7787,12 @@ class MissionPlugin:
                         "CAPTURE_STALE",
                         "arm trajectory start changed before sealed submission",
                     )
+                if drive_references:
+                    current_references = self._control_references.positions(
+                        planning.run_id, planning.generation, planning.session_id, target.entity_id,
+                    )
+                    if any(current_references.get(name) != value for name, value in drive_references.items()):
+                        raise PlanningCaptureError("CAPTURE_STALE", "owned arm drive reference changed during planning")
                 chunk = self._arm_control_chunk(
                     control_session,
                     revalidation,
@@ -7928,6 +7983,34 @@ class MissionPlugin:
             raise PluginContractError("cuRobo settling timed out waiting for simulation progress") from error
         finally:
             subscription.close()
+
+    def _arm_drive_reference_start(
+        self, planning: PlanningCaptureView, target: _MissionTargetState, start: JointState,
+        held_joint_ids: frozenset[str],
+    ) -> tuple[JointState, dict[str, float]] | None:
+        """Keep measured capture facts separate from an owned HOLD drive start."""
+        references = self._control_references.positions(
+            planning.run_id, planning.generation, planning.session_id, target.entity_id,
+        )
+        active = tuple(name for name in target.joint_ids if name not in held_joint_ids)
+        previous = {name: references[name] for name in active if name in references}
+        if not previous:
+            return None  # First control in this authority scope has no preceding reference.
+        if set(previous) != set(active):
+            raise PluginContractError("drive reference continuity requires a complete owned arm reference")
+        units = dict(zip(target.joint_ids, target.position_units, strict=True))
+        measured = dict(zip(start.joint_names, start.position, strict=True))
+        for name, value in previous.items():
+            tolerance = (self._postprocess.position_tolerance_m if units[name] == "m"
+                         else self._postprocess.position_tolerance_rad)
+            if not math.isfinite(value) or abs(value - measured[name]) > tolerance:
+                raise PluginContractError("drive reference continuity exceeds the existing tracking tolerance")
+        positions = tuple(previous.get(name, value) for name, value in zip(
+            start.joint_names, start.position, strict=True,
+        ))
+        if positions == start.position:
+            return None
+        return replace(start, position=positions), previous
 
     async def _capture_profiled_arm_source(
         self,

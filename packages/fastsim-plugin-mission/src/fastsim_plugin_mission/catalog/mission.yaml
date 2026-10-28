@@ -1,12 +1,13 @@
 schema: fastsim-component/2
 id: plugin://fastsim/mission
-version: 0.1.45
+version: 0.1.46
 kind: plugin
 capabilities:
 - plugin.control_producer
 defaults:
   motion_duration_s: 0.1
   motion_timeout_s: 30.0
+  preserve_drive_reference: false
   solvers: {}
   navigation_projection:
     max_polygons: 500000
@@ -25,7 +26,7 @@ semantics:
     runtime:
       api_version: fastsim-plugin-runtime/1
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.45
+      distribution_version: 0.1.46
       entry_point: fastsim.mission
       value: fastsim_plugin_mission.factory:plugin_factory
     bindings:
@@ -70,6 +71,7 @@ semantics:
 config_schema:
   type: object
   properties:
+    preserve_drive_reference: {type: boolean}
     stage_recognition:
       type: object
       required:
