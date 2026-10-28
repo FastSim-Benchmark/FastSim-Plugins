@@ -254,7 +254,7 @@ def test_configured_adapter_manifest_matches_installed_distribution_and_loader()
     )
     factory = InstalledModelComponentLoader().load_adapter(reference)
     assert factory.descriptor.distribution_version == metadata.version("fastsim-plugin-mission") == PLUGIN_VERSION
-    assert factory.descriptor.component_version == ADAPTER_VERSION == "0.1.4"
+    assert factory.descriptor.component_version == ADAPTER_VERSION == "0.1.5"
     index = yaml.safe_load((package / "catalog/index.yaml").read_text())
     releases = index["components"][document["id"]]["releases"]
     old = package / "evaluation/catalog/configured-sdk-0.1.0.yaml"

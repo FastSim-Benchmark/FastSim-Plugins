@@ -70,6 +70,37 @@ reports phase `raster_polygons`, with the processed count and configured limit;
 exhaustion remains an explicit `COSTMAP_LIMIT` error. This setting does not change
 the native navigation solver's search budget or prove that a route exists.
 
+## Arm drive-reference continuity (opt-in)
+
+Available in Mission `0.1.33`. `plugins.mission.config.preserve_drive_reference`
+defaults to `false`. When
+enabled, ordinary frozen-carrier cuRobo arm motions continue from this Mission
+session's last fully applied HOLD drive targets instead of resetting the drives
+to the slightly different measured joint positions at each motion boundary.
+Navigation, direct joint control, Lula, QP and the default arm path are unchanged.
+Planned-carrier motions and joint transition routes are not supported by this
+option and are rejected explicitly when continuity would be needed.
+
+Measured positions remain authoritative for capture, FK alignment and pre-submit
+freshness. Only commanded, unlocked axes with complete references in the same
+run/generation/session/entity scope may continue. Differences must remain within
+the existing postprocess position tolerances. No tolerance is increased.
+Explicit held joints retain their captured values. First control without an owned
+reference and same-state motions retain their original behavior.
+
+For a moving motion with a different owned reference, Mission first validates the
+ordinary measured-start plan, then replans the same authored goal from the owned
+reference. Both plans retain the authored collision/contact policy and options.
+The reference is the already active HOLD command; no corrective motion is inserted.
+The submitted trajectory comes entirely from cuRobo; capture and reference freshness are checked
+again before sealed submission. Failure is explicit, with no discontinuous fallback.
+This adds one planning call for affected motions. It does not guarantee zero
+physical tracking error or continuous velocity/acceleration between motions.
+
+Postprocess evidence `drive_reference_continuity` records `measured_start`,
+`drive_start` and `measured_plan_sha256`. This distinguishes a controller reference
+from physical observations; neither is substituted for the other.
+
 ## Motion postprocessing
 
 Every kinematic Motion has a mandatory postprocess phase. FluidMotion instead
