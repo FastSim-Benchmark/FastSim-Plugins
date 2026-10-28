@@ -576,3 +576,13 @@ leaves compression disabled. Explicit `compression: zlib` conflicts with fast/st
 and is rejected; integrity is never silently downgraded. Historical exact component
 pins remain archived, not relabelled as the current release; migrate runnable
 configuration pins to Record 0.3.20 when upgrading the runtime.
+
+## Explicit index capacity (0.3.26 candidate)
+
+Optional `limits.max_index_bytes` keeps the default 268435456 bytes and permits an
+explicit positive bound up to 1073741824 bytes. Record passes this trusted policy
+to its writer, source merge and structural/fast/strong readback paths. No stream,
+sampling, compression or integrity change is implied. This current-baseline
+candidate requires Format 0.3.7's bounded reader policy; it does not include the
+separate upstream Record 0.3.23 merge metadata fix. Reserve host RAM for large
+indexes. Real Native recovery is a separate validation/admission step.

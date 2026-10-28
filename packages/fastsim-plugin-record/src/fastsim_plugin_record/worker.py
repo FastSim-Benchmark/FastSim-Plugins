@@ -19,6 +19,7 @@ from fastsim_recording_format import (
     FAST_INTEGRITY_PROFILE,
     STRONG_INTEGRITY_PROFILE,
     STRUCTURAL_INTEGRITY_PROFILE,
+    FSRLimits,
     FSRReader,
     FSRWriter,
     GapRecord,
@@ -76,6 +77,7 @@ class RecordWorker:
         assets: Sequence[EmbeddedAsset] = (),
         integrity: str = "structural",
         compression: str = "auto",
+        limits: FSRLimits | None = None,
         name: str = "fastsim-record-writer",
         replay_source_data: Any = None,
         replay_observation_overrides: tuple[str, ...] = (),
@@ -104,6 +106,9 @@ class RecordWorker:
         from .compression import resolve_compression
         self._compression = resolve_compression(compression, integrity)
         self._compression_policy = compression
+        self._limits = FSRLimits() if limits is None else limits
+        if not isinstance(self._limits, FSRLimits):
+            raise TypeError("RecordWorker limits must be FSRLimits")
         self._integrity = integrity
         self._integrity_profile = {
             "structural": STRUCTURAL_INTEGRITY_PROFILE,
@@ -235,7 +240,7 @@ class RecordWorker:
             if self._replay_source_data is not None:
                 replay_spool = tempfile.TemporaryFile(mode="w+b")
             port = output_port if replay_spool is None else replay_spool
-            writer = FSRWriter(port, integrity=self._integrity, compression=self._compression, compression_level=6)
+            writer = FSRWriter(port, limits=self._limits, integrity=self._integrity, compression=self._compression, compression_level=6)
             self._set_stage("writer_initialize")
             self._initialize_writer(writer)
             self._ready.set()
@@ -266,14 +271,14 @@ class RecordWorker:
                     raise RuntimeError("Replay did not provide its resolved source artifact")
                 with open(source_path, "rb") as source_port:
                     self._set_stage("source_index")
-                    source_reader = MergeIndexReader(source_port)
+                    source_reader = MergeIndexReader(source_port, limits=self._limits)
                     self._set_stage("replay_index")
-                    replay_reader = MergeIndexReader(replay_spool)
+                    replay_reader = MergeIndexReader(replay_spool, limits=self._limits)
                     self._set_stage("source_merge")
                     merged = merge_retained_source(
                         source_reader, replay_reader, output_port,
                         source_sha256=request["source_fsr_sha256"], frames=frames,
-                        integrity=self._integrity, compression=self._compression_policy, cancelled=lambda: self._cancelled,
+                        integrity=self._integrity, compression=self._compression_policy, limits=self._limits, cancelled=lambda: self._cancelled,
                         timeline=request.get("timeline", "source"),
                         observation_overrides=self._replay_observation_overrides,
                     )
@@ -306,9 +311,9 @@ class RecordWorker:
             try:
                 readback_port = BoundedReadbackLeasePort(readback)
                 if self._integrity == "structural":
-                    receipt = self._verify_finalization(read_finalization(readback_port))
+                    receipt = self._verify_finalization(read_finalization(readback_port, limits=self._limits))
                 else:
-                    receipt = self._verify_readback(FSRReader(readback_port))
+                    receipt = self._verify_readback(FSRReader(readback_port, limits=self._limits))
                 with self._lock:
                     self._validation_receipt = receipt
             finally:

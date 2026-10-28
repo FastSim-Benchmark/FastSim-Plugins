@@ -282,6 +282,7 @@ class RecordPlugin:
                 assets=appearance_assets + (() if geometry_bundle is None else geometry_bundle.assets),
                 integrity=config.integrity,
                 compression=config.compression,
+                limits=config.limits,
                 replay_source_data=replay_provenance.merge_request if config.replay_source_data else None,
                 replay_observation_overrides=config.replay_observation_overrides,
                 name=f"fastsim-record-writer-{self._binding.instance}",

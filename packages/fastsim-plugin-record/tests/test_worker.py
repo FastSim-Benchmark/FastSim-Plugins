@@ -923,7 +923,7 @@ def test_structural_finalization_never_constructs_reader_and_captures_mission(mo
 def test_writer_counter_mismatch_fails_finalization(monkeypatch):
     actual = worker_module.read_finalization
 
-    def wrong_counter(port):
+    def wrong_counter(port, **kwargs):
         result = actual(port)
         result["footer"]["data_record_count"] += 1
         return result

@@ -13,7 +13,7 @@ import json
 import math
 from typing import Any, Mapping
 
-from fastsim_recording_format import FSRReader, FSRWriter
+from fastsim_recording_format import FSRLimits, FSRReader, FSRWriter
 
 SCHEMA = "fastsim-replay-source-data/1"
 PROVENANCE = "replay_source"
@@ -32,6 +32,7 @@ def merge_retained_source(
     frames: list[dict[str, Any]],
     integrity: str = "structural",
     compression: str = "auto",
+    limits: FSRLimits | None = None,
     timeline: str = "source",
     cancelled=None,
     observation_overrides: tuple[str, ...] = (),
@@ -268,7 +269,7 @@ def merge_retained_source(
             manifest["observations"].extend(d for d in target_observations if key(d) in overridden)
     manifest["source_data"] = metadata
     from .compression import resolve_compression
-    writer = FSRWriter(output, integrity=integrity, compression=resolve_compression(compression, integrity), compression_level=6)
+    writer = FSRWriter(output, limits=limits, integrity=integrity, compression=resolve_compression(compression, integrity), compression_level=6)
     try:
         writer.write_manifest(manifest)
         schemas = source.schemas

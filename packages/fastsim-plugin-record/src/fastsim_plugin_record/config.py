@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
+
+from fastsim_recording_format import FSRLimits
 
 from .model import LaneName, OverloadPolicy
 
@@ -95,6 +97,7 @@ class RecordConfig:
     replay_observation_overrides: tuple[str, ...] = ()
     compression: str = "auto"
     appearance: str = "auto"
+    limits: FSRLimits = field(default_factory=FSRLimits)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RecordConfig:
@@ -102,7 +105,7 @@ class RecordConfig:
         _required_and_optional(
             root,
             {"output", "streams", "queues", "batching", "finalize"},
-            {"integrity", "replay_source_data", "replay_observation_overrides", "compression", "appearance"},
+            {"integrity", "replay_source_data", "replay_observation_overrides", "compression", "appearance", "limits"},
             "config",
         )
         output = _mapping(root["output"], "config.output")
@@ -280,8 +283,14 @@ class RecordConfig:
             raise RecordConfigurationError("replay_observation_overrides must be a list of channel names")
         if len(set(overrides)) != len(overrides):
             raise RecordConfigurationError("replay_observation_overrides must be unique")
+        limits_value = _mapping(root.get("limits", {}), "config.limits")
+        _required_and_optional(limits_value, set(), {"max_index_bytes"}, "config.limits")
+        limits = FSRLimits(max_index_bytes=_int(
+            limits_value.get("max_index_bytes", FSRLimits().max_index_bytes),
+            "config.limits.max_index_bytes", 1, 1_073_741_824,
+        ))
         result = cls(output_name, integrity, streams, MappingProxyType(queues), batching, finalize,
-                     _bool(root.get("replay_source_data", False), "config.replay_source_data"), tuple(overrides), compression, appearance)
+                     _bool(root.get("replay_source_data", False), "config.replay_source_data"), tuple(overrides), compression, appearance, limits)
         if result.replay_source_data and (not streams.events or not streams.cameras):
             raise RecordConfigurationError("replay_source_data requires events and camera streams")
         if overrides:
