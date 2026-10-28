@@ -1,0 +1,21 @@
+name: Transport approved official FSR release assets
+on:
+  push:
+    branches: ['release/fsr-index-asset-transport-20261029']
+    paths: ['.github/workflows/official-fsr-asset-transport.yml', 'tools/export_official_fsr_assets.py']
+permissions:
+  contents: write
+jobs:
+  verified-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and checksum existing official wheels only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/export_official_fsr_assets.py
