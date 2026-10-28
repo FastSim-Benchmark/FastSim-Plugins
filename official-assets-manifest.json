@@ -1,0 +1,37 @@
+{
+  "schema": "official-release-verified-git-transport/1",
+  "repository": "FastSim-Benchmark/FastSim-Plugins",
+  "workflow_source": "b478a6af7ea94e9871f931444aa0df78c458e713",
+  "workflow_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/actions/runs/40744699385",
+  "transport_ref": "refs/heads/release/fsr-index-verified-assets-20261029",
+  "rebuilt": false,
+  "assets": [
+    {
+      "package": "fastsim-recording-format",
+      "tag": "fastsim-recording-format-v0.3.7",
+      "source_sha": "273bb081d66bea2cb6fcd3d38263ee9a2cdcd7e7",
+      "name": "fastsim_recording_format-0.3.7-py3-none-any.whl",
+      "sha256": "0b06b3cc5858529ba8ca16d319c7a592c5354f740823c2521fa548b6900f32ab",
+      "release_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/releases/tag/fastsim-recording-format-v0.3.7",
+      "bytes": 55456
+    },
+    {
+      "package": "fastsim-plugin-record",
+      "tag": "fastsim-plugin-record-v0.3.26",
+      "source_sha": "89f394ad96998d13aa639b632a6fedc1157d61f5",
+      "name": "fastsim_plugin_record-0.3.26-py3-none-any.whl",
+      "sha256": "f422fe1dafab89bf9c1e5dc36d9aeb7aa80e62cd203faff3078478cffff358d9",
+      "release_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/releases/tag/fastsim-plugin-record-v0.3.26",
+      "bytes": 130337
+    },
+    {
+      "package": "fastsim-plugin-replay",
+      "tag": "fastsim-plugin-replay-v0.2.30",
+      "source_sha": "bf2d990f6e89e24aa0b917004c88fd6b8f8cd3bd",
+      "name": "fastsim_plugin_replay-0.2.30-py3-none-any.whl",
+      "sha256": "2167d4f81c222b6fc389dc05e23aae2b08f2432b98463f1b35fb4a56a7cac954",
+      "release_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/releases/tag/fastsim-plugin-replay-v0.2.30",
+      "bytes": 81500
+    }
+  ]
+}
