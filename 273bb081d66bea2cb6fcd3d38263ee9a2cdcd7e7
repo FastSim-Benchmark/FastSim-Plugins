@@ -1,0 +1,9 @@
+{
+  "tag": "fastsim-recording-format-v0.3.7",
+  "source_sha": "273bb081d66bea2cb6fcd3d38263ee9a2cdcd7e7",
+  "release_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/releases/tag/fastsim-recording-format-v0.3.7",
+  "assets_sha256": {
+    "fastsim_recording_format-0.3.7-py3-none-any.whl": "0b06b3cc5858529ba8ca16d319c7a592c5354f740823c2521fa548b6900f32ab",
+    "fastsim_recording_format-0.3.7.tar.gz": "d8d1bfb285a356ccbf95799683bfa0c26ae4821aebac13c41b54ef6dde86e432"
+  }
+}
