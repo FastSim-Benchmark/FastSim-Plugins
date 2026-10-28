@@ -1,0 +1,9 @@
+{
+  "tag": "fastsim-plugin-record-v0.3.26",
+  "source_sha": "89f394ad96998d13aa639b632a6fedc1157d61f5",
+  "release_url": "https://github.com/FastSim-Benchmark/FastSim-Plugins/releases/tag/fastsim-plugin-record-v0.3.26",
+  "assets_sha256": {
+    "fastsim_plugin_record-0.3.26-py3-none-any.whl": "f422fe1dafab89bf9c1e5dc36d9aeb7aa80e62cd203faff3078478cffff358d9",
+    "fastsim_plugin_record-0.3.26.tar.gz": "a3d85e5bf1cc5e36fe28da012d4ce0d76c4b6025584c8a94542e1447e2ef5f38"
+  }
+}
