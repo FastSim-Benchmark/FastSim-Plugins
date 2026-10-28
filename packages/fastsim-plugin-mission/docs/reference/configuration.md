@@ -72,7 +72,7 @@ the native navigation solver's search budget or prove that a route exists.
 
 ## Arm drive-reference continuity (opt-in)
 
-Available in Mission `0.1.33`. `plugins.mission.config.preserve_drive_reference`
+Available in Mission `0.1.46`. `plugins.mission.config.preserve_drive_reference`
 defaults to `false`. When
 enabled, ordinary frozen-carrier cuRobo arm motions continue from this Mission
 session's last fully applied HOLD drive targets instead of resetting the drives

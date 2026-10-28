@@ -11,7 +11,7 @@ semantics:
     capability_digest: sha256:bc5e2cb876e550c220045143ea70d8f16d0ed671916d0b825eed8937e6721ffe
     runtime:
       distribution: fastsim-plugin-mission
-      distribution_version: 0.1.32
+      distribution_version: 0.1.33
       entry_point_group: fastsim.model_adapters
       entry_point_name: model-adapter://fastsim/configured-sdk
       entry_point_value: fastsim_plugin_mission.evaluation.sdk_adapter:adapter_factory

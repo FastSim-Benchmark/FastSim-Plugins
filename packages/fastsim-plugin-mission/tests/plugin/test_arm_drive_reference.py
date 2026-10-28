@@ -184,3 +184,51 @@ def test_both_plans_keep_the_authored_contact_policy(monkeypatch, tmp_path, boun
         measured, final = (r[1] for r in solver.requests)
         assert measured.allow_boundary_collision == final.allow_boundary_collision == boundary
     asyncio.run(scenario())
+
+
+def test_explicit_held_axis_keeps_measured_position(monkeypatch, tmp_path):
+    async def scenario():
+        plugin, target, lease, _, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._preserve_drive_reference = True
+        reference(plugin, lease.view)
+        motion = JointMotion('next', MotionKind.JOINTS, 'arm', {'joint1': .6}, solver_profile='left_curobo')
+        await plugin._submit_profiled_arm_bounded(target=target, motion=motion, ordinal=1)
+        assert solver.requests[1][1].start_state.position == (.402, .5)
+        assert all(frame.values[1] == .5 for frame in plugin._session.submissions[0][0].tracks[0].frames)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('owned', [False, True])
+def test_transition_is_rejected_without_submitting(monkeypatch, tmp_path, owned):
+    from .test_joint_transition_runtime import _configured_plugin as transition_plugin
+    from .test_joint_transition_runtime import motion
+
+    async def scenario():
+        plugin, target, lease, _, _ = await transition_plugin(monkeypatch, tmp_path)
+        plugin._preserve_drive_reference = True
+        if owned:
+            reference(plugin, lease.view)
+        with pytest.raises(PluginContractError, match='ordinary frozen-carrier'):
+            await plugin._submit_profiled_arm_bounded(target=target, motion=motion(), ordinal=1)
+        assert not plugin._session.submissions
+        assert lease.closed
+    asyncio.run(scenario())
+
+
+def test_multi_pose_preserves_reference_and_authored_goals(monkeypatch, tmp_path):
+    from .test_multi_pose_runtime import _motion
+
+    async def scenario():
+        plugin, target, lease, _, solver = await _configured_plugin(monkeypatch, tmp_path)
+        plugin._preserve_drive_reference = True
+        reference(plugin, lease.view)
+        motion, candidates = _motion()
+        await plugin._submit_profiled_arm_bounded(
+            target=target, motion=motion, ordinal=1, pose_candidates=candidates,
+        )
+        measured, final = (request for _, request in solver.requests)
+        assert final.goals == measured.goals
+        assert final.start_state.position == (.402, .498)
+        assert plugin._session.submissions[0][0].tracks[0].frames[0].values == (.402, .498)
+        assert plugin._world_capture_evidence[-1].live_joint_positions == (.4, .5)
+    asyncio.run(scenario())

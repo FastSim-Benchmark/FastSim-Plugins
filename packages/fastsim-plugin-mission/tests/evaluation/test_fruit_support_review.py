@@ -56,6 +56,7 @@ def test_evidence_gap_restarts_stack_stability_even_when_support_still_exists():
 def test_original_v1_geometry_without_parts_retains_direct_plate_semantics():
     spec = deepcopy(engine().spec)
     spec["parser"] = "fruit_plate_containment/1"
+    spec.pop("fruit_score_contract", None)
     geometry = hydrate_shared_geometry(spec["shared_geometry"])
     for fruit in geometry["fruits"].values():
         fruit.pop("support_parts")

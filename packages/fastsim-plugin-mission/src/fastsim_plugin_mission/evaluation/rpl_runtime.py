@@ -8,6 +8,7 @@ asset preparation, scoring or Record implementation is contained here.
 from __future__ import annotations
 
 import copy
+import math
 import os
 import signal
 import socket
@@ -26,7 +27,108 @@ _BINDINGS = {
     "repository_root", "checkpoint_directory", "model_python", "sdk_python", "urdf",
     "ik_config_directory", "binding_profile", "ports", "startup_timeout_s", "shutdown_timeout_s",
     "environment", "model_environment", "sdk_environment", "inference_timeout_s",
+    "joint_target_bindings",
+    "camera_mount_bindings",
 }
+
+
+def _camera_mount_bindings(value, aliases):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value or set(value) - set(aliases):
+        raise ValueError("camera_mount_bindings must name existing sensor aliases")
+    result = {}
+    for alias, binding in value.items():
+        if not isinstance(binding, dict) or set(binding) != {"mount", "pose"}:
+            raise ValueError("camera_mount_bindings permits only mount and pose; sensor use/parameters remain unchanged")
+        mount, pose = binding["mount"], binding["pose"]
+        if not isinstance(mount, str) or not mount or ".links." not in mount:
+            raise ValueError("camera mount must name a source component link")
+        if not isinstance(pose, dict) or set(pose) != {"xyz_m", "quat_xyzw"}:
+            raise ValueError("camera mount pose requires xyz_m and quat_xyzw")
+        for name, size in (("xyz_m", 3), ("quat_xyzw", 4)):
+            values = pose[name]
+            if (not isinstance(values, (list, tuple)) or len(values) != size
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in values)):
+                raise ValueError("camera mount pose must contain finite numeric coordinates")
+        if abs(sum(v*v for v in pose["quat_xyzw"])-1.) > 1e-6:
+            raise ValueError("camera mount quaternion must be unit length")
+        result[alias] = copy.deepcopy(binding)
+    return result
+
+
+def validate_camera_mount_bindings(source, project, cfg, *, source_path):
+    values = cfg.get("rpl_runtime", {}).get("camera_mount_bindings")
+    if values is None:
+        return None
+    template = yaml.safe_load((Path(__file__).parent / "rpl_profiles/g2-official.yaml").read_text())
+    bindings = _camera_mount_bindings(values, template["sensor_definitions"])
+    from fastsim.config import load_project
+    from .artifacts import plain
+
+    context = load_project(source_path, project_file=project)
+    receipts = {}
+    for alias, binding in bindings.items():
+        entity, link = binding["mount"].rsplit(".links.", 1)
+        if "." not in entity:
+            raise ValueError("Camera mount must name a source-declared component entity")
+        group, name = entity.split(".", 1)
+        definition = source.get("scenario", {}).get("scene", {}).get(group, {}).get(name)
+        if not isinstance(definition, dict) or not definition.get("use"):
+            raise ValueError("Camera mount entity is not declared in source YAML: " + entity)
+        selected = context.registry.resolve(definition["use"], source.get("backend", "isaaclab"))
+        if link not in plain(selected.manifest.semantics).get("links", ()):
+            raise ValueError("Camera mount link is not declared by the source component: " + binding["mount"])
+        receipts[alias] = dict(binding, component=selected.manifest.identity,
+            version=str(selected.manifest.version), manifest_sha256=selected.manifest.digest)
+    return dict(schema="fastsim-rpl-source-camera-mount-bindings/1", sensors=receipts)
+
+
+def _joint_target_bindings(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"left", "right"}:
+        raise ValueError("joint_target_bindings must declare left and right arm/gripper groups")
+    result = {}
+    for side, parts in value.items():
+        if (not isinstance(parts, dict) or set(parts) != {"arm", "gripper"}
+                or any(not isinstance(name, str) or not name.strip() for name in parts.values())):
+            raise ValueError("joint_target_bindings requires nonempty arm and gripper group names")
+        result[side] = dict(parts)
+    if len({name for parts in result.values() for name in parts.values()}) != 4:
+        raise ValueError("joint_target_bindings groups must be disjoint named resources")
+    return result
+
+
+def validate_joint_target_bindings(source, project, cfg, *, source_path):
+    """Check the selected Core manifest, without creating or renaming resources."""
+    groups = _joint_target_bindings(cfg.get("rpl_runtime", {}).get("joint_target_bindings"))
+    if groups is None:
+        return None
+    from fastsim.config import load_project
+    from .artifacts import plain
+    from .model_backends.rpl_hybrid import G2_TARGET_JOINTS
+
+    alias = cfg["model_plugin"]["bindings"]["robot"]
+    definition = source.get("scenario", {}).get("scene", {}).get("robots", {}).get(alias)
+    if not definition or not definition.get("use"):
+        raise ValueError("RPL joint targets require the source's explicitly bound robot: " + str(alias))
+    selected = load_project(source_path, project_file=project).registry.resolve(
+        definition["use"], source.get("backend", "isaaclab"))
+    semantics = plain(selected.manifest.semantics)
+    resolved = {}
+    for side, parts in groups.items():
+        resolved[side] = {}
+        for part, group in parts.items():
+            expected = G2_TARGET_JOINTS[side][:-1] if part == "arm" else G2_TARGET_JOINTS[side][-1:]
+            axes = tuple(semantics.get("groups", {}).get(group, ()))
+            units = tuple(semantics.get("joint_units", {}).get(name) for name in axes)
+            if axes != expected or units != (("rad",) * 7 if part == "arm" else ("m",)):
+                raise ValueError("RPL source target group axis order/units do not match: " + group)
+            resolved[side][part] = dict(resource_group=group, joint_names=list(axes), units=list(units))
+    return dict(schema="fastsim-rpl-source-joint-target-bindings/1", entity_id="robots." + alias,
+                component=selected.manifest.identity, version=str(selected.manifest.version),
+                manifest_sha256=selected.manifest.digest, targets=resolved)
 
 
 def _path(value, base):
@@ -81,8 +183,10 @@ def prepare_rpl_runtime(cfg, *, base):
     profile = options.get("binding_profile", "g2-official@1")
     if profile != "g2-official@1":
         raise ValueError("Unsupported RPL robot binding profile: " + str(profile))
+    joint_groups = _joint_target_bindings(options.get("joint_target_bindings"))
     profile_path = Path(__file__).parent / "rpl_profiles/g2-official.yaml"
     template = yaml.safe_load(profile_path.read_text())
+    camera_mounts = _camera_mount_bindings(options.get("camera_mount_bindings"), template["sensor_definitions"])
     generated = Path(cfg["output_directory"]) / "generated-rpl"
     generated.mkdir(parents=True, exist_ok=True)
     selection = reference if isinstance(reference, dict) else {"uri": reference}
@@ -130,6 +234,10 @@ def prepare_rpl_runtime(cfg, *, base):
             resources[key]["binding_source"] = "explicit_machine_resource"
     contract["machine_binding"] = dict(repository_root=str(repository), binding_profile=profile,
                                        binding_profile_sha256=sha256(profile_path))
+    if joint_groups is not None:
+        contract["machine_binding"]["joint_target_bindings"] = joint_groups
+    if camera_mounts is not None:
+        contract["machine_binding"]["camera_mount_bindings"] = camera_mounts
     contract_path = generated / "contract.json"
     if contract_path.exists():
         if read_json(contract_path) != contract:
@@ -157,8 +265,26 @@ def prepare_rpl_runtime(cfg, *, base):
         raise ValueError("RPL native and SDK service ports must differ")
     deployment = {key: copy.deepcopy(template[key]) for key in ("model_plugin", "sensor_definitions", "cameras")}
     deployment["schema"] = "fastsim-model-evaluation-deployment/1"
+    for alias, mount in (camera_mounts or {}).items():
+        deployment["sensor_definitions"][alias].update(copy.deepcopy(mount))
     plugin = deployment["model_plugin"]["config"]
+    from .sdk_adapter import ADAPTER_ID, ADAPTER_VERSION
+
+    # The binding profile owns robot channels and targets. The adapter selector
+    # must name this distribution's factory rather than a historical profile pin.
+    plugin["policy"]["use"] = f"{ADAPTER_ID}@{ADAPTER_VERSION}"
     plugin["policy"]["config"]["instruction"] = contract["instruction"]
+    split_targets = None
+    if joint_groups is not None:
+        targets = plugin["policy"]["config"]["targets"]
+        split_targets, generated_targets = {}, {}
+        for side, parts in joint_groups.items():
+            split_targets[side] = {}
+            for part, group in parts.items():
+                name = side + "_" + part
+                split_targets[side][part] = name
+                generated_targets[name] = dict(targets[side], resource_group=group)
+        plugin["policy"]["config"]["targets"] = generated_targets
     timeout = _positive(options.get("inference_timeout_s", 120), "inference_timeout_s")
     plugin["transport"]["config"].update(endpoint=f"http://127.0.0.1:{sdk_port}", timeout_s=timeout+30)
     ticks = contract["timing"]["ticks_per_row"]
@@ -179,6 +305,8 @@ def prepare_rpl_runtime(cfg, *, base):
             urdf=resources["urdf"]["path"], urdf_sha256=resources["urdf"]["sha256"],
             ik_config_directory=resources["ik_config_directory"]["path"],
             camera_channels=list(deployment["cameras"].values()), targets=dict(left="left", right="right")))
+    if split_targets is not None:
+        service["config"]["split_targets"] = split_targets
     for name, value in (("service", service), ("deployment", deployment)):
         atomic_bytes(generated / (name+".yaml"), yaml.safe_dump(value, sort_keys=False, allow_unicode=True).encode())
     cfg["model_deployment"] = dict(uri=str(generated / "deployment.yaml"), sha256=sha256(generated / "deployment.yaml"))

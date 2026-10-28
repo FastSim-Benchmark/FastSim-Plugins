@@ -27,6 +27,18 @@ from .artifacts import sha256
 SCHEMA = "fastsim-rpl-inference-contract/1"
 PROFILE = "mobile_dual_hybrid_body_velocity_rc_v3_1"
 MEASURED_PROFILE = "mobile_dual_hybrid_body_velocity_rc_v3"
+SUPPORTED_EXECUTION_PRESETS = (
+    "simple-ik-frozen-32",
+    "simple-ik-frozen-32-curobo-elbow-both-hold120",
+)
+_C4_RUNTIME_SOURCES = {
+    "mobile_ik": "integrations/fastsim_models/mobile_ik.py",
+    "posture_ik": "integrations/fastsim_models/posture_ik.py",
+    "run_rollout": "integrations/fastsim_models/run_rollout.py",
+    "planners": "src/robot_policy_lab/rollout/planners.py",
+    "servo": "src/robot_policy_lab/rollout/servo.py",
+    "rollout_config": "src/robot_policy_lab/rollout/config.py",
+}
 _INFERENCE_KEYS = {
     "schema_version", "scene", "action_profile", "state_dim", "action_dim", "source_hz", "physics_hz",
     "chunk_steps", "mode_threshold", "mode_values", "gripper_threshold", "gripper_speed",
@@ -90,12 +102,27 @@ def _official(root):
 def _preset_data(path):
     """Read official data assignments without importing the GPU rollout module."""
     values = {}
+    tree = ast.parse(Path(path).read_text())
+    definitions = {node.targets[0].id: node.value for node in tree.body
+                   if isinstance(node, ast.Assign) and len(node.targets) == 1
+                   and isinstance(node.targets[0], ast.Name)}
+    resolving = set()
 
     def value(node):
         if isinstance(node, ast.Constant):
             return node.value
-        if isinstance(node, ast.Name) and node.id in values:
-            return values[node.id]
+        if isinstance(node, ast.Name):
+            if node.id == "__file__":
+                return str(Path(path).resolve())
+            if node.id in values:
+                return values[node.id]
+            if node.id in definitions and node.id not in resolving:
+                resolving.add(node.id)
+                try:
+                    values[node.id] = value(definitions[node.id])
+                    return values[node.id]
+                finally:
+                    resolving.remove(node.id)
         if isinstance(node, ast.Dict):
             return {value(k): value(v) for k, v in zip(node.keys, node.values, strict=True)}
         if isinstance(node, (ast.List, ast.Tuple)):
@@ -104,6 +131,24 @@ def _preset_data(path):
             return value(node.value)[value(node.slice)]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -value(node.operand)
+        # New official presets refer to a local posture-table Path constant.
+        # Resolve only this static pathlib syntax; do not execute the rollout,
+        # import its GPU dependencies, or evaluate arbitrary Python calls.
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            left, right = value(node.left), value(node.right)
+            if isinstance(left, Path) and isinstance(right, str):
+                return left / right
+        if isinstance(node, ast.Attribute) and node.attr == "parents":
+            owner = value(node.value)
+            if isinstance(owner, Path):
+                return owner.parents
+        if isinstance(node, ast.Call) and not node.keywords:
+            if isinstance(node.func, ast.Name) and node.func.id == "Path" and len(node.args) == 1:
+                return Path(value(node.args[0]))
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "resolve" and not node.args:
+                owner = value(node.func.value)
+                if isinstance(owner, Path):
+                    return owner.resolve()
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict":
             result = dict(value(node.args[0])) if node.args else {}
             if len(node.args) > 1 or any(item.arg is None for item in node.keywords):
@@ -112,7 +157,7 @@ def _preset_data(path):
             return result
         raise ValueError("Unsupported official preset expression: " + type(node).__name__)
 
-    for node in ast.parse(Path(path).read_text()).body:
+    for node in tree.body:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
         target = node.targets[0]
@@ -120,9 +165,27 @@ def _preset_data(path):
             values[target.id] = value(node.value)
         elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == "PRESETS":
             values["PRESETS"][value(target.slice)] = value(node.value)
+        elif any(isinstance(item, ast.Name) and item.id == "PRESETS" for item in ast.walk(target)):
+            raise ValueError("Unsupported official preset assignment")
     if not isinstance(values.get("PRESETS"), dict) or not isinstance(values.get("DEFAULT_PRESET"), str):
         raise ValueError("Official RPL preset definitions are unavailable")
     return values["PRESETS"], values["DEFAULT_PRESET"]
+
+
+def _supported_preset(presets, name):
+    """Admit only implementations supported by the native Mission backend."""
+    if name not in SUPPORTED_EXECUTION_PRESETS or name not in presets:
+        raise ValueError("Mission RPL entry supports simple-ik-frozen-32 only or the official C4 hold120 preset")
+    expected = dict(arm_planning="per_target", torso_ik="frozen", chunk_sides="both",
+                    base_smoothing=2., chunk_steps=32)
+    if name == SUPPORTED_EXECUTION_PRESETS[1]:
+        expected.update(left_curobo=True, both_elbow_cap=True, ik_hold_max=120)
+    source = presets[name]
+    if (set(source) != set(expected)
+            or any(source[key] != target or (type(target) is bool and type(source[key]) is not bool)
+                   for key, target in expected.items())):
+        raise ValueError("Official simple-IK preset has unsupported execution behavior fields or values")
+    return dict(source)
 
 
 def _artifact(reference, root, cache, connection):
@@ -351,16 +414,12 @@ def resolve_rpl_entry(reference, *, repository_root, cache_directory, s3_config=
         effective["robot_sha256"] = dict(published_robot)
     effective.update({key: selected[key] for key in official.EXECUTION_KEYS if key in selected})
     preset = effective.get("execution_preset", default_preset)
-    if preset != "simple-ik-frozen-32" or preset not in presets:
-        raise ValueError("Mission RPL entry currently supports simple-ik-frozen-32 only")
-    if set(presets[preset]) != {"arm_planning", "torso_ik", "chunk_sides", "base_smoothing", "chunk_steps"}:
-        raise ValueError("Official simple-IK preset has unsupported execution behavior fields")
-    for key, expected in {"arm_planning": "per_target", "torso_ik": "frozen", "chunk_sides": "both"}.items():
-        if presets[preset][key] != expected:
-            raise ValueError("Unsupported official simple-IK preset behavior: " + key)
+    preset_settings = _supported_preset(presets, preset)
+    if preset == SUPPORTED_EXECUTION_PRESETS[1]:
+        semantics.update({name: _reference(root / relative) for name, relative in _C4_RUNTIME_SOURCES.items()})
     # This is the official chunked wrapper order: preset defaults replace the
     # raw YAML chunk_steps; the rpl-infer schema has no --chunk-steps override.
-    effective.update(presets[preset])
+    effective.update(preset_settings)
     effective["execution_preset"] = preset
     effective.update(hybrid_execution.resolve_execution(effective))
     for key, expected in {"schema_version": 1, "state_dim": 23, "action_dim": 24, "source_hz": 30, "physics_hz": 60,

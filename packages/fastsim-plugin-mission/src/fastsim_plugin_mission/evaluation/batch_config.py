@@ -135,9 +135,22 @@ def admit(episode, cfg):
     if episode.get("fsr"):
         artifact("fsr", episode["fsr"])
     source_document = load_document(source)
+    source_resource_base = episode.get("source_resource_base", cfg.get("source_resource_base"))
+    if source_resource_base is not None:
+        if not isinstance(source_resource_base, str) or not source_resource_base.strip():
+            raise ValueError("source_resource_base must explicitly name the production document's logical resource directory")
+        source_resource_base = Path(source_resource_base).expanduser()
+        source_resource_base = (base / source_resource_base).resolve() if not source_resource_base.is_absolute() else source_resource_base.resolve()
+        if not source_resource_base.is_dir():
+            raise ValueError("source_resource_base must be an existing cloud directory")
     from .native_binding import bind_source, semantic_inputs
+    from .production import source_plugin_exclusions
+
+    plugin_exclusions = source_plugin_exclusions(source_document, cfg)
 
     if episode.get("run_yaml"):
+        if plugin_exclusions is not None:
+            raise ValueError("source_plugin_excludes requires a derived production Run, not an explicit run_yaml")
         run = artifact("run_yaml", episode["run_yaml"])
     else:
         from .production import model_run
@@ -146,7 +159,21 @@ def admit(episode, cfg):
         # The original production document remains byte-for-byte in admission.
         run = model_run(source_document, cfg, cache / "derived" / (sha256(source) + "-model.yaml"))
         refs["run_yaml"] = dict(uri=str(run), local=str(run), sha256=sha256(run), derived_from=refs["source_yaml"])
+    from .production import bind_environment_outputs
+
+    scoped_run, environment_outputs = bind_environment_outputs(
+        run, episode_id=episode["id"], output_directory=cfg["output_directory"],
+        config_base=base, cache_directory=cache / "derived",
+    )
+    if environment_outputs is not None:
+        refs["run_yaml"] = dict(uri=str(scoped_run), local=str(scoped_run), sha256=sha256(scoped_run),
+                                derived_from=refs["run_yaml"])
+        run = scoped_run
     run, project, native_binding = bind_source(run, cfg)
+    from .rpl_runtime import validate_camera_mount_bindings, validate_joint_target_bindings
+
+    joint_target_bindings = validate_joint_target_bindings(source_document, project, cfg, source_path=source)
+    camera_mount_bindings = validate_camera_mount_bindings(source_document, project, cfg, source_path=source)
     from .flip_box import source_identity
     from .fruit import source_identity as fruit_identity
 
@@ -168,6 +195,7 @@ def admit(episode, cfg):
         robots, read_goal, robot_references = semantic_inputs(
             source_document, project, robots, source_path=source,
             asset_library=native_binding["asset_library"] if native_binding else cfg.get("asset_library"),
+            **({"source_resource_base": source_resource_base} if source_resource_base is not None else {}),
         )
     refs.update({"robot:" + key: value for key, value in robot_references.items()})
     if episode.get("evaluation_yaml"):
@@ -189,12 +217,33 @@ def admit(episode, cfg):
     source_evaluation = semantic_settings(source_document)
     if cfg.get("scoring", {}).get("decomposition") == "semantic_tasks" and "atomic_tasks" in source_evaluation:
         raise ValueError("semantic_tasks mode compiles the source graph; use semantic_tasks for additional bindings")
+    coffee_regions = []
+    regions_by_cup = {}
+    for atom in source_evaluation.get("semantic_tasks", []):
+        if not isinstance(atom, dict) or atom.get("kind") != "coffee" or "cup_region" in atom:
+            continue
+        from copy import deepcopy
+        from .coffee import compile_cup_region
+
+        cup = atom.get("object_entity_id")
+        if not isinstance(cup, str) or not cup:
+            raise ValueError("Coffee requires an explicit object_entity_id before compiling its cup region")
+        if cup not in regions_by_cup:
+            regions_by_cup[cup] = compile_cup_region(
+                source_document, project=project, source_path=source, cup_entity_id=cup,
+                asset_library=native_binding["asset_library"] if native_binding else cfg.get("asset_library"),
+            )
+        atom["cup_region"] = deepcopy(regions_by_cup[cup])
+        coffee_regions.append(dict(atomic_id=atom.get("id"), object_entity_id=cup,
+                                   geometry_sha256=atom["cup_region"]["geometry_sha256"],
+                                   source="core_bound_source_collision_geometry"))
     spec = compile_spec(
         source_document,
         sample_id=episode["id"],
         duration_s=episode["duration_s"],
         robot_manifests=robots,
         grasp_overrides=cfg.get("scoring", {}).get("grasp_overrides"),
+        place_overrides=cfg.get("scoring", {}).get("place_overrides"),
         read_goal=read_goal,
         source_uri=refs["source_yaml"]["uri"],
         geometry_inputs=geometry_inputs,
@@ -212,6 +261,20 @@ def admit(episode, cfg):
     spec["provenance"] = dict(
         artifacts=refs, configuration=cfg["config_path"], configuration_sha256=cfg["config_sha256"]
     )
+    if joint_target_bindings is not None:
+        spec["provenance"]["rpl_source_joint_target_bindings"] = joint_target_bindings
+    if camera_mount_bindings is not None:
+        spec["provenance"]["rpl_source_camera_mount_bindings"] = camera_mount_bindings
+    if environment_outputs is not None:
+        spec["provenance"]["environment_outputs"] = environment_outputs
+    if plugin_exclusions is not None:
+        spec["provenance"]["source_plugin_exclusions"] = plugin_exclusions
+    if source_resource_base is not None:
+        spec["provenance"]["source_resource_base"] = str(source_resource_base)
+    if read_goal is not None and getattr(read_goal, "resource_reads", None):
+        spec["provenance"]["source_resource_reads"] = read_goal.resource_reads
+    if coffee_regions:
+        spec["provenance"]["compiled_coffee_regions"] = coffee_regions
     return dict(
         episode,
         project=project,
@@ -222,4 +285,5 @@ def admit(episode, cfg):
         initial_snapshot=str(initial) if initial else None,
         specification=spec,
         provenance=refs,
+        **({"environment_output_bindings": environment_outputs} if environment_outputs is not None else {}),
     )

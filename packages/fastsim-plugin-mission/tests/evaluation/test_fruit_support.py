@@ -7,7 +7,7 @@ import numpy as np
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.fruit import compile_fruit_spec
-from test_fruit_containment import geometry, snapshot
+from test_fruit_containment import geometry, snapshot, source
 
 
 def box_part(x=0., y=0.):
@@ -25,7 +25,7 @@ def engine(parts=None):
         values["fruits"]["objects.banana"]["support_parts"] = parts
         vertices = np.concatenate([p["vertices_m"] for p in parts])
         values["fruits"]["objects.banana"]["collision_vertices_m"] = vertices.tolist()
-    spec = compile_fruit_spec({}, sample_id="support", duration_s=300, identity={}, geometry_inputs=values)
+    spec = compile_fruit_spec(source(), sample_id="support", duration_s=300, identity={}, geometry_inputs=values)
     return AtomicEvaluator(spec, SimpleNamespace(links=(), articulations=()))
 
 

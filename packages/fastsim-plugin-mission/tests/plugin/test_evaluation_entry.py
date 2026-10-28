@@ -184,12 +184,16 @@ def test_read_only_manifest_public_validation_and_distribution_identity():
         "event.publish", "run.lifecycle", "scenario.read", "scene.query",
         {"service": "scene.command", "when": {"path": "physical_grasp_assist.enabled", "equals": True}},
     ]
-    assert semantics["services"]["optional"] == ["observations"]
+    assert semantics["services"]["optional"] == [
+        "observations", "render.state.capture", "frame.query", "scene.geometry",
+    ]
     assert manifest["defaults"]["physical_grasp_assist"]["enabled"] is False
     index = yaml.safe_load((catalog / "index.yaml").read_text())
-    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.33"]
+    assert index["components"][EVALUATION_PLUGIN_ID]["stable"] == "0.1.46"
+    release = index["components"][EVALUATION_PLUGIN_ID]["releases"]["0.1.46"]
     assert release == {"manifest": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     runtime = semantics["runtime"]
+    assert manifest["version"] == runtime["distribution_version"] == project["project"]["version"] == "0.1.46"
     assert project["project"]["entry-points"]["fastsim.plugins"][runtime["entry_point"]] == runtime["value"]
     assert evaluation_plugin_factory().descriptor.plugin_id == manifest["id"]

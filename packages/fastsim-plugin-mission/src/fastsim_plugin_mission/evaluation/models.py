@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass
-from typing import Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
+
+if TYPE_CHECKING:
+    from .place_surface import PlaceSurfaceEvidence
 
 Vector3: TypeAlias = tuple[float, float, float]
 Quaternion: TypeAlias = tuple[float, float, float, float]
@@ -76,6 +79,46 @@ class AttachmentFact:
 
 
 @dataclass(frozen=True, slots=True)
+class FluidContainmentFact:
+    """A same-stamp geometric count from public particle and cup-pose reads.
+
+    The complete particle buffer stays in native Record evidence. Its digest
+    binds this compact derived count without duplicating it in every sidecar.
+    Unavailable fluid evidence never fabricates a zero count.
+    """
+
+    fluid_entity_id: str
+    container_entity_id: str
+    geometry_sha256: str
+    particle_count: int | None = None
+    contained_particles: int | None = None
+    positions_sha256: str | None = None
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("fluid_entity_id", "container_entity_id"):
+            if type(getattr(self, name)) is not str or not getattr(self, name):
+                raise ValueError("fluid containment requires entity identifiers")
+        for name in ("geometry_sha256", "positions_sha256"):
+            value = getattr(self, name)
+            if value is None and name == "positions_sha256":
+                continue
+            if (type(value) is not str or len(value) != 64
+                    or any(c not in "0123456789abcdef" for c in value)):
+                raise ValueError("fluid containment requires SHA256 evidence")
+        if self.error is not None:
+            if type(self.error) is not str or not self.error:
+                raise ValueError("fluid containment error must be explicit")
+            if any(v is not None for v in (self.particle_count, self.contained_particles, self.positions_sha256)):
+                raise ValueError("unavailable fluid evidence cannot contain a numeric count")
+        elif (type(self.particle_count) is not int or self.particle_count <= 0
+              or type(self.contained_particles) is not int
+              or not 0 <= self.contained_particles <= self.particle_count
+              or self.positions_sha256 is None):
+            raise ValueError("fluid containment count is incomplete or invalid")
+
+
+@dataclass(frozen=True, slots=True)
 class EvaluationSnapshot:
     """One complete, atomic read; an absent attachment is meaningful only here."""
 
@@ -85,11 +128,13 @@ class EvaluationSnapshot:
     poses: tuple[PoseFact, ...]
     joints: tuple[JointFact, ...]
     attachments: tuple[AttachmentFact, ...]
+    fluid_containments: tuple[FluidContainmentFact, ...] = ()
+    surface_evidence: tuple[PlaceSurfaceEvidence, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.evidence) is not EvidenceStamp:
             raise ValueError("snapshot requires an exact evidence stamp")
-        for name in ("entities", "link_owners", "poses", "joints", "attachments"):
+        for name in ("entities", "link_owners", "poses", "joints", "attachments", "fluid_containments", "surface_evidence"):
             if type(getattr(self, name)) is not tuple:
                 raise ValueError(f"snapshot {name} must be an immutable tuple")
         if any(type(entity) is not str or not entity.strip() for entity in self.entities):
@@ -113,6 +158,27 @@ class EvaluationSnapshot:
             raise ValueError("snapshot joints must be exact JointFact values")
         if any(type(attachment) is not AttachmentFact for attachment in self.attachments):
             raise ValueError("snapshot attachments must be exact AttachmentFact values")
+        if any(type(value) is not FluidContainmentFact for value in self.fluid_containments):
+            raise ValueError("snapshot fluid containments must be exact immutable values")
+        if len({(x.fluid_entity_id, x.container_entity_id) for x in self.fluid_containments}) != len(self.fluid_containments):
+            raise ValueError("snapshot contains duplicate fluid/container pairs")
+        if any(x.container_entity_id not in self.entities for x in self.fluid_containments):
+            raise ValueError("snapshot fluid container must be a known physical entity")
+        if self.surface_evidence:
+            from .place_surface import PlaceSurfaceEvidence
+
+            if any(type(value) is not PlaceSurfaceEvidence for value in self.surface_evidence):
+                raise ValueError("snapshot surface evidence must be exact immutable values")
+            if len({value.atomic_task_id for value in self.surface_evidence}) != len(self.surface_evidence):
+                raise ValueError("snapshot contains duplicate placement surface tasks")
+            owners = dict(self.link_owners)
+            for value in self.surface_evidence:
+                if value.validity != "valid":
+                    continue
+                if value.object_entity_id not in self.entities or value.support_entity_id not in self.entities:
+                    raise ValueError("valid surface evidence must reference known snapshot entities")
+                if value.support_link_id is not None and owners.get(value.support_link_id) != value.support_entity_id:
+                    raise ValueError("valid surface evidence references an unknown or mismatched support link")
         if len({(pose.entity_id, pose.link_id) for pose in self.poses}) != len(self.poses):
             raise ValueError("snapshot contains duplicate poses")
         if len({(joint.entity_id, joint.joint_id) for joint in self.joints}) != len(self.joints):

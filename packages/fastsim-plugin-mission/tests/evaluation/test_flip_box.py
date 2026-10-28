@@ -28,7 +28,11 @@ def source(name="flip_box-receiver85-layout000-appearance00"):
 
 
 def spec(duration=300):
-    return compile_spec(source(), sample_id="flip-sample", duration_s=duration)
+    raw = source()
+    raw["scenario"]["evaluation"] = dict(
+        schema="mission-semantic-evaluation/1", flip_box=dict(target_entity="objects.box_left"),
+    )
+    return compile_spec(raw, sample_id="flip-sample", duration_s=duration)
 
 
 def quaternion(degrees, axis="x"):
@@ -61,16 +65,16 @@ def feed(e, left, right, *, initial_inverted=False):
         e.update(snapshot(t, left, right, initial_inverted=initial_inverted))
 
 
-def test_authored_flip_name_bypasses_expert_graph_and_has_two_contribution_atoms():
+def test_authored_flip_name_bypasses_expert_graph_and_scores_only_explicit_box():
     result = spec()
-    assert result["parser"] == "flip_box_physical_orientation/1"
-    assert result["aggregation"]["score"] == "sum"
-    assert result["atomic_task_count"] == 2
-    assert [a["object_entity_id"] for a in result["atoms"]] == ["objects.box_left", "objects.box_right"]
-    assert [a["max_score"] for a in result["atoms"]] == [50, 50]
+    assert result["parser"] == "flip_box_single_object_orientation/2"
+    assert result["aggregation"]["score"] == "mean"
+    assert result["atomic_task_count"] == 1
+    assert [a["object_entity_id"] for a in result["atoms"]] == ["objects.box_left"]
+    assert [a["max_score"] for a in result["atoms"]] == [100]
     assert all(a["source_nodes"] == [] for a in result["atoms"])
     audit = result["source_action_audit"]
-    assert audit["source_action_node_count"] == 1 and audit["task_kind_counts"] == {"flip": 2}
+    assert audit["source_action_node_count"] == 1 and audit["task_kind_counts"] == {"flip": 1}
     assert audit["runtime_llm_required"] is False and audit["silently_omitted_nodes"] == []
     assert audit["nodes"][0]["disposition"] == "replaced_by_named_physical_rule"
 
@@ -85,12 +89,56 @@ def test_only_source_name_or_exact_uri_segment_routes_and_conflicts_fail():
             source_identity(source(name), uri)
 
 
-@pytest.mark.parametrize("count", [0, 3])
+@pytest.mark.parametrize("count", [0, 2, 3])
 def test_ambiguous_box_set_is_rejected(count):
     raw = source()
     raw["scenario"]["scene"]["objects"] = {f"box_{i}": {} for i in range(count)}
-    with pytest.raises(ValueError, match="one or two unambiguous"):
+    with pytest.raises(ValueError, match="exactly one dynamic box"):
         compile_spec(raw, sample_id="sample", duration_s=300)
+
+
+def test_sole_dynamic_source_box_is_selected_without_alias_or_side_assumptions():
+    raw = source()
+    objects = raw["scenario"]["scene"]["objects"]
+    objects["parcel_opaque"] = objects.pop("box_right")
+    objects.pop("box_left")
+    compiled = compile_spec(raw, sample_id="single", duration_s=300)
+    assert compiled["atomic_task_count"] == 1
+    assert compiled["atoms"][0]["object_entity_id"] == "objects.parcel_opaque"
+    assert compiled["atoms"][0]["max_score"] == 100
+    assert compiled["source_action_audit"]["target_selection"] == {
+        "policy": "sole_source_dynamic_box", "target_entity": "objects.parcel_opaque",
+    }
+
+
+@pytest.mark.parametrize("configuration", [
+    {"target_entity": "box_left"}, {"target_entity": "objects.table"},
+    {"target_entity": "objects.missing"}, {"target_entity": True},
+    {"target_entity": None}, {"target_entity": "objects.box_left", "unknown": 1}, [],
+])
+def test_invalid_or_ambiguous_target_selection_is_rejected(configuration):
+    raw = source()
+    raw["evaluation"] = {"flip_box": configuration}
+    with pytest.raises(ValueError, match="flip_box"):
+        compile_spec(raw, sample_id="selected", duration_s=300)
+
+
+def test_other_box_does_not_contribute_and_selected_right_box_scores_50_then_100():
+    raw = source()
+    raw["evaluation"] = {"flip_box": {"target_entity": "objects.box_right"}}
+    compiled = compile_spec(raw, sample_id="selected", duration_s=300)
+    evaluator = AtomicEvaluator(compiled, SimpleNamespace(links=(), articulations=()))
+    feed(evaluator, 180, 0)
+    assert evaluator.report()["provisional_score"] == 0
+    for t in (1.25, 1.5, 1.75, 2.):
+        evaluator.update(snapshot(t, 180, 90))
+    assert evaluator.report()["provisional_score"] == 50
+    assert evaluator.report()["task_completion_satisfied"] is False
+    for t in (2.25, 2.5, 2.75, 3.):
+        evaluator.update(snapshot(t, 0, 180))
+    report = evaluator.report(dict(status="mission.completed", sim_duration_s=3.))
+    assert report["total_score"] == 100 and report["success"] is True
+    assert list(report["actions"]) == ["flip.box_right"]
 
 
 def test_initially_inverted_boxes_start_at_zero_and_both_flipped_score_100():
@@ -102,7 +150,7 @@ def test_initially_inverted_boxes_start_at_zero_and_both_flipped_score_100():
     assert live["provisional_score"] == 100
     report = e.report(dict(status="mission.completed", sim_duration_s=1.0))
     assert report["success"] is True and report["total_score"] == 100
-    assert report["score_aggregation"] == "sum"
+    assert report["score_aggregation"] == "mean"
     assert all(a["metrics"]["initial_stamp"]["sim_time_s"] == 0 for a in report["actions"].values())
     assert all(a["metrics"]["initial_quat_xyzw"][0] == pytest.approx(1) for a in report["actions"].values())
 
@@ -128,8 +176,8 @@ def test_yaw_of_initially_inverted_box_is_still_zero_flip():
     assert value["angle_deg"] == pytest.approx(0) and value["earned_score"] == 0
 
 
-@pytest.mark.parametrize("angle,score", [(79.99, 0), (80, 25), (90, 25), (100, 25), (100.01, 0),
-                                         (169.99, 0), (170, 50), (180, 50)])
+@pytest.mark.parametrize("angle,score", [(79.99, 0), (80, 50), (90, 50), (100, 50), (100.01, 0),
+                                         (169.99, 0), (170, 100), (180, 100)])
 def test_tolerance_bands_require_continuous_075_second_hold(angle, score):
     detector = FlipDetector(spec()["atoms"][0])
     detector.update(snapshot(0))
@@ -146,21 +194,21 @@ def test_90_degree_out_and_back_does_not_accumulate_180_or_short_holds():
         assert d.update(snapshot(t, angle))["earned_score"] == 0
     for t in (1.75, 2, 2.25, 2.5):
         value = d.update(snapshot(t, 90))
-    assert value["earned_score"] == 25 and value["passed"] is False
-    assert d.update(snapshot(2.75, 0))["earned_score"] == 25
+    assert value["earned_score"] == 50 and value["passed"] is False
+    assert d.update(snapshot(2.75, 0))["earned_score"] == 50
 
 
-def test_controller_failure_retains_25_and_50_without_normalizing_atoms():
+def test_controller_failure_retains_selected_box_partial_score():
     e = engine()
     feed(e, 90, 180)
     result = e.report(dict(status="failed", sim_duration_s=1, controller_failure={"kind": "ik_rejection"}))
-    assert result["total_score"] == 75 and result["success"] is False
-    assert [a["score"] for a in result["actions"].values()] == [25, 50]
-    assert [a["success"] for a in result["actions"].values()] == [False, True]
+    assert result["total_score"] == 50 and result["success"] is False
+    assert [a["score"] for a in result["actions"].values()] == [50]
+    assert [a["success"] for a in result["actions"].values()] == [False]
     summary = aggregate([dict(sample_id="flip-sample")], {"flip-sample": spec()}, [result])
-    assert summary["mean_score"] == 75 and summary["success_rate"] == 0
-    assert [a["mean_score"] for a in summary["atomic_tasks"].values()] == [25, 50]
-    assert "sum of source" in summary["policy"]["episode_score"]
+    assert summary["mean_score"] == 50 and summary["success_rate"] == 0
+    assert [a["mean_score"] for a in summary["atomic_tasks"].values()] == [50]
+    assert "arithmetic mean" in summary["policy"]["episode_score"]
 
 
 def test_300_second_timeout_retains_partial_score_and_fails_unfinished():
@@ -169,7 +217,7 @@ def test_300_second_timeout_retains_partial_score_and_fails_unfinished():
     for i in range(1, 1201):
         e.update(snapshot(i / 4, 90, 0))
     result = e.report(dict(status="simulation_time_limit", sim_duration_s=300))
-    assert result["total_score"] == 25 and result["success"] is False
+    assert result["total_score"] == 50 and result["success"] is False
     assert result["time_limit_exceeded"] and result["validity"] == "valid"
 
 
@@ -216,7 +264,10 @@ def test_batch_admission_routes_original_uri_without_expert_semantic_resources(t
     from fastsim_plugin_mission.evaluation.batch_config import admit
 
     original = tmp_path / "source.yaml"
-    original.write_text(yaml.safe_dump(source("unclassified")))
+    raw = source("unclassified")
+    rules = tmp_path / "evaluation.yaml"
+    rules.write_text(yaml.safe_dump(dict(semantic_tasks=[], flip_box=dict(target_entity="objects.box_right"))))
+    original.write_text(yaml.safe_dump(raw))
 
     def forbidden(*args, **kwargs):
         pytest.fail("flip source routing must not need expert action-library bindings")
@@ -225,7 +276,7 @@ def test_batch_admission_routes_original_uri_without_expert_semantic_resources(t
     uri = "s3://bucket/production/flip_box/layout_000.yaml"
     episode = dict(
         id="sample", source_yaml=dict(uri=uri, local=str(original)), duration_s=300,
-        robot_manifests={"robots.g2": "missing-expert-manifest.yaml"},
+        robot_manifests={"robots.g2": "missing-expert-manifest.yaml"}, evaluation_yaml=str(rules),
     )
     cfg = dict(
         config_path=str(tmp_path / "batch.yaml"), config_sha256="a" * 64, output_directory=str(tmp_path / "output"),
@@ -233,12 +284,12 @@ def test_batch_admission_routes_original_uri_without_expert_semantic_resources(t
     )
     admitted = admit(episode, cfg)
     compiled = admitted["specification"]
-    assert compiled["parser"] == "flip_box_physical_orientation/1"
+    assert compiled["parser"] == "flip_box_single_object_orientation/2"
     assert compiled["source_action_audit"]["identity"] == dict(field="source_uri", value=uri)
     assert admitted["provenance"]["source_yaml"]["uri"] == uri
 
 
-def test_real_analyze_batch_accepts_flip_audit_and_exports_two_atoms_without_llm(tmp_path, monkeypatch):
+def test_real_analyze_batch_accepts_flip_audit_and_exports_one_atom_without_llm(tmp_path, monkeypatch):
     import json
 
     import yaml
@@ -258,10 +309,10 @@ def test_real_analyze_batch_accepts_flip_audit_and_exports_two_atoms_without_llm
     output = tmp_path / "analysis"
     report = analyze.analyze_batch(config, output)
     assert report["runtime_llm_required"] is False
-    assert report["episodes"][0]["atomic_task_count"] == 2
-    assert report["episodes"][0]["task_kind_counts"] == {"flip": 2}
+    assert report["episodes"][0]["atomic_task_count"] == 1
+    assert report["episodes"][0]["task_kind_counts"] == {"flip": 1}
     assert report["episodes"][0]["source_action_node_count"] == 1
     decomposition = json.loads((output / "001-decomposition.json").read_text())
-    assert [atom["kind"] for atom in decomposition["atoms"]] == ["flip", "flip"]
+    assert [atom["kind"] for atom in decomposition["atoms"]] == ["flip"]
     assert decomposition["source_action_audit"]["nodes"][0]["node_id"] == "expert"
     assert "不调用大模型" in (output / "001-decomposition.md").read_text()

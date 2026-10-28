@@ -26,12 +26,14 @@ class SourceMotion:
     robot_entity_id: str
     source_pointer: str
     motion: object
+    conditional_joints: tuple[str, ...] = ()
 
     def to_document(self):
         return dict(
             ordinal=self.ordinal, node_id=self.node_id, action_type=self.action_type,
             motion_index=self.motion_index, robot_entity_id=self.robot_entity_id,
             source_pointer=self.source_pointer, motion=encode_motion(self.motion),
+            conditional_joints=self.conditional_joints,
         )
 
 
@@ -69,24 +71,18 @@ def _owner(source, alias):
 
 
 def flatten_source_motions(source):
-    """Compile every Action on one declared acyclic success path exactly once."""
-    from .atomic_spec import graph, reject_multi_pose_lowering
+    """Compile every Action once after validating the complete control DAG."""
+    from .atomic_spec import reject_multi_pose_lowering
+    from .source_control_dag import analyze_control_dag, declared_gripper_joints
 
     task = source["scenario"]["behavior"]["task"]
-    nodes, forward, _reverse = graph(task)
+    nodes = {key: node for key, node in task.items()
+             if isinstance(node, Mapping) and node.get("kind") == "action"}
+    control = analyze_control_dag(task, robot_bindings=source.get("plugins", {}).get("mission", {}).get("bindings", {}),
+                                  gripper_joints=declared_gripper_joints(source))
+    ordered = control["action_order"]
+    conditional = {key for decision in control["decisions"] for key in decision.get("conditional_action_nodes", ())}
     reject_multi_pose_lowering(nodes)
-    cursor = task["entry"]
-    ordered = []
-    while cursor:
-        if cursor in ordered or cursor not in nodes:
-            raise ValueError("Motion IR needs an acyclic declared success path")
-        ordered.append(cursor)
-        following = forward[cursor]
-        if len(following) > 1:
-            raise ValueError("Motion IR needs an explicit binding for branched control")
-        cursor = following[0] if following else None
-    if set(nodes) != set(ordered):
-        raise ValueError("Motion IR refuses unreachable or alternate source Action nodes")
     result = []
     for key in ordered:
         pointer = "scenario.behavior.task." + key + ".action"
@@ -97,6 +93,7 @@ def flatten_source_motions(source):
                 len(result), key, action["type"], index, _owner(source, motion.robot),
                 pointer + (".motions[" + str(index) + "]" if action["type"] == "custom"
                            else "#compiled_motions/" + str(index)), motion,
+                tuple(sorted(motion.joints)) if key in conditional and isinstance(motion, JointMotion) else (),
             ))
     return tuple(result)
 
@@ -123,6 +120,18 @@ def declared_grippers(source, tape=None, *, robot_manifests=None, read_resource=
         bindings.setdefault(binding.identity, binding)
 
     task = source["scenario"]["behavior"]["task"]
+    authored_releases = {}
+    release_pointers = {}
+    for release_key, node in task.items():
+        if not isinstance(node, Mapping) or node.get("kind") != "action":
+            continue
+        action = node["action"]
+        joints = action.get("joints", {})
+        if action.get("type") == "release" and len(joints) == 1:
+            joint, value = next(iter(joints.items()))
+            identity = (_owner(source, action["robot"]), joint)
+            authored_releases.setdefault(identity, set()).add(value)
+            release_pointers.setdefault((*identity, value), "scenario.behavior.task." + release_key + ".action.joints." + joint)
     for key, node in task.items():
         if not isinstance(node, Mapping) or node.get("kind") != "action":
             continue
@@ -130,11 +139,28 @@ def declared_grippers(source, tape=None, *, robot_manifests=None, read_resource=
         if action["type"] not in {"pick", "place", "pick_and_place"}:
             continue
         opening = action.get("gripper", {}).get("open", {})
+        opening_pointer = "scenario.behavior.task." + key + ".action.gripper.open"
+        if not opening and action["type"] == "pick":
+            # A legal pick may author only close; an explicit release in the
+            # same source provides the opening reference. Do not infer opening
+            # from initial state, a joint limit, a motion label, or zero.
+            closing = action.get("gripper", {}).get("close", {})
+            if len(closing) == 1:
+                joint = next(iter(closing))
+                values = authored_releases.get((_owner(source, action["robot"]), joint), set())
+                if len(values) > 1:
+                    raise ValueError("Conflicting authored release opening references for " + joint)
+                if len(values) == 1:
+                    opening = {joint: next(iter(values))}
+                    opening_pointer = release_pointers[(_owner(source, action["robot"]), joint, opening[joint])]
         if len(opening) != 1:
             raise ValueError("Typed manipulation requires one explicit gripper.open joint: " + key)
         joint, value = next(iter(opening.items()))
+        released_values = authored_releases.get((_owner(source, action["robot"]), joint), set())
+        if len(released_values) > 1 or (released_values and value not in released_values):
+            raise ValueError("Conflicting explicit gripper.open and authored release for " + joint)
         add(GripperBinding(_owner(source, action["robot"]), action["ee"], joint, value,
-                           "scenario.behavior.task." + key + ".action.gripper.open"))
+                           opening_pointer))
     explicit = semantic_settings(source).get("gripper_bindings", [])
     if not isinstance(explicit, list):
         raise ValueError("evaluation.gripper_bindings must be a list")
@@ -197,7 +223,7 @@ def analyze_manipulation_cycles(source, *, allow_derived_goals=False, robot_mani
     auxiliary_nodes = set(semantic_settings(source).get("auxiliary_nodes", []))
     explicit_effect_nodes = {
         node for atom in semantic_settings(source).get("semantic_tasks", [])
-        if atom.get("kind") in {"button", "metrics"} for node in atom.get("source_nodes", [])
+        if atom.get("kind") in {"button", "metrics", "coffee"} for node in atom.get("source_nodes", [])
     }
     objects = source["scenario"]["scene"].get("objects", {})
 
@@ -205,7 +231,10 @@ def analyze_manipulation_cycles(source, *, allow_derived_goals=False, robot_mani
         issues.append(dict(code=code, source_pointer=event.source_pointer, node_id=event.node_id, detail=detail))
 
     def matching(event, ee=None):
-        return [b for b in bindings if b.robot_entity_id == event.robot_entity_id and (ee is None or b.ee_frame == ee)]
+        frames = (robot_manifests or {}).get(event.robot_entity_id, {}).get("semantics", {}).get(
+            "planning_frames", {}).get("entries", {})
+        return [b for b in bindings if b.robot_entity_id == event.robot_entity_id
+                and (ee is None or b.ee_frame == ee or frames.get(b.ee_frame, {}).get("owner_link") == ee)]
 
     for event in tape:
         motion = event.motion
@@ -249,14 +278,24 @@ def analyze_manipulation_cycles(source, *, allow_derived_goals=False, robot_mani
                     if (event.robot_entity_id, joint) in by_joint]
         if not commands:
             for binding in matching(event):
-                if binding.identity in active and motion.robot == active[binding.identity]["close_event"].motion.robot:
+                if binding.identity in active:
                     active[binding.identity]["last_pose_or_joint"] = event
             continue
         if len(commands) != len(motion.joints):
+            if event.action_type == "move_to_joint_state":
+                # Authored whole-body posture restoration may include a held
+                # gripper coordinate. It is a production adjustment, not a new
+                # grasp/release intent or a source of extra atomic tasks.
+                for binding in matching(event):
+                    if binding.identity in active:
+                        active[binding.identity]["last_pose_or_joint"] = event
+                auxiliary.append(dict(source_pointer=event.source_pointer, reason="whole_body_posture_adjustment"))
+                continue
             issue("mixed_gripper_and_other_joint_command", event, "separate semantic opening from whole-body movement")
         for binding, value in commands:
             identity = binding.identity
-            opening = abs(value-binding.open_position_m) <= binding.command_tolerance_m
+            opening = (event.action_type == "release"
+                       or abs(value-binding.open_position_m) <= binding.command_tolerance_m)
             if not opening:
                 if not closed.get(identity, False):
                     epochs[identity] = epochs.get(identity, 0) + 1
@@ -276,6 +315,16 @@ def analyze_manipulation_cycles(source, *, allow_derived_goals=False, robot_mani
                         last_pose_or_joint=None,
                     )
                 else:
+                    if active[identity]["object"] is None:
+                        # Before an object is bound, retain the latest actual
+                        # closing command, rather than mistaking a preceding
+                        # pre-opening adjustment for the grasp itself.
+                        active[identity]["close_event"] = event
+                        hint, hint_event = latest_hint.pop(identity, (None, None))
+                        if hint is not None:
+                            active[identity]["object"] = hint
+                            active[identity]["object_binding_sources"].append(hint_event.source_pointer)
+                            active[identity]["object_binding_nodes"].append(hint_event.node_id)
                     auxiliary.append(dict(source_pointer=event.source_pointer, reason="closed_gripper_adjustment"))
                 continue
             closed[identity] = False
@@ -300,6 +349,7 @@ def analyze_manipulation_cycles(source, *, allow_derived_goals=False, robot_mani
                 robot_alias=close.motion.robot, close_ordinal=close.ordinal, release_ordinal=event.ordinal,
                 place_motion_ordinal=last.ordinal if last else None,
                 open_position_m=binding.open_position_m, open_reference_source=binding.source_pointer,
+                release_position_m=value,
                 attempt_ordinal=cycle["attempt_ordinal"],
                 object_entity_id="objects."+obj if obj else None,
                 grasp_source_pointer=close.source_pointer, grasp_node_id=close.node_id,

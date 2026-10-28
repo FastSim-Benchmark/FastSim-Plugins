@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict
 from types import SimpleNamespace
 
-from .models import AttachmentFact, EvaluationSnapshot, EvidenceStamp, JointFact, PoseFact
+from .models import AttachmentFact, EvaluationSnapshot, EvidenceStamp, FluidContainmentFact, JointFact, PoseFact
 
 
 def encode_snapshot(snapshot: EvaluationSnapshot) -> str:
@@ -18,6 +18,10 @@ def encode_snapshot(snapshot: EvaluationSnapshot) -> str:
             "poses": [asdict(value) for value in snapshot.poses],
             "joints": [asdict(value) for value in snapshot.joints],
             "attachments": [asdict(value) for value in snapshot.attachments],
+            **({"fluid_containments": [asdict(value) for value in snapshot.fluid_containments]}
+               if snapshot.fluid_containments else {}),
+            **({"surface_evidence": [asdict(value) for value in snapshot.surface_evidence]}
+               if snapshot.surface_evidence else {}),
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -27,6 +31,20 @@ def encode_snapshot(snapshot: EvaluationSnapshot) -> str:
 
 def decode_snapshot(line: str) -> EvaluationSnapshot:
     raw = json.loads(line)
+    surface_evidence = ()
+    if raw.get("surface_evidence"):
+        from .place_surface import PlaceSurfaceEvidence, SurfaceStamp
+
+        facts = []
+        for item in raw["surface_evidence"]:
+            item = dict(item)
+            item["stamp"] = SurfaceStamp(**item["stamp"]) if item.get("stamp") is not None else None
+            for field in ("object_point_m", "support_point_m"):
+                if item.get(field) is not None:
+                    item[field] = tuple(item[field])
+            item["geometry_id_sha256"] = tuple(tuple(pair) for pair in item.get("geometry_id_sha256", ()))
+            facts.append(PlaceSurfaceEvidence(**item))
+        surface_evidence = tuple(facts)
     return EvaluationSnapshot(
         EvidenceStamp(**raw["evidence"]),
         tuple(raw["entities"]),
@@ -44,6 +62,8 @@ def decode_snapshot(line: str) -> EvaluationSnapshot:
         ),
         tuple(JointFact(**item) for item in raw["joints"]),
         tuple(AttachmentFact(**item) for item in raw["attachments"]),
+        tuple(FluidContainmentFact(**item) for item in raw.get("fluid_containments", [])),
+        surface_evidence,
     )
 
 

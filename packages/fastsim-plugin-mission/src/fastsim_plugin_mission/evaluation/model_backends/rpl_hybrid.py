@@ -10,6 +10,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
+import sys
 import time
 from pathlib import Path
 
@@ -19,12 +21,49 @@ import yaml
 from .solver_inputs import prepare_kinematics_only_solver_inputs
 
 
-def _module(name, path):
+# Axis order of the published g2-official@1 binding profile and RPL ARMS.
+G2_TARGET_JOINTS = {
+    "left": tuple(f"idx{20+i}_arm_l_joint{i}" for i in range(1, 8)) + ("op3_e_joint1",),
+    "right": tuple(f"idx{60+i}_arm_r_joint{i}" for i in range(1, 8)) + ("op3_e_r_joint1",),
+}
+
+
+def _split_target_settings(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"left", "right"}:
+        raise ValueError("split_targets must bind both left and right arm/gripper targets")
+    names = []
+    for side in ("left", "right"):
+        parts = value[side]
+        if (not isinstance(parts, dict) or set(parts) != {"arm", "gripper"}
+                or any(not isinstance(name, str) or not name.strip() for name in parts.values())):
+            raise ValueError("split_targets requires nonempty arm/gripper target names")
+        names.extend(parts.values())
+    if len(set(names)) != 4:
+        raise ValueError("split_targets must identify four distinct targets")
+    return {side: dict(parts) for side, parts in value.items()}
+
+
+def _module(name, path, *, dependencies=None):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(str(path))
     value = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(value)
+    # Official posture_ik imports mobile_ik by its script-module name. Bind it
+    # only while loading, so the wrapper uses this exact selected checkout's
+    # solver definitions without replacing another application's imports.
+    missing = object()
+    previous = {key: sys.modules.get(key, missing) for key in (dependencies or {})}
+    try:
+        sys.modules.update(dependencies or {})
+        spec.loader.exec_module(value)
+    finally:
+        for key, module in previous.items():
+            if module is missing:
+                sys.modules.pop(key, None)
+            else:
+                sys.modules[key] = module
     return value
 
 
@@ -39,6 +78,69 @@ def _active_sides(settings):
     return ("right",) if hold_left else ("left", "right")
 
 
+def _diagnostics(value):
+    """Keep upstream solver evidence JSON-safe without losing a control row."""
+    if isinstance(value, dict):
+        return {str(key): _diagnostics(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list, np.ndarray)):
+        return [_diagnostics(item) for item in value]
+    if isinstance(value, np.generic):
+        return _diagnostics(value.item())
+    if isinstance(value, float) and not np.isfinite(value):
+        return str(value)
+    return value
+
+
+def _nonkinematic_failure(info):
+    """A failed solver may have folded a driver error into fallback evidence.
+
+    The official ContinuousPoseIK catches RuntimeError from each candidate
+    backend. A hold budget is not evidence that those errors were geometric
+    rejections, so admit only its known kinematic rejection messages.
+    """
+    if not (info.get("solve_failed") or info.get("ik_hold") in {"active", "exhausted"}):
+        return None
+
+    def kinematic(reason):
+        return isinstance(reason, str) and (
+                reason in {"solve_failed", "No converged IK candidate within joint limits",
+                           "No global candidate remains feasible after measured-torso refinement"}
+                or re.fullmatch(
+                    r"Constrained IK found poses only [0-9.eE+-]+ rad away \(continuity limit [0-9.eE+-]+ rad\)",
+                    reason) is not None)
+
+    def unknown(value):
+        if isinstance(value, dict):
+            if "error" in value and not kinematic(value["error"]):
+                return str(value["error"])
+            for child in value.values():
+                reason = unknown(child)
+                if reason is not None:
+                    return reason
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                reason = unknown(child)
+                if reason is not None:
+                    return reason
+        return None
+
+    reason = info.get("hold_reason")
+    if reason is not None and not kinematic(reason):
+        return str(reason)
+    return unknown(info.get("fallback_failures", []))
+
+
+def _verify_c4_runtime_sources(contract, root):
+    from ..rpl_entry import _C4_RUNTIME_SOURCES
+
+    references = contract.get("provenance", {}).get("official_semantics", {})
+    for name, relative in _C4_RUNTIME_SOURCES.items():
+        expected = references.get(name, {}).get("sha256")
+        path = Path(root) / relative
+        if not expected or not path.is_file() or _digest(path) != expected:
+            raise ValueError("RPL C4 execution source SHA256 mismatch: " + name)
+
+
 def _contract_settings(config, base):
     """Read generated RPL execution settings without a second override layer."""
     if not config.get("rpl_contract"):
@@ -46,6 +148,7 @@ def _contract_settings(config, base):
     duplicated = {
         "inference_yaml", "execution_yaml", "inference_yaml_sha256", "execution_yaml_sha256",
         "predicted_rows", "executed_rows", "ticks_per_row", "physics_hz", "seed",
+        "left_curobo", "both_elbow_cap", "ik_hold_max", "ik_failure_mode",
     } & set(config)
     if duplicated:
         raise ValueError("Unified RPL model parameters must come only from rpl_contract: " + ", ".join(sorted(duplicated)))
@@ -85,10 +188,11 @@ def _contract_settings(config, base):
 
 
 class _FrozenPlanner:
-    def __init__(self, planner, initial, *, ik_candidate_selector=None):
+    def __init__(self, planner, initial, *, ik_candidate_selector=None, ik_hold_failure=None):
         self.inner, self.initial = planner, dict(initial)
         self.names = planner.names
         self._ik_candidate_selector_code = getattr(ik_candidate_selector, "__code__", None)
+        self._ik_hold_failure_code = getattr(ik_hold_failure, "__code__", None)
 
     def _joints(self, measured):
         return {**measured, **{n: v for n, v in self.initial.items() if n not in self.names}}
@@ -98,7 +202,12 @@ class _FrozenPlanner:
 
     def goal(self, k, measured):
         try:
-            return self.inner.goal(k, self._joints(measured))
+            result = self.inner.goal(k, self._joints(measured))
+            if self._ik_hold_failure_code is not None:
+                reason = _nonkinematic_failure(self.inner.solver.last_info)
+                if reason is not None:
+                    raise RuntimeError("RPL solver reported non-kinematic failure: " + reason)
+            return result
         except RuntimeError as error:
             from robot_policy_lab.rollout.planners import IKFailure
 
@@ -107,6 +216,23 @@ class _FrozenPlanner:
             # exception must not become a scored controller failure merely
             # because an upstream wrapper changed its exception class.
             original = error.__cause__ if isinstance(error, IKFailure) and isinstance(error.__cause__, RuntimeError) else error
+            info = dict(error.info if isinstance(error, IKFailure) else self.inner.solver.last_info)
+            if self._ik_hold_failure_code is not None:
+                reason = _nonkinematic_failure(info)
+                if reason is not None:
+                    raise RuntimeError("RPL solver reported non-kinematic failure: " + reason) from original
+            trace, hold_origin = original.__traceback__, False
+            while trace is not None:
+                hold_origin |= trace.tb_frame.f_code is self._ik_hold_failure_code
+                trace = trace.tb_next
+            if (type(original) is RuntimeError and self._ik_hold_failure_code is not None and hold_origin
+                    and info.get("ik_hold") == "exhausted" and info.get("solve_failed") is True
+                    and info.get("hold_reason") in {"solve_failed", "No converged IK candidate within joint limits"}
+                    and info.get("consecutive_holds", 0) > self.inner.solver.max_holds):
+                info.update(reason="ik_hold_budget_exhausted",
+                            original_error_type="RuntimeError", original_error_message=str(original),
+                            origin="robot_policy_lab.integrations.fastsim_models.posture_ik.HoldOnFailureIK._hold")
+                raise IKFailure(self.inner.side, "IK consecutive-failure hold budget exhausted", info) from original
             # RPL's numerical solver reports this specific control rejection
             # before PerTargetPlanner can wrap it. Do not classify arbitrary
             # RuntimeError messages, CUDA errors or failures from other code.
@@ -125,7 +251,6 @@ class _FrozenPlanner:
                     raise original.with_traceback(original.__traceback__) from None
                 raise
 
-            info = dict(self.inner.solver.last_info)
             info.update(
                 reason="no_converged_ik_candidate_within_joint_limits",
                 original_error_type="RuntimeError",
@@ -160,11 +285,22 @@ class RPLHybridBackend:
             value = (self.base / Path(config[key]).expanduser()).resolve()
             self.paths[key] = value
         root = self.paths["repository_root"]
+        if resolved and resolved[1].get("execution_preset") == "simple-ik-frozen-32-curobo-elbow-both-hold120":
+            _verify_c4_runtime_sources(resolved[0], root)
+        self.mobile = _module("fastsim_eval_rpl_mobile_ik", root / "integrations/fastsim_models/mobile_ik.py")
+        early = resolved[1] if resolved else yaml.safe_load(self.paths["execution_yaml"].read_text())
+        profile_options = {}
+        if early.get("execution_preset") == "simple-ik-frozen-32-curobo-elbow-both-hold120":
+            profile_options = dict(urdf=self.paths["urdf"], required_profiles={
+                side + "_arm": dict(base_link="mobile_base_link", ee=side + "_gripper_center",
+                                    active_joints=list(self.mobile.ARMS[side]), limits_from_profile="right_arm")
+                for side in _active_sides(early)
+            })
         self.paths["solver_input_directory"] = prepare_kinematics_only_solver_inputs(
-            self.paths["ik_config_directory"], self.paths["output_directory"], collision_check=False
+            self.paths["ik_config_directory"], self.paths["output_directory"], collision_check=False,
+            **profile_options,
         )
         os.environ["RPL_IK_CONFIG_DIR"] = str(self.paths["solver_input_directory"])
-        self.mobile = _module("fastsim_eval_rpl_mobile_ik", root / "integrations/fastsim_models/mobile_ik.py")
         self.client_module = _module(
             "fastsim_eval_rpl_model_client", root / "integrations/fastsim_models/model_client.py"
         )
@@ -191,8 +327,26 @@ class RPLHybridBackend:
         if not 0 < self.rows <= self.horizon or self.ticks < 1 or not np.isfinite(self.dt) or self.dt <= 0:
             raise ValueError("Invalid hybrid action timing")
         _active_sides(self.settings)
+        from ..rpl_entry import SUPPORTED_EXECUTION_PRESETS, _preset_data, _supported_preset
+
+        preset = self.settings.get("execution_preset")
+        presets, _ = _preset_data(root / "integrations/fastsim_models/run_hybrid_rollout_chunked.py")
+        expected_preset = _supported_preset(presets, preset)
+        if resolved and any(self.settings.get(key) != value for key, value in expected_preset.items()):
+            raise ValueError("RPL contract execution disagrees with its official preset")
+        if any(key in self.settings and key not in expected_preset for key in
+               ("left_curobo", "both_elbow_cap", "ik_hold_max", "ik_failure_mode", "posture_lookup", "posture_rule")):
+            raise ValueError("RPL contract contains behavior outside its supported official preset")
+        if not resolved:
+            self.settings.update(expected_preset)
+        self.hold_type = None
+        if preset == SUPPORTED_EXECUTION_PRESETS[1]:
+            self.hold_type = _module(
+                "fastsim_eval_rpl_posture_ik", root / "integrations/fastsim_models/posture_ik.py",
+                dependencies={"mobile_ik": self.mobile},
+            ).HoldOnFailureIK
         if not (
-            self.settings["execution_preset"] == "simple-ik-frozen-32"
+            self.settings["execution_preset"] in SUPPORTED_EXECUTION_PRESETS
             and self.settings["hold_base_motion"]
             and self.settings["latch_left_state"] == "none"
             and self.settings["arm_reference"] in {"measured", "desired"}
@@ -216,6 +370,10 @@ class RPLHybridBackend:
         if len(self.cameras) != 3:
             raise ValueError("RPL hybrid model expects three ordered camera channels")
         self.targets = dict(config.get("targets", {"left": "left", "right": "right"}))
+        self.split_targets = _split_target_settings(config.get("split_targets"))
+        if self.split_targets is not None and any(
+                tuple(self.mobile.ARMS[side]) != G2_TARGET_JOINTS[side][:-1] for side in G2_TARGET_JOINTS):
+            raise ValueError("Selected RPL solver arm order differs from the G2 split-target contract")
         self.output = self.paths["output_directory"]
         self.output.mkdir(parents=True, exist_ok=True)
         self.fk = URDFKinematics(self.paths["urdf"])
@@ -229,6 +387,12 @@ class RPLHybridBackend:
                 left_hold_policy=("first_live_observation_position_targets_every_tick"
                                   if self.settings.get("hold_left", False) else None),
                 inference_contract=self.contract,
+                execution_implementation={
+                    name: dict(path=str(root / "integrations/fastsim_models" / name),
+                               sha256=_digest(root / "integrations/fastsim_models" / name))
+                    for name in (("mobile_ik.py", "posture_ik.py", "run_rollout.py", "run_hybrid_rollout_chunked.py")
+                                 if self.hold_type is not None else ("mobile_ik.py",))
+                },
                 urdf_sha256=_digest(self.paths["urdf"]),
                 solver_input_audit=str(self.paths["solver_input_directory"] / "projection-audit.json"),
             )
@@ -237,6 +401,30 @@ class RPLHybridBackend:
     def _log(self, value):
         with (self.output / "requests.jsonl").open("a") as stream:
             stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + "\n")
+
+    def _split_actions(self, tracks, audit):
+        """Partition the final SDK command columns; never interpolate or decode again."""
+        split = getattr(self, "split_targets", None)
+        if split is None:
+            return tracks, audit
+        from fastsim_model import Actions
+
+        result, facts = [], []
+        for track, fact in zip(tracks, audit, strict=True):
+            side = fact["side"]
+            if tuple(fact["joint_names"]) != G2_TARGET_JOINTS[side] or track.values.shape[1] != 8:
+                raise ValueError("Split target columns differ from the verified source axis order")
+            for part, columns in (("arm", slice(0, 7)), ("gripper", slice(7, 8))):
+                action = Actions(track.values[:, columns], track.step_duration_s,
+                                 target=split[side][part], units=track.units[columns])
+                result.append(action)
+                goal = fact.get("ik_goal_positions_rad")
+                facts.append(dict(fact, target=action.target, target_part=part,
+                    joint_names=fact["joint_names"][columns], units=list(action.units),
+                    submitted_positions=action.values.tolist(),
+                    measured_positions=fact["measured_positions"][columns],
+                    ik_goal_positions_rad=goal if part == "arm" else None))
+        return result, facts
 
     def _state(self, q):
         from robot_policy_lab.ee.mobile_dual import BASE_JOINTS, local_ee
@@ -293,20 +481,34 @@ class RPLHybridBackend:
             )
         created, client = [], None
         try:
-            right = self.mobile.ContinuousPoseIK(q, self.paths["urdf"], "decoupled", **options)
+            c4 = self.settings.get("execution_preset") == "simple-ik-frozen-32-curobo-elbow-both-hold120"
+            # Same solver selection and elbow box as official run_rollout.build_planners.
+            # The baseline construction is retained verbatim for existing entries.
+            right_options = dict(options, side="right", elbow_max=self.mobile.ELBOW_MAX_BENT) if c4 else options
+            right = self.mobile.ContinuousPoseIK(q, self.paths["urdf"], "decoupled", **right_options)
             created.append(right)
             solvers = {"right": right}
             if "left" in sides:
-                left = self.mobile.NumericalPoseIK(
-                    q, self.paths["urdf"], "decoupled", regularization=0.001, side="left", **options
-                )
+                if c4:
+                    left = self.mobile.ContinuousPoseIK(
+                        q, self.paths["urdf"], "decoupled", side="left",
+                        elbow_max=self.mobile.ELBOW_MAX_BENT, **options,
+                    )
+                else:
+                    left = self.mobile.NumericalPoseIK(
+                        q, self.paths["urdf"], "decoupled", regularization=0.001, side="left", **options
+                    )
                 created.append(left)
                 solvers["left"] = left
+            if c4:
+                solvers = {side: self.hold_type(solver, max_holds=self.settings["ik_hold_max"])
+                           for side, solver in solvers.items()}
             planners = {
                 side: _FrozenPlanner(
                     PerTargetPlanner(side, solvers[side], q,
                                      integral_enabled=self.settings.get("arm_integral_enabled", False)),
                     q, ik_candidate_selector=self.mobile.choose_solution,
+                    ik_hold_failure=self.hold_type._hold if c4 else None,
                 ) for side in sides
             }
             folder = self.output / "initial-inputs" / observation.run_id
@@ -476,6 +678,9 @@ class RPLHybridBackend:
                     measured_positions=[q[name] for name in joint_names],
                     ik_goal_positions_rad=np.asarray(goal).tolist(),
                     control_source="model_ik", model_action_applied=True,
+                    **(dict(ik_solver=_diagnostics(planner.inner.solver.last_info),
+                            ik_hold_statistics=_diagnostics(planner.inner.solver.stats))
+                       if self.settings.get("ik_hold_max") is not None else {}),
                 ))
                 planner.end_target(goal)
                 session["previous"][side] = np.asarray(goal).copy()
@@ -498,6 +703,7 @@ class RPLHybridBackend:
                 )
             )
             raise  # Stock SDK retains the safe exception class name; do not patch SDK error handling.
+        tracks, joint_actions = self._split_actions(tracks, joint_actions)
         self._log(
             dict(
                 event="control_row",

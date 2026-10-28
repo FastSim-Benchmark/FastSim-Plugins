@@ -21,6 +21,16 @@ from .completion_policy import ANY_FLIP_SUCCESS, FRUIT_CURRENT_SUCCESS
 from .video_sampling import capture_gap_audit
 
 
+def fruit_policy_caption(final):
+    """Describe the same source-derived equal shares used by scoring."""
+    contract = final.get("fruit_score_contract") or {}
+    count = contract.get("fruit_count", len(final["actions"]))
+    points = contract.get("points_per_fruit", 100.0 / count)
+    label = f"{points:g}" if float(points).is_integer() else f"{points:.1f}"
+    return (f"水果：源{count}个，每个当前在盘内得{label}分；内缘裕量2mm、支撑间隙-5至+10mm、连续0.75秒；"
+            f"掉出撤分，{count}个同时达标才成功。")
+
+
 def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture_hz=30, max_capture_gap_s=0.25):
     run, scoring, output = map(Path, (run, scoring, output))
     result = json.loads((run / "run-result.json").read_text())
@@ -117,7 +127,8 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     )
             for j, key in enumerate(atom_ids):
                 a = point.get("actions", {}).get(key, {})
-                score = "待定" if a.get("score") is None else f"{a['score']:.0f}"
+                decimals = 1 if a.get("kind") == "containment" and not float(a.get("max_score", 0)).is_integer() else 0
+                score = "待定" if a.get("score") is None else f"{a['score']:.{decimals}f}"
                 color = (
                     "#83d9b5"
                     if a.get("status") == "completed"
@@ -155,11 +166,30 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
                     text = (f"相对翻转 {angle_text}；90°稳定 {m.get('stable_90_s', 0):.2f}s；"
                             f"180°稳定 {m.get('stable_180_s', 0):.2f}s")
                     draw.text((x, y + 31), text, font=small, fill="white")
+                elif a.get("kind") == "coffee":
+                    m = a.get("current_metrics") or a.get("metrics", {})
+                    peak = m.get("peak_displacement_m")
+                    particle_count = m.get("contained_particles")
+                    if particle_count is None:
+                        particle_count = m.get("last_observed_contained_particles")
+                    text = "按钮 —" if peak is None else f"按钮 {peak * 1000:.3f} mm"
+                    text += "；杯内粒子 " + ("—" if particle_count is None else str(particle_count))
+                    text += "；液量已稳定" if m.get("completion_ready") else "；等待液量停止增长"
+                    draw.text((x, y + 31), text, font=small, fill="white")
                 elif a.get("kind") == "place":
                     m = a.get("metrics", {})
                     v = m.get("position", {}).get("value")
                     err = "—" if v is None else f"{v * 100:.2f} cm"
-                    if a.get("placement_policy") == "root_distance_only/2":
+                    if a.get("placement_policy") == "position_only/2":
+                        tolerance = a.get("rule", {}).get("position_tolerance_m", 0.10)
+                        text = f"物体根位置3D误差 {err} / {tolerance * 100:g} cm；仅位置判定"
+                    elif a.get("placement_policy") == "root_distance_and_surface_gap/3" or "surface_proximity" in m:
+                        surface = m.get("surface_proximity", {})
+                        gap = surface.get("gap_m")
+                        shown = "未知" if gap is None else f"{gap * 1000:.3f} mm"
+                        threshold = surface.get("threshold_m", .005)
+                        text = f"位置 {err}；表面间隙 {shown} / {threshold * 1000:g} mm（几何）"
+                    elif a.get("placement_policy") == "root_distance_only/2":
                         tolerance = a.get("rule", {}).get("position_tolerance_m", 0.10)
                         text = f"物体根位置3D误差 {err} / {tolerance * 100:g} cm"
                     else:
@@ -208,7 +238,7 @@ def export(run, scoring, output, *, cameras=None, physics_hz=60, fps=15, capture
             draw.text((20, height - 101), text, font=font, fill="white")
             draw.text(
                 (20, height - 49),
-                ("水果：每个当前在盘内得25分；内缘裕量2mm、支撑间隙-5至+10mm、连续0.75秒；掉出撤分，四个同时达标才成功。"
+                (fruit_policy_caption(final)
                  if final.get("success_policy") == FRUIT_CURRENT_SUCCESS else
                  f"翻箱：源{len(final['actions'])}箱，最高{final.get('max_score', 100):.0f}分；"
                  "每箱90°稳定0.75秒得25分、180°得50分，容差±10°；贡献相加，"

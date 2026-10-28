@@ -48,42 +48,23 @@ def articulated_references(value, names):
     return False
 
 
-def source_order(task):
+def source_order(task, *, robot_bindings=None, gripper_joints=()):
+    from .source_control_dag import ordered_action_nodes
+
     nodes = {k: v for k, v in task.items() if isinstance(v, dict) and v.get("kind") == "action"}
     if not nodes:
         raise ValueError("Source task has no Action library invocations")
-    order, seen, visiting = [], set(), set()
-
-    def visit(key):
-        if key in visiting:
-            raise ValueError("Cyclic source task requires an explicit activation binding: " + str(key))
-        if key in seen:
-            return
-        if key not in task or not isinstance(task[key], dict):
-            raise ValueError("Dangling source task edge: " + str(key))
-        seen.add(key)
-        visiting.add(key)
-        node = task[key]
-        if node.get("kind") == "action":
-            order.append(key)
-        elif node.get("kind") not in {"success", "fail", "join"}:
-            raise ValueError("Dynamic source control needs an explicit evaluation binding: " + str(key))
-        for port, targets in sorted(node.get("next", {}).items(), key=lambda x: (x[0] != "success", x[0])):
-            for target in targets:
-                visit(target.get("node") if isinstance(target, dict) else target)
-        visiting.remove(key)
-
-    visit(task["entry"])
-    unreachable = sorted(set(nodes) - set(order))
-    if unreachable:
-        raise ValueError("Unreachable Action nodes must be resolved: " + ", ".join(unreachable))
-    return nodes, order
+    return nodes, ordered_action_nodes(task, robot_bindings=robot_bindings, gripper_joints=gripper_joints)
 
 
 def semantic_audit(source, atoms):
-    nodes, order = source_order(source["scenario"]["behavior"]["task"])
-    rows = []
     settings = semantic_settings(source)
+    from .source_control_dag import declared_gripper_joints
+
+    nodes, order = source_order(source["scenario"]["behavior"]["task"],
+                                robot_bindings=source.get("plugins", {}).get("mission", {}).get("bindings", {}),
+                                gripper_joints=declared_gripper_joints(source))
+    rows = []
     auxiliary = settings.get("auxiliary_nodes", [])
     if not isinstance(auxiliary, list) or any(not isinstance(k, str) or k not in nodes for k in auxiliary):
         raise ValueError("evaluation.auxiliary_nodes must reference existing source Action nodes")

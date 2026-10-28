@@ -11,6 +11,11 @@ def main():
     run.add_argument("config", type=Path)
     run.add_argument("--resume", action="store_true")
     run.add_argument("--port", type=int)
+    run.add_argument("--no-dashboard", action="store_true",
+                     help="Keep this internal execution unit off the shared dashboard")
+    series = commands.add_parser("series", help="Run standard batches as one ordered canonical evaluation collection")
+    series.add_argument("config", type=Path)
+    series.add_argument("--resume", action="store_true")
     analysis = commands.add_parser("analyze", help="Compile source YAML tasks without inference or simulation")
     analysis.add_argument("config", type=Path)
     analysis.add_argument("--output", type=Path, required=True)
@@ -75,10 +80,15 @@ def main():
 
         report = analyze_batch(args.config, args.output, compile_runtime=args.compile_runtime)
         print("YAML_ANALYSIS", args.output.resolve(), len(report["episodes"]), "episodes; no LLM")
+    elif args.command == "series":
+        from .series import run_series
+
+        run_series(args.config, resume=args.resume)
     elif args.command == "run":
         from .batch import run_batch
 
-        run_batch(args.config, resume=args.resume, dashboard_port=args.port)
+        run_batch(args.config, resume=args.resume, dashboard_port=args.port,
+                  dashboard_enabled=False if args.no_dashboard else None)
     elif args.command == "serve":
         from .dashboard import serve
 

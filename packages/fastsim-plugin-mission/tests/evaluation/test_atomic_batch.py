@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 import pytest
+from place_surface_fixtures import surface_fact
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.atomic_observer import AtomicEvaluationObserver
@@ -95,7 +96,7 @@ def test_controller_failure_keeps_finished_atoms_and_fails_unfinished():
     assert result["validity"] == "valid" and result["terminal_failure_settled"]
 
 
-def test_placement_never_regresses_after_full_stable_completion():
+def test_placement_never_regresses_after_verified_surface_completion():
     source = {
         "evaluation": {
             "atomic_tasks": [
@@ -107,6 +108,7 @@ def test_placement_never_regresses_after_full_stable_completion():
                     gripper_owner_link="tcp",
                     goal_xyz_m=[0, 0, 0],
                     goal_quat_xyzw=[0, 0, 0, 1],
+                    support_surface=dict(support_entity_id="table", binding_source="explicit_evaluation_binding"),
                     position_only=False,
                     release_joint="finger",
                     release_position_m=0,
@@ -125,14 +127,41 @@ def test_placement_never_regresses_after_full_stable_completion():
         ],
     )
     engine = AtomicEvaluator(contract, catalog)
-    engine.update(snapshot(0, {"box": 1}, open_position=0.02))
-    engine.update(snapshot(0.1, {"box": 0.013}))
-    engine.update(snapshot(0.2, {"box": 0.013}))
-    engine.update(snapshot(0.3, {"box": 0.04}, q=(0, 0, math.sin(0.5), math.cos(0.5))))
+    for t, x in ((0, 1), (.1, .013), (.2, .013), (.3, .04)):
+        point = snapshot(t, {"box": x, "table": 0}, q=(0, 0, math.sin(.5), math.cos(.5)))
+        point = replace(point, surface_evidence=(surface_fact(
+            point.evidence, "place", "box", "table", gap_m=.003 if t == .2 else .02),))
+        engine.update(point)
     result = engine.report(dict(status="simulation_budget_exhausted", sim_duration_s=0.3))
     a = result["actions"]["place"]
     assert a["status"] == "completed" and a["score"] == 100 and a["success"] is True
-    assert a["completed_at_sim_time_s"] == 0.2 and a["current_metrics"]["orientation"]["passed"] is False
+    assert a["completed_at_sim_time_s"] == .2
+    assert a["metrics"]["surface_proximity"]["passed"] is True
+    assert a["current_metrics"]["surface_proximity"]["passed"] is False
+
+
+@pytest.mark.asyncio
+async def test_observer_accepts_recovered_surface_proof_on_the_same_paused_physical_cut(tmp_path):
+    from test_place_surface_atomic import engine
+    from test_place_surface_atomic import snapshot as surface_snapshot
+
+    first, recovered = surface_snapshot(proof=False), surface_snapshot()
+    reads = iter((first, recovered, recovered))
+
+    async def read():
+        return next(reads)
+
+    observer = AtomicEvaluationObserver({"output_directory": str(tmp_path)})
+    observer.source = SimpleNamespace(snapshot=read)
+    observer.engine = engine()
+    await observer._sample()
+    assert observer.engine.report()["actions"]["put"]["status"] == "unknown"
+    await observer._sample()
+    assert observer.engine.report()["actions"]["put"]["status"] == "completed"
+    await observer._sample()
+    assert observer.engine.count == 2
+    lines = (tmp_path / "state-snapshots.jsonl").read_text().splitlines()
+    assert len(lines) == 2
 
 
 def test_system_failure_does_not_become_model_zero():

@@ -16,6 +16,51 @@ import numpy as np
 from .completion_policy import FRUIT_CURRENT_SUCCESS
 from .time_budget import MAX_SIM_DURATION_S
 
+FRUIT_EQUAL_SHARE = "equal_share_100/1"
+FRUIT_DYNAMIC_PARSER = "fruit_plate_containment/3"
+
+
+def source_fruit_entities(source, plate_entity_id):
+    """The named fruit task declares its targets in the source object table."""
+    objects = source.get("scenario", {}).get("scene", {}).get("objects")
+    if not isinstance(objects, dict) or not objects or any(not isinstance(name, str) or not name for name in objects):
+        raise ValueError("Fruit evaluation requires the source scene object declarations")
+    entities = {"objects." + name for name in objects}
+    if plate_entity_id not in entities:
+        raise ValueError("Fruit plate geometry is not bound to a source object")
+    fruits = entities - {plate_entity_id}
+    if not fruits:
+        raise ValueError("Fruit evaluation requires at least one source fruit and one plate")
+    return sorted(fruits)
+
+
+def validate_score_contract(spec):
+    """Validate dynamic equal shares; legacy frozen specs keep four times 25."""
+    atoms = spec["atoms"]
+    if (not atoms or any(a.get("kind") != "containment" for a in atoms)
+            or spec.get("aggregation", {}).get("max_score") != 100):
+        raise ValueError("Fruit containment requires declared physical contributions totaling 100")
+    if spec.get("parser") != FRUIT_DYNAMIC_PARSER:
+        if (spec.get("fruit_score_contract") is not None or len(atoms) != 4
+                or any(a.get("max_score") != 25 for a in atoms)):
+            raise ValueError("Historical fruit specifications require four 25-point atoms")
+        return None
+    contract = spec.get("fruit_score_contract", {})
+    count = len(atoms)
+    entities = [a.get("object_entity_id") for a in atoms]
+    plate = contract.get("plate_entity_id")
+    if (contract.get("schema") != "fruit-equal-share-score/1" or contract.get("policy") != FRUIT_EQUAL_SHARE
+            or type(contract.get("fruit_count")) is not int or contract["fruit_count"] != count
+            or contract.get("total_score") != 100 or contract.get("points_per_fruit") != 100. / count
+            or contract.get("display_decimals") != 1 or not plate
+            or any(not isinstance(entity, str) or not entity for entity in entities)
+            or len(set(entities)) != count or plate in entities
+            or contract.get("source_entities") != sorted(entities)
+            or any(a.get("plate_entity_id") != plate or a.get("max_score") != 100. / count
+                   or a.get("score_fraction") != dict(numerator=100, denominator=count) for a in atoms)):
+        raise ValueError("Invalid source-bound equal-share fruit score contract")
+    return contract
+
 
 def _pack_geometry(geometry):
     """Keep one lossless geometry value outside the compiler's scalar-node tree."""
@@ -74,12 +119,18 @@ def compile_fruit_spec(source, *, sample_id, duration_s, identity, geometry_inpu
         raise ValueError("fruit containment requires source-declared collision geometry from the native Core project")
     plate = geometry_inputs["plate"]
     fruits = geometry_inputs["fruits"]
-    if len(fruits) != 4 or plate["entity_id"] in fruits:
-        raise ValueError("fruit containment requires four distinct fruit entities and one plate")
+    declared = source_fruit_entities(source, plate["entity_id"])
+    if set(fruits) != set(declared):
+        raise ValueError("Fruit collision geometry must match every source-declared fruit exactly")
+    count = len(declared)
+    contract = dict(schema="fruit-equal-share-score/1", policy=FRUIT_EQUAL_SHARE, fruit_count=count,
+                    total_score=100., points_per_fruit=100. / count, display_decimals=1,
+                    source_entities=declared, plate_entity_id=plate["entity_id"])
     atoms = [dict(
         id="fruit." + entity.removeprefix("objects.") + ".in_plate", kind="containment",
         label=entity.removeprefix("objects.") + " · 在盘中", object_entity_id=entity,
-        plate_entity_id=plate["entity_id"], max_score=25., source_nodes=[],
+        plate_entity_id=plate["entity_id"], max_score=100. / count, source_nodes=[],
+        score_fraction=dict(numerator=100, denominator=count),
         source_pointer="scenario.scene.objects." + entity.removeprefix("objects."),
         geometry_ref=dict(plate="plate", fruit=entity),
         rule=dict(boundary_margin_m=.002, support_gap_min_m=-.005, support_gap_max_m=.010,
@@ -95,12 +146,13 @@ def compile_fruit_spec(source, *, sample_id, duration_s, identity, geometry_inpu
     ) for key, node in source.get("scenario", {}).get("behavior", {}).get("task", {}).items()
         if isinstance(node, dict) and node.get("kind") == "action"]
     return dict(
-        schema="atomic-task-evaluation/1", parser="fruit_plate_containment/2", sample_id=sample_id,
-        atoms=atoms, atomic_task_count=4, source_graph_node_count=len(nodes), provenance={},
+        schema="atomic-task-evaluation/1", parser=FRUIT_DYNAMIC_PARSER, sample_id=sample_id,
+        atoms=atoms, atomic_task_count=count, source_graph_node_count=len(nodes), provenance={},
+        fruit_score_contract=contract,
         shared_geometry=_pack_geometry(geometry_inputs),
         source_action_audit=dict(
             schema="fruit-source-routing/1", identity=identity, nodes=nodes,
-            source_action_node_count=len(nodes), atomic_task_count=4, task_kind_counts={"containment": 4},
+            source_action_node_count=len(nodes), atomic_task_count=count, task_kind_counts={"containment": count},
             source_action_type_counts=dict(Counter(node["action_type"] for node in nodes)),
             silently_omitted_nodes=[], runtime_llm_required=False,
             object_bindings=[dict(entity_id=a["object_entity_id"], source_pointer=a["source_pointer"]) for a in atoms],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import math
 from pathlib import Path
 
 from .artifacts import plain, write_json
@@ -36,7 +37,7 @@ def resource_cover(axes, groups):
     return result
 
 
-def admit_controls(fsr, expected_sha256, robot_manifest, output):
+def admit_controls(fsr, expected_sha256, robot_manifest, output, *, source_initial_positions=None):
     from fastsim_recording_format import FSRReader, FSRTypedReader, resolve_terminal_branch
 
     fsr, output = Path(fsr), Path(output)
@@ -50,10 +51,10 @@ def admit_controls(fsr, expected_sha256, robot_manifest, output):
         reader = FSRReader(stream, **options)
         typed = FSRTypedReader.from_validated_reader(reader)
         branch = resolve_terminal_branch(reader)
-        refs = [r for r in reader.iter_records("render.state") if branch.contains(r.record_sequence)]
-        if not refs:
-            raise ValueError("FSR needs initial render state for mock inference")
-        initial = plain(typed.read(refs[0]).decoded)
+        available = getattr(reader, "streams", None)
+        refs = ([r for r in reader.iter_records("render.state") if branch.contains(r.record_sequence)]
+                if available is None or "render.state" in available else [])
+        initial = plain(typed.read(refs[0]).decoded) if refs else None
         manifest = plain(reader.manifest)
         units, robots = {}, set()
         for ref in reader.iter_records("control.authored"):
@@ -73,11 +74,36 @@ def admit_controls(fsr, expected_sha256, robot_manifest, output):
         robot = next(iter(robots))
         if not robot.startswith("robots."):
             raise ValueError("Mock inference only returns robot commands")
-        art = next(a for a in initial["articulations"] if a["entity_id"] == robot)
-        initial_positions = dict(zip(art["joint_names"], art["joint_positions"], strict=True))
-        initial_units = dict(zip(art["joint_names"], art["joint_position_units"], strict=True))
+        if initial is not None:
+            art = next(a for a in initial["articulations"] if a["entity_id"] == robot)
+            initial_positions = dict(zip(art["joint_names"], art["joint_positions"], strict=True))
+            initial_units = dict(zip(art["joint_names"], art["joint_position_units"], strict=True))
+            initial_source = "recorded_render_robot_joints"
+        else:
+            # Headless-physics recordings legitimately omit render.state.
+            # Only explicitly authored robot joints may seed the command tape;
+            # object poses and physical attachments are never restored here.
+            if not isinstance(source_initial_positions, dict) or not set(units) <= set(source_initial_positions):
+                raise ValueError("Headless FSR requires source initial positions for every controlled joint")
+            initial_positions = dict(source_initial_positions)
+            initial_units = dict(robot_manifest.get("semantics", {}).get("joint_units", {}))
+            initial_source = "source_yaml_robot_initial_joints"
+        if any(type(initial_positions.get(axis)) not in (int, float)
+               or not math.isfinite(initial_positions[axis]) for axis in units):
+            raise ValueError("Initial controlled joint positions must be finite numbers")
         if any(initial_units.get(axis) != unit for axis, unit in units.items()):
             raise ValueError("Control units differ from recorded physical articulation units")
+        applied_times = []
+        for ref in reader.iter_records("control.applied"):
+            if branch.contains(ref.record_sequence):
+                stamp = typed.read(ref).decoded.get("apply_sim_time_s")
+                if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp < 0:
+                    raise ValueError("Applied control time must be finite and nonnegative")
+                if applied_times and stamp < applied_times[-1]:
+                    raise ValueError("Applied control timeline regressed")
+                applied_times.append(stamp)
+        if not applied_times:
+            raise ValueError("FSR has no applied control timeline")
         channels = {}
         for channel in manifest["observations"]:
             name = channel.get("provenance", {}).get("joint_name")
@@ -100,11 +126,16 @@ def admit_controls(fsr, expected_sha256, robot_manifest, output):
             channels=channels,
             physics_hz=manifest["rates"]["physics_hz"],
             seed=manifest.get("seed"),
-            duration_s=refs[-1].sim_time_s,
+            duration_s=applied_times[-1],
+            initial_positions_source=initial_source,
+            recorded_render_duration_s=refs[-1].sim_time_s if refs else None,
             fsr=str(fsr.resolve()),
             sha256=actual,
         )
-        write_json(output / "snapshot.json", initial)
+        if initial is not None:
+            write_json(output / "snapshot.json", initial)
+        elif (output / "snapshot.json").exists():
+            raise ValueError("Headless FSR admission cannot reuse a stale render snapshot")
         write_json(output / "fsr-manifest.json", manifest)
         write_json(output / "fsr-footer.json", plain(reader.footer))
         write_json(output / "control-binding.json", policy)

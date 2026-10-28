@@ -113,12 +113,16 @@ def publish(output, manifest):
     return summary
 
 
-def run_batch(config_path, *, resume=False, dashboard_port=None):
+def run_batch(config_path, *, resume=False, dashboard_port=None, dashboard_enabled=None):
     cfg = load_config(config_path)
     if dashboard_port is not None:
         from .dashboard_service import settings
 
         cfg["dashboard"] = settings(dict(cfg["dashboard"], port=dashboard_port))
+    if dashboard_enabled is not None:
+        if type(dashboard_enabled) is not bool:
+            raise ValueError("dashboard_enabled must be boolean")
+        cfg["dashboard"] = dict(cfg["dashboard"], enabled=dashboard_enabled)
     output = Path(cfg["output_directory"])
     output.mkdir(parents=True, exist_ok=True)
     lock = (output / "runner.lock").open("w")
@@ -177,6 +181,7 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
             cameras=cfg["cameras"],
             display=cfg.get("display", {}),
             dashboard=cfg["dashboard"],
+            cli_overrides=({"dashboard_enabled": dashboard_enabled} if dashboard_enabled is not None else {}),
             configuration=cfg["config_path"],
             configuration_sha256=cfg["config_sha256"],
             fresh_inference=True,
@@ -199,6 +204,7 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
     from .rpl_runtime import ManagedRPLRuntime
 
     model_runtime = ManagedRPLRuntime(cfg)
+    completed = None
     try:
         model_runtime.start()
         for episode in manifest["episodes"]:
@@ -282,13 +288,24 @@ def run_batch(config_path, *, resume=False, dashboard_port=None):
 
             export_dashboard(output, output, config=cfg["dashboard"])
             print("BATCH_DASHBOARD_IMAGE", output / "dashboard.png", flush=True)
-        from .result_store import artifact_manifest
-
-        artifact_manifest(output)
-        print("BATCH_COMPLETE", summary["mean_score"], summary["success_rate"], flush=True)
+        completed = summary
         return summary
     except BaseException as exc:
         write_json(status, dict(read_json(status, {}), status="stopped_for_diagnosis", error=repr(exc)))
         raise
     finally:
-        model_runtime.close()
+        try:
+            model_runtime.close()
+        except BaseException as exc:
+            write_json(status, dict(read_json(status, {}), status="stopped_for_diagnosis", cleanup_error=repr(exc)))
+            raise
+        else:
+            if completed is not None:
+                print("BATCH_COMPLETE", completed["mean_score"], completed["success_rate"], flush=True)
+        finally:
+            # close() seals the service process receipt and lets its children
+            # finish their logs. Hash only after those final writes. Flush the
+            # success marker first because callers may journal stdout here too.
+            from .result_store import artifact_manifest
+
+            artifact_manifest(output)

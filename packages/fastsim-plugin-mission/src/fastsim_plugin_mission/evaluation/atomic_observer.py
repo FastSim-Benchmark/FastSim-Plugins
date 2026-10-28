@@ -16,6 +16,7 @@ from .artifacts import atomic_bytes, plain, write_json
 from .atomic import AtomicEvaluator
 from .camera_capture import CameraCapture, camera_map
 from .completion_policy import physical_completion
+from .placement_policy import requires_surface
 from .time_budget import evaluation_deadline_s, simulation_terminal_status
 
 
@@ -24,6 +25,7 @@ class AtomicEvaluationObserver:
         self.config = dict(config)
         self.task = None
         self.previous = None
+        self.previous_snapshot = None
         self.engine = None
         self.source = None
         self.capture = None
@@ -53,6 +55,29 @@ class AtomicEvaluationObserver:
         atomic_bytes(self.output / "scene-catalog.json", encode_catalog(catalog).encode())
         self.engine = AtomicEvaluator(dict(self.config["specification"]), catalog)
         self.source = SceneQueryEvaluationSource(scene, expected_run_id=context.run_id)
+        if any(a.get("kind") == "coffee" for a in self.config["specification"]["atoms"]):
+            from .coffee import CoffeeSnapshotSource
+
+            self.source = CoffeeSnapshotSource(
+                self.source, context.services.require("render.state.capture"), self.config["specification"]["atoms"],
+                rate_hz=float(self.config.get("capture_hz", 10)),
+            )
+        if any(requires_surface(a) for a in self.config["specification"]["atoms"]):
+            from fastsim.plugins import PluginServiceUnavailableError
+
+            from .place_surface_source import PlaceSurfaceSnapshotSource
+
+            def optional(name):
+                try:
+                    return context.services.require(name)
+                except PluginServiceUnavailableError:
+                    return None
+
+            self.source = PlaceSurfaceSnapshotSource(
+                self.source, scene, optional("frame.query"), optional("scene.geometry"),
+                self.config["specification"]["atoms"], run_id=context.run_id, plan_digest=context.plan_digest,
+            )
+            await self.source.prepare()
         if self.complete_run:
             self.lifecycle = context.services.require("run.lifecycle")
             identity = self.lifecycle.snapshot
@@ -99,13 +124,17 @@ class AtomicEvaluationObserver:
             # Only actual simulation-time gaps invalidate physical evidence.
             return
         stamp = snapshot.evidence
-        if self.previous is not None and (stamp.sim_tick, stamp.generation) == self.previous:
+        # A read-only geometry/fluid service may become available while the
+        # same physical cut is held during inference. Do not discard that
+        # recovered proof merely because physics has not advanced.
+        if snapshot == self.previous_snapshot:
             return
         point = self.engine.update(snapshot)
         point["run_id"] = stamp.run_id
         if self.publishing:
             self.result_events.publish("sample", dict(snapshot=json.loads(encode_snapshot(snapshot)), score=point))
         self.previous = (stamp.sim_tick, stamp.generation)
+        self.previous_snapshot = snapshot
         with (self.output / "state-snapshots.jsonl").open("a") as stream:
             stream.write(encode_snapshot(snapshot) + "\n")
         with (self.output / "scoring-timeline.jsonl").open("a") as stream:
@@ -135,7 +164,11 @@ class AtomicEvaluationObserver:
         completed = point.get("validity", "valid") == "valid" and physical_completion(
             self.config["specification"], point["actions"]
         )
-        early_success = completed and stamp.sim_time_s <= evaluation_deadline_s(self.config["specification"]) + 1e-9
+        lifecycle_ready = physical_completion(
+            self.config["specification"], point["actions"], require_lifecycle_ready=True
+        )
+        early_success = (completed and lifecycle_ready
+                         and stamp.sim_time_s <= evaluation_deadline_s(self.config["specification"]) + 1e-9)
         if not early_success and status is None:
             return
         if early_success:
@@ -194,8 +227,13 @@ class AtomicEvaluationObserver:
         # Runtime owns the terminal cut. Post-cut final settlement is a result
         # sidecar; no append or publication to a sealed FSR is attempted.
         self.publishing = False
-        if self.source is not None:
-            await self._sample(force=True)
+        try:
+            if self.source is not None:
+                await self._sample(force=True)
+        finally:
+            close_source = getattr(self.source, "close", None)
+            if callable(close_source):
+                close_source()
         if self.lifecycle is not None:
             self.lifecycle_document["terminal_snapshot"] = plain(self.lifecycle.snapshot)
             write_json(self.output / "evaluation-lifecycle.json", self.lifecycle_document)
@@ -205,3 +243,6 @@ class AtomicEvaluationObserver:
         # failed prepare, so it must only release local resources, never sample.
         self.stopped = True
         await self._cancel_task()
+        close_source = getattr(self.source, "close", None)
+        if callable(close_source):
+            close_source()

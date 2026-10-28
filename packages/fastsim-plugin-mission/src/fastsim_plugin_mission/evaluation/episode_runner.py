@@ -15,6 +15,7 @@ from .._contract import PLUGIN_VERSION
 from .artifacts import plain, read_json, write_json
 from .atomic_finalize import finalize
 from .initial_state import initialize_backend
+from .observer_instance import OBSERVER_INSTANCE, OBSERVER_INSTANCES
 from .time_budget import MAX_SIM_DURATION_S, evaluation_deadline_s, simulation_terminal_status
 
 
@@ -51,8 +52,11 @@ async def run(episode_path):
     # Preserve the configured model adapter, transport and action semantics.
     plugins = cfg.setdefault("plugins", {})
     plugins.pop("mission", None)
-    plugins["mission_evaluation"] = dict(
+    for name in OBSERVER_INSTANCES:
+        plugins.pop(name, None)
+    plugins[OBSERVER_INSTANCE] = dict(
         use=f"plugin://fastsim/mission-evaluation@{PLUGIN_VERSION}",
+        bindings={},
         config=dict(
             blueprint={"control_enabled": False},
             atomic_evaluation=dict(

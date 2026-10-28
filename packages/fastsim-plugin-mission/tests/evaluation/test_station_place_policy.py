@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
+from place_surface_fixtures import surface_fact
 
 from fastsim_plugin_mission.evaluation.atomic import AtomicEvaluator
 from fastsim_plugin_mission.evaluation.atomic_spec import compile_spec
@@ -12,9 +13,10 @@ def observation(time_s, distance, open_position=0.0):
     tick = round(time_s * 60)
     stamp = EvidenceStamp("physical-place-run", 1, tick, time_s, tick + 1, 1, 1, "a" * 64, 1, 0)
     return EvaluationSnapshot(
-        stamp, ("objects.item", "robots.arm"), (),
+        stamp, ("objects.item", "robots.arm", "objects.support"), (),
         (PoseFact("objects.item", None, "world", (distance, 0, 0), (0, 0, 0, 1), (0, 0, 0)),),
         (JointFact("robots.arm", "grip", open_position, "m"),), (),
+        surface_evidence=(surface_fact(stamp, "place", "objects.item", "objects.support"),),
     )
 
 
@@ -29,6 +31,7 @@ def test_actual_placement_distance_tiers_and_success(distance, score, success):
         "robot_entity_id": "robots.arm", "gripper_owner_link": "tcp",
         "goal_xyz_m": [0, 0, 0], "goal_quat_xyzw": [0, 0, 0, 1],
         "release_joint": "finger", "release_position_m": 0,
+        "support_surface": dict(support_entity_id="objects.support", binding_source="explicit_evaluation_binding"),
     }]}}
     spec = compile_spec(source, sample_id="distance-boundary", duration_s=0.3)
     catalog = SimpleNamespace(links=(), articulations=[SimpleNamespace(

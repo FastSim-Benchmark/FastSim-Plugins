@@ -14,7 +14,7 @@ class EvaluationEvents:
     def __init__(self, context, output):
         self.publisher = context.services.require("event.publish")
         self.run_id = context.run_id
-        self.instance = context.binding.instance_name if hasattr(context.binding, "instance_name") else "mission_evaluation"
+        self.instance = getattr(context.binding, "instance", getattr(context.binding, "instance_name", None))
         self.output = Path(output)
         self.sequence = 0
 

@@ -1,0 +1,87 @@
+{
+  "schema": "atomic-task-evaluation/1",
+  "sample_id": "flip-sample",
+  "atoms": [
+    {
+      "id": "flip.box_left",
+      "kind": "flip",
+      "label": "box_left · 翻转",
+      "object_entity_id": "objects.box_left",
+      "source_nodes": [],
+      "source_pointer": "scenario.scene.objects.box_left",
+      "max_score": 50.0,
+      "rule": {
+        "angle_tolerance_deg": 10.0,
+        "hold_s": 0.75,
+        "max_gap_s": 0.25
+      }
+    },
+    {
+      "id": "flip.box_right",
+      "kind": "flip",
+      "label": "box_right · 翻转",
+      "object_entity_id": "objects.box_right",
+      "source_nodes": [],
+      "source_pointer": "scenario.scene.objects.box_right",
+      "max_score": 50.0,
+      "rule": {
+        "angle_tolerance_deg": 10.0,
+        "hold_s": 0.75,
+        "max_gap_s": 0.25
+      }
+    }
+  ],
+  "atomic_task_count": 2,
+  "parser": "flip_box_physical_orientation/1",
+  "source_graph_node_count": 1,
+  "source_action_audit": {
+    "schema": "flip-box-source-routing/1",
+    "identity": {
+      "field": "name",
+      "value": "flip_box-receiver85-layout000-appearance00"
+    },
+    "nodes": [
+      {
+        "node_id": "expert",
+        "action_type": "custom",
+        "source_pointer": "scenario.behavior.task.expert",
+        "disposition": "replaced_by_named_physical_rule",
+        "atomic_ids": [],
+        "reason": "named flip_box rule scores the two object orientations; expert steps are not separate task atoms"
+      }
+    ],
+    "source_action_node_count": 1,
+    "atomic_task_count": 2,
+    "task_kind_counts": {
+      "flip": 2
+    },
+    "source_action_type_counts": {
+      "custom": 1
+    },
+    "silently_omitted_nodes": [],
+    "runtime_llm_required": false,
+    "object_bindings": [
+      {
+        "entity_id": "objects.box_left",
+        "source_pointer": "scenario.scene.objects.box_left"
+      },
+      {
+        "entity_id": "objects.box_right",
+        "source_pointer": "scenario.scene.objects.box_right"
+      }
+    ],
+    "policy": "named flip_box rule replaces action-library decomposition; read-only physical orientation"
+  },
+  "expected_duration_s": 300.0,
+  "max_sim_duration_s": 300.0,
+  "evaluation_deadline_s": 300.0,
+  "provenance": {},
+  "aggregation": {
+    "score": "sum",
+    "max_score": 100.0,
+    "success": "any_flip_atom_passes_within_simulation_deadline_and_no_controller_failure",
+    "atomic_completion": "latch_first_verified_completion",
+    "controller_failure": "preserve_completed_atoms_and_settle_unfinished_atoms_as_failed",
+    "simulation_time_limit": "preserve_completed_atoms_and_settle_unfinished_atoms_as_failed"
+  }
+}

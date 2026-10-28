@@ -75,7 +75,7 @@ def test_name_routing_geometry_required_and_four_25_point_atoms():
     with pytest.raises(ValueError, match="collision geometry"):
         compile_spec(source(), sample_id="fruit", duration_s=1)
     spec = specification()
-    assert spec["parser"] == "fruit_plate_containment/2"
+    assert spec["parser"] == "fruit_plate_containment/3"
     assert [a["kind"] for a in spec["atoms"]] == ["containment"]*4
     assert [a["max_score"] for a in spec["atoms"]] == [25]*4
     assert spec["aggregation"]["success"] == FRUIT_CURRENT_SUCCESS

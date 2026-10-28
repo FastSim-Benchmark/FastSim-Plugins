@@ -59,7 +59,7 @@ def test_runtime_preflight_compiles_final_observer_and_reports_exact_cli_identit
 
     def compile_file(path):
         document = yaml.safe_load(path.read_text())
-        observer = document["plugins"]["mission_evaluation"]["config"]
+        observer = document["plugins"]["recorded_mission_evaluation"]["config"]
         assert observer["blueprint"] == {"control_enabled": False}
         atomic = observer["atomic_evaluation"]
         assert atomic["specification"] == spec
